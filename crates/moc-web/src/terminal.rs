@@ -39,6 +39,9 @@ const MAX_TERMINALS: usize = 32;
 const SCROLLBACK_BYTES: usize = 512 * 1024;
 /// broadcast 通道积压上限；落后的附着者被断开，重连后靠回放恢复一致画面。
 const EVENT_CAPACITY: usize = 512;
+/// 每个终端最多排队 32 块输入（512 KiB），满时暂停读取 WebSocket。
+const INPUT_CHUNK_BYTES: usize = 16 * 1024;
+const INPUT_CAPACITY: usize = 32;
 /// 已退出且无订阅者的终端在表内最多保留 5 分钟，之后按需回收滚动缓冲与名额。
 const EXITED_REAP_TTL: Duration = Duration::from_secs(300);
 /// Unix 等待读线程排空 PTY 内核缓冲；ConPTY 管道的 EOF 不随子进程退出保证到达，
@@ -136,12 +139,22 @@ struct Terminal {
     /// 写线程退出时通知；测试用它确认写线程真的走了（它不持有 `Arc<Terminal>`）。
     #[allow(dead_code)] // 仅 cfg(test) 断言会读
     writer_done: Mutex<std::sync::mpsc::Receiver<()>>,
-    /// 用户输入 → 写线程 → PTY；Sender 全部 drop 后写线程退出。
-    input: Mutex<std::sync::mpsc::Sender<Vec<u8>>>,
+    /// 多个附着者共用一个输入流，大帧拆块时不允许另一帧穿插。
+    input: tokio::sync::mpsc::Sender<Vec<u8>>,
+    input_frame: tokio::sync::Mutex<()>,
     state: Mutex<TermState>,
     events: tokio::sync::broadcast::Sender<TermEvent>,
 }
 
+async fn queue_input(input: &tokio::sync::mpsc::Sender<Vec<u8>>, bytes: &[u8]) {
+    for chunk in bytes.chunks(INPUT_CHUNK_BYTES) {
+        let Ok(slot) = input.reserve().await else {
+            return;
+        };
+        // 独立拷贝以免小块长期持有整帧的底层分配。
+        slot.send(chunk.to_vec());
+    }
+}
 impl Terminal {
     fn info(&self) -> TerminalInfo {
         let exit = self.state.lock().expect("终端状态锁").exit;
@@ -169,8 +182,9 @@ impl Terminal {
         (state.scroll.snapshot(), receiver, state.exit)
     }
 
-    fn write(&self, bytes: &[u8]) {
-        let _ = self.input.lock().expect("输入通道锁").send(bytes.to_vec());
+    async fn write(&self, bytes: &[u8]) {
+        let _frame = self.input_frame.lock().await;
+        queue_input(&self.input, bytes).await;
     }
 
     fn resize(&self, cols: u16, rows: u16) {
@@ -187,6 +201,8 @@ impl Terminal {
     /// master fd 关闭，shell 收 SIGHUP 结束。
     fn kill(self: &Arc<Self>) {
         self.closing.store(true, Ordering::Release);
+        // 唤醒阻塞在 blocking_recv 的写线程；队列已满时它本就有数据可读。
+        let _ = self.input.try_send(Vec::new());
         if let Ok(mut killer) = self.killer.lock() {
             let _ = killer.kill();
         }
@@ -293,8 +309,14 @@ impl Scrollback {
 
 /// 起一个新终端；`cwd` 必须是已存在的绝对目录。
 #[allow(dead_code)] // 供单测直接调用
-fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Terminal>> {
-    spawn_with_env(cwd, id, cols, rows, Vec::new())
+fn spawn(
+    cwd: PathBuf,
+    id: u64,
+    cols: u16,
+    rows: u16,
+    proxy: &moc_network::Route,
+) -> std::io::Result<Arc<Terminal>> {
+    spawn_with_env(cwd, id, cols, rows, proxy, Vec::new())
 }
 
 fn spawn_with_env(
@@ -302,6 +324,7 @@ fn spawn_with_env(
     id: u64,
     cols: u16,
     rows: u16,
+    proxy: &moc_network::Route,
     extra_env: Vec<(String, String)>,
 ) -> std::io::Result<Arc<Terminal>> {
     let pair = native_pty_system()
@@ -339,6 +362,13 @@ fn spawn_with_env(
         (builder, choice.label().to_owned())
     };
     builder.cwd(&cwd);
+    for (name, value) in proxy.env() {
+        if let Some(value) = value {
+            builder.env(name, value);
+        } else {
+            builder.env_remove(name);
+        }
+    }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
     for (key, value) in extra_env {
@@ -406,7 +436,7 @@ fn spawn_with_env(
         .map_err(|error| std::io::Error::other(error.to_string()))?;
 
     let (events, _) = tokio::sync::broadcast::channel(EVENT_CAPACITY);
-    let (input_tx, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(INPUT_CAPACITY);
     let (writer_done_tx, writer_done_rx) = std::sync::mpsc::channel::<()>();
     let closing = Arc::new(AtomicBool::new(false));
     let child_dead = Arc::new(AtomicBool::new(false));
@@ -423,7 +453,8 @@ fn spawn_with_env(
         child_dead: Arc::clone(&child_dead),
         closing: Arc::clone(&closing),
         writer_done: Mutex::new(writer_done_rx),
-        input: Mutex::new(input_tx),
+        input: input_tx,
+        input_frame: tokio::sync::Mutex::new(()),
         state: Mutex::new(TermState {
             scroll: Scrollback::new(),
             exit: None,
@@ -502,19 +533,10 @@ fn spawn_with_env(
         std::thread::spawn(move || {
             let _done = SendOnDrop(writer_done_tx);
             let fd = std::os::fd::AsRawFd::as_raw_fd(&writer);
-            // sender 挂在 Terminal 上，closing 时不会断开；阻塞 recv 会睡死，
-            // 需要定期超时醒来检查 closing 才能退出。
-            loop {
-                let bytes = match input_rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(bytes) => bytes,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if writing_closing.load(Ordering::Acquire) {
-                            return;
-                        }
-                        continue;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                };
+            while let Some(bytes) = input_rx.blocking_recv() {
+                if writing_closing.load(Ordering::Acquire) {
+                    return;
+                }
                 let mut offset = 0;
                 while offset < bytes.len() {
                     if writing_closing.load(Ordering::Acquire) {
@@ -565,18 +587,10 @@ fn spawn_with_env(
     #[cfg(not(unix))]
     std::thread::spawn(move || {
         let _done = SendOnDrop(writer_done_tx);
-        // 同 unix 分支：sender 不会随 closing 断开，超时醒来检查 closing。
-        loop {
-            let bytes = match input_rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(bytes) => bytes,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if writing_closing.load(Ordering::Acquire) {
-                        return;
-                    }
-                    continue;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            };
+        while let Some(bytes) = input_rx.blocking_recv() {
+            if writing_closing.load(Ordering::Acquire) {
+                return;
+            }
             if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
                 break;
             }
@@ -612,6 +626,8 @@ fn spawn_with_env(
         let code = code.flatten();
         child_dead.store(true, Ordering::Release);
         let _ = reader_done_rx.recv_timeout(OUTPUT_DRAIN_GRACE);
+        waiting.closing.store(true, Ordering::Release);
+        let _ = waiting.input.try_send(Vec::new());
         let mut state = waiting.state.lock().expect("终端状态锁");
         state.exit = Some(code);
         state.exited_at = Some(Instant::now());
@@ -700,8 +716,9 @@ pub async fn create(
     };
     let terminals = state.terminals.clone();
     let extra_env = state.core.worktree_env(&cwd);
+    let proxy = state.core.terminal_proxy();
     match moc_shared::task::spawn_blocking(move || {
-        let terminal = spawn_with_env(cwd, id, body.cols, body.rows, extra_env)?;
+        let terminal = spawn_with_env(cwd, id, body.cols, body.rows, &proxy, extra_env)?;
         let info = terminal.info();
         terminals
             .inner
@@ -822,7 +839,7 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
     let mut inbound = moc_shared::task::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
             match message {
-                Message::Binary(bytes) => terminal.write(&bytes),
+                Message::Binary(bytes) => terminal.write(&bytes).await,
                 Message::Text(text) => apply_control(&terminal, &text),
                 Message::Close(_) => break,
                 Message::Ping(_) | Message::Pong(_) => {}
@@ -876,6 +893,17 @@ fn canonical_dir(raw: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn large_input_waits_for_capacity_without_losing_bytes() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let bytes = vec![0xab; INPUT_CHUNK_BYTES + 1];
+        let mut write = std::pin::pin!(queue_input(&tx, &bytes));
+        assert!(futures_util::poll!(&mut write).is_pending());
+        assert_eq!(rx.try_recv().unwrap(), &bytes[..INPUT_CHUNK_BYTES]);
+        write.await;
+        assert_eq!(rx.try_recv().unwrap(), [0xab]);
+    }
+
     #[test]
     fn concurrent_reservations_include_starting_terminals() {
         let terminals = Terminals::default();
@@ -924,9 +952,12 @@ mod tests {
     #[tokio::test]
     async fn pty_tail_output_is_broadcast_before_exit() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         let mut events = terminal.events.subscribe();
-        terminal.write(b"head -c 262144 /dev/zero; printf 'TAIL_%s\\n' 'OUTPUT'; exit\n");
+        terminal
+            .write(b"head -c 262144 /dev/zero; printf 'TAIL_%s\\n' 'OUTPUT'; exit\n")
+            .await;
 
         let mut output = Vec::new();
         loop {
@@ -953,13 +984,14 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn kill_releases_terminal_threads_with_background_slave_holder() {
+    #[tokio::test]
+    async fn kill_releases_terminal_threads_with_background_slave_holder() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         // trap '' HUP 让 shell 无视 SIGHUP，迫使 kill() 走升级 SIGKILL 的路径；
         // sleep 后台常驻并继承持有 slave fd，covering 孙进程占 slave 的场景。
-        terminal.write(b"trap '' HUP\nsleep 300 &\n");
+        terminal.write(b"trap '' HUP\nsleep 300 &\n").await;
 
         // 等待命令回显并留出启动后台进程的时间，使其继续持有 slave fd。
         let delivery_deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -1004,13 +1036,14 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn kill_escalation_terminates_foreground_job() {
+    #[tokio::test]
+    async fn kill_escalation_terminates_foreground_job() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         // shell 无视 SIGHUP，再跑常驻前台作业：作业控制会把它切进独立的前台进程组。
         // set -m 显式开作业控制，用户登录配置里的 set +m 不干扰测试。
-        terminal.write(b"trap '' HUP\nset -m\nsleep 300\n");
+        terminal.write(b"trap '' HUP\nset -m\nsleep 300\n").await;
 
         // 等前台进程组从 shell 切到 sleep 的组，拿到要验证的组号。
         let shell_pid = terminal.child_pid.expect("缺少子进程 PID");

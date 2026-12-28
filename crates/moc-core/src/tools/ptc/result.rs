@@ -101,21 +101,18 @@ pub(super) async fn script_result(
 }
 
 /// 仅在脚本失败后回访已提交的子调用；成功路径不复制或重复归档工具正文。
-pub(super) async fn recover_children(ctx: &ToolCtx, outcome: &mut ToolOutcome) {
+pub(super) async fn recover_children(ctx: &ToolCtx, first_entry: usize, outcome: &mut ToolOutcome) {
     let path = ctx
         .paths
         .outputs()
         .join(format!("{}-execute-results.txt", crate::ids::entry_id()));
     let target = path.clone();
-    let transcript = ctx.paths.transcript.clone();
+    // 只归档这次调度实际追加的子结果，既不混入跨轮同名调用，也不重新曝光旧权限下的正文。
+    let entries = std::sync::Arc::clone(&ctx.state.lock().await.entries);
     let parent = ctx.tool_call_id.clone();
     let recovered =
         moc_shared::task::spawn_blocking(move || -> Result<usize, crate::error::CoreError> {
             use std::io::Write;
-            #[derive(serde::Deserialize)]
-            struct Record {
-                call: Option<moc_protocol::methods::session::TranscriptChildCall>,
-            }
             std::fs::create_dir_all(target.parent().expect("归档有父目录"))?;
             let file = std::fs::OpenOptions::new()
                 .write(true)
@@ -123,16 +120,9 @@ pub(super) async fn recover_children(ctx: &ToolCtx, outcome: &mut ToolOutcome) {
                 .open(&target)?;
             let mut output = std::io::BufWriter::new(file);
             let mut count = 0;
-            crate::session::log::for_each_line(&transcript, &mut |line| {
-                if !line
-                    .windows(parent.len())
-                    .any(|part| part == parent.as_bytes())
-                {
-                    return Ok(());
-                }
-                let record: Record = serde_json::from_slice(line)
-                    .map_err(|error| crate::error::CoreError::Session(error.to_string()))?;
-                if let Some(call) = record.call
+            for stored in &entries[first_entry..] {
+                if let crate::session::stored::StoredEntry::Other(entry) = stored
+                    && let crate::session::entries::Entry::ChildTool { call, .. } = entry.as_ref()
                     && call.parent_tool_call_id == parent
                 {
                     writeln!(
@@ -142,8 +132,7 @@ pub(super) async fn recover_children(ctx: &ToolCtx, outcome: &mut ToolOutcome) {
                     )?;
                     count += 1;
                 }
-                Ok(())
-            })?;
+            }
             output.flush()?;
             Ok(count)
         })

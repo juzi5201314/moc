@@ -458,7 +458,13 @@ fn status_legend_hit_area_carries_the_menu() {
             terminal
                 .draw(|frame| draw(frame, &mut app, &mut view))
                 .unwrap();
-            assert!(!app.legend_tip_area.is_empty(), "保留帮助或停止入口");
+            if running {
+                let row = Rect::new(0, app.engine_area.y, width, 1);
+                assert!(row_text(&terminal, row).contains("Esc Stop"));
+                assert!(app.legend_tip_area.is_empty(), "停止提示不能通过点击触发");
+            } else {
+                assert!(!app.legend_tip_area.is_empty(), "保留帮助入口");
+            }
             assert_eq!(row_text(&terminal, app.engine_area), "standard+plan");
             assert_eq!(row_text(&terminal, app.permission_tag_area), "full");
             let model = row_text(&terminal, app.model_tag_area);

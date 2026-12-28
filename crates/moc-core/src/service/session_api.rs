@@ -559,18 +559,17 @@ async fn attach_snapshot(
         }
     };
     let runtime = core.inner.runtime(&params.session_id).await;
-    let hub = core.inner.session_hub(&params.session_id);
     let source = core
         .inner
         .sessions
         .permission_source(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    if !Arc::ptr_eq(&source, &record) {
-        let _ = hub
-            .permission_root
-            .set(source.state.lock().await.session.id.clone());
-    }
+    let permission_root_id = if !Arc::ptr_eq(&source, &record) {
+        Some(source.state.lock().await.session.id.clone())
+    } else {
+        None
+    };
     if !read_only {
         let caps = core
             .inner
@@ -598,6 +597,11 @@ async fn attach_snapshot(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
+    // 延迟至冻结前再创建 hub，避免在漫长 I/O 期间向并发 `session/list` 暴露空壳摘要。
+    let hub = core.inner.session_hub(&params.session_id);
+    if let Some(root_id) = permission_root_id {
+        let _ = hub.permission_root.set(root_id);
+    }
     let (
         mut session_info,
         lock_file_path,
@@ -618,6 +622,10 @@ async fn attach_snapshot(
                 runtime.goal_armed.is_armed(),
             )
         });
+        let cold_swarm = super::events::cold_swarm_status(
+            crate::session::root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
+            false,
+        );
         let frozen_hub = hub.attach_and_freeze(
             ctx.connection_id(),
             effective_mode,
@@ -628,6 +636,8 @@ async fn attach_snapshot(
             Some(info.updated_at_ms),
             info.pending_plans,
             state.last_finish_reason.clone(),
+            state.last_finish_at_ms,
+            cold_swarm,
         );
         let has_prompt = state.prompt_sequence > 0;
         let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
@@ -1015,6 +1025,7 @@ pub(super) async fn session_reask(
                             input: Vec::new(),
                             mode: None,
                             enter_plan: false,
+                            enter_goal: false,
                             grill: None,
                             agent_message: None,
                             goal_round: None,
@@ -1354,7 +1365,6 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
-
     if let Some((wt, force, delete_branch)) = worktree_to_remove {
         let repo_root = PathBuf::from(&wt.repo_root);
         let wt_path = PathBuf::from(&wt.path);
@@ -1371,6 +1381,7 @@ pub(super) async fn session_delete(
             tracing::warn!(worktree = %wt.id, %err, "删除会话后移除受管工作树失败");
         }
     }
+    super::management::prune_deleted_session_meta(&core.inner, &params.session_id).await;
     Ok(Empty {})
 }
 

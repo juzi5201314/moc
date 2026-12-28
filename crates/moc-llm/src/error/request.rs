@@ -8,6 +8,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStage {
     Inference,
+    WebSocket,
     VideoUpload,
     AudioUpload,
     StartUpload,
@@ -23,7 +24,11 @@ pub enum RequestStage {
 impl RequestStage {
     fn method(self) -> &'static str {
         match self {
-            Self::FileStatus | Self::DownloadImage | Self::Models | Self::Probe => "GET",
+            Self::WebSocket
+            | Self::FileStatus
+            | Self::DownloadImage
+            | Self::Models
+            | Self::Probe => "GET",
             _ => "POST",
         }
     }
@@ -31,6 +36,7 @@ impl RequestStage {
     pub(super) fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Inference => t!("llm.request.inference"),
+            Self::WebSocket => t!("llm.request.websocket"),
             Self::VideoUpload => t!("llm.request.video_upload"),
             Self::AudioUpload => t!("llm.request.audio_upload"),
             Self::StartUpload => t!("llm.request.start_upload"),

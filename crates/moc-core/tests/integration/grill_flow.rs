@@ -362,6 +362,7 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: Some(GrillIntensity::Quick),
             agent_message: None,
             goal_round: None,

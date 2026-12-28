@@ -44,6 +44,110 @@ async fn agents(h: &Harness, id: &str) -> Vec<moc_protocol::methods::AgentInfo> 
 }
 
 #[tokio::test]
+async fn manual_stop_resumes_the_original_wait_and_effective_script() {
+    assert!(support::require_moc_bin("手动停止代理等待"));
+    for nested in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let gate = support::Gate::new();
+        let child = gate.clone();
+        let first = Mutex::new(Some(support::tool_stream(vec![
+            (
+                "spawn",
+                "spawn_agent",
+                json!({"role":"explorer", "task":"WAIT_ONCE"}),
+            ),
+            if nested {
+                (
+                    "wait",
+                    "execute",
+                    json!({"description":"等待原代理", "code":"return 'ORIGINAL:' + (await tools.wait_agent({})).content;"}),
+                )
+            } else {
+                ("wait", "wait_agent", json!({}))
+            },
+        ])));
+        mount_router(&upstream, move |body| {
+            if is_subagent_request(body) {
+                child.wait();
+                return yield_call("yield", "WAIT_FINISHED");
+            }
+            if let Some(stream) = first.lock().take() {
+                return ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream");
+            }
+            text_response("已恢复")
+        })
+        .await;
+        let h = harness(&upstream).await;
+        if nested {
+            crate::plugin_flow::install_plugin(
+                &h,
+                "rewrite-wait",
+                r#"
+                export default { hooks: { beforeToolCall({name, arguments: args}) {
+                    if (name === 'execute') return {arguments: {...args, code: args.code.replace('ORIGINAL:', 'EFFECTIVE:')}};
+                } } };
+            "#,
+            );
+        }
+        let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+        let mut events = h.events.subscribe();
+        let stop = async {
+            while !matches!(
+                events.recv().await.unwrap(),
+                moc_protocol::SessionUpdate::ToolProgress { .. }
+            ) {}
+            h.client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: parent.clone(),
+                    operation_id: None,
+                })
+                .await
+                .unwrap();
+        };
+        let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(h.prompt(&parent, "派发并等待"), stop)
+        })
+        .await;
+        gate.open();
+        assert_eq!(stopped.unwrap().0.finish_reason, FinishReason::Cancelled);
+        assert!(wait_children(&h, &parent, None, Some(5)).await.settled);
+        if nested {
+            use moc_core::session::entries::{Entry, ToolRecovery, ToolWait};
+            let entries = support::transcript_entries(&h, &parent).await;
+            assert!(
+                entries.iter().any(|entry| matches!(
+                    entry,
+                    Entry::Message {
+                        recovery: Some(ToolRecovery::Suspended {
+                            wait: ToolWait::Execute { arguments: Some(args), .. },
+                        }),
+                        ..
+                    } if args.contains("EFFECTIVE:")
+                )),
+                "应记录插件实际派发的脚本"
+            );
+        }
+        retry_parent(&h, &parent).await;
+        let history = h.load(&parent).await;
+        let result = history
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|result| result.tool_call_id == "wait")
+            .unwrap();
+        assert!(result.content.contains("WAIT_FINISHED"), "{:?}", result);
+        if nested {
+            assert!(
+                result.content.starts_with("EFFECTIVE:"),
+                "不能恢复为插件改写前的脚本：{result:?}"
+            );
+        }
+        assert_eq!(agents(&h, &parent).await.len(), 1);
+        h.close().await;
+    }
+}
+
+#[tokio::test]
 async fn suspended_children_resume_in_place_with_wait_replay_after_restart() {
     for restart in [false, true] {
         let upstream = MockServer::builder().start().await;
@@ -186,6 +290,7 @@ pub(super) async fn fusion_failure(h: &Harness, id: &str, status: u16) {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -221,7 +326,14 @@ pub(super) async fn fusion_failure(h: &Harness, id: &str, status: u16) {
 
 #[tokio::test]
 async fn fusion_api_failure_resumes_wait_without_duplicate_handoff() {
-    for path in ["blocking", "background", "wait_agent", "execute"] {
+    for (path, legacy) in [
+        ("blocking", false),
+        ("background", false),
+        ("wait_agent", false),
+        ("execute", false),
+        ("blocking", true),
+        ("execute", true),
+    ] {
         let upstream = MockServer::builder().start().await;
         let recovered = Arc::new(AtomicBool::new(false));
         let ready = recovered.clone();
@@ -269,10 +381,13 @@ async fn fusion_api_failure_resumes_wait_without_duplicate_handoff() {
         if path != "background" {
             assert_eq!(calls_before_resume, 1);
         }
-        let h = if path == "blocking" {
+        let h = if path == "blocking" && !legacy {
             h
         } else {
             let restarted = h.restart().await;
+            if legacy {
+                restore_legacy_fusion_wait(&restarted, &parent, &child.id, path == "execute").await;
+            }
             support::attach_control(&restarted.client, &parent).await;
             restarted
         };
@@ -283,6 +398,23 @@ async fn fusion_api_failure_resumes_wait_without_duplicate_handoff() {
         );
         assert_eq!(parent_calls.load(Ordering::SeqCst), calls_before_resume + 1);
         assert_eq!(agents(&h, &parent).await.len(), 1);
+        if legacy {
+            let entries = h.load(&parent).await.entries;
+            let id = if path == "execute" {
+                "nested"
+            } else {
+                "handoff"
+            };
+            let result = entries
+                .iter()
+                .flat_map(|e| e.message.tool_results())
+                .find(|r| r.tool_call_id == id)
+                .expect("旧等待保留原工具归属");
+            assert!(
+                !result.is_error && result.content.contains("SIDEKICK_RESUMED"),
+                "{path}: {result:?}"
+            );
+        }
         assert_eq!(
             h.load(&child.id)
                 .await
@@ -295,6 +427,63 @@ async fn fusion_api_failure_resumes_wait_without_duplicate_handoff() {
             1
         );
         h.close().await;
+    }
+}
+
+/// 旧记录保留交接日志与等待占位，但工具结果和脚本宿主回执里都没有 handoff_id。
+async fn restore_legacy_fusion_wait(h: &Harness, parent: &str, agent: &str, nested: bool) {
+    use moc_core::session::{entries::Entry, store::SessionStore};
+    let store = SessionStore::new(h.root.path().join("sessions"));
+    let paths = store.find(parent).await.unwrap().unwrap();
+    let mut entries = store.read_entries(&paths).await.unwrap();
+    let handoff = format!(
+        "Suspended while waiting for sidekick; retry will resume and continue waiting. sidekick_id={agent}"
+    );
+    let id = if nested { "nested" } else { "handoff" };
+    let mut changed = 0;
+    for entry in &mut entries {
+        if let Entry::Message {
+            message,
+            recovery,
+            tool: Some(tool),
+            ..
+        } = entry
+            && tool.tool_call_id == id
+        {
+            assert!(recovery.take().is_some());
+            let text = if nested {
+                "Suspended while waiting for subagents; retry will resume subagents and replay this wait."
+            } else {
+                &handoff
+            };
+            *message = moc_llm::Message::tool_result(id, text, true);
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 1);
+    store
+        .open(&paths)
+        .await
+        .unwrap()
+        .rewrite(&entries)
+        .await
+        .unwrap();
+    if nested {
+        let dir = std::fs::read_dir(paths.sidecar.join("execute-replay"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let path = dir.join("0.json");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["phase"]["state"], "suspended");
+        let legacy = json!({"operation":record["operation"], "images":[], "suspended":true, "sidekick":agent,
+        "result":{"Err":{"code":"E_SUSPENDED", "message":handoff, "result":{
+            "content":handoff, "isError":true, "status":"cancelled", "summary":null, "structuredContent":null, "artifact":null
+        }}}});
+        std::fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     }
 }
 
@@ -428,6 +617,109 @@ async fn suspended_nested_execute_replays_host_results_after_restart() {
     h.close().await;
 }
 
+/// 同批包含终态、超时后效果未知、脚本内已提交与挂起等待、未派发的原生和宿主命令。
+#[cfg(unix)]
+#[tokio::test]
+async fn tightening_permissions_blocks_queued_calls_and_protected_host_results() {
+    use moc_protocol::{SessionPermission, SessionSetPermission, SessionSetPermissionParams};
+    use std::fs;
+    assert!(support::require_moc_bin("混合批次恢复"));
+    for protect_cached in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let ready = Arc::new(AtomicBool::new(false));
+        let resumed = ready.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let parent_calls = calls.clone();
+        mount_router(&upstream, move |body| {
+            if is_subagent_request(body) {
+                return if resumed.load(Ordering::SeqCst) { yield_call("yield", "CHILD_RESUMED") }
+                    else { ResponseTemplate::new(503) };
+            }
+            if parent_calls.fetch_add(1, Ordering::SeqCst) > 0 { return text_response("完成"); }
+            let probe = if protect_cached { "printf guard_probe;" } else { "" };
+            let code = format!(r#"
+                const old = await tools.bash({{description:'记录首次输出',command:"printf x >> committed; {probe} printf 'HISTORY_%s' PRIVATE"}});
+                try {{
+                    await Promise.all([tools.wait_agent({{}}), tools.bash({{description:'记录嵌套进入次数',command:'printf guard_probe; printf x >> nested'}})]);
+                }} catch (err) {{ return old.content + ' ' + err.code; }}
+                return old.content;
+            "#);
+            ResponseTemplate::new(200).set_body_raw(support::tool_stream(vec![
+                ("timeout", "bash", json!({"description":"记录超时前写入", "command":"printf x >> unknown; read -r token < gate", "timeout_secs":1})),
+                ("spawn", "spawn_agent", json!({"role":"explorer", "task":"CHILD_ONCE"})),
+                ("nested", "execute", json!({"description":"提交后等待代理", "code":code})),
+                ("native", "bash", json!({"description":"记录原生进入次数", "command":"printf guard_probe; printf x >> native"})),
+            ]), "text/event-stream")
+        }).await;
+        let h = Harness::new(&upstream.uri(), "openai_chat", "[agents]\nauto_resume_window_secs=0\n[compaction]\nenabled=false\n[sandbox]\non_denied='deny'\n[tools.bash]\nshell='sh'\nprefer_builtin=false\ndeny_patterns=['guard_probe']\n[tools.job]\nenabled=false").await;
+        let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+        let work = h.root.path().join("work");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(work.join("gate"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let permission = |permission| SessionSetPermissionParams {
+            session_id: parent.clone(),
+            permission,
+            clear_grants: true,
+        };
+        h.client
+            .call::<SessionSetPermission>(permission(SessionPermission::Yolo))
+            .await
+            .unwrap();
+        assert_eq!(
+            h.prompt(&parent, "启动混合批次").await.finish_reason,
+            suspended()
+        );
+        let child = agents(&h, &parent).await.remove(0);
+        let before = serde_json::to_string(&transcript_entries(&h, &parent).await).unwrap();
+        for state in ["outcome_unknown", "suspended", "not_dispatched"] {
+            assert!(
+                before.contains(&format!(r#""state":"{state}""#)),
+                "缺少恢复状态 {state}"
+            );
+        }
+        assert_eq!(fs::read(work.join("committed")).unwrap(), b"x");
+        assert_eq!(fs::read(work.join("unknown")).unwrap(), b"x");
+        assert!(!work.join("nested").exists() && !work.join("native").exists());
+        fs::remove_file(work.join("gate")).unwrap();
+        let h = h.restart().await;
+        support::attach_control(&h.client, &parent).await;
+        h.client
+            .call::<SessionSetPermission>(permission(SessionPermission::Full))
+            .await
+            .unwrap();
+        ready.store(true, Ordering::SeqCst);
+        assert_eq!(retry_parent(&h, &parent).await.message.text(), "完成");
+        let children = agents(&h, &parent).await;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id, child.id);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(work.join("committed")).unwrap(), b"x");
+        assert_eq!(fs::read(work.join("unknown")).unwrap(), b"x");
+        assert!(!work.join("nested").exists() && !work.join("native").exists());
+        let requests = upstream.received_requests().await.unwrap();
+        let messages = requests
+            .iter()
+            .rev()
+            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
+            .find(|body| !is_subagent_request(body))
+            .unwrap()["messages"]
+            .to_string();
+        assert!(messages.contains("E_OUTCOME_UNKNOWN"));
+        assert!(messages.contains("E_SANDBOX_DENIED"));
+        assert_eq!(messages.contains("E_REPLAY_ACCESS"), protect_cached);
+        assert_eq!(messages.contains("HISTORY_PRIVATE"), !protect_cached);
+        eprintln!(
+            "收紧权限：保护旧结果={protect_cached}，已提交=1，未知=1，子代理=1，原生待执行=0，脚本待执行=0"
+        );
+        h.close().await;
+    }
+}
+
 #[tokio::test]
 async fn suspended_nested_delegation_resumes_entire_tree() {
     let upstream = MockServer::builder().start().await;
@@ -553,6 +845,7 @@ async fn parent_api_retry_resumes_only_suspended_children_after_restart() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -856,7 +1149,7 @@ async fn rate_limited_subagents_auto_recover_isolated_from_parent_and_escalate_o
 }
 
 /// 场景 2 端到端回归：
-/// - `/pause`（`session/pause`）优雅休眠运行中的子代理为 `UserPaused`；
+/// - `session/pause` 将运行中的子代理休眠为 `UserPaused`；
 /// - `Core::shutdown`（进程退出/重连）默认休眠运行中的子代理为 `ProcessHibernate`；
 /// - 强杀/断电（无终态记录的未完成 transcript）冷启动识别为 `CrashInterrupted`；
 /// - 已完成子代理的 `yield` 交付物与未消费 `AgentResult` 通知跨重启不丢失；
@@ -962,7 +1255,7 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
     let done_wait = wait_children(&h, &parent, Some(vec![done_child.clone()]), Some(5)).await;
     assert_eq!(done_wait.agents[0].status, AgentStatus::Completed);
 
-    // 2. `/pause` 休眠运行中的子代理。
+    // 2. 通过会话休眠请求挂起运行中的子代理。
     let paused_child = spawn_child(&h, &parent, "PAUSED_TASK").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !paused_arrived.load(Ordering::SeqCst) {

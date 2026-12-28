@@ -293,6 +293,7 @@ pub(crate) async fn before_request(
     }
     let result = match result? {
         WaitOutcome::AllSuspended(_) => return Ok(Next::Suspended),
+        WaitOutcome::Cancelled(_) => return Ok(Next::Cancelled),
         WaitOutcome::Ready(result) => result,
     };
     if op.cancel.is_cancelled() {

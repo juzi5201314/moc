@@ -187,6 +187,7 @@ impl Session<'_> {
                 response: None,
                 user_input: None,
                 context_anchor: None,
+                recovery: None,
             };
             file.append(&entry, None).await?;
             parent = id;
@@ -320,6 +321,7 @@ impl Session<'_> {
             input: vec![InputPart::Text { text }],
             mode: (kind != Kind::Delivery).then_some(PromptMode::Ask),
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

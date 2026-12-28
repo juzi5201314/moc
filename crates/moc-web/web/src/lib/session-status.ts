@@ -139,7 +139,7 @@ export function swarmAlertKeyOf(swarm?: SessionSwarmStatus | null): string | und
     return `swarm:pending:${pulse?.members ?? 0}`;
   }
   if (interrupted > 0) {
-    return `swarm:interrupted:${interrupted}${swarm.paused ? ":paused" : ""}`;
+    return `swarm:interrupted:${interrupted}`;
   }
   if (swarm.paused) {
     return "swarm:paused";
@@ -377,11 +377,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
   const outcomeClassified =
     !isRunning && summary?.last_outcome ? classifyOutcome(summary.last_outcome, translate) : null;
-  const outcomeAtMs = Math.max(
-    summary?.last_outcome?.finished_at_ms ?? 0,
-    summary?.updated_at_ms ?? 0,
-    session.updated_at_ms ?? 0,
-  );
+  const outcomeAtMs =
+    summary?.last_outcome?.finished_at_ms ?? summary?.updated_at_ms ?? session.updated_at_ms ?? 0;
   const outcomeDismissed = isOutcomeDismissed(
     dismissedAlerts,
     summary?.last_outcome,

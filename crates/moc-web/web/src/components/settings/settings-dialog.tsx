@@ -23,6 +23,7 @@ import {
   ShieldIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  WaypointsIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -85,6 +86,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.general",
         icon: <Settings2Icon />,
         fields: byPath("general"),
+      },
+      {
+        id: "network",
+        label: "sd.network",
+        description: "sd.network_desc",
+        icon: <WaypointsIcon />,
+        fields: byPath("network"),
       },
       {
         id: "shortcuts",
@@ -242,6 +250,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   descKey: MsgKey;
   keywords: string;
 }[] = [
+  {
+    section: "network",
+    labelKey: "sd.network",
+    descKey: "sd.network_desc",
+    keywords: "proxy no_proxy http https socks5 socks5h wsl 系统代理 直连 网络",
+  },
   {
     section: "general",
     labelKey: "ss.theme",
@@ -639,7 +653,11 @@ export function SettingsDialog() {
   const [query, setQuery] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const { cwd, scope, doc, error, pending } = useActiveSettings(settings.open);
+  const network = section === "network" && !query;
+  const { cwd, scope, doc, error, pending } = useActiveSettings(
+    settings.open,
+    network ? "global" : undefined,
+  );
 
   // 分包晚于弹窗挂载时，补上正常打开时搜索框会获得的焦点。
   useLayoutEffect(() => {
@@ -850,7 +868,7 @@ export function SettingsDialog() {
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 lg:shrink-0">
             <SaveStatus />
-            {!local && <ScopeSwitch doc={doc} />}
+            {!local && !network && <ScopeSwitch doc={doc} />}
           </div>
         </header>
         <div

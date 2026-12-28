@@ -334,7 +334,10 @@ fn map_browser_err(err: BrowserError) -> ToolError {
 }
 
 fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
-    ctx.config.tools.browser.to_runtime_config(&ctx.config.home)
+    ctx.config
+        .tools
+        .browser
+        .to_runtime_config(&ctx.config.home, &ctx.core.config().network.browser)
 }
 
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {

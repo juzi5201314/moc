@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 /// M17：切会话收尾上一会话的本地状态，但保留会话级在飞记账。
 ///
 /// 不重置会让队列永久不派发（`prompt_running` 卡真）、状态栏显示上一会话的用量、
-/// Esc/Ctrl+C 走进「停止当前提示」分支。
+/// Esc 走进「停止当前提示」分支。
 #[test]
 fn switch_session_resets_local_prompt_state() {
     use super::{App, CtrlCPending};

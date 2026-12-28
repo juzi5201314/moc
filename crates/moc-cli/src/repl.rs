@@ -74,6 +74,21 @@ async fn run_inner(
         return Ok(());
     }
     let core = Core::new(config).context(t!("cli.repl.core_init_failed").to_string())?;
+    // 每个 CLI 进程只启动一个内核。平台辅助命令没有会话上下文，启动时再取最新全局策略。
+    let weak = Arc::downgrade(&core);
+    use moc_shared::shell::ChildKind;
+    ChildKind::register(move |kind, command| {
+        if let Some(core) = weak.upgrade() {
+            let config = core.config_snapshot();
+            let route = match kind {
+                ChildKind::Helper => &config.network.default,
+                ChildKind::Git => &config.network.git,
+                ChildKind::Browser => &config.network.browser,
+                ChildKind::Shell => &config.network.bash,
+            };
+            route.apply(command);
+        }
+    });
     core.start_pricing_sync();
     // 配置语言生效：覆盖进程入口的 auto 探测，core 与前端产出的用户面消息随配置语言走。
     moc_core::i18n::init(&core.language());

@@ -351,6 +351,34 @@ pub fn send_prompt_with_plan_and_grill(
     grill: Option<moc_protocol::GrillIntensity>,
     events: UnboundedSender<AppEvent>,
 ) {
+    send_prompt_with_options(
+        client, session_id, parts, mode, enter_plan, false, grill, events,
+    );
+}
+
+pub fn send_prompt_with_goal(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    events: UnboundedSender<AppEvent>,
+) {
+    send_prompt_with_options(client, session_id, parts, None, false, true, None, events);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "集中构造 session/prompt 参数，避免为 enter_plan/enter_goal/grill 组合再造多层包装"
+)]
+fn send_prompt_with_options(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    mode: Option<PromptMode>,
+    enter_plan: bool,
+    enter_goal: bool,
+    grill: Option<moc_protocol::GrillIntensity>,
+    events: UnboundedSender<AppEvent>,
+) {
     let client = client.clone();
     moc_shared::task::spawn(async move {
         let result = client
@@ -359,6 +387,7 @@ pub fn send_prompt_with_plan_and_grill(
                 input: parts,
                 mode,
                 enter_plan,
+                enter_goal,
                 grill,
                 agent_message: None,
                 goal_round: None,

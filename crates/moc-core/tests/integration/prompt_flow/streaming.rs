@@ -1,4 +1,209 @@
 use super::*;
+use crate::support::recovery::{self, Stage, assert_finished, single_turn};
+
+#[tokio::test]
+async fn single_turn_signature_repair_is_independent_of_failure_stage() {
+    for stage in Stage::ALL {
+        let upstream = MockServer::builder().start().await;
+        let h = Harness::new(
+            &upstream.uri(),
+            "openai_responses",
+            "[compaction]\nenabled=false",
+        )
+        .await;
+        let id = recovery::seed(&h, &upstream).await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body = String::from_utf8_lossy(&request.body);
+                if body.contains("old-signature") {
+                    return stage.invalid_signature();
+                }
+                let done = serde_json::json!({"type":"response.completed", "response":{"status":"completed",
+                    "output":[{"type":"message","content":[{"type":"output_text","text":"签名已修复"}]}]}});
+                ResponseTemplate::new(200).set_body_raw(format!("data: {done}\n\n"), "text/event-stream")
+            })
+            .mount(&upstream)
+            .await;
+        let result = h
+            .client
+            .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+            .await
+            .unwrap();
+        recovery::assert_recovered(&h, stage, &result).await;
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(result.finish_reason, moc_llm::FinishReason::Stop);
+        assert_eq!(result.message.text(), "签名已修复");
+        assert_eq!(requests.len(), 2);
+        assert!(String::from_utf8_lossy(&requests[0].body).contains("old-signature"));
+        let body = String::from_utf8_lossy(&requests[1].body);
+        assert!(!body.contains("old-signature"));
+        assert!(body.contains("已记录"));
+        assert!(!body.contains("失败草稿"));
+        assert_eq!(body.matches("继续实现").count(), 1);
+        let stripped = support::transcript_entries(&h, &id)
+            .await
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    moc_core::session::entries::Entry::ReasoningBoundary { .. }
+                )
+            })
+            .count();
+        assert_eq!(stripped, 1);
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn invalid_signature_requires_a_replayed_block_and_can_only_be_repaired_once() {
+    for echo in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let config = if echo {
+            ""
+        } else {
+            "[providers.test.models.gpt-test.compat]\necho_reasoning='never'"
+        };
+        let h = Harness::new(&upstream.uri(), "openai_responses", config).await;
+        let id = recovery::seed(&h, &upstream).await;
+        Mock::given(method("POST"))
+            .respond_with(Stage::Terminal.invalid_signature())
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&upstream)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(Stage::Http.invalid_signature())
+            .mount(&upstream)
+            .await;
+        let error = h
+            .client
+            .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("invalid thinking signature"),
+            "{error}"
+        );
+        let failure = recovery::failure(&h, &id).await;
+        let requests = upstream.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1 + usize::from(echo));
+        assert_eq!(failure.http_status, echo.then_some(400));
+        assert!(!String::from_utf8_lossy(&requests.last().unwrap().body).contains("old-signature"));
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn single_turn_redirect_and_incomplete_stream_only_commit_the_accepted_tool_batch() {
+    use serde_json::json;
+    let upstream = MockServer::builder().start().await;
+    let extra = format!(
+        "[providers.limited]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n\
+         retry={{max_attempts=2,initial_backoff_secs=0.001,jitter=false}}\n\
+         [providers.limited.models.gpt-test]\ncontext_window=1000000\n[compaction]\nenabled=false",
+        upstream.uri()
+    );
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "limited/gpt-test:off",
+        "none",
+        &extra,
+    )
+    .await;
+    std::fs::write(h.root.path().join("work/accepted.txt"), "已执行").unwrap();
+    let repeated = json!({"choices":[{"delta":{
+        "reasoning_content":"反复检查现有情况，然后再次确认当前结果。".repeat(150)
+    }}]});
+    // 没有协议终态，工具参数即使已经完整也只是预览。由 stream.finish() 判定失败。
+    let incomplete = json!({"choices":[{"delta":{"content":"失败草稿", "tool_calls":[{
+        "index":0, "id":"discarded", "type":"function", "function":{"name":"read", "arguments":"{}"}
+    }]}}], "usage":{"prompt_tokens":12,"completion_tokens":3}});
+    support::mount_tool_rounds(
+        &upstream,
+        [
+            format!("data: {repeated}\n\n"),
+            format!("data: {incomplete}\n\n"),
+            support::tool_stream(vec![("accepted", "read", json!({"path":"accepted.txt"}))]),
+        ],
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let result = h
+        .client
+        .call::<SessionPrompt>(single_turn(&id, "读取文件"))
+        .await
+        .unwrap();
+    assert_eq!(result.finish_reason, moc_llm::FinishReason::MaxTurns);
+    assert_eq!(
+        (result.usage.input_tokens, result.usage.output_tokens),
+        (12, 3)
+    );
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        let body = String::from_utf8_lossy(&request.body);
+        assert_eq!(body.matches("thinking_loop").count(), 1);
+        assert_eq!(body.matches("读取文件").count(), 1);
+        assert!(!body.contains("失败草稿"));
+    }
+    let events = h.updates.lock().clone();
+    assert_finished(&events, &result);
+    let dispatched: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionUpdate::ToolStarted { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dispatched, ["accepted"]);
+    let loaded = h.load(&id).await;
+    assert_eq!(
+        loaded
+            .entries
+            .iter()
+            .filter(|e| e.message.role == moc_llm::Role::User)
+            .count(),
+        1
+    );
+    let replies: Vec<_> = loaded
+        .entries
+        .iter()
+        .filter(|e| e.message.role == moc_llm::Role::Assistant)
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].message, result.message);
+    let results = support::tool_result_texts(&loaded);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].contains("已执行"));
+    assert_eq!(
+        loaded.entries.last().unwrap().finish_reason,
+        Some(moc_llm::FinishReason::MaxTurns)
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn actual_length_uses_its_own_continuation_limit() {
+    let upstream = MockServer::builder().start().await;
+    let truncated = text_stream("未完").replace("\"stop\"", "\"length\"");
+    support::mount_tool_rounds(&upstream, [truncated.clone(), truncated]).await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[limits]\nmax_length_continues=1",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let result = h.prompt(&id, "继续").await;
+    assert_eq!(result.finish_reason, moc_llm::FinishReason::Length);
+    assert_finished(&h.updates.lock(), &result);
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(String::from_utf8_lossy(&requests[1].body).contains("Continue from the cut"));
+    h.close().await;
+}
 
 #[tokio::test]
 async fn next_request_retry_follows_committed_text_and_tool_execution() {
@@ -45,6 +250,7 @@ async fn next_request_retry_follows_committed_text_and_tool_execution() {
                 }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -102,6 +308,7 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
                 }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -231,6 +438,7 @@ async fn authentication_failure_finishes_prompt_and_allows_recovery() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -343,6 +551,7 @@ async fn tool_preview_arrives_before_response_finishes() {
                 }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -486,6 +695,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

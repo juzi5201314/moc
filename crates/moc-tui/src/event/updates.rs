@@ -998,6 +998,21 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 .join(" | ");
             app.set_warning(detail);
         }
+        SessionUpdate::DegradationNotice { notice, .. } => {
+            if notice.dismissed {
+                app.dismiss_degradation_note(&notice.wave_id);
+            } else {
+                let text = crate::transcript_restore::format_degradation_note(&notice);
+                app.upsert_degradation_note(&notice.wave_id, text);
+                app.set_warning(
+                    t!("tui.event.degradation_warn", summary = notice.summary.as_str())
+                        .into_owned(),
+                );
+            }
+        }
+        SessionUpdate::DegradationDismissed { wave_id } => {
+            app.dismiss_degradation_note(&wave_id);
+        }
         SessionUpdate::Error {
             message, retryable, ..
         } => {

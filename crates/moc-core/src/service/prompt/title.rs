@@ -2355,12 +2355,14 @@ mod tests {
                     swarm_wake: None,
                     response: None,
                     compaction: None,
+                    degradation: None,
                     finish_reason: None,
                     failure: None,
                     error: None,
                 }),
                 user_input: Some(UserInput::Manual),
                 context_anchor: None,
+                recovery: None,
             })
             .collect();
         let (local_title, history) = collect_history(&entries).expect("超长历史应采样而非报错");

@@ -18,6 +18,7 @@ import {
   type SessionSubscriptionLaggedParams,
   type SessionUpdateParams,
   type SkillsCompactSnapshot,
+  type WebSessionMetaDocument,
   type WebStateDocument,
 } from "./types";
 
@@ -48,6 +49,7 @@ type NotificationMap = {
   "skills/progress": SkillsCompactSnapshot;
   "skills/changed": EmptyParams;
   "web/state_updated": WebStateDocument;
+  "web/session_meta_updated": WebSessionMetaDocument;
   "mcp/status_updated": McpStatusSnapshot;
   "pricing/updated": PricingCatalogStatus;
 };

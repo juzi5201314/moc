@@ -139,7 +139,7 @@ settings_title = { zh = "Swarm", en = "Swarm" }
 send = { zh = "Send message", en = "Send message" }
 queue = { zh = "Queue message", en = "Queue message" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 help = { zh = "Shortcuts", en = "Shortcuts" }
 thinking = { zh = "Cycle Thinking Detail", en = "Cycle Thinking Detail" }
 tools = { zh = "Cycle Tool Detail", en = "Cycle Tool Detail" }
@@ -198,6 +198,7 @@ empty_models = { zh = "暂无可用模型，请先到 Providers 页添加，或�
 empty_providers = { zh = "尚未配置任何 provider。", en = "No providers configured yet." }
 empty_mcp = { zh = "尚未配置任何 MCP 服务，按 A 添加。", en = "No MCP servers yet; press A to add one." }
 empty_plugins = { zh = "当前没有可配置的插件项。", en = "No configurable plugin settings." }
+network_global = { zh = "网络设置对所有项目生效。按 s 切换到 Global 后编辑。", en = "Network settings apply to all projects. Press s to edit them in Global." }
 empty_page = { zh = "当前页面暂无可配置项。", en = "Nothing configurable on this tab yet." }
 model_id_prefix = { zh = "Model ID: ", en = "Model ID: " }
 model_id_hint = { zh = "输入模型 ID（可包含 /）", en = "Enter a model ID (may contain /)" }
@@ -464,9 +465,6 @@ perm_cleared = { zh = "已清空当前会话的沙盒授权。", en = "Cleared s
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
 yolo_save_failed = { zh = "当前权限已切换，无法保存 YOLO 偏好：%{err}", en = "Permission changed, but the YOLO preference could not be saved: %{err}" }
 sessions_failed_fmt = { zh = "加载会话列表失败：%{err}", en = "Failed to load session list: %{err}" }
-paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
-nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
-pause_failed_fmt = { zh = "暂停会话失败：%{err}", en = "Failed to pause session: %{err}" }
 
 [tui.hint]
 apply = { zh = "Apply", en = "Apply" }
@@ -775,7 +773,6 @@ new.desc = { zh = "新建会话（支持 --worktree [base]）", en = "Start a ne
 worktree.desc = { zh = "管理受管 Git Worktree：查看占用、回收或清理工作树", en = "Manage Git worktrees: inspect disk usage, clean, or remove" }
 fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
-pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
@@ -917,6 +914,7 @@ vertex_hint = { zh = "输入 project/location，例如 my-project/global 或 my-
 vertex_invalid = { zh = "请按 project/location 格式填写，两侧均须非空且无空白或斜杠。", en = "Use project/location format with non-empty segments and no whitespace or extra slashes." }
 title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
 title_lang_custom_invalid = { zh = "语言须为非空单行，不含控制字符。", en = "Language must be a non-empty single line without control characters." }
+proxy_hint = { zh = "输入不含凭据的代理 URL，如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080", en = "Enter a proxy URL without credentials, e.g. http://127.0.0.1:7890 or socks5h://127.0.0.1:1080" }
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
@@ -1110,7 +1108,7 @@ queue = { zh = "Queue message", en = "Queue message" }
 send_queue = { zh = "Send message · queue while running", en = "Send message · queue while running" }
 send_active = { zh = "Steer / interrupt while running", en = "Steer / interrupt while running" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 focus = { zh = "Switch focus", en = "Switch focus" }
 clear = { zh = "Clear input", en = "Clear input" }
 line_start = { zh = "Line start", en = "Line start" }
@@ -1320,6 +1318,8 @@ job_no_exit_code = { zh = "（无退出码）", en = " (no exit code)" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
 incomplete_error = { zh = "任务因错误中断", en = "Task stopped due to an error" }
+degradation_note = { zh = "疑似上游路由异常或模型降智（实验性）：%{summary}", en = "Suspected upstream routing anomaly or model degradation (experimental): %{summary}" }
+degradation_warn = { zh = "疑似降智：%{summary}", en = "Suspected degradation: %{summary}" }
 failure_cat_transport = { zh = "网络传输错误", en = "Transport error" }
 failure_cat_api = { zh = "上游 API 错误", en = "Upstream API error" }
 failure_cat_stream = { zh = "响应流中断或异常", en = "Stream interrupted or invalid" }
@@ -1360,7 +1360,6 @@ subagent_op_failed_fmt = { zh = "子代理操作失败：%{err}", en = "Subagent
 other_process = { zh = "另一个 moc 进程", en = "another moc process" }
 locked_readonly_fmt = { zh = "该会话正被 %{holder} 占用，已按只读模式打开。", en = "Session is held by %{holder}; opened read-only." }
 no_subagents = { zh = "当前没有子代理。", en = "No subagents." }
-stopping_quit = { zh = "正在停止… 再次按 Ctrl+C 退出", en = "Stopping… press Ctrl+C again to quit" }
 ctrl_c_clear = { zh = "再次按 Ctrl+C 清空输入", en = "Press Ctrl+C again to clear input" }
 ctrl_c_quit = { zh = "再次按 Ctrl+C 退出", en = "Press Ctrl+C again to quit" }
 esc_clear = { zh = "再次按 Esc 清空输入", en = "Press Esc again to clear input" }

@@ -233,6 +233,7 @@ impl SessionTable {
                 message,
                 bash,
                 agent,
+                goal_round,
                 ..
             }) = state.entries[target].message_entry()
             else {
@@ -240,7 +241,11 @@ impl SessionTable {
                     t!("core.err.rewind_not_message").into_owned(),
                 ));
             };
-            let mut end = if message.role == Role::User && bash.is_none() && agent.is_none() {
+            let mut end = if message.role == Role::User
+                && bash.is_none()
+                && agent.is_none()
+                && goal_round.is_none()
+            {
                 target
             } else {
                 target + 1

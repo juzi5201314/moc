@@ -88,10 +88,8 @@ impl App {
             self.set_notice(t!("tui.event.clm_notice").into_owned());
         }
         self.tool_indices.clear();
-        // 批次暂存只服务于当前视图的流：转写里已有批次归属的完整形态，
-        // 换会话后旧批次表中的调用无对应块可续，清空避免被补建逻辑误用。
-        self.tool_batches.clear();
         self.seen_user_entries.clear();
+        self.degradation_notes.clear();
         for (index, entry) in self.blocks.iter().enumerate() {
             if let Block::Tool(tool) = &entry.block {
                 self.tool_indices.insert(tool.id.clone(), index);
@@ -122,6 +120,8 @@ impl App {
         self.thinking_started_at = None;
         self.thinking_has_block = false;
         self.generation_start = None;
+        self.replaying_tools = false;
+        self.tool_batches.clear();
         self.prompt_started_at = None;
         self.cancel_requested = false;
         self.ctrl_c_pending = None;

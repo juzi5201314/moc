@@ -42,6 +42,7 @@ pub const TABS: &[&str] = &[
     "mcp",
     "ui",
     "plugins",
+    "network",
 ];
 
 /// 编译期查找指定选项卡在 [`TABS`] 中的索引，避免顺序调整时硬编码下标漂移。
@@ -83,6 +84,7 @@ fn tab_of(path: &[String]) -> &'static str {
         Some("skills") => "skills",
         Some("mcp") => "mcp",
         Some("plugins") => "plugins",
+        Some("network") => "network",
         // 界面语言与 TUI 偏好同属「UI」页（Web 放在 General 的 Theme 下方）。
         Some("tui" | "language") => "ui",
         _ => "session",
@@ -107,6 +109,7 @@ pub(super) fn tab_title(tab: &str) -> &str {
         "mcp" => "MCP",
         "ui" => "UI",
         "plugins" => "Plugins",
+        "network" => "Network",
         other => other,
     }
 }

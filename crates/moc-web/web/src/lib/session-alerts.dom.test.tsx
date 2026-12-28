@@ -149,7 +149,7 @@ it("失败提醒在前台查看后消失，同一终态不重现，新失败仍�
   act(() => document.dispatchEvent(new Event("visibilitychange")));
   expect(document.title).toBe("部署任务 — moc");
   expect(link.getAttribute("href")).toBe("/favicon.svg");
-  expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toContain("op-1");
+  expect(useSessionMeta.getState().dismissedAlerts[alertSession.id]?.outcome).toContain("op-1");
   expect(useSessions.getState().statuses[alertSession.id]?.last_outcome).toEqual(
     failure.last_outcome,
   );

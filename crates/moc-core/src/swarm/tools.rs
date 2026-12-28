@@ -1,5 +1,7 @@
 //! 原生与 PTC 共用的工具。参数面按身份裁剪；执行时再读取已提交身份，拒绝跨分支或迟到调用。
 
+use std::collections::HashSet;
+
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
 use moc_protocol::methods::{SwarmKind, SwarmMessagesParams, SwarmPhase};
@@ -63,7 +65,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add creates a worker for an independent parallel slice or an unblocked distinct domain, kind, or role (do not pre-add workers blocked on earlier steps, and do not repurpose finished workers for unrelated domains/kinds); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model/resume/channel manage members and channels."
+                "Manage this swarm. add creates a worker for an independent parallel slice or an unblocked distinct domain, kind, or role (do not pre-add workers blocked on earlier steps, and do not repurpose finished workers for unrelated domains/kinds); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and omit model unless the user explicitly requested a model:// selector (any non-default model not explicitly given as model:// in the user's latest message is held for user confirmation). title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model proposes or applies a user-requested model change (never use it to work around upstream failures); resume is for explicit user recovery requests (kernel handles automatic retries); channel manages channels."
             }
             "post_message" => {
                 "Post to the board for same-role follow-ups, handoffs, and decisions. Address @name, @group, @#channel or @all; cite #seq inline."
@@ -118,7 +120,7 @@ impl Tool for BoardTool {
                     "acceptance": str_prop("Optional acceptance check when not already clear in task (omit when redundant)."),
                     "channels": strs_prop("Optional non-main channels to subscribe on add (array of names; first is home channel; do not use `channel`)."),
                     "fork": str_prop("Optional existing member name (or coordinator) whose conversation history to copy."),
-                    "model": str_prop("Exact model selector from action=models (strip any model:// prefix), or 'inherit'/'coordinator'. On add: omit to follow preferences, pass 'inherit'/'coordinator' to force the coordinator's model over preferences. On model: 'inherit' resets to preferences, 'coordinator' pins the coordinator's model."),
+                    "model": str_prop("Exact model selector from action=models (strip any model:// prefix), or 'inherit'/'coordinator'. Omit on add to follow preferences. Any model that differs from config preferences or the member's current model is applied directly ONLY when explicitly present as model://... in the user's latest direct message; otherwise it is held in proposed_model for explicit user confirmation. Never switch models to work around upstream errors."),
                     "channel": str_prop("Non-main channel name for action=channel."),
                     "op": {
                         "type": "string",
@@ -272,6 +274,88 @@ pub(super) async fn screenshot(
         return Err(invalid("Invalid screenshot artifact."));
     }
     Ok(dir.join(name))
+}
+
+/// 从根会话 transcript 提取触发当前轮次的最近一条真实用户输入；
+/// 若最近一轮是 `swarm_wake` / `agent` / `goal_round` 自动唤醒，则返回 `None`。
+fn latest_direct_user_text(state: &crate::session::state::SessionState) -> Option<String> {
+    let entry = state.transcript.iter().rev().find(|entry| {
+        entry.message.role == moc_llm::Role::User
+            && entry.reminder.is_none()
+            && entry.job_notice.is_none()
+            && entry.bash.is_none()
+            && entry.agent_result.is_none()
+    })?;
+    if entry.swarm_wake.is_some() || entry.agent.is_some() || entry.goal_round.is_some() {
+        return None;
+    }
+    Some(entry.message.text())
+}
+
+/// 从用户原话中提取全部显式 `model://<selector>` 令牌并按当前配置解析为规范选择器集合。
+pub(super) fn extract_explicit_user_models(
+    text: &str,
+    config: &crate::ResolvedConfig,
+) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut rest = text;
+    let mut offset = 0usize;
+    while let Some(pos) = rest.find("model://") {
+        let abs = offset + pos;
+        let preceded_by_ident = text[..abs]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-' | '.'));
+        let after = &rest[pos + "model://".len()..];
+        if !preceded_by_ident {
+            let end = after
+                .find(|ch: char| {
+                    ch.is_whitespace()
+                        || matches!(
+                            ch,
+                            '(' | ')'
+                                | '['
+                                | ']'
+                                | '{'
+                                | '}'
+                                | '<'
+                                | '>'
+                                | '"'
+                                | '\''
+                                | '`'
+                                | ','
+                                | ';'
+                                | '!'
+                                | '?'
+                                | '。'
+                                | '，'
+                                | '；'
+                                | '、'
+                                | '（'
+                                | '）'
+                                | '【'
+                                | '】'
+                                | '！'
+                                | '？'
+                                | '“'
+                                | '”'
+                                | '‘'
+                                | '’'
+                        )
+                })
+                .unwrap_or(after.len());
+            let token = after[..end].trim_end_matches(['.', ':']);
+            if !token.is_empty()
+                && let Ok(selector) = super::roster::resolve(config, token)
+            {
+                out.insert(selector);
+            }
+        }
+        let advance = pos + "model://".len();
+        rest = &rest[advance..];
+        offset += advance;
+    }
+    out
 }
 
 async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, CoreError> {
@@ -485,25 +569,46 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             }
             "add" => {
                 let a = parse_assignment(&args)?;
+                let explicit_user_models = if actor == COORDINATOR && ctx.user_initiated {
+                    let state = tx.record.state.lock().await;
+                    latest_direct_user_text(&state)
+                        .map(|text| extract_explicit_user_models(&text, &ctx.config))
+                        .unwrap_or_default()
+                } else {
+                    HashSet::new()
+                };
                 let resumable_stopped = if phase == SwarmPhase::Planning {
                     Vec::new()
                 } else {
                     tx.state
                         .resumable_stopped_for_add(&actor, &a.group, &a.writes)
                 };
-                tx.state.add(&actor, a, &ctx.config)?;
+                let pending_confirm =
+                    tx.state
+                        .add_with_user_models(&actor, a, &ctx.config, &explicit_user_models)?;
                 if phase == SwarmPhase::Planning {
                     tx.state.view.summary.version += 1;
                 } else {
                     tx.launch(None).await?;
                 }
                 let mut status = tx.status(offset, limit);
+                let mut hints = Vec::new();
+                if !pending_confirm.is_empty() {
+                    status["pending_model_confirmation"] = json!(pending_confirm);
+                    hints.push(format!(
+                        "Requested non-default model for ({}) was not explicitly specified via model:// in the user's latest message; parked in proposed_model awaiting user confirmation before launch.",
+                        pending_confirm.join(", ")
+                    ));
+                }
                 if !resumable_stopped.is_empty() {
                     status["resumable_stopped"] = json!(resumable_stopped);
-                    status["hint"] = json!(format!(
+                    hints.push(format!(
                         "Failed/suspended worker(s) ({}) remain active and resumable; call swarm(action=\"kill\", name=...) for any replaced worker to prevent accidental resume and workspace conflicts.",
                         resumable_stopped.join(", ")
                     ));
+                }
+                if !hints.is_empty() {
+                    status["hint"] = json!(hints.join(" "));
                 }
                 status
             }
@@ -536,6 +641,9 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             }
             "kill" => {
                 let (ids, orphaned_helpers) = tx.state.kill_with_orphans(&actor, &name)?;
+                for id in &ids {
+                    tx.store.recovering.remove(id);
+                }
                 stop = ids;
                 tx.state.view.summary.version += 1;
                 tx.control_post(&actor, format!("kill {name}"));
@@ -551,22 +659,42 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_lowercase);
-                let resumed = tx.resume_members(target.as_deref()).await?;
+                let resumed = tx
+                    .resume_members(target.as_deref(), ctx.user_initiated)
+                    .await?;
                 tx.state.view.summary.version += 1;
                 tx.control_post(&actor, format!("resume {}", resumed.join(", ")));
                 json!({"resumed": resumed})
             }
             "model" => {
                 tx.state.allowed(&actor, &name, true)?;
-                tx.state.select(
+                let explicit_user_models = if actor == COORDINATOR && ctx.user_initiated {
+                    let state = tx.record.state.lock().await;
+                    latest_direct_user_text(&state)
+                        .map(|text| extract_explicit_user_models(&text, &ctx.config))
+                        .unwrap_or_default()
+                } else {
+                    HashSet::new()
+                };
+                let proposed = tx.state.select_with_auth(
                     &ctx.config,
                     &name,
                     string("model")?,
-                    !ctx.config.swarm.require_approval,
+                    false,
+                    &explicit_user_models,
                 )?;
-                tx.switch_idle(&name).await?;
+                if !proposed {
+                    tx.switch_idle(&name).await?;
+                }
                 tx.state.view.summary.version += 1;
-                json!(tx.state.member(&name)?)
+                let mut member = json!(tx.state.member(&name)?);
+                if proposed {
+                    member["pending_model_confirmation"] = json!(true);
+                    member["hint"] = json!(
+                        "Model change was not explicitly specified via model:// in the user's latest message; parked in proposed_model for explicit user confirmation. Do not switch models to work around errors."
+                    );
+                }
+                member
             }
             _ => return Err(stale()),
         },

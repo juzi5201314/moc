@@ -40,6 +40,21 @@ main() (
     esac
     mkdir -p "$install_dir"
     install_dir=$(cd "$install_dir" && pwd)
+    # 强杀不会触发 EXIT。新目录带上安装进程 PID，旧版只有八位随机后缀。
+    local owner_pid="${BASHPID:-$$}" stale pid mtime cutoff
+    cutoff=$(( $(date +%s) - 86400 ))
+    for stale in "$install_dir"/.moc-install.*; do
+        [[ -d "$stale" && ! -L "$stale" ]] || continue
+        [[ ${stale##*/} =~ ^\.moc-install\.(([1-9][0-9]{0,9})\.)?[a-zA-Z0-9]{8}$ ]] || continue
+        pid=${BASH_REMATCH[2]:-}
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then continue; fi
+        mtime=$(stat -c %Y "$stale" 2>/dev/null || stat -f %m "$stale" 2>/dev/null) || continue
+        [[ "$mtime" =~ ^[0-9]+$ ]] && (( mtime < cutoff )) || continue
+        # 不递归删除历史目录中的未知文件或链接。
+        [[ ! -L "$stale/moc" && ! -L "$stale/checksum" ]] || continue
+        rm -f -- "$stale/moc" "$stale/checksum" 2>/dev/null || continue
+        rmdir -- "$stale" 2>/dev/null || true
+    done
     if [[ "$channel" == stable && -z "$requested" && -x "$install_dir/moc" ]]; then
         "$install_dir/moc" update
         exit $?
@@ -137,7 +152,7 @@ PY
         printf '无效的版本：%s\n' "$tag" >&2; exit 1;
     }
     local tmp asset expected checksum_name actual version_output
-    tmp=$(mktemp -d "$install_dir/.moc-install.XXXXXXXX")
+    tmp=$(mktemp -d "$install_dir/.moc-install.$owner_pid.XXXXXXXX")
     trap 'rm -rf -- "$tmp"' EXIT
     asset="moc-$tag-$platform"
     printf '正在下载 %s（%s）\n' "$tag" "$platform"

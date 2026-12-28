@@ -155,6 +155,8 @@ const ENTRY_VARIANTS: &[&str] = &[
     "fusion_handoff",
     "session_suspend",
     "worktree_change",
+    "degradation_notice",
+    "degradation_dismiss",
 ];
 
 #[inline(never)]
@@ -233,6 +235,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         "message" => {
             let message = take_required(&mut map, "message")?;
             let tool = take_default(&mut map, "tool")?;
+            let recovery = take_default(&mut map, "recovery")?;
             let finish_reason = take_default(&mut map, "finish_reason")?;
             let failure = take_default(&mut map, "failure")?;
             let bash = take_default(&mut map, "bash")?;
@@ -253,6 +256,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "at_ms",
                     "message",
                     "tool",
+                    "recovery",
                     "finish_reason",
                     "failure",
                     "bash",
@@ -273,6 +277,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 at_ms,
                 message,
                 tool,
+                recovery,
                 finish_reason,
                 failure,
                 bash,
@@ -708,6 +713,26 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 terminated_jobs,
             })
         }
+        "degradation_notice" => {
+            let notice = take_required(&mut map, "notice")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "notice"])?;
+            Ok(Entry::DegradationNotice {
+                id,
+                parent_id,
+                at_ms,
+                notice,
+            })
+        }
+        "degradation_dismiss" => {
+            let wave_id = take_required(&mut map, "wave_id")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "wave_id"])?;
+            Ok(Entry::DegradationDismiss {
+                id,
+                parent_id,
+                at_ms,
+                wave_id,
+            })
+        }
         _ => unreachable!("tag 已在入口校验"),
     }
 }
@@ -715,7 +740,10 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::entries::{FusionHandoffState, PersistedEngine};
+    use crate::session::entries::{
+        EntryPayload, FusionHandoffState, PersistedEngine, ToolRecovery,
+    };
+    use moc_protocol::methods::{ToolExecution, ToolStatus};
 
     #[test]
     fn entry_aliases_defaults_and_deny_unknown_fields() {
@@ -778,5 +806,38 @@ mod tests {
             serde_json::from_str::<PtcStateChange>(r#"{"action":"delete","key":"k","extra":1}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn tool_recovery_metadata_round_trips_and_old_messages_default_to_none() {
+        let entry = Entry::from_payload(
+            EntryPayload::ToolMessage {
+                message: moc_llm::Message::tool_result("call_1", "unknown", true),
+                tool: ToolExecution {
+                    tool_call_id: "call_1".into(),
+                    status: ToolStatus::Cancelled,
+                    duration_ms: None,
+                    diff: None,
+                    display: None,
+                },
+                finish_reason: None,
+                recovery: Some(ToolRecovery::OutcomeUnknown),
+            },
+            "parent".into(),
+            1,
+        );
+        let mut value = serde_json::to_value(&entry).unwrap();
+        assert!(matches!(
+            serde_json::from_value::<Entry>(value.clone()).unwrap(),
+            Entry::Message {
+                recovery: Some(ToolRecovery::OutcomeUnknown),
+                ..
+            }
+        ));
+        value.as_object_mut().unwrap().remove("recovery");
+        assert!(matches!(
+            serde_json::from_value::<Entry>(value).unwrap(),
+            Entry::Message { recovery: None, .. }
+        ));
     }
 }

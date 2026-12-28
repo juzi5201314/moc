@@ -11,6 +11,8 @@ import type { ThreadWindowMemory } from "@/store/thread-scroll";
 
 /** 左外槽宽度达到该阈值时常驻扁横线（left 12px + 激活线 18px + 14px 呼吸缝）；低于该值自动切为左侧热区悬停显现。 */
 const TIGHT_GUTTER_PX = 44;
+/** 仅一条用户消息时，滚动区超出视口达到该阈值即显示刻度轨，方便一键跳回消息开头。 */
+const SINGLE_TURN_OVERFLOW_PX = 24;
 /** 超过该轮数时收紧点击热区高度并启用内轨滚动与上下渐隐。 */
 const DENSE_THRESHOLD = 14;
 /** 视口顶缘下探偏移：定位「当前正在阅读哪一轮」。 */
@@ -44,6 +46,7 @@ export const TurnRail = memo(function TurnRail({
   const closeTimerRef = useRef<number | null>(null);
   const wasCardOpenRef = useRef(false);
   const [tight, setTight] = useState(false);
+  const [scrollable, setScrollable] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(() => Math.max(0, items.length - 1));
   const [hoveredIndex, setHoveredIndex] = useState(-1);
@@ -79,21 +82,34 @@ export const TurnRail = memo(function TurnRail({
 
   useEffect(() => cancelClose, [cancelClose]);
 
-  const enabled = items.length > 1;
+  const hasItems = items.length > 0;
+  const needOverflowCheck = items.length === 1;
+  const enabled = items.length > 1 || (needOverflowCheck && scrollable);
 
-  // 监测左外槽留白宽度，自动在「常驻」与「悬停覆盖」之间切换。
+  // 监测左外槽留白宽度，自动在「常驻」与「悬停覆盖」之间切换；
+  // 仅一条用户消息时同步监测是否超出一屏，避免短单轮会话出现孤立刻度线，长回复仍可一键回到开头。
   useLayoutEffect(() => {
-    if (!enabled) return;
+    if (!hasItems) {
+      setScrollable(false);
+      return;
+    }
     const scroller = scrollElement();
     const content = contentElement();
     if (!scroller || !content) return;
     const measure = () => {
       if (scroller.clientWidth === 0 && content.clientWidth === 0) {
         setTight(false);
+        if (needOverflowCheck) setScrollable(false);
         return;
       }
       const gutter = content.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
       setTight(gutter < TIGHT_GUTTER_PX);
+      if (needOverflowCheck) {
+        setScrollable(
+          scroller.clientHeight > 0 &&
+            scroller.scrollHeight - scroller.clientHeight > SINGLE_TURN_OVERFLOW_PX,
+        );
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -101,7 +117,7 @@ export const TurnRail = memo(function TurnRail({
     observer.observe(scroller);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [enabled, scrollElement, contentElement]);
+  }, [hasItems, needOverflowCheck, scrollElement, contentElement]);
 
   // 随主滚动区同步当前所处的用户消息轮。
   useEffect(() => {
@@ -249,6 +265,10 @@ export const TurnRail = memo(function TurnRail({
     },
     [dismissHover, onJump],
   );
+
+  useEffect(() => {
+    if (!enabled) dismissHover();
+  }, [enabled, dismissHover]);
 
   if (!enabled) return null;
 

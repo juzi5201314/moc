@@ -8,7 +8,6 @@ use super::completion::handle_completion_mouse;
 use super::context::handle_context_content_mouse;
 use super::context::open_context;
 use super::keyboard::handle_key;
-use super::keyboard::request_stop;
 use super::legend::handle_legend_menu_mouse;
 use super::modal_key::handle_modal_key;
 use super::plan::handle_plan_mouse;
@@ -256,13 +255,11 @@ pub(super) fn handle_mouse_with_connection(
             app.open_permission_menu();
             return;
         }
-        // 输入框图例左端：运行中是「停止」（有输入时是「排队」），空闲是「快捷键」，点中与对应按键同义。
+        // 图例仅提供排队和快捷键帮助，停止提示不响应点击。
         if app.legend_tip_area.contains(position.into()) {
             if crate::render::queue_legend(app).is_some() {
                 crate::queue::submit(app, connection, true);
-            } else if app.prompt_running {
-                request_stop(app, connection);
-            } else {
+            } else if !app.prompt_running {
                 app.set_modal(Some(Modal::Help { scroll: 0 }));
             }
             return;

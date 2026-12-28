@@ -13,6 +13,8 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[cfg(unix)]
+mod recovery;
 async fn terminal_record(h: &Harness, id: &str) -> Value {
     crate::support::transcript_entries(h, id)
         .await
@@ -175,6 +177,7 @@ async fn retry_drops_the_interrupted_turn_before_asking_again() {
                 }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -284,6 +287,7 @@ async fn retry_replays_tools_that_never_ran_without_asking_the_model() {
                 }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -374,6 +378,7 @@ async fn retry_resends_context_without_appending_user_message() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -458,6 +463,7 @@ async fn retry_keeps_completed_history_but_not_superseded_unanswered_prompts() {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -550,6 +556,7 @@ async fn cancelled_prompt_without_output_stays_in_context_for_followup_prompt() 
                     }],
                     mode: None,
                     enter_plan: false,
+            enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -729,6 +736,7 @@ async fn empty_stop_response_retries_and_errors_without_persisting_empty_assista
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -824,6 +832,7 @@ async fn invalid_image_is_rejected_before_persisting_user_message() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -893,6 +902,7 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
                 ],
                 mode: None,
                 enter_plan: false,
+            enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -984,6 +994,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -1049,6 +1060,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

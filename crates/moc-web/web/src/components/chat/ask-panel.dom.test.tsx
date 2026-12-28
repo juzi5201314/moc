@@ -122,6 +122,24 @@ afterEach(() => {
   });
 });
 
+it("Esc 不终止生成，有草稿时仍可用 Stop 定向停止当前操作", () => {
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.running = true;
+    view.activeOperationId = "op-1";
+  });
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ cancelled: true });
+  const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Escape" });
+  expect(call.mock.calls.some(([method]) => method === "session/cancel")).toBe(false);
+  act(() => useComposer.getState().setText(SESSION_ID, "保留草稿"));
+  fireEvent.click(view.getByRole("button", { name: "Stop" }));
+  expect(call).toHaveBeenCalledWith("session/cancel", {
+    session_id: SESSION_ID,
+    operation_id: "op-1",
+  });
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("保留草稿");
+});
+
 it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发队列", async () => {
   const request = multiAsk();
   useTranscript.getState().mutate(SESSION_ID, (view) => {

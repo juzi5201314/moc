@@ -14,6 +14,7 @@ use moc_protocol::SessionPermission;
 pub(super) struct ConfigDocument {
     /// 用户界面语言：auto 跟随系统环境，或显式 zh/en。
     pub language: String,
+    pub network: super::network::NetworkConfig,
     pub models: ModelCatalog,
     pub plan: PlanConfig,
     pub providers: BTreeMap<String, super::model::ProviderDocument>,

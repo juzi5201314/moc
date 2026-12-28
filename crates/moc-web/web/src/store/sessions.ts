@@ -15,7 +15,9 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { pruneComposerDrafts } from "./composer-persist";
-import { applyStoredOrder, useSessionMeta, workspaceKey } from "./session-meta";
+import { useConnection } from "./connection";
+import { usePrefs } from "./prefs";
+import { applyStoredOrder, useSessionMeta, waitForSessionMeta, workspaceKey } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
 /** 本地草稿会话的 Worktree 意图：首条消息发送时才向 core 实际创建工作树。 */
@@ -169,7 +171,10 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   refresh: async () => {
     const seq = ++refreshSeq;
     const epoch = statusEpoch;
-    const result = await rpc.call<SessionListResult>("session/list", {});
+    const [result] = await Promise.all([
+      rpc.call<SessionListResult>("session/list", {}),
+      waitForSessionMeta(),
+    ]);
     if (seq !== refreshSeq || epoch !== statusEpoch) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
@@ -179,8 +184,16 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
+    const defaultWorkspace = useConnection.getState().config?.default_workspace;
+    const prefs = usePrefs.getState();
+    const keepWorkspaces = prefs.loaded
+      ? [...(prefs.workspaces ?? []), ...(defaultWorkspace ? [defaultWorkspace] : [])]
+      : undefined;
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
-    meta.prune(new Map(sessions.map((session) => [session.id, workspaceKey(session)])));
+    meta.prune(
+      new Map(sessions.map((session) => [session.id, workspaceKey(session)])),
+      keepWorkspaces,
+    );
     meta.trackSessions(sessions);
     for (const session of sessions) {
       syncDismissedAlerts(session.id, statuses[session.id], session.pending_plans ?? 0);

@@ -754,6 +754,69 @@ fn upstream_mismatch_folds_into_warning_text() {
     assert_eq!(app.warning.as_deref(), Some("effort high → medium"));
 }
 
+#[test]
+fn degradation_notice_upserts_in_place_and_clears_on_dismiss() {
+    use crate::transcript::{Block, NoteTone};
+    use moc_protocol::DegradationNoticeInfo;
+
+    let mut app = app();
+    let first = DegradationNoticeInfo {
+        wave_id: "wave_1".into(),
+        model: "p/m".into(),
+        signals: vec!["upstream_tokens".into()],
+        summary: "token 2.15×".into(),
+        evidence: vec!["ev1".into()],
+        dismissed: false,
+    };
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationNotice {
+            entry_id: "e1".into(),
+            at_ms: 10,
+            notice: first.clone(),
+        },
+    );
+    let warn_notes = |app: &App| -> Vec<String> {
+        app.blocks
+            .iter()
+            .filter_map(|e| match &e.block {
+                Block::Note {
+                    text,
+                    tone: NoteTone::Warn,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(warn_notes(&app).len(), 1);
+    assert!(warn_notes(&app)[0].contains("token 2.15×"));
+
+    // 同波升级证据原地替换，不追加第二条。
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationNotice {
+            entry_id: "e2".into(),
+            at_ms: 20,
+            notice: DegradationNoticeInfo {
+                signals: vec!["upstream_tokens".into(), "behavior_loop".into()],
+                summary: "token 2.15× · loop".into(),
+                evidence: vec!["ev1".into(), "ev2".into()],
+                ..first
+            },
+        },
+    );
+    assert_eq!(warn_notes(&app).len(), 1);
+    assert!(warn_notes(&app)[0].contains("ev2"));
+
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationDismissed {
+            wave_id: "wave_1".into(),
+        },
+    );
+    assert!(warn_notes(&app).is_empty());
+}
+
 /// 压缩提示从 0s 开始计时，完成后原位替换，不追加第二条。
 #[test]
 fn compaction_note_ticks_then_replaces_in_place() {

@@ -90,6 +90,8 @@ export type Prefs = {
 type PrefsStore = Prefs & {
   /** 用户手动添加的工作区目录。 */
   workspaces: string[];
+  /** 是否已至少从 Core 读回过一次 `web.toml`（避免未加载手动工作区前误裁剪侧栏目录）。 */
+  loaded: boolean;
   set: (patch: Partial<Prefs>) => void;
   addWorkspace: (cwd: string) => void;
   removeWorkspace: (cwd: string) => void;
@@ -205,7 +207,7 @@ function fromWire(state: WebState): Prefs {
 function apply(doc: WebStateDocument): void {
   revision = doc.revision;
   const prefs = fromWire(doc.state);
-  usePrefs.setState({ ...prefs, workspaces: doc.state.workspaces ?? [] });
+  usePrefs.setState({ ...prefs, workspaces: doc.state.workspaces ?? [], loaded: true });
   mirrorAppearance(prefs);
 }
 
@@ -388,6 +390,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   visualBoost: true,
   contextIndicator: "zones",
   workspaces: [],
+  loaded: false,
 
   set: (patch) => {
     const normalized: Partial<Prefs> = { ...patch };

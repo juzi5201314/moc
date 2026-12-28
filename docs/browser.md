@@ -1,73 +1,58 @@
 # 浏览器协作与侧栏
 
-内置浏览器由 `browser` 子代理驱动。侧栏与子代理共用根会话的浏览器实例、页签、输入状态和观测日志；子代理完成任务后默认保留页面，仅在明确要求时关闭。
+## 目的
 
-## 使用侧栏
+让 AI 调试网页或跑端到端流程时，常见问题是“看不到它在点什么”和“遇到登录/验证码就卡死”。`moc` 的内置浏览器由 `browser` 子代理驱动，**与 WebUI 浏览器侧栏共享同一个本机 Chromium 实例、页签、输入状态与观测日志**：你可以实时观看操作轨迹、随时点击 `Take over` 亲自接管，还能直接拾取页面元素或截图送回对话。
 
-- **启动与导航**：尚未打开浏览器时，输入网址并点击 **Open browser**（`localhost:端口` 默认 HTTP，普通域名默认 HTTPS）。顶部常驻多页签条展示站点图标、加载态与 AI 归属标记；地址栏左侧安全图标支持按站点清除 Cookie 与存储数据，输入时提供本地历史补全。
-- **直接操作与接管**：AI 空闲时可直接点击、拖拽、滚动、输入网址，支持鼠标侧键前进/后退、右键菜单与 `Cmd/Ctrl+F` 页内查找。AI 执行操作时，画布展示伴随光标、意图提示与底部 `Take over` / `Stop` 控制条（`Take over` 暂停移交，`Stop` 停止子代理并附带 `[BROWSER_USER_TAKEOVER]` 通知父代理）；请求人工介入时，侧栏与主输入框上方都会显示等待横幅。
-- **工具栏与弹窗桥接**：右侧工具栏提供下载进度与保存、元素拾取（将稳定定位器与局部截图插入草稿）及画面截图入草稿。无头模式下页面触发的 `alert`/`confirm`/`prompt` 与 `<input type="file">` 由侧栏内置弹窗和文件上传桥接处理。
-- **视口与输入**：默认使用配置中的桌面视口，底栏与更多菜单支持切换桌面（1280 × 800）、手机（390 × 844）或适应面板，按设备 DPR（最高 2x）推流与静态补帧。点击输入框即可使用中文输入法；剪贴板粘贴/复制遵循网页权限。
-- **观测日志**：底部 **Actions / Console / Network** 提供可按级别或类型筛选的有界日志。Network 记录脱敏后的请求、状态、耗时与可展开请求/响应头，重连后恢复已有记录。
+任务完成后默认保留页面状态以便你继续查看或复盘，仅在明确要求关闭时才关闭。
 
-关闭侧栏后浏览器继续在后台运行；空闲回收仅清理已无活跃会话的浏览器实例。
+## 配置与启动
 
-## 跨域 iframe
+浏览器能力默认开启，在 `~/.moc/config.toml`（或设置页的 **Tools → Browser**）中调整：
 
-`page.frameLocator(selector)` 与页签定位器共用交互方法，支持嵌套、`first()` / `last()` / `nth()`、语义定位、填写、点击与文件上传。例如：
-
-```js
-await page.frameLocator('#login').getByLabel('邮箱').fill('user@example.com');
-await page.frameLocator('iframe').nth(1).getByRole('button', { name: '继续' }).click();
-await page.frameLocator('#outer').frameLocator('#inner').getByLabel('验证码').fill('123456');
+```toml
+[tools.browser]
+enabled = true                 # 关闭后隐藏 browser 子代理与浏览器工具
+executable = "auto"            # 自动探测本机 Chromium 系浏览器，或指定可执行文件路径
+cdp_url = ""                   # 可选：接入已有调试浏览器（如 http://127.0.0.1:9222）
+headless = true                # WebUI 建议保持 true；TUI/CLI 需要人工登录时改为 false
+profile_mode = "persistent"    # persistent（跨会话保留登录态）或 ephemeral（每次隐身隔离）
+viewport_width = 1280
+viewport_height = 800
+idle_timeout_secs = 300        # 无活跃会话后自动回收浏览器的空闲秒数
+deny_domains = []              # 禁止访问的域名黑名单，支持精确域名与 *.example.com
 ```
 
-宿主按 CDP 的 frame ID 关联子 target，同地址的多个 iframe 可分别操作。ARIA 快照递归合并帧内容，帧内引用（如 `f1.e2`、`f1.f2.e3`）可直接用于 `page.ref(...)` 及快照、截图的 `selector`；仍在加载或已脱离的帧会在快照中显式标明不可用。
+### 在 WebUI 中使用侧栏
 
-跨帧树最多递归八层，并与主文档共享字符预算；超出部分标记截断。
+1. 打开右侧检查面板的 **Browser** 标签；尚未启动时输入网址点击「打开浏览器」（`localhost:端口` 默认用 HTTP，普通域名默认用 HTTPS），或直接让助手打开页面。
+2. **手动交互**：AI 空闲时可直接点击、拖拽、滚动、输入网址、使用鼠标侧键前进/后退、右键菜单与 `Cmd/Ctrl+F` 页内查找，支持中文输入法与本机剪贴板粘贴/复制。
+3. **观看与接管**：AI 执行浏览器操作时，画布会显示伴随光标与当前动作提示，底部提供 **Take over**（暂停并移交控制权给你）与 **Stop**（中止浏览器子代理并通知父代理）。当 AI 主动请求人工介入（如需要登录或确认）时，侧栏与主输入框上方都会出现等待横幅。
+4. **实用工具栏**：
+   - 顶部多页签条展示站点图标、加载态与 AI 归属标记；地址栏左侧安全图标支持按站点一键清除 Cookie 与存储数据。
+   - 右侧工具栏提供**元素拾取**（点选页面元素并将稳定选择器与局部截图插入聊天草稿）、**一键截图入对话**以及下载进度查看。
+   - 底部视口切换支持桌面（`1280 × 800`）、手机（`390 × 844`）或适应面板（按设备 DPR 最高 2x 推流）。
+   - 底部 **操作 / 控制台 / 网络** 面板提供可筛选日志，网络面板记录脱敏后的请求、状态、耗时与可展开请求/响应头，断线重连后恢复已有记录。
+   - 无头模式下页面的 `alert` / `confirm` / `prompt` 弹窗与 `<input type="file">` 会自动桥接到侧栏内置对话框，避免页面卡死。
 
-## 快照差异
+### 在 TUI / 命令行中使用
 
-`browser_run` 和 `browser_snapshot` 接受 `snapshot_mode`：
+TUI 与命令行同样可调度 `browser` 子代理操作网页。若任务需要你手动登录或过验证，先将 `[tools.browser] headless = false`（或在设置中关闭无头模式），操作时系统会弹出真实 Chromium 窗口，完成后在终端确认框交还控制权即可。
 
-| 模式 | 行为 |
-| --- | --- |
-| `auto`（默认） | 首次、导航后输出完整快照；否则选择较短的行级差异或全量；无变化时只返回未变化标记 |
-| `full` | 输出完整快照并更新该页签的基线 |
-| `diff` | 有同页基线时输出行级差异，否则输出全量 |
+## 跨帧操作、增量快照与截图回传
 
-基线按页签隔离，采用多块行级 Myers 差异；指定 `selector` 的局部快照始终完整输出并保持整页基线不变。`page.snapshot()` 始终返回完整快照结构，元素引用绑定至当前 URL 路径以避免跨路由误点。
+这部分由 `browser` 子代理自动利用，用于在复杂页面中保持准确度并控制上下文开销：
 
-浏览器子代理多步执行时，请求视图仅保留最近两步的完整 ARIA 快照与内联截图，更早步骤折叠为 `artifact://browser/...` 引用（磁盘历史完整保留）；单次脚本返回值超过 16 KiB 时自动保存为会话文件并返回预览与 URI。子代理交付时，宿主通过 `wait_agent` 附加不可伪造的 `[BROWSER_HOST_FACTS]` 客观摘要。
+- **跨域 iframe**：支持通过 `page.frameLocator(...)` 嵌套定位与操作（最多递归 8 层），ARIA 快照会递归合并各帧内容并分配跨帧引用（如 `f1.e2`、`f1.f2.e3`）；加载中或已脱离的帧会在快照中标明不可用。
+- **增量快照**：默认 `snapshot_mode = "auto"` 在首次访问或页面导航后输出完整快照，连续同页操作自动返回较短的行级差异或“未变化”标记，需要全页视角时可显式使用 `full`。子代理连续多步操作时，请求视图自动保留最近两步的完整快照与内联截图，更早步骤折叠为 `artifact://browser/...` 路径引用（磁盘历史完整保留）；超过 16 KiB 的单次脚本返回值自动保存为工件文件并返回预览。子代理交付时，宿主经 `wait_agent` 附加不可伪造的 `[BROWSER_HOST_FACTS]` 客观摘要。
+- **截图自动回传**：子代理交付报告中引用 `artifact://browser/shot_….png` 时，父代理会自动收到对应图片（按报告顺序去重，最多 4 张、总读取预算 8 MiB），无需再单独调用 `read`；父模型不支持图片输入时仅接收文字与路径。
+- **事件与导航语义**：`goto` / `reload` 支持 `commit` / `domcontentloaded` / `load` / `networkidle`；支持 `dialog`、`download`、`popup`、`filechooser` 事件及 `ControlOrMeta` / `CmdOrCtrl` 组合键；DOM 静默等待默认仅观察结构变化，避免动画或实时文本刷新拖慢交互。
 
-引用在同一 DOM 节点上保持稳定；导航后重新建立引用与快照基线。连续交互可用默认增量模式，需要重新查看全页时显式请求 `snapshot_mode: "full"`。
+## 副作用、隐私与安全边界
 
-## 截图回传
-
-子代理报告中引用 `artifact://browser/shot_….png` 后，父代理的 `wait_agent` 会自动附上对应图片（按报告顺序去重，最多四张、总读取预算 8 MiB），无需再次 `read`；父模型不支持图片输入时仅接收文字和链接。自动读取仅限会话共享的浏览器目录。
-
-## 执行语义
-
-- `goto` / `reload` 支持 `waitUntil: "commit" | "domcontentloaded" | "load" | "networkidle"`，导航命令和加载等待共享超时预算，超时显式报错并停止加载。
-- `waitForURL` 执行真实 JavaScript 正则表达式；字符串也支持 `*` 与 `**`。
-- `keyboard.press` 支持组合键（含 `ControlOrMeta`/`CmdOrCtrl` 跨平台别名），例如 `Control+a`、`Shift+Enter`；滚轮默认使用最近鼠标位置；`page.on` / `page.waitForEvent` 支持 `dialog`、`download`、`popup`、`filechooser` 事件，`locator` 支持 `and`/`or`/`filter({has, hasNot})`/`dragTo`/`allTextContents` 与虚拟文件上传。
-- DOM 静默等待默认只观察结构变化，避免动画属性和实时文本刷新拖慢每一步交互。
-- `evaluate` 超时或取消时会中止当前执行并保留原页面；页面内已安排的异步副作用可能继续执行，长等待应改用可取消的定位器等待 API。
-- 主文档、子资源、重定向和子 target 的全部请求均经过 URL 守卫校验，并阻断公网页面向本机回环或 RFC1918 内网地址的跨边界 SSRF 请求；AI 运行期间自动拦截高风险可执行文件下载。
-
-## 验证
-
-单元测试与前端校验：
-
-```sh
-cargo test -p moc-browser -p moc-protocol --locked
-cargo test -p moc-core --locked browser
-pnpm --dir crates/moc-web/web lint && pnpm --dir crates/moc-web/web test && pnpm --dir crates/moc-web/web build
-```
-
-真实 Chromium 回归（使用独立临时 Profile 访问本地回环页面，覆盖同 URL 多 OOPIF、嵌套帧、中文输入、组合键、跨帧增量快照、网络/控制台日志、页签切换与超时现场保留）：
-
-```sh
-MOC_TEST_CHROMIUM=/path/to/chromium cargo test -p moc-browser --locked \
-  local_browser_frames_input_stream_and_navigation -- --ignored
-```
+- **依赖本机浏览器**：`moc` 不内置 Chromium 二进制，需本机已安装 Chromium / Chrome / Edge 等兼容浏览器，或通过 `cdp_url` 接入外部调试实例。
+- **持久化 Profile 的登录态保留**：默认 `profile_mode = "persistent"` 会把 Cookie 与登录态保存在 `~/.moc/browser-profile` 并跨会话共享。若不希望不同项目共享登录态，或需要干净测试环境，请改为 `"ephemeral"`，或在地址栏左侧按站点清除数据。
+- **关闭侧栏不关闭浏览器**：收起或关闭 WebUI 的 Browser 标签后，浏览器实例仍在后台继续运行（方便会话续用），直到会话结束并超过 `idle_timeout_secs` 才回收。
+- **跨边界 SSRF 与下载防护**：所有主文档、子资源、重定向与子帧请求都经过 URL 守卫校验，默认阻断公网页面向本机回环或 RFC1918 内网地址发起的跨边界请求；AI 运行期间自动拦截高风险可执行文件下载。
+- **脚本超时后的页面副作用**：`evaluate` 超时或被取消时会立即中止当前脚本并返回，但页面内已经排期的异步操作（如 `fetch`、定时器）仍可能继续执行。
+- **下载与虚拟文件额度**：同时跟踪最多 40 个下载；AI 控制期间单个下载上限 512 MiB，会话总计上限 1 GiB、1,024 个文件（超限时取消新传输，不删已有文件；人工手动下载不计入额度）。已完成的代理下载位于 `artifact://browser/downloads/<文件名>`，到期且无引用时由[会话存储维护](limits.md#会话存储与缓存)回收。虚拟文件上传每批最多 64 个（单个 ≤ 16 MiB、合计 ≤ 32 MiB）。

@@ -321,6 +321,7 @@ async fn run_inner(
     check_cancel(cancel)?;
     if result.compressed > 0 || result.removed > 0 {
         // 同步发布区间不再检查取消：rename 完成意味着提交成功，不能随后报告回滚。
+        result.removed += cache.trim()?;
         writer.commit(&cache)?;
     }
     cache.apply(&mut index);

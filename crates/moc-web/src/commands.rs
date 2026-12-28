@@ -262,7 +262,7 @@ const GOAL_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
         SessionConflictTag::GoalUnfinished,
     ],
     text_requires: &[],
-    text_available_during_task: None,
+    text_available_during_task: Some(false),
 }];
 
 const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {

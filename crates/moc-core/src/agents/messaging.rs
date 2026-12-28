@@ -260,6 +260,7 @@ pub(super) async fn deliver_with_options(
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: woken,
                     goal_round: None,

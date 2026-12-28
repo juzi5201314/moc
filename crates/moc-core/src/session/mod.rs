@@ -206,6 +206,7 @@ mod plugin_state;
 mod rewind;
 
 pub(crate) use history::{LoadPageOptions, build_load_page_result};
+pub(crate) use lifecycle::{root_swarm_status, root_swarm_status_for_sidecar};
 
 impl SessionTable {
     pub fn new(root: impl Into<PathBuf>, locking: bool) -> Self {

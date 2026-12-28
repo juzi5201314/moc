@@ -2091,7 +2091,7 @@
         },
         {
           "const": "runtime_control",
-          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
+          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
           "type": "string"
         },
         {
@@ -3289,6 +3289,48 @@
       "required": [
         "name",
         "tokens"
+      ],
+      "type": "object"
+    },
+    "DegradationNoticeInfo": {
+      "additionalProperties": false,
+      "description": "疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。",
+      "properties": {
+        "dismissed": {
+          "description": "用户是否已手动忽略当前这一波提醒。",
+          "type": "boolean"
+        },
+        "evidence": {
+          "description": "展开 `Details` 展示的详细数值证据。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "触发该提醒时的模型选择器。",
+          "type": "string"
+        },
+        "signals": {
+          "description": "命中的检测通道（如 `\"upstream_tokens\"`、`\"behavior_loop\"`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "折叠态单行展示的核心指标简写。",
+          "type": "string"
+        },
+        "wave_id": {
+          "description": "同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wave_id",
+        "model",
+        "summary"
       ],
       "type": "object"
     },
@@ -8263,6 +8305,10 @@
           ],
           "description": "本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。"
         },
+        "enter_goal": {
+          "description": "在同一主操作槽与提示锁内创建并激活会话持久目标，再以本条用户消息执行首轮；\n冲突、已有未完成目标或目标正文为空时零副作用（不写用户消息与 `GoalChange`）。\n与 `mode: Some(PromptMode::Ask)`、`enter_plan` 及活跃 `grill` 互斥。",
+          "type": "boolean"
+        },
         "enter_plan": {
           "description": "在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；\n冲突或输入校验失败时零副作用（不改写 `plan_active`）。\n与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。",
           "type": "boolean"
@@ -9715,6 +9761,37 @@
       "required": [
         "session_id",
         "subscription_id"
+      ],
+      "type": "object"
+    },
+    "SessionDismissDegradationParams": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的参数。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "wave_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "wave_id"
+      ],
+      "type": "object"
+    },
+    "SessionDismissDegradationResult": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的返回结果。",
+      "properties": {
+        "dismissed": {
+          "description": "本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dismissed"
       ],
       "type": "object"
     },
@@ -13514,6 +13591,53 @@
           "type": "object"
         },
         {
+          "description": "疑似上游路由异常或模型降智的实验性检测提醒（首次命中或同波升级证据时推送）。",
+          "properties": {
+            "at_ms": {
+              "description": "写入时间的 UNIX 毫秒时间戳。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "entry_id": {
+              "description": "对应的会话日志条目 ID。",
+              "type": "string"
+            },
+            "notice": {
+              "$ref": "#/$defs/DegradationNoticeInfo",
+              "description": "结构化提醒与实测证据。"
+            },
+            "type": {
+              "const": "degradation_notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry_id",
+            "at_ms",
+            "notice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "用户已点击 Dismiss 静音某一波疑似降智提醒（广播给同会话在线前端同步隐藏）。",
+          "properties": {
+            "type": {
+              "const": "degradation_dismissed",
+              "type": "string"
+            },
+            "wave_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "wave_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "一条补充消息已经由 core 写入当前会话。\n\n前端收到前将该消息保留在待发送区，收到后移入转写。\n`id` 为 `session/steer` 返回的 core ID，`text` 用于事件先于 RPC 响应到达时直接展示。",
           "properties": {
             "entry_id": {
@@ -14432,7 +14556,7 @@
         },
         {
           "const": "user_paused",
-          "description": "用户主动执行 `/pause` 休眠工作树。",
+          "description": "客户端请求休眠工作树。",
           "type": "string"
         },
         {
@@ -15235,6 +15359,15 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "workers": {
+          "description": "未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "working": {
           "format": "uint",
@@ -16156,6 +16289,17 @@
           ],
           "description": "压缩 checkpoint 的展示投影，message 为空 Custom 消息。"
         },
+        "degradation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DegradationNoticeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。"
+        },
         "error": {
           "description": "进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。",
           "type": [
@@ -16475,6 +16619,224 @@
         "full"
       ],
       "type": "string"
+    },
+    "WebDismissedAlertClearMask": {
+      "additionalProperties": false,
+      "description": "按维度清理一次性提醒已读指纹的掩码。",
+      "properties": {
+        "outcome": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "boolean"
+        },
+        "swarm": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WebDismissedAlerts": {
+      "additionalProperties": false,
+      "description": "单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。",
+      "properties": {
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcome_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMeta": {
+      "additionalProperties": false,
+      "description": "`config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。",
+      "properties": {
+        "dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "type": "object"
+        },
+        "order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "recent_workspaces": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "todos": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unread": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace_order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMetaDocument": {
+      "additionalProperties": false,
+      "description": "一份带版本戳的侧栏会话元数据文档。",
+      "properties": {
+        "exists": {
+          "description": "`web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "文件内容的版本戳（供去重）。",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WebSessionMeta"
+        }
+      },
+      "required": [
+        "revision",
+        "exists",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WebSessionMetaGetParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta` 的参数：空对象。",
+      "type": "object"
+    },
+    "WebSessionMetaPatchParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta_patch` 的增量合并参数。",
+      "properties": {
+        "add_recent_workspaces": {
+          "description": "追加尚未记录的工作区路径到 `recent_workspaces` 尾部。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clear_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlertClearMask"
+          },
+          "description": "按维度清理一次性提醒已读指纹。",
+          "type": "object"
+        },
+        "merge_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "description": "按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。",
+          "type": "object"
+        },
+        "prune_keep_workspaces": {
+          "description": "配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "prune_live_cwd_by_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "remove_sessions": {
+          "description": "移除指定会话的全部元数据记录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "set_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。",
+          "type": "object"
+        },
+        "set_todos": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话手动 Todo：`true` 标记，`false` 清除。",
+          "type": "object"
+        },
+        "set_unread": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话未读标记：`true` 标未读，`false` 清除未读。",
+          "type": "object"
+        },
+        "set_workspace_order": {
+          "description": "若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "WebSketchStyle": {
       "description": "画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。",
@@ -17942,6 +18304,15 @@
         },
         "type": "SessionDetach"
       },
+      "session/dismiss_degradation": {
+        "params": {
+          "$ref": "#/$defs/SessionDismissDegradationParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionDismissDegradationResult"
+        },
+        "type": "SessionDismissDegradation"
+      },
       "session/export": {
         "params": {
           "$ref": "#/$defs/SessionExportParams"
@@ -18350,6 +18721,24 @@
         },
         "type": "SwarmView"
       },
+      "web/session_meta": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaGetParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaGet"
+      },
+      "web/session_meta_patch": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaPatchParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaPatch"
+      },
       "web/state": {
         "params": {
           "$ref": "#/$defs/WebStateGetParams"
@@ -18513,6 +18902,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SkillsProgress"
+      },
+      "web/session_meta_updated": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "WebSessionMetaUpdated"
       },
       "web/state_updated": {
         "params": {

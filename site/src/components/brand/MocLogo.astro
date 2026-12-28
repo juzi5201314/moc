@@ -1,0 +1,29 @@
+---
+/** moc 极简图形标（与 crates/moc-web/web/src/components/common/moc-logo.tsx 同源几何路径）。 */
+interface Props {
+  class?: string;
+  label?: string;
+}
+
+const { class: className = 'size-6', label } = Astro.props;
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="6 6 52 52"
+  role={label ? 'img' : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : 'true'}
+  class:list={['shrink-0', className]}
+>
+  {label && <title>{label}</title>}
+  <path
+    d="M13 46V27.5a9.5 9.5 0 0 1 19 0V46M32 27.5a9.5 9.5 0 0 1 19 0V33.5"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="51" cy="45.8" r="3.45" fill="var(--moc-brand)" />
+</svg>

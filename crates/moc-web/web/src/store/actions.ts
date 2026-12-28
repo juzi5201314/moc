@@ -18,6 +18,7 @@ import type {
   PlanAction,
   PromptMode,
   PromptResult,
+  SessionDismissDegradationResult,
   SessionEngine,
   SessionLoadResult,
   SessionPlanApproveResult,
@@ -52,6 +53,8 @@ export type SendOptions = {
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
+  /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
+  enterGoal?: boolean;
   /** 原子设置 Grill 访谈强度后再执行本条提示（`/grill [level] <prompt>` 用）。 */
   grill?: GrillIntensity;
   swarm?: boolean;
@@ -404,6 +407,7 @@ export async function sendPrompt(
         input,
         ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
         ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
+        ...(!options.swarm && options.enterGoal ? { enter_goal: true } : {}),
         ...(!options.swarm && options.grill ? { grill: options.grill } : {}),
       });
     } catch (error) {
@@ -458,15 +462,6 @@ export async function retrySession(sessionId: string): Promise<void> {
       }
       reportError(t("act.retry_failed", { error: errorText(error) }));
     }
-  });
-}
-
-/** 休眠暂停整个会话工作树（主提示、全部子代理），保留进度等待后续 `/retry` 恢复。 */
-export async function pauseSession(
-  sessionId: string,
-): Promise<import("@/protocol/types").SessionPauseResult> {
-  return rpc.call<import("@/protocol/types").SessionPauseResult>("session/pause", {
-    session_id: sessionId,
   });
 }
 
@@ -588,5 +583,42 @@ export async function dismissPendingPlans(sessionId: string): Promise<void> {
   });
   for (const plan of plans ?? []) {
     if (plan.status === "submitted") await approvePlan(sessionId, plan.plan_id, "reject");
+  }
+}
+
+/** 静音当前这一波疑似降智提醒并持久化；失败时回滚本地可见状态并提示错误。 */
+export async function dismissDegradationNotice(sessionId: string, waveId: string): Promise<void> {
+  let removed: { index: number; block: import("@/lib/transcript-model").Block } | undefined;
+  useTranscript.getState().mutate(sessionId, (view) => {
+    const index = view.blocks.findIndex(
+      (block) => block.kind === "status" && block.degradation?.wave_id === waveId,
+    );
+    if (index >= 0) {
+      removed = { index, block: structuredClone(view.blocks[index]) };
+      view.blocks.splice(index, 1);
+    }
+  });
+  try {
+    await rpc.call<SessionDismissDegradationResult>("session/dismiss_degradation", {
+      session_id: sessionId,
+      wave_id: waveId,
+    });
+  } catch (error) {
+    if (removed) {
+      const restore = removed;
+      useTranscript.getState().mutate(sessionId, (view) => {
+        const exists = view.blocks.some(
+          (block) => block.kind === "status" && block.degradation?.wave_id === waveId,
+        );
+        if (!exists) {
+          view.blocks.splice(Math.min(restore.index, view.blocks.length), 0, restore.block);
+        }
+      });
+    }
+    toast.error(
+      t("th.degradation_dismiss_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
   }
 }

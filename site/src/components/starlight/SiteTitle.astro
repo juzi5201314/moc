@@ -1,0 +1,45 @@
+---
+import MocLogo from '../brand/MocLogo.astro';
+import MocWordmark from '../brand/MocWordmark.astro';
+---
+
+<div class="moc-sl-brand">
+  <a href="/" class="moc-sl-home" aria-label="moc 主页">
+    <MocLogo class="size-6" />
+    <MocWordmark class="h-4 w-auto" />
+  </a>
+  <a href="/docs/" class="moc-sl-badge">文档</a>
+</div>
+
+<style>
+  .moc-sl-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+  }
+
+  .moc-sl-home {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+
+  .moc-sl-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.375rem;
+    background: var(--moc-accent);
+    color: var(--sl-color-gray-2);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.4;
+    text-decoration: none;
+  }
+
+  .moc-sl-badge:hover {
+    color: var(--sl-color-white);
+  }
+</style>

@@ -5,6 +5,7 @@ import type { FsDirEntry } from "@/protocol/types";
 
 export type SettingsSection =
   | "general"
+  | "network"
   | "providers"
   | "roles"
   | "pricing"

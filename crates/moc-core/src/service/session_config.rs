@@ -11,6 +11,8 @@ use moc_i18n::t;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::features::flag_for_engine;
+use moc_protocol::methods::SessionDismissDegradationParams;
+use moc_protocol::methods::SessionDismissDegradationResult;
 use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
@@ -250,6 +252,44 @@ pub(super) async fn session_set_fast_mode(
         },
     );
     Ok(info)
+}
+
+pub(super) async fn session_dismiss_degradation(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDismissDegradationParams,
+) -> Result<SessionDismissDegradationResult, RpcError> {
+    let wave_id = params.wave_id.trim();
+    if wave_id.is_empty() {
+        return Err(invalid_params("wave_id must not be empty"));
+    }
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let dismissed = core
+        .inner
+        .sessions
+        .dismiss_degradation(&params.session_id, wave_id)
+        .await
+        .map_err(to_rpc)?;
+    if dismissed {
+        core.inner.publish_session_update(
+            &params.session_id,
+            None,
+            SessionUpdate::DegradationDismissed {
+                wave_id: wave_id.to_owned(),
+            },
+        );
+    }
+    Ok(SessionDismissDegradationResult { dismissed })
 }
 
 pub(super) async fn session_set_grill(

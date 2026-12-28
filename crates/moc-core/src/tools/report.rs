@@ -38,6 +38,10 @@ const ZSTD_APPEND_LEVEL: i32 = 3;
 const ZSTD_COMPACT_LEVEL: i32 = 6;
 /// 连续零碎追加帧达到该阈值后顺手整理为排序后的单帧 zstd，提高压缩比。
 const COMPACT_AFTER_APPENDS: u32 = 16;
+/// 月度诊断分片共用目录锁；每月按最后出现时间保留，高频重复报告仍可合并。
+const MAX_MONTHS: usize = 24;
+const MAX_MONTHLY_RECORDS: usize = 4096;
+const MAX_MONTHLY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 const MAX_TOOL_NAME_CHARS: usize = 128;
 const MAX_ERROR_CODE_CHARS: usize = 64;
@@ -475,8 +479,8 @@ impl ReportSink {
 }
 
 async fn writer_loop(reports_dir: PathBuf, mut rx: mpsc::Receiver<SinkCommand>) {
-    // 进程内跟踪各月分片自上次 compact 后的零碎追加帧数，超阈值时整理为高压缩单帧。
-    let mut append_counts: HashMap<String, u32> = HashMap::new();
+    // 仅跟踪最近写入月份的追加帧数，超阈值时整理为高压缩单帧。
+    let mut last_append: Option<(String, u32)> = None;
 
     while let Some(first) = rx.recv().await {
         let mut by_month: BTreeMap<String, Vec<ToolReportRecord>> = BTreeMap::new();
@@ -497,7 +501,10 @@ async fn writer_loop(reports_dir: PathBuf, mut rx: mpsc::Receiver<SinkCommand>) 
 
         for (month, batch) in by_month {
             let dir = reports_dir.clone();
-            let count = append_counts.get(&month).copied().unwrap_or(0);
+            let count = last_append
+                .as_ref()
+                .filter(|(previous, _)| previous == &month)
+                .map_or(0, |(_, count)| *count);
             let month_for_io = month.clone();
             match moc_shared::task::spawn_blocking(move || {
                 persist_month_batch(&dir, &month_for_io, batch, count)
@@ -505,7 +512,7 @@ async fn writer_loop(reports_dir: PathBuf, mut rx: mpsc::Receiver<SinkCommand>) 
             .await
             {
                 Ok(Ok(next_count)) => {
-                    append_counts.insert(month, next_count);
+                    last_append = Some((month, next_count));
                 }
                 Ok(Err(error)) => {
                     tracing::warn!(%error, month = %month, "工具报告压缩落盘失败");
@@ -551,8 +558,10 @@ pub fn report_month_path(reports_dir: &Path, month: &str) -> PathBuf {
     reports_dir.join(format!("{REPORT_PREFIX}{month}{REPORT_SUFFIX}"))
 }
 
-fn report_lock_path(reports_dir: &Path, month: &str) -> PathBuf {
-    reports_dir.join(format!(".{REPORT_PREFIX}{month}.lock"))
+fn report_month(name: &str) -> Option<&str> {
+    name.strip_prefix(REPORT_PREFIX)?
+        .strip_suffix(REPORT_SUFFIX)
+        .filter(|month| valid_report_month(month))
 }
 
 #[derive(Debug, Serialize)]
@@ -590,11 +599,7 @@ pub fn read_report_month(moc_home: &Path, month: Option<&str>) -> std::io::Resul
             for entry in entries {
                 let entry = entry?;
                 let name = entry.file_name();
-                if let Some(month) = name
-                    .to_str()
-                    .and_then(|name| name.strip_prefix(REPORT_PREFIX))
-                    .and_then(|name| name.strip_suffix(REPORT_SUFFIX))
-                    .filter(|month| valid_report_month(month))
+                if let Some(month) = name.to_str().and_then(report_month)
                     && entry.file_type()?.is_file()
                 {
                     months.push(month.to_owned());
@@ -608,7 +613,7 @@ pub fn read_report_month(moc_home: &Path, month: Option<&str>) -> std::io::Resul
     months.dedup();
 
     // 避免把正在写入的压缩帧当成损坏。复制来的归档可能没有锁文件，仍可直接读取。
-    let _lock = match File::open(report_lock_path(&reports_dir, &month)) {
+    let _lock = match File::open(reports_dir.join(".lock")) {
         Ok(file) => {
             fs4::FileExt::lock_shared(&file)?;
             Some(file)
@@ -686,17 +691,16 @@ fn persist_month_batch(
     if batch.is_empty() {
         return Ok(append_count);
     }
-    fs::create_dir_all(reports_dir)?;
-
-    // 跨进程排他锁，防止多个并发 moc 实例写入同一月度文件时互相踩踏。
-    let lock_path = report_lock_path(reports_dir, month);
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)?;
-    fs4::FileExt::lock(&lock_file)?;
+    if !valid_report_month(month) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid report month",
+        ));
+    }
+    let cache = crate::cache::CacheDir::lock(reports_dir)?;
+    cache.retain_newest(MAX_MONTHS - 1, u64::MAX, |name| {
+        report_month(name).is_some_and(|other| other != month)
+    })?;
 
     let target = report_month_path(reports_dir, month);
     let existed = target.exists();
@@ -745,6 +749,7 @@ fn persist_month_batch(
         }
     }
 
+    needs_rewrite |= trim_records(&mut compacted, MAX_MONTHLY_RECORDS, MAX_MONTHLY_JSON_BYTES)?;
     let next_count = if !existed || needs_rewrite || append_count + 1 >= COMPACT_AFTER_APPENDS {
         write_compacted_atomic(reports_dir, &target, &mut compacted)?;
         0
@@ -758,6 +763,35 @@ fn persist_month_batch(
     Ok(next_count)
 }
 
+fn trim_records(
+    records: &mut Vec<ToolReportRecord>,
+    max_count: usize,
+    max_bytes: usize,
+) -> std::io::Result<bool> {
+    let before = records.len();
+    records.sort_unstable_by(|a, b| {
+        b.last_seen_ms
+            .cmp(&a.last_seen_ms)
+            .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+    });
+    let mut bytes = 0;
+    let mut line = Vec::new();
+    let mut keep = 0;
+    for record in records.iter().take(max_count) {
+        line.clear();
+        serde_json::to_writer(&mut line, record)?;
+        if line.len() >= max_bytes {
+            return Err(std::io::Error::other("单条工具报告超过月度上限"));
+        }
+        bytes += line.len() + 1;
+        if bytes > max_bytes {
+            break;
+        }
+        keep += 1;
+    }
+    records.truncate(keep);
+    Ok(before != keep)
+}
 /// 按分类与环境维度排序后编码为单个高压缩率 zstd 帧，经同目录临时文件原子替换。
 fn write_compacted_atomic(
     reports_dir: &Path,
@@ -788,8 +822,7 @@ fn write_compacted_atomic(
     });
 
     let mut temp = tempfile::Builder::new()
-        .prefix(".tool-reports-")
-        .suffix(".tmp")
+        .prefix(".cache-write-")
         .tempfile_in(reports_dir)?;
     {
         let mut encoder =
@@ -1160,6 +1193,39 @@ mod tests {
         assert_eq!(records[2].occurrences, 1);
     }
 
+    #[test]
+    fn report_retention_keeps_recent_activity_and_valid_months_only() {
+        let home = tempfile::tempdir().unwrap();
+        let reports = home.path().join(REPORTS_SUBDIR);
+        fs::create_dir_all(&reports).unwrap();
+        for i in 0..MAX_MONTHS {
+            let month = format!("{}-01", 2000 + i);
+            let file = File::create(report_month_path(&reports, &month)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i as u64))
+                .unwrap();
+        }
+        let unrelated = report_month_path(&reports, "2024-13");
+        fs::write(&unrelated, []).unwrap();
+        let mut records: Vec<_> = (0..3)
+            .map(|i| {
+                sample_record(
+                    "edit",
+                    ReportKind::Failure,
+                    ReportSeverity::High,
+                    &format!("issue {i}"),
+                    i,
+                    "m",
+                )
+            })
+            .collect();
+        records[0].last_seen_ms = 4;
+        assert!(trim_records(&mut records, 2, usize::MAX).unwrap());
+        assert!(records.iter().all(|record| record.last_seen_ms >= 2));
+        persist_month_batch(&reports, "2026-12", records, 0).unwrap();
+        assert!(!report_month_path(&reports, "2000-01").exists());
+        assert!(report_month_path(&reports, "2001-01").exists());
+        assert!(unrelated.exists());
+    }
     #[test]
     fn monthly_snapshot_reads_history_with_the_original_counts() {
         let home = tempfile::tempdir().unwrap();

@@ -259,7 +259,7 @@ enum GitExecError {
 }
 
 async fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, GitExecError> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::from(crate::shell::ChildKind::Git.command("git"));
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")

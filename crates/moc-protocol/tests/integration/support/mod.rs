@@ -29,6 +29,7 @@ use moc_protocol::methods::{
     SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
     SessionPlanReviseParams, SessionPlanReviseResult, SessionRenameParams, SessionRetryParams,
     SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
+    SessionDismissDegradationParams, SessionDismissDegradationResult,
     SessionSetGrillParams, SessionSetModelParams, SessionSetPermissionParams, SessionUnloadParams,
     SessionUnlockParams, SessionUpdate, SessionUpdateParams, ToolExecution, ToolStatus,
     TranscriptEntry, default_options,
@@ -363,6 +364,7 @@ fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
     (0..5)
         .map(|index| TranscriptEntry {
             compaction: None,
+            degradation: None,
             id: format!("{session_id}_e{index}"),
             at_ms: 100 + index,
             message: Message {
@@ -579,6 +581,7 @@ impl ScriptedService {
                 record.info.updated_at_ms = 400;
                 record.entries.push(TranscriptEntry {
                     compaction: None,
+                    degradation: None,
                     id: format!("{session_id}_prompt"),
                     at_ms: 400,
                     message: result.message.clone(),
@@ -1053,6 +1056,14 @@ impl AgentService for ScriptedService {
         Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
+    fn session_dismiss_degradation(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
+    }
+
     fn session_goal(
         &self,
         _ctx: RequestContext,
@@ -1214,6 +1225,7 @@ impl AgentService for ScriptedService {
                 input: Vec::new(),
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1328,6 +1340,8 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::JobNotified { .. } => "job_notified",
         SessionUpdate::PersistentDeadline { .. } => "persistent_deadline",
         SessionUpdate::UpstreamMismatch { .. } => "upstream_mismatch",
+        SessionUpdate::DegradationNotice { .. } => "degradation_notice",
+        SessionUpdate::DegradationDismissed { .. } => "degradation_dismissed",
         SessionUpdate::SteeringApplied { .. } => "steering_applied",
         SessionUpdate::Error { .. } => "error",
         SessionUpdate::PromptRewound { .. } => "prompt_rewound",
@@ -1426,6 +1440,7 @@ pub fn prompt_params(session_id: &str, text: &str) -> PromptParams {
         }],
         mode: None,
         enter_plan: false,
+        enter_goal: false,
         grill: None,
         agent_message: None,
         goal_round: None,

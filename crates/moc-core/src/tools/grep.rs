@@ -1,6 +1,9 @@
 //! grep 工具：遵守 ignore 规则的并行搜索，输出有上限；分页按路径排序。
 
 mod pool;
+mod projection;
+use super::output::{Delivery, PageGrant};
+use projection::Group;
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -70,6 +73,7 @@ struct SearchOutput {
     matches: usize,
     reads: Vec<Value>,
     positions_limited: bool,
+    groups: Vec<Group>,
 }
 
 /// 同一长行只保留预算内的坐标和一个溢出标志位所需的额外命中。
@@ -83,6 +87,15 @@ fn positions(matcher: &grep_regex::RegexMatcher, text: &str, limit: usize) -> Ve
     });
     offsets
 }
+
+fn read_match(path: &str, number: u64, byte: usize) -> Value {
+    serde_json::json!({"path":path,"offset":number,"limit":1,"byte_offset":byte,"byte_limit":512})
+}
+
+fn next_match(path: &str, offset: u64) -> Value {
+    serde_json::json!({"path":path,"offset":offset,"skip":0})
+}
+
 impl SearchOutput {
     fn add_positions(
         &mut self,
@@ -100,7 +113,7 @@ impl SearchOutput {
                 self.positions_limited = true;
                 break;
             }
-            let mut args = serde_json::json!({"path":path,"offset":number,"limit":1,"byte_offset":byte,"byte_limit":512});
+            let mut args = read_match(path, number, byte);
             if let Some(token) = &version {
                 args["line_ref"] = Value::String(token.clone());
             }
@@ -108,7 +121,7 @@ impl SearchOutput {
         }
     }
 
-    fn into_outcome(mut self, cap: usize) -> ToolOutcome {
+    fn into_outcome(mut self, cap: usize, delivery: Option<&Delivery>, skip: usize) -> ToolOutcome {
         // 先保留现有命中和分页提示，再按实际编码长度填充坐标；结构化结果与文本一致。
         let mut remaining = cap.saturating_sub(self.content.len() + "\n[Read matches: []]".len());
         let mut encoded = String::new();
@@ -137,6 +150,9 @@ impl SearchOutput {
                 "[Match positions capped; narrow the pattern or increase limit.]",
             );
         }
+        if let Some(delivery) = delivery {
+            self.stage_page(delivery, skip, cap);
+        }
         let mut outcome = ToolOutcome::success(ToolOutput::Verbatim(self.content));
         outcome.structured_content = Some(serde_json::json!({
             "next": self.next,
@@ -148,7 +164,7 @@ impl SearchOutput {
     }
 
     fn continue_file(&mut self, path: &str, offset: u64, reason: &str) {
-        let next = serde_json::json!({"path": path, "offset": offset, "skip": 0});
+        let next = next_match(path, offset);
         push_notice(
             &mut self.content,
             &format!(
@@ -216,6 +232,7 @@ impl Tool for GrepTool {
                 ));
             }
             let nested_regex = ctx.nested && args.is_regex();
+            let skip = args.skip.unwrap_or(0);
             if let Some(path) = args.path.as_deref()
                 && let Some(resource) = ResourceRouter::resolve_read(ctx, path)
                     .await
@@ -233,18 +250,29 @@ impl Tool for GrepTool {
                     }
                 }
                 .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
-                return Ok(output.into_outcome(ctx.config.tools.grep.output_bytes));
+                return Ok(output.into_outcome(
+                    ctx.config.tools.grep.output_bytes,
+                    ctx.delivery.as_deref(),
+                    skip,
+                ));
             }
             let cancel = ctx.cancel.child_token();
             let _cancel_on_drop = cancel.clone().drop_guard();
             let search = Search::new(args, ctx.cwd.clone(), ctx.config.tools.grep.clone(), cancel)
                 .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
             let anchors = std::sync::Arc::clone(&ctx.anchors);
+            let delivery = ctx.delivery.clone();
             let max_edit_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
-            let result = moc_shared::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
-                .await
-                .map_err(|error| ToolError::new("E_GREP", error.to_string()))??;
-            Ok(result.into_outcome(ctx.config.tools.grep.output_bytes))
+            moc_shared::task::spawn_blocking(move || {
+                let result = if delivery.is_some() {
+                    search.collect(None, max_edit_bytes)
+                } else {
+                    search.run(&anchors, max_edit_bytes)
+                }?;
+                Ok(result.into_outcome(search.config.output_bytes, delivery.as_deref(), skip))
+            })
+            .await
+            .map_err(|error| ToolError::new("E_GREP", error.to_string()))?
         })
     }
 }
@@ -482,6 +510,7 @@ fn search_resource_namespace(
             }
             push_notice(&mut output.content, &matches.content);
             output.next.extend(matches.next);
+            output.groups.extend(matches.groups);
             let room = budget.saturating_sub(output.reads.len());
             output.positions_limited |= matches.reads.len() > room;
             output.reads.extend(matches.reads.into_iter().take(room));
@@ -657,6 +686,7 @@ fn collect_resource_matches(
             if args.files_only {
                 output.content = uri.to_owned();
                 output.matches = 1;
+                output.groups.push(Group::file(uri.to_owned()));
                 return Ok(output);
             }
             matched[index] = true;
@@ -682,17 +712,17 @@ fn collect_resource_matches(
     }
     let rows: Vec<Row> = rows
         .into_iter()
-        .map(|index| Row {
-            number: index as u64 + 1,
-            text: preview_line(
-                lines[index],
-                config.line_max_chars,
-                matched[index]
-                    .then(|| match_span(matcher, lines[index].as_bytes()))
-                    .flatten(),
-            ),
-            matched: matched[index],
-            positions: None,
+        .map(|index| {
+            let span = matched[index]
+                .then(|| match_span(matcher, lines[index].as_bytes()))
+                .flatten();
+            Row {
+                number: index as u64 + 1,
+                text: preview_line(lines[index], config.line_max_chars, span),
+                matched: matched[index],
+                hit_byte: span.map(|(start, _)| start),
+                positions: None,
+            }
         })
         .collect();
     for row in rows.iter().filter(|r| r.matched) {
@@ -727,6 +757,15 @@ fn collect_resource_matches(
     output.content = render_group(uri, &rows);
     if truncated && let Some(offset) = next_line {
         output.continue_file(uri, offset, "Match budget reached");
+    }
+    if !rows.is_empty() {
+        output.groups.push(Group {
+            path: uri.to_owned(),
+            rows,
+            grant: None,
+            more: truncated,
+            after: args.context_after.unwrap_or(config.context_after),
+        });
     }
     Ok(output)
 }
@@ -899,6 +938,14 @@ impl Search {
         anchors: &AnchorStore,
         max_edit_bytes: u64,
     ) -> Result<SearchOutput, ToolError> {
+        self.collect(Some(anchors), max_edit_bytes)
+    }
+
+    fn collect(
+        self: &Arc<Self>,
+        immediate: Option<&AnchorStore>,
+        max_edit_bytes: u64,
+    ) -> Result<SearchOutput, ToolError> {
         let mut walker = ignore::WalkBuilder::new(&self.root);
         let gitignore = self.args.gitignore.unwrap_or(true);
         walker
@@ -1012,6 +1059,9 @@ impl Search {
                         output.push('\n');
                     }
                     output.push_str(&line);
+                    if immediate.is_none() {
+                        page.groups.push(Group::file(line));
+                    }
                     shown_files += 1;
                     shown_matches += 1;
                     return ControlFlow::Continue(());
@@ -1068,28 +1118,41 @@ impl Search {
                     capped = true;
                     return ControlFlow::Break(());
                 }
+                let mut grant = None;
                 if let Some((path, snapshot)) = snapshot {
                     let windows = editable_windows(&rows, &snapshot);
-                    anchors.record_page(
-                        path,
-                        snapshot.epoch,
-                        snapshot.lines.len(),
-                        || content_hash(&snapshot.lines),
-                        &windows,
-                        Some((&mut group, relative.len() + 2)),
-                    );
+                    if let Some(anchors) = immediate {
+                        anchors.record_page(
+                            path,
+                            snapshot.epoch,
+                            snapshot.lines.len(),
+                            || content_hash(&snapshot.lines),
+                            &windows,
+                            Some((&mut group, relative.len() + 2)),
+                        );
+                    } else {
+                        let pending = PageGrant {
+                            path,
+                            epoch: snapshot.epoch,
+                            lines: snapshot.lines.len(),
+                            digest: content_hash(&snapshot.lines),
+                            windows,
+                        };
+                        group.replace_range(relative.len() + 2..relative.len() + 6, &pending.tag());
+                        grant = Some(pending);
+                    }
                 }
-                for row in &rows {
-                    if let Some((start, len, positions)) = &row.positions {
+                for row in &mut rows {
+                    if let Some((start, len, positions)) = row.positions.take() {
                         let Some(epoch) = result.epoch else {
                             page.incomplete = true;
                             continue;
                         };
-                        let version = Some(super::read::line_ref(epoch, row.number, *start, *len));
+                        let version = Some(super::read::line_ref(epoch, row.number, start, len));
                         page.add_positions(
                             &relative,
                             row.number,
-                            positions,
+                            &positions,
                             version,
                             self.match_budget,
                             self.config.output_bytes,
@@ -1104,6 +1167,15 @@ impl Search {
                 shown_matches += count;
                 if result.truncated || result.matches > count {
                     page.continue_file(&relative, last_match + 1, "Match budget reached");
+                }
+                if immediate.is_none() {
+                    page.groups.push(Group {
+                        path: relative,
+                        rows,
+                        grant,
+                        more: result.truncated || result.matches > count,
+                        after: self.args.context_after.unwrap_or(self.config.context_after),
+                    });
                 }
                 ControlFlow::Continue(())
             };
@@ -1293,6 +1365,7 @@ struct Row {
     number: u64,
     text: String,
     matched: bool,
+    hit_byte: Option<usize>,
     positions: Option<(u64, usize, Vec<usize>)>,
 }
 struct MatchSink<'a> {
@@ -1316,6 +1389,7 @@ impl MatchSink<'_> {
             number: number.expect("搜索器已启用行号"),
             text,
             matched,
+            hit_byte: span.map(|(start, _)| start),
             positions: None,
         });
     }
