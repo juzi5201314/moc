@@ -1,4 +1,4 @@
-//! HTTP 客户端与重试。
+//! 模型客户端与重试。
 //!
 //! 同一超时策略复用一个 reqwest 连接池；连接时限只约束 DNS/TCP/TLS，
 //! 不把模型生成期间等待响应头的时间误算成连接建立时间。
@@ -24,11 +24,10 @@ use crate::types::{ChatRequest, ChatResponse};
 const MAX_CACHED_TRANSPORTS: usize = 8;
 const TURN_STATE: &str = "x-codex-turn-state";
 
-/// 一个用户提示内的 Responses 路由状态。不能跨提示或上游复用，也不进入请求快照。
-#[derive(Default)]
-pub struct ResponsesTurn(OnceLock<reqwest::header::HeaderValue>);
+pub(crate) mod websocket;
+pub use websocket::{ResponsesSession, ResponsesTurn};
 
-/// HTTP 客户端。
+/// 模型客户端。
 #[derive(Debug, Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -193,6 +192,14 @@ impl Client {
         prepared: &crate::images::PreparedRequest,
         turn: &ResponsesTurn,
     ) -> Result<ChatStream, LlmError> {
+        if cfg.protocol == crate::Protocol::OpenAiResponses && cfg.websocket {
+            if let Some(mut stream) = self.websocket_stream(cfg, req, prepared, turn).await? {
+                stream.prime().await?;
+                return Ok(stream);
+            }
+        } else {
+            turn.disable_websocket();
+        }
         let response = self
             .execute(cfg, &prepared.encoded, Some(turn), prepared.diagnostics)
             .await?;
@@ -226,7 +233,7 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         budget: &mut RetryBudget,
-        on_retry: F,
+        mut on_retry: F,
     ) -> Result<ChatStream, LlmError>
     where
         F: FnMut(u32, Duration, LlmError) -> Fut,
@@ -243,7 +250,10 @@ impl Client {
                 cfg,
                 budget,
                 || self.send_stream_attempt(cfg, req, &prepared, &turn),
-                on_retry,
+                |attempt, delay, error| {
+                    turn.on_retry(cfg, attempt, &error);
+                    on_retry(attempt, delay, error)
+                },
             ),
         )
         .await
@@ -417,7 +427,7 @@ impl Client {
         for (name, value) in &encoded.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        if let Some(state) = turn.and_then(|turn| turn.0.get()) {
+        if let Some(state) = turn.and_then(|turn| turn.route()) {
             builder = builder.header(TURN_STATE, state.clone());
         }
         if !stream && let Some(timeout) = cfg.timeout_secs {
@@ -468,15 +478,8 @@ impl Client {
             return Err(LlmError::Api(Box::new(error)));
         }
         // 首帧前就可能失败并重试，必须在消费 SSE 前记住首个有效值。
-        if let Some(turn) = turn
-            && let Some(state) = response.headers().get(TURN_STATE)
-            && state.to_str().is_ok_and(|value| !value.trim().is_empty())
-        {
-            turn.0.get_or_init(|| {
-                let mut state = state.clone();
-                state.set_sensitive(true);
-                state
-            });
+        if let Some(turn) = turn {
+            turn.remember(response.headers());
         }
         tracing::debug!(status = status.as_u16(), "收到响应头");
         Ok(response)
@@ -657,6 +660,10 @@ impl ClientBuilder {
     }
 
     fn build_http(&self) -> Result<reqwest::Client, LlmError> {
+        Ok(self.http_builder().build()?)
+    }
+
+    fn http_builder(&self) -> reqwest::ClientBuilder {
         crate::ensure_tls_provider();
         let mut builder = reqwest::Client::builder();
         if let Some(user_agent) = &self.user_agent {
@@ -671,7 +678,7 @@ impl ClientBuilder {
         if let Some(timeout) = self.connect_timeout {
             builder = builder.connect_timeout(timeout);
         }
-        Ok(builder.build()?)
+        builder
     }
 }
 

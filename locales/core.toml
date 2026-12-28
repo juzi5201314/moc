@@ -707,6 +707,10 @@ desc = { zh = "开启音视频输入会将对应附件内容发送给供应商�
 label = { zh = "Fast Mode", en = "Fast Mode" }
 desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fast Mode toggle in the model picker." }
 
+[core.config.keys.websocket]
+label = { zh = "WebSocket", en = "WebSocket" }
+desc = { zh = "使用 Codex Responses WebSocket v2。下次请求生效，不打断当前回复。", en = "Use Codex Responses WebSocket v2 starting with the next request. The current response is not interrupted." }
+
 [core.config.keys.detect_degradation]
 label = { zh = "Degradation Detection (Experimental)", en = "Degradation Detection (Experimental)" }
 desc = { zh = "高度实验性：启发式检测疑似上游路由异常或模型降智，可能存在误报；开关后即时生效。", en = "Highly experimental: heuristically detects suspected upstream routing anomalies or model degradation (may false-positive). Takes effect immediately." }

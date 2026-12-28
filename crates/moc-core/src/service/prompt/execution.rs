@@ -146,7 +146,7 @@ pub(super) fn run_prompt_locked<'a>(
         user_entry_id,
     });
     let codex = super::persistent::CodexTurn::new(&model);
-    let responses_turn = moc_llm::ResponsesTurn::default();
+    let responses_turn = runtime.responses.turn(&params.session_id, &prompt_id);
     if let Some(turn) = codex {
         op.emit(SessionUpdate::PersistentDeadline {
             prompt_id: prompt_id.clone(),
@@ -588,6 +588,7 @@ pub(super) fn run_prompt_locked<'a>(
                     op,
                     prompt_id: &prompt_id,
                     model: &model,
+                    project_config: &project_config,
                     priority,
                     guard: &guard,
                     plugins: &plugins,

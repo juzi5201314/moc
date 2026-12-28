@@ -308,6 +308,8 @@ pub(super) struct ModelDocument {
     pub pricing: Option<ModelPricingOverride>,
     /// 是否支持 Fast Mode；开启后前端显示开关，会话打开开关时请求带 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 对话模型的 Responses WebSocket v2 开关，默认关闭。
+    pub websocket: bool,
     /// 高度实验性：是否启用疑似上游路由异常或模型降智检测（默认关闭，修改后即时生效）。
     pub detect_degradation: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
@@ -330,6 +332,7 @@ impl Default for ModelDocument {
             compat: ModelCompat::default(),
             pricing: None,
             fast_mode: false,
+            websocket: false,
             detect_degradation: false,
             image_gen: false,
         }
@@ -782,6 +785,9 @@ impl ResolvedProvider {
         let llm = LlmConfig {
             provider_id: provider_id.to_owned(),
             protocol: self.api.protocol(),
+            websocket: model.websocket
+                && !model.image_gen
+                && self.api.protocol() == Protocol::OpenAiResponses,
             base_url: self.base_url.clone(),
             model: model_id.to_owned(),
             auth: self.auth.clone(),

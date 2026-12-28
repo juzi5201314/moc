@@ -21,6 +21,7 @@ pub(super) struct Transport<'a> {
     pub op: &'a OperationContext,
     pub prompt_id: &'a str,
     pub model: &'a ResolvedModel,
+    pub project_config: &'a std::sync::Arc<crate::ResolvedConfig>,
     pub priority: RequestPriority,
     pub guard: &'a PromptGuard,
     pub plugins: &'a moc_plugin::PluginHost,
@@ -99,6 +100,19 @@ impl Transport<'_> {
                 LlmError::Persistent(t!("llm.err.persistent_expired").into_owned()),
             ));
         }
+        // 入场后才读取传输开关。提示中途保存配置时不更换本轮的模型、鉴权或请求内容。
+        let mut llm = std::borrow::Cow::Borrowed(&model.llm);
+        if llm.protocol == moc_llm::Protocol::OpenAiResponses {
+            let current = inner.config_for_key(&self.project_config.cwd, true).await?;
+            if !std::sync::Arc::ptr_eq(&current, self.project_config) {
+                let enabled = current
+                    .resolve_model(model.actual_selector())
+                    .is_ok_and(|next| next.llm.websocket && next.llm.base_url == llm.base_url);
+                if enabled != llm.websocket {
+                    llm.to_mut().websocket = enabled;
+                }
+            }
+        }
         attempts.number += 1;
         plugin_events::before_model_call(
             self.plugins,
@@ -126,7 +140,7 @@ impl Transport<'_> {
         let streamed = tokio::select! {
             biased;
             _ = op.cancel.cancelled() => None,
-            result = inner.client.stream_once_in_turn(&model.llm, request, prepared, self.responses_turn) => Some(result),
+            result = inner.client.stream_once_in_turn(&llm, request, prepared, self.responses_turn) => Some(result),
         };
         let mut generation = Generation::default();
         let mut failed_usage = None;
@@ -182,6 +196,8 @@ impl Transport<'_> {
         let outcome = match &failure {
             None | Some((_, LlmError::Guard(_))) => CallOutcome::Cancelled,
             Some((_, error)) => {
+                self.responses_turn
+                    .on_retry(&llm, attempts.retry.attempts() + 1, error);
                 permit.report_llm_error(error, &model.llm.retry);
                 if error.is_capacity_error() {
                     CallOutcome::CapacityRejected

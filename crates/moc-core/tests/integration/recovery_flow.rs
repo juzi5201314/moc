@@ -1092,6 +1092,101 @@ fn responses_stream(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn responses_websocket_switch_applies_to_tool_continuation_without_restarting_prompt() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .and(wiremock::matchers::header("upgrade", "websocket"))
+        .respond_with(ResponseTemplate::new(426))
+        .mount(&upstream)
+        .await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            let stream = if step.fetch_add(1, Ordering::Relaxed) == 0 {
+                let args = json!({"questions":[{"id":"q","question":"选哪项？",
+                    "options":[{"label":"甲"},{"label":"乙"}]}]});
+                let done = json!({"type":"response.completed","response":{
+                    "status":"completed","output":[{"type":"function_call","name":"ask",
+                    "call_id":"call_1","arguments":args.to_string()}]}});
+                format!("data: {done}\n\n")
+            } else {
+                responses_stream("完成")
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::with_ask_support(&upstream.uri(), "openai_responses", "").await;
+    let id = h.session(SessionEngine::Standard).await;
+    let cwd = h.load(&id).await.session.cwd;
+    let toggle = async |enabled: bool| {
+        let ConfigReply::Settings(view) = h
+            .client
+            .call::<ConfigManage>(ConfigAction::Read {
+                scope: ConfigScope::Global,
+                cwd: cwd.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("未返回模型配置")
+        };
+        let mut document = view.document;
+        document["providers"]["test"]["models"]["gpt-test"]["websocket"] = json!(enabled);
+        h.client
+            .call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: cwd.clone(),
+                document,
+                revision: view.revision,
+            })
+            .await
+            .unwrap();
+    };
+    let mut events = h.events.subscribe();
+    let switch = async {
+        let interaction = loop {
+            if let SessionUpdate::InteractionRequested { interaction } =
+                events.recv().await.unwrap()
+            {
+                break interaction;
+            }
+        };
+        toggle(true).await;
+        h.client
+            .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                session_id: id.clone(),
+                operation_id: Some(interaction.operation_id),
+                interaction_id: interaction.interaction_id,
+                resolution: InteractionResolution::Dismissed,
+            })
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(h.prompt(&id, "提问"), switch)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.message.text(), "完成");
+    toggle(false).await;
+    assert_eq!(h.prompt(&id, "继续").await.message.text(), "完成");
+    let requests = upstream.received_requests().await.unwrap();
+    // 默认 SSE → 同一提示的工具续跑升级 → 426 后仅回退一次 → 关闭后不再尝试升级。
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "POST", "POST"]
+    );
+    assert_finished(&h.updates.lock(), &result);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
     let upstream = MockServer::builder().start().await;
     let step = AtomicUsize::new(0);

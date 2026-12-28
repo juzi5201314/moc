@@ -47,6 +47,7 @@ impl SessionRuntime {
             swarm: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
+            responses: Default::default(),
             context_files: Default::default(),
             reminders: tokio::sync::Mutex::new(
                 crate::system_prompt::reminder::ReminderState::default(),
@@ -595,7 +596,7 @@ impl CoreInner {
         }
     }
 
-    async fn config_for_key(
+    pub(super) async fn config_for_key(
         &self,
         key: &Path,
         cache: bool,

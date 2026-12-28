@@ -21,7 +21,7 @@ pub fn model_template() -> Value {
     json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
-        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"detect_degradation":false,
+        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"websocket":false,"detect_degradation":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
@@ -141,6 +141,7 @@ fn rank(key: &str) -> usize {
         "thinking_levels" => 5,
         "input" => 6,
         "fast_mode" => 7,
+        "websocket" => 7,
         "pricing" => 8,
         "detect_degradation" => 9,
         // 会话、工作区与实验特性
@@ -399,6 +400,9 @@ fn walk(
     let joined = path.join(".");
     let is_model = (path.len() == 5 && path[0] == "providers" && path[2] == "models")
         || (path.len() == 4 && path[0] == "defaults" && path[1] == "models");
+    if is_model && key == "websocket" && api != Some(Protocol::OpenAiResponses) {
+        return;
+    }
     let (label, description) = if is_model && matches!(key, "max_concurrency" | "timeout_secs") {
         describe_at(&format!("core.config.overrides.model_{key}")).unwrap()
     } else {

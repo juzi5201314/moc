@@ -54,6 +54,23 @@ cache = "off"
 
 模型显式值优先于匹配的 `[defaults.models."模式"]` 规则，规则按模型 ID 跨供应商匹配。请求超时、重试和缓存再继承所属供应商的默认值。上述例子中 `slow-chat` 的请求超时为 300 秒，最多尝试 3 次，初始退避为 2 秒。`fast-chat` 继承 120 秒和 5 次尝试。
 
+## Responses WebSocket
+
+在 TUI 的 `/config` 或 WebUI 的 Settings 中打开 **Providers → 供应商 → Models → 具体模型 → General → WebSocket**。开关只对 `openai_responses` 对话模型显示，默认关闭。保存后，从下一次流式请求开始切换，包括当前提示中的工具续跑。已经开始的回复不会中断，非流式请求仍走 HTTP。
+
+也可以在模型配置中开启：
+
+```toml
+[providers.example.models."gpt-5"]
+websocket = true
+```
+
+上游需支持 Codex Responses WebSocket v2。moc 对原 `/responses` 地址发起 HTTP/1.1 Upgrade，沿用供应商和模型的鉴权、附加请求头和代理设置。`base_url` 仍填 `https://` 或 `http://` 地址；路径不需要自动追加 `/v1` 时，在末尾加 `#`。开关不负责登录或刷新订阅凭据。
+
+- `response.create` 默认使用 `store: false`，首条系统消息作为 `instructions`。按 Codex 请求格式，WebSocket 帧不发送 `max_output_tokens`。
+- 同一会话复用连接。只有请求参数和历史前缀与上一次完整回复一致时，才用 `previous_response_id` 发送新增内容。压缩或改写历史后发送完整上下文。取消或断线后不沿用旧连接的响应 ID。
+- 握手返回 HTTP 426 时，本次提示改用 SSE。反复断线时，若重试预算至少为 3 次，最后一次尝试留给 SSE。鉴权和额度错误按原策略处理。
+
 ## 存储位置与优先级
 
 - **供应商默认值**：保存在 `providers.<供应商>.extra_body` 与 `providers.<供应商>.headers`。

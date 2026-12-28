@@ -481,7 +481,7 @@ impl ApiError {
         {
             use RequestStage::*;
             let hint = match request.stage {
-                Inference => return status::explanation(self.status, self.kind),
+                Inference | WebSocket => return status::explanation(self.status, self.kind),
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
                 FinishUpload | FileStatus => t!("llm.request.file_status_hint"),
