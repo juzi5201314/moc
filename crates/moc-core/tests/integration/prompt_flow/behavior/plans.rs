@@ -1,5 +1,8 @@
 use super::*;
 
+mod evidence;
+mod restart;
+
 #[tokio::test]
 async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
     let upstream = MockServer::builder().start().await;
@@ -30,6 +33,7 @@ async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
         execution_model: None,
         // 即使客户端使用缺省自动执行，状态切换也不能发起模型调用。
         auto_execute: true,
+        accept_risk: None,
     };
 
     assert!(
@@ -224,7 +228,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "audit",
             "yield",
             json!({"report":"缺少验证","result":{
-                "summary":"需要修订","findings":[finding("open")],"limitations":[]
+                "summary":"需要修订","findings":[finding("open")],"checks":[]
             }}),
         )]),
         support::tool_stream(vec![
@@ -239,7 +243,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "verify",
             "yield",
             json!({"report":"已核实","result":{
-                "summary":"通过","findings":[finding("resolved")],"limitations":[]
+                "summary":"通过","findings":[finding("resolved")],"checks":[]
             }}),
         )]),
         support::tool_stream(vec![(
@@ -251,7 +255,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "proof",
             "yield",
             json!({"report":"目标不可达","result":{
-                "summary":"无法实现","findings":[],"limitations":[],"impossible":proof("一是零的后继，后继不等于零")
+                "summary":"无法实现","findings":[],"checks":[],"impossible":proof("一是零的后继，后继不等于零")
             }}),
         )]),
     ];
@@ -327,15 +331,17 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
         .map(|v| v["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["find", "grep", "read", "yield"]);
+    assert_eq!(names, ["bash", "execute", "find", "grep", "read", "yield"]);
     let instructions = first["messages"][0]["content"].as_str().unwrap();
     assert!(instructions.contains("Use yield with result"));
+    assert!(instructions.contains("Independently investigate"));
+    assert!(instructions.contains("Use bash only when a shell is required"));
     for absent in [
         "edit for anchored changes",
         "write for new",
-        "bash only",
-        "QuickJS",
-        "tool://execute",
+        "background jobs report completion",
+        "spawn_agent(",
+        "Use write to",
         "job op=",
         "workspace edits are permitted",
     ] {
@@ -378,7 +384,7 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
                     "audit",
                     "yield",
                     json!({"report":"通过","result":{
-                        "summary":"符合要求","findings":[],"limitations":[]
+                        "summary":"符合要求","findings":[],"checks":[]
                     }}),
                 )])
             };
@@ -400,6 +406,7 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         plan_id: plan.plan_id.clone(),
         focus: Some("检查边界".into()),
         model: Some("test/auditor:off".into()),
+        supplement: None,
     };
     assert!(
         h.client
@@ -514,10 +521,7 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     };
     assert!(snapshot.active_operation.is_some());
     assert_eq!(snapshot.session.model, "test/auditor:off");
-    assert_eq!(
-        snapshot.session.permission,
-        SessionPermission::WorkspaceOnly
-    );
+    assert_eq!(snapshot.session.permission, SessionPermission::Full);
     h.client
         .call::<SessionDetach>(SessionDetachParams {
             session_id: reviewer.id.clone(),
@@ -594,6 +598,18 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     assert_eq!(history[1].summary.phase, PlanReviewPhase::Passed);
     assert_eq!(history[1].summary.model, "test/auditor:off");
     assert_eq!(history[1].summary.agent_id, resumed_agent);
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5, "只恢复尚未完成的原请求");
+    let retried: serde_json::Value = requests[4].body_json().unwrap();
+    assert_eq!(
+        retried["messages"]
+            .to_string()
+            .matches("Evidence follows as JSON")
+            .count(),
+        1,
+        "恢复同一轮不得重复追加审查任务"
+    );
+    assert_eq!(history[1].summary.round, 1);
     assert_eq!(h.load(&id).await.session.model, "test/gpt-test:off");
     assert_eq!(h.load(&id).await.plans.len(), 1);
     h.close().await;
@@ -607,7 +623,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
         support::tool_stream(vec![(
             id,
             "yield",
-            json!({"report":summary,"result":{"summary":summary,"findings":issues,"limitations":[]}}),
+            json!({"report":summary,"result":{"summary":summary,"findings":issues,"checks":[]}}),
         )])
     };
     let finding = |disposition, evidence| {
@@ -652,6 +668,12 @@ async fn plan_review_counterexample_and_independent_arbitration() {
                 vec![finding("dismissed", "已有接口已覆盖")],
             ),
             report("pass", "通过", vec![]),
+            report(
+                "arbitration_resume",
+                "已有检查",
+                vec![finding("dismissed", "已有接口已覆盖")],
+            ),
+            report("pass_resume", "通过", vec![]),
         ],
     )
     .await;
@@ -664,7 +686,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
     let reviews = h
         .client
         .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
-            session_id: id,
+            session_id: id.clone(),
             plan_id: Some(plans[0].plan_id.clone()),
         })
         .await
@@ -681,7 +703,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
     assert!(String::from_utf8_lossy(&requests[8].body).contains("materially different"));
     assert!(!String::from_utf8_lossy(&requests[9].body).contains("争议一"));
     assert!(String::from_utf8_lossy(&requests[10].body).contains("争议一"));
-    h.close().await;
+    restart::resume_arbitration(h, &upstream, &id).await;
 }
 
 #[tokio::test]
