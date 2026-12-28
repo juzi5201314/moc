@@ -417,7 +417,13 @@
 }
 
 .moc-fade-in {
-  animation: moc-fade-in var(--motion-fast) var(--ease-out-expo) both;
+  --moc-fade-in: moc-fade-in var(--motion-fast) var(--ease-out-expo) both;
+  animation: var(--moc-fade-in);
+}
+
+/* 页面与面板加载图标同时淡入和旋转，避免未分层的 animation 覆盖 Tailwind 的旋转。 */
+.moc-fade-in:where(.animate-spin) {
+  animation: var(--moc-fade-in), var(--animate-spin);
 }
 
 @keyframes moc-jump-flash {
@@ -1072,17 +1078,19 @@
 }
 
 /* 活跃微件合成层隔离：防止侧栏/状态点无限动画脏化整个滚动容器图层。 */
-.animate-spin,
-.motion-safe\:animate-spin {
-  will-change: transform;
-}
-.animate-pulse,
-.motion-safe\:animate-pulse {
-  will-change: opacity;
-}
-.animate-ping,
-.motion-safe\:animate-ping {
-  will-change: transform, opacity;
+@media (prefers-reduced-motion: no-preference) {
+  .animate-spin,
+  .motion-safe\:animate-spin {
+    will-change: transform;
+  }
+  .animate-pulse,
+  .motion-safe\:animate-pulse {
+    will-change: opacity;
+  }
+  .animate-ping,
+  .motion-safe\:animate-ping {
+    will-change: transform, opacity;
+  }
 }
 
 /* 浏览器工作台：AI 伴随光标平滑滑行、点击波纹、地址栏加载流光与画布边缘提示。 */
@@ -1139,7 +1147,7 @@
   }
 }
 
-/* 窗口失焦或页签不可见时暂停全站无限装饰动画并释放合成层，消除后台 144Hz GPU 帧提交。 */
+/* 页面隐藏时暂停全站无限动画并释放合成层。 */
 :root[data-window-inactive="true"]
   :is(
     .animate-spin,

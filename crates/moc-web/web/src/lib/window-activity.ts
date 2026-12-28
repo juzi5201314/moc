@@ -1,14 +1,11 @@
-// 窗口活跃状态同步：当标签页不可见或窗口失焦（例如切往全屏游戏/其他桌面应用）时，
-// 在根节点标记 `data-window-inactive="true"` 以暂停全站无限装饰动画，
-// 同时通知高频流式合批与贴底逻辑自动降频或停帧，避免后台空耗 Chrome GPU 与 DWM。
+// 失焦时降低流式合批、贴底与轮询开销；只有页面不可见时才暂停 CSS 动画。
+// 分屏、聚焦地址栏或开发者工具时页面仍可见，转圈和工作标题应继续动。
 
 import { useEffect, useState } from "react";
 
 type Listener = (active: boolean) => void;
 
 const listeners = new Set<Listener>();
-let initialized = false;
-let focused = true;
 let activeState = true;
 let refCount = 0;
 
@@ -17,37 +14,27 @@ function isDocumentHidden(): boolean {
   return Boolean(document.hidden || document.visibilityState === "hidden");
 }
 
-function applyRootDataset(active: boolean): void {
-  if (typeof document === "undefined") return;
+function updateActivity(focused: boolean, hidden = isDocumentHidden()): void {
+  // 从失焦到隐藏时 active 不变，仍需独立同步动画开关。
   const root = document.documentElement;
-  if (active) {
-    delete root.dataset.windowInactive;
-  } else {
-    root.dataset.windowInactive = "true";
-  }
-}
+  if (hidden) root.dataset.windowInactive = "true";
+  else delete root.dataset.windowInactive;
 
-function updateActivity(next: boolean): void {
-  applyRootDataset(next);
-  if (initialized && activeState === next) return;
-  initialized = true;
+  const next = focused && !hidden;
+  if (activeState === next) return;
   activeState = next;
   for (const listener of listeners) {
     listener(next);
   }
 }
 
-function onFocusOrPageShow(): void {
-  focused = true;
-  updateActivity(!isDocumentHidden());
+function onFocus(): void {
+  updateActivity(true);
 }
 
-function onVisibilityChange(): void {
-  if (isDocumentHidden()) {
-    updateActivity(false);
-  } else {
-    updateActivity(focused);
-  }
+function syncActivity(): void {
+  // 从后台或页面缓存恢复时，浏览器不一定补发 focus 事件。
+  updateActivity(document.hasFocus());
 }
 
 function onBlur(): void {
@@ -61,22 +48,20 @@ function onBlur(): void {
   ) {
     return;
   }
-  focused = false;
   updateActivity(false);
 }
 
 function onPageHide(): void {
-  focused = false;
-  updateActivity(false);
+  updateActivity(false, true);
 }
 
 function attachGlobalListeners(): void {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   if (refCount === 0) {
-    updateActivity(!isDocumentHidden() && focused);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("focus", onFocusOrPageShow);
-    window.addEventListener("pageshow", onFocusOrPageShow);
+    updateActivity(true);
+    document.addEventListener("visibilitychange", syncActivity);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pageshow", syncActivity);
     window.addEventListener("blur", onBlur);
     window.addEventListener("pagehide", onPageHide);
   }
@@ -87,23 +72,19 @@ function detachGlobalListeners(): void {
   if (refCount <= 0) return;
   refCount -= 1;
   if (refCount === 0 && typeof window !== "undefined" && typeof document !== "undefined") {
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-    window.removeEventListener("focus", onFocusOrPageShow);
-    window.removeEventListener("pageshow", onFocusOrPageShow);
+    document.removeEventListener("visibilitychange", syncActivity);
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("pageshow", syncActivity);
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("pagehide", onPageHide);
     delete document.documentElement.dataset.windowInactive;
-    initialized = false;
-    focused = true;
     activeState = true;
   }
 }
 
 /** 当前窗口是否可见且聚焦。 */
 export function isWindowActive(): boolean {
-  if (typeof document === "undefined") return true;
-  if (isDocumentHidden()) return false;
-  return refCount > 0 ? activeState : focused;
+  return activeState && !isDocumentHidden();
 }
 
 /** 订阅窗口活跃态变化（进入后台/失焦为 false，恢复聚焦且可见为 true）。 */
@@ -120,10 +101,7 @@ export function subscribeWindowActivity(listener: Listener): () => void {
 export function useWindowActivitySync(): void {
   useEffect(() => {
     attachGlobalListeners();
-    if (typeof document !== "undefined" && typeof document.hasFocus === "function") {
-      focused = document.hasFocus();
-      updateActivity(!isDocumentHidden() && focused);
-    }
+    syncActivity();
     return () => {
       detachGlobalListeners();
     };
