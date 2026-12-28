@@ -49,7 +49,7 @@ const WARNING_TTL: std::time::Duration = std::time::Duration::from_secs(8);
 pub enum CtrlCPending {
     /// 输入框非空时首次按 Ctrl+C，再次按下清空输入框。
     ClearPrompt,
-    /// 输入框为空（或中止 Prompt 后）首次按 Ctrl+C，再次按下退出应用。
+    /// 运行中或输入框为空时首次按 Ctrl+C，再次按下退出应用。
     Quit,
 }
 
@@ -104,7 +104,7 @@ pub struct RetryWait {
 pub struct TransientNotice {
     /// 产生提示的会话；未打开会话（单元测试）时为 `None`。
     pub session_id: Option<String>,
-    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 兜底定位）。
+    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 回退定位）。
     pub note_index: usize,
     /// 目标 `Entry` 的唯一单调代次，避免与同文案的永久告警便签混淆。
     pub layout_epoch: u64,
@@ -267,7 +267,7 @@ pub struct App {
     /// 本帧画出的可点击键位（提示条、回退 dock 等）：点中等价于按下该键。
     /// 模态绘制时整表重建，底层界面的键位不会漏到模态上。
     pub key_hits: Vec<crate::render::labels::KeyHit>,
-    /// 输入框下边框左端提示（空闲「快捷键」、运行中「停止」）的命中区。
+    /// 输入框下边框左端「快捷键」或「排队」的命中区。
     pub legend_tip_area: Rect,
     /// 聚焦子代理时头部「Esc 返回」的命中区。
     pub header_back_area: Rect,
@@ -504,16 +504,21 @@ pub struct App {
     /// 工具调用 ID 到转写块下标的索引，工具起止更新走热路径。
     tool_indices: HashMap<String, usize>,
     generation_start: Option<usize>,
+    /// 只有工具回退到下一次生成之间的开始事件能重新打开取消回执。
+    replaying_tools: bool,
     /// 已通过 `session/attach` 订阅的会话：`session_id -> subscription_id`。
     pub attached_sessions: HashMap<String, String>,
     /// `session/attach` 附带的最近一次操作终态，供紧随其后的 `Loaded` 补全缺失的报错便签。
     pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
     /// `session/attach` 附带的访谈决策快照，供紧随其后的 `Loaded` 恢复。
     pub attached_grill_decisions: HashMap<String, Vec<moc_protocol::methods::GrillDecision>>,
+    pub attached_reviews: HashMap<String, Box<moc_protocol::PlanReviewSummary>>,
     /// `session/attach` 附带的 `fusion_pending` 快照，供紧随其后的 `Loaded` 恢复。
     pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
+    /// 当前会话已展示的疑似降智提醒（`wave_id -> 便签原文`），用于同波原地升级与静音同步。
+    pub degradation_notes: HashMap<String, String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
     pub active_interactions: HashMap<String, (String, tokio_util::sync::CancellationToken)>,
 }
@@ -626,6 +631,7 @@ impl App {
             model_levels: std::collections::BTreeMap::new(),
             blocks: Vec::new(),
             generation_start: None,
+            replaying_tools: false,
             history_has_more: false,
             history_before_entry_id: None,
             history_loading: false,
@@ -795,8 +801,10 @@ impl App {
             attached_sessions: HashMap::new(),
             attached_last_outcome: HashMap::new(),
             attached_grill_decisions: HashMap::new(),
+            attached_reviews: HashMap::new(),
             attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
+            degradation_notes: HashMap::new(),
             active_interactions: HashMap::new(),
         }
     }
@@ -1226,7 +1234,10 @@ pub type PermissionMenu = LegendMenu<SessionPermission>;
 fn trimmable_tail_block(block: &Block, keep_reply: bool) -> bool {
     match block {
         Block::Note { .. } => true,
-        Block::Tool(tool) => tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled),
+        Block::Tool(tool) => {
+            tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled)
+                && tool.result.as_ref().is_none_or(String::is_empty)
+        }
         Block::Assistant { .. } | Block::Thinking { .. } => !keep_reply,
         _ => false,
     }

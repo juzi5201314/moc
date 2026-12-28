@@ -203,7 +203,8 @@ fn git_root_with_override(cwd: &Path, has_override: bool) -> Option<PathBuf> {
 fn git_root_via_command(cwd: &Path) -> Option<PathBuf> {
     #[cfg(test)]
     GIT_COMMAND_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match std::process::Command::new("git")
+    match crate::shell::ChildKind::Git
+        .command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .output()
@@ -778,7 +779,7 @@ mod tests {
         fs::write(nested.join("AGENTS.md"), "local rules\n@../shared.md\n").expect("本地规则");
         let paths = ProjectPaths::new(&nested);
         assert_eq!(paths.git_root(), None);
-        // 模拟技能发现后仓库边界改变；同一次准备必须沿用 Git 的否定结果。
+        // 模拟技能发现后仓库边界改变；同一次准备必须保留 Git 的否定结果。
         fs::remove_file(nested.join(".git")).unwrap();
         let report = load_project_context_files(&paths, &outer.join("home"), &Default::default());
         assert_eq!(report.files.len(), 1);

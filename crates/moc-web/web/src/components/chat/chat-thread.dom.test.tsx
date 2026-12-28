@@ -1237,7 +1237,8 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
       expect(thread.getByRole("button", { name: "Worked 5s" })).toBeTruthy();
       expect(thread.queryByRole("button", { name: /printf ONE/ })).toBeNull();
       expect(thread.getByText("中途说明")).toBeTruthy();
-      expect(thread.getByRole("button", { name: /printf TWO/ })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Ran printf TWO/, expanded: true })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Bash printf TWO$/ })).toBeTruthy();
     } else {
       expect(thread.queryByText("中途说明")).toBeNull();
       expect(thread.getByText("最终回复")).toBeTruthy();
@@ -1818,6 +1819,60 @@ it("回退对话默认弹二次确认，但最后一条仅遇上游错误的消�
   thread.unmount();
 });
 
+it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允许分叉，运行中与子代理隐藏分叉", async () => {
+  useI18n.setState({ locale: "en" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const forkSpy = vi
+    .spyOn(lifecycle, "forkSession")
+    .mockResolvedValue({ ...info, id: "forked-id", forked_from: info.id });
+
+  // 1) 只读顶层会话：Rewind 隐藏，但用户 Fork & edit 与助手 Fork from here 均可用且免确认。
+  const readOnlyView = createView(info);
+  readOnlyView.readOnly = true;
+  readOnlyView.blocks = [
+    { kind: "user", id: "u1", entryId: "entry-u1", text: "第一问", images: [], atMs: 1 },
+    { kind: "text", id: "t1", entryId: "entry-a1", text: "第一答" },
+    { kind: "footer", id: "f1", entryId: "entry-a1", finishReason: "Stop", atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: readOnlyView } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
+  forkSpy.mockClear();
+  fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-a1" }));
+  thread.unmount();
+
+  // 2) 运行中或子代理会话：隐藏全部消息级分叉按钮。
+  const childInfo: SessionInfo = { ...info, id: "child-1", parent_session_id: info.id };
+  const childView = createView(childInfo);
+  childView.blocks = readOnlyView.blocks;
+  useTranscript.setState({ bySession: { [childInfo.id]: childView } });
+  const childThread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={childInfo.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(childThread.queryByRole("button", { name: "Fork & edit" })).toBeNull();
+  expect(childThread.queryByRole("button", { name: "Fork from here" })).toBeNull();
+  childThread.unmount();
+  forkSpy.mockRestore();
+});
+
 it("空助手回复与历史空条目明确展示错误提示与重试按钮，不静默留白", async () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
@@ -1863,7 +1918,7 @@ it("空助手回复与历史空条目明确展示错误提示与重试按钮，�
   historyThread.unmount();
 });
 
-it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提交，启动失败后可再试", async () => {
+it("点击 Resume 立即显示工作状态，回撤期间不重复提交，启动失败后可再试", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1884,9 +1939,9 @@ it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提
     return { sessions: [] };
   });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
-  fireEvent.click(thread.getByRole("button", { name: "Retry" }));
+  fireEvent.click(thread.getByRole("button", { name: "Resume" }));
   expect(call).toHaveBeenCalledWith("session/retry", { session_id: info.id });
-  expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
   expect(thread.getByText("Working")).toBeTruthy();
   act(() => {
     useTranscript.getState().mutate(info.id, (current) => {
@@ -1909,7 +1964,7 @@ it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提
 });
 
 // 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
-it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历史回放=%s", async (history) => {
+it.each([false, true])("中断原因与恢复入口常显，过程保持折叠，历史回放=%s", async (history) => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -1966,17 +2021,19 @@ it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历�
     expect(thread.queryByText("文件内容")).toBeNull();
     if (label) {
       expect(thread.getByText(label).closest(".opacity-0")).toBeNull();
-      expect(thread.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-      const button = thread.getByRole("button", { name: "Retry" });
+      expect(thread.getAllByRole("button", { name: /^(Resume|Retry)$/ })).toHaveLength(1);
+      const button = thread.getByRole("button", {
+        name: reason === "Cancelled" ? "Resume" : "Retry",
+      });
       expect(button.closest(".opacity-0")).toBeNull();
       fireEvent.click(button);
       expect(retry).toHaveBeenCalledWith(info.id);
       // 只读会话仍能看到原因，但不提供写操作。
       act(() => useTranscript.setState({ bySession: { [info.id]: { ...view, readOnly: true } } }));
       expect(thread.getByText(label)).toBeTruthy();
-      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
     } else {
-      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
       expect(thread.queryByText("任务在完成前中断")).toBeNull();
     }
     thread.unmount();
@@ -2072,7 +2129,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
     useTranscript.setState({ bySession: { [info.id]: view } });
     const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
     await act(async () => {});
-    const fold = thread.getByRole("button", { name: /^Working/ });
+    const fold = thread.getByRole("button", { name: /^Compacting context/ });
     const divider = thread.getByRole("status");
     expect(fold.parentElement?.parentElement?.contains(divider)).toBe(true);
     expect(thread.getByText("正在压缩上下文…")).toBeTruthy();
@@ -2144,7 +2201,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
   },
 );
 
-it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、压缩明细随工作流展开", async () => {
+it("本地命令 Note 支持结构化视图与折叠，上一轮 Resume 常显、压缩明细随工作流展开", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -2245,8 +2302,8 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
     </TooltipProvider>,
   );
   await act(async () => {});
-  // 独立 Note 不影响前一个回合的 Retry；压缩分隔条随工作流折叠，展开后仍可查看明细。
-  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  // 独立 Note 不影响前一个回合的 Resume；压缩分隔条随工作流折叠，展开后仍可查看明细。
+  expect(thread.getByRole("button", { name: "Resume" })).toBeTruthy();
   expect(thread.queryByText("上下文已压缩")).toBeNull();
   expect(thread.queryByText("上下文已裁剪")).toBeNull();
   fireEvent.click(thread.getByRole("button", { name: /^Worked/ }));
@@ -2271,7 +2328,7 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
   await waitFor(() =>
     expect(thread.getByRole("tooltip").textContent).toBe("shake · 54,000 → 44,000 tokens · 43ms"),
   );
-  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Resume" })).toBeTruthy();
   // `/debuginfo` 结构化表展示工具、成功率与压缩数，且无非零 Denied 时不显示 Denied 列。
   expect(thread.getByText("/debuginfo")).toBeTruthy();
   expect(thread.getByText("edit")).toBeTruthy();
@@ -3074,8 +3131,10 @@ it("历史终态错误在恢复运行或重连后不再滞留底部，工作流�
   );
   try {
     await act(async () => {});
-    expect(thread.getByRole("button", { name: /^Working/ })).toBeTruthy();
-    expect(thread.getByRole("button", { name: /Read segment-0000\.md/ })).toBeTruthy();
+    expect(
+      thread.getByRole("button", { name: /^Read segment-0000\.md/, expanded: true }),
+    ).toBeTruthy();
+    expect(thread.getByRole("button", { name: "Read segment-0000.md" })).toBeTruthy();
     expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
 
     // 2. 运行中插入一条非致命告警并继续跑后续工具：告警留在 Working 内原位、位于后续工具之前，不卡在底部。

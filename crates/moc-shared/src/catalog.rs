@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use moc_i18n::t;
-use moc_llm::Protocol;
+use moc_llm_types::Protocol;
 use moc_protocol::{ChoiceOption, ConfigField, FieldKind, SessionPermission};
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ pub fn model_template() -> Value {
     json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
-        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
+        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"websocket":false,"detect_degradation":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
@@ -140,6 +140,10 @@ fn rank(key: &str) -> usize {
         "reasoning" => 4,
         "thinking_levels" => 5,
         "input" => 6,
+        "fast_mode" => 7,
+        "websocket" => 7,
+        "pricing" => 8,
+        "detect_degradation" => 9,
         // 会话、工作区与实验特性
         "clm" => 0,
         "ptc" => 1,
@@ -157,6 +161,7 @@ fn rank(key: &str) -> usize {
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
+        "plan_reviewer" => 3,
         "title" => 1,
         "browser" => 2,
         "max_depth" => 1,
@@ -356,7 +361,23 @@ fn walk(
             && values.get("image_gen").and_then(Value::as_bool) == Some(true);
         // 对象键按配置顺序无关紧要，这里按展示顺序重排，同档保持原有字母序。
         let mut keys: Vec<&String> = values.keys().collect();
-        keys.sort_by_key(|key| rank(key));
+        if path.as_slice() == ["network"] {
+            keys.sort_by_key(|key| match key.as_str() {
+                "default" => 0,
+                "models" => 1,
+                "web_fetch" => 2,
+                "mcp" => 3,
+                "bash" => 4,
+                "terminal" => 5,
+                "browser" => 6,
+                "git" => 7,
+                "pricing" => 8,
+                "update" => 9,
+                _ => 10,
+            });
+        } else {
+            keys.sort_by_key(|key| rank(key));
+        }
         for key in keys {
             if image_gen_model
                 && !matches!(
@@ -395,6 +416,9 @@ fn walk(
     let joined = path.join(".");
     let is_model = (path.len() == 5 && path[0] == "providers" && path[2] == "models")
         || (path.len() == 4 && path[0] == "defaults" && path[1] == "models");
+    if is_model && key == "websocket" && api != Some(Protocol::OpenAiResponses) {
+        return;
+    }
     let (label, description) = if is_model && matches!(key, "max_concurrency" | "timeout_secs") {
         describe_at(&format!("core.config.overrides.model_{key}")).unwrap()
     } else {
@@ -449,10 +473,24 @@ fn walk(
             "skills" => t!("core.config.tabs.skills"),
             "mcp" => t!("core.config.tabs.mcp"),
             "plugins" => t!("core.config.tabs.plugins"),
+            "network" => t!("core.config.tabs.network"),
             _ => t!("core.config.tabs.session"),
         }
     };
     let options: &[(&str, &str)] = match key {
+        "default" if joined == "network.default" => &[
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
+        _ if joined.starts_with("network.") && key != "no_proxy" => &[
+            ("inherit", "core.config.opt.network.inherit"),
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
+        "mode" if joined == "plan.review.mode" => &[
+            ("manual", "core.config.opt.plan_review.manual"),
+            ("auto", "core.config.opt.plan_review.auto"),
+        ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),
             ("zh", "core.config.opt.language.zh"),
@@ -678,7 +716,7 @@ mod tests {
     fn echo_reasoning_template_and_choices_stay_inside_the_schema() {
         let template = model_template();
         let value = template["compat"]["echo_reasoning"].clone();
-        serde_json::from_value::<moc_llm::ReasoningEcho>(value)
+        serde_json::from_value::<moc_llm_types::ReasoningEcho>(value)
             .expect("模型模板写出的 echo_reasoning 必须是合法枚举值");
         let options = choice_options(
             &json!({"providers": {"p": {"models": {"m": template}}}}),
@@ -686,7 +724,7 @@ mod tests {
         );
         assert!(!options.is_empty(), "候选列表不得为空");
         for option in &options {
-            serde_json::from_value::<moc_llm::ReasoningEcho>(json!(option))
+            serde_json::from_value::<moc_llm_types::ReasoningEcho>(json!(option))
                 .unwrap_or_else(|error| panic!("候选值 {option} 不在 schema 内：{error}"));
         }
     }

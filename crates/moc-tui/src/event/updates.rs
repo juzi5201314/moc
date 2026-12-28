@@ -371,10 +371,20 @@ pub(super) fn apply_update_and_refresh(
         }
         _ => None,
     };
+    let review_update = matches!(&update, SessionUpdate::PlanReviewUpdated { .. });
     let prompt_finished = matches!(&update, SessionUpdate::PromptFinished { .. });
     // core 在用户主动切换模型时更新最近使用列表；重读配置让选择器的 Recent 分组跟上。
     let model_changed = matches!(&update, SessionUpdate::ModelChanged { .. });
     apply_update(app, update);
+    if review_update {
+        super::plan::request_audits(app, connection, None);
+        if let Some(Modal::Plan { state }) = &app.modal
+            && !state.review_busy
+            && state.previous_plan_id.is_some()
+        {
+            request_plan_diff(app, connection, state.plan_id.clone());
+        }
+    }
     if prompt_finished {
         app.inflight_prompts.remove(&session_id);
         app.interrupt_pending.remove(&session_id);
@@ -431,6 +441,24 @@ pub(super) fn compaction_done_note(
 }
 
 /// 把协议更新折叠进块序列：流式增量续写活动块，工具调用按 ID 归组。
+pub(super) fn restore_review(app: &mut App, review: moc_protocol::PlanReviewSummary) {
+    if let Some(conclusion) = review.impossible {
+        apply_update(
+            app,
+            SessionUpdate::PlanImpossible {
+                conclusion: Box::new(conclusion),
+            },
+        );
+    } else if review.plan_id.is_none() || review.phase.running() {
+        apply_update(
+            app,
+            SessionUpdate::PlanReviewUpdated {
+                review: Box::new(review),
+            },
+        );
+    }
+}
+
 pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
@@ -793,6 +821,56 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 open_plan_review(app, plan);
             }
         }
+        SessionUpdate::PlanReviewUpdated { review } => {
+            if let Some(Modal::Plan { state }) = app.modal.as_mut()
+                && review.plan_id.as_ref() == Some(&state.plan_id)
+            {
+                state.review_busy = review.phase.running();
+                if state.review_busy {
+                    state.tab = crate::modal::PlanTab::Review;
+                }
+                if let Some(last) = state
+                    .audits
+                    .last_mut()
+                    .filter(|r| r.summary.review_id == review.review_id)
+                {
+                    last.summary = *review;
+                } else {
+                    state.audits.push(moc_protocol::PlanReview {
+                        summary: *review,
+                        focus: None,
+                        rounds: Vec::new(),
+                    });
+                }
+            } else if review.impossible.is_none() {
+                app.push_note(
+                    format!(
+                        "{} · {} {}",
+                        t!("tui.plan.tab_review"),
+                        crate::modal::review_label(review.phase),
+                        review.detail
+                    ),
+                    NoteTone::Info,
+                );
+            }
+        }
+        SessionUpdate::PlanImpossible { conclusion } => {
+            if matches!(&app.modal, Some(Modal::Plan { .. })) {
+                app.set_modal(None);
+            }
+            app.push_note(
+                format!(
+                    "{} · {}\n{}\n{}\n{}\n{}",
+                    t!("tui.plan.impossible"),
+                    conclusion.planner.goal,
+                    conclusion.planner.proof,
+                    conclusion.reviewer.proof,
+                    conclusion.planner.alternatives,
+                    conclusion.reviewer.alternatives
+                ),
+                NoteTone::Warn,
+            );
+        }
         SessionUpdate::PlanUpdated { plan } => {
             // 同一次审阅里计划被改写（收到批注、被取代、批准）：只更新投影，保留草稿。
             if let Some(Modal::Plan { state }) = app.modal.as_mut()
@@ -901,6 +979,21 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 .collect::<Vec<_>>()
                 .join(" | ");
             app.set_warning(detail);
+        }
+        SessionUpdate::DegradationNotice { notice, .. } => {
+            if notice.dismissed {
+                app.dismiss_degradation_note(&notice.wave_id);
+            } else {
+                let text = crate::transcript_restore::format_degradation_note(&notice);
+                app.upsert_degradation_note(&notice.wave_id, text);
+                app.set_warning(
+                    t!("tui.event.degradation_warn", summary = notice.summary.as_str())
+                        .into_owned(),
+                );
+            }
+        }
+        SessionUpdate::DegradationDismissed { wave_id } => {
+            app.dismiss_degradation_note(&wave_id);
         }
         SessionUpdate::Error {
             message, retryable, ..

@@ -149,6 +149,7 @@ impl Process {
         let (program, sandbox_args) = crate::limits::wrap(program, sandbox_args, limits);
         let keepalive = (scratch, overlay_work);
         let mut command = Command::new(program);
+        args.proxy.apply(command.as_std_mut());
         command.args(&sandbox_args);
         command
             .current_dir(cwd)
@@ -172,9 +173,11 @@ impl Process {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
+        let launch = policy.begin_launch()?;
         let mut child = command
             .spawn()
             .map_err(|error| ToolError::new("E_BASH_SPAWN", error.to_string()))?;
+        drop(launch);
         let pid = child.id();
         #[cfg(windows)]
         {
@@ -318,7 +321,10 @@ impl Process {
             Ok((pid, group)) => (pid, group),
             Err(_) => {
                 return match worker.await {
-                    Ok(Err(error)) => Err(ToolError::new("E_PTY", error.to_string())),
+                    Ok(Err(error)) => match error.downcast::<ToolError>() {
+                        Ok(error) => Err(error),
+                        Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
+                    },
                     Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
                     Ok(Ok(_)) => Err(ToolError::new("E_PTY", "PTY did not report startup status")),
                 };
@@ -395,6 +401,13 @@ fn run_pty(
         builder.arg(argument);
     }
     builder.cwd(cwd);
+    for (name, value) in args.proxy.env() {
+        if let Some(value) = value {
+            builder.env(name, value);
+        } else {
+            builder.env_remove(name);
+        }
+    }
     #[cfg(windows)]
     if matches!(
         shell.kind,
@@ -421,10 +434,13 @@ fn run_pty(
     #[cfg(windows)]
     let group = ProcessGroup::new_windows(limits)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // PTY 在阻塞线程里创建；不能在提交线程任务前检查权限，否则排队期间会过期。
+    let launch = policy.begin_launch().map_err(std::io::Error::other)?;
     let mut child = pair
         .slave
         .spawn_command(builder)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    drop(launch);
     let pid = child.process_id();
     #[cfg(windows)]
     {
@@ -558,6 +574,7 @@ mod unix_tests {
             command: command.to_owned(),
             cwd: None,
             env: None,
+            proxy: Default::default(),
             timeout_secs: Some(5),
             lifecycle: Some(crate::tools::bash::BashLifecycle::Monitored),
             pty: Some(false),
@@ -977,6 +994,38 @@ mod unix_tests {
         let result = process.completion.await.expect("等待 shell");
         assert_eq!(result.code(), Some(0));
         assert!(!marker.exists(), "BASH_ENV 不应被执行");
+    }
+
+    #[tokio::test]
+    async fn bash_proxy_reaches_pipe_and_pty_before_explicit_env() {
+        let directory = tempfile::tempdir().unwrap();
+        for pty in [false, true] {
+            let mut args = bash_args(
+                r#"test "$HTTP_PROXY" = http://proxy.test:8080 && test "$https_proxy" = http://proxy.test:8080 && test "$ALL_PROXY" = override"#,
+            );
+            args.pty = Some(pty);
+            args.proxy = moc_network::Route::parse("http://proxy.test:8080", "").unwrap();
+            args.env = Some(std::collections::BTreeMap::from([(
+                "ALL_PROXY".into(),
+                "override".into(),
+            )]));
+            let process = Process::spawn(
+                args,
+                test_shell(),
+                directory.path().to_owned(),
+                Some(Duration::from_secs(5)),
+                test_log(directory.path().join(format!("proxy-{pty}.log"))).await,
+                policy(moc_protocol::SessionPermission::Full, directory.path()),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                process.completion.await.unwrap().code(),
+                Some(0),
+                "pty={pty}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

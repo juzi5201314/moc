@@ -89,6 +89,14 @@ fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> S
     text
 }
 
+/// 纠偏只补这一条，不重新消费本轮的一次性通知。
+pub(super) fn thinking_redirect(detail: &str) -> Reminder {
+    Reminder::once(
+        reminder::key::THINKING,
+        format!("<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"),
+    )
+}
+
 pub(super) struct Scope<'a> {
     pub(super) inner: &'a Arc<CoreInner>,
     pub(super) record: &'a Arc<crate::session::SessionRecord>,
@@ -106,7 +114,6 @@ pub(super) struct Scope<'a> {
     pub(super) mcp_index: &'a Option<String>,
     pub(super) mcp_state: &'a Option<crate::tools::declarations::McpStateReminder>,
     pub(super) cycle_redirect: Option<String>,
-    pub(super) thinking_redirect: Option<String>,
     pub(super) codex: Option<super::persistent::CodexTurn>,
     pub(super) first_turn: bool,
 }
@@ -129,7 +136,6 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         mcp_index,
         mcp_state,
         mut cycle_redirect,
-        mut thinking_redirect,
         codex,
         first_turn,
     } = scope;
@@ -253,12 +259,6 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         candidates.push(Reminder::once(
             reminder::key::CYCLE,
             format!("<system-interrupt reason=\"tool_loop\">{detail}. Stop repeating: gather new evidence or summarize and finish. Another no-progress loop ends this prompt.</system-interrupt>"),
-        ));
-    }
-    if let Some(detail) = thinking_redirect.take() {
-        candidates.push(Reminder::once(
-            reminder::key::THINKING,
-            format!("<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"),
         ));
     }
     // notice 是一次性事实，drain 之后就不可重复获取。

@@ -581,8 +581,9 @@ async fn await_handoff(
     {
         runtime.awaited = false;
     }
-    let super::WaitOutcome::Ready(result) = result? else {
-        return Ok(Handoff::Suspended { agent_id });
+    let result = match result? {
+        super::WaitOutcome::AllSuspended(_) => return Ok(Handoff::Suspended { agent_id }),
+        super::WaitOutcome::Ready(result) | super::WaitOutcome::Cancelled(result) => result,
     };
     if result.settled {
         collection::acknowledge(inner, session_id, &result).await?;
@@ -609,7 +610,7 @@ async fn await_handoff(
     collection::pending_receipt(inner, &agent_id, delivery, &agent_model, notes).await
 }
 
-/// 检查指定搭档当前是否处于人工可恢复的 `Suspended` 状态（兼容重启后仅落盘场景）。
+/// 检查指定搭档当前是否处于人工可恢复的 `Suspended` 状态（兼容重启后仅持久化场景）。
 pub(crate) async fn is_suspended(inner: &CoreInner, agent_id: &str) -> bool {
     let reg = {
         let registry = inner.agents.lock().await;

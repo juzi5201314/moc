@@ -213,18 +213,9 @@ pub(super) fn activate(
         let tool_display = if partner {
             let hub = inner.session_hub(&parent_id);
             hub.register_partner(&agent_id);
-            // 先写回退锚点再改权限或起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
+            // 先写回退锚点再起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
             if !retry && !anchored {
                 record_fusion_anchor(&inner, &parent_id, &agent_id).await?;
-            }
-            let parent = inner.sessions.get(&parent_id).await?;
-            let permission = parent.state.lock().await.permission;
-            if record.state.lock().await.permission != permission {
-                inner
-                    .sessions
-                    .ensure_write_lease(&agent_id, &record, &capabilities.frontend)
-                    .await?;
-                inner.sessions.set_permission(&agent_id, permission).await?;
             }
             Some(hub)
         } else {
@@ -301,6 +292,7 @@ pub(super) fn activate(
                     },
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: agent,
                     goal_round: None,
@@ -329,13 +321,13 @@ pub(super) fn activate(
                 result,
             )
             .await;
-            drop(finishing);
             if swarm
                 && let Err(error) =
                     crate::swarm::after_child(&task_inner, &parent_id, &agent_id, &record).await
             {
                 tracing::warn!(%agent_id, %error, "蜂群成员收尾失败");
             }
+            drop(finishing);
             if terminal {
                 task_inner.evict_excess_terminal_subagents(&agent_id).await;
             }
@@ -448,7 +440,6 @@ async fn finish(
             let mut retry_at_ms = None;
 
             if !hibernating
-                && !swarm
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
                 && matches!(
@@ -949,6 +940,7 @@ pub(crate) async fn resume_suspended_descendants(
         for (session, status) in children {
             if orphans.contains(&session.id)
                 || status == AgentStatus::Stopped
+                || session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER)
                 || super::roles::is_sidekick(session.agent_preset.as_deref())
             {
                 continue;
@@ -1064,6 +1056,9 @@ pub(crate) async fn count_recoverable_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status, reason, auto_recovering) in children {
+            if session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER) {
+                continue;
+            }
             if super::roles::is_sidekick(session.agent_preset.as_deref())
                 && partner.as_deref() != Some(session.id.as_str())
             {

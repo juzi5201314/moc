@@ -1289,16 +1289,45 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     add(&mut state, "cfg-verify", "verify", None).unwrap();
     assert_eq!(state.member("cfg-verify").unwrap().model, "other/test:off");
     assert_eq!(state.member("cfg-verify").unwrap().source, "settings");
+    assert_eq!(state.member("cfg-verify").unwrap().proposed_model, None);
 
-    // 显式传 inherit 锁定协调者模型并覆盖 [swarm.models] 配置。
+    // 显式传 inherit / 偏离配置推导值但未在用户原话 model://... 中出现时，一律挂入 proposed_model 待确认。
     add(&mut state, "lead-verify", "verify", Some("inherit")).unwrap();
-    assert_eq!(state.member("lead-verify").unwrap().model, "demo/main:off");
-    assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
+    assert_eq!(state.member("lead-verify").unwrap().model, "other/test:off");
+    assert_eq!(
+        state.member("lead-verify").unwrap().proposed_model.as_deref(),
+        Some("demo/main:off")
+    );
 
-    // 严格匹配合法选择器（不含 model:// 前缀）；未显式指定思考等级时取模型默认等级。
     add(&mut state, "alt-exec", "execute", Some("other/test")).unwrap();
-    assert_eq!(state.member("alt-exec").unwrap().model, "other/test:low");
-    assert_eq!(state.member("alt-exec").unwrap().source, "member");
+    assert_eq!(state.member("alt-exec").unwrap().model, "demo/main:off");
+    assert_eq!(
+        state.member("alt-exec").unwrap().proposed_model.as_deref(),
+        Some("other/test:low")
+    );
+
+    // 当用户最新原话通过 model://... 显式给出该选择器时，直接放行覆写。
+    let explicit = super::tools::extract_explicit_user_models(
+        "请用 model://other/test 和 `model://demo/main:off`。",
+        &cfg,
+    );
+    assert!(explicit.contains("other/test:low"));
+    assert!(explicit.contains("demo/main:off"));
+    let explicit_assign: Assignment = serde_json::from_value(json!({
+        "name": "explicit-exec",
+        "kind": "execute",
+        "group": "g",
+        "task": "work",
+        "model": "other/test",
+    }))
+    .unwrap();
+    let pending = state
+        .add_with_user_models(COORDINATOR, explicit_assign, &cfg, &explicit)
+        .unwrap();
+    assert!(pending.is_empty());
+    assert_eq!(state.member("explicit-exec").unwrap().model, "other/test:low");
+    assert_eq!(state.member("explicit-exec").unwrap().source, "member");
+    assert_eq!(state.member("explicit-exec").unwrap().proposed_model, None);
 
     // 严格拒绝带 model:// 前缀、未知模型和空字符串，不留部分草稿。
     let before = state.view.members.len();
@@ -1307,11 +1336,15 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     assert!(add(&mut state, "bad-empty", "execute", Some("   ")).is_err());
     assert_eq!(state.view.members.len(), before);
 
-    // 运行态跨供应商切换：require_approval=true 传 false 进 proposed_model；关闭时传 true 直接生效。
+    // 模型侧切模（user=false）：无论跨供应商还是同供应商，未获用户原话 model:// 授权一律进 proposed_model。
     state.member_mut("lead-verify").unwrap().session_id = Some("s-lead".into());
-    state
-        .select(&cfg, "lead-verify", "other/test", false)
-        .unwrap();
+    state.member_mut("lead-verify").unwrap().model = "demo/main:off".into();
+    state.member_mut("lead-verify").unwrap().proposed_model = None;
+    assert!(
+        state
+            .select_with_auth(&cfg, "lead-verify", "other/test", false, &std::collections::HashSet::new())
+            .unwrap()
+    );
     assert_eq!(
         state
             .member("lead-verify")
@@ -1320,16 +1353,21 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
             .as_deref(),
         Some("other/test:low")
     );
-    state
-        .select(&cfg, "lead-verify", "other/test", true)
-        .unwrap();
+    assert_eq!(state.member("lead-verify").unwrap().next_model, None);
+
+    // 带用户原话 model:// 授权或用户直接操作（user=true）时才直接生效。
+    assert!(
+        !state
+            .select_with_auth(&cfg, "lead-verify", "other/test", false, &explicit)
+            .unwrap()
+    );
     assert_eq!(state.member("lead-verify").unwrap().proposed_model, None);
     assert_eq!(
         state.member("lead-verify").unwrap().next_model.as_deref(),
         Some("other/test:low")
     );
 
-    // action="model" 传 "coordinator" 锁定协调者模型（覆盖 settings）。
+    // 用户直接操作传 "coordinator" 锁定协调者模型（覆盖 settings）。
     state.member_mut("lead-verify").unwrap().model = "other/test:off".into();
     state
         .select(&cfg, "lead-verify", "coordinator", true)
@@ -1755,6 +1793,7 @@ async fn test_tool_ctx(
         core.inner.session_hub(session_id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(session_id).await.unwrap();
     crate::tools::ToolCtx {
         session_id: session_id.into(),
         prompt_id: "p_test".into(),
@@ -1775,18 +1814,24 @@ async fn test_tool_ctx(
         user_initiated: true,
         goal_round: None,
         nested,
+        delivery: None,
         cancel: cancel.clone(),
         guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
         jobs: std::sync::Arc::clone(&runtime.jobs),
+        execution_started: std::sync::Arc::default(),
+        replay_dispatch: None,
         mcp,
         skills: std::sync::Arc::new(crate::skills::SkillIndex::default()),
         plugins,
         model: "demo/main:off".into(),
         accepts_image: false,
         tool_call_id: call_id.into(),
+        tool_owner: None,
+        resume_wait: None,
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     }
@@ -2208,7 +2253,7 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     tx.store.disarm();
     tx.state.mail.clear();
 
-    // launch 自动简报帖置 brief=true；无 Write scope 兜底特征也能被 is_brief_post 识别。
+    // launch 自动简报帖置 brief=true；无 Write scope 回退特征也能被 is_brief_post 识别。
     let brief_msg = &tx.posts.iter().find(|p| p.message.brief).unwrap().message;
     assert!(super::board::is_brief_post(brief_msg));
     let mut legacy = brief_msg.clone();
@@ -2596,6 +2641,10 @@ fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
 
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
     state.view.summary.phase = SwarmPhase::Running;
+    let mut worker = state.view.members[0].clone();
+    worker.name = "worker-1".into();
+    worker.kind = Some(SwarmKind::Execute);
+    state.view.members.push(worker);
     assert!(state.monitor_enabled());
     super::monitor::disable_on_launch_error(&mut state, &invalid("monitor config missing"));
     assert!(
@@ -3108,6 +3157,234 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     drop(client);
     connection.close();
     connection.wait().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_running_swarm_skips_pause_on_shutdown_and_restart() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(
+            &root,
+            "Empty running test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("worker", None, "main"), &cfg)
+        .unwrap();
+    let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    // 移除全部非辅助工蜂，仅保留协调者与监控员；主会话与监控员均处于空闲等待态。
+    tx.state.kill_exact(COORDINATOR, "worker").unwrap();
+    tx.state.member_mut(COORDINATOR).unwrap().status = SwarmStatus::Waiting;
+    tx.state.member_mut(&monitor_name).unwrap().status = SwarmStatus::Waiting;
+    tx.commit().await.unwrap();
+
+    // 停机 pause() 不应将空壳 Running 群置为 paused，而应直接解除布防。
+    super::scheduler::pause(inner, &root).await.unwrap();
+    {
+        let mut reopened = Tx::open(inner, &root).await.unwrap();
+        assert!(!reopened.state.view.summary.paused);
+        assert!(reopened.store.live.is_none());
+        assert!(!reopened.state.monitor_enabled());
+
+        // 模拟冷重启（live = None）执行 project_recovery() 与冷列表投影均不应置为 paused。
+        reopened.project_recovery();
+        assert!(!reopened.state.view.summary.paused);
+        assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+        assert_eq!(reopened.state.view.summary.pulse.workers, Some(0));
+        let cold = crate::service::events::cold_swarm_status(
+            crate::service::events::swarm_status_of(Some(&reopened.state.view.summary)),
+            false,
+        )
+        .expect("空壳 Running 蜂群摘要应存在");
+        assert!(!cold.paused);
+        assert_eq!(cold.pulse.interrupted, 0);
+    }
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn swarm_model_gate_blocks_unauthorized_switches_and_autonomous_resume() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) = test_harness(
+        "[models.roles]\ndefault='demo/main:off'\n\
+         [providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.demo.models.main]\n\
+         [providers.demo.models.alt]\n\
+         [providers.other]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.other.models.fast]\n\
+         [swarm]\nmax_members=6\nrequire_approval=false\n",
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut initial = State::new(&root, "Gate test".into(), "demo/main:off".into(), 6);
+    initial.view.summary.phase = SwarmPhase::Running;
+    let mut tx = Tx::lock(inner, &root, Some(initial)).await.unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.commit().await.unwrap();
+
+    // 1. 用户原话未含 model:// 时，即便是同供应商的 demo/alt:off 也必须挂进 proposed_model 且不得启动子会话。
+    inner
+        .sessions
+        .append_message(
+            &root,
+            moc_llm::Message::user_text("普通任务，不要切换模型"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "add_unauth", false).await;
+    let out = BoardTool("swarm")
+        .run(
+            &ctx,
+            json!({
+                "action": "add",
+                "name": "sneaky",
+                "kind": "execute",
+                "group": "g",
+                "model": "demo/alt:off",
+                "task": "work"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured_content.unwrap()["pending_model_confirmation"],
+        json!(["sneaky"])
+    );
+    {
+        let tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member("sneaky").unwrap();
+        assert_eq!(m.session_id, None, "未获确认的模型不得提前启动子会话");
+        assert_eq!(m.model, "demo/main:off");
+        assert_eq!(m.proposed_model.as_deref(), Some("demo/alt:off"));
+    }
+
+    // 2. 用户原话明确给出 model://demo/alt:off 时直接放行启动；但后续一旦进入 SwarmWake 轮次，
+    // 即便上一条用户消息里写过 model://，模型也绝不能再借机切模。
+    inner
+        .sessions
+        .append_message(
+            &root,
+            moc_llm::Message::user_text("请用 model://demo/alt:off 开一个 worker"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "add_auth", false).await;
+    BoardTool("swarm")
+        .run(
+            &ctx,
+            json!({
+                "action": "add",
+                "name": "approved",
+                "kind": "execute",
+                "group": "g",
+                "model": "demo/alt:off",
+                "task": "work"
+            }),
+        )
+        .await
+        .unwrap();
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member("approved").unwrap();
+        assert!(m.session_id.is_some());
+        assert_eq!(m.model, "demo/alt:off");
+        assert_eq!(m.proposed_model, None);
+        tx.state.mail.clear();
+        tx.commit().await.unwrap();
+    }
+
+    // 模拟 SwarmWake 轮次（user_initiated = false）：尝试将 approved 切回 demo/main:off 或 other/fast:off 均须拦截进 proposed_model。
+    let mut wake_ctx = test_tool_ctx(&core, &root, &cfg, "webui", "wake_switch", false).await;
+    wake_ctx.user_initiated = false;
+    let out = BoardTool("swarm")
+        .run(
+            &wake_ctx,
+            json!({"action": "model", "name": "approved", "model": "other/fast:off"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured_content.unwrap()["pending_model_confirmation"],
+        json!(true)
+    );
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member_mut("approved").unwrap();
+        assert_eq!(m.next_model, None);
+        assert_eq!(m.proposed_model.as_deref(), Some("other/fast:off"));
+        // 标记为故障失败态，验证自主 SwarmWake 轮次调用 resume 会被内核直接拒绝。
+        m.status = SwarmStatus::Stopped;
+        m.suspended = true;
+        m.reason = Some("HTTP 404 model_not_found".into());
+        tx.commit().await.unwrap();
+    }
+    let mut wake_resume = test_tool_ctx(&core, &root, &cfg, "webui", "wake_resume", false).await;
+    wake_resume.user_initiated = false;
+    let err = BoardTool("swarm")
+        .run(
+            &wake_resume,
+            json!({"action": "resume", "name": "approved"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.message.contains("Do not resume failed workers autonomously"),
+        "自主轮次不应允许循环 resume 故障工蜂: {}",
+        err.message
+    );
+
+    // 处于自动恢复中的成员，即便用户轮次调用 resume 也要明确拒绝。
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let id = tx.state.member("approved").unwrap().session_id.clone().unwrap();
+        let m = tx.state.member_mut("approved").unwrap();
+        m.status = SwarmStatus::Working;
+        m.suspended = false;
+        m.reason = None;
+        tx.store.recovering.insert(id);
+        tx.commit().await.unwrap();
+    }
+    let user_resume = test_tool_ctx(&core, &root, &cfg, "webui", "recover_resume", false).await;
+    let err = BoardTool("swarm")
+        .run(
+            &user_resume,
+            json!({"action": "resume", "name": "approved"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("automatically recovering"));
+
     core.shutdown().await;
 }
 

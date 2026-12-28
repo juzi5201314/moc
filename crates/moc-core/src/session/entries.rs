@@ -7,6 +7,10 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod recovery;
+pub use recovery::{FusionWait, ToolRecovery, ToolWait};
+pub(crate) use recovery::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX, SUSPENDED_WAIT};
+
 /// transcript 里持久化的引擎值。
 ///
 /// 与 [`SessionEngine`] 不完全同构：旧版本曾把 `ask` / `plan` 当成会话模式
@@ -192,6 +196,8 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool: Option<ToolExecution>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<ToolRecovery>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         finish_reason: Option<FinishReason>,
         /// 仅供历史诊断，不投影进模型消息；旧会话没有该字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +382,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_plan_id: Option<String>,
     },
+    PlanReview {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        checkpoint: Box<ReviewCheckpoint>,
+    },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
         id: String,
@@ -484,6 +496,20 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminated_jobs: Vec<String>,
     },
+    /// 疑似上游路由异常或模型降智的实验性检测提醒（同 `wave_id` 的后续条目原地更新证据，不重复展示）。
+    DegradationNotice {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 用户手动静音某一波疑似降智提醒的持久化记录。
+    DegradationDismiss {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        wave_id: String,
+    },
 }
 
 /// 非 header entry 的载荷；公共 ID 和 parent 链由 store 分配。
@@ -504,6 +530,12 @@ pub enum EntryPayload {
         agent: Option<moc_protocol::methods::AgentMessageMeta>,
         /// goal 续跑轮的来源信息；普通输入为 `None`。
         goal: Option<moc_protocol::methods::GoalRoundMeta>,
+    },
+    ToolMessage {
+        message: Message,
+        tool: ToolExecution,
+        finish_reason: Option<FinishReason>,
+        recovery: Option<ToolRecovery>,
     },
     UserInput {
         message: Message,
@@ -614,6 +646,9 @@ pub enum EntryPayload {
         version: u32,
         previous_plan_id: Option<String>,
     },
+    PlanReview {
+        checkpoint: Box<ReviewCheckpoint>,
+    },
     /// 用户提交的审阅批注；只更新计划投影，不进入模型 transcript。
     PlanFeedback {
         plan_id: String,
@@ -673,6 +708,14 @@ pub enum EntryPayload {
         detail: Option<String>,
         terminated_jobs: Vec<String>,
     },
+    /// 疑似降智/上游路由异常提醒（首次命中或同波升级证据）。
+    DegradationNotice {
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 静音某一波疑似降智提醒。
+    DegradationDismiss {
+        wave_id: String,
+    },
 }
 
 /// 目标快照的可持久化部分；`rounds_started` 由带 `goal` 标记的 Message 条目回放
@@ -688,6 +731,21 @@ pub struct GoalSnapshot {
     pub blocked_reason: Option<moc_protocol::methods::GoalBlockReason>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+/// 每次交接只追加本轮的增量，子会话 ID 永不进入对外协议。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewCheckpoint {
+    pub owner: String,
+    pub operation: String,
+    pub summary: moc_protocol::PlanReviewSummary,
+    pub focus: Option<String>,
+    pub child: Option<String>,
+    pub planner: Option<moc_protocol::PlanImpossibility>,
+    pub reviewer: Option<moc_protocol::PlanImpossibility>,
+    pub step: moc_protocol::PlanReviewPhase,
+    pub unchanged: u32,
+    pub round: Option<moc_protocol::PlanReviewRound>,
 }
 
 impl EntryPayload {
@@ -826,6 +884,10 @@ mod tagged_de;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::PlanReview { checkpoint, .. } = entry {
+            ids.extend(checkpoint.child.iter().cloned());
+            continue;
+        }
         if let Entry::SwarmCommit { commit, .. } = entry {
             ids.extend(
                 commit

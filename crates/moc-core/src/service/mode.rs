@@ -109,7 +109,6 @@ pub async fn plan_mode(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = inner.effective_permission(info.permission);
     emit_plan_change(inner, &params.session_id, params.active);
     if !params.active {
         if old_grill.is_active() {
@@ -306,6 +305,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,
@@ -349,6 +349,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,
@@ -669,12 +670,20 @@ pub async fn plan_diff(
         .iter()
         .find(|plan| plan.plan_id == params.plan_id)
         .ok_or_else(|| RpcError::of(RpcErrorCode::InvalidParams))?;
-    let previous = plan.previous_plan_id.as_ref().and_then(|previous_id| {
-        state
-            .plans
-            .iter()
-            .find(|candidate| candidate.plan_id == *previous_id)
-    });
+    let previous = params
+        .base_plan_id
+        .as_ref()
+        .or(plan.previous_plan_id.as_ref())
+        .and_then(|previous_id| {
+            state.plans.iter().find(|candidate| {
+                candidate.plan_id == *previous_id
+                    && candidate.status != PlanStatus::Draft
+                    && (params.base_plan_id.is_none() || candidate.version < plan.version)
+            })
+        });
+    if params.base_plan_id.is_some() && previous.is_none() {
+        return Err(RpcError::of(RpcErrorCode::InvalidParams));
+    }
     let Some(previous) = previous else {
         return Ok(SessionPlanDiffResult {
             plan_id: plan.plan_id.clone(),
@@ -698,7 +707,7 @@ pub async fn plan_diff(
     diff.clamp_default();
     Ok(SessionPlanDiffResult {
         plan_id: plan.plan_id.clone(),
-        previous_plan_id: plan.previous_plan_id.clone(),
+        previous_plan_id: Some(previous.plan_id.clone()),
         diff,
     })
 }

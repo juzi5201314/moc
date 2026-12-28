@@ -338,10 +338,10 @@ export function LauncherTab({
   const hasContext = modifiedFiles.length > 0 || agents.length > 0 || jobs.length > 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="@container/launcher flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div
         className={cn(
-          "mx-auto flex w-full max-w-xl flex-col gap-6 px-5 py-8",
+          "mx-auto flex w-full max-w-xl flex-col gap-6 px-4 py-6 @min-[420px]/launcher:px-5 @min-[420px]/launcher:py-8",
           !searching && !hasContext && "my-auto pb-14",
         )}
       >
@@ -407,15 +407,15 @@ export function LauncherTab({
           <>
             {/* 主区：2×3 高频工作台无框柔灰卡片 + 下方紧凑次级动作行。 */}
             <div className="flex flex-col gap-3">
-              <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 @min-[420px]/launcher:grid-cols-2">
                 {primaryEntries.map((item) => {
                   const Icon = item.icon;
                   let badge: ReactNode = null;
                   if (item.id === "changes" && modifiedFiles.length > 0) {
-                    badge = <DiffStat {...diffTotals} />;
+                    badge = <DiffStat {...diffTotals} className="shrink-0" />;
                   } else if (item.id === "jobs" && runningJobsCount > 0) {
                     badge = (
-                      <span className="font-mono text-2xs tabular-nums text-brand">
+                      <span className="shrink-0 font-mono text-2xs tabular-nums text-brand">
                         {runningJobsCount}
                       </span>
                     );
@@ -428,9 +428,9 @@ export function LauncherTab({
                       onClick={item.run}
                       className="group/card flex flex-col gap-1.5 rounded-xl bg-code/70 px-3.5 py-3 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <Icon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/card:text-foreground" />
-                        <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
+                        <span className="min-w-[4.5rem] flex-1 truncate text-ui font-medium text-foreground">
                           {t(item.label)}
                         </span>
                         {badge}
@@ -506,7 +506,7 @@ export function LauncherTab({
                           className="flex h-8 items-center gap-2 rounded-lg px-2 text-left text-ui text-foreground transition-colors hover:bg-surface-hover"
                         >
                           <FileTypeIcon name={name} className="size-3.5 shrink-0" />
-                          <span className="shrink-0 truncate">{name}</span>
+                          <span className="min-w-0 max-w-[55%] truncate">{name}</span>
                           {dir && (
                             <span className="min-w-0 flex-1 truncate text-xs text-text-tertiary">
                               {dir}

@@ -92,6 +92,16 @@ impl Tool for McpTool {
                 Err(McpError::Cancelled) => {
                     return Err(ToolError::new("E_CANCELLED", "call cancelled"));
                 }
+                Err(
+                    error @ (McpError::OutcomeUnknown(_)
+                    | McpError::Timeout(_)
+                    | McpError::Shutdown),
+                ) => {
+                    return Ok(ToolOutcome::failure(
+                        "E_OUTCOME_UNKNOWN",
+                        format!("{} ({}): {error}", self.info.qualified, ctx.tool_call_id),
+                    ));
+                }
                 Err(error) => return Ok(ToolOutcome::failure("E_MCP", error.to_string())),
             };
             let mut outcome = ToolOutcome::success(output.text);

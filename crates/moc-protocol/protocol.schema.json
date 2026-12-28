@@ -2091,7 +2091,7 @@
         },
         {
           "const": "runtime_control",
-          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
+          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
           "type": "string"
         },
         {
@@ -3289,6 +3289,48 @@
       "required": [
         "name",
         "tokens"
+      ],
+      "type": "object"
+    },
+    "DegradationNoticeInfo": {
+      "additionalProperties": false,
+      "description": "疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。",
+      "properties": {
+        "dismissed": {
+          "description": "用户是否已手动忽略当前这一波提醒。",
+          "type": "boolean"
+        },
+        "evidence": {
+          "description": "展开 `Details` 展示的详细数值证据。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "触发该提醒时的模型选择器。",
+          "type": "string"
+        },
+        "signals": {
+          "description": "命中的检测通道（如 `\"upstream_tokens\"`、`\"behavior_loop\"`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "折叠态单行展示的核心指标简写。",
+          "type": "string"
+        },
+        "wave_id": {
+          "description": "同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wave_id",
+        "model",
+        "summary"
       ],
       "type": "object"
     },
@@ -7341,6 +7383,124 @@
       ],
       "type": "object"
     },
+    "PlanDisposition": {
+      "enum": [
+        "open",
+        "resolved",
+        "dismissed",
+        "suggested"
+      ],
+      "type": "string"
+    },
+    "PlanFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "disposition": {
+          "$ref": "#/$defs/PlanDisposition"
+        },
+        "end_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "problem": {
+          "type": "string"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/PlanSeverity"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "disposition",
+        "title",
+        "problem",
+        "evidence",
+        "impact",
+        "recommendation"
+      ],
+      "type": "object"
+    },
+    "PlanImpossibility": {
+      "additionalProperties": false,
+      "properties": {
+        "alternatives": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "proof": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal",
+        "proof",
+        "alternatives"
+      ],
+      "type": "object"
+    },
+    "PlanImpossible": {
+      "properties": {
+        "planner": {
+          "$ref": "#/$defs/PlanImpossibility"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/PlanImpossibility"
+        }
+      },
+      "required": [
+        "review_id",
+        "planner",
+        "reviewer"
+      ],
+      "type": "object"
+    },
     "PlanInfo": {
       "additionalProperties": false,
       "description": "会话当前已知的计划版本。",
@@ -7414,6 +7574,196 @@
         "max_entries"
       ],
       "type": "object"
+    },
+    "PlanReview": {
+      "properties": {
+        "focus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rounds": {
+          "items": {
+            "$ref": "#/$defs/PlanReviewRound"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/PlanReviewSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "rounds"
+      ],
+      "type": "object"
+    },
+    "PlanReviewPhase": {
+      "enum": [
+        "reviewing",
+        "revising",
+        "verifying",
+        "arbitrating",
+        "checking_impossibility",
+        "passed",
+        "impossible",
+        "cancelled",
+        "failed",
+        "suspended"
+      ],
+      "type": "string"
+    },
+    "PlanReviewRound": {
+      "properties": {
+        "arbitration": {
+          "type": "boolean"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PlanFinding"
+          },
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "response": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "round",
+        "summary",
+        "findings",
+        "limitations",
+        "arbitration"
+      ],
+      "type": "object"
+    },
+    "PlanReviewSummary": {
+      "properties": {
+        "base_plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cost_microusd": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "elapsed_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "impossible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanImpossible"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "open": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "$ref": "#/$defs/PlanReviewPhase"
+        },
+        "plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suggestions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "review_id",
+        "phase",
+        "model",
+        "round",
+        "started_at_ms",
+        "elapsed_ms",
+        "tokens",
+        "open",
+        "resolved",
+        "suggestions",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "PlanSeverity": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3"
+      ],
+      "type": "string"
     },
     "PlanStatus": {
       "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。",
@@ -7954,6 +8304,10 @@
             }
           ],
           "description": "本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。"
+        },
+        "enter_goal": {
+          "description": "在同一主操作槽与提示锁内创建并激活会话持久目标，再以本条用户消息执行首轮；\n冲突、已有未完成目标或目标正文为空时零副作用（不写用户消息与 `GoalChange`）。\n与 `mode: Some(PromptMode::Ask)`、`enter_plan` 及活跃 `grill` 互斥。",
+          "type": "boolean"
         },
         "enter_plan": {
           "description": "在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；\n冲突或输入校验失败时零副作用（不改写 `plan_active`）。\n与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。",
@@ -9405,6 +9759,37 @@
       ],
       "type": "object"
     },
+    "SessionDismissDegradationParams": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的参数。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "wave_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "wave_id"
+      ],
+      "type": "object"
+    },
+    "SessionDismissDegradationResult": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的返回结果。",
+      "properties": {
+        "dismissed": {
+          "description": "本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dismissed"
+      ],
+      "type": "object"
+    },
     "SessionEngine": {
       "description": "会话引擎：模型与工具的交互形态。\n\n引擎是会话级属性：`session/new` 或空白期（没有任何用户提示）的\n`session/set_engine` 决定一次会话的引擎；会话跑过第一条用户提示后\n[`SessionInfo::engine_locked`] 为真，引擎不能再改。\n\nplan 与 ask 不是引擎：plan 是叠加在任意引擎上的持久模式\n（[`SessionInfo::plan_active`]，`session/plan_mode` 进出），ask 是\n[`super::prompt::PromptParams::mode`] 声明的单次提示只读模式。",
       "oneOf": [
@@ -9460,6 +9845,59 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "SessionForkParams": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的参数。",
+      "properties": {
+        "entry_id": {
+          "description": "可选分叉消息 ID；省略时分叉整段历史。\n指向普通用户消息时不包含该消息本身（通过 `restored_user` 返回给前端编辑重发）；\n指向助手消息时包含该消息及紧随其后的匹配工具结果。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "源会话 ID（必须是顶层会话，不能是子代理）。",
+          "type": "string"
+        },
+        "title": {
+          "description": "可选自定义标题；省略或空白时在源会话标题后附加 `(fork)` 后缀。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkResult": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的结果。",
+      "properties": {
+        "restored_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当 `entry_id` 指向普通用户消息时返回该条完整消息（已重写上传附件路径），\n供前端直接回填到新会话输入框（Fork & edit）。"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "新创建的分叉会话元信息（`forked_from` 指向源会话）。"
+        }
+      },
+      "required": [
+        "session"
       ],
       "type": "object"
     },
@@ -10579,6 +11017,12 @@
       "additionalProperties": false,
       "description": "计划版本 diff 参数。",
       "properties": {
+        "base_plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "plan_id": {
           "type": "string"
         },
@@ -10633,6 +11077,78 @@
       "required": [
         "session_id",
         "active"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewCancelParams": {
+      "additionalProperties": false,
+      "properties": {
+        "review_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "review_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewParams": {
+      "additionalProperties": false,
+      "properties": {
+        "focus": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "plan_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewsResult": {
+      "properties": {
+        "reviews": {
+          "items": {
+            "$ref": "#/$defs/PlanReview"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reviews"
       ],
       "type": "object"
     },
@@ -11261,6 +11777,12 @@
         "pending_interactions": {
           "items": {
             "$ref": "#/$defs/PendingInteraction"
+          },
+          "type": "array"
+        },
+        "plan_reviews": {
+          "items": {
+            "$ref": "#/$defs/PlanReviewSummary"
           },
           "type": "array"
         },
@@ -12722,6 +13244,38 @@
           "type": "object"
         },
         {
+          "properties": {
+            "review": {
+              "$ref": "#/$defs/PlanReviewSummary"
+            },
+            "type": {
+              "const": "plan_review_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "conclusion": {
+              "$ref": "#/$defs/PlanImpossible"
+            },
+            "type": {
+              "const": "plan_impossible",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conclusion"
+          ],
+          "type": "object"
+        },
+        {
           "description": "上下文压缩开始：前端应开始计时，并在完成或失败时原位替换这条提示。\n\n只有需要等待上游模型的压缩（`soft` / `grok_build` / `eocc`）才发这条；纯本地裁剪\n（`shake`）瞬时可成，不单独占用一条进行中提示。",
           "properties": {
             "type": {
@@ -12975,6 +13529,53 @@
             "type",
             "prompt_id",
             "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "疑似上游路由异常或模型降智的实验性检测提醒（首次命中或同波升级证据时推送）。",
+          "properties": {
+            "at_ms": {
+              "description": "写入时间的 UNIX 毫秒时间戳。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "entry_id": {
+              "description": "对应的会话日志条目 ID。",
+              "type": "string"
+            },
+            "notice": {
+              "$ref": "#/$defs/DegradationNoticeInfo",
+              "description": "结构化提醒与实测证据。"
+            },
+            "type": {
+              "const": "degradation_notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry_id",
+            "at_ms",
+            "notice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "用户已点击 Dismiss 静音某一波疑似降智提醒（广播给同会话在线前端同步隐藏）。",
+          "properties": {
+            "type": {
+              "const": "degradation_dismissed",
+              "type": "string"
+            },
+            "wave_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "wave_id"
           ],
           "type": "object"
         },
@@ -13756,7 +14357,7 @@
         },
         {
           "const": "user_paused",
-          "description": "用户主动执行 `/pause` 休眠工作树。",
+          "description": "客户端请求休眠工作树。",
           "type": "string"
         },
         {
@@ -14559,6 +15160,15 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "workers": {
+          "description": "未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "working": {
           "format": "uint",
@@ -15480,6 +16090,17 @@
           ],
           "description": "压缩 checkpoint 的展示投影，message 为空 Custom 消息。"
         },
+        "degradation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DegradationNoticeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。"
+        },
         "error": {
           "description": "进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。",
           "type": [
@@ -15799,6 +16420,224 @@
         "full"
       ],
       "type": "string"
+    },
+    "WebDismissedAlertClearMask": {
+      "additionalProperties": false,
+      "description": "按维度清理一次性提醒已读指纹的掩码。",
+      "properties": {
+        "outcome": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "boolean"
+        },
+        "swarm": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WebDismissedAlerts": {
+      "additionalProperties": false,
+      "description": "单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。",
+      "properties": {
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcome_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMeta": {
+      "additionalProperties": false,
+      "description": "`config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。",
+      "properties": {
+        "dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "type": "object"
+        },
+        "order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "recent_workspaces": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "todos": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unread": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace_order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMetaDocument": {
+      "additionalProperties": false,
+      "description": "一份带版本戳的侧栏会话元数据文档。",
+      "properties": {
+        "exists": {
+          "description": "`web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "文件内容的版本戳（供去重）。",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WebSessionMeta"
+        }
+      },
+      "required": [
+        "revision",
+        "exists",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WebSessionMetaGetParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta` 的参数：空对象。",
+      "type": "object"
+    },
+    "WebSessionMetaPatchParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta_patch` 的增量合并参数。",
+      "properties": {
+        "add_recent_workspaces": {
+          "description": "追加尚未记录的工作区路径到 `recent_workspaces` 尾部。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clear_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlertClearMask"
+          },
+          "description": "按维度清理一次性提醒已读指纹。",
+          "type": "object"
+        },
+        "merge_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "description": "按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。",
+          "type": "object"
+        },
+        "prune_keep_workspaces": {
+          "description": "配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "prune_live_cwd_by_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "remove_sessions": {
+          "description": "移除指定会话的全部元数据记录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "set_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。",
+          "type": "object"
+        },
+        "set_todos": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话手动 Todo：`true` 标记，`false` 清除。",
+          "type": "object"
+        },
+        "set_unread": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话未读标记：`true` 标未读，`false` 清除未读。",
+          "type": "object"
+        },
+        "set_workspace_order": {
+          "description": "若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "WebSketchStyle": {
       "description": "画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。",
@@ -16754,6 +17593,15 @@
         },
         "type": "SessionDetach"
       },
+      "session/dismiss_degradation": {
+        "params": {
+          "$ref": "#/$defs/SessionDismissDegradationParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionDismissDegradationResult"
+        },
+        "type": "SessionDismissDegradation"
+      },
       "session/export": {
         "params": {
           "$ref": "#/$defs/SessionExportParams"
@@ -16762,6 +17610,15 @@
           "$ref": "#/$defs/SessionExportResult"
         },
         "type": "SessionExport"
+      },
+      "session/fork": {
+        "params": {
+          "$ref": "#/$defs/SessionForkParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionForkResult"
+        },
+        "type": "SessionFork"
       },
       "session/goal": {
         "params": {
@@ -16870,6 +17727,33 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionPlanMode"
+      },
+      "session/plan_review": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PlanReviewSummary"
+        },
+        "type": "SessionPlanReview"
+      },
+      "session/plan_review_cancel": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewCancelParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionPlanReviewCancel"
+      },
+      "session/plan_reviews": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPlanReviewsResult"
+        },
+        "type": "SessionPlanReviews"
       },
       "session/plan_revise": {
         "params": {
@@ -17126,6 +18010,24 @@
         },
         "type": "SwarmView"
       },
+      "web/session_meta": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaGetParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaGet"
+      },
+      "web/session_meta_patch": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaPatchParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaPatch"
+      },
       "web/state": {
         "params": {
           "$ref": "#/$defs/WebStateGetParams"
@@ -17235,6 +18137,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SkillsProgress"
+      },
+      "web/session_meta_updated": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "WebSessionMetaUpdated"
       },
       "web/state_updated": {
         "params": {

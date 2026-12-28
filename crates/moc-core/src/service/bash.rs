@@ -79,7 +79,7 @@ pub(super) async fn run(
             &record.paths,
             &record.state,
             &skills,
-            &config.tools.bash,
+            &config,
             &cancel,
         )
         .await

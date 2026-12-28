@@ -1,6 +1,7 @@
 //! Image Playground HTTP API 路由处理器。
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -223,7 +224,7 @@ pub async fn create_session(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let now = store::now_ms();
         let session = PlaygroundSession {
             id: store::new_id(),
@@ -239,7 +240,7 @@ pub async fn create_session(
             turns: Vec::new(),
         };
         index.sessions.push(session.clone());
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         Ok::<_, anyhow::Error>(session)
     })
     .await
@@ -329,7 +330,7 @@ pub async fn patch_session(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(session) = index.sessions.iter_mut().find(|s| s.id == id) else {
             return Ok(None);
         };
@@ -350,7 +351,7 @@ pub async fn patch_session(
         }
         session.updated_at_ms = store::now_ms();
         let updated = session.clone();
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         Ok::<_, anyhow::Error>(Some(updated))
     })
     .await
@@ -389,9 +390,9 @@ pub async fn delete_session(
     // 持锁期间再次取消，确保命中在拿锁前瞬间完成校验并注册的生成请求。
     state.image_playground.cancel_session(&id);
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let removed = index.remove_session(&id, delete_unfavorited);
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         let mut removed_ids = Vec::with_capacity(removed.len());
         for (img_id, path) in removed {
             removed_ids.push(img_id);
@@ -428,7 +429,7 @@ pub struct GenerateResponse {
 }
 
 enum PrepOutcome {
-    Ready(Vec<ImageInputFile>, Vec<TurnInputRef>),
+    Ready(Vec<ImageInputFile>, Vec<TurnInputRef>, store::PendingFiles),
     Cancelled,
 }
 
@@ -436,6 +437,7 @@ enum TranscodeOutcome {
     Ready {
         outputs: Vec<StoredImage>,
         thought_outputs: Vec<StoredImage>,
+        staged: store::PendingFiles,
     },
     Cancelled,
 }
@@ -686,7 +688,7 @@ pub async fn generate(
     let has_requested_inputs =
         !ref_records.is_empty() || !source_uploads.is_empty() || !uploaded_files.is_empty();
 
-    // 准备 Edit 输入图（含参考图保护压缩与本地去重归档），每步均检查取消状态。
+    // 准备 Edit 输入图；新上传图只暂存，保存可重试的轮次时再归档。
     let input_compress = pg_cfg.input_compress.clone();
     let dir_for_inputs = storage_dir.clone();
     let cancel_for_prep = flight.cancel.clone();
@@ -694,6 +696,7 @@ pub async fn generate(
         let _upload_permit = upload_permit;
         let mut api_inputs = Vec::new();
         let mut turn_inputs = Vec::new();
+        let mut pending = store::PendingFiles::default();
 
         for (img_id, filename, mime, path) in ref_records {
             if cancel_for_prep.is_cancelled() {
@@ -731,7 +734,7 @@ pub async fn generate(
                 anyhow::bail!("{}", t!("web.playground.invalid_upload_id"));
             }
             let path = dir_for_inputs.join("uploads").join(&up_ref.upload_id);
-            let raw = std::fs::read(&path).map_err(|e| {
+            let raw = pending.read_upload(&path).map_err(|e| {
                 anyhow::anyhow!(
                     "{}",
                     t!(
@@ -768,7 +771,7 @@ pub async fn generate(
                 return Ok(PrepOutcome::Cancelled);
             }
             let meta = codec::inspect_image(&raw, Some(&mime))?;
-            let (upload_id, _) = store::write_edit_upload(&dir_for_inputs, &meta.extension, &raw)?;
+            let upload_id = pending.upload(&dir_for_inputs, &meta.extension, &raw)?;
             let prepared = codec::prepare_edit_input(&raw, Some(&mime), &input_compress)?;
             api_inputs.push(ImageInputFile {
                 filename: replace_ext(&filename, &prepared.extension),
@@ -783,7 +786,7 @@ pub async fn generate(
             });
         }
 
-        Ok::<_, anyhow::Error>(PrepOutcome::Ready(api_inputs, turn_inputs))
+        Ok::<_, anyhow::Error>(PrepOutcome::Ready(api_inputs, turn_inputs, pending))
     })
     .await
     {
@@ -793,7 +796,7 @@ pub async fn generate(
     };
 
     let started = Instant::now();
-    let (call_result, turn_inputs, mode) = match prep_outcome {
+    let (call_result, turn_inputs, mode, mut pending) = match prep_outcome {
         PrepOutcome::Cancelled => (
             Err(moc_llm::ImageGenError::Transport(
                 t!("web.playground.generation_cancelled").into_owned(),
@@ -805,8 +808,9 @@ pub async fn generate(
                 "generate"
             }
             .to_owned(),
+            store::PendingFiles::default(),
         ),
-        PrepOutcome::Ready(api_inputs, turn_inputs) => {
+        PrepOutcome::Ready(api_inputs, turn_inputs, pending) => {
             let mut effective_params = params.clone();
             if !is_gemini && !api_inputs.is_empty() && effective_params.edit_encoding.is_none() {
                 effective_params.edit_encoding = Some(pg_cfg.default_edit_encoding);
@@ -827,7 +831,7 @@ pub async fn generate(
                     res = generate(&prompt_trimmed, &api_inputs, &effective_params) => res,
                 }
             };
-            (res, turn_inputs, mode)
+            (res, turn_inputs, mode, pending)
         }
     };
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -848,6 +852,7 @@ pub async fn generate(
 
             let thought_text = resp.thought_text;
             let transcode_outcome = match moc_shared::task::spawn_blocking(move || {
+                let mut staged = store::PendingFiles::default();
                 let mut outputs: Vec<StoredImage> = Vec::with_capacity(resp.images.len());
                 let mut thought_outputs: Vec<StoredImage> =
                     Vec::with_capacity(resp.thought_images.len());
@@ -858,9 +863,6 @@ pub async fn generate(
                 for (items, origin) in batches {
                     for item in items {
                         if cancel_for_transcode.is_cancelled() {
-                            for img in outputs.iter().chain(thought_outputs.iter()) {
-                                let _ = std::fs::remove_file(&img.file_path);
-                            }
                             return Ok(TranscodeOutcome::Cancelled);
                         }
                         let encoded = codec::transcode_output(
@@ -869,8 +871,12 @@ pub async fn generate(
                             &compression,
                         )?;
                         let img_id = store::new_id();
-                        let file_path =
-                            store::write_generated_image(&dir_for_write, &img_id, &encoded)?;
+                        let file_path = staged.generated(
+                            &dir_for_write,
+                            &img_id,
+                            &encoded.extension,
+                            &encoded.bytes,
+                        )?;
                         let filename = format!("{img_id}.{}", encoded.extension);
                         let stored_item = StoredImage {
                             id: img_id,
@@ -902,6 +908,7 @@ pub async fn generate(
                 Ok::<_, anyhow::Error>(TranscodeOutcome::Ready {
                     outputs,
                     thought_outputs,
+                    staged,
                 })
             })
             .await
@@ -922,13 +929,7 @@ pub async fn generate(
                 TranscodeOutcome::Cancelled => Some(moc_llm::ImageGenError::Transport(
                     t!("web.playground.generation_cancelled").into_owned(),
                 )),
-                TranscodeOutcome::Ready {
-                    outputs,
-                    thought_outputs,
-                } if flight.cancel.is_cancelled() => {
-                    for img in outputs.iter().chain(thought_outputs.iter()) {
-                        let _ = std::fs::remove_file(&img.file_path);
-                    }
+                TranscodeOutcome::Ready { .. } if flight.cancel.is_cancelled() => {
                     Some(moc_llm::ImageGenError::Transport(
                         t!("web.playground.generation_cancelled").into_owned(),
                     ))
@@ -936,7 +937,9 @@ pub async fn generate(
                 TranscodeOutcome::Ready {
                     outputs,
                     thought_outputs,
+                    staged,
                 } => {
+                    pending.extend(staged);
                     let revised_prompt = outputs.iter().find_map(|img| img.revised_prompt.clone());
                     let output_ids: Vec<String> =
                         outputs.iter().map(|img| img.id.clone()).collect();
@@ -970,14 +973,10 @@ pub async fn generate(
                         .collect();
 
                     return match moc_shared::task::spawn_blocking(move || {
-                        let mut index = store::load_index(&dir_for_save)?;
+                        let (writer, mut index) = store::edit_index(&dir_for_save)?;
                         let Some(session) =
                             index.sessions.iter_mut().find(|s| s.id == sid_for_save)
                         else {
-                            // 会话已被删除：清理刚写入磁盘的图片文件，不写入索引，避免留下孤立图片。
-                            for img in &all_encoded {
-                                let _ = std::fs::remove_file(&img.file_path);
-                            }
                             return Ok::<_, anyhow::Error>(None);
                         };
                         if session.turns.is_empty()
@@ -992,7 +991,7 @@ pub async fn generate(
                         for img in all_encoded {
                             index.images.insert(img.id.clone(), img);
                         }
-                        store::save_index(&dir_for_save, &index)?;
+                        writer.publish(&index, pending)?;
                         Ok::<_, anyhow::Error>(Some(session_title))
                     })
                     .await
@@ -1047,7 +1046,7 @@ pub async fn generate(
     let turn_for_save = turn.clone();
     let sid_for_save = session_id.clone();
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir_for_save)?;
+        let (writer, mut index) = store::edit_index(&dir_for_save)?;
         let Some(session) = index.sessions.iter_mut().find(|s| s.id == sid_for_save) else {
             return Ok::<_, anyhow::Error>(None);
         };
@@ -1060,7 +1059,7 @@ pub async fn generate(
         session.updated_at_ms = now;
         session.turns.push(turn_for_save);
         let title = session.title.clone();
-        store::save_index(&dir_for_save, &index)?;
+        writer.publish(&index, pending)?;
         Ok::<_, anyhow::Error>(Some(title))
     })
     .await
@@ -1263,12 +1262,13 @@ pub async fn upload_favorites(
             inspected.push((filename, bytes, meta));
         }
 
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let valid_folder = folder_id.filter(|fid| index.has_favorite_folder(fid));
         let mut added = Vec::new();
+        let mut pending = store::PendingFiles::default();
         for (filename, bytes, meta) in inspected {
             let id = store::new_id();
-            let file_path = store::write_favorite_upload(&dir, &id, &meta.extension, &bytes)?;
+            let file_path = pending.favorite(&dir, &id, &meta.extension, &bytes)?;
             let img = StoredImage {
                 id: id.clone(),
                 origin: ImageOrigin::UploadedFavorite,
@@ -1297,7 +1297,7 @@ pub async fn upload_favorites(
             }
             added.push(ImageDto::from_stored(&img, true, valid_folder.clone()));
         }
-        store::save_index(&dir, &index)?;
+        writer.publish(&index, pending)?;
         Ok::<_, anyhow::Error>(added)
     })
     .await
@@ -1339,7 +1339,7 @@ pub async fn toggle_favorite(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         if !index.images.contains_key(&id) {
             return Ok(None);
         }
@@ -1365,7 +1365,7 @@ pub async fn toggle_favorite(
             index.prune_orphan_preset_uploads(std::slice::from_ref(&id))
         };
         let removed = !to_trash.is_empty();
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         for (_, path) in to_trash {
             store::trash_or_remove(&path);
         }
@@ -1458,7 +1458,7 @@ pub async fn create_favorite_folder(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let now = store::now_ms();
         let folder = FavoriteFolder {
             id: store::new_id(),
@@ -1467,7 +1467,7 @@ pub async fn create_favorite_folder(
             updated_at_ms: now,
         };
         index.favorite_folders.push(folder.clone());
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         Ok::<_, anyhow::Error>(folder)
     })
     .await
@@ -1500,14 +1500,14 @@ pub async fn rename_favorite_folder(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(folder) = index.favorite_folders.iter_mut().find(|f| f.id == id) else {
             return Ok(None);
         };
         folder.name = name;
         folder.updated_at_ms = store::now_ms();
         let updated = folder.clone();
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         Ok::<_, anyhow::Error>(Some(updated))
     })
     .await
@@ -1533,11 +1533,11 @@ pub async fn delete_favorite_folder(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         if !index.remove_favorite_folder(&id) {
             return Ok(false);
         }
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         Ok::<_, anyhow::Error>(true)
     })
     .await
@@ -1581,7 +1581,7 @@ pub async fn create_favorite_preset(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let folder_id = body.folder_id.and_then(|s| {
             let t = s.trim().to_owned();
             if t.is_empty() { None } else { Some(t) }
@@ -1630,9 +1630,10 @@ pub async fn create_favorite_preset(
         }
 
         let now = store::now_ms();
+        let mut pending = store::PendingFiles::default();
         for (filename, raw, meta) in prepared_uploads {
             let img_id = store::new_id();
-            let file_path = store::write_favorite_upload(&dir, &img_id, &meta.extension, &raw)?;
+            let file_path = pending.favorite(&dir, &img_id, &meta.extension, &raw)?;
             let img = StoredImage {
                 id: img_id.clone(),
                 origin: ImageOrigin::UploadedFavorite,
@@ -1679,7 +1680,7 @@ pub async fn create_favorite_preset(
             updated_at_ms: now,
         };
         index.favorite_presets.insert(0, preset.clone());
-        store::save_index(&dir, &index)?;
+        writer.publish(&index, pending)?;
         Ok::<_, anyhow::Error>(preset)
     })
     .await
@@ -1721,7 +1722,7 @@ pub async fn patch_favorite_preset(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
             return Ok(None);
         };
@@ -1776,7 +1777,7 @@ pub async fn patch_favorite_preset(
             preset.clone()
         };
         let to_trash = index.prune_orphan_preset_uploads(&removed_ids);
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         let mut removed_image_ids = Vec::with_capacity(to_trash.len());
         for (img_id, path) in to_trash {
             removed_image_ids.push(img_id);
@@ -1810,13 +1811,13 @@ pub async fn delete_favorite_preset(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
             return Ok(None);
         };
         let removed_preset = index.favorite_presets.remove(pos);
         let to_trash = index.prune_orphan_preset_uploads(&removed_preset.image_ids);
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         let mut removed_image_ids = Vec::with_capacity(to_trash.len());
         for (img_id, path) in to_trash {
             removed_image_ids.push(img_id);
@@ -1851,11 +1852,11 @@ pub async fn delete_image(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(path) = index.remove_image(&id) else {
             return Ok(false);
         };
-        store::save_index(&dir, &index)?;
+        writer.save(&index)?;
         store::trash_or_remove(&path);
         Ok::<_, anyhow::Error>(true)
     })
@@ -1909,7 +1910,7 @@ pub async fn convert_image(
     };
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
+        let (writer, mut index) = store::edit_index(&dir)?;
         let Some(existing) = index.images.get(&id).cloned() else {
             return Ok(None);
         };
@@ -1965,9 +1966,15 @@ pub async fn convert_image(
         let parent = old_path.parent().unwrap_or(&dir);
         std::fs::create_dir_all(parent)?;
         let new_path = parent.join(format!("{id}.{}", encoded.extension));
-        let tmp = tempfile::NamedTempFile::new_in(parent)?;
-        std::fs::write(tmp.path(), &encoded.bytes)?;
-        tmp.persist(&new_path).map_err(|error| error.error)?;
+        let mut pending = store::PendingFiles::default();
+        if new_path == old_path {
+            // 原地重新编码也使用可回收的暂存目录，不在用户图片旁遗留随机文件。
+            let mut tmp = crate::uploads::temporary(&dir)?;
+            tmp.write_all(&encoded.bytes)?;
+            tmp.persist(&new_path).map_err(|error| error.error)?;
+        } else {
+            pending.stage(&dir, new_path.clone(), &encoded.bytes)?;
+        }
 
         let previous_size_bytes = existing.size_bytes;
         let previous_format = existing.format.clone();
@@ -1988,7 +1995,7 @@ pub async fn convert_image(
             entry.clone()
         };
 
-        store::save_index(&dir, &index)?;
+        writer.publish(&index, pending)?;
         if new_path != old_path {
             let _ = std::fs::remove_file(&old_path);
         }

@@ -270,6 +270,7 @@ fn swarm_wake_entry_wraps_context_as_custom_message() {
         swarm_wake: Some(wake),
         response: None,
         compaction: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

@@ -77,7 +77,7 @@ pub(super) fn plan_status_note(status: PlanStatus) -> std::borrow::Cow<'static, 
 /// 动作区按钮（显示顺序即焦点环顺序；`Submit` 仅在有草稿时出现）。
 fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
     let make = |control: PlanControl, label: String, kind: ButtonKind| {
-        let button_state = if state.submitting {
+        let button_state = if state.submitting || state.review_busy {
             ButtonState::Disabled
         } else if state.focus == control {
             ButtonState::Focused
@@ -235,6 +235,7 @@ fn plan_tab_bar(
         (PlanTab::Diff, t!("tui.plan.tab_diff")),
         (PlanTab::Plan, t!("tui.plan.tab_plan")),
         (PlanTab::Source, t!("tui.plan.tab_source")),
+        (PlanTab::Review, t!("tui.plan.tab_review")),
     ];
     let count = if state.drafts.is_empty() && state.submitted.is_empty() {
         String::new()
@@ -292,10 +293,12 @@ fn plan_selbar_line(
     let show_selection = match state.tab {
         PlanTab::Source => true,
         PlanTab::Plan => state.has_selection(),
-        PlanTab::Diff => false,
+        PlanTab::Diff | PlanTab::Review => false,
     };
     if !show_selection {
-        let hint = if state.tab == PlanTab::Diff {
+        let hint = if state.tab == PlanTab::Review {
+            t!("tui.plan.review_hint")
+        } else if state.tab == PlanTab::Diff {
             t!("tui.plan.sel_hint_diff")
         } else {
             t!("tui.plan.sel_hint_plan")
@@ -455,7 +458,13 @@ pub(super) fn plan_lines(
     ));
     // ② 路径（+「对比 vN-1」）。
     let mut location = state.path.clone();
-    if state.previous_plan_id.is_some() {
+    if let Some((from, to)) = &state.diff_pair
+        && state.tab == PlanTab::Diff
+    {
+        location = format!("{from} → {to}");
+    } else if let Some(base) = state.review_base() {
+        location = format!("{base} → {}", state.plan_id);
+    } else if state.previous_plan_id.is_some() {
         location.push_str(&t!(
             "tui.plan.diff_ver_fmt",
             ver = state.version.saturating_sub(1)
@@ -479,6 +488,17 @@ pub(super) fn plan_lines(
     // 正文恒让出最右一列给滚动条（溢出时才画，未溢出只是空列）。
     let body_width = width.saturating_sub(1).max(1);
     match state.tab {
+        PlanTab::Review => {
+            let rendered =
+                crate::render::markdown::render_markdown(&state.review_text(), body_width, theme);
+            *scroll_max = rendered.len().saturating_sub(body_rows);
+            lines.extend(
+                rendered
+                    .into_iter()
+                    .skip(state.scroll_offset.min(*scroll_max))
+                    .take(body_rows),
+            );
+        }
         PlanTab::Diff => {
             if let Some(error) = &state.diff_error {
                 lines.push(Line::from(Span::styled(
@@ -560,10 +580,24 @@ pub(super) fn plan_lines(
     hits.body_rows = lines.len() - body_start;
 
     // 提示条从左丢项：引擎/模型等次要键先让位，滚动与确认/关闭恒在。
-    let submitted = state.status == PlanStatus::Submitted;
+    let submitted = state.can_annotate();
     let mut items: Vec<(&str, std::borrow::Cow<'_, str>)> = Vec::with_capacity(8);
     match state.tab {
+        PlanTab::Review => items.extend([
+            ("h", t!("tui.plan.history")),
+            ("[ ]", t!("tui.plan.round")),
+            ("r", t!("tui.hint.view_plan")),
+            (
+                "enter",
+                if state.review_busy {
+                    t!("tui.plan.review_cancel")
+                } else {
+                    t!("tui.plan.review_start")
+                },
+            ),
+        ]),
         PlanTab::Plan | PlanTab::Diff => {
+            items.push(("r", t!("tui.plan.tab_review")));
             if submitted {
                 items.extend([
                     ("m", t!("tui.hint.pick_model")),

@@ -85,14 +85,22 @@ impl moc_shared::host::TuiHost for Core {
         Core::sandbox_support(self)
     }
 
+    fn probe_browser(&self) -> moc_protocol::methods::BrowserProbeResult {
+        moc_web_host::browser_dto::probe_report()
+    }
+
     fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
         Core::server(self, options).into_handle()
     }
 }
 
-impl moc_shared::host::WebHost for Core {
+impl moc_web_host::WebHost for Core {
     fn config_home(&self) -> PathBuf {
         Core::config_home(self)
+    }
+
+    fn terminal_proxy(&self) -> moc_network::Route {
+        self.inner.config().network.terminal.clone()
     }
 
     fn features(&self) -> moc_protocol::features::FeatureStates {
@@ -114,22 +122,34 @@ impl moc_shared::host::WebHost for Core {
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::session_uploads_dir(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::session_uploads_dir(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn session_browser_dir<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::session_browser_dir(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::session_browser_dir(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn stop_browser_agent<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<usize, crate::CoreError>> {
-        Box::pin(Core::stop_browser_agent(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<usize, String>> {
+        Box::pin(async move {
+            Core::stop_browser_agent(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn root_session_id<'a>(
@@ -146,11 +166,11 @@ impl moc_shared::host::WebHost for Core {
         Box::pin(Core::session_browser_config(self, session_id))
     }
 
-    fn available_image_models(&self) -> Vec<moc_shared::host::WebImageModel> {
+    fn available_image_models(&self) -> Vec<moc_web_host::WebImageModel> {
         self.config_snapshot()
             .available_image_models()
             .into_iter()
-            .map(|m| moc_shared::host::WebImageModel {
+            .map(|m| moc_web_host::WebImageModel {
                 id: m.id,
                 provider_id: m.provider_id,
                 model_id: m.model_id,
@@ -162,7 +182,7 @@ impl moc_shared::host::WebHost for Core {
     fn prepare_image_request(
         &self,
         selector: &str,
-    ) -> Result<(moc_llm::Protocol, moc_shared::host::WebImageRequest), String> {
+    ) -> Result<(moc_llm::Protocol, moc_web_host::WebImageRequest), String> {
         let model = self
             .config_snapshot()
             .resolve_image_model(selector)
@@ -197,8 +217,12 @@ impl moc_shared::host::WebHost for Core {
         session_id: &'a str,
         swarm_id: &'a str,
         seq: u64,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::swarm_screenshot_path(self, session_id, swarm_id, seq))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::swarm_screenshot_path(self, session_id, swarm_id, seq)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 }
 
@@ -286,7 +310,7 @@ impl Core {
         Ok(self.inner.sessions.get(session_id).await?.paths.uploads())
     }
 
-    /// 会话共享的浏览器产物目录（截图、下载与超长结果落盘）；会话不存在时报错。
+    /// 会话共享的浏览器产物目录（保存截图、下载与超长结果）；会话不存在时报错。
     pub async fn session_browser_dir(&self, session_id: &str) -> Result<PathBuf, crate::CoreError> {
         let root_id = self.inner.root_session_id(session_id).await;
         Ok(self.inner.sessions.get(&root_id).await?.paths.browser())
@@ -445,12 +469,11 @@ impl Core {
         if let Some(session_dir) = &config.session_dir {
             resolved.session.dir = session_dir.clone();
         }
+        config.client.set_proxy(resolved.network.models.clone());
         let resolved = Arc::new(resolved);
         std::fs::create_dir_all(&resolved.session.dir)?;
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
-        let browser = moc_browser::BrowserManager::new(
-            resolved.tools.browser.to_runtime_config(&resolved.home),
-        );
+        let browser = moc_browser::BrowserManager::new(resolved.browser_config());
         let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
         let pricing = crate::pricing::PricingService::load(&resolved.home);
         let shutdown = tokio_util::sync::CancellationToken::new();
@@ -503,6 +526,7 @@ impl Core {
             user_cancelled_sessions: RwLock::new(std::collections::HashSet::new()),
             sandbox_support,
             web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
+            web_session_meta_sinks: parking_lot::Mutex::new(HashMap::new()),
             git_switch_lock: Mutex::new(()),
             browser,
             browser_fanout_started: std::sync::atomic::AtomicBool::new(false),
@@ -520,6 +544,12 @@ impl Core {
                 let Some(inner) = weak_inner.upgrade() else {
                     return;
                 };
+                if matches!(
+                    &event,
+                    crate::session::SessionCommitEvent::Appended(Entry::PermissionChange { .. })
+                ) {
+                    inner.publish_permission_change(session_id, state.permission);
+                }
                 let Some(hub) = inner.session_hub_if_present(session_id) else {
                     return;
                 };
@@ -528,11 +558,17 @@ impl Core {
                     .iter()
                     .filter(|plan| plan.status == moc_protocol::methods::PlanStatus::Submitted)
                     .count() as u32;
+                let cold_swarm = super::events::cold_swarm_status(
+                    crate::session::root_swarm_status(state),
+                    false,
+                );
                 hub.sync_metadata(
                     Some(state.session.title.clone()),
                     Some(state.session.updated_at_ms),
                     pending_plans,
                     state.last_finish_reason.clone(),
+                    state.last_finish_at_ms,
+                    cold_swarm,
                 );
                 let active_op = inner.active_main_operation_id(session_id);
                 match event {
@@ -1017,6 +1053,15 @@ mod tests {
             unreachable!()
         }
 
+        fn session_dismiss_degradation(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionDismissDegradationParams,
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>>
+        {
+            unreachable!()
+        }
+
         fn session_goal(
             &self,
             _: RequestContext,
@@ -1362,6 +1407,112 @@ mod tests {
         assert!(
             !core.inner.operations.is_session_busy("ses_shutdown"),
             "取消结束后应释放主操作槽"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_list_backfills_unhydrated_live_hub_from_persisted_summary() {
+        let (_dir, core) = test_core();
+        let info = core
+            .inner
+            .sessions
+            .create(
+                "/tmp/project",
+                "p/m",
+                moc_protocol::methods::SessionEngine::Standard,
+                moc_protocol::methods::SessionPermission::Full,
+                Some("并发附着竞态测试"),
+                crate::session::entries::SessionOrigin::root(),
+                false,
+            )
+            .await
+            .expect("创建会话");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::Message {
+                    message: moc_llm::Message::user_text("开始"),
+                    tool: None,
+                    finish_reason: None,
+                    agent: None,
+                    goal: None,
+                },
+            )
+            .await
+            .expect("追加用户消息");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::PromptEnd {
+                    finish_reason: moc_llm::FinishReason::Other("error".into()),
+                    failure: None,
+                    error: Some("boom".into()),
+                },
+            )
+            .await
+            .expect("追加失败终态");
+        let commit: crate::swarm::Commit = serde_json::from_value(serde_json::json!({
+            "summary": moc_protocol::methods::SwarmSummary {
+                root_id: info.id.clone(),
+                swarm_id: "00000000-0000-0000-0000-000000000001".into(),
+                phase: moc_protocol::methods::SwarmPhase::Running,
+                title: "暂停蜂群".into(),
+                revision: 1,
+                version: 1,
+                head: 0,
+                paused: true,
+                automatic: false,
+                pulse: moc_protocol::methods::SwarmPulse {
+                    members: 3,
+                    working: 0,
+                    queued: 0,
+                    interrupted: 0,
+                    workers: Some(2),
+                },
+            },
+            "position": { "start": 0, "snapshot": 0, "end": 0 },
+            "previous": null,
+            "sessions": [],
+        }))
+        .expect("构造蜂群提交");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::SwarmCommit {
+                    commit: Box::new(commit),
+                },
+            )
+            .await
+            .expect("追加蜂群提交");
+
+        // 模拟重启重连时 session/attach 刚建出空壳 SessionEventHub、尚未完成 sync_swarm 的窗口。
+        let _unhydrated = core.inner.session_hub(&info.id);
+        let ctx = make_request_context("webui", None).await;
+        let listed = moc_protocol::AgentService::session_list(
+            &core,
+            ctx,
+            moc_protocol::methods::SessionListParams::default(),
+        )
+        .await
+        .expect("列出会话");
+
+        let status = listed
+            .statuses
+            .iter()
+            .find(|s| s.session_id == info.id)
+            .expect("应返回该会话状态摘要");
+        let swarm = status.swarm.as_ref().expect("未预热 hub 不得丢失蜂群状态");
+        assert!(swarm.paused);
+        assert_eq!(swarm.pulse.workers, Some(2));
+        assert_eq!(
+            status
+                .last_outcome
+                .as_ref()
+                .and_then(|o| o.finish_reason.clone()),
+            Some(moc_llm::FinishReason::Other("error".into()))
         );
     }
 }

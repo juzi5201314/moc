@@ -143,6 +143,7 @@ impl PlanHarness {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -303,6 +304,27 @@ async fn plan_command_does_not_send_prompt_when_mode_change_fails() {
     assert!(!h.app.prompt_running);
     assert!(h.app.inflight_prompts.is_empty());
     assert!(h._upstream.received_requests().await.unwrap().is_empty());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn plan_review_tab_preserves_focus_and_locks_submitted_actions() {
+    let mut h = PlanHarness::new().await;
+    h.write_and_review().await;
+    for key in ['r', 'f', '测', '试'] {
+        h.key(KeyCode::Char(key));
+    }
+    let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+        panic!("未打开计划")
+    };
+    assert_eq!(state.tab, crate::modal::PlanTab::Review);
+    assert_eq!(state.review_focus.as_deref(), Some("测试"));
+    state.review_busy = true;
+    assert!(!state.can_annotate());
+    h.key(KeyCode::Esc);
+    h.key(KeyCode::Char('r'));
+    h.key(KeyCode::Enter);
+    assert!(matches!(h.app.modal, Some(Modal::Plan { .. })));
     h.close().await;
 }
 

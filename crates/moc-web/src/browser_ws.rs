@@ -229,7 +229,7 @@ async fn send_state(
     state: moc_browser::BrowserStateSnapshot,
     headless: bool,
 ) -> bool {
-    let dto = moc_shared::browser_dto::map_state_snapshot(root_id.to_owned(), state, headless);
+    let dto = moc_web_host::browser_dto::map_state_snapshot(root_id.to_owned(), state, headless);
     send_json(tx, json!({ "type": "state", "state": dto })).await
 }
 
@@ -238,7 +238,7 @@ async fn send_hint(
     root_id: &str,
     hint: moc_browser::ActionHint,
 ) -> bool {
-    let dto = moc_shared::browser_dto::map_action_hint(root_id.to_owned(), hint);
+    let dto = moc_web_host::browser_dto::map_action_hint(root_id.to_owned(), hint);
     send_json(tx, json!({ "type": "action_hint", "hint": dto })).await
 }
 
@@ -327,7 +327,7 @@ async fn next_sub_event(sub: &mut Option<ScreencastSubscription>) -> Option<Scre
 }
 
 async fn effective_headless(
-    core: &dyn moc_shared::host::WebHost,
+    core: &dyn moc_web_host::WebHost,
     manager: &BrowserManager,
     root_id: &str,
 ) -> bool {
@@ -338,7 +338,7 @@ async fn effective_headless(
 }
 
 async fn ensure_download_dir_configured(
-    core: &dyn moc_shared::host::WebHost,
+    core: &dyn moc_web_host::WebHost,
     session: &moc_browser::BrowserSession,
     root_id: &str,
 ) {
@@ -349,7 +349,7 @@ async fn ensure_download_dir_configured(
 
 async fn serve(
     socket: WebSocket,
-    core: Arc<dyn moc_shared::host::WebHost>,
+    core: Arc<dyn moc_web_host::WebHost>,
     root_id: String,
 ) {
     let manager = core.browser_manager();

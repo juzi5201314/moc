@@ -100,7 +100,7 @@ pub(crate) async fn snapshot_running_jobs(
 
 /// 暂停/休眠指定会话及其整棵非孤儿后代子树：
 /// 撤销自动恢复排队、以休眠语义通知主提示与全部子代理保存 `Suspended`，
-/// 终止子树后台任务并记录清单，供日后 `/resume` 无损续跑。
+/// 终止子树后台任务并记录清单，供 `/retry` 恢复时核对。
 pub(crate) async fn pause_session_tree(
     inner: &Arc<CoreInner>,
     session_id: &str,
@@ -146,7 +146,9 @@ pub(crate) async fn pause_session_tree(
             if !crate::agents::live(runtime.info.status) && !suspended {
                 continue;
             }
-            if unified && !crate::fusion_view::visible_agent(&runtime.info) {
+            if id.starts_with(crate::ids::REVIEW_PREFIX)
+                || unified && !crate::fusion_view::visible_agent(&runtime.info)
+            {
                 paused_prompt = true;
             } else {
                 paused_agents = paused_agents.saturating_add(1);
@@ -253,7 +255,7 @@ pub(crate) async fn pause_session_tree(
             .collect()
     };
     for runtime in tree_runtimes {
-        runtime.jobs.kill_all().await;
+        runtime.jobs.drain().await;
     }
 
     let mut terminated_jobs = 0u32;

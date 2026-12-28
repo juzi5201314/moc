@@ -468,6 +468,12 @@ pub enum SessionUpdate {
     ///
     /// 前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。
     PlanUpdated { plan: super::plan::PlanInfo },
+    PlanReviewUpdated {
+        review: Box<super::PlanReviewSummary>,
+    },
+    PlanImpossible {
+        conclusion: Box<super::PlanImpossible>,
+    },
     /// 上下文压缩开始：前端应开始计时，并在完成或失败时原位替换这条提示。
     ///
     /// 只有需要等待上游模型的压缩（`soft` / `grok_build` / `eocc`）才发这条；纯本地裁剪
@@ -543,6 +549,19 @@ pub enum SessionUpdate {
         prompt_id: String,
         /// 每一处不一致；至少一项（空列表没有任何意义，core 不会发送）。
         fields: Vec<UpstreamFieldMismatch>,
+    },
+    /// 疑似上游路由异常或模型降智的实验性检测提醒（首次命中或同波升级证据时推送）。
+    DegradationNotice {
+        /// 对应的会话日志条目 ID。
+        entry_id: String,
+        /// 写入时间的 UNIX 毫秒时间戳。
+        at_ms: u64,
+        /// 结构化提醒与实测证据。
+        notice: super::session::DegradationNoticeInfo,
+    },
+    /// 用户已点击 Dismiss 静音某一波疑似降智提醒（广播给同会话在线前端同步隐藏）。
+    DegradationDismissed {
+        wave_id: String,
     },
     /// 一条补充消息已经由 core 写入当前会话。
     ///
@@ -703,6 +722,8 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "todo_reminder" => TodoReminder { prompt_id: req, open_items: req },
         "plan_submitted" => PlanSubmitted { plan: req },
         "plan_updated" => PlanUpdated { plan: req },
+        "plan_review_updated" => PlanReviewUpdated { review: req },
+        "plan_impossible" => PlanImpossible { conclusion: req },
         "context_compaction_started" => ContextCompactionStarted,
         "context_compacted" => ContextCompacted {
             entry_id: opt,
@@ -722,6 +743,8 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "job_notified" => JobNotified { entry_id: req, at_ms: req, job: req, body: req },
         "persistent_deadline" => PersistentDeadline { prompt_id: req, deadline: req, local: opt },
         "upstream_mismatch" => UpstreamMismatch { prompt_id: req, fields: req },
+        "degradation_notice" => DegradationNotice { entry_id: req, at_ms: req, notice: req },
+        "degradation_dismissed" => DegradationDismissed { wave_id: req },
         "steering_applied" => SteeringApplied { id: req, text: req, entry_id: opt },
         "error" => Error { prompt_id: req, message: req, retryable: req },
         "prompt_rewound" => PromptRewound { replayed_tools: req },
@@ -1206,6 +1229,38 @@ mod tests {
                     { "field": "model", "requested": "glm-5.3", "reported": "glm-5.3-air" },
                     { "field": "effort", "requested": "max", "reported": "high" },
                 ] }),
+            ),
+            (
+                SessionUpdate::DegradationNotice {
+                    entry_id: "e_deg".into(),
+                    at_ms: 42,
+                    notice: crate::methods::DegradationNoticeInfo {
+                        wave_id: "wave_1".into(),
+                        model: "p/m".into(),
+                        signals: vec!["upstream_tokens".into()],
+                        summary: "token 2.15×".into(),
+                        evidence: vec!["detail".into()],
+                        dismissed: false,
+                    },
+                },
+                json!({
+                    "type": "degradation_notice",
+                    "entry_id": "e_deg",
+                    "at_ms": 42,
+                    "notice": {
+                        "wave_id": "wave_1",
+                        "model": "p/m",
+                        "signals": ["upstream_tokens"],
+                        "summary": "token 2.15×",
+                        "evidence": ["detail"],
+                    }
+                }),
+            ),
+            (
+                SessionUpdate::DegradationDismissed {
+                    wave_id: "wave_1".into(),
+                },
+                json!({ "type": "degradation_dismissed", "wave_id": "wave_1" }),
             ),
             (
                 SessionUpdate::AgentStarted {

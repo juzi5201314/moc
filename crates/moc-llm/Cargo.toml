@@ -11,13 +11,16 @@ doctest = false
 [dependencies]
 moc-workspace-hack.workspace = true
 moc-i18n.workspace = true
+moc-network.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 anyhow.workspace = true
 futures-core.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
 bytes.workspace = true
 moc-llm-types.workspace = true
 tracing.workspace = true

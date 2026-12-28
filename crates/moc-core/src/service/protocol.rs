@@ -31,7 +31,9 @@ use moc_protocol::methods::{
     ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
     SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
     SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
-    SessionDeleteParams, SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionDeleteParams, SessionDetachParams, SessionDismissDegradationParams,
+    SessionDismissDegradationResult, SessionForkParams, SessionForkResult,
+    SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
     SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
@@ -44,7 +46,8 @@ use moc_protocol::methods::{
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
     SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
-    SwarmViewResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
+    SwarmViewResult, UnsteerParams, UnsteerResult, WebSessionMetaDocument,
+    WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument, WebStateGetParams,
     WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
     WorkspaceGitSwitchResult,
@@ -91,6 +94,11 @@ impl AgentService for Core {
         method: &str,
         params: Option<&Value>,
     ) -> Admission {
+        if str_field(params, "session_id")
+            .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
+        {
+            return Admission::Busy;
+        }
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
@@ -459,6 +467,30 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
         Box::pin(async move {
         management::web_state_save(&self.inner, &ctx, params)
+            .await
+            .map_err(to_rpc)
+        })
+    }
+
+    fn web_session_meta(
+        &self,
+        ctx: RequestContext,
+        _params: WebSessionMetaGetParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        Box::pin(async move {
+        management::web_session_meta(&self.inner, &ctx)
+            .await
+            .map_err(to_rpc)
+        })
+    }
+
+    fn web_session_meta_patch(
+        &self,
+        ctx: RequestContext,
+        params: WebSessionMetaPatchParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        Box::pin(async move {
+        management::web_session_meta_patch(&self.inner, &ctx, params)
             .await
             .map_err(to_rpc)
         })
@@ -1090,25 +1122,68 @@ impl AgentService for Core {
         let listed = self
             .inner
             .sessions
-            .list_with_finish_reasons()
+            .list_root_summaries()
             .await
             .map_err(to_rpc)?;
         let mut sessions = Vec::with_capacity(listed.len());
-        let mut statuses = self.inner.all_session_statuses();
-        let live_ids: std::collections::HashSet<String> = statuses
+        let mut live_entries = self.inner.all_session_statuses_with_hydration();
+        live_entries.retain(|entry| !entry.summary.session_id.starts_with(crate::ids::REVIEW_PREFIX));
+        let live_index: std::collections::HashMap<String, usize> = live_entries
             .iter()
-            .map(|summary| summary.session_id.clone())
+            .enumerate()
+            .map(|(idx, entry)| (entry.summary.session_id.clone(), idx))
             .collect();
-        for (mut session, last_finish_reason) in listed {
-            session.permission = self.inner.effective_permission(session.permission);
-            if !live_ids.contains(&session.id) {
-                let last_outcome = last_finish_reason.as_ref().and_then(|reason| {
-                    super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
-                });
+        let mut cold_statuses = Vec::new();
+        for summary in listed {
+            let session = summary.info;
+            if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
+                continue;
+            }
+            let persisted_outcome = || {
+                summary.last_finish_reason.as_ref().and_then(|reason| {
+                    super::events::persisted_outcome_status(
+                        reason,
+                        summary.last_finish_at_ms.or(Some(session.updated_at_ms)),
+                    )
+                })
+            };
+            let cold_swarm = || {
+                super::events::cold_swarm_status(summary.swarm.clone(), session.lock.is_some())
+            };
+            if let Some(&idx) = live_index.get(&session.id) {
+                let live = &mut live_entries[idx];
+                if !live.metadata_synced {
+                    if live.summary.title.is_none() {
+                        live.summary.title = Some(session.title.clone());
+                    }
+                    if live.summary.updated_at_ms.is_none() {
+                        live.summary.updated_at_ms = Some(session.updated_at_ms);
+                    }
+                    if live.summary.pending_plans == 0 && session.pending_plans > 0 {
+                        live.summary.pending_plans = session.pending_plans;
+                        if live.summary.waiting_kind.is_none() {
+                            live.summary.waiting_kind =
+                                Some(moc_protocol::methods::SessionWaitingKind::Plan);
+                        }
+                    }
+                }
+                if !live.outcome_synced
+                    && live.summary.state != moc_protocol::methods::SessionRunState::Running
+                    && live.summary.active_operation_id.is_none()
+                    && live.summary.last_outcome.is_none()
+                {
+                    live.summary.last_outcome = persisted_outcome();
+                }
+                if !live.swarm_synced && live.summary.swarm.is_none() {
+                    live.summary.swarm = cold_swarm();
+                }
+            } else {
+                let last_outcome = persisted_outcome();
                 let waiting_kind = (session.pending_plans > 0)
                     .then_some(moc_protocol::methods::SessionWaitingKind::Plan);
-                if last_outcome.is_some() || waiting_kind.is_some() {
-                    statuses.push(moc_protocol::methods::SessionStatusSummary {
+                let swarm = cold_swarm();
+                if last_outcome.is_some() || waiting_kind.is_some() || swarm.is_some() {
+                    cold_statuses.push(moc_protocol::methods::SessionStatusSummary {
                         session_id: session.id.clone(),
                         version: 0,
                         state: moc_protocol::methods::SessionRunState::Idle,
@@ -1122,7 +1197,7 @@ impl AgentService for Core {
                         retry_attempt: None,
                         retry_max_attempts: None,
                         last_outcome,
-                        swarm: None,
+                        swarm,
                         title: Some(session.title.clone()),
                         updated_at_ms: Some(session.updated_at_ms),
                     });
@@ -1130,6 +1205,8 @@ impl AgentService for Core {
             }
             sessions.push(session);
         }
+        let mut statuses: Vec<_> = live_entries.into_iter().map(|entry| entry.summary).collect();
+        statuses.extend(cold_statuses);
         Ok(SessionListResult { sessions, statuses })
         })
     }
@@ -1141,15 +1218,12 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<SessionSearchResult, RpcError>> {
         Box::pin(async move {
         let limit = params.limit.unwrap_or(20).clamp(1, 100) as usize;
-        let (mut matches, truncated) = self
+        let (matches, truncated) = self
             .inner
             .sessions
             .search(&params.query, params.cwd.as_deref(), limit)
             .await
             .map_err(to_rpc)?;
-        for hit in &mut matches {
-            hit.session.permission = self.inner.effective_permission(hit.session.permission);
-        }
         Ok(SessionSearchResult { matches, truncated })
         })
     }
@@ -1195,6 +1269,14 @@ impl AgentService for Core {
         .await?;
         session_api::session_rewind(self, ctx, params).await
         })
+    }
+
+    fn session_fork(
+        &self,
+        ctx: RequestContext,
+        params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
+        Box::pin(async move { session_api::session_fork(self, ctx, params).await })
     }
 
     fn session_reask(
@@ -1337,6 +1419,18 @@ impl AgentService for Core {
         })
     }
 
+    fn session_dismiss_degradation(
+        &self,
+        ctx: RequestContext,
+        params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>> {
+        Box::pin(async move {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        session_config::session_dismiss_degradation(self, ctx, params).await
+        })
+    }
+
     fn session_goal(
         &self,
         ctx: RequestContext,
@@ -1447,6 +1541,57 @@ impl AgentService for Core {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanRevise)
             .await?;
         mode::revise_plan(&self.inner, ctx, params).await
+        })
+    }
+
+    fn session_plan_review(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::PlanReviewSummary, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            control::check_session_action(&self.inner, &p.session_id, SessionAction::PlanRevise)
+                .await?;
+            super::prompt::review::start(&self.inner, ctx, p).await
+        })
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            super::prompt::review::cancel(&self.inner, p).await
+        })
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPlanReviewsResult, RpcError>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(&p.session_id)
+                .await
+                .map_err(to_rpc)?;
+            let entries = record.state.lock().await.entries.clone();
+            let mut reviews = super::prompt::review::history(&entries, p.plan_id.as_deref());
+            if !self.inner.operations.is_session_busy(&p.session_id) {
+                for review in &mut reviews {
+                    if review.summary.phase.running() {
+                        review.summary.phase = moc_protocol::PlanReviewPhase::Suspended;
+                    }
+                }
+            }
+            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
         })
     }
 
@@ -1709,6 +1854,7 @@ impl AgentService for Core {
             input: params.input,
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             max_turns: None,
             agent_message: None,
@@ -1774,12 +1920,13 @@ impl AgentService for Core {
             &params.session_id,
             SessionAction::Prompt {
                 enter_plan: params.enter_plan,
+                enter_goal: params.enter_goal,
                 ask: params.mode.is_some(),
             },
         )
         .await?;
         if let Some(intensity) = params.grill {
-            if intensity.is_active() && params.mode.is_some() {
+            if intensity.is_active() && (params.mode.is_some() || params.enter_goal) {
                 return Err(control::ControlConflict::PromptModeConflict.into_rpc());
             }
             control::check_session_action(

@@ -1,5 +1,4 @@
 use super::PromptRun;
-use super::execution::run_prompt_locked;
 use super::guard::PromptGuard;
 use super::tools::repair_pending_calls;
 use crate::service::CoreInner;
@@ -73,6 +72,7 @@ pub(crate) async fn wake_for_jobs(
             input: Vec::new(),
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -188,22 +188,16 @@ pub(crate) fn run_prompt_with_lock(
     };
     let guard = PromptGuard::new(op_ctx.cancel.child_token(), parent_guard.clone());
     *runtime.guard.lock() = Some(Arc::clone(&guard));
-    // `/goal pause` 按这个标记识别该不该中止当前提示；仅续跑轮有值。
-    *runtime.goal_active_round.lock() = params.goal_round.clone();
+    // `/goal pause` 按这个标记识别该不该中止当前提示；续跑轮立即置位，
+    // `/goal <objective>` 首轮则在 `input::prepare` 创建目标时写入。
+    *runtime.goal_active_id.lock() = params.goal_round.as_ref().map(|meta| meta.goal_id.clone());
     // 本轮期间的 armed 代际：收尾摘 armed 只在没别的目标动作插过手时生效，
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
-    let goal_armed_snapshot = runtime.goal_armed.snapshot();
+    guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
-    let mut result = Box::pin(run_prompt_locked(
-        Arc::clone(&inner),
-        &scoped_op,
-        params,
-        Arc::clone(&record),
-        run,
-    ))
-    .await;
+    let mut result = Box::pin(super::review::run(&inner, &scoped_op, &record, params, run)).await;
     if !op_ctx.cancel.is_cancelled() {
         if partner
             && let Err(error) = &result
@@ -272,7 +266,7 @@ pub(crate) fn run_prompt_with_lock(
         }
     }
     // 用户取消 lead 的提示时，后台（block=false）仍在跑的 sidekick 一并停掉；
-    // 休眠（停机或 `/pause`）期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
+    // 休眠期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
     if op_ctx.cancel.is_cancelled() && !inner.is_hibernating(&session_id) {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending
@@ -334,7 +328,7 @@ pub(crate) fn run_prompt_with_lock(
         crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
     }
     *runtime.guard.lock() = None;
-    *runtime.goal_active_round.lock() = None;
+    *runtime.goal_active_id.lock() = None;
     let finish_reason = match &result {
         Ok(outcome) => outcome.finish_reason.clone(),
         Err(_) if op_ctx.cancel.is_cancelled() => FinishReason::Cancelled,
@@ -516,7 +510,9 @@ pub(crate) fn run_prompt_with_lock(
     });
     if !finished_normally {
         // pause 后立即 resume 会推进代际并保留 armed；旧轮仍须把主操作交给恢复后的目标。
-        runtime.goal_armed.disarm_if_unchanged(goal_armed_snapshot);
+        runtime
+            .goal_armed
+            .disarm_if_unchanged(guard.goal_armed_snapshot());
     }
 
     // 固定优先级原子续跑（不释放 prompt_lock 与主操作槽，避免空闲窗口被外部插队）：
@@ -553,13 +549,20 @@ pub(crate) fn run_prompt_with_lock(
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
+        let require_review = inner.project_config(std::path::Path::new(&plugin_state.session.cwd))
+            .map_err(to_rpc)?.auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
                 .plans
-                .iter()
-                .rev()
-                .find(|plan| plan.status == PlanStatus::Submitted)
+                .last()
+                .filter(|plan| plan.status == PlanStatus::Submitted)
+                .filter(|plan| {
+                    state.reviews.iter().rev().find(|review| {
+                        review.plan_id.as_ref() == Some(&plan.plan_id)
+                            || review.base_plan_id.as_ref() == Some(&plan.plan_id)
+                    }).map_or(!require_review, |review| review.phase == moc_protocol::PlanReviewPhase::Passed)
+                })
                 .map(|plan| plan.plan_id.clone())
         };
         if let Some(plan_id) = submitted_plan_id
@@ -628,6 +631,7 @@ pub(crate) fn run_prompt_with_lock(
                 input: Vec::new(),
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -686,6 +690,7 @@ pub(crate) fn run_prompt_with_lock(
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: Some(meta),

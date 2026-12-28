@@ -179,7 +179,7 @@ pub(super) fn format_member_post(text: &str) -> String {
     truncate_clean(&compact, MEMBER_POST_MAX_CHARS)
 }
 
-/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回上一轮旧帖。
+/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回更早的帖子。
 pub(super) fn wake_summaries(
     posts: &[Post],
     members: &[SwarmMember],
@@ -439,6 +439,14 @@ impl State {
             .channels
             .iter()
             .any(|c| c.name == name && !c.archived)
+    }
+
+    /// 是否仍存在未移除的非辅助工蜂（含 `Waiting` / `Stopped` / `Working`）。
+    pub(super) fn has_active_workers(&self) -> bool {
+        self.view
+            .members
+            .iter()
+            .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
     }
 
     /// 返回当前仍在工作或存在可投递邮件的非辅助活跃工蜂名（供 `[done]` 收尾时提示协调者）。

@@ -9,6 +9,7 @@ import type { ConfigGetResult, SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
+import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import {
   RECENT_WORKSPACES_KEY,
@@ -53,7 +54,7 @@ afterEach(() => {
     orderByCwd: {},
     unread: {},
     todos: {},
-    dismissedOutcomes: {},
+    dismissedAlerts: {},
     workspaceOrder: [],
     recentWorkspaces: [],
   });
@@ -369,7 +370,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent(row1, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(row1);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 2"]);
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-3", "s-1", "s-2"],
   });
 
@@ -414,16 +415,13 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
       ]),
     );
   });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-1", "s-4"],
   });
   act(() => {
     useSessions.getState().remove("s-4");
   });
   expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
-    "/repo/moc": ["s-1"],
-  });
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
@@ -469,11 +467,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent(targetA, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(targetA);
   expect(names()).toEqual(["c", "a", "b"]);
-  expect(JSON.parse(localStorage.getItem(WORKSPACE_ORDER_KEY) ?? "[]")).toEqual([
-    "/repo/c",
-    "/repo/a",
-    "/repo/b",
-  ]);
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
 
   // 从操作按钮区起拖不触发工作区拖动。
   const plus = header("a").querySelector("[data-ws-actions] button");
@@ -483,12 +477,8 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   // 未记录的新工作区追加到末尾，已排序的工作区保持手动位置。
   act(() => usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c", "/repo/d"] }));
   expect(names()).toEqual(["c", "a", "b", "d"]);
-
-  // 刷新后从 localStorage 恢复。
-  vi.resetModules();
-  const { useSessionMeta: restored } = await import("@/store/session-meta");
-  expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
-  expect(restored.getState().recentWorkspaces).toEqual([
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
+  expect(useSessionMeta.getState().recentWorkspaces).toEqual([
     "/repo/a",
     "/repo/b",
     "/repo/c",
@@ -499,7 +489,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent.click(sidebar.getByRole("button", { name: "Reset workspace order" }));
   expect(sidebar.queryByRole("button", { name: "Reset workspace order" })).toBeNull();
   expect(names()).toEqual(["a", "b", "c", "d"]);
-  expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
+  expect(useSessionMeta.getState().workspaceOrder).toEqual([]);
 });
 
 it("会话卡按 running > attention > unread > idle 显示指示点，未读状态持久化并可随打开或清理清除", () => {
@@ -532,11 +522,11 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
       .parentElement?.querySelector("[data-indicator]");
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 
-  // 标为未读后显示蓝点并写入 localStorage。
+  // 标为未读后显示蓝点并更新未读集合。
   act(() => useSessionMeta.getState().markUnread("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
   expect(indicator()?.className).toContain("bg-brand");
-  expect(JSON.parse(localStorage.getItem(SESSION_UNREAD_KEY) ?? "[]")).toEqual(["s-bg"]);
+  expect(useSessionMeta.getState().unread).toEqual({ "s-bg": true });
 
   // 同时存在 attention 时优先橙点，attention 消除后恢复未读蓝点。
   act(() =>
@@ -560,10 +550,10 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   act(() => useTranscript.setState({ permissions: {} }));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
 
-  // 打开会话后清除未读并移除空 localStorage key。
+  // 打开会话后清除未读。
   act(() => useSessionMeta.getState().markRead("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
-  expect(localStorage.getItem(SESSION_UNREAD_KEY)).toBeNull();
+  expect(useSessionMeta.getState().unread).toEqual({});
 
   // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
   act(() => useSessions.getState().patchPendingPlans("s-bg", 1));
@@ -978,4 +968,124 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
       .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
       .parentElement?.querySelector('[data-status-kind="swarm_interrupted"]'),
   ).toBeTruthy();
+
+  // 蜂群中断已读后恢复普通空闲会话，不再显示提醒态
+  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1" }));
+  expect(sidebar.queryByText("Swarm · 1 interrupted")).toBeNull();
+  expect(
+    sidebar
+      .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
+      .parentElement?.querySelector('[data-status-kind="idle"]'),
+  ).toBeTruthy();
+});
+
+it("失败会话被 More 折叠时在组头、More 行与栏头给出入口并支持一键筛选定位", () => {
+  useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+  const sessions: SessionInfo[] = Array.from({ length: 9 }, (_, i) => ({
+    id: `s-${i + 1}`,
+    title: `会话 ${i + 1}`,
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100 - i,
+    updated_at_ms: 1000 - i,
+  }));
+  act(() => {
+    useSessions.setState({ list: sessions });
+    useSessions.getState().applyStatus({
+      session_id: "s-8",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-8", phase: "failed", error: "boom 8" },
+    });
+    useSessions.getState().applyStatus({
+      session_id: "s-9",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-9", phase: "failed", error: "boom 9" },
+    });
+  });
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // s-8 与 s-9 默认被 More 折叠隐藏
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+  const topChip = sidebar.container.querySelector('[data-attention-filter="idle"]');
+  const headerChip = sidebar.container.querySelector('[data-ws-hidden-attention="error"]');
+  const moreChip = sidebar.container.querySelector('[data-more-attention="error"]');
+  expect(topChip?.textContent).toBe("2");
+  expect(headerChip?.textContent).toBe("2");
+  expect(moreChip?.textContent).toBe("2");
+
+  // 点击 More 旁徽标直接切到仅看异常，立即显现全部隐藏失败项且隐去正常会话
+  fireEvent.click(moreChip as HTMLElement);
+  expect(sidebar.getByRole("button", { name: "会话 8" })).toBeTruthy();
+  expect(sidebar.getByRole("button", { name: "会话 9" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 1" })).toBeNull();
+  expect(sidebar.container.querySelector('[data-attention-filter="active"]')).toBeTruthy();
+
+  // 再点顶部筛选徽标恢复常规列表
+  fireEvent.click(
+    sidebar.container.querySelector('[data-attention-filter="active"]') as HTMLElement,
+  );
+  expect(sidebar.getByRole("button", { name: "会话 1" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+});
+
+it("侧栏会话菜单提供 Fork session，空闲会话可点击触发，运行中会话禁用", async () => {
+  const forkSpy = vi.spyOn(lifecycle, "forkSession").mockResolvedValue({
+    id: "s-forked",
+    title: "示例会话 (fork)",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 200,
+    updated_at_ms: 300,
+    forked_from: "s-1",
+  });
+  useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+  const session: SessionInfo = {
+    id: "s-1",
+    title: "示例会话",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100,
+    updated_at_ms: 200,
+  };
+  act(() => {
+    useSessions.setState({ list: [session] });
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // 右键会话行弹出菜单并点击 Fork session。
+  fireEvent.contextMenu(sidebar.getByRole("button", { name: "示例会话" }));
+  const forkItem = await sidebar.findByRole("menuitem", { name: "Fork session" });
+  expect(forkItem.getAttribute("data-disabled")).toBeNull();
+  fireEvent.click(forkItem);
+  expect(forkSpy).toHaveBeenCalledWith("s-1");
+  forkSpy.mockRestore();
 });

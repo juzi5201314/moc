@@ -159,7 +159,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
     let browser_enabled = state.core.features().enabled(FeatureFlag::Browser);
     let (git_version, probe) = tokio::join!(
         async {
-            tokio::process::Command::new("git")
+            tokio::process::Command::from(moc_shared::shell::ChildKind::Git.command("git"))
                 .arg("--version")
                 .output()
                 .await
@@ -167,7 +167,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         },
-        moc_shared::task::spawn_blocking(moc_shared::browser_dto::probe_report),
+        moc_shared::task::spawn_blocking(moc_web_host::browser_dto::probe_report),
     );
     let browser = match probe.ok() {
         Some(report) => match report.resolved {

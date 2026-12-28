@@ -121,6 +121,7 @@ pub struct FusionModels {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
+    pub plan_reviewer: String,
     pub explore: String,
     pub title: String,
     pub browser: String,
@@ -131,6 +132,7 @@ impl Default for ModelRoles {
     fn default() -> Self {
         Self {
             explore: ROLE_INHERIT.into(),
+            plan_reviewer: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
@@ -306,6 +308,10 @@ pub(super) struct ModelDocument {
     pub pricing: Option<ModelPricingOverride>,
     /// 是否支持 Fast Mode；开启后前端显示开关，会话打开开关时请求带 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 对话模型的 Responses WebSocket v2 开关，默认关闭。
+    pub websocket: bool,
+    /// 高度实验性：是否启用疑似上游路由异常或模型降智检测（默认关闭，修改后即时生效）。
+    pub detect_degradation: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
     pub image_gen: bool,
 }
@@ -326,6 +332,8 @@ impl Default for ModelDocument {
             compat: ModelCompat::default(),
             pricing: None,
             fast_mode: false,
+            websocket: false,
+            detect_degradation: false,
             image_gen: false,
         }
     }
@@ -428,6 +436,8 @@ pub struct ResolvedModel {
     pub pricing: Option<ModelPricingOverride>,
     /// 模型配置了 `fast_mode = true`，即上游接受 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 高度实验性：启用该模型的疑似降智 / 上游路由异常启发式检测。
+    pub detect_degradation: bool,
     /// 是否为图片生成模型（仅 Image Playground 可见）。
     pub image_gen: bool,
     /// 供应商协议配置。
@@ -521,7 +531,11 @@ impl ResolvedProvider {
             ..Default::default()
         }
     }
-    pub(super) fn from_document(id: &str, document: ProviderDocument) -> Result<Self, CoreError> {
+    pub(super) fn from_document(
+        id: &str,
+        document: ProviderDocument,
+        route: &moc_network::Route,
+    ) -> Result<Self, CoreError> {
         let api = document.api.ok_or_else(|| {
             CoreError::Config(t!("core.err.provider_no_api", id = id).into_owned())
         })?;
@@ -655,7 +669,7 @@ impl ResolvedProvider {
 
         // 已停用的供应商跳过密钥环境变量/命令求值，避免停用项阻塞其他配置保存。
         let auth = if document.enabled {
-            let key = resolve_api_key(id, &document.api_key)?;
+            let key = resolve_secret(&format!("providers.{id}.api_key"), &document.api_key, route)?;
             match (api.protocol(), &document.endpoint, key) {
                 (_, _, None) => Auth::None,
                 (Protocol::AnthropicMessages, _, Some(value)) => Auth::Header {
@@ -775,6 +789,9 @@ impl ResolvedProvider {
         let llm = LlmConfig {
             provider_id: provider_id.to_owned(),
             protocol: self.api.protocol(),
+            websocket: model.websocket
+                && !model.image_gen
+                && self.api.protocol() == Protocol::OpenAiResponses,
             base_url: self.base_url.clone(),
             model: model_id.to_owned(),
             auth: self.auth.clone(),
@@ -831,6 +848,7 @@ impl ResolvedProvider {
             thinking_levels,
             pricing: model.pricing,
             fast_mode: model.fast_mode,
+            detect_degradation: model.detect_degradation,
             image_gen: model.image_gen,
             llm,
             max_concurrency: self.max_concurrency,
@@ -904,13 +922,14 @@ impl<'a> ModelSelector<'a> {
 
 pub(super) fn resolve_catalog(
     providers: &BTreeMap<String, ProviderDocument>,
+    route: &moc_network::Route,
 ) -> Result<BTreeMap<String, ResolvedProvider>, CoreError> {
     providers
         .iter()
         .map(|(id, document)| {
             Ok((
                 id.clone(),
-                ResolvedProvider::from_document(id, document.clone())?,
+                ResolvedProvider::from_document(id, document.clone(), route)?,
             ))
         })
         .collect()
@@ -1148,10 +1167,11 @@ pub(super) fn all_image_models(
     result
 }
 
-fn shell_command(command: &str) -> Result<Command, CoreError> {
+fn shell_command(command: &str, route: &moc_network::Route) -> Result<Command, CoreError> {
     let shell = crate::shell::detect()
         .ok_or_else(|| CoreError::Config(t!("core.err.no_shell_keys").into_owned()))?;
     let mut process = Command::new(&shell.program);
+    route.apply(&mut process);
     crate::shell::apply_arguments(&mut process, shell, command);
     Ok(process)
 }
@@ -1159,7 +1179,11 @@ fn shell_command(command: &str) -> Result<Command, CoreError> {
 /// 解析密钥描述：空 → None；`env:NAME` → 环境变量；`!command` → 命令输出；否则字面量。
 ///
 /// `label` 用于错误信息（如 `providers.p.api_key`），从不携带密钥值。
-pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, CoreError> {
+fn resolve_secret(
+    label: &str,
+    spec: &str,
+    route: &moc_network::Route,
+) -> Result<Option<String>, CoreError> {
     if spec.is_empty() {
         return Ok(None);
     }
@@ -1168,7 +1192,7 @@ pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, 
             CoreError::Config(t!("core.err.env_missing", label = label, name = name).into_owned())
         })?
     } else if let Some(command) = spec.strip_prefix('!') {
-        let output = shell_command(command)?.output().map_err(|error| {
+        let output = shell_command(command, route)?.output().map_err(|error| {
             CoreError::Config(t!("core.err.cmd_start", label = label, error = error).into_owned())
         })?;
         if !output.status.success() {
@@ -1191,10 +1215,6 @@ pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, 
         ));
     }
     Ok(Some(value))
-}
-
-fn resolve_api_key(provider: &str, spec: &str) -> Result<Option<String>, CoreError> {
-    resolve_secret(&format!("providers.{provider}.api_key"), spec)
 }
 
 pub(super) fn validate_models(
@@ -1244,6 +1264,11 @@ pub(super) fn validate_models(
             CoreError::Config(
                 t!("core.err.browser_agent_unparsable", detail = error.detail()).into_owned(),
             )
+        })?;
+    }
+    if catalog.roles.plan_reviewer != ROLE_INHERIT {
+        resolve_one(providers, &catalog.roles.plan_reviewer, None).map_err(|error| {
+            CoreError::Config(format!("models.roles.plan_reviewer: {}", error.detail()))
         })?;
     }
     if catalog.roles.image_gen != ROLE_NONE {
@@ -1348,7 +1373,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let catalog = resolve_catalog(&providers).unwrap();
+        let catalog = resolve_catalog(&providers, &Default::default()).unwrap();
         let plain = resolve_one(&catalog, "r/alias", None).unwrap();
         assert_eq!(plain.thinking_level, ThinkingLevel::Low);
         assert_eq!(
@@ -1383,7 +1408,7 @@ mod tests {
             .get_mut("m")
             .unwrap()
             .thinking_levels = Some(vec![ThinkingLevel::Persistent]);
-        assert!(resolve_catalog(&providers).is_err());
+        assert!(resolve_catalog(&providers, &Default::default()).is_err());
     }
 
     #[test]
@@ -1415,7 +1440,7 @@ mod tests {
         };
         let mut map = BTreeMap::new();
         map.insert("p".to_owned(), provider);
-        let catalog = resolve_catalog(&map).expect("解析目录");
+        let catalog = resolve_catalog(&map, &Default::default()).expect("解析目录");
 
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         let image_ids: Vec<_> = all_image_models(&catalog)
@@ -1462,7 +1487,8 @@ mod tests {
         map.insert("active".to_owned(), active_provider);
         map.insert("paused".to_owned(), disabled_provider);
 
-        let catalog = resolve_catalog(&map).expect("停用的供应商不应因缺失环境变量而阻止加载");
+        let catalog = resolve_catalog(&map, &Default::default())
+            .expect("停用的供应商不应因缺失环境变量而阻止加载");
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         assert_eq!(agent_ids, vec!["active/enabled-m"]);
         assert!(resolve_one(&catalog, "active/enabled-m", None).is_ok());

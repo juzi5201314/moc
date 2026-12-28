@@ -123,6 +123,7 @@ mod agents;
 use agents::apply_focus_loaded;
 use agents::load_subagents_for_parent;
 mod rewind;
+use rewind::apply_forked;
 use rewind::apply_reasked;
 use rewind::apply_rewind_loaded;
 use rewind::apply_rewound;
@@ -151,6 +152,7 @@ pub(crate) use plan::apply_plan_diff;
 pub(crate) use plan::apply_plan_execution_loaded;
 use plan::apply_plan_review;
 pub(crate) use plan::apply_plan_revised;
+pub(crate) use plan::request_plan_diff;
 pub(crate) use plan::restore_parked_plan;
 mod updates;
 use updates::apply_ui_update;
@@ -306,7 +308,7 @@ async fn event_loop(
                         | AppEvent::PromptReturned {..} | AppEvent::SteerReturned {..}
                         | AppEvent::UnsteerReturned { .. }
                         | AppEvent::PlanApproval(_) | AppEvent::PlanExecutionLoaded { .. }
-                        | AppEvent::PlanRevised(_) | AppEvent::PlanDiff(_)
+                        | AppEvent::PlanRevised(_) | AppEvent::PlanDiff(_) | AppEvent::PlanAudits(..)
                         | AppEvent::ModelSwitchConfirm { .. }
                         | AppEvent::SessionControlSettled { .. })) => {
                         if matches!(&event, AppEvent::ConfigurationLoaded(_) | AppEvent::SettingsResponse { .. })
@@ -325,6 +327,12 @@ async fn event_loop(
                         result,
                     }) => {
                         apply_rewound(app, connection, selected, is_redo, *result);
+                    }
+                    Some(AppEvent::Forked {
+                        from_rewind_modal,
+                        result,
+                    }) => {
+                        apply_forked(app, connection, from_rewind_modal, *result);
                     }
                     Some(AppEvent::Reasked { result }) => {
                         apply_reasked(app, connection, *result);
@@ -576,6 +584,7 @@ async fn event_loop(
                         swarm,
                         last_outcome,
                         grill_decisions,
+                        last_review,
                         fusion_pending,
                     }) => {
                         if let Some(old_sub) = app
@@ -595,6 +604,15 @@ async fn event_loop(
                                     )
                                     .await;
                             });
+                        }
+                        if let Some(review) = last_review {
+                            if app.session.as_ref().is_some_and(|s| s.id == session_id) {
+                                updates::restore_review(app, *review);
+                            } else {
+                                app.attached_reviews.insert(session_id.clone(), review);
+                            }
+                        } else {
+                            app.attached_reviews.remove(&session_id);
                         }
                         if let Some(outcome) = last_outcome {
                             app.attached_last_outcome
@@ -694,6 +712,9 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     let id = info.id.clone();
     let lock_holder = info.lock.clone();
     app.switch_session(info, blocks);
+    if let Some(review) = app.attached_reviews.remove(&id) {
+        updates::restore_review(app, *review);
+    }
     if let Some(outcome) = app.attached_last_outcome.remove(&id) {
         updates::apply_failed_outcome_note(app, &outcome);
     }

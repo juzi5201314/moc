@@ -11,6 +11,8 @@ use moc_i18n::t;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::features::flag_for_engine;
+use moc_protocol::methods::SessionDismissDegradationParams;
+use moc_protocol::methods::SessionDismissDegradationResult;
 use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
@@ -50,37 +52,40 @@ pub(super) async fn session_set_permission(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let old_permission = record.state.lock().await.permission;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    if record.state.lock().await.session.is_subagent() {
+        return Err(invalid_params(
+            t!("core.err.permission_inherited").into_owned(),
+        ));
+    }
+    let change = record.permission_change.lock().await;
+    if !core
+        .inner
+        .sessions
+        .get_loaded(&params.session_id)
+        .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &record))
+    {
+        return Err(to_rpc(crate::CoreError::Session(
+            t!("core.err.session_unloaded").into_owned(),
+        )));
+    }
     core.inner
         .sessions
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let old_permission = record.state.lock().await.permission;
+    if !params.clear_grants && old_permission == params.permission {
+        return Ok(record.state.lock().await.session_info());
+    }
     let mut info = core
         .inner
         .sessions
         .set_permission(&params.session_id, params.permission)
         .await
         .map_err(to_rpc)?;
-    if params.clear_grants || old_permission != params.permission {
-        core.inner
-            .runtime(&params.session_id)
-            .await
-            .sandbox_grants
-            .write()
-            .clear();
-    }
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
-    core.inner.publish_session_update(
-        &params.session_id,
-        None,
-        SessionUpdate::PermissionChanged {
-            permission: info.permission,
-        },
-    );
     let state = record.state.lock().await.metadata();
+    drop(change);
     emit_session_config_changed(
         &core.inner,
         &state,
@@ -139,7 +144,11 @@ pub(super) async fn session_set_engine(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_engine_change(&core.inner, &params.session_id, info.engine);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -183,7 +192,11 @@ pub(super) async fn session_set_autonomy(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_autonomy_change(&core.inner, &params.session_id, info.autonomy);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -226,7 +239,11 @@ pub(super) async fn session_set_fast_mode(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     core.inner.publish_session_update(
         &params.session_id,
         None,
@@ -235,6 +252,44 @@ pub(super) async fn session_set_fast_mode(
         },
     );
     Ok(info)
+}
+
+pub(super) async fn session_dismiss_degradation(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDismissDegradationParams,
+) -> Result<SessionDismissDegradationResult, RpcError> {
+    let wave_id = params.wave_id.trim();
+    if wave_id.is_empty() {
+        return Err(invalid_params("wave_id must not be empty"));
+    }
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let dismissed = core
+        .inner
+        .sessions
+        .dismiss_degradation(&params.session_id, wave_id)
+        .await
+        .map_err(to_rpc)?;
+    if dismissed {
+        core.inner.publish_session_update(
+            &params.session_id,
+            None,
+            SessionUpdate::DegradationDismissed {
+                wave_id: wave_id.to_owned(),
+            },
+        );
+    }
+    Ok(SessionDismissDegradationResult { dismissed })
 }
 
 pub(super) async fn session_set_grill(
@@ -325,7 +380,11 @@ pub(super) async fn session_set_grill(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_grill_change(&core.inner, &params.session_id, info.grill);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -388,7 +447,11 @@ pub(super) async fn session_set_model(
     .map_err(to_rpc)?;
     let mut session = outcome.session;
     session.lock = None;
-    session.permission = core.inner.effective_permission(session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut session)
+        .await
+        .map_err(to_rpc)?;
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(&core.inner, &state, "model", &model_before, &session.model).await;
     drop(_prompt);

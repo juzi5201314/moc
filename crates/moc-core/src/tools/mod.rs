@@ -64,15 +64,14 @@ pub enum Tier {
 }
 
 /// 工具执行后提示是否继续：`Continue` 照常进入下一轮，`EndTurn` 结束本轮（如提交计划后），
-/// `SuspendTurn` 表示等待的活跃子代理均已上游挂起，按未完成暂停并等待父会话 `/retry` 重放。
+/// `SuspendTurn` 保存尚未派发的调用或可接续的等待，供 `/retry` 重新核验。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolControl {
     #[default]
     Continue,
     EndTurn,
     SuspendTurn {
-        /// 阻塞 `sidekick` 已投递后挂起时附带其 agent_id，供重放时直接接续等待。
-        sidekick_agent_id: Option<String>,
+        wait: Option<crate::session::entries::ToolWait>,
     },
 }
 
@@ -132,34 +131,64 @@ impl ToolOutcome {
         }
     }
 
-    pub fn suspend_wait(content: impl Into<ToolOutput>) -> Self {
+    pub fn suspend_wait(
+        wait: Option<crate::session::entries::ToolWait>,
+        content: impl Into<ToolOutput>,
+    ) -> Self {
         Self {
             content: content.into(),
             is_error: true,
             structured_content: None,
             error_code: Some("E_SUSPENDED".into()),
             images: Vec::new(),
-            control: ToolControl::SuspendTurn {
-                sidekick_agent_id: None,
-            },
+            control: ToolControl::SuspendTurn { wait },
             status: Some(moc_protocol::methods::ToolStatus::Cancelled),
             diff: None,
         }
     }
 
-    pub fn suspend_sidekick(agent_id: String, content: impl Into<ToolOutput>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: true,
-            structured_content: None,
-            error_code: Some("E_SUSPENDED".into()),
-            images: Vec::new(),
-            control: ToolControl::SuspendTurn {
-                sidekick_agent_id: Some(agent_id),
-            },
-            status: Some(moc_protocol::methods::ToolStatus::Cancelled),
-            diff: None,
+    /// 只有调度入口能证明尚未派发。已知失败（含拒绝）和成功一样都是终态。
+    pub(crate) fn recovery(
+        &self,
+        started: bool,
+        previous: Option<&crate::session::entries::ToolWait>,
+    ) -> Option<crate::session::entries::ToolRecovery> {
+        use crate::session::entries::ToolRecovery;
+        if let ToolControl::SuspendTurn { wait } = &self.control {
+            return Some(wait.clone().map_or(ToolRecovery::NotDispatched, |wait| {
+                ToolRecovery::Suspended { wait }
+            }));
         }
+        let code = self.error_code.as_deref();
+        if code == Some("E_OUTCOME_UNKNOWN") {
+            return Some(ToolRecovery::OutcomeUnknown);
+        }
+        if self.status == Some(moc_protocol::ToolStatus::Cancelled) || code == Some("E_CANCELLED") {
+            if !started && let Some(wait) = previous {
+                return Some(ToolRecovery::Suspended { wait: wait.clone() });
+            }
+            return Some(if started {
+                ToolRecovery::OutcomeUnknown
+            } else {
+                ToolRecovery::NotDispatched
+            });
+        }
+        (started && code.is_some_and(Self::uncertain_after_dispatch))
+            .then_some(ToolRecovery::OutcomeUnknown)
+    }
+
+    /// 新结果和没有结构化执行事实的旧宿主日志共用同一组中断、交付失败码。
+    fn uncertain_after_dispatch(code: &str) -> bool {
+        matches!(
+            code,
+            "E_TIMEOUT"
+                | "E_KILLED"
+                | "E_TOOL_PANIC"
+                | "E_ARTIFACT"
+                | "E_STATE_WRITE"
+                | "E_RESULT_READ"
+                | "E_SERIALIZE"
+        )
     }
 }
 
@@ -179,6 +208,13 @@ impl ToolError {
             message: message.into(),
             hint: String::new(),
         }
+    }
+
+    pub(crate) fn permission_changed() -> Self {
+        Self::new(
+            "E_PERMISSION_CHANGED",
+            "Session permissions changed before execution. The operation did not run; reassess it under the current permissions.",
+        )
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -219,6 +255,8 @@ pub struct ToolCtx {
     /// 当前提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
     pub mode: crate::service::mode::Mode,
     pub permission: SessionPermission,
+    /// 授权依据的根权限；`permission` 还可以包含本次调用获批的临时升级。
+    pub(crate) permission_epoch: Arc<crate::session::PermissionEpoch>,
     pub allow_agents: bool,
     /// 当前是否在子代理里；决定 `yield` 是否可用。
     pub subagent: bool,
@@ -228,9 +266,15 @@ pub struct ToolCtx {
     /// 本轮提示的 goal 续跑来源标记；非续跑轮为 `None`。
     pub goal_round: Option<moc_protocol::methods::GoalRoundMeta>,
     pub nested: bool,
+    /// 仅外层调用持有：原始结果用于钩子、循环和展示，投影单独交给模型。
+    pub(crate) delivery: Option<Arc<output::Delivery>>,
     pub cancel: CancellationToken,
     pub(crate) guard: Arc<crate::service::prompt::guard::PromptGuard>,
     pub jobs: Arc<job::JobManager>,
+    /// 本次调用是否已进入实际工具实现；取消后以此区分未派发与效果未知。
+    pub(crate) execution_started: Arc<std::sync::atomic::AtomicBool>,
+    /// PTC 宿主调用在实际分派前记录恢复证据；原生工具没有此日志。
+    pub(crate) replay_dispatch: Option<Arc<ptc::Dispatch>>,
     /// 该项目的 MCP 管理器（没有配置时是空管理器）。
     pub mcp: Arc<moc_mcp::McpManager>,
     /// 该项目的 skill 索引。
@@ -243,6 +287,10 @@ pub struct ToolCtx {
     pub accepts_image: bool,
     /// 当前正在执行的外层工具调用 ID；PTC 用它关联父子调用。
     pub tool_call_id: String,
+    /// 写入该调用的 assistant 条目；不使用上游可重复的调用 ID 反查归属。
+    pub(crate) tool_owner: Option<Arc<str>>,
+    /// 接续等待只走当前授权，不再执行原派发及其插件钩子。
+    pub(crate) resume_wait: Option<crate::session::entries::ToolWait>,
     /// 本会话已加载的 skill 名。
     pub loaded_skills: Arc<parking_lot::RwLock<crate::skills::LoadedSkills>>,
     /// 当前平台的沙盒能力。
@@ -255,6 +303,10 @@ pub struct ToolCtx {
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
 impl ToolCtx {
+    pub(crate) fn started(&self) -> bool {
+        self.execution_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub(crate) fn execution_engine(&self) -> SessionEngine {
         if self.nested {
             crate::service::mode::nested_engine(self.engine)
@@ -385,6 +437,7 @@ pub trait Tool: Send + Sync {
 /// 工具可见范围：同一个注册表在顶层会话和子代理里暴露的工具不同。
 #[derive(Debug, Clone)]
 pub struct ToolScope {
+    plan_reviewer: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
@@ -406,6 +459,7 @@ impl ToolScope {
     /// 顶层会话：所有代理控制工具都可用。
     pub fn top() -> Self {
         Self {
+            plan_reviewer: false,
             control_agents: true,
             swarm: None,
             subagent: false,
@@ -437,6 +491,8 @@ impl ToolScope {
     ) -> Self {
         Self {
             swarm: state.swarm,
+            plan_reviewer: state.session.agent_preset.as_deref()
+                == Some(crate::agents::preset::PLAN_REVIEWER),
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -455,6 +511,9 @@ impl ToolScope {
     }
 
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if self.plan_reviewer && !crate::agents::plan_review::TOOLS.contains(&name) {
+            return false;
+        }
         if let Some(role) = self.swarm {
             if !role.permits(name) {
                 return false;

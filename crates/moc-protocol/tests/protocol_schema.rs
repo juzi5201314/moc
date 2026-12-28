@@ -138,6 +138,9 @@ fn register_all(
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);
+    client::<SessionPlanReview>(generator, client_map);
+    client::<SessionPlanReviewCancel>(generator, client_map);
+    client::<SessionPlanReviews>(generator, client_map);
     // plugin.rs
     client::<PluginList>(generator, client_map);
     client::<PluginReload>(generator, client_map);
@@ -175,6 +178,7 @@ fn register_all(
     client::<SessionRename>(generator, client_map);
     client::<SessionRegenerateTitle>(generator, client_map);
     client::<SessionRewind>(generator, client_map);
+    client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
@@ -186,6 +190,7 @@ fn register_all(
     client::<SessionSetPermission>(generator, client_map);
     client::<SessionSetAutonomy>(generator, client_map);
     client::<SessionSetFastMode>(generator, client_map);
+    client::<SessionDismissDegradation>(generator, client_map);
     client::<SessionUnlock>(generator, client_map);
     client::<SessionUsage>(generator, client_map);
     client::<SessionDebugInfo>(generator, client_map);
@@ -201,6 +206,9 @@ fn register_all(
     client::<WebStateGet>(generator, client_map);
     client::<WebStateSave>(generator, client_map);
     server_notification::<WebStateUpdated>(generator, server_ntf);
+    client::<WebSessionMetaGet>(generator, client_map);
+    client::<WebSessionMetaPatch>(generator, client_map);
+    server_notification::<WebSessionMetaUpdated>(generator, server_ntf);
     // workspace.rs
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);

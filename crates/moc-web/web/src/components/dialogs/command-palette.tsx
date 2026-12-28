@@ -19,6 +19,7 @@ import {
   Settings2Icon,
   SparklesIcon,
   SunIcon,
+  WaypointsIcon,
 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { Kbd } from "@/components/common/icon-button";
@@ -50,6 +51,7 @@ const SETTINGS_ENTRIES: { section: SettingsSection; label: MsgKey; icon: ReactNo
   { section: "pricing", label: "sd.pricing", icon: <DollarSignIcon /> },
   { section: "browser", label: "sd.browser", icon: <GlobeIcon /> },
   { section: "general", label: "pal.general", icon: <Settings2Icon /> },
+  { section: "network", label: "sd.network", icon: <WaypointsIcon /> },
   { section: "shortcuts", label: "sd.shortcuts", icon: <CommandIcon /> },
 ];
 

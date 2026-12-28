@@ -36,6 +36,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
             "E_PERMISSION_UNAVAILABLE",
             "This frontend cannot show permission prompts; approve from an interactive frontend or switch the session permission".to_owned(),
         ),
+        Authorization::Interrupted => return super::cancelled_outcome(),
         Authorization::Allowed(_) => unreachable!("denied_outcome 不处理允许结果"),
     };
     ToolOutcome {
@@ -53,15 +54,26 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
 /// 按命令逐项复检临时豁免；整条获准时才继续执行。
 pub(super) async fn check_bash_guard(
     ctx: &ToolCtx,
-    tool_call_id: &str,
+    tool_call_id: Option<&str>,
     command: &str,
     shell_kind: Option<crate::shell::ShellKind>,
     cwd: &std::path::Path,
-    env: Option<&std::collections::BTreeMap<String, String>>,
-    os_sandboxed: bool,
+    args: &Value,
 ) -> Result<Option<ToolOutcome>, CoreError> {
     use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
 
+    let requests_full_escalation =
+        args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
+    let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
+    let extra_env = args
+        .get("env")
+        .filter(|_| !os_sandboxed)
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect::<std::collections::BTreeMap<String, String>>()
+        });
     const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
@@ -70,7 +82,7 @@ pub(super) async fn check_bash_guard(
             shell_kind,
             workspace: &ctx.cwd,
             cwd,
-            env,
+            env: extra_env.as_ref(),
             safety_guard: config.tools.bash.safety_guard,
             deny_patterns: &config.tools.bash.deny_patterns,
             explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
@@ -86,6 +98,9 @@ pub(super) async fn check_bash_guard(
                 return Ok(Some(ToolOutcome::failure(code, message)));
             }
             Ok(GuardVerdict::Confirm(finding)) => finding,
+        };
+        let Some(tool_call_id) = tool_call_id else {
+            return Ok(Some(denied_outcome(Authorization::Denied)));
         };
         match confirm_dangerous(ctx, tool_call_id, command, &finding).await? {
             DangerousConfirm::ApprovedCommand => return Ok(None),
@@ -152,6 +167,7 @@ async fn confirm_dangerous(
     {
         PermissionAnswer::Unavailable => Ok(DangerousConfirm::Denied(Authorization::Unavailable)),
         PermissionAnswer::Dismissed => Ok(DangerousConfirm::Denied(Authorization::Denied)),
+        PermissionAnswer::Interrupted => Ok(DangerousConfirm::Denied(Authorization::Interrupted)),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             Ok(DangerousConfirm::ApprovedCommand)
         }
@@ -159,18 +175,7 @@ async fn confirm_dangerous(
             if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
                 let covers_whole_command = matches!(chosen.grant, DangerousGrant::ExactCommand(_));
                 ctx.sandbox_grants.write().grant_dangerous(chosen.grant);
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化危险命令放行规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 if covers_whole_command {
                     Ok(DangerousConfirm::ApprovedCommand)
                 } else {
@@ -507,6 +512,7 @@ pub(super) async fn request_paths(
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
+        PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             let mut grants = crate::sandbox::SandboxGrants::default();
             for target in &targets {
@@ -525,18 +531,7 @@ pub(super) async fn request_paths(
                         grants.grant_path(target, access);
                     }
                 }
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许目录规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
             } else {
                 Ok(Authorization::Denied)
@@ -644,6 +639,7 @@ pub(super) async fn authorize_bash(
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
+        PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: target,
@@ -661,18 +657,7 @@ pub(super) async fn authorize_bash(
                         }
                     }
                 }
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许命令规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 Ok(Authorization::Allowed(AllowedExecution {
                     permission: target,
                     call_grants: crate::sandbox::SandboxGrants::default(),
@@ -701,6 +686,31 @@ pub(super) fn write_preview(content: &str) -> String {
     preview
 }
 
+/// 持久规则不随模式切换清空，因此提交前要在切换锁内确认审批仍属于当前代次。
+async fn persist_approval(
+    ctx: &ToolCtx,
+    persist: Option<super::authorization_scopes::PersistAction>,
+) -> Result<(), CoreError> {
+    let Some(persist) = persist else {
+        return Ok(());
+    };
+    let source = ctx.sessions.permission_source(&ctx.session_id).await?;
+    let _change = source.permission_change.lock().await;
+    if !ctx.permission_epoch.changed.is_cancelled()
+        && let Err(error) = crate::service::management::persist_sandbox_rule(
+            &ctx.core,
+            persist.scope,
+            &ctx.cwd,
+            persist.field,
+            &persist.rule,
+        )
+        .await
+    {
+        tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化放行规则失败");
+    }
+    Ok(())
+}
+
 /// 发起一次权限询问；前端不支持时返回 Unavailable，用户关闭弹窗按 Dismissed。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn ask_permission(
@@ -717,6 +727,23 @@ pub(super) async fn ask_permission(
     let request_id = crate::ids::entry_id();
     // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
     let plugin_context = ctx.plugin_call_context();
+    // 权限钩子可写插件状态，和工具钩子共用同一条派发记录。
+    if plugin_context.writable
+        && (ctx
+            .plugins
+            .has_hook(moc_plugin::HookKind::PermissionRequested)
+            || ctx
+                .plugins
+                .has_hook(moc_plugin::HookKind::PermissionResolved))
+    {
+        super::prepare_dispatch(ctx, true)
+            .await
+            .map_err(|error| CoreError::Tool(error.to_string()))?;
+        if ctx.cancel.is_cancelled() || ctx.permission_epoch.changed.is_cancelled() {
+            return Ok(PermissionAnswer::Interrupted);
+        }
+        super::start_dispatch(ctx);
+    }
     let event = crate::service::plugin_events::permission_request_payload(
         &ctx.prompt_id,
         &request_id,
@@ -726,11 +753,13 @@ pub(super) async fn ask_permission(
         body.as_deref(),
         &options,
     );
-    if let Some(option) = ctx
-        .plugins
-        .permission_requested(&event, &plugin_context)
-        .await
-    {
+    let option = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => return Ok(PermissionAnswer::Interrupted),
+        _ = ctx.permission_epoch.changed.cancelled() => return Ok(PermissionAnswer::Interrupted),
+        option = ctx.plugins.permission_requested(&event, &plugin_context) => option,
+    };
+    if let Some(option) = option {
         crate::service::plugin_events::permission_resolved(
             &ctx.plugins,
             &plugin_context,
@@ -754,25 +783,28 @@ pub(super) async fn ask_permission(
         tool_call_id: tool_call_id.to_owned(),
     });
     let op = ctx.op.with_cancel(ctx.cancel.clone());
-    let outcome = ctx
-        .core
-        .request_permission_interaction(
-            &op,
-            moc_protocol::methods::PermissionRequestParams {
-                session_id: ctx.session_id.clone(),
-                prompt_id: ctx.prompt_id.clone(),
-                request_id: request_id.clone(),
-                tool_call_id: tool_call_id.to_owned(),
-                tool_name: tool_name.to_owned(),
-                title,
-                body,
-                details,
-                diff,
-                dangerous,
-                options,
-            },
-        )
-        .await;
+    let request = ctx.core.request_permission_interaction(
+        &op,
+        moc_protocol::methods::PermissionRequestParams {
+            session_id: ctx.session_id.clone(),
+            prompt_id: ctx.prompt_id.clone(),
+            request_id: request_id.clone(),
+            tool_call_id: tool_call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            title,
+            body,
+            details,
+            diff,
+            dangerous,
+            options,
+        },
+    );
+    // 只撤销当前权限请求；独立的 ask、整轮提示和已启动的进程均不受影响。
+    let outcome = tokio::select! {
+        biased;
+        _ = ctx.permission_epoch.changed.cancelled() => crate::service::interactions::InteractionOutcome::Cancelled,
+        outcome = request => outcome,
+    };
     let (selected, answer) = match outcome {
         crate::service::interactions::InteractionOutcome::Answered(
             moc_protocol::methods::InteractionAnswer::Permission { result },
@@ -783,8 +815,10 @@ pub(super) async fn ask_permission(
         crate::service::interactions::InteractionOutcome::Unavailable(_) => {
             (None, PermissionAnswer::Unavailable)
         }
+        crate::service::interactions::InteractionOutcome::Cancelled => {
+            (None, PermissionAnswer::Interrupted)
+        }
         crate::service::interactions::InteractionOutcome::Dismissed
-        | crate::service::interactions::InteractionOutcome::Cancelled
         | crate::service::interactions::InteractionOutcome::Answered(_) => {
             (None, PermissionAnswer::Dismissed)
         }

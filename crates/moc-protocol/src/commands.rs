@@ -128,7 +128,7 @@ pub enum DynamicSource {
 pub enum CommandExecutionKind {
     /// 只读观测或纯界面切换（无会话写副作用，不抢主操作槽）。
     ReadOnly,
-    /// 会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。
+    /// 会话/进程生命周期控制或运行期干预阀门（如 `/cancel`、`/quit`、`/swarm off`、`/goal pause`）。
     RuntimeControl,
     /// 会话模式或策略配置变更（如 `/plan`、`/model`、`/engine`、`/autonomy`、`/permission`）。
     ConfigMutation,
@@ -549,6 +549,7 @@ pub enum BuiltinCommandId {
     Engine,
     Export,
     Features,
+    Fork,
     Goal,
     Grill,
     Help,
@@ -557,7 +558,6 @@ pub enum BuiltinCommandId {
     Model,
     Monitor,
     New,
-    Pause,
     Permission,
     Plan,
     Plugins,
@@ -593,6 +593,7 @@ impl BuiltinCommandId {
         Self::Engine,
         Self::Export,
         Self::Features,
+        Self::Fork,
         Self::Goal,
         Self::Grill,
         Self::Help,
@@ -601,7 +602,6 @@ impl BuiltinCommandId {
         Self::Model,
         Self::Monitor,
         Self::New,
-        Self::Pause,
         Self::Permission,
         Self::Plan,
         Self::Plugins,
@@ -637,6 +637,7 @@ impl BuiltinCommandId {
             Self::Engine => "engine",
             Self::Export => "export",
             Self::Features => "features",
+            Self::Fork => "fork",
             Self::Goal => "goal",
             Self::Grill => "grill",
             Self::Help => "help",
@@ -645,7 +646,6 @@ impl BuiltinCommandId {
             Self::Model => "model",
             Self::Monitor => "monitor",
             Self::New => "new",
-            Self::Pause => "pause",
             Self::Permission => "permission",
             Self::Plan => "plan",
             Self::Plugins => "plugins",
@@ -781,8 +781,30 @@ impl BuiltinCommandEntry {
     }
 }
 
-/// 单一规范内置斜杠命令目录：全部 39 条内置命令在此声明一次，各前端经 [`builtin_commands`] 投影。
+/// 单一规范内置斜杠命令目录：全部内置命令在此声明一次，各前端经 [`builtin_commands`] 投影。
 pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Fork,
+        name: "fork",
+        aliases: &[],
+        usage: "[title]",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 35, "tui.commands.fork.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 34, "web.commands.fork.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 26, "cli.commands.fork.desc"),
+        ],
+    },
     BuiltinCommandEntry {
         id: BuiltinCommandId::Export,
         name: "export",
@@ -913,29 +935,6 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         frontends: &[
             FrontendCommandOverride::new(FrontendTarget::Tui, 4, "tui.commands.resume.desc"),
             FrontendCommandOverride::new(FrontendTarget::Web, 4, "web.commands.resume.desc"),
-        ],
-    },
-    BuiltinCommandEntry {
-        id: BuiltinCommandId::Pause,
-        name: "pause",
-        aliases: &[],
-        usage: "",
-        group: CommandGroup::Session,
-        execution: CommandExecutionKind::RuntimeControl,
-        needs_session: true,
-        available_during_task: true,
-        available_in_side: false,
-        conflicts: &[SessionConflictTag::SwarmMember],
-        requires: &[SessionRequirementTag::ActiveWork],
-        reject_nested_command: false,
-        hidden: false,
-        args: ArgCompletion::None,
-        flag: None,
-        frontends: &[
-            FrontendCommandOverride::new(FrontendTarget::Tui, 5, "tui.commands.pause.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Web, 5, "web.commands.pause.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Cli, 5, "cli.commands.pause.desc")
-                .requires(&[]),
         ],
     },
     BuiltinCommandEntry {
@@ -1271,7 +1270,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
         needs_session: true,
-        available_during_task: false,
+        available_during_task: true,
         available_in_side: false,
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
@@ -2746,6 +2745,8 @@ mod tests {
                 .iter()
                 .flat_map(|spec| std::iter::once(spec.name).chain(spec.aliases.iter().copied()))
                 .collect();
+            assert!(!names.contains(&"pause"));
+            assert!(names.contains(&"retry"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();
@@ -2776,17 +2777,6 @@ mod tests {
             &[SessionRequirementTag::PlanPresent]
         );
 
-        // pause：TUI/Web 要求 ActiveWork，CLI 不设 requires。
-        assert_eq!(
-            find(FrontendTarget::Tui, BuiltinCommandId::Pause).requires,
-            &[SessionRequirementTag::ActiveWork]
-        );
-        assert_eq!(
-            find(FrontendTarget::Web, BuiltinCommandId::Pause).requires,
-            &[SessionRequirementTag::ActiveWork]
-        );
-        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Pause).requires.is_empty());
-
         // goal：TUI/Web 声明 SwarmMember 冲突，CLI 为空。
         assert_eq!(
             find(FrontendTarget::Tui, BuiltinCommandId::Goal).conflicts,
@@ -2798,6 +2788,11 @@ mod tests {
         );
         assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
 
+        for target in [FrontendTarget::Tui, FrontendTarget::Web] {
+            let permission = find(target, BuiltinCommandId::Permission);
+            assert!(permission.available_during_task);
+            assert!(!permission.available_in_side);
+        }
         // Web 草稿会话允许的命令 needs_session = false。
         for id in [
             BuiltinCommandId::Plan,

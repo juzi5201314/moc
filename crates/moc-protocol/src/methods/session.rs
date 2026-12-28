@@ -43,6 +43,40 @@ pub struct SessionLoadPage;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionRewind;
 
+/// `session/fork`：从已有顶层会话派生独立分支会话（整会话或截断至指定消息）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionFork;
+
+/// `session/fork` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionForkParams {
+    /// 源会话 ID（必须是顶层会话，不能是子代理）。
+    pub session_id: String,
+    /// 可选分叉消息 ID；省略时分叉整段历史。
+    /// 指向普通用户消息时不包含该消息本身（通过 `restored_user` 返回给前端编辑重发）；
+    /// 指向助手消息时包含该消息及紧随其后的匹配工具结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    /// 可选自定义标题；省略或空白时在源会话标题后附加 `(fork)` 后缀。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `session/fork` 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionForkResult {
+    /// 新创建的分叉会话元信息（`forked_from` 指向源会话）。
+    pub session: SessionInfo,
+    /// 当 `entry_id` 指向普通用户消息时返回该条完整消息（已重写上传附件路径），
+    /// 供前端直接回填到新会话输入框（Fork & edit）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_user: Option<TranscriptEntry>,
+}
+
 /// `session/rewind` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -259,6 +293,10 @@ pub struct SessionSetModel;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionSetFastMode;
 
+/// `session/dismiss_degradation`：忽略当前这一波疑似降智提醒并持久化静音状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionDismissDegradation;
+
 /// `session/compact`：手动压缩会话上下文。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCompact;
@@ -301,6 +339,7 @@ pub use usage::UsageSource;
 mod transcript;
 pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
+pub use transcript::DegradationNoticeInfo;
 pub use transcript::FailureCategory;
 pub use transcript::FailurePhase;
 pub use transcript::PromptFailure;
@@ -780,6 +819,24 @@ pub struct SessionSetFastModeParams {
     pub enabled: bool,
 }
 
+/// `session/dismiss_degradation` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionDismissDegradationParams {
+    pub session_id: String,
+    pub wave_id: String,
+}
+
+/// `session/dismiss_degradation` 的返回结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionDismissDegradationResult {
+    /// 本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。
+    pub dismissed: bool,
+}
+
 /// `session/set_model` 的参数：按选择器切换会话模型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -926,6 +983,15 @@ impl Method for SessionRewind {
 
 impl ClientRequest for SessionRewind {}
 
+impl Method for SessionFork {
+    const NAME: &'static str = "session/fork";
+    type Params = SessionForkParams;
+    type Result = SessionForkResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionFork {}
+
 impl Method for SessionRedo {
     const NAME: &'static str = "session/redo";
     type Params = SessionRedoParams;
@@ -1032,6 +1098,15 @@ impl Method for SessionSetFastMode {
 }
 
 impl ClientRequest for SessionSetFastMode {}
+
+impl Method for SessionDismissDegradation {
+    const NAME: &'static str = "session/dismiss_degradation";
+    type Params = SessionDismissDegradationParams;
+    type Result = SessionDismissDegradationResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionDismissDegradation {}
 
 impl Method for SessionSetModel {
     const NAME: &'static str = "session/set_model";

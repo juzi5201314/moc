@@ -218,14 +218,16 @@ struct Process {
 
 impl Process {
     fn spawn(command: &PtcWorkerCommand) -> Result<Self, ToolError> {
-        let mut child = tokio::process::Command::new(&command.program)
-            .args(&command.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
+        let mut child = tokio::process::Command::from(
+            crate::shell::ChildKind::Helper.command(&command.program),
+        )
+        .args(&command.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");

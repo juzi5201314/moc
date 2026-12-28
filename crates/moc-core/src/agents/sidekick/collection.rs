@@ -293,6 +293,7 @@ pub(crate) async fn before_request(
     }
     let result = match result? {
         WaitOutcome::AllSuspended(_) => return Ok(Next::Suspended),
+        WaitOutcome::Cancelled(_) => return Ok(Next::Cancelled),
         WaitOutcome::Ready(result) => result,
     };
     if op.cancel.is_cancelled() {
@@ -321,7 +322,7 @@ pub(crate) async fn before_request(
     Ok(Next::Ready)
 }
 
-/// 切成单模型时只转交当前任务和已落盘证据，不复制对方的私有推理或供应商错误。
+/// 切成单模型时只转交当前任务和已持久化证据，不复制对方的私有推理或供应商错误。
 pub(crate) async fn handover(inner: &CoreInner, lead: &str, id: &str) -> Result<(), CoreError> {
     let context = handoff_context(inner, id).await?;
     let state = inner
@@ -452,7 +453,7 @@ pub(crate) async fn handoff_context(inner: &CoreInner, id: &str) -> Result<Strin
         progress["note"] = "Truncated to stay bounded; inspect workspace files and the sidekick session for full details.".into();
     }
     let mut context = escape_tags(&progress);
-    // 兜底硬上限：若字段合计仍超过 16 KiB，优先裁剪 report/result/assignment 并保持合法 JSON。
+    // 最终硬上限：若字段合计仍超过 16 KiB，优先裁剪 report/result/assignment 并保持合法 JSON。
     if context.len() > MAX_HANDOFF_CONTEXT_BYTES {
         progress["truncated"] = true.into();
         progress["note"] = "Truncated to stay bounded; inspect workspace files and the sidekick session for full details.".into();

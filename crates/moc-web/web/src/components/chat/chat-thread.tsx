@@ -9,9 +9,11 @@ import {
   ChevronRightIcon,
   CircleXIcon,
   CopyIcon,
+  GitForkIcon,
   ListChecksIcon,
   Loader2Icon,
   PencilIcon,
+  PlayIcon,
   RotateCcwIcon,
 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
@@ -75,6 +77,7 @@ import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
+import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-audit";
 import { BeeSprite } from "@/components/swarm/bees";
 import {
   AlertDialog,
@@ -105,6 +108,7 @@ import {
   type SessionView,
 } from "@/lib/transcript-model";
 import {
+  assistantTurnForkEntryId,
   formatDuration,
   groupTurns,
   pinnedSegment,
@@ -119,12 +123,12 @@ import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { approvePlan, retrySession } from "@/store/actions";
+import { approvePlan, dismissDegradationNotice, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
 import { watchHistory } from "@/store/history-view";
-import { redo, rewind } from "@/store/lifecycle";
+import { forkSession, redo, rewind } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
@@ -164,15 +168,22 @@ type RewindTarget = {
   confirm: boolean;
 };
 
+type ForkTarget = {
+  sessionId: string;
+  entryId: string;
+};
+
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
   compact: boolean;
   readOnly: boolean;
   running: boolean;
+  forking: boolean;
   widgets: boolean;
   sketches: boolean;
   onRewind: (target: RewindTarget) => void;
+  onFork: (target: ForkTarget) => void;
 };
 
 function findRailAnchor(scroller: HTMLElement, key: string): HTMLElement | null {
@@ -348,6 +359,8 @@ export function ChatThread({
   const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const rewindingRef = useRef(false);
+  const [forking, setForking] = useState(false);
+  const forkingRef = useRef(false);
 
   const runRewind = useCallback((target: Omit<RewindTarget, "confirm">) => {
     if (rewindingRef.current) return Promise.resolve();
@@ -358,6 +371,26 @@ export function ChatThread({
       setRewinding(false);
     });
   }, []);
+
+  const requestFork = useCallback(
+    (target: ForkTarget) => {
+      if (forkingRef.current) return;
+      forkingRef.current = true;
+      setForking(true);
+      void forkSession(target.sessionId, { entryId: target.entryId })
+        .then(() => {
+          toast.success(t("th.forked"));
+        })
+        .catch((error) => {
+          toast.error(t("th.fork_failed", { error: errorText(error) }));
+        })
+        .finally(() => {
+          forkingRef.current = false;
+          setForking(false);
+        });
+    },
+    [t],
+  );
 
   const requestRewind = useCallback(
     (target: RewindTarget) => {
@@ -392,9 +425,11 @@ export function ChatThread({
       compact,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
+      forking,
       widgets,
       sketches,
       onRewind: requestRewind,
+      onFork: requestFork,
     }),
     [
       sessionId,
@@ -402,9 +437,11 @@ export function ChatThread({
       compact,
       view?.readOnly,
       view?.running,
+      forking,
       widgets,
       sketches,
       requestRewind,
+      requestFork,
     ],
   );
   if (!view) return null;
@@ -814,6 +851,29 @@ function TranscriptRows({
   }, [turnIds]);
 
   const totalSize = virtualizer.getTotalSize();
+
+  // 容器宽度变化（如旋转屏幕或缩放视口）后强制重测虚拟行高度，防止行间出现短暂纵向重叠。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastWidth = Math.round(el.clientWidth);
+    let frame: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const nextWidth = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        virtualizer.measure();
+      });
+    });
+    observer.observe(el);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [scrollRef, virtualizer]);
 
   // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
   useLayoutEffect(() => {
@@ -1432,6 +1492,11 @@ function UserMessage({
     block.text.length > CLAMP_CHARS ||
     block.text.split("\n").length > CLAMP_LINES;
   const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
+  const canFork =
+    Boolean(block.entryId) &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
@@ -1552,6 +1617,21 @@ function UserMessage({
             }}
           >
             <PencilIcon />
+          </IconButton>
+        )}
+        {canFork && block.entryId && (
+          <IconButton
+            label={t("th.fork_edit")}
+            size="xs"
+            disabled={context.forking}
+            onClick={() =>
+              context.onFork({
+                sessionId: context.sessionId,
+                entryId: block.entryId as string,
+              })
+            }
+          >
+            <GitForkIcon />
           </IconButton>
         )}
       </div>
@@ -1859,8 +1939,21 @@ function AssistantTurn({
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
     turn.activity.every((block) => block.kind === "bash");
-  const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
-  // 非正常收尾时，在各工作段之后常显原因与 Retry。
+  const retry =
+    abnormal && !commandOnly && !context.readOnly && !context.running
+      ? {
+          resume: finish === "Cancelled" && !hasErrorNotice,
+          run: () => void retrySession(context.sessionId),
+        }
+      : undefined;
+  const forkEntryId = commandOnly ? undefined : assistantTurnForkEntryId(turn);
+  const canForkAssistant =
+    Boolean(forkEntryId) &&
+    !live &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
+  // 非正常收尾时，在各工作段之后常显原因与恢复入口。
   const incompleteNotice =
     !live &&
     !commandOnly &&
@@ -1983,12 +2076,9 @@ function AssistantTurn({
         return (
           <NoticeRow
             key={segment.id}
+            sessionId={context.sessionId}
             block={segment.block}
-            onRetry={
-              canRetry && segment === errorNotice
-                ? () => void retrySession(context.sessionId)
-                : undefined
-            }
+            retry={segment === errorNotice ? retry : undefined}
           />
         );
     }
@@ -2104,7 +2194,7 @@ function AssistantTurn({
               ? t("th.empty_reply_reason", { reason: finishText })
               : t("th.empty_reply"),
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
@@ -2116,13 +2206,14 @@ function AssistantTurn({
             tone: incompleteInfo.tone,
             text: incompleteInfo.text,
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
+      {last && !context.parentSessionId && <ReviewConclusion sessionId={context.sessionId} />}
       {last && !context.parentSessionId && <SwarmChatEntry sessionId={context.sessionId} />}
 
-      {!live && (hasCopyText || turn.footer) && (
+      {!live && (hasCopyText || canForkAssistant || turn.footer) && (
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           {hasCopyText && (
             <IconButton
@@ -2138,6 +2229,21 @@ function AssistantTurn({
               }
             >
               <CopyIcon />
+            </IconButton>
+          )}
+          {canForkAssistant && forkEntryId && (
+            <IconButton
+              label={t("th.fork_from_here")}
+              size="xs"
+              disabled={context.forking}
+              onClick={() =>
+                context.onFork({
+                  sessionId: context.sessionId,
+                  entryId: forkEntryId,
+                })
+              }
+            >
+              <GitForkIcon />
             </IconButton>
           )}
           <span className="ml-1.5 flex items-baseline gap-1.5 text-2xs text-text-tertiary">
@@ -2264,14 +2370,20 @@ function splitNoticeText(text: string): { summary: string; detail?: string } {
 }
 
 function NoticeRow({
+  sessionId,
   block,
-  onRetry,
+  retry,
 }: {
+  sessionId?: string;
   block: Extract<Block, { kind: "status" }>;
-  onRetry?: () => void;
+  retry?: { resume: boolean; run: () => void };
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const readOnly = useTranscript((state) =>
+    sessionId ? Boolean(state.bySession[sessionId]?.readOnly) : false,
+  );
   const now = useNow(Boolean(block.retryWait || block.providerWait?.deadline !== undefined));
 
   const error = block.tone === "error";
@@ -2280,7 +2392,13 @@ function NoticeRow({
   let secondary: string | undefined;
   let detail = parsed.detail;
 
-  if (block.retryWait) {
+  if (block.degradation) {
+    lead = t("th.degradation_title");
+    secondary = block.degradation.summary || undefined;
+    const hint = t("th.degradation_hint", { model: block.degradation.model });
+    const lines = (block.degradation.evidence ?? []).map((item) => `• ${item}`);
+    detail = [hint, ...lines].join("\n");
+  } else if (block.retryWait) {
     const { deadline, startedAt, attempt, maxAttempts, reason } = block.retryWait;
     const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
     if (attempt !== undefined && maxAttempts !== undefined) {
@@ -2310,6 +2428,17 @@ function NoticeRow({
     }
   }
 
+  const canDismiss = Boolean(block.degradation && sessionId && !readOnly);
+  const handleDismiss = async () => {
+    if (!block.degradation || !sessionId || dismissing) return;
+    setDismissing(true);
+    try {
+      await dismissDegradationNotice(sessionId, block.degradation.wave_id);
+    } finally {
+      setDismissing(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-start gap-2 text-ui leading-5">
@@ -2337,7 +2466,7 @@ function NoticeRow({
             </span>
           )}
         </div>
-        {(detail || onRetry) && (
+        {(detail || retry || canDismiss) && (
           <div className="flex shrink-0 items-center gap-2">
             {detail && (
               <button
@@ -2355,15 +2484,25 @@ function NoticeRow({
                 />
               </button>
             )}
-            {onRetry && (
+            {canDismiss && (
+              <button
+                type="button"
+                disabled={dismissing}
+                onClick={() => void handleDismiss()}
+                className="inline-flex h-5 items-center text-xs text-text-tertiary transition-colors hover:text-foreground disabled:opacity-40"
+              >
+                {t("th.dismiss")}
+              </button>
+            )}
+            {retry && (
               <Button
                 size="xs"
-                variant="secondary"
+                variant={retry.resume ? "success" : "secondary"}
                 className="-my-1 h-7 shrink-0 rounded-lg px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5"
-                onClick={onRetry}
+                onClick={retry.run}
               >
-                <RotateCcwIcon className="size-3.5" />
-                {t("th.retry_short")}
+                {retry.resume ? <PlayIcon /> : <RotateCcwIcon />}
+                {t(retry.resume ? "cb.resume_work" : "th.retry_short")}
               </Button>
             )}
           </div>
@@ -2400,6 +2539,9 @@ function PlanCard({
     const view = state.bySession[sessionId];
     return Boolean(view?.readOnly || view?.running);
   });
+  const review = useTranscript((state) =>
+    state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
+  );
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
   const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
@@ -2426,6 +2568,11 @@ function PlanCard({
           <span className="tabular-nums">v{plan?.version ?? block.version}</span>
           <span>·</span>
           <span className={status.tone}>{t(status.label)}</span>
+          {review && (
+            <span>
+              · {t(`pr.${review.phase}`)} #{review.round}
+            </span>
+          )}
           {pending && draftCount > 0 && (
             <>
               <span>·</span>
@@ -2440,7 +2587,7 @@ function PlanCard({
         <Button
           size="sm"
           variant={pending ? "ghost" : "success"}
-          disabled={busy || unavailable}
+          disabled={busy || unavailable || reviewRunning(review)}
           onClick={() => void toggleReview()}
           title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
         >

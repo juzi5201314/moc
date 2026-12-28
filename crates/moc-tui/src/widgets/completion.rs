@@ -57,7 +57,8 @@ fn has_available_branch(app: &App, id: CommandId) -> bool {
             }
             let can_show = state.goal_exists;
             let can_mutate = !state.swarm_active;
-            let can_create = can_mutate && !state.plan_active && !state.goal_unfinished;
+            let can_create =
+                can_mutate && !app.busy() && !state.plan_active && !state.goal_unfinished;
             let can_edit = can_mutate && state.goal_unfinished;
             let can_pause = can_mutate && state.goal_active;
             let can_resume = can_mutate && !state.plan_active && state.goal_resumable;
@@ -129,7 +130,7 @@ pub fn command_accepts_body(id: CommandId) -> bool {
     )
 }
 
-/// 方案 A：输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
+/// 输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
 pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
     matches!(
         id,
@@ -152,7 +153,6 @@ pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
             | CommandId::DebugInfo
             | CommandId::Session
             | CommandId::Export
-            | CommandId::Pause
             | CommandId::Autonomy
             | CommandId::Permission
     )
@@ -176,7 +176,7 @@ fn has_body_branch(app: &App, id: CommandId) -> bool {
             if state.swarm_member || state.swarm_active {
                 return false;
             }
-            let can_create = !state.plan_active && !state.goal_unfinished;
+            let can_create = !app.busy() && !state.plan_active && !state.goal_unfinished;
             let can_edit = state.goal_unfinished;
             can_create || can_edit
         }

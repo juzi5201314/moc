@@ -104,7 +104,7 @@ impl Entry {
             Entry::Level => {
                 let level: moc_shared::ThinkingLevel = text
                     .parse()
-                    .map_err(|error: moc_shared::CoreError| anyhow::anyhow!(error.detail()))?;
+                    .map_err(|error: moc_shared::SharedError| anyhow::anyhow!(error.detail()))?;
                 anyhow::ensure!(
                     level != moc_shared::ThinkingLevel::Persistent,
                     "{}",
@@ -349,6 +349,12 @@ pub fn control(field: &ConfigField) -> Control {
                         options
                             .iter()
                             .map(|option| Pick::set(json!(option.value), option.label.clone())),
+                    )
+                    .chain(
+                        (path.first().is_some_and(|root| root == "network")).then(|| Pick {
+                            label: t!("core.config.opt.network.fixed").into_owned(),
+                            action: PickAction::Custom,
+                        }),
                     )
                     .collect(),
             ),

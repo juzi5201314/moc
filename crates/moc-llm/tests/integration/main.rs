@@ -5,4 +5,5 @@
 mod errors;
 mod flows;
 mod traffic;
+mod websocket;
 mod wire_dialects;

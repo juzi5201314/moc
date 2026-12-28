@@ -22,6 +22,7 @@ use crate::types::{
 };
 
 mod persistent;
+pub(crate) mod websocket;
 
 /// 加密思维链条目的 include 值；`store:false` / ZDR 下回传必需。
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
@@ -876,7 +877,11 @@ impl ResponsesStreamDecoder {
         }
     }
 
-    fn decode_payload(&mut self, value: &Value, out: &mut Vec<Result<StreamEvent, LlmError>>) {
+    pub(crate) fn decode_payload(
+        &mut self,
+        value: &Value,
+        out: &mut Vec<Result<StreamEvent, LlmError>>,
+    ) {
         let kind = value
             .get("type")
             .and_then(Value::as_str)

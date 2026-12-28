@@ -14,12 +14,13 @@ pub fn version() -> &'static str {
 }
 
 pub(crate) mod agents;
+mod cache;
 pub(crate) use moc_chart as chart;
 pub(crate) mod clm;
 pub mod compact;
 mod concurrency;
 pub mod config;
-pub use moc_shared::error;
+pub mod error;
 pub(crate) mod fs;
 mod fusion_view;
 pub(crate) mod goal;
@@ -47,8 +48,8 @@ pub use service::{Core, CoreServer};
 
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};
 pub use config::{ResolvedConfig, resolve_models};
-pub use moc_shared::CoreError;
-pub use moc_shared::browser_dto::{
+pub use error::CoreError;
+pub use moc_web_host::browser_dto::{
     map_action_hint as browser_action_hint_dto, map_state_snapshot as browser_state_dto,
     probe_report as browser_probe,
 };

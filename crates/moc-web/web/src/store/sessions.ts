@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import { notifyStatusTransition } from "@/lib/session-notify";
+import { swarmAlertKeyOf } from "@/lib/session-status";
 import { rpc } from "@/protocol/client";
 import type {
   GrillIntensity,
@@ -14,7 +15,9 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { pruneComposerDrafts } from "./composer-persist";
-import { applyStoredOrder, useSessionMeta } from "./session-meta";
+import { useConnection } from "./connection";
+import { usePrefs } from "./prefs";
+import { applyStoredOrder, useSessionMeta, waitForSessionMeta } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
 /** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
@@ -106,6 +109,25 @@ function findSession(
   return state.extra[id] ?? state.list.find((session) => session.id === id);
 }
 
+/** 各一次性提醒维度离开提醒态时清理旧消隐记录，确保后续新提醒能够重新显现。 */
+function syncDismissedAlerts(
+  sessionId: string,
+  summary: SessionStatusSummary | undefined,
+  fallbackPendingPlans: number,
+): void {
+  const clearOutcome = !summary?.last_outcome;
+  const clearSwarm = !swarmAlertKeyOf(summary?.swarm);
+  const effectivePlans = summary?.pending_plans ?? fallbackPendingPlans;
+  const clearPlan = effectivePlans <= 0 && summary?.waiting_kind !== "plan";
+  if (clearOutcome || clearSwarm || clearPlan) {
+    useSessionMeta.getState().clearDismissedAlerts(sessionId, {
+      outcome: clearOutcome,
+      swarm: clearSwarm,
+      plan: clearPlan,
+    });
+  }
+}
+
 function recordWorkFinished(
   session: SessionInfo | undefined,
   previous: SessionStatusSummary | undefined,
@@ -139,7 +161,10 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   refresh: async () => {
     const seq = ++refreshSeq;
     const epoch = statusEpoch;
-    const result = await rpc.call<SessionListResult>("session/list", {});
+    const [result] = await Promise.all([
+      rpc.call<SessionListResult>("session/list", {}),
+      waitForSessionMeta(),
+    ]);
     if (seq !== refreshSeq || epoch !== statusEpoch) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
@@ -149,9 +174,17 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
+    const defaultWorkspace = useConnection.getState().config?.default_workspace;
+    const prefs = usePrefs.getState();
+    const keepWorkspaces = prefs.loaded
+      ? [...(prefs.workspaces ?? []), ...(defaultWorkspace ? [defaultWorkspace] : [])]
+      : undefined;
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
-    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
+    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])), keepWorkspaces);
     meta.trackSessions(sessions);
+    for (const session of sessions) {
+      syncDismissedAlerts(session.id, statuses[session.id], session.pending_plans ?? 0);
+    }
     pruneComposerDrafts(new Set(sessions.map((session) => session.id)));
     set({ list: result.sessions, extra, statuses });
     // 重连时，列表响应也能补上已经观察到开始的工作终态。
@@ -187,10 +220,8 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     });
     const listed = list.find((session) => session.id === summary.session_id);
     const known = listed ?? extra[summary.session_id];
-    // 旁路活动可能保留原终态，不应因此重新提醒已经看过的失败。
-    if (summary.state === "running" && !summary.last_outcome) {
-      useSessionMeta.getState().clearDismissedOutcome(summary.session_id);
-    }
+    // 旁路活动可能保留原终态；仅当各维度确实离开提醒态时清理对应已读记录。
+    syncDismissedAlerts(summary.session_id, summary, known?.pending_plans ?? 0);
     recordWorkFinished(known, existing, summary, epochChanged);
     notifyStatusTransition(known, existing, summary, epochChanged);
     if (listed) {
@@ -259,6 +290,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   },
 
   patchPendingPlans: (id, pendingPlans) => {
+    if (pendingPlans <= 0) {
+      useSessionMeta.getState().clearDismissedAlerts(id, { plan: true });
+    }
     const { list, extra } = get();
     if (list.some((session) => session.id === id)) {
       set({

@@ -3,7 +3,7 @@
 // selector 形如 `provider/model[:level]`；规范 Fusion selector 经 Fusion 卡配置。
 
 import { CheckIcon, ChevronDownIcon, PinIcon, Settings2Icon } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -177,18 +177,18 @@ function PriceGrid({
   return (
     <div
       className={cn(
-        "grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
+        "@container/price grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
         cells.length === 2 && "grid-cols-2",
         cells.length === 3 && "grid-cols-3",
-        cells.length === 4 && "grid-cols-4",
+        cells.length === 4 && "grid-cols-2 @min-[22rem]/price:grid-cols-4",
       )}
     >
       {cells.map(([label, value]) => (
-        <div key={label} className="rounded-lg px-2 py-1.5">
-          <div className="text-2xs text-text-tertiary">{label}</div>
-          <div className="mt-0.5 text-ui text-foreground tabular-nums">
+        <div key={label} className="min-w-0 rounded-lg px-2 py-1.5">
+          <div className="truncate text-2xs text-text-tertiary">{label}</div>
+          <div className="mt-0.5 whitespace-nowrap text-ui text-foreground tabular-nums">
             {price(value)}
-            <span className="text-2xs text-text-tertiary"> / 1M</span>
+            <span className="whitespace-nowrap text-2xs text-text-tertiary"> / 1M</span>
           </div>
         </div>
       ))}
@@ -559,7 +559,44 @@ export function PickerPanel({
   }
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [narrowDetailMaxHeight, setNarrowDetailMaxHeight] = useState<number>();
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!narrow) {
+      setNarrowDetailMaxHeight(undefined);
+      return;
+    }
+    const update = () => {
+      const box = list.current?.parentElement;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const above = rect.top - 20;
+      const below = window.innerHeight - rect.bottom - 20;
+      setNarrowDetailMaxHeight(Math.max(140, Math.floor(Math.max(above, below))));
+    };
+    update();
+    const box = list.current?.parentElement;
+    if (!box || typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(box);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [narrow]);
   const trackAnchor = useCallback((node: HTMLElement | null) => {
     // 焦点留在详情卡时，固定分组的重排也必须让新锚点保持可见。
     if (node && !list.current?.contains(document.activeElement)) {
@@ -813,7 +850,13 @@ export function PickerPanel({
           placeholder={t("mp.search")}
           className="h-10 text-ui"
         />
-        <CommandList className="max-h-80 min-h-0 p-1" onWheel={(event) => event.stopPropagation()}>
+        <CommandList
+          className={cn(
+            "min-h-0 p-1",
+            narrow ? "max-h-[min(14rem,36dvh)]" : "max-h-[min(20rem,45dvh)]",
+          )}
+          onWheel={(event) => event.stopPropagation()}
+        >
           <CommandEmpty className="py-8 text-center text-xs text-text-tertiary">
             {models.length === 0 && !specials?.length ? t("mp.empty") : t("mp.no_match")}
           </CommandEmpty>
@@ -956,7 +999,8 @@ export function PickerPanel({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
-        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-0 pb-1"
+        style={narrow && narrowDetailMaxHeight ? { maxHeight: narrowDetailMaxHeight } : undefined}
+        className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] overflow-y-auto p-0 pb-1"
       >
         {activeModel ? (
           <ModelCard
@@ -1009,12 +1053,12 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
         <button
           type="button"
           disabled={disabled}
-          className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
           aria-label={t("mp.pick")}
         >
-          <span className="max-w-[180px] truncate">{label}</span>
+          <span className="min-w-0 max-w-[180px] truncate">{label}</span>
           {!fusion && parsed.level && parsed.level !== "off" && (
-            <span className="text-text-tertiary">· {parsed.level}</span>
+            <span className="shrink-0 whitespace-nowrap text-text-tertiary">· {parsed.level}</span>
           )}
         </button>
       </PopoverTrigger>

@@ -13,6 +13,7 @@ import type {
   CompactStage,
   ContentPart,
   ContextUsageResult,
+  DegradationNoticeInfo,
   FinishReason,
   GoalView,
   GrillDecision,
@@ -31,6 +32,7 @@ import type {
   OperationKind,
   OperationOutcomeSummary,
   PlanInfo,
+  PlanReviewSummary,
   PluginInfo,
   PromptFailure,
   ProviderWaitKind,
@@ -65,6 +67,8 @@ export type HistoryBodyRef = { id: string; span?: readonly [number, number] };
 export type ToolBlock = {
   kind: "tool";
   id: string;
+  /** 发起该工具调用的助手消息条目 ID，供纯工具轮次定位分叉点。 */
+  entryId?: string;
   toolCallId: string;
   /** 从生成预览到持久化工具调用保持不变的身份。 */
   sourceId?: string;
@@ -281,6 +285,8 @@ export type Block =
       transient?: { promptId: string };
       /** 上下文压缩状态标记：渲染为对话流中的居中发丝分隔条而非普通活动行。 */
       compaction?: CompactionStatus;
+      /** 疑似降智/上游路由异常提醒（独立于工作流折叠，支持展开证据与静音当前波次）。 */
+      degradation?: DegradationNoticeInfo;
     }
   | {
       kind: "plan";
@@ -293,6 +299,8 @@ export type Block =
   | {
       kind: "footer";
       id: string;
+      /** 该轮次对应的最后一条助手消息条目 ID，供 `Fork from here` 定位分叉点。 */
+      entryId?: string;
       model?: string;
       durationMs?: number;
       finishReason?: FinishReason;
@@ -307,6 +315,8 @@ export type LiveTurn = {
   promptId: string;
   model: string;
   startedAt: number;
+  /** 本轮已落库的最后一条助手消息条目 ID，供 `prompt_finished` 写入尾注以支持立即分叉。 */
+  lastAssistantEntryId?: string;
   /** 当前一轮生成的思考块与正文块 id；首个增量到达时才创建。 */
   reasoningId?: string;
   /** 当前开放思考块最近一次追加的 block_id；同响应跨段合并时判断是否补段落空行。 */
@@ -380,8 +390,11 @@ export type SessionView = {
   live: LiveTurn | null;
   /** 最近结束的 generation；只由 prompt_rewound 消费。 */
   rewindable: RewindableGeneration | null;
+  /** 只在工具回退之后、首次新生成之前接续已取消的调用。 */
+  replayingTools: boolean;
   todos: TodoPhase[];
   plans: PlanInfo[];
+  planReviews: PlanReviewSummary[];
   agents: Record<string, AgentInfo>;
   diffs: ToolDiffRecord[];
   pluginNotice: { plugin: string; code: string; message: string } | null;
@@ -398,10 +411,10 @@ export type SessionView = {
   swarm: SwarmSummary | null;
   /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
   fusionPending: boolean;
-  /** 附着或 /pause 时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
+  /** 附着会话时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
   recoverable: RecoverableWorkSummary | null;
   swarmRecoveryDismissed: boolean;
-  /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
+  /** 最近一次主操作是否在提示启动/持久化前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
   preStartRejected?: boolean;
   /** 当前 `blocks` 中是否存在对应类型的瞬态/等待通知，避免流式增量全表扫描 `blocks`。 */
   hasRetryNotice: boolean;
@@ -426,8 +439,10 @@ export function createView(info: SessionInfo): SessionView {
     activeOperationKind: null,
     live: null,
     rewindable: null,
+    replayingTools: false,
     todos: [],
     plans: [],
+    planReviews: [],
     agents: {},
     diffs: [],
     pluginNotice: null,
@@ -652,6 +667,10 @@ export function findTool(blocks: Block[], toolCallId: string): ToolBlock | undef
 
 function isOpenToolStatus(status: ToolRunState): boolean {
   return status === "running" || status === "generating" || status === "queued";
+}
+
+function canResumeTool(view: SessionView, block: ToolBlock): boolean {
+  return isOpenToolStatus(block.status) || (view.replayingTools && block.status === "cancelled");
 }
 
 function toolAtPath(blocks: Block[], path: readonly number[] | undefined): ToolBlock | undefined {
@@ -1049,6 +1068,21 @@ function completedCompaction(
   };
 }
 
+function degradationStatusBlock(
+  id: string,
+  entryId: string | undefined,
+  info: DegradationNoticeInfo,
+): Extract<Block, { kind: "status" }> {
+  return {
+    kind: "status",
+    id,
+    entryId,
+    tone: "warn",
+    text: info.summary,
+    degradation: info,
+  };
+}
+
 /**
  * 把 transcript 条目转成块序列。`idPrefix` 让同一会话多次分页的 id 不冲突。
  * 同批旧页按时间顺序共享工具索引，后一页的结果可直接回填前一页尚未提交的调用。
@@ -1066,6 +1100,7 @@ export function entriesToBlocks(
   const childGroups = new Map(
     chat?.child_groups?.map((group) => [group.parent_tool_call_id, group]),
   );
+  let lastAssistantEntryId: string | undefined;
 
   for (const entry of entries) {
     const message = entry.message;
@@ -1084,6 +1119,12 @@ export function entriesToBlocks(
     const history = deferred?.length ? { id: entry.id } : undefined;
     if (entry.compaction) {
       blocks.push(completedCompaction(nextId(), entry.id, entry.compaction));
+      continue;
+    }
+    if (entry.degradation) {
+      if (!entry.degradation.dismissed) {
+        blocks.push(degradationStatusBlock(nextId(), entry.id, entry.degradation));
+      }
       continue;
     }
     if (entry.bash) {
@@ -1182,6 +1223,7 @@ export function entriesToBlocks(
       blocks.push({
         kind: "footer",
         id: nextId(),
+        entryId: lastAssistantEntryId,
         atMs: entry.at_ms,
         finishReason: entry.finish_reason,
         failure: entry.failure ?? undefined,
@@ -1194,6 +1236,7 @@ export function entriesToBlocks(
     }
     switch (message.role) {
       case "User":
+        lastAssistantEntryId = undefined;
         blocks.push({
           kind: "user",
           history,
@@ -1210,6 +1253,7 @@ export function entriesToBlocks(
         });
         break;
       case "Assistant": {
+        lastAssistantEntryId = entry.id;
         let hasToolCall = false;
         let hasText = false;
         let textIndex = 0;
@@ -1269,6 +1313,7 @@ export function entriesToBlocks(
               entry.id,
             );
             // 历史里没有结果的调用已中断，读到结果时再写入实际终态。
+            block.entryId = entry.id;
             block.status = "cancelled";
             block.sourceId = sourceId;
             if (deferred?.includes(partIndex)) block.historyArgs = entry.id;
@@ -1297,6 +1342,7 @@ export function entriesToBlocks(
           blocks.push({
             kind: "footer",
             id: nextId(),
+            entryId: entry.id,
             model: entry.response?.model,
             atMs: entry.at_ms,
             finishReason,
@@ -1347,6 +1393,7 @@ export function entriesToBlocks(
           blocks.push({
             kind: "footer",
             id: nextId(),
+            entryId: lastAssistantEntryId,
             atMs: entry.at_ms,
             finishReason: entry.finish_reason,
           });
@@ -1780,7 +1827,7 @@ function hasTrailingTurnError(blocks: readonly Block[]): boolean {
   return false;
 }
 
-/** 将兜底错误通知插在末尾错误尾注之前（无错误尾注则追加至末尾），保证轮次分组与重试按钮锚定一致。 */
+/** 将补录错误通知插在末尾错误尾注之前（无错误尾注则追加至末尾），保证轮次分组与重试按钮锚定一致。 */
 function insertTrailingTurnError(view: SessionView, text: string): void {
   const id = nextId(view);
   const block: Extract<Block, { kind: "status" }> = {
@@ -1863,7 +1910,30 @@ function ensureLive(view: SessionView, promptId: string, now: number): LiveTurn 
   return view.live;
 }
 
+function startExistingTool(
+  tool: ToolBlock,
+  update: Extract<SessionUpdate, { type: "tool_started" }>,
+  live: LiveTurn | null,
+): void {
+  if (tool.status === "cancelled") {
+    tool.result = undefined;
+    tool.historyResult = undefined;
+    tool.resultStat = undefined;
+    tool.images = [];
+    tool.isError = false;
+    tool.durationMs = undefined;
+    tool.progress = undefined;
+  }
+  tool.name = update.name;
+  tool.arguments = update.arguments;
+  tool.status = "running";
+  tool.preview = undefined;
+  tool.planned = undefined;
+  tool.batchId = live?.batchOf[update.tool_call_id] ?? tool.batchId;
+}
+
 function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
+  view.replayingTools = replayedTools;
   clearRetryNotice(view);
   clearTransientNotice(view);
   const rewind = view.rewindable;
@@ -1876,29 +1946,21 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   if (ids.size === 0) return;
 
   const removedToolCalls = new Set<string>();
-  const shouldRemove = (block: Block): boolean =>
-    ids.has(block.id) && (!replayedTools || (block.kind !== "text" && block.kind !== "reasoning"));
-  const collectRemovedTools = (block: Block): void => {
-    if (block.kind === "tool") {
-      if (shouldRemove(block)) removedToolCalls.add(block.toolCallId);
-      for (const child of block.children) collectRemovedTools(child);
+  const keep = (block: Block): boolean => {
+    if (block.kind === "tool" && block.children.length)
+      block.children = block.children.filter(keep);
+    if (!ids.has(block.id)) return true;
+    if (replayedTools) {
+      if (block.kind === "text" || block.kind === "reasoning") return true;
+      // 同批已提交的结果不会再次推送，取消状态也可能带有待核验的副作用。
+      if (block.kind === "tool" && (block.result !== undefined || block.children.length > 0)) {
+        return true;
+      }
     }
+    if (block.kind === "tool") removedToolCalls.add(block.toolCallId);
+    return false;
   };
-  for (const block of view.blocks) collectRemovedTools(block);
-  const pruneTools = (blocks: ToolBlock[]): ToolBlock[] =>
-    blocks.flatMap((block) => {
-      if (shouldRemove(block)) return [];
-      block.children = pruneTools(block.children);
-      return [block];
-    });
-  const prune = (blocks: Block[]): Block[] =>
-    blocks.flatMap((block) => {
-      if (shouldRemove(block)) return [];
-      if (block.kind === "tool") block.children = pruneTools(block.children);
-      return [block];
-    });
-
-  view.blocks = prune(view.blocks);
+  view.blocks = view.blocks.filter(keep);
   invalidateActiveToolIndex(view);
   if (removedToolCalls.size > 0) {
     view.diffs = view.diffs.filter((diff) => !removedToolCalls.has(diff.toolCallId));
@@ -2205,6 +2267,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
         view.activeOperationId = null;
         view.activeOperationKind = null;
+        view.replayingTools = false;
         if (!view.live) view.running = false;
       }
       const outcome = update.outcome;
@@ -2259,6 +2322,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "assistant_response_committed": {
       if (view.live) {
         view.live.generationCommitted = true;
+        view.live.lastAssistantEntryId = update.entry.id;
         const already = view.blocks.some(
           (block) => block.kind === "text" && block.entryId === update.entry.id,
         );
@@ -2268,6 +2332,19 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             if (block.kind === "text" && !block.entryId) {
               block.entryId = update.entry.id;
               break;
+            }
+          }
+        }
+        // 流式发出的工具块未必携带 entryId，按响应内的 tool_call_id 补齐以支持即时分叉。
+        const committedCalls = new Set<string>();
+        for (const part of update.entry.message.content) {
+          if ("ToolCall" in part) committedCalls.add(part.ToolCall.id);
+        }
+        if (committedCalls.size > 0) {
+          for (let index = view.blocks.length - 1; index >= 0; index -= 1) {
+            const block = view.blocks[index];
+            if (block.kind === "tool" && !block.entryId && committedCalls.has(block.toolCallId)) {
+              block.entryId = update.entry.id;
             }
           }
         }
@@ -2334,6 +2411,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "fusion_wait":
       break;
     case "generation_started": {
+      view.replayingTools = false;
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -2352,6 +2430,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.pendingText = undefined;
       live.generationBlockIds = [];
       live.generationCommitted = false;
+      live.batchOf = {};
       live.previewBatchId = undefined;
       break;
     }
@@ -2502,7 +2581,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const resolved = resolveActiveToolWithPath(view, update.preview_id);
       let block = resolved?.block;
       let blockPath = resolved?.path;
-      if (!block) {
+      if (!block || !isOpenToolStatus(block.status)) {
         closeReasoning(view, now);
         live.textId = undefined;
         live.textIndex = undefined;
@@ -2544,7 +2623,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       for (const call of update.calls) {
         live.batchOf[call.tool_call_id] = update.batch_id;
         const block = resolveActiveTool(view, call.tool_call_id);
-        if (block) block.batchId = update.batch_id;
+        if (block && canResumeTool(view, block)) block.batchId = update.batch_id;
       }
       break;
     }
@@ -2566,12 +2645,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           const existingChild = findChildToolWithIndex(parent, update.tool_call_id);
           if (existingChild) {
             const { block: child, index: childIndex } = existingChild;
-            child.name = update.name;
-            child.arguments = update.arguments;
-            child.status = "running";
-            child.preview = undefined;
-            child.planned = undefined;
-            child.batchId = view.live?.batchOf[update.tool_call_id] ?? child.batchId;
+            startExistingTool(child, update, view.live);
             setActiveToolPath(view, update.tool_call_id, [...parentPath, childIndex]);
             break;
           }
@@ -2590,14 +2664,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       }
       const existing = resolveTopLevelTool(view, update.tool_call_id);
-      if (existing) {
+      if (existing && canResumeTool(view, existing.block)) {
         const { block: tool, index } = existing;
-        tool.name = update.name;
-        tool.arguments = update.arguments;
-        tool.status = "running";
-        tool.preview = undefined;
-        tool.planned = undefined;
-        tool.batchId = view.live?.batchOf[update.tool_call_id] ?? tool.batchId;
+        startExistingTool(tool, update, view.live);
         setActiveToolPath(view, update.tool_call_id, [index]);
         break;
       }
@@ -2641,7 +2710,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       } else {
         const found = resolveTopLevelTool(view, update.tool_call_id);
-        if (found) {
+        if (
+          found &&
+          (canResumeTool(view, found.block) ||
+            (found.block.job && found.block.result === undefined))
+        ) {
           block = found.block;
           blockPath = [found.index];
         }
@@ -2667,11 +2740,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           break;
         }
         const nested = resolveActiveToolWithPath(view, update.tool_call_id, false);
-        if (nested) {
+        if (nested && canResumeTool(view, nested.block)) {
           block = nested.block;
           blockPath = nested.path;
         } else {
-          block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
+          block = newTool(
+            nextId(view),
+            update.tool_call_id,
+            update.name,
+            update.arguments,
+            now,
+            view.live?.batchOf[update.tool_call_id],
+          );
           view.blocks.push(block);
           blockPath = [view.blocks.length - 1];
           trackLiveBlock(view, block.id);
@@ -2740,6 +2820,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       removeRewoundBlocks(view, update.replayed_tools);
       break;
     case "prompt_finished": {
+      view.replayingTools = false;
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -2780,6 +2861,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.blocks.push({
         kind: "footer",
         id: footerId,
+        entryId: live?.lastAssistantEntryId,
         model: live?.model,
         durationMs: live ? now - live.startedAt : undefined,
         finishReason: update.finish_reason,
@@ -2859,6 +2941,29 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }),
       );
       break;
+    case "degradation_notice": {
+      const existing = view.blocks.find(
+        (block) => block.kind === "status" && block.degradation?.wave_id === update.notice.wave_id,
+      );
+      if (update.notice.dismissed) {
+        if (existing) {
+          view.blocks = view.blocks.filter((block) => block !== existing);
+        }
+        break;
+      }
+      if (existing?.kind === "status") {
+        existing.degradation = update.notice;
+        existing.text = update.notice.summary;
+      } else {
+        view.blocks.push(degradationStatusBlock(nextId(view), update.entry_id, update.notice));
+      }
+      break;
+    }
+    case "degradation_dismissed":
+      view.blocks = view.blocks.filter(
+        (block) => !(block.kind === "status" && block.degradation?.wave_id === update.wave_id),
+      );
+      break;
     case "title_changed":
       view.info.title = update.title;
       break;
@@ -2906,6 +3011,21 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         text: t("tm.todo_reminder", { n: update.open_items }),
       });
       trackLiveBlock(view, id);
+      break;
+    }
+    case "plan_review_updated": {
+      const index = view.planReviews.findIndex(
+        (item) => item.review_id === update.review.review_id,
+      );
+      if (index < 0) view.planReviews.push(update.review);
+      else view.planReviews[index] = update.review;
+      break;
+    }
+    case "plan_impossible": {
+      const review = view.planReviews.find(
+        (item) => item.review_id === update.conclusion.review_id,
+      );
+      if (review) review.impossible = update.conclusion;
       break;
     }
     case "plan_submitted": {
@@ -3134,6 +3254,7 @@ export function hydrateLiveOperation(
 ): void {
   view.live = null;
   view.rewindable = null;
+  view.replayingTools = false;
   view.compactingId = null;
   // 重连/切标签水合已启动的 prompt/retry 时，与实时 prompt_started 保持同一口径：
   // 清除同轮历史中上一回失败遗留的终态错误与错误尾注，避免恢复后旧报错再次冒出。
@@ -3270,8 +3391,17 @@ export function hydrateLiveOperation(
     if (tool.batch_id) live.batchOf[tool.tool_call_id] = tool.batch_id;
     const toolId =
       tool.status === "previewing" ? (tool.preview_id ?? tool.tool_call_id) : tool.tool_call_id;
-    const existingFound =
+    const candidate =
       resolveActiveToolWithPath(view, toolId) ?? resolveActiveToolWithPath(view, tool.tool_call_id);
+    // 刚落库、尚无回执的调用在历史里标作取消。新一轮同名调用不能拿走已有回执。
+    const existingFound =
+      candidate &&
+      (isOpenToolStatus(candidate.block.status) ||
+        (candidate.block.status === "cancelled" &&
+          candidate.block.result === undefined &&
+          !candidate.block.historyResult))
+        ? candidate
+        : undefined;
     const existing = existingFound?.block;
     const block =
       existing ??
@@ -3502,7 +3632,7 @@ export function appendLocalUser(
   return id;
 }
 
-/** 仅当本端乐观插入的用户气泡尚未落盘且未启动回复时撤回，避免留下幽灵气泡。 */
+/** 仅当本端乐观插入的用户气泡尚未持久化且未启动回复时撤回，避免留下幽灵气泡。 */
 export function rollbackLocalUser(view: SessionView, blockId: string): boolean {
   if (view.live) return false;
   const index = view.blocks.findIndex(

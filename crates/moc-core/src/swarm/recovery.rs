@@ -19,9 +19,16 @@ impl State {
     pub fn refresh_pulse(&mut self) {
         let mut pulse = SwarmPulse::default();
         let phase = self.view.summary.phase;
+        let mut workers = 0usize;
         for m in &mut self.view.members {
             m.queued = false;
-            if !active(m) || m.session_id.is_none() || phase == SwarmPhase::Off {
+            if !active(m) || phase == SwarmPhase::Off {
+                continue;
+            }
+            if m.kind.is_some_and(|k| !k.auxiliary()) {
+                workers += 1;
+            }
+            if m.session_id.is_none() {
                 continue;
             }
             pulse.members += 1;
@@ -46,6 +53,7 @@ impl State {
                 pulse.queued += 1;
             }
         }
+        pulse.workers = (phase != SwarmPhase::Off).then_some(workers);
         self.view.summary.pulse = pulse;
     }
 }
@@ -53,6 +61,7 @@ impl State {
 impl Tx {
     /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不写磁盘。
     pub fn project_recovery(&mut self) {
+        let has_active_workers = self.state.has_active_workers();
         let view = &mut self.state.view;
         let complete = view.summary.phase == SwarmPhase::Complete;
         if !matches!(view.summary.phase, SwarmPhase::Off | SwarmPhase::Pending)
@@ -71,8 +80,11 @@ impl Tx {
                     view.summary.paused = true;
                 }
             }
-            // Running 态重启后即使无在途工蜂，内存中的调度与监控也已失效，须提示显式重新布防。
-            if view.summary.phase == SwarmPhase::Running && self.store.live.is_none() {
+            // Running 态且仍有活跃非辅助工蜂时，重启后内存中的调度与监控已失效，须提示显式重新布防。
+            if view.summary.phase == SwarmPhase::Running
+                && self.store.live.is_none()
+                && has_active_workers
+            {
                 view.summary.paused = true;
             }
         }
@@ -158,7 +170,7 @@ impl Tx {
                 continue;
             }
             if let Some(id) = m.session_id.as_ref()
-                && self.store.running.contains(id)
+                && (self.store.running.contains(id) || self.store.recovering.remove(id))
             {
                 running_ids.push(id.clone());
             }
@@ -189,6 +201,9 @@ impl Tx {
         for name in names {
             stop.extend(self.state.kill_exact(COORDINATOR, name)?);
         }
+        for id in &stop {
+            self.store.recovering.remove(id);
+        }
         Ok(stop)
     }
 
@@ -210,6 +225,8 @@ impl Tx {
             if self.store.running.contains(id) {
                 return Err(stale());
             }
+            self.store.recovering.remove(id);
+            self.inner.supervisor.remove(id);
             let record = self.inner.sessions.get(id).await?;
             let state = record.state.lock().await;
             // 不能让先前回合在途时收到的点名覆盖重试。保留已投递标记到成功收尾，
@@ -230,6 +247,11 @@ impl Tx {
             m.suspended = false;
             m.reason = None;
             m.status = SwarmStatus::Waiting;
+            self.state.notified_failed_members.remove(&m.name);
+            self.state.notified_failed_models.remove(&m.model);
+            if let Some(next_model) = &m.next_model {
+                self.state.notified_failed_models.remove(next_model);
+            }
             if selection.is_none() && m.kind.is_none() {
                 continue;
             }
@@ -254,8 +276,13 @@ impl Tx {
     }
 
     /// 供协调者工具按需恢复指定（或全部）挂起的非协调者活跃成员。
-    pub async fn resume_members(&mut self, target: Option<&str>) -> Result<Vec<String>, CoreError> {
-        let matched: Vec<(String, bool)> = self
+    /// 非用户直接下达指令的自动唤醒轮次（`allow_failed == false`）禁止对因上游/模型错误失败的成员循环重试。
+    pub async fn resume_members(
+        &mut self,
+        target: Option<&str>,
+        allow_failed: bool,
+    ) -> Result<Vec<String>, CoreError> {
+        let matched: Vec<(String, bool, bool, bool)> = self
             .state
             .view
             .members
@@ -265,11 +292,23 @@ impl Tx {
                     && m.kind.is_some()
                     && m.session_id.is_some()
                     && match target {
-                        None | Some("all") => m.suspended,
+                        None | Some("all") => {
+                            m.suspended
+                                || m.session_id
+                                    .as_deref()
+                                    .is_some_and(|id| self.store.recovering.contains(id))
+                        }
                         Some(name) => matches(&m.name, name),
                     }
             })
-            .map(|m| (m.name.clone(), m.suspended))
+            .map(|m| {
+                let recovering = m
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|id| self.store.recovering.contains(id));
+                let has_failure = m.reason.is_some() || m.status == SwarmStatus::Stopped;
+                (m.name.clone(), m.suspended, recovering, has_failure)
+            })
             .collect();
         if matched.is_empty() {
             return Err(super::invalid(match target {
@@ -277,13 +316,28 @@ impl Tx {
                 Some(_) => "No matching active member.",
             }));
         }
-        let targets: Vec<String> = matched
+        if matched.iter().any(|(_, _, recovering, _)| *recovering)
+            && !matched.iter().any(|(_, suspended, _, _)| *suspended)
+        {
+            return Err(super::invalid(
+                "Target member is automatically recovering in the background; wait instead of calling resume.",
+            ));
+        }
+        let suspended: Vec<(String, bool)> = matched
             .into_iter()
-            .filter_map(|(name, suspended)| suspended.then_some(name))
+            .filter_map(|(name, suspended, _, has_failure)| {
+                suspended.then_some((name, has_failure))
+            })
             .collect();
-        if targets.is_empty() {
+        if suspended.is_empty() {
             return Err(super::invalid("Target member is not suspended."));
         }
+        if !allow_failed && suspended.iter().any(|(_, has_failure)| *has_failure) {
+            return Err(super::invalid(
+                "Kernel automatic retries have already stopped for this failure. Do not resume failed workers autonomously; report the error to the user and wait for explicit user recovery.",
+            ));
+        }
+        let targets: Vec<String> = suspended.into_iter().map(|(name, _)| name).collect();
         let selected: HashSet<&str> = targets.iter().map(String::as_str).collect();
         self.restore(Some(&selected)).await?;
         if let Some(caps) = self.store.live.clone() {

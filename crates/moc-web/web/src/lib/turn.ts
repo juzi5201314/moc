@@ -193,7 +193,12 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
       }
       if (hasTrailingNotice) {
         for (const segment of current.segments) {
-          if (segment.kind === "notice" && !segment.inline && !isLiveWaitNotice(segment.block)) {
+          if (
+            segment.kind === "notice" &&
+            !segment.inline &&
+            !isLiveWaitNotice(segment.block) &&
+            !segment.block.degradation
+          ) {
             segment.inline = true;
           }
         }
@@ -666,4 +671,18 @@ export function activitySnippet(block: Block, limit = 80): string {
     default:
       return "";
   }
+}
+
+/** 返回助手轮次可用于 `session/fork` 的最后一条助手消息条目 ID。 */
+export function assistantTurnForkEntryId(turn: Turn): string | undefined {
+  if (turn.footer?.entryId) return turn.footer.entryId;
+  for (let index = turn.texts.length - 1; index >= 0; index -= 1) {
+    const id = turn.texts[index].entryId;
+    if (id) return id;
+  }
+  for (let index = turn.activity.length - 1; index >= 0; index -= 1) {
+    const block = turn.activity[index];
+    if (block.kind === "tool" && block.entryId) return block.entryId;
+  }
+  return undefined;
 }

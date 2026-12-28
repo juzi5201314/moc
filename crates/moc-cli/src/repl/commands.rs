@@ -9,6 +9,7 @@ use super::display::render_goal;
 use super::interaction::approve_plan;
 use super::interaction::read_line;
 use super::interaction::send_prompt;
+use super::interaction::send_prompt_with_goal;
 use super::interaction::send_prompt_with_plan;
 use super::interaction::send_retry;
 use crate::commands::CommandId;
@@ -40,6 +41,8 @@ use moc_protocol::methods::SessionEngine;
 use moc_protocol::methods::SessionGoal;
 use moc_protocol::methods::SessionGoalParams;
 use moc_protocol::methods::SessionInfo;
+use moc_protocol::methods::SessionFork;
+use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionList;
 use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
@@ -66,13 +69,13 @@ use std::io::Write;
 const fn is_supported_in_repl(id: CommandId) -> bool {
     match id {
         CommandId::Quit
-        | CommandId::Pause
         | CommandId::Cancel
         | CommandId::Help
         | CommandId::Features
         | CommandId::Mcp
         | CommandId::Plugins
         | CommandId::New
+        | CommandId::Fork
         | CommandId::Sessions
         | CommandId::Engine
         | CommandId::ClmExperimental
@@ -162,26 +165,6 @@ pub(super) async fn run_command(
     }
     match spec.id {
         CommandId::Quit => return Ok(CommandResult::Quit),
-        CommandId::Pause => {
-            let result = client
-                .call::<moc_protocol::SessionPause>(moc_protocol::SessionPauseParams {
-                    session_id: session.id.clone(),
-                })
-                .await?;
-            let any =
-                result.paused_prompt || result.paused_agents > 0;
-            println!(
-                "{}",
-                if any {
-                    t!(
-                        "cli.cmd.paused",
-                        agents = result.paused_agents
-                    )
-                } else {
-                    t!("cli.cmd.nothing_to_pause")
-                }
-            );
-        }
         CommandId::Cancel => {
             let result = client
                 .call::<SessionCancel>(SessionCancelParams {
@@ -237,6 +220,21 @@ pub(super) async fn run_command(
                 })
                 .await?;
             println!("{}", t!("cli.cmd.new_session", id = session.id));
+        }
+        CommandId::Fork => {
+            let title = (!argument.is_empty()).then(|| argument.to_owned());
+            let forked = client
+                .call::<SessionFork>(SessionForkParams {
+                    session_id: session.id.clone(),
+                    entry_id: None,
+                    title,
+                })
+                .await?;
+            *session = forked.session;
+            println!(
+                "{}",
+                t!("cli.cmd.forked", id = session.id, title = session.title)
+            );
         }
         CommandId::Sessions => {
             let result = client.call::<SessionList>(SessionListParams {}).await?;
@@ -358,13 +356,18 @@ pub(super) async fn run_command(
                     },
                 },
             };
-            let result = client
-                .call::<SessionGoal>(SessionGoalParams {
-                    session_id: session.id.clone(),
-                    action,
-                })
-                .await?;
-            print!("{}", render_goal(result.goal.as_ref()));
+            if let GoalAction::Create { objective } = action {
+                send_prompt_with_goal(client, &session.id, format!("/goal {objective}"), None)
+                    .await?;
+            } else {
+                let result = client
+                    .call::<SessionGoal>(SessionGoalParams {
+                        session_id: session.id.clone(),
+                        action,
+                    })
+                    .await?;
+                print!("{}", render_goal(result.goal.as_ref()));
+            }
         }
         CommandId::Ask => {
             if argument.is_empty() {

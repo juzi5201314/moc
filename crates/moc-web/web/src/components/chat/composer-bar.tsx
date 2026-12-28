@@ -1193,7 +1193,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
     }
 
-    // 输入框已有正文时的方案 A 分流：
+    // 输入框已有正文时的命令分流：
     // 1. 只读/弹窗/无参配置类（如 `/model`、`/context`、`/tools`）：剥离 `/xxx` 并直接执行，原草稿不动；
     // 2. 可包裹正文的命令（如 `/swarm`、`/plan`、`/goal`、`/grill`、`/ask`）：剥离当前位置的 `/xxx`
     //    并把命令前置到草稿开头，完整保留已有正文与附件；
@@ -2147,10 +2147,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
       return false;
     }
-    if (event.key === "Escape" && running && !text) {
-      stop();
-      return handled();
-    }
     // Shift+Enter / Alt+Enter 换行（与 TUI 的 newline 键位一致）
     if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
       view.dispatch(view.state.replaceSelection("\n"), {
@@ -2598,7 +2594,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     </>
                   )}
 
-                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                  <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
                     {askExpanded && activeAsk ? (
                       <>
                         {activeAsk.questions.length > 1 && (
@@ -2697,22 +2693,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           <ContextRing sessionId={sessionId} context={context} />
                         )}
                         <ModelPicker sessionId={sessionId} />
-                        {running && !canSend ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                key="btn-stop"
-                                type="button"
-                                onClick={stop}
-                                className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
-                                aria-label={t("cb.stop_gen")}
-                              >
-                                <SquareIcon className="size-3 fill-current" />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">{t("cb.stop_esc")}</TooltipContent>
-                          </Tooltip>
-                        ) : running && !bashMode ? (
+                        {running && !canSend ? null : running && !bashMode ? (
                           // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
                             <Tooltip>
@@ -2776,6 +2757,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           </Tooltip>
                         )}
                       </>
+                    )}
+                    {running && !readOnly && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="destructive"
+                            onClick={stop}
+                            className="moc-fade-in ml-1 shrink-0 rounded-full motion-safe:active:scale-95"
+                            aria-label={t("cb.stop_gen")}
+                          >
+                            <SquareIcon className="size-3 fill-current" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("cb.stop_gen")}</TooltipContent>
+                      </Tooltip>
                     )}
                   </div>
                 </div>
@@ -2875,7 +2873,9 @@ function ComposerDock({ inline, children }: { inline: boolean; children: React.R
     <div className="moc-chat-pane relative shrink-0 bg-background">
       {/* 渐隐遮罩：转写滚到输入框下方时不硬切 */}
       <div className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent" />
-      <div className="moc-chat-column pt-1 pb-5">{children}</div>
+      <div className="moc-chat-column pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5">
+        {children}
+      </div>
     </div>
   );
 }
