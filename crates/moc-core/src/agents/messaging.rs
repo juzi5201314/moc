@@ -447,6 +447,18 @@ pub(crate) async fn record_yield(
         (None, None) => None,
     };
     let report = validate_text(&report, "report")?;
+    if let Some(value) = &result {
+        let parent = {
+            let state = record.state.lock().await;
+            super::plan_review::tracked(state.agent.as_ref())
+                .then(|| state.session.parent_session_id.clone())
+                .flatten()
+        };
+        if let Some(parent) = parent {
+            crate::service::prompt::review::validate_yield(inner, &parent, session_id, value)
+                .await?;
+        }
+    }
     let mut registry = inner.agents.lock().await;
     let Some(runtime) = registry.items.get_mut(session_id) else {
         return Err(invalid(

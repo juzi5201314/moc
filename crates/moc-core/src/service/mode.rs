@@ -395,6 +395,7 @@ async fn approve_plan_body(
             .find(|plan| plan.plan_id == params.plan_id)
             .cloned()
             .ok_or_else(|| RpcError::of(RpcErrorCode::InvalidParams))?;
+        super::prompt::review::authorize(&state, &plan, &params)?;
         (state.metadata(), plan)
     };
     let restoring = params.action == PlanAction::Restore;

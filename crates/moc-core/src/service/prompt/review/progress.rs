@@ -45,7 +45,7 @@ impl Progress {
             } => {
                 // 流中用量是当前请求的累计快照，不可逐条累加。
                 let mut preview = self.confirmed.lock().clone();
-                self.charge(&mut preview, *usage);
+                Self::charge(&mut preview, *usage, self.price.as_ref());
                 self.publish(preview);
                 return;
             }
@@ -82,33 +82,27 @@ impl Progress {
     /// 每次请求仅在结束时计费一次，保留中途取消、重试或挂起前已发生的用量。
     pub(crate) fn confirm(&self, usage: Usage) {
         let mut summary = self.confirmed.lock();
-        self.charge(&mut summary, usage);
+        Self::charge(&mut summary, usage, self.price.as_ref());
         self.publish(summary.clone());
     }
 
-    pub(super) fn settle(&self, summary: &mut PlanReviewSummary) {
-        let confirmed = self.confirmed.lock();
-        summary.tokens = confirmed.tokens;
-        summary.cost_microusd = confirmed.cost_microusd;
-    }
-
-    fn charge(&self, summary: &mut PlanReviewSummary, usage: Usage) {
+    pub(super) fn charge(
+        summary: &mut PlanReviewSummary,
+        usage: Usage,
+        price: Option<&ModelPricing>,
+    ) {
         summary.tokens += usage
             .total_tokens
             .unwrap_or(usage.input_tokens + usage.output_tokens);
-        summary.cost_microusd =
-            summary
-                .cost_microusd
-                .zip(self.price.as_ref())
-                .map(|(cost, price)| {
-                    cost + (moc_shared::model::model_cost(
-                        price,
-                        usage.input_tokens,
-                        usage.cached_input_tokens.unwrap_or_default(),
-                        usage.cache_creation_input_tokens.unwrap_or_default(),
-                        usage.output_tokens,
-                    ) * 1_000_000.)
-                        .round() as u64
-                });
+        summary.cost_microusd = summary.cost_microusd.zip(price).map(|(cost, price)| {
+            cost + (moc_shared::model::model_cost(
+                price,
+                usage.input_tokens,
+                usage.cached_input_tokens.unwrap_or_default(),
+                usage.cache_creation_input_tokens.unwrap_or_default(),
+                usage.output_tokens,
+            ) * 1_000_000.)
+                .round() as u64
+        });
     }
 }

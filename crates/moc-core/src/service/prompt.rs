@@ -109,15 +109,27 @@ pub(crate) async fn run_retry(
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
     let completed = {
         let state = record.state.lock().await;
-        (!state.session.is_subagent()
-            && !state.review.as_ref().is_some_and(|cp| {
-                cp.summary.phase.running()
-                    || matches!(
-                        cp.summary.phase,
-                        moc_protocol::PlanReviewPhase::Failed
-                            | moc_protocol::PlanReviewPhase::Suspended
-                    )
+        if let Some(cp) = state.review.as_deref()
+            && state.plans.last().is_some_and(|p| {
+                Some(&p.plan_id) == cp.summary.plan_id.as_ref()
+                    && p.status == moc_protocol::PlanStatus::Submitted
             })
+        {
+            if cp.summary.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                return Err(super::invalid_params(
+                    moc_i18n::t!("core.err.review_risk").into_owned(),
+                ));
+            }
+            if cp.summary.phase == moc_protocol::PlanReviewPhase::Failed && !review::can_resume(cp)
+            {
+                return Err(super::invalid_params(cp.summary.detail.clone()));
+            }
+        }
+        (!state.session.is_subagent()
+            && !state
+                .review
+                .as_ref()
+                .is_some_and(|cp| cp.summary.phase.running() || review::can_resume(cp))
             && retry::stored_turn_completed(&state.entries))
         .then(|| {
             (

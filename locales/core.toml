@@ -194,7 +194,7 @@ desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承�
 
 [core.config.fields.plan_review_mode]
 label = { zh = "计划审查", en = "Plan review" }
-desc = { zh = "手动启动或提交计划后自动启动。启动后持续审查和修订，按实际模型用量计费。不可实现主张始终自动复核。", en = "Start manually or on submission. Review and revision continue across rounds and consume model tokens. Impossibility claims are always checked." }
+desc = { zh = "可手动启动或提交后自动审查，按实际模型用量计费。不可实现主张始终自动复核。新审查者和仲裁者使用 Full（非 YOLO），可联网、运行 Bash、使用已启用的 Fetch 和 MCP，能读写本机或远程数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. New reviewers and arbitrators use Full (not YOLO), with network access, Bash and enabled Fetch and MCP tools. They can read or modify local or remote data." }
 
 [core.config.opt.plan_review]
 manual = { zh = "手动", en = "Manual" }
@@ -1728,6 +1728,17 @@ blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
 slow_request_warn = { zh = "已等待模型响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
 review_requesting = { zh = "已发起模型请求，等待响应", en = "Model request started, waiting for a response" }
 review_receiving = { zh = "正在接收模型响应", en = "Receiving model response" }
+review_retry_conflict = { zh = "无法确认原审查的%{reason}。历史记录已保留，请重新发起审查。", en = "Could not verify the original review's %{reason}. History was preserved. Start a new review." }
+review_evidence_actor = { zh = "执行会话或模型", en = "session or model" }
+review_evidence_input = { zh = "轮次和输入材料", en = "round and input" }
+review_evidence_delivery = { zh = "本轮交付", en = "delivery for this round" }
+review_evidence_revision = { zh = "修订草稿或工具提交", en = "draft or tool commit" }
+review_evidence_plan = { zh = "计划版本或替换来源", en = "plan version or replacement origin" }
+review_stale = { zh = "计划或审查状态已改变，请刷新后重新确认。", en = "The plan or review changed. Refresh and confirm again." }
+review_risk = { zh = "计划仍有未核实的风险。请在 WebUI 或 TUI 的计划审阅中补充材料或明确确认风险后执行。", en = "The plan has unverified risks. Open plan review in the WebUI or TUI to supply evidence or explicitly accept the risk before execution." }
+review_input = { zh = "请单独提交非空的补充材料，不能同时更改审查模型或重点。", en = "Provide non-empty additional information without changing the review model or focus." }
+review_legacy = { zh = "旧版审查仍有验证限制。请查看限制并启动新审查以自动补证。", en = "The legacy review left verification gaps. Inspect the limitations and start a new review to investigate them." }
+review_binding = { zh = "补证后仍未落实仲裁要求。请查看最后一轮的依据，修订方案或重新审查。", en = "The binding decision remains unmet. Inspect the final evidence, revise the plan or start a new review." }
 provider_cooldown_wait = { zh = "%{secs}s 后重试 · %{provider} 限流冷却中", en = "Retrying in %{secs}s · %{provider} rate-limit cooldown" }
 provider_concurrency_wait = { zh = "%{provider} 并发已达上限（%{in_flight}/%{limit}），正在排队", en = "%{provider} concurrency limit reached (%{in_flight}/%{limit}). Request queued." }
 provider_probing_wait = { zh = "%{provider} 正在探测限流是否解除，请求已排队", en = "%{provider} is probing recovery. Request queued." }

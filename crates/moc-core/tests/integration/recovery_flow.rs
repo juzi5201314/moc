@@ -814,6 +814,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                 execution_engine: None,
                 execution_model: None,
                 auto_execute: false,
+                accept_risk: None,
             })
             .await
             .unwrap();
@@ -873,6 +874,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await;
     assert!(error.is_err(), "空摘要不能批准计划");

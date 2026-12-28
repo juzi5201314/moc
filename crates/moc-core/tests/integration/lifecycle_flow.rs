@@ -887,6 +887,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
+            accept_risk: None,
         })
         .await
         .expect("批准并自动执行");

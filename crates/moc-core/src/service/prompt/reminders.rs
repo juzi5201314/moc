@@ -151,7 +151,9 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     };
     candidates.push(Reminder::durable(reminder::key::ENGINE, engine_text));
     // 模式提醒独立成条目：plan 进出与 ask 到期都会改写或撤掉它。
+    let revision = record.state.lock().await.review_revision();
     let mode_text = match mode {
+        crate::service::mode::Mode::Plan if revision => Some("Automated plan revision. Do not ask or interview the user. Investigate, revise or rebut each ID; report external blockers for independent arbitration via exit_plan. Keep prior user decisions.".into()),
         crate::service::mode::Mode::Ask if !can_write => {
             Some("Ask mode applies to this prompt only: the workspace is read-only.".into())
         }
@@ -173,7 +175,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     // Grill 强度每轮从最新会话状态实时读取，支持用户在待答或推理期间热切换并在下一轮即时生效。
     let live_grill = {
         let state = record.state.lock().await;
-        if state.plan_active {
+        if state.plan_active && !revision {
             state.grill
         } else {
             moc_protocol::GrillIntensity::Off
@@ -185,7 +187,11 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         }
         None => candidates.push(Reminder::retract(
             reminder::key::GRILL,
-            crate::grill::RETRACT_REMINDER,
+            if revision {
+                "Interviews are suspended during automatic revision. Do not ask the user."
+            } else {
+                crate::grill::RETRACT_REMINDER
+            },
         )),
     }
     candidates.push(Reminder::durable(

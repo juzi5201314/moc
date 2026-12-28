@@ -627,6 +627,7 @@ async fn execute_compacted_requires_the_pending_plan_steps() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("批准并压缩");

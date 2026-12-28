@@ -1615,12 +1615,14 @@ impl AgentService for Core {
                 .get(&p.session_id)
                 .await
                 .map_err(to_rpc)?;
-            let entries = record.state.lock().await.entries.clone();
-            let mut reviews = super::prompt::review::history(&entries, p.plan_id.as_deref());
+            let state = record.state.lock().await.clone();
+            let mut reviews =
+                super::prompt::review::details(&self.inner, &state, p.plan_id.as_deref()).await;
             if !self.inner.operations.is_session_busy(&p.session_id) {
                 for review in &mut reviews {
                     if review.summary.phase.running() {
                         review.summary.phase = moc_protocol::PlanReviewPhase::Suspended;
+                        review.can_resume = true;
                     }
                 }
             } else if let Some(last) = reviews.last_mut()

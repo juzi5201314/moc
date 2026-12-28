@@ -463,7 +463,7 @@ pub(super) async fn trim_failed_tail(
     };
     let _permission = record.permission_change.lock().await;
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
-    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent) = {
+    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent, revision) = {
         let state = record.state.lock().await;
         (
             Arc::clone(&state.entries),
@@ -475,9 +475,25 @@ pub(super) async fn trim_failed_tail(
                 .fusion_handoff
                 .as_ref()
                 .map(|handoff| handoff.agent_id.clone()),
+            state.review_turn.as_ref().and_then(|_| {
+                state
+                    .review
+                    .as_ref()?
+                    .handoff
+                    .as_ref()
+                    .map(|h| h.id.clone())
+            }),
         )
     };
-    if stored_turn_completed(&entries) {
+    let floor = if let Some(handoff) = revision {
+        // 父计划的前一个 exit_plan 已经完成，但不能阻断修订提醒后的无输入续跑。
+        entries.iter().rposition(|e| matches!(e.turn(), Some(crate::session::entries::TurnCommit::ReviewReminder { handoff: id }) if *id == handoff)
+            || e.message_entry().is_some_and(|m| m.reminder.as_ref().is_some_and(|r| r.items.iter().any(|i| i.key == crate::system_prompt::reminder::key::PLAN_REVIEW))))
+            .ok_or_else(|| crate::service::invalid_params(moc_i18n::t!("core.err.review_evidence_input").into_owned()))? + 1
+    } else {
+        0
+    };
+    if stored_turn_completed(&entries[floor..]) {
         let sidekick_suspended = if !plan_active {
             match pending_sidekick.as_deref() {
                 Some(id) => crate::agents::sidekick::is_suspended(inner, id).await,
@@ -498,7 +514,7 @@ pub(super) async fn trim_failed_tail(
     let mut has_tools = false;
     let mut preserve_tail = false;
     let mut tail_start = entries.len();
-    while tail_start > 0 {
+    while tail_start > floor {
         let index = tail_start - 1;
         match &entries[index] {
             StoredEntry::Other(entry) if retry_bookkeeping(entry) => {}
@@ -526,7 +542,7 @@ pub(super) async fn trim_failed_tail(
         }
         tail_start -= 1;
     }
-    let assistant = entries[..tail_start]
+    let assistant = entries[floor..tail_start]
         .last()
         .and_then(StoredEntry::message_entry);
     if let Some(entry) = assistant

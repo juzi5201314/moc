@@ -434,7 +434,7 @@ async fn impossible_review_without_a_plan_is_not_execution() {
     let report = tool_stream(vec![(
         "proof",
         "yield",
-        json!({"report":"目标不可达","result":{"summary":"无法实现","findings":[],"limitations":[],"impossible":proof("一是零的后继，后继不等于零")}}),
+        json!({"report":"目标不可达","result":{"summary":"无法实现","findings":[],"checks":[],"impossible":proof("一是零的后继，后继不等于零")}}),
     )]);
     for resume in [false, true] {
         let signal = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -500,7 +500,7 @@ async fn unattended_approval_needs_successful_execution_before_dispatch() {
         let report = tool_stream(vec![(
             "proof",
             "yield",
-            json!({"report":"已核实","result":{"summary":"通过","findings":[],"limitations":[]}}),
+            json!({"report":"已核实","result":{"summary":"通过","findings":[],"checks":[]}}),
         )]);
         let execution = if success {
             text_stream("已执行")

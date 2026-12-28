@@ -595,6 +595,7 @@ async fn plan_approval_keeps_current_model_for_compaction_and_execution() {
                 execution_engine: None,
                 execution_model: None,
                 auto_execute: false,
+                accept_risk: None,
             })
             .await
             .expect("指定执行模型审批");
