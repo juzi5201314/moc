@@ -71,6 +71,8 @@ pub struct ResolvedSandboxConfig {
     pub on_denied: OnDenied,
     pub allow_unsandboxed: bool,
     pub overlay_home: bool,
+    pub(crate) host: std::sync::Arc<crate::sandbox::HostPaths>,
+    pub(crate) allowed_read_dirs: Vec<crate::sandbox::Directory>,
     pub allowed_dirs: Vec<crate::sandbox::AllowedDirRule>,
     pub allowed_commands: Vec<crate::sandbox::AllowedCommandRule>,
     pub extra_read_paths: Vec<PathBuf>,
@@ -740,6 +742,11 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
         on_denied: config.on_denied,
         allow_unsandboxed: config.allow_unsandboxed,
         overlay_home: config.overlay_home,
+        host: std::sync::Arc::new(crate::sandbox::HostPaths::discover(
+            config.share_host_tmp,
+            config.share_tool_paths,
+        )),
+        allowed_read_dirs: config.allowed_read_dirs.clone(),
         allowed_dirs: crate::sandbox::rules::parse_allowed_dirs(&config.allowed_dirs)?,
         allowed_commands: crate::sandbox::rules::parse_allowed_commands(&config.allowed_commands)?,
         extra_read_paths: resolve_sandbox_paths(

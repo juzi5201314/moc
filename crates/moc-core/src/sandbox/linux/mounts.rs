@@ -6,12 +6,14 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Kind {
-    Read,
-    Write,
-    Scratch,
-    Overlay,
     Private,
+    Write,
+    Overlay,
+    Scratch,
+    Alias,
+    Read,
 }
 
 struct Mount {
@@ -20,7 +22,8 @@ struct Mount {
     source: Option<PathBuf>,
 }
 
-pub(super) struct Tree(Vec<Mount>);
+#[derive(Default)]
+pub(in crate::sandbox) struct Tree(Vec<Mount>);
 
 pub(super) enum Mask<'a> {
     Directory(&'a Path),
@@ -32,66 +35,147 @@ impl Tree {
     pub(super) fn new(policy: &SandboxPolicy) -> Self {
         let mut mounts = Vec::new();
         let mut add = |dest: &Path, kind, source: Option<&Path>| {
-            // 后挂的父目录替换整个子树。
-            mounts.retain(|item: &Mount| !item.dest.starts_with(dest));
             mounts.push(Mount {
                 dest: dest.to_owned(),
                 kind,
                 source: source.map(Path::to_owned),
             });
         };
-        if policy.mode != Mode::Landlock {
+        let scratch = policy.scratch.as_deref();
+        if policy.mode == Mode::Landlock {
+            if let Some(scratch) = scratch {
+                add(&scratch.tmp, Kind::Write, None);
+            }
+        } else {
             if policy.mode == Mode::Workspace {
                 add(Path::new("/"), Kind::Read, None);
+                if let Some(home) = overlay_home(policy) {
+                    add(&home, Kind::Overlay, None);
+                }
             } else {
-                for path in runtime_read_roots() {
-                    add(Path::new(path), Kind::Read, None);
+                for root in runtime_read_roots() {
+                    let dest = Path::new(root);
+                    if dest == Path::new("/dev") {
+                        continue;
+                    }
+                    let Ok(real) = dest.canonicalize() else {
+                        continue;
+                    };
+                    let alias =
+                        real != dest && runtime_read_roots().iter().any(|p| real.starts_with(p));
+                    add(
+                        dest,
+                        if alias { Kind::Alias } else { Kind::Read },
+                        Some(&real),
+                    );
+                }
+                for (entry, real) in &policy.host.aliases {
+                    if !policy.denied(entry, crate::sandbox::Access::Read)
+                        && !policy.denied(real, crate::sandbox::Access::Read)
+                    {
+                        add(entry, Kind::Alias, Some(real));
+                    }
                 }
             }
-            let scratch = policy.scratch.as_ref();
-            add(
-                Path::new("/tmp"),
-                Kind::Scratch,
-                scratch.map(|s| s.tmp.as_path()),
-            );
+            if policy.host.tmp.is_none() {
+                add(
+                    Path::new("/tmp"),
+                    Kind::Scratch,
+                    scratch.map(|s| s.tmp.as_path()),
+                );
+            } else if let Some(scratch) = scratch {
+                add(&scratch.tmp, Kind::Scratch, Some(&scratch.tmp));
+            }
             add(
                 Path::new("/var/tmp"),
                 Kind::Scratch,
                 scratch.map(|s| s.var_tmp.as_path()),
             );
-            if policy.mode == Mode::WorkspaceOnly {
-                add(
-                    Path::new("/tmp/home"),
-                    Kind::Scratch,
-                    scratch.map(|s| s.home.as_path()),
-                );
-            } else if let Some(home) = overlay_home(policy) {
-                add(&home, Kind::Overlay, None);
-            }
-            for path in &policy.extra_read {
-                if !path.starts_with(&policy.workspace) {
-                    add(path, Kind::Read, None);
-                }
-            }
-        } else if let Some(scratch) = &policy.scratch {
-            add(&scratch.tmp, Kind::Write, None);
-        }
-        for path in policy.extra_write.iter().map(PathBuf::as_path).chain(
-            policy
-                .allowed_dirs
-                .iter()
-                .filter_map(|rule| rule.existing_mount_path()),
-        ) {
-            if !path.starts_with(&policy.workspace) {
-                add(path, Kind::Write, None);
+            if policy.mode == Mode::WorkspaceOnly
+                && let Some(scratch) = scratch
+            {
+                add(&scratch.home, Kind::Scratch, Some(&scratch.home));
             }
         }
-        add(&policy.workspace, Kind::Write, None);
+        for root in policy.roots(true) {
+            if root.access == crate::sandbox::Access::Write {
+                add(root.path, Kind::Write, None);
+            } else if policy.mode != Mode::Landlock {
+                add(root.path, Kind::Read, None);
+            }
+        }
         if policy.mode != Mode::Landlock {
             add(Path::new("/dev"), Kind::Private, None);
             add(Path::new("/proc"), Kind::Private, None);
         }
-        Self(mounts)
+        mounts.sort_by(|a, b| {
+            a.dest
+                .cmp(&b.dest)
+                .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+        });
+        let mut visible = Vec::new();
+        for mount in mounts {
+            if let Some(parent) = visible
+                .iter()
+                .rev()
+                .find(|p: &&Mount| mount.dest.starts_with(&p.dest))
+            {
+                if parent.dest == mount.dest || parent.kind == Kind::Private {
+                    continue;
+                }
+                if mount.kind == Kind::Alias && matches!(parent.kind, Kind::Read | Kind::Write) {
+                    continue;
+                }
+                // 只读子项不是拒写规则；不覆盖更强的宿主写权限或无谓地割裂同一挂载。
+                if parent.kind == Kind::Write && matches!(mount.kind, Kind::Read | Kind::Write) {
+                    continue;
+                }
+            }
+            visible.push(mount);
+        }
+        Self(visible)
+    }
+
+    pub(super) fn append_args(
+        &self,
+        policy: &SandboxPolicy,
+        args: &mut Vec<std::ffi::OsString>,
+    ) -> Result<Option<tempfile::TempDir>, crate::tools::ToolError> {
+        let scratch = policy.scratch()?;
+        let mut work = None;
+        for m in &self.0 {
+            let source = m.source.as_deref().unwrap_or(&m.dest);
+            let dest = m.dest.as_path();
+            match m.kind {
+                Kind::Read => super::push_bind(args, "--ro-bind", source, dest),
+                Kind::Write | Kind::Scratch => super::push_bind(args, "--bind", source, dest),
+                Kind::Alias => args.extend(["--symlink".into(), source.into(), dest.into()]),
+                Kind::Private => args.extend([
+                    if dest == Path::new("/dev") {
+                        "--dev"
+                    } else {
+                        "--proc"
+                    }
+                    .into(),
+                    dest.into(),
+                ]),
+                Kind::Overlay => {
+                    let dir = scratch
+                        .new_overlay_work()
+                        .map_err(|e| super::unavailable(e.to_string()))?;
+                    args.extend([
+                        "--overlay-src".into(),
+                        dest.into(),
+                        "--overlay".into(),
+                        scratch.overlay_upper.clone().into_os_string(),
+                        dir.path().into(),
+                        dest.into(),
+                    ]);
+                    work = Some(dir);
+                }
+            }
+        }
+        Ok(work)
     }
 
     pub(super) fn roots(&self) -> io::Result<Vec<Root>> {

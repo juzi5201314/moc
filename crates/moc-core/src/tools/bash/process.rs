@@ -207,7 +207,11 @@ impl Process {
         if cancel.is_cancelled() {
             return Err(ToolError::permission_changed());
         }
-        let mut child = command.spawn().map_err(|error| {
+        #[cfg(target_os = "linux")]
+        let child = crate::sandbox::linux::Launch::spawn_pipe(command, policy.mode);
+        #[cfg(not(target_os = "linux"))]
+        let child = command.spawn();
+        let mut child = child.map_err(|error| {
             let code = if cfg!(target_os = "linux") && !policy.mode.is_unsandboxed() {
                 "E_SANDBOX_UNAVAILABLE"
             } else {
@@ -442,6 +446,25 @@ fn run_pty(
     cancel: CancellationToken,
     started: tokio::sync::oneshot::Sender<(Option<u32>, ProcessGroup)>,
 ) -> std::io::Result<ProcessExit> {
+    // 先校验环境与挂载。无效的请求不应占用终端，或被宿主 openpty 错误掩盖。
+    #[cfg(target_os = "linux")]
+    let prepared = if policy.mode.is_unsandboxed() {
+        None
+    } else {
+        let wrapped =
+            wrap_command(&shell, &args.command, &cwd, &policy).map_err(std::io::Error::other)?;
+        Some(
+            crate::sandbox::linux::Launch::prepare(
+                wrapped,
+                &cwd,
+                &policy,
+                limits,
+                &args.proxy,
+                args.env.as_ref(),
+            )
+            .map_err(std::io::Error::other)?,
+        )
+    };
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -471,17 +494,7 @@ fn run_pty(
     {
         #[cfg(target_os = "linux")]
         {
-            let wrapped =
-                wrap_command(shell, &args.command, &cwd, &policy).map_err(std::io::Error::other)?;
-            let (mut command, setup) = crate::sandbox::linux::Launch::prepare(
-                wrapped,
-                &cwd,
-                &policy,
-                limits,
-                &args.proxy,
-                args.env.as_ref(),
-            )
-            .map_err(std::io::Error::other)?;
+            let (mut command, setup) = prepared.expect("受限 PTY 已校验启动参数");
             attach_pty(&mut command, pair.master.as_raw_fd())?;
             sandbox = Some(setup);
             let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
@@ -708,6 +721,7 @@ mod unix_tests {
             stdin: None,
             asynchronous: false,
             sandbox_permissions: None,
+            additional_directory: None,
             justification: None,
             force_bash: false,
         }
@@ -737,6 +751,8 @@ mod unix_tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -802,7 +818,7 @@ mod unix_tests {
         .expect("启动 external shell");
         let result = process.completion.await.expect("等待 external shell");
         assert_ne!(result.code(), Some(0));
-        assert!(result.sandbox_denied);
+        assert!(result.denial.is_some());
         assert!(!external.exists(), "沙盒不能写入工作区外");
     }
 
@@ -820,6 +836,8 @@ mod unix_tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -870,6 +888,8 @@ mod unix_tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -917,6 +937,8 @@ mod unix_tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),

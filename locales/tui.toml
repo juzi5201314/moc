@@ -484,6 +484,9 @@ add = { zh = "Add", en = "Add" }
 add_key = { zh = "Add key", en = "Add key" }
 remove = { zh = "Remove", en = "Remove" }
 perm_scope = { zh = "Scope", en = "Scope" }
+perm_reason = { zh = "模型理由", en = "Model reason" }
+perm_previous = { zh = "上次执行", en = "Previous run" }
+perm_access = { zh = "授予范围", en = "Access scope" }
 clear = { zh = "Clear", en = "Clear" }
 edit = { zh = "Edit", en = "Edit" }
 back = { zh = "Back", en = "Back" }
@@ -1493,9 +1496,9 @@ engine_ptc = { zh = "通过脚本批量调用工具，减少来回轮次", en = 
 engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en = "Lets the model manage its working context (experimental)" }
 perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
-perm_workspace = { zh = "可读取本机文件，仅允许修改工作区与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
-perm_workspace_only = { zh = "限制外部读取，保留系统运行路径和已授权的目录", en = "Restricts external reads except runtime paths and authorized directories" }
-perm_landlock = { zh = "轻量写保护；宿主文件可读，共用宿主网络和 HOME", en = "Write protection only; host files readable, shared network and HOME" }
+perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
+perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
+perm_landlock = { zh = "工作区写权限，共用宿主网络与 HOME，无挂载隔离", en = "Workspace write scope, host network and HOME, no mount isolation" }
 perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
 perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 

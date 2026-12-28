@@ -57,7 +57,7 @@ async fn scans_distinguish_missing_roots_from_denied_paths_and_empty_results() {
         "openai_chat",
         "test/gpt-test:off",
         "test/gpt-test:off",
-        "[sandbox]\ndefault_mode='workspace_only'\non_denied='deny'",
+        "[sandbox]\ndefault_mode='workspace_only'\non_denied='deny'\nshare_host_tmp=false",
         all_modes(),
     )
     .await;
@@ -124,7 +124,12 @@ async fn switching_during_a_prompt_keeps_running_bash_and_sandboxes_the_next_cal
         return;
     }
     let upstream = wiremock::MockServer::builder().start().await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[tools.bash]\nshell='sh'").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[sandbox]\nshare_host_tmp=false\n[tools.bash]\nshell='sh'",
+    )
+    .await;
     let gate = h.root.path().join("work/gate");
     assert!(
         std::process::Command::new("mkfifo")
@@ -138,7 +143,7 @@ async fn switching_during_a_prompt_keeps_running_bash_and_sandboxes_the_next_cal
         .write(true)
         .open(gate)
         .unwrap();
-    // Workspace 的 /tmp 与宿主隔离。旧进程在切换完成后才检查该目录。
+    // 显式关闭共享后，旧进程在切换完成时仍应看到宿主 /tmp。
     let marker = tempfile::tempdir_in("/tmp").unwrap();
     let probe = format!(
         "if [ -d '{}' ]; then echo host; else echo isolated; fi",

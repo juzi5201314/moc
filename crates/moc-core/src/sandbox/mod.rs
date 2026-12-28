@@ -15,6 +15,10 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
+mod host;
+mod paths;
+pub(crate) use host::HostPaths;
+pub(crate) use paths::{Directory, ShellGrant, Source};
 mod options;
 pub(crate) mod rules;
 mod scratch;
@@ -64,7 +68,8 @@ fn detect_uncached() -> SandboxSupport {
 }
 
 /// 一次访问的语义。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Access {
     Read,
     Write,
@@ -83,6 +88,7 @@ pub(crate) enum Decision {
 pub(crate) struct SandboxGrants {
     pub read_paths: Vec<PathBuf>,
     pub write_paths: Vec<PathBuf>,
+    pub shell: Vec<ShellGrant>,
     pub commands: Vec<CommandGrant>,
     /// 用户批准过的危险命令豁免规则（精确命令、删除目标/目录或非删除命令前缀）；
     /// 只豁免安全护栏，不提升沙盒模式。
@@ -105,6 +111,14 @@ pub(crate) struct CommandGrant {
 }
 
 impl SandboxGrants {
+    pub(crate) fn grant_shell(&mut self, grant: ShellGrant) {
+        self.shell.retain(|old| {
+            old.directory.path != grant.directory.path || old.directory == grant.directory
+        });
+        if !self.shell.contains(&grant) {
+            self.shell.push(grant);
+        }
+    }
     /// 记录一条路径授权；写入按真实落点保存。
     pub fn grant_path(&mut self, path: &Path, access: Access) {
         let Some(path) = resolve_access_path(path) else {
@@ -121,6 +135,9 @@ impl SandboxGrants {
 
     /// 合并另一份单次调用授权中的路径与命令许可（去重）。
     pub fn merge(&mut self, other: Self) {
+        for grant in other.shell {
+            self.grant_shell(grant);
+        }
         for path in other.read_paths {
             if !self.read_paths.contains(&path) {
                 self.read_paths.push(path);
@@ -200,6 +217,9 @@ pub(crate) struct SandboxPolicy {
     pub network: bool,
     pub on_denied: OnDenied,
     pub overlay_home: bool,
+    pub host: Arc<HostPaths>,
+    pub remembered: Vec<Directory>,
+    pub shell: Vec<ShellGrant>,
     pub allowed_dirs: Vec<AllowedDirRule>,
     pub extra_read: Vec<PathBuf>,
     pub extra_write: Vec<PathBuf>,
@@ -237,7 +257,7 @@ impl SandboxPolicy {
                     .ok_or_else(ToolError::permission_changed)
             })
             .transpose()?;
-        if self.cancelled() {
+        if self.cancelled() || self.shell.iter().any(|grant| !grant.directory.active()) {
             return Err(ToolError::permission_changed());
         }
         Ok(LaunchGuard {
@@ -258,6 +278,9 @@ impl SandboxPolicy {
             network: true,
             on_denied: OnDenied::Ask,
             overlay_home: false,
+            host: Default::default(),
+            remembered: Vec::new(),
+            shell: Vec::new(),
             allowed_dirs: Vec::new(),
             extra_read: Vec::new(),
             extra_write: Vec::new(),
@@ -283,10 +306,24 @@ impl SandboxPolicy {
             mode: mode.sandbox_mode(),
             launch_epoch: None,
             cancel: None,
-            workspace,
+            workspace: resolve_access_path(&workspace).unwrap_or(workspace),
             network: config.network,
             on_denied: config.on_denied,
             overlay_home: config.overlay_home,
+            host: config.host.clone(),
+            remembered: config
+                .allowed_read_dirs
+                .iter()
+                .filter(|dir| dir.active())
+                .cloned()
+                .collect(),
+            shell: session
+                .shell
+                .iter()
+                .chain(&call.shell)
+                .filter(|g| g.directory.active())
+                .cloned()
+                .collect(),
             allowed_dirs: config.allowed_dirs.clone(),
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
@@ -320,84 +357,12 @@ impl SandboxPolicy {
         }
     }
 
-    /// 判定路径访问；`path` 应是已解析或待解析的真实路径。
-    pub(crate) fn check(&self, path: &Path, access: Access) -> Decision {
-        if self.mode == SessionPermission::Full {
-            return Decision::Allow;
-        }
-        let Some(path) = resolve_access_path(path) else {
-            return self.outside_decision();
-        };
-        let denied = match access {
-            Access::Read => &self.deny_read,
-            Access::Write => &self.deny_write,
-        };
-        if denied.iter().any(|root| within_root(&path, root)) {
-            return Decision::Deny;
-        }
-        if access == Access::Write {
-            let allowed = self.write_roots().any(|root| within_root(&path, root))
-                || self
-                    .allowed_dirs
-                    .iter()
-                    .any(|rule| rule.matches_sandbox_path(&path));
-            return if allowed {
-                Decision::Allow
-            } else {
-                self.outside_decision()
-            };
-        }
-        if matches!(
-            self.mode,
-            SessionPermission::Workspace | SessionPermission::Landlock
-        ) {
-            return Decision::Allow;
-        }
-        let allowed = self.read_roots().any(|root| within_root(&path, root))
-            || self
-                .allowed_dirs
-                .iter()
-                .any(|rule| rule.matches_sandbox_path(&path));
-        if allowed {
-            Decision::Allow
-        } else {
-            self.outside_decision()
-        }
-    }
-
     fn outside_decision(&self) -> Decision {
         if self.on_denied == OnDenied::Ask {
             Decision::Ask
         } else {
             Decision::Deny
         }
-    }
-
-    fn write_roots(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.workspace.as_path())
-            .chain(self.extra_write.iter().map(PathBuf::as_path))
-            .chain(self.grant_write.iter().map(PathBuf::as_path))
-            .chain(self.scratch_roots())
-    }
-
-    fn read_roots(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.workspace.as_path())
-            .chain(self.extra_read.iter().map(PathBuf::as_path))
-            .chain(self.extra_write.iter().map(PathBuf::as_path))
-            .chain(self.grant_read.iter().map(PathBuf::as_path))
-            .chain(self.grant_write.iter().map(PathBuf::as_path))
-            .chain(self.scratch_roots())
-            .chain(runtime_read_roots().iter().copied().map(Path::new))
-    }
-
-    fn scratch_roots(&self) -> impl Iterator<Item = &Path> {
-        self.scratch.iter().flat_map(|scratch| {
-            [
-                scratch.tmp.as_path(),
-                scratch.var_tmp.as_path(),
-                scratch.home.as_path(),
-            ]
-        })
     }
 }
 
@@ -449,17 +414,15 @@ pub(crate) fn runtime_read_roots() -> &'static [&'static str] {
 }
 
 /// 从 stderr 尾部识别沙盒拒绝；只用于给模型追加提示，不改变退出码。
-pub(crate) fn denial_in(text: &str) -> bool {
+pub(crate) fn denial_marker(text: &str) -> Option<&'static str> {
     const MARKERS: &[&str] = &[
         "read-only file system",
         "operation not permitted",
         "permission denied",
         "network is unreachable",
-        "temporary failure in name resolution",
-        "could not resolve host",
     ];
     let text = text.to_ascii_lowercase();
-    MARKERS.iter().any(|marker| text.contains(marker))
+    MARKERS.iter().copied().find(|marker| text.contains(marker))
 }
 
 /// runner 包装后的命令；`Process` 持有 scratch/workdir，保证后台任务期间目录不消失。
@@ -469,6 +432,8 @@ pub(crate) struct WrappedCommand {
     /// 仅 Linux 工作区将 Shell 参数与挂载选项分开，二者绝不拼接后再解析。
     #[cfg(target_os = "linux")]
     pub target: Vec<OsString>,
+    #[cfg(target_os = "linux")]
+    tree: linux::Tree,
     pub envs: Vec<(OsString, OsString)>,
     pub scratch: Option<Arc<SandboxScratch>>,
     pub overlay_work: Option<TempDir>,
@@ -488,6 +453,8 @@ pub(crate) fn wrap_command(
             args,
             #[cfg(target_os = "linux")]
             target: Vec::new(),
+            #[cfg(target_os = "linux")]
+            tree: Default::default(),
             envs: Vec::new(),
             scratch: None,
             overlay_work: None,
@@ -524,6 +491,8 @@ mod tests {
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),

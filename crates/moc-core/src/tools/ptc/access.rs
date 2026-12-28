@@ -18,20 +18,34 @@ struct ReadScope {
     roots: Vec<PathBuf>,
     allowed_dirs: Vec<String>,
     denied: Vec<PathBuf>,
+    #[serde(default)]
+    shell: bool,
+    #[serde(default)]
+    identities: Vec<crate::sandbox::Directory>,
 }
 
 impl ReadScope {
-    fn capture(policy: SandboxPolicy) -> Self {
+    fn capture(policy: SandboxPolicy, shell: bool) -> Self {
+        let mut roots = policy
+            .roots(shell)
+            .into_iter()
+            .map(|r| r.path.to_owned())
+            .collect::<Vec<_>>();
+        if !shell {
+            roots.extend(policy.grant_read.iter().chain(&policy.grant_write).cloned());
+        }
+        let identities = policy
+            .remembered
+            .iter()
+            .chain(policy.shell.iter().filter(|_| shell).map(|g| &g.directory))
+            .cloned()
+            .collect();
         Self {
             mode: policy.mode,
             workspace: policy.workspace,
-            roots: policy
-                .extra_read
-                .into_iter()
-                .chain(policy.extra_write)
-                .chain(policy.grant_read)
-                .chain(policy.grant_write)
-                .collect(),
+            roots,
+            shell,
+            identities,
             allowed_dirs: policy
                 .allowed_dirs
                 .iter()
@@ -44,14 +58,14 @@ impl ReadScope {
     fn still_readable(&self, current: &SandboxPolicy) -> bool {
         current.mode.covers(self.mode)
             && self.workspace == current.workspace
+            && self.identities.iter().all(|identity| identity.active())
             && current
                 .deny_read
                 .iter()
                 .all(|path| self.denied.contains(path))
-            && self
-                .roots
-                .iter()
-                .all(|path| current.check(path, Access::Read) == Decision::Allow)
+            && self.roots.iter().all(|path| {
+                current.path_decision(path, Access::Read, self.shell) == Decision::Allow
+            })
             && self
                 .allowed_dirs
                 .iter()
@@ -64,10 +78,10 @@ impl ReadScope {
 fn replay_does_not_cross_incomparable_sandboxes() {
     let mut policy = SandboxPolicy::full(PathBuf::from("/work"));
     policy.mode = SessionPermission::Workspace;
-    let scope = ReadScope::capture(policy.clone());
+    let scope = ReadScope::capture(policy.clone(), true);
     policy.mode = SessionPermission::Landlock;
     assert!(!scope.still_readable(&policy));
-    assert!(ReadScope::capture(policy.clone()).still_readable(&policy));
+    assert!(ReadScope::capture(policy.clone(), true).still_readable(&policy));
 }
 
 /// 只在转发或改参时另存实际调用；记录不是授权，不能装回当前会话。
@@ -95,7 +109,7 @@ impl ReplayAccess {
             })
             .flatten();
         let scope = (file.is_none() && !ctx.permission.is_unsandboxed())
-            .then(|| ReadScope::capture(ctx.sandbox_policy()));
+            .then(|| ReadScope::capture(ctx.sandbox_policy(), name == "bash"));
         Self {
             effective,
             file,

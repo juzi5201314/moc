@@ -2,7 +2,6 @@
 use super::{
     SandboxPolicy, SessionPermission as Mode, WrappedCommand,
     handshake::{Control, ENTRY, MOUNT, Request},
-    mounts::Tree,
     rules::{Identity, Policy},
     unavailable,
 };
@@ -223,8 +222,16 @@ impl Launch {
                 mounted,
                 policy: Policy {
                     abi: policy.landlock_abi,
-                    sockets: policy.mode == Mode::WorkspaceOnly || !policy.network,
-                    roots: Tree::new(policy).roots().map_err(io_error)?,
+                    profile: moc_shared::sandbox::LandlockProfile::for_mode(
+                        policy.mode,
+                        policy.network,
+                        policy.landlock_abi,
+                    ),
+                    host_pts: (policy.mode == Mode::WorkspaceOnly)
+                        .then(|| Identity::of(&super::rules::open(Path::new("/dev/pts"))?))
+                        .transpose()
+                        .map_err(io_error)?,
+                    roots: wrapped.tree.roots().map_err(io_error)?,
                 },
                 argv: tail.into_iter().map(OsString::into_vec).collect(),
                 env: env
@@ -295,6 +302,45 @@ impl Launch {
         ))
     }
 
+    /// bwrap 的 --die-with-parent 绑定创建它的 Linux 线程，而不是整个 moc 进程。
+    /// 管道启动任务会立即归还 Tokio 阻塞线程，空闲回收时会误杀仍在运行的命令。
+    /// 仅把 spawn 交给常驻线程；握手和等待退出仍各自并行，PTY 本身就等到命令结束。
+    pub(crate) fn spawn_pipe(
+        mut command: tokio::process::Command,
+        mode: Mode,
+    ) -> io::Result<tokio::process::Child> {
+        use std::sync::{LazyLock, mpsc};
+        use tokio::{process::Child, runtime::Handle};
+
+        if !matches!(mode, Mode::Workspace | Mode::WorkspaceOnly) {
+            return command.spawn();
+        }
+        type Spawn = (
+            Handle,
+            tokio::process::Command,
+            mpsc::SyncSender<io::Result<Child>>,
+        );
+        static PARENT: LazyLock<io::Result<mpsc::SyncSender<Spawn>>> = LazyLock::new(|| {
+            let (send, requests) = mpsc::sync_channel::<Spawn>(0);
+            std::thread::Builder::new()
+                .name("moc-bwrap".into())
+                .spawn(move || {
+                    for (runtime, mut command, reply) in requests {
+                        let _enter = runtime.enter();
+                        let _ = reply.send(command.spawn());
+                    }
+                })?;
+            Ok(send)
+        });
+        let (reply, result) = mpsc::sync_channel(1);
+        PARENT
+            .as_ref()
+            .map_err(io::Error::other)?
+            .send((Handle::current(), command, reply))
+            .map_err(|_| io::Error::other("bwrap 启动线程已退出"))?;
+        result.recv().map_err(io::Error::other)?
+    }
+
     pub(crate) fn confirm(
         &mut self,
         policy: &SandboxPolicy,
@@ -306,4 +352,33 @@ impl Launch {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn workspace_pipe_survives_launch_thread_exit() {
+    // 不要求测试环境允许嵌套命名空间，直接模拟 bwrap --die-with-parent。
+    let runtime = tokio::runtime::Handle::current();
+    let mut child = std::thread::spawn(move || {
+        let _enter = runtime.enter();
+        let mut command = tokio::process::Command::new("/bin/cat");
+        command
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        // fork 后只安装父线程退出信号，不分配内存。
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Launch::spawn_pipe(command, Mode::Workspace).unwrap()
+    })
+    .join()
+    .unwrap();
+    // 启动线程已经退出。此时 wait 关闭 stdin，cat 应正常读到 EOF，而不是收到 SIGKILL。
+    let status = child.wait().await.unwrap();
+    assert!(status.success(), "{status}");
 }

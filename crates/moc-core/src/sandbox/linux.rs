@@ -7,6 +7,7 @@ mod rules;
 
 pub(crate) use launch::Launch;
 pub use launch::register_launcher;
+pub(super) use mounts::Tree;
 pub(crate) use probe::support;
 
 /// 系统包装器只从宿主绝对搜索路径中解析；不使用项目目录或工具提交的环境。
@@ -24,6 +25,18 @@ pub(crate) fn host_program(name: &str) -> Option<std::path::PathBuf> {
 
 pub(crate) fn probe_program(command: std::process::Command) -> Result<Vec<u8>, String> {
     probe::output(command, None)
+}
+
+#[cfg(test)]
+pub(in crate::sandbox) fn test_output(
+    policy: &SandboxPolicy,
+    argv: Vec<OsString>,
+) -> Result<Vec<u8>, String> {
+    let cwd = &policy.workspace;
+    let wrapped = wrap_argv(argv, cwd, policy).map_err(|e| e.to_string())?;
+    let (cmd, launch) = Launch::prepare(wrapped, cwd, policy, None, &Default::default(), None)
+        .map_err(|e| e.to_string())?;
+    probe::output(cmd, Some((launch, policy)))
 }
 
 #[cfg(test)]
@@ -108,7 +121,7 @@ use std::sync::Arc;
 use moc_protocol::SessionPermission;
 
 use super::{
-    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, WrappedCommand, is_within,
+    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, WrappedCommand,
     runtime_read_roots,
 };
 use crate::config::{OnDenied, ResolvedSandboxConfig};
@@ -153,6 +166,8 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
+        host: Default::default(),
+        allowed_read_dirs: Vec::new(),
         allowed_dirs: Vec::new(),
         allowed_commands: Vec::new(),
         extra_read_paths: Vec::new(),
@@ -181,6 +196,7 @@ pub(crate) fn wrap_argv(
     policy: &SandboxPolicy,
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
+    policy.prepare_paths()?;
     if policy.mode == SessionPermission::Landlock {
         if !policy.network
             || !policy.deny_read.is_empty()
@@ -193,19 +209,12 @@ pub(crate) fn wrap_argv(
         let program = tail
             .next()
             .ok_or_else(|| unavailable("missing executable"))?;
-        let mut envs: Vec<(OsString, OsString)> = ["TMPDIR", "TMP", "TEMP"]
-            .into_iter()
-            .map(|name| (name.into(), scratch.tmp.as_os_str().to_owned()))
-            .collect();
-        envs.push((
-            "XDG_CACHE_HOME".into(),
-            scratch.tmp.join("cache").into_os_string(),
-        ));
         return Ok(WrappedCommand {
             program,
             args: tail.collect(),
             target: Vec::new(),
-            envs,
+            tree: Tree::new(policy),
+            envs: scratch.target_env(policy),
             scratch: Some(scratch),
             overlay_work: None,
         });
@@ -229,83 +238,10 @@ pub(crate) fn wrap_argv(
         args.push("--unshare-net".into());
     }
 
-    let mut envs = vec![
-        (OsString::from("TMPDIR"), OsString::from("/tmp")),
-        (OsString::from("TMP"), OsString::from("/tmp")),
-        (OsString::from("TEMP"), OsString::from("/tmp")),
-        (
-            OsString::from("XDG_CACHE_HOME"),
-            OsString::from("/tmp/cache"),
-        ),
-    ];
-    let mut overlay_work = None;
-
-    match policy.mode {
-        SessionPermission::Workspace => {
-            push_bind(&mut args, "--ro-bind", Path::new("/"), Path::new("/"));
-            push_bind(&mut args, "--bind", &scratch.tmp, Path::new("/tmp"));
-            push_bind(&mut args, "--bind", &scratch.var_tmp, Path::new("/var/tmp"));
-            if let Some(home) = mounts::overlay_home(policy) {
-                let work = scratch
-                    .new_overlay_work()
-                    .map_err(|e| unavailable(format!("cannot create overlay workdir: {e}")))?;
-                args.extend([
-                    "--overlay-src".into(),
-                    home.clone().into_os_string(),
-                    "--overlay".into(),
-                    scratch.overlay_upper.clone().into_os_string(),
-                    work.path().as_os_str().to_owned(),
-                    home.into_os_string(),
-                ]);
-                overlay_work = Some(work);
-            }
-        }
-        SessionPermission::WorkspaceOnly => {
-            for root in runtime_read_roots() {
-                let path = Path::new(root);
-                let source = match path.canonicalize() {
-                    Ok(source) => source,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(unavailable(format!("{}: {e}", path.display()))),
-                };
-                // 合并 /usr 的系统必须保留别名关系，否则同一文件会从第二个挂载点绕过遮罩。
-                if source != path && runtime_read_roots().iter().any(|p| source.starts_with(p)) {
-                    args.extend(["--symlink".into(), source.into_os_string(), path.into()]);
-                } else {
-                    push_bind(&mut args, "--ro-bind", &source, path);
-                }
-            }
-            push_bind(&mut args, "--bind", &scratch.tmp, Path::new("/tmp"));
-            push_bind(&mut args, "--bind", &scratch.var_tmp, Path::new("/var/tmp"));
-            push_bind(&mut args, "--bind", &scratch.home, Path::new("/tmp/home"));
-            envs.push((OsString::from("HOME"), OsString::from("/tmp/home")));
-        }
-        SessionPermission::Full | SessionPermission::Yolo | SessionPermission::Landlock => {
-            unreachable!("无沙盒命令由 wrap_command 直接处理")
-        }
-    }
-
-    for path in &policy.extra_read {
-        if !is_within(path, &policy.workspace) {
-            push_bind(&mut args, "--ro-bind", path, path);
-        }
-    }
-    for path in &policy.extra_write {
-        if !is_within(path, &policy.workspace) {
-            push_bind(&mut args, "--bind", path, path);
-        }
-    }
-    for rule in &policy.allowed_dirs {
-        if let Some(path) = rule.existing_mount_path()
-            && !is_within(path, &policy.workspace)
-        {
-            push_bind(&mut args, "--bind", path, path);
-        }
-    }
-    // workspace 最后绑定，保证它不会被祖先目录的 extra 规则降级为只读。
-    push_bind(&mut args, "--bind", &policy.workspace, &policy.workspace);
-    push_args(&mut args, &["--dev", "/dev", "--proc", "/proc"]);
-    push_deny_masks(&mut args, policy)?;
+    let envs = scratch.target_env(policy);
+    let tree = mounts::Tree::new(policy);
+    let overlay_work = tree.append_args(policy, &mut args)?;
+    push_deny_masks(&mut args, policy, &tree)?;
     args.push("--chdir".into());
     args.push(cwd.as_os_str().to_owned());
 
@@ -313,6 +249,7 @@ pub(crate) fn wrap_argv(
         program: OsString::from("bwrap"),
         args,
         target: tail,
+        tree,
         envs,
         scratch: Some(scratch),
         overlay_work,
@@ -329,12 +266,13 @@ fn push_bind(args: &mut Vec<OsString>, flag: &str, source: &Path, destination: &
     args.push(destination.as_os_str().to_owned());
 }
 
-fn push_deny_masks(args: &mut Vec<OsString>, policy: &SandboxPolicy) -> Result<(), ToolError> {
+fn push_deny_masks(
+    args: &mut Vec<OsString>,
+    policy: &SandboxPolicy,
+    tree: &mounts::Tree,
+) -> Result<(), ToolError> {
     let scratch = policy.scratch()?;
-    for mask in mounts::Tree::new(policy)
-        .masks(policy)
-        .map_err(unavailable)?
-    {
+    for mask in tree.masks(policy).map_err(unavailable)? {
         match mask {
             mounts::Mask::Directory(path) => args.extend([
                 "--tmpfs".into(),
@@ -380,6 +318,13 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.iter().any(|arg| arg == "--die-with-parent"));
+        assert!(
+            wrapped
+                .envs
+                .iter()
+                .any(|(key, value)| key == "XDG_RUNTIME_DIR" && value == "/tmp/runtime")
+        );
         assert!(args.windows(3).any(|w| w == ["--bind", "/work", "/work"]));
         assert!(!args.iter().any(|arg| arg == "--unshare-net"));
     }
@@ -399,16 +344,18 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(!args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        let scratch = wrapped.scratch.as_ref().unwrap();
         assert!(
             args.windows(3)
-                .any(|w| w[0] == "--bind" && w[2] == "/tmp/home")
+                .any(|w| w[0] == "--bind" && Path::new(&w[2]) == scratch.home)
         );
         assert!(
             wrapped
                 .envs
                 .iter()
-                .any(|(key, value)| key == "HOME" && value == "/tmp/home")
+                .any(|(key, value)| key == "HOME" && Path::new(value) == scratch.home)
         );
+        assert!(!args.iter().any(|arg| arg == "/tmp/home"));
     }
 
     #[test]

@@ -302,6 +302,20 @@ fn build_view(
                 crate::sandbox::option(&support, mode, cwd, &config, limits).available
             })
         });
+        if let Some(field) = fields
+            .iter_mut()
+            .find(|f| f.path.as_slice() == ["sandbox", "allowed_read_dirs"])
+        {
+            for entry in config.allowed_read_dirs.iter().filter(|d| !d.active()) {
+                field.description.push_str(&format!(
+                    " {}",
+                    t!(
+                        "core.sandbox.inactive",
+                        path = entry.path.display().to_string()
+                    )
+                ));
+            }
+        }
     }
     if scope == ConfigScope::Project {
         fields.retain(|field| !field.path.first().is_some_and(|key| key == "network"));

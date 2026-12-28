@@ -994,8 +994,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
     assert_eq!(evaluate(fig1, &ctx_allowed).unwrap(), GuardVerdict::Allow);
 
     // 正则目录规则绝不静默放行随机名未确定的 mktemp 子目录
-    let allowed_regex =
-        crate::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
+    let allowed_regex = crate::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
     let ctx_regex = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/home/soeur/project/moc"),
@@ -2722,7 +2721,6 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
         "rm -rf /tmp/unrelated",
         "chmod -R 777 /etc",
         "echo x > /etc/passwd",
-        "find / -delete",
     ] {
         assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow, "{cmd}");
         assert!(
@@ -2730,12 +2728,30 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
             "{cmd}"
         );
     }
-    for cmd in ["rm -rf /", "rm -rf ~"] {
-        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow);
+    for cmd in ["rm -rf /", "rm -rf ~", "find / -delete"] {
+        assert!(
+            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session),
+            "{cmd}"
+        );
         assert!(
             matches!(evaluate(cmd, &full).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session)
         );
     }
+    let roots = crate::rules::parse_allowed_dirs(&["/tmp".to_owned()]).unwrap();
+    let shared = GuardContext {
+        allowed_dirs: &roots,
+        ..ctx
+    };
+    for cmd in ["rm -rf /tmp/*", "find /tmp -delete"] {
+        assert!(
+            matches!(evaluate(cmd, &shared).unwrap(), GuardVerdict::Confirm(_)),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        evaluate("rm -rf /tmp/moc-dist", &shared).unwrap(),
+        GuardVerdict::Allow
+    );
     let trap = r#"rm -rf "$dir/""#;
     assert_eq!(evaluate(trap, &ctx).unwrap(), GuardVerdict::Allow);
     assert!(matches!(

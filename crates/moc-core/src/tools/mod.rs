@@ -360,11 +360,11 @@ impl ToolCtx {
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
         policy.launch_policy = self.launch_policy();
-        if self.permission == moc_protocol::SessionPermission::Landlock
-            || self
-                .sandbox_support
-                .hardened_modes
-                .contains(&self.permission)
+        if self
+            .sandbox_support
+            .profile(self.permission, policy.network)
+            != Default::default()
+            || self.permission == moc_protocol::SessionPermission::Landlock
         {
             policy.landlock_abi = self.sandbox_support.landlock_abi;
         }
@@ -684,7 +684,13 @@ impl ToolScope {
             if self.evidence_reviewer {
                 definition.description = Some("Run a foreground evidence probe. Do not change files or services; prefer native read tools. No background jobs or interactive approvals.".into());
                 if let Some(properties) = definition.parameters["properties"].as_object_mut() {
-                    for key in ["async", "lifecycle", "sandbox_permissions", "justification"] {
+                    for key in [
+                        "async",
+                        "lifecycle",
+                        "sandbox_permissions",
+                        "additional_directory",
+                        "justification",
+                    ] {
                         properties.remove(key);
                     }
                 }

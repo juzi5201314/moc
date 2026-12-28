@@ -17,6 +17,7 @@ async fn start(
             ("EMPTY", ""),
             ("ARG", "--bind=a=b"),
             ("TMPDIR", "/invalid"),
+            ("XDG_RUNTIME_DIR", "/invalid"),
             ("BASH_ENV", "/invalid"),
             ("ENV", "/invalid"),
         ]
@@ -50,7 +51,8 @@ async fn kernel_launch_pipe_and_pty() {
     if abi >= 3 {
         assert!(support.supports(Mode::Landlock), "{support:?}");
     }
-    let parent = tempfile::tempdir().unwrap();
+    let outside = crate::sandbox::SandboxScratch::new().unwrap();
+    let parent = tempfile::tempdir_in(outside.root()).unwrap();
     let root = parent.path();
     let cwd = root.join("workspace");
     fs::create_dir(&cwd).unwrap();
@@ -59,7 +61,7 @@ async fn kernel_launch_pipe_and_pty() {
     std::os::unix::fs::symlink(&external, cwd.join("link")).unwrap();
     for &mode in support.modes.iter().filter(|mode| !mode.is_unsandboxed()) {
         let mut levels = vec![if mode == Mode::Landlock { abi } else { 0 }];
-        if support.hardened_modes.contains(&mode) {
+        if mode != Mode::Landlock && support.profile(mode, true) != Default::default() {
             levels.push(abi);
         }
         for level in levels {
@@ -76,7 +78,11 @@ async fn kernel_launch_pipe_and_pty() {
 {terminal}
 test "$EMPTY" = "" && test "$ARG" = --bind=a=b || exit 50
 test "$TMPDIR" != /invalid && test -z "$BASH_ENV$ENV" || exit 51
-printf ok > "$TMPDIR/test-write"
+tmpfile=$(mktemp "$TMPDIR/moc-kernel-XXXXXX")
+printf ok > "$tmpfile" && rm "$tmpfile"
+test "$XDG_RUNTIME_DIR" != /invalid && test -d "$XDG_RUNTIME_DIR" || exit 55
+mkdir "$XDG_RUNTIME_DIR/pnpm-store-operation-locks"
+: > "$XDG_RUNTIME_DIR/pnpm-store-operation-locks/all-stores.lock"
 /bin/sh -c 'printf ok > marker'
 if /bin/sh -c 'printf nope > link'; then exit 52; fi
 if /usr/bin/truncate -s 0 link; then exit 53; fi
@@ -85,6 +91,7 @@ exit 125"#,
                     root.display()
                 );
                 let mut run = policy(mode, &cwd);
+                run.host = std::sync::Arc::new(crate::sandbox::HostPaths::discover(true, false));
                 run.extra_read.push(root.to_owned());
                 let process = start(&cwd, run, pty, &script, level)
                     .await
@@ -138,7 +145,7 @@ async fn kernel_launch_socket_scope_and_mounts() {
     let secret = cwd.join("secret");
     fs::write(&secret, "private").unwrap();
     for &mode in &support.modes {
-        if mode != Mode::Landlock && !support.hardened_modes.contains(&mode) {
+        if support.profile(mode, true) == Default::default() {
             continue;
         }
         for offline in [false, true] {
@@ -149,7 +156,15 @@ async fn kernel_launch_socket_scope_and_mounts() {
             run.network = !offline;
             let strict = mode == Mode::WorkspaceOnly || offline;
             let script = format!(
-                r#"/usr/bin/python3 -c 'import socket as s
+                r#"/usr/bin/python3 -c 'import socket as s, os, tempfile
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    a=tmp+"/a"; b=tmp+"/b"; os.mkdir(a); os.mkdir(b)
+    open(a+"/source","w").close()
+    os.rename(a+"/source", b+"/moved")
+    os.link(b+"/moved", a+"/linked")
+    assert os.path.samefile(b+"/moved", a+"/linked")
+if {mounted}:
+    master,slave=os.openpty(); os.close(master); os.close(slave)
 new=lambda:s.socket(s.AF_UNIX)
 def reachable(address):
     with new() as client: return client.connect_ex(address)==0
@@ -159,6 +174,11 @@ with new() as server:
     server.bind("\0{name}-inner")
     server.listen()
     assert reachable("\0{name}-inner")'"#,
+                mounted = if mode == Mode::Landlock {
+                    "False"
+                } else {
+                    "True"
+                },
                 abstract_ok = if strict { "False" } else { "True" },
                 path_ok = if strict && support.landlock_abi >= 9 {
                     "False"

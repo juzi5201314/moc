@@ -35,7 +35,7 @@ impl CoreInner {
                 .project_configs
                 .read()
                 .get(cwd)
-                .is_some_and(|config| config.policy != snapshot)
+                .is_some_and(|config| !config.policy.same_settings(&snapshot))
         {
             return Err(changed());
         }
@@ -164,7 +164,7 @@ impl CoreInner {
         mode: Mode,
     ) -> Result<(), CoreError> {
         let view = self.view(&config.cwd)?;
-        if config.policy != view.snapshot {
+        if !config.policy.same_settings(&view.snapshot) {
             return Err(changed());
         }
         if !id.starts_with(crate::ids::REVIEW_PREFIX) {
@@ -207,9 +207,21 @@ impl std::fmt::Debug for LaunchPolicy {
 }
 
 impl LaunchPolicy {
+    pub(crate) fn version(&self) -> String {
+        self.config.policy.version(self.generation)
+    }
     pub(crate) fn capture(ctx: &crate::tools::ToolCtx) -> Result<Arc<Self>, CoreError> {
         let generation = *ctx.core.policy_epoch.read();
-        let config = ctx.core.project_config(&ctx.cwd)?;
+        let mut config = ctx.core.project_config(&ctx.cwd)?;
+        let view = ctx.core.view(&ctx.cwd)?;
+        if generation != view.generation || !config.policy.same_settings(&view.snapshot) {
+            return Err(changed());
+        }
+        if config.policy != view.snapshot {
+            let current = Arc::make_mut(&mut config);
+            current.policy = view.snapshot;
+            current.sandbox = view.sandbox;
+        }
         let check = Arc::new(Self {
             core: ctx.core.clone(),
             config,
@@ -228,7 +240,7 @@ impl LaunchPolicy {
         ctx: &crate::tools::ToolCtx,
         scope: moc_protocol::ConfigScope,
         field: &str,
-        rule: &str,
+        rule: crate::config::policy::Approval,
     ) -> Result<Arc<Self>, CoreError> {
         let updated = Self::capture(ctx)?;
         if updated.generation != self.generation + 1

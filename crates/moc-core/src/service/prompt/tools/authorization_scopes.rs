@@ -27,7 +27,7 @@ const MAX_LABEL_TOKEN_CHARS: usize = 34;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PersistAction {
     pub scope: ConfigScope,
-    /// `[sandbox]` 下的数组字段名：`allowed_dirs` 或 `allowed_commands`。
+    /// `[sandbox]` 下持久化授权对应的数组字段。
     pub field: &'static str,
     pub rule: String,
 }
@@ -103,6 +103,30 @@ fn push_dir_persist_pair<G: Clone>(
             }),
         });
     }
+}
+/// 仅提供所请求的目录，不生成祖先或命令前缀。
+pub(super) fn shell_directory_scopes(path: &str, read: bool) -> Vec<PlannedScope<()>> {
+    let target = Some(PermissionSpanTarget::Path);
+    let highlight = Some(to_span((0, path.chars().count())));
+    let mut out = vec![PlannedScope {
+        scope: session_scope(
+            "allow_session".into(),
+            t!("protocol.perm.allow_path").into_owned(),
+            Some(path.to_owned()),
+            target,
+            highlight,
+            None,
+        ),
+        grant: (),
+        persist: None,
+    }];
+    push_dir_persist_pair(&mut out, "allow_session", path, target, highlight, ());
+    if read {
+        for action in out.iter_mut().filter_map(|item| item.persist.as_mut()) {
+            action.field = "allowed_read_dirs";
+        }
+    }
+    out
 }
 
 fn push_command_persist_pair<G: Clone>(
@@ -852,6 +876,24 @@ mod tests {
     use crate::tools::bash::guard::{GuardContext, GuardVerdict, evaluate};
 
     use super::*;
+
+    #[test]
+    fn shell_scopes_persist_only_the_requested_directory_and_access() {
+        for (read, field) in [(true, "allowed_read_dirs"), (false, "allowed_dirs")] {
+            let options = shell_directory_scopes("/work/cache", read);
+            assert_eq!(options.len(), 3);
+            assert!(options[0].persist.is_none());
+            for (option, scope) in options[1..]
+                .iter()
+                .zip([ConfigScope::Project, ConfigScope::Global])
+            {
+                let persist = option.persist.as_ref().unwrap();
+                assert_eq!(persist.scope, scope);
+                assert_eq!(persist.field, field);
+                assert_eq!(persist.rule, "/work/cache");
+            }
+        }
+    }
 
     fn slice_span(text: &str, span: Option<PermissionTextSpan>) -> Option<&str> {
         let span = span?;

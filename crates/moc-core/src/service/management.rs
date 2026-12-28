@@ -799,12 +799,12 @@ pub(crate) async fn persist_sandbox_rule(
     scope: ConfigScope,
     cwd: &Path,
     field: &'static str,
-    rule: &str,
+    rule: impl Into<crate::config::policy::Approval>,
 ) -> Result<(), CoreError> {
     let _write = inner.config_write.lock().await;
     let source = Arc::clone(inner);
     let cwd_buf = cwd.to_path_buf();
-    let rule = rule.to_owned();
+    let rule = rule.into();
     let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
             if scope == ConfigScope::Project
@@ -820,7 +820,7 @@ pub(crate) async fn persist_sandbox_rule(
             } else {
                 serde_json::json!({})
             };
-            let existing: Vec<String> = doc
+            let existing = doc
                 .get("sandbox")
                 .and_then(|s| s.get(field))
                 .and_then(|v| v.as_array())
@@ -833,16 +833,30 @@ pub(crate) async fn persist_sandbox_rule(
                         .and_then(|s| s.get(field))
                         .and_then(|v| v.as_array())
                 })
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
             let mut next = existing;
-            if !next.iter().any(|item| item == &rule) {
-                next.push(rule);
+            match rule {
+                crate::config::policy::Approval::Read(dir) => {
+                    if field != "allowed_read_dirs" || !dir.active() {
+                        return Err(crate::config::policy::changed());
+                    }
+                    next.retain(|value| {
+                        value.get("path").and_then(serde_json::Value::as_str) != dir.path.to_str()
+                    });
+                    next.push(
+                        serde_json::to_value(dir).map_err(|e| CoreError::Config(e.to_string()))?,
+                    );
+                }
+                crate::config::policy::Approval::Text(text) => {
+                    if !matches!(field, "allowed_dirs" | "allowed_commands") {
+                        return Err(crate::config::policy::changed());
+                    }
+                    let value = serde_json::Value::String(text);
+                    if !next.contains(&value) {
+                        next.push(value);
+                    }
+                }
             }
             let root = doc.as_object_mut().expect("doc 为 JSON 对象");
             let sandbox = root
@@ -854,12 +868,7 @@ pub(crate) async fn persist_sandbox_rule(
             sandbox
                 .as_object_mut()
                 .expect("sandbox 为 JSON 对象")
-                .insert(
-                    field.to_owned(),
-                    serde_json::Value::Array(
-                        next.into_iter().map(serde_json::Value::String).collect(),
-                    ),
-                );
+                .insert(field.to_owned(), serde_json::Value::Array(next));
             editor::save(
                 source.settings_source(),
                 scope,
@@ -1267,6 +1276,105 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), "[unreadable");
         core.shutdown().await;
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remembered_read_directories_expire_without_blocking_config() {
+        use crate::sandbox::{Access, Decision, Directory, SandboxPolicy};
+        for scope in [ConfigScope::Project, ConfigScope::Global] {
+            let root = tempfile::tempdir().unwrap();
+            let boot = CoreConfig {
+                home: root.path().join("home"),
+                cwd: root.path().join("work"),
+                session_dir: Some(root.path().join("sessions")),
+                ..Default::default()
+            };
+            let dir = root.path().join("external");
+            let moved = root.path().join("saved");
+            let other = root.path().join("other");
+            for path in [&boot.home, &boot.cwd, &dir, &other] {
+                std::fs::create_dir_all(path).unwrap();
+            }
+            std::fs::write(
+                boot.home.join("config.toml"),
+                "[sandbox]\nshare_host_tmp=false\nshare_tool_paths=false",
+            )
+            .unwrap();
+            let open = || {
+                Core::new_with_sandbox_support(
+                    boot.clone(),
+                    crate::sandbox::SandboxSupport::full_only(),
+                )
+                .unwrap()
+            };
+            let core = open();
+            let before = core.inner.project_config(&boot.cwd).unwrap();
+            let record = Directory::capture(&dir).unwrap();
+            let rule = crate::config::policy::Approval::Read(record.clone());
+            persist_sandbox_rule(
+                &core.inner,
+                scope,
+                &boot.cwd,
+                "allowed_read_dirs",
+                rule.clone(),
+            )
+            .await
+            .unwrap();
+            let after = core.inner.project_config(&boot.cwd).unwrap();
+            assert!(
+                before
+                    .policy
+                    .approved_change(&after.policy, scope, "allowed_read_dirs", rule)
+            );
+            let check = |config: &crate::config::ResolvedSandboxConfig, expected| {
+                let policy = SandboxPolicy::new(
+                    moc_protocol::SessionPermission::WorkspaceOnly,
+                    boot.cwd.clone(),
+                    config,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                );
+                for shell in [false, true] {
+                    assert_eq!(policy.path_decision(&dir, Access::Read, shell), expected);
+                    assert_eq!(
+                        policy.path_decision(&dir, Access::Write, shell),
+                        Decision::Ask
+                    );
+                }
+            };
+            check(&after.sandbox, Decision::Allow);
+            assert_eq!(
+                core.inner
+                    .project_config(&other)
+                    .unwrap()
+                    .sandbox
+                    .allowed_read_dirs
+                    .contains(&record),
+                scope == ConfigScope::Global
+            );
+            core.shutdown().await;
+            std::fs::rename(&dir, &moved).unwrap();
+            let restarted = open();
+            let missing = restarted.inner.project_config(&boot.cwd).unwrap();
+            assert_ne!(missing.policy, after.policy);
+            check(&missing.sandbox, Decision::Ask);
+            restarted
+                .inner
+                .permission_options(&other, Some(moc_protocol::SessionPermission::Full))
+                .unwrap();
+            std::os::unix::fs::symlink(&other, &dir).unwrap();
+            check(&missing.sandbox, Decision::Ask);
+            std::fs::remove_file(&dir).unwrap();
+            std::fs::rename(&moved, &dir).unwrap();
+            let (restored, ticket, _) = restarted
+                .config_snapshot()
+                .preview_policy(&boot.cwd)
+                .unwrap();
+            assert_ne!(missing.policy, ticket);
+            check(&restored, Decision::Allow);
+            restarted.shutdown().await;
+        }
     }
     #[tokio::test]
     async fn persist_sandbox_rule_inherits_global_on_project_write_and_hot_reloads() {

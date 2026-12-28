@@ -51,6 +51,8 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
+        host: Default::default(),
+        allowed_read_dirs: Vec::new(),
         allowed_dirs: Vec::new(),
         allowed_commands: Vec::new(),
         extra_read_paths: Vec::new(),
@@ -70,7 +72,8 @@ fn probe_mode(mode: SessionPermission) -> bool {
     let Some(shell) = crate::shell::detect() else {
         return false;
     };
-    let config = probe_config(mode);
+    let mut config = probe_config(mode);
+    config.host = Arc::new(super::HostPaths::discover(true, false));
     let policy = SandboxPolicy::new(
         mode,
         workspace.path().to_path_buf(),
@@ -109,22 +112,12 @@ pub(crate) fn wrap_argv(
     policy: &SandboxPolicy,
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
+    policy.prepare_paths()?;
     let profile = profile(policy, &scratch);
     let mut args: Vec<OsString> = vec!["-p".into(), profile.into(), "--".into()];
     args.extend(tail);
 
-    let mut envs = vec![
-        (OsString::from("TMPDIR"), scratch.tmp.as_os_str().to_owned()),
-        (OsString::from("TMP"), scratch.tmp.as_os_str().to_owned()),
-        (OsString::from("TEMP"), scratch.tmp.as_os_str().to_owned()),
-        (
-            OsString::from("XDG_CACHE_HOME"),
-            scratch.tmp.join("cache").into_os_string(),
-        ),
-    ];
-    if policy.mode == SessionPermission::WorkspaceOnly {
-        envs.push((OsString::from("HOME"), scratch.home.as_os_str().to_owned()));
-    }
+    let envs = scratch.target_env(policy);
 
     Ok(WrappedCommand {
         program: OsString::from(SANDBOX_EXEC),
@@ -147,20 +140,17 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
             .map(PathBuf::from)
             .filter(|path| path.exists())
             .collect::<Vec<_>>();
-        reads.push(policy.workspace.clone());
-        reads.push(scratch.tmp.clone());
-        reads.push(scratch.var_tmp.clone());
-        reads.push(scratch.home.clone());
-        reads.extend(policy.extra_read.iter().cloned());
-        reads.extend(policy.extra_write.iter().cloned());
+        reads.extend([
+            scratch.tmp.clone(),
+            scratch.var_tmp.clone(),
+            scratch.home.clone(),
+        ]);
         reads.extend(
             policy
-                .allowed_dirs
-                .iter()
-                .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
+                .roots(true)
+                .into_iter()
+                .map(|root| root.path.to_owned()),
         );
-        reads.extend(policy.grant_read.iter().cloned());
-        reads.extend(policy.grant_write.iter().cloned());
         push_allow(&mut rules, "file-read-data", &reads);
         // 显式拒读连元数据一起拒：只拒 file-read-data 时 stat 仍成功，
         // `test -e`/目录列举能看到被拒内容，与 Linux 侧 Landlock 语义不一致。
@@ -171,22 +161,21 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
 
     rules.push("(deny file-write*)".to_owned());
     let mut writes = vec![
-        policy.workspace.clone(),
         scratch.tmp.clone(),
         scratch.var_tmp.clone(),
         scratch.home.clone(),
     ];
-    writes.extend(policy.extra_write.iter().cloned());
     writes.extend(
         policy
-            .allowed_dirs
-            .iter()
-            .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
+            .roots(true)
+            .into_iter()
+            .filter(|r| r.access == super::Access::Write)
+            .map(|r| r.path.to_owned()),
     );
-    writes.extend(policy.grant_write.iter().cloned());
     writes.push(PathBuf::from("/dev"));
     push_allow(&mut rules, "file-write*", &writes);
     push_deny(&mut rules, "file-write*", &policy.deny_write);
+    push_deny(&mut rules, "file-write*", &policy.deny_read);
 
     if !policy.network {
         rules.push("(deny network*)".to_owned());
@@ -221,14 +210,12 @@ fn push_deny(rules: &mut Vec<String>, operation: &str, paths: &[PathBuf]) {
 }
 
 fn unique_existing(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut output: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if path.exists() && !output.contains(&path) {
-            output.push(path);
-        }
-    }
+    let mut output: Vec<_> = paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
     output.sort();
+    output.dedup();
     output
 }
 

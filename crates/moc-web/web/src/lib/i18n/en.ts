@@ -351,13 +351,13 @@ export const en: Record<MsgKey, string> = {
   "perm.yolo": "YOLO",
   "perm.yolo_desc": "Run on the host without Bash safety checks or permission prompts.",
   "perm.workspace": "Workspace",
-  "perm.workspace_desc": "Reads host files; writes only to the workspace and temp directories.",
+  "perm.workspace_desc":
+    "Host readable; shares temp, development caches and selected toolchains by default.",
   "perm.workspace_only": "Workspace only",
   "perm.workspace_only_desc":
-    "Restricts external reads except runtime paths and authorized directories.",
+    "Restricts external reads. Shares host temp and exposes read-only tools by default.",
   "perm.landlock": "Landlock",
-  "perm.landlock_desc":
-    "Write protection only. Host files remain readable; network and HOME are shared.",
+  "perm.landlock_desc": "Workspace write scope, host network and HOME, no mount isolation.",
   "perm.strict": "Restrict external reads",
   "perm.locked": "Only this read scope is available here.",
   "perm.refresh": "Permission options expired. Select a mode again.",
@@ -780,6 +780,9 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- reverse requests ----------
   "req.tool_perm": "Permission",
+  "req.model_reason": "Model reason",
+  "req.previous_run": "Previous run",
+  "req.access_scope": "Access scope",
   "req.choose_scope": "Choose permission scope",
   "req.session_scopes": "For this session",
   "req.always_allow_for": "Always allow · {rule}",
@@ -1826,6 +1829,7 @@ export const en: Record<MsgKey, string> = {
   "sd.sandbox": "Sandbox",
   "sd.sandbox_desc": "Command isolation level, allowed folders, and auto-approved command rules.",
   "sb.allowed_dirs_heading": "Allowed Folders",
+  "sb.revoke_read": "Revoke read access",
   "sb.allowed_dirs_desc":
     "Trusted like the workspace: reading, writing, and deleting sub-items skip confirmation; deleting the folder itself or critical paths still asks.",
   "sb.allowed_cmds_heading": "Allowed Commands",

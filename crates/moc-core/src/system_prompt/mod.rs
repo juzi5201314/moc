@@ -569,15 +569,30 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             "Commands run directly on the host without filesystem isolation."
         }
         SessionPermission::Workspace => {
-            "Shell sees the host read-only except the workspace, session temp dirs, writable extras and a copy-on-write HOME when enabled and supported. File tools may read host files except denied paths."
+            "Host files are readable unless denied. Write in the workspace and approved paths."
         }
         SessionPermission::WorkspaceOnly => {
-            "Shell sees workspace, session temp dirs, synthetic $HOME, and read-only system runtime paths; host home and other host data are absent. File tools read only those roots and configured extras."
+            "Restrict external reads. Use the workspace, synthetic HOME, runtime and approved paths."
         }
         SessionPermission::Landlock => {
-            "Shell runs on the host with Landlock write protection. Host files remain readable; write only in the workspace, allowed roots and $TMPDIR. No private HOME or namespaces. File tools use workspace approvals."
+            "Landlock restricts writes to the workspace and approved paths. Host files remain readable; no private HOME or namespaces."
         }
     };
+    let mut sharing = String::new();
+    if !permission.is_unsandboxed() {
+        sharing.push_str(if config.host.tmp.is_some() {
+            " Host /tmp and valid TMPDIR are shared and writable."
+        } else {
+            " Use private TMPDIR."
+        });
+        if config.host.tools {
+            sharing.push_str(if permission == SessionPermission::WorkspaceOnly {
+                " Recognized tool entries are read-only; use private caches."
+            } else {
+                " Common caches, stores and selected toolchains are shared and writable."
+            });
+        }
+    }
     let network = if config.network || permission.is_unsandboxed() {
         "Shell network access is enabled."
     } else {
@@ -590,7 +605,7 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "Out-of-bound access prompts the user (once or session)."
+        "For an existing directory request additional_directory {path, access: read|write} with justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
     };
     let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
         (SessionPermission::Full | SessionPermission::Yolo, _, _)
@@ -607,7 +622,7 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
         (_, _, false) => "Escalation to full is disabled.",
     };
     format!(
-        "Sandbox mode: {}. {filesystem} {network} {approval} {escalation}",
+        "Sandbox mode: {}. {filesystem}{sharing} {network} {approval} {escalation}",
         permission.as_str()
     )
     .trim_end()
@@ -1189,6 +1204,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -1198,10 +1215,11 @@ mod tests {
         };
         let text = sandbox_contract(SessionPermission::WorkspaceOnly, &config);
         assert!(text.starts_with("Sandbox mode: workspace-only."), "{text}");
-        assert!(text.contains("host home and other host data are absent"));
+        assert!(text.contains("synthetic HOME") && text.contains("additional_directory"));
         assert!(text.contains("Shell network access is blocked"));
         assert!(text.contains("sandbox_permissions"));
         assert!(text.contains("justification"));
+        assert!(text.contains("SIGKILL, exit 137 and timeouts alone do not justify escalation"));
 
         let yolo = sandbox_contract(SessionPermission::Yolo, &config);
         assert!(yolo.contains("Shell network access is enabled"));

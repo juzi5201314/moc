@@ -102,7 +102,8 @@ impl Root {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Policy {
     pub abi: u32,
-    pub sockets: bool,
+    pub profile: moc_shared::sandbox::LandlockProfile,
+    pub host_pts: Option<Identity>,
     pub roots: Vec<Root>,
 }
 
@@ -118,22 +119,38 @@ fn restrict(rules: landlock::RulesetCreated) -> anyhow::Result<()> {
 impl Policy {
     pub(super) fn apply(&self) -> anyhow::Result<()> {
         anyhow::ensure!((3..=abi()?).contains(&self.abi), "Landlock ABI unavailable");
+        let profile = self.profile;
         let writes = AccessFs::from_write(ABI::V3);
-        let mut rules = Ruleset::default()
-            .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(writes)?;
-        if self.abi >= 6 {
-            rules = rules.scope(Scope::Signal)?;
-            if self.sockets {
-                rules = rules.scope(Scope::AbstractUnixSocket)?;
-            }
+        let mut rules = Ruleset::default().set_compatibility(CompatLevel::HardRequirement);
+        if profile.writes {
+            rules = rules.handle_access(writes)?;
         }
-        if self.sockets && self.abi >= 9 {
-            rules = rules.handle_access(AccessFs::ResolveUnix)?;
+        if profile.signals {
+            rules = rules.scope(Scope::Signal)?;
+        }
+        if profile.abstract_socket {
+            rules = rules.scope(Scope::AbstractUnixSocket)?;
+        }
+        if profile.pathname_socket {
+            // 只要处理任意文件权限，内核就默认禁止跨目录链接和移动。无写过滤时显式返还 REFER。
+            rules = rules.handle_access(AccessFs::ResolveUnix | AccessFs::Refer)?;
+        }
+        let roots = self
+            .roots
+            .iter()
+            .map(Root::open)
+            .collect::<io::Result<Vec<_>>>()?;
+        if profile == Default::default() {
+            return Ok(());
         }
         let mut rules = rules.create()?;
-        for root in &self.roots {
-            let file = root.open()?;
+        if !profile.writes {
+            if profile.pathname_socket {
+                rules = rules.add_rule(PathBeneath::new(open(Path::new("/"))?, AccessFs::Refer))?;
+            }
+            return restrict(rules);
+        }
+        for file in roots {
             let meta = file.metadata()?;
             let rights = if meta.is_dir() {
                 writes
@@ -142,6 +159,19 @@ impl Policy {
                 writes & AccessFs::from_file(ABI::V3)
             };
             rules = rules.add_rule(PathBeneath::new(file, rights))?;
+        }
+        if let Some(host) = self.host_pts {
+            use std::os::fd::AsRawFd;
+            let pts = open(Path::new("/dev/pts"))?;
+            let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // 私有 devpts 由 bwrap --dev 创建，绝不把宿主的终端集合授权给独立 Landlock。
+            anyhow::ensure!(
+                unsafe { libc::fstatfs(pts.as_raw_fd(), info.as_mut_ptr()) } == 0
+                    && unsafe { info.assume_init().f_type } == libc::DEVPTS_SUPER_MAGIC
+                    && Identity::of(&pts)? != host,
+                "expected private devpts"
+            );
+            rules = rules.add_rule(PathBeneath::new(pts, AccessFs::WriteFile))?;
         }
         for name in ["/dev/null", "/dev/zero", "/dev/full", "/dev/tty"] {
             let file = open(Path::new(name))?;

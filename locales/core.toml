@@ -104,7 +104,9 @@ eocc = { zh = "EoCC", en = "EoCC" }
 
 [core.sandbox]
 workspace = { zh = "%{runner} · 禁网支持：%{offline} · HOME 写时复制：%{overlay}", en = "%{runner} · network isolation: %{offline} · HOME overlay: %{overlay}" }
-probe = { zh = "Landlock ABI %{abi} · 叠加加固：%{modes}", en = "Landlock ABI %{abi} · hardened workspaces: %{modes}" }
+probe = { zh = "Landlock ABI %{abi} · 文件写保护：%{modes}", en = "Landlock ABI %{abi} · file write filtering: %{modes}" }
+sharing = { zh = "共享宿主临时目录：%{tmp} · 开发工具路径：%{tools}（严格模式只读入口）", en = "Shared host temp: %{tmp} · tool paths: %{tools} (read-only entries in strict mode)" }
+inactive = { zh = "只读批准已失效：%{path}", en = "Inactive read approval: %{path}" }
 sockets = { zh = "严格或禁网时限制域外 Unix Socket：%{sockets}", en = "External Unix sockets restricted in strict or offline mode: %{sockets}" }
 worker = { zh = "内置 Worker ABI %{abi} · 限制 %{blocked} · 域外 Unix Socket：%{sockets}", en = "Built-in Worker ABI %{abi} · restricts %{blocked} · external Unix sockets: %{sockets}" }
 none = { zh = "无", en = "none" }
@@ -403,7 +405,19 @@ desc = { zh = "失败后允许模型申请在沙盒外重试一次。", en = "Al
 
 [core.config.fields.sandbox_overlay_home]
 label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
-desc = { zh = "Linux 专属：将 $HOME 挂为写时复制层，缓存可写不改原目录。", en = "Linux only: mount $HOME copy-on-write so caches stay writable without altering home." }
+desc = { zh = "Linux 普通工作区可选。共享目录写回宿主，HOME 其余改动随会话清理。", en = "Optional for Linux workspaces. Shared paths persist; other HOME changes are discarded after the session." }
+
+[core.config.fields.sandbox_share_host_tmp]
+label = { zh = "共享宿主临时目录", en = "Share host temp" }
+desc = { zh = "所有受限模式都可读写宿主 /tmp 和有效的 TMPDIR，文件跨会话保留。", en = "All restricted modes can read and write host /tmp and valid TMPDIR. Files persist across sessions." }
+
+[core.config.fields.sandbox_share_tool_paths]
+label = { zh = "共享开发工具路径", en = "Share development tool paths" }
+desc = { zh = "工作区和 Landlock 允许脚本改写常用缓存、依赖库和工具链。限制外部读取时只开放只读工具入口及运行文件。", en = "Workspace and Landlock let scripts modify common caches, dependency stores and toolchains. Restricted reads only expose read-only tool entries and runtime files." }
+
+[core.config.fields.sandbox_allowed_read_dirs]
+label = { zh = "只读目录批准", en = "Read-only folders" }
+desc = { zh = "供 Shell 与文件工具读取。目录缺失或被替换后停用；移除对应记录可撤销批准。", en = "Readable by Shell and file tools. Missing or replaced folders become inactive. Remove a record to revoke access." }
 
 [core.config.fields.sandbox_allowed_dirs]
 label = { zh = "Allowed Folders", en = "Allowed Folders" }
@@ -1801,6 +1815,11 @@ perm_bash_title = { zh = "允许在 %{mode} 模式下运行命令：%{cmd}", en 
 perm_bash_heading = { zh = "允许在 %{mode} 模式下运行命令", en = "Allow command in %{mode} mode" }
 perm_bash_body = { zh = "Command:\n%{command}\n\nReason:\n%{justification}\n\n当前权限：%{current}；申请：%{target}。", en = "Command:\n%{command}\n\nReason:\n%{justification}\n\nCurrent permission: %{current}; requested: %{target}." }
 perm_bash_note = { zh = "当前权限：%{current}；申请：%{target}。", en = "Current permission: %{current}; requested: %{target}." }
+perm_dir_read = { zh = "只读", en = "Read only" }
+perm_dir_write = { zh = "读写", en = "Read and write" }
+perm_dir_heading = { zh = "申请目录权限：%{access}", en = "Directory access: %{access}" }
+perm_dir_read_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读取，不含写入和删除。", en = "Once and session grants apply to Shell only. Remembering also lets file tools read, not write or delete." }
+perm_dir_write_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读写，并免确认删除目录内的普通子项。", en = "Once and session grants apply to Shell only. Remembering also allows file tools to read and write, and ordinary child entries to be deleted without prompting." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }
 btw_max_turns = { zh = "旁路历史最多保留 %{max} 轮", en = "Aside history keeps at most %{max} turns" }
 btw_no_text = { zh = "当前模型不支持文本旁路问答", en = "Current model does not support text aside Q&A" }

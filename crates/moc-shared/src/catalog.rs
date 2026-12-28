@@ -111,13 +111,16 @@ fn rank(key: &str) -> usize {
         "network" => 1,
         "on_denied" => 2,
         "allow_unsandboxed" => 3,
-        "overlay_home" => 4,
-        "allowed_dirs" => 5,
-        "allowed_commands" => 6,
-        "extra_read_paths" => 7,
-        "extra_write_paths" => 8,
-        "deny_read_paths" => 9,
-        "deny_write_paths" => 10,
+        "share_host_tmp" => 4,
+        "share_tool_paths" => 5,
+        "overlay_home" => 6,
+        "allowed_dirs" => 7,
+        "allowed_read_dirs" => 8,
+        "allowed_commands" => 9,
+        "extra_read_paths" => 10,
+        "extra_write_paths" => 11,
+        "deny_read_paths" => 12,
+        "deny_write_paths" => 13,
         // 供应商：先地址与密钥，再协议与缓存
         "base_url" => 0,
         "api_key" => 1,
@@ -617,6 +620,8 @@ fn walk(
         )
     } else if matches!(key, "api_key") {
         FieldKind::Secret
+    } else if key == "allowed_read_dirs" {
+        FieldKind::Json
     } else if object_editor {
         FieldKind::Object
     } else if matches!(key, "override" | "append") {

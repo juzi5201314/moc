@@ -1500,6 +1500,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: false,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -1612,7 +1614,8 @@ mod tests {
 
     #[test]
     fn compact_browser_messages_keeps_recent_two_and_compacts_older() {
-        let make_msg = |idx: usize| moc_llm::Message {
+        let make_msg = |idx: usize| {
+            moc_llm::Message {
             role: moc_llm::Role::User,
             content: vec![moc_llm::ContentPart::ToolResult(moc_llm::ToolResult {
                 tool_call_id: format!("tc_{idx}"),
@@ -1626,15 +1629,24 @@ mod tests {
                 }],
             })]
             .into(),
+        }
         };
         let mut msgs = vec![make_msg(1), make_msg(2), make_msg(3), make_msg(4)];
         let mut batch = moc_llm::Message {
             role: moc_llm::Role::Tool,
-            content: msgs.iter().flat_map(|m| m.content.iter().cloned()).collect::<Vec<_>>().into(),
+            content: msgs
+                .iter()
+                .flat_map(|m| m.content.iter().cloned())
+                .collect::<Vec<_>>()
+                .into(),
         };
         assert!(compact_browser_messages(&mut msgs));
         assert!(compact_browser_messages(std::slice::from_mut(&mut batch)));
-        assert!(batch.tool_results().eq(msgs.iter().flat_map(moc_llm::Message::tool_results)));
+        assert!(
+            batch
+                .tool_results()
+                .eq(msgs.iter().flat_map(moc_llm::Message::tool_results))
+        );
         assert!(!compact_browser_messages(&mut msgs));
 
         // 第 1、2 步被折叠并清除旧内联图片，但保留页面标题与 artifact URI

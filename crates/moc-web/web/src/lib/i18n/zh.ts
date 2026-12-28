@@ -341,11 +341,11 @@ export const zh = {
   "perm.yolo": "YOLO",
   "perm.yolo_desc": "在本机直接执行命令，跳过 Bash 安全检查和权限确认。",
   "perm.workspace": "Workspace",
-  "perm.workspace_desc": "允许读取本机文件，仅可修改当前工作区与临时目录。",
+  "perm.workspace_desc": "宿主可读，默认共享临时目录、开发缓存和部分工具链。",
   "perm.workspace_only": "Workspace only",
-  "perm.workspace_only_desc": "限制外部读取，保留系统运行路径和已授权目录。",
+  "perm.workspace_only_desc": "限制外部读取，默认共享宿主临时目录，开发工具只读。",
   "perm.landlock": "Landlock",
-  "perm.landlock_desc": "轻量写保护。宿主文件可读，共用宿主网络和 HOME。",
+  "perm.landlock_desc": "工作区写权限，共用宿主网络与 HOME，无挂载隔离。",
   "perm.strict": "限制外部读取",
   "perm.locked": "当前环境只支持此读取范围。",
   "perm.refresh": "权限选项已失效，请重新选择。",
@@ -749,6 +749,9 @@ export const zh = {
 
   // ---------- 反向请求（requests.tsx / ask-panel.tsx） ----------
   "req.tool_perm": "Permission",
+  "req.model_reason": "模型理由",
+  "req.previous_run": "上次执行",
+  "req.access_scope": "授予范围",
   "req.choose_scope": "选择授权范围",
   "req.session_scopes": "Session only",
   "req.always_allow_for": "Always allow · {rule}",
@@ -1773,6 +1776,7 @@ export const zh = {
   "sd.sandbox": "Sandbox",
   "sd.sandbox_desc": "命令隔离级别、默认允许的文件夹与命令规则。",
   "sb.allowed_dirs_heading": "Allowed Folders",
+  "sb.revoke_read": "撤销只读批准",
   "sb.allowed_dirs_desc":
     "与当前工作区同权：读写和删除其子项免确认，删除目录本身或关键路径仍需确认。",
   "sb.allowed_cmds_heading": "Allowed Commands",

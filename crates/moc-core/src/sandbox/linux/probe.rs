@@ -45,7 +45,10 @@ pub(crate) fn support() -> SandboxSupport {
             Err("Landlock ABI < 3".into())
         };
         match standalone {
-            Ok(()) => support.modes.push(Mode::Landlock),
+            Ok(()) => {
+                support.modes.push(Mode::Landlock);
+                support.record(Mode::Landlock, true, abi);
+            }
             Err(reason) => support.failures.push(("landlock", reason)),
         }
     }
@@ -68,7 +71,7 @@ pub(crate) fn support() -> SandboxSupport {
                 support.failures.push((mode.as_str(), reason));
                 continue;
             }
-            support.hardened_modes.push(mode);
+            support.record(mode, true, abi);
         } else if abi >= 3 && support.failure("hardening").is_none() {
             support.failures.push((
                 "hardening",
@@ -79,7 +82,10 @@ pub(crate) fn support() -> SandboxSupport {
         support.workspace_runner = Some(SandboxRunner::Bubblewrap);
         support.modes.push(mode);
         match probe(mode, false, false, applied, None) {
-            Ok(()) => support.offline_modes.push(mode),
+            Ok(()) => {
+                support.offline_modes.push(mode);
+                support.record(mode, false, applied);
+            }
             Err(reason) => support.failures.push((
                 if mode == Mode::Workspace {
                     "workspace-offline"
@@ -103,7 +109,7 @@ pub(crate) fn support() -> SandboxSupport {
         }
         .resolve();
         for &mode in support.modes.iter().filter(|mode| !mode.is_unsandboxed()) {
-            let applied = if mode == Mode::Landlock || support.hardened_modes.contains(&mode) {
+            let applied = if support.profile(mode, true) != Default::default() {
                 abi
             } else {
                 0
@@ -126,11 +132,12 @@ fn probe(
     limits: Option<BashLimits>,
 ) -> Result<(), String> {
     let scratch = SandboxScratch::new().map_err(|e| e.to_string())?;
-    let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let workspace = tempfile::tempdir_in(scratch.root()).map_err(|e| e.to_string())?;
     let shell = crate::shell::detect().ok_or("no shell")?;
     let mut config = probe_config(mode);
     config.network = network;
     config.overlay_home = overlay;
+    config.host = Arc::new(crate::sandbox::HostPaths::discover(true, false));
     let mut policy = SandboxPolicy::new(
         mode,
         workspace.path().to_path_buf(),

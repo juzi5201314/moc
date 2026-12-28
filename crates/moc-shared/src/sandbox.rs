@@ -23,14 +23,37 @@ impl SandboxRunner {
     }
 }
 
+/// 子进程握手与权限菜单使用同一个能力组合，不能由内核版本推断某个挂载后端成功。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LandlockProfile {
+    pub writes: bool,
+    pub signals: bool,
+    pub abstract_socket: bool,
+    pub pathname_socket: bool,
+}
+
+impl LandlockProfile {
+    pub fn for_mode(mode: SessionPermission, network: bool, abi: u32) -> Self {
+        let strict = mode == SessionPermission::WorkspaceOnly;
+        let sockets = strict || !network;
+        Self {
+            writes: abi >= 3 && (strict || mode == SessionPermission::Landlock),
+            signals: abi >= 6,
+            abstract_socket: abi >= 6 && sockets,
+            pathname_socket: abi >= 9 && sockets,
+        }
+    }
+}
 /// 当前平台的可用能力；由核心探测一次后缓存。
 #[derive(Debug, Clone)]
 pub struct SandboxSupport {
     /// 只描述工作区后端。独立写保护、附加层和 Worker 互不推断。
     pub workspace_runner: Option<SandboxRunner>,
     pub offline_modes: Vec<SessionPermission>,
-    pub hardened_modes: Vec<SessionPermission>,
+    /// 按模式、是否联网记录实际通过启动探针的能力。
+    pub profiles: Vec<(SessionPermission, bool, LandlockProfile)>,
     pub landlock_abi: u32,
+    pub policy_notes: Vec<String>,
     pub worker_abi: u32,
     pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
@@ -40,12 +63,27 @@ pub struct SandboxSupport {
 }
 
 impl SandboxSupport {
+    pub fn profile(&self, mode: SessionPermission, network: bool) -> LandlockProfile {
+        self.profiles
+            .iter()
+            .find(|(m, n, _)| *m == mode && *n == network)
+            .map(|(_, _, p)| *p)
+            .unwrap_or_default()
+    }
+
+    pub fn record(&mut self, mode: SessionPermission, network: bool, abi: u32) {
+        if abi >= 3 {
+            self.profiles
+                .push((mode, network, LandlockProfile::for_mode(mode, network, abi)));
+        }
+    }
     pub fn full_only() -> Self {
         Self {
             workspace_runner: None,
             offline_modes: Vec::new(),
-            hardened_modes: Vec::new(),
+            profiles: Vec::new(),
             landlock_abi: 0,
+            policy_notes: Vec::new(),
             worker_abi: 0,
             failures: Vec::new(),
             modes: vec![SessionPermission::Full],
@@ -90,23 +128,37 @@ impl SandboxSupport {
             );
         }
         if self.landlock_abi > 0 {
+            details.extend(self.policy_notes.iter().cloned());
             let sockets = |abi| match abi {
                 9.. => t!("core.sandbox.both"),
                 6.. => t!("core.sandbox.abstract"),
                 _ => t!("core.sandbox.none"),
             };
+            let modes = |filter: fn(LandlockProfile) -> bool| {
+                let mut modes = Vec::new();
+                for &(mode, _, profile) in &self.profiles {
+                    if filter(profile) && !modes.contains(&mode) {
+                        modes.push(mode);
+                    }
+                }
+                list(&modes)
+            };
             details.push(
                 t!(
                     "core.sandbox.probe",
                     abi = self.landlock_abi,
-                    modes = list(&self.hardened_modes)
+                    modes = modes(|p| p.writes)
                 )
                 .into_owned(),
             );
-            if !self.hardened_modes.is_empty() {
-                details.push(
-                    t!("core.sandbox.sockets", sockets = sockets(self.landlock_abi)).into_owned(),
-                );
+            for (name, enabled) in [
+                ("signals", modes(|p| p.signals)),
+                ("abstract_socket", modes(|p| p.abstract_socket)),
+                ("pathname_socket", modes(|p| p.pathname_socket)),
+            ] {
+                if enabled != "—" {
+                    details.push(format!("Landlock {name}: {enabled}"));
+                }
             }
             if self.worker_abi != 0 {
                 let mut restrictions = vec!["FS"];

@@ -96,17 +96,28 @@ fn protections(
         #[cfg(not(target_os = "linux"))]
         let _ = cwd;
     }
-    if mode == Mode::Landlock || support.hardened_modes.contains(&mode) {
+    let profile = support.profile(mode, config.network);
+    if profile.writes {
         features.push("landlock_write");
-        if support.landlock_abi >= 6 {
-            features.push("signals");
-            if mode == Mode::WorkspaceOnly || !config.network {
-                features.push("abstract_socket");
-                if support.landlock_abi >= 9 {
-                    features.push("pathname_socket");
-                }
-            }
-        }
+    }
+    if profile.signals {
+        features.push("signals");
+    }
+    if profile.abstract_socket {
+        features.push("abstract_socket");
+    }
+    if profile.pathname_socket {
+        features.push("pathname_socket");
+    }
+    if config.host.tmp.is_some() {
+        features.push("shared_tmp");
+    }
+    if config.host.tools {
+        features.push(if mode == Mode::WorkspaceOnly {
+            "tool_entries"
+        } else {
+            "shared_tools"
+        });
     }
     Ok(features)
 }
@@ -130,10 +141,11 @@ mod tests {
             assert!(!check(&support, Mode::Workspace, &cfg).available);
         }
         support.modes.push(Mode::WorkspaceOnly);
-        support.hardened_modes.push(Mode::WorkspaceOnly);
         assert!(!check(&support, Mode::Workspace, &cfg).available);
         for abi in [3, 7, 9, 10] {
             support.landlock_abi = abi;
+            support.profiles.clear();
+            support.record(Mode::WorkspaceOnly, true, abi);
             let flags = check(&support, Mode::WorkspaceOnly, &cfg).protections;
             assert_eq!(flags.iter().any(|s| s == "abstract_socket"), abi >= 6);
             assert_eq!(flags.iter().any(|s| s == "pathname_socket"), abi >= 9);

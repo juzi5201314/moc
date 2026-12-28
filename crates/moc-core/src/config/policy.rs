@@ -147,6 +147,17 @@ impl Binding {
         }
     }
 }
+/// 只读项必须携带审批时的身份，不能在保存时从同名路径重新推断。
+#[derive(Clone, Debug)]
+pub(crate) enum Approval {
+    Text(String),
+    Read(crate::sandbox::Directory),
+}
+impl From<&str> for Approval {
+    fn from(s: &str) -> Self {
+        Self::Text(s.to_owned())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PolicySnapshot {
@@ -155,21 +166,78 @@ pub(crate) struct PolicySnapshot {
     paths: [Vec<Binding>; 4],
     mounts: Vec<Binding>,
     grants: (Vec<String>, Vec<String>),
+    host: std::sync::Arc<crate::sandbox::HostPaths>,
+    reads: Vec<(crate::sandbox::Directory, bool)>,
 }
 
 impl PolicySnapshot {
+    /// 缓存只固定配置和显式绑定；自动目录及可失效批准在每次签发启动凭据时重新解析。
+    pub(crate) fn same_settings(&self, other: &Self) -> bool {
+        self.layers == other.layers
+            && self.workspace == other.workspace
+            && self.paths == other.paths
+            && self.mounts == other.mounts
+            && self.grants == other.grants
+            && self
+                .reads
+                .iter()
+                .map(|r| &r.0)
+                .eq(other.reads.iter().map(|r| &r.0))
+    }
     /// 除了本次同意写入的一个值，其余各层及既有对象必须完全不变。
     pub(crate) fn approved_change(
         &self,
         next: &Self,
         scope: moc_protocol::ConfigScope,
         field: &str,
-        rule: &str,
+        rule: impl Into<Approval>,
     ) -> bool {
-        if self.workspace != next.workspace || self.paths != next.paths {
+        if self.workspace != next.workspace || self.paths != next.paths || self.host != next.host {
             return false;
         }
         let mut layers = self.layers.clone();
+        let rule = rule.into();
+        if let Approval::Read(dir) = rule {
+            if field != "allowed_read_dirs"
+                || !dir.active()
+                || self.mounts != next.mounts
+                || self.grants != next.grants
+            {
+                return false;
+            }
+            let layer = match scope {
+                moc_protocol::ConfigScope::Global => &mut layers.global,
+                moc_protocol::ConfigScope::Project => &mut layers.project,
+            };
+            let mut expected = self.reads.clone();
+            let section = layer
+                .get_or_insert_with(Fields::default)
+                .sandbox
+                .get_or_insert_with(|| Value::Table(Default::default()));
+            let Some(table) = section.as_table_mut() else {
+                return false;
+            };
+            let list = table.entry(field).or_insert_with(|| {
+                let inherited: Vec<_> = if scope == moc_protocol::ConfigScope::Project {
+                    self.reads.iter().map(|r| &r.0).collect()
+                } else {
+                    Vec::new()
+                };
+                Value::try_from(inherited).expect("只读目录可序列化")
+            });
+            let Some(entries) = list.as_array_mut() else {
+                return false;
+            };
+            entries.retain(|e| e.get("path").and_then(Value::as_str) != dir.path.to_str());
+            entries.push(Value::try_from(&dir).expect("只读目录可序列化"));
+            expected.retain(|r| r.0.path != dir.path);
+            expected.push((dir, true));
+            return layers == next.layers && expected == next.reads;
+        }
+        let Approval::Text(rule) = rule else {
+            unreachable!()
+        };
+        let rule = rule.as_str();
         let mut grants = self.grants.clone();
         let effective = match field {
             "allowed_dirs" => &mut grants.0,
@@ -207,8 +275,8 @@ impl PolicySnapshot {
         if layers != next.layers {
             return false;
         }
-        if next.grants == self.grants {
-            return next.mounts == self.mounts;
+        if self.reads != next.reads {
+            return false;
         }
         next.grants == grants
             && if field == "allowed_dirs" {
@@ -226,6 +294,12 @@ impl PolicySnapshot {
     ) -> Self {
         Self {
             grants: (raw.allowed_dirs.clone(), raw.allowed_commands.clone()),
+            host: config.host.clone(),
+            reads: config
+                .allowed_read_dirs
+                .iter()
+                .map(|d| (d.clone(), d.active()))
+                .collect(),
             layers,
             workspace: Binding::new(&cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned())),
             paths: [

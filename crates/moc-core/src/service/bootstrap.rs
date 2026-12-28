@@ -302,7 +302,28 @@ impl Core {
 
     /// 当前平台的沙盒能力；前端据此只展示可用的权限模式。
     pub fn sandbox_support(&self) -> crate::sandbox::SandboxSupport {
-        self.inner.sandbox_support.clone()
+        let mut support = self.inner.sandbox_support.clone();
+        let config = self.inner.config();
+        if let Ok((sandbox, _, _)) = config.preview_policy(&config.cwd) {
+            support.policy_notes.push(
+                moc_i18n::t!(
+                    "core.sandbox.sharing",
+                    tmp = sandbox.host.tmp.is_some(),
+                    tools = sandbox.host.tools
+                )
+                .into_owned(),
+            );
+            for dir in sandbox.allowed_read_dirs.iter().filter(|dir| !dir.active()) {
+                support.policy_notes.push(
+                    moc_i18n::t!(
+                        "core.sandbox.inactive",
+                        path = dir.path.display().to_string()
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        support
     }
 
     /// 会话的上传目录（[`crate::session::store::SessionPaths::uploads`]）；会话不存在时报错。

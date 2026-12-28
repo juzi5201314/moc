@@ -412,6 +412,7 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
 /// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
 fn has_shell_exec_options(args: &Value) -> bool {
     args.get("async").and_then(Value::as_bool) == Some(true)
+        || args.get("additional_directory").is_some()
         || args.get("pty").and_then(Value::as_bool) == Some(true)
         || args.get("lifecycle").and_then(Value::as_str) == Some("persistent")
         || args
@@ -950,6 +951,18 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
     if checked_tool(&ctx.core, ctx, &call).await.is_err() {
         return false;
     }
+    if name == "bash" && args.get("additional_directory").is_some() {
+        let Ok(Some(grant)) = crate::tools::bash::requested_directory(args, &ctx.cwd) else {
+            return false;
+        };
+        if ctx
+            .sandbox_policy()
+            .path_decision(&grant.directory.resolved, grant.access, true)
+            != crate::sandbox::Decision::Allow
+        {
+            return false;
+        }
+    }
     if name == "bash"
         && ctx.permission != moc_protocol::SessionPermission::Yolo
         && let Some(command) = args.get("command").and_then(Value::as_str)
@@ -1057,6 +1070,11 @@ async fn run_authorized(
     }
     if call.name == "bash"
         && let Err(error) = crate::tools::bash::validate_env(args)
+    {
+        return Ok(Some(error.into_outcome()));
+    }
+    if call.name == "bash"
+        && let Err(error) = crate::tools::bash::requested_directory(args, &ctx.cwd)
     {
         return Ok(Some(error.into_outcome()));
     }
