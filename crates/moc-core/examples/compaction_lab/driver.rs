@@ -175,6 +175,7 @@ impl Session<'_> {
                 at_ms: round as u64 * 100_000 + index as u64,
                 message,
                 tool: None,
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,

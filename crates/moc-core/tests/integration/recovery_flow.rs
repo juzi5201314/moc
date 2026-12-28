@@ -1433,7 +1433,9 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
-    h.prompt(&id, "验证回放").await;
+    // 工具批次预留了 NEXT_STEP 空间，补充足够的用户输入以越过自动压缩阈值。
+    let trigger = format!("验证回放 {}", "a ".repeat(1400));
+    h.prompt(&id, &trigger).await;
     let updates = h.updates.lock().clone();
     assert!(
         updates.iter().any(|update| matches!(
@@ -1882,17 +1884,18 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
                     .set_body_raw(text_stream("已触发"), "text/event-stream");
             }
             let step = round.fetch_add(1, Ordering::SeqCst);
-            let stream = if step % 2 == 0 {
-                tool_stream(vec![
-                    (
-                        "todos",
-                        "todo",
-                        json!({"op":"init","items":[format!("第{step}次任务"), "检查"]}),
-                    ),
-                    ("read", "read", json!({"path":path})),
-                ])
-            } else {
-                text_stream("完成")
+            let stream = match step % 7 {
+                0 => tool_stream(vec![(
+                    "todos",
+                    "todo",
+                    json!({"op":"init","items":[format!("第{}次任务", (step / 7) * 2), "检查"]}),
+                )]),
+                n @ 1..=5 => tool_stream(vec![(
+                    &format!("read_{step}"),
+                    "read",
+                    json!({"path": path, "offset": n}),
+                )]),
+                _ => text_stream("完成"),
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
@@ -1902,7 +1905,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=18000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -2029,7 +2032,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
-    h.prompt(&id, "触发裁剪").await;
+    let trigger = format!("触发裁剪 {}", "a ".repeat(1200));
+    h.prompt(&id, &trigger).await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
         .into_iter()
