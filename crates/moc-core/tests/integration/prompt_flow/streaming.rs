@@ -632,6 +632,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             "language='zh'\n[models.roles]\ndefault='test/model:high'\nexplore='test/model:high'\nplan='test/model:high'\n\
              [providers.test]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n\
              [providers.test.models.model]\ncontext_window=100000\nmax_output_tokens=4096\nreasoning=true\n\
+             [sandbox]\ndefault_mode='full'\n\
              [session]\ndir={:?}\n\
              [context_files]\nenabled=false\n\
              [compaction]\nenabled=false\n",

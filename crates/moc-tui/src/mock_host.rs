@@ -76,7 +76,10 @@ impl AgentService for MockAgentService {
                 name: "moc-core".into(),
                 version: moc_shared::version().into(),
             },
-            capabilities: ServerCapabilities::default(),
+            capabilities: ServerCapabilities {
+                session_queue: true,
+                ..ServerCapabilities::default()
+            },
             tips: Vec::new(),
             startup_tip: None,
         })

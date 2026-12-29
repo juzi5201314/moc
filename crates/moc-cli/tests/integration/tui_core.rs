@@ -34,7 +34,7 @@ async fn app_with_core() -> (
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\ncontext_window=200000\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\ncontext_window=200000\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -178,7 +178,7 @@ impl SlowCompactionHarness {
             .await;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("config.toml"), format!(
-            "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=1000\nmax_output_tokens=4096\n[compaction]\nauto=false\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+            "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=1000\nmax_output_tokens=4096\n[compaction]\nauto=false\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
             upstream.uri(),
         )).unwrap();
         let core = Core::new(CoreConfig {
@@ -555,7 +555,7 @@ async fn alt_m_cycles_the_session_engine() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -655,7 +655,7 @@ async fn engine_menu_switches_the_session_engine() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -852,7 +852,7 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     moc_i18n::set_locale("zh");
     use moc_tui::transcript::Block;
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("config.toml"), "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n").unwrap();
+    std::fs::write(root.path().join("config.toml"), "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n").unwrap();
     let core = Core::new(CoreConfig {
         home: root.path().to_owned(),
         cwd: root.path().to_owned(),
@@ -883,43 +883,142 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
         .await
         .unwrap();
     let id = session.id.clone();
-    attach_session(&connection.client, &id, false)
+    let attached = attach_session(&connection.client, &id, false)
         .await
         .unwrap();
+    let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("应返回内联快照")
+    };
     let mut app = App::new(Theme::global(), events);
     app.session = Some(session);
+    moc_tui::queue::attached(
+        &mut app,
+        &connection,
+        &id,
+        snapshot.queue,
+        snapshot.main_operation_id,
+    );
     app.tool_detail = DetailLevel::Full;
-    // 长粘贴经 chip 展开，再作为多行 Bash 脚本执行。
+    // 长粘贴经 chip 展开，再作为多行 Bash 脚本执行；留出短暂停顿以便并发排队第二条 `!!` 命令。
     app.prompt.insert_str_raw("!");
-    app.prompt.insert_text("printf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'");
+    app.prompt.insert_text("sleep 0.5\nprintf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'");
     assert!(app.prompt.text.contains("[paste#"));
     commit_prompt(&mut app, &connection);
-    // 命令在运行时再次提交 `!!` 必须排队，不能作为 steering 注入模型。
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let UiUpdate::Session(update) = connection.updates.recv().await.unwrap();
+            let started = matches!(update.update, SessionUpdate::BashStarted { .. });
+            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+            if started {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("应先收到首个命令的执行开始事件");
+    // 手动 `!` 命令不是用户提示任务，运行时再次提交 `!!` 既不能作为 steering 注入模型，
+    // 也不会挂到无前置任务的持久队列上，而是保留草稿待命令结束后提交。
     app.prompt
         .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
     commit_prompt(&mut app, &connection);
-    assert_eq!(app.queues[&id].len(), 1);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        let mut completed = 0;
-        while completed < 2 {
+        while app.queue_views[&id].saving {
             let event = receiver.recv().await.unwrap();
-            if let AppEvent::PromptReturned { result, .. } = &event {
-                result.as_ref().unwrap();
-                completed += 1;
-            }
-            while let Ok(update) = connection.updates.try_recv() {
-                let UiUpdate::Session(update) = update;
-                apply_update(&mut app, update.update);
-            }
-            if let event @ (AppEvent::PromptReturned { .. } | AppEvent::SteerReturned { .. }) =
-                event
-            {
-                moc_tui::interaction::handle_event(&mut app, &connection, event)
+            if matches!(
+                event,
+                AppEvent::PromptReturned { .. }
+                    | AppEvent::SteerReturned { .. }
+                    | AppEvent::Queue(_)
+            ) {
+                moc_tui::interaction::handle_event(&mut app, &connection, event);
             }
         }
-        while let Ok(update) = connection.updates.try_recv() {
-            let UiUpdate::Session(update) = update;
-            apply_update(&mut app, update.update);
+    })
+    .await
+    .expect("应收到排队回执");
+    assert!(
+        app.steers.get(&id).is_none_or(|steers| steers.is_empty()),
+        "运行中提交 !! 不能作为 steering 注入模型"
+    );
+    assert!(
+        app.queues.get(&id).is_none_or(|queue| queue.is_empty()),
+        "手动 bash 不是用户提示任务，不应挂载待发队列"
+    );
+    assert!(
+        app.prompt.text.starts_with("!!printf TUI_PRIVATE"),
+        "被拒绝的 !! 草稿应保留在输入框中：{:?}",
+        app.prompt.text
+    );
+    // 等待首个 `!` 命令彻底收尾后，再提交保留的 `!!` 命令。
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut idle = false;
+        let mut returned = false;
+        while !(idle && returned && !app.prompt_running) {
+            tokio::select! {
+                Some(event) = receiver.recv() => {
+                    if let AppEvent::PromptReturned { result, .. } = &event {
+                        result.as_ref().unwrap();
+                        returned = true;
+                    }
+                    if matches!(
+                        event,
+                        AppEvent::PromptReturned { .. }
+                            | AppEvent::SteerReturned { .. }
+                            | AppEvent::Queue(_)
+                    ) {
+                        moc_tui::interaction::handle_event(&mut app, &connection, event);
+                    }
+                }
+                Some(UiUpdate::Session(update)) = connection.updates.recv() => {
+                    if matches!(
+                        update.update,
+                        SessionUpdate::MainSlotChanged { operation_id: None }
+                    ) {
+                        idle = true;
+                    }
+                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+                }
+            }
+        }
+        while let Ok(UiUpdate::Session(update)) = connection.updates.try_recv() {
+            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+        }
+    })
+    .await
+    .unwrap();
+    commit_prompt(&mut app, &connection);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut idle = false;
+        let mut returned = false;
+        while !(idle && returned && !app.prompt_running) {
+            tokio::select! {
+                Some(event) = receiver.recv() => {
+                    if let AppEvent::PromptReturned { result, .. } = &event {
+                        result.as_ref().unwrap();
+                        returned = true;
+                    }
+                    if matches!(
+                        event,
+                        AppEvent::PromptReturned { .. }
+                            | AppEvent::SteerReturned { .. }
+                            | AppEvent::Queue(_)
+                    ) {
+                        moc_tui::interaction::handle_event(&mut app, &connection, event);
+                    }
+                }
+                Some(UiUpdate::Session(update)) = connection.updates.recv() => {
+                    if matches!(
+                        update.update,
+                        SessionUpdate::MainSlotChanged { operation_id: None }
+                    ) {
+                        idle = true;
+                    }
+                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+                }
+            }
+        }
+        while let Ok(UiUpdate::Session(update)) = connection.updates.try_recv() {
+            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
         }
     })
     .await
@@ -1015,7 +1114,7 @@ async fn model_picker_asks_before_compacting() {
         .await;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
         upstream.uri(),
     )).unwrap();
     let core = Core::new(CoreConfig {
@@ -1125,7 +1224,7 @@ async fn model_picker_asks_before_compacting() {
         .collect::<String>();
     // 宽字符在缓冲区里占两个单元，拼接后每个汉字后面留一个占位空格。
     let compact: String = surface.chars().filter(|ch| !ch.is_whitespace()).collect();
-    assert!(compact.contains("超过test/tiny的窗口上限"), "{surface}");
+    assert!(compact.contains("超过test/tiny:off的窗口上限"), "{surface}");
 
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {

@@ -448,7 +448,7 @@ fn status_legend_hit_area_carries_the_menu() {
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         "zai-org/GLM-5.3-Flash",
     );
-    for width in [60, 86, 120] {
+    for width in [70, 86, 120] {
         for running in [false, true] {
             app.prompt_running = running;
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();

@@ -1479,8 +1479,12 @@ image_gen = true
         );
         assert_eq!(edit_json["images"][0]["target"], "assets/mug-v2.png");
 
-        // 4. WorkspaceOnly 下拒绝写入工作区外路径。
-        let outside = dir.path().join("escape.png");
+        // 4. WorkspaceOnly 下拒绝写入工作区与临时目录外路径。
+        let outside = std::path::PathBuf::from(if cfg!(windows) {
+            r"C:\moc-image-gen-escape.png"
+        } else {
+            "/opt/moc-image-gen-escape.png"
+        });
         let escape_err = ImageGenTool
             .run(
                 &edit_ctx,

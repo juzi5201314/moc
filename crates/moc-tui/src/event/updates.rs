@@ -186,7 +186,17 @@ pub(crate) fn apply_update_and_refresh(
         .is_some_and(|session| session.id == session_id);
     match &update {
         SessionUpdate::MainSlotChanged { operation_id } => {
-            app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
+            app.queue_views
+                .entry(session_id.clone())
+                .or_default()
+                .operation = operation_id.clone();
+            if is_current
+                && operation_id.is_none()
+                && app.prompt_running
+                && !app.inflight_prompts.contains(&session_id)
+            {
+                app.finish_prompt();
+            }
             return;
         }
         SessionUpdate::QueueChanged { queue } => {

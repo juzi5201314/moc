@@ -560,10 +560,19 @@ async fn web_must_commit_initial_mode_and_version_together() {
         .await
         .unwrap();
     assert!(!workspace.exists());
+    let permission = if options
+        .modes
+        .iter()
+        .any(|item| item.mode == options.default_mode && item.available)
+    {
+        options.default_mode
+    } else {
+        SessionPermission::Full
+    };
     h.client
         .call::<SessionNew>(SessionNewParams {
             cwd: params.cwd.clone(),
-            permission: Some(options.default_mode),
+            permission: Some(permission),
             policy_version: Some(options.version),
             ..Default::default()
         })

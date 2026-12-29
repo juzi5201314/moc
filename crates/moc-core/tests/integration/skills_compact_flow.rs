@@ -405,7 +405,15 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     assert!(!cache_path(&harness).exists());
     let loaded = harness.load(&session).await;
     assert!(loaded.entries.is_empty());
-    assert!(harness.updates.lock().is_empty());
+    assert!(
+        harness
+            .updates
+            .lock()
+            .iter()
+            .all(|u| matches!(u, moc_protocol::SessionUpdate::MainSlotChanged { .. })),
+        "取消技能压缩不得产生会话历史更新: {:?}",
+        *harness.updates.lock()
+    );
     let after = harness
         .client
         .call::<SkillsCompact>(params(SkillsCompactAction::Cleanup))

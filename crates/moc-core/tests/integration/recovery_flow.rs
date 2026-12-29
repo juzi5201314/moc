@@ -1896,8 +1896,8 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录。
-    let dense_line = (0..650)
+    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行约 3.4 KB（< 4 KB 限额）。
+    let dense_line = (0..700)
         .map(|i| format!("w{i}"))
         .collect::<Vec<_>>()
         .join(" ");
@@ -1932,7 +1932,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=22000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n\
          target={mode='net_percent',value=40}\n",
     )
