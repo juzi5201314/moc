@@ -212,8 +212,10 @@ pub enum OnDenied {
 pub struct SandboxConfig {
     /// 新会话的初始权限，默认使用工作区沙盒。
     pub default_mode: SessionPermission,
-    /// 沙盒内 bash 是否允许网络。关闭后 Linux 使用独立网络命名空间，macOS 拒绝所有网络。
+    /// 沙盒 Shell 网络总开关，关闭时不允许外部网络或宿主回环。
     pub network: bool,
+    /// 允许外部联网。仅在开启网络时生效；关闭后只允许回环连接。
+    pub external_network: bool,
     /// 沙盒拒绝时的策略。
     pub on_denied: OnDenied,
     /// 是否允许模型申请 `full`（沙盒外）执行一次。
@@ -242,6 +244,7 @@ impl Default for SandboxConfig {
         Self {
             default_mode: SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -582,11 +585,7 @@ impl Default for WorktreeConfig {
             cargo_target: CargoTargetStrategy::SharedMain,
             cow_clone_deps: true,
             offline_install_fallback: true,
-            copy_ignored: vec![
-                ".env".into(),
-                ".env.local".into(),
-                ".env.*.local".into(),
-            ],
+            copy_ignored: vec![".env".into(), ".env.local".into(), ".env.*.local".into()],
             symlink: Vec::new(),
             env: BTreeMap::new(),
             setup: Vec::new(),
@@ -600,7 +599,9 @@ impl Default for WorktreeConfig {
 
 pub(super) fn validate_worktree(config: &WorktreeConfig) -> Result<(), CoreError> {
     let prefix = config.branch_prefix.trim();
-    if prefix.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    if prefix
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
         || prefix.contains("..")
         || prefix.starts_with('/')
         || prefix.contains('\\')

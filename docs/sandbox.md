@@ -20,19 +20,33 @@
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
 | `full` | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
-| `workspace`（默认） | 工作区、已共享的临时目录和开发缓存可写；外部文件通常只读，卷和工具链限制见下文 | 由 `[sandbox].network` 控制 | 共享同一宿主写入范围，遵守拒绝列表 |
-| `workspace-only` | 工作区和宿主临时目录可写；合成 HOME 与会话私有缓存；系统运行文件和已识别工具只读 | 由 `[sandbox].network` 控制 | 仅开放这些宿主路径和显式授权，不把合成 HOME 当成宿主授权 |
+| `workspace`（默认） | 工作区、已共享的临时目录和开发缓存可写；外部文件通常只读，卷和工具链限制见下文 | 由 `network` 和 `external_network` 控制 | 共享同一宿主写入范围，遵守拒绝列表 |
+| `workspace-only` | 工作区和宿主临时目录可写；合成 HOME 与会话私有缓存；系统运行文件和已识别工具只读 | 由 `network` 和 `external_network` 控制 | 仅开放这些宿主路径和显式授权，不把合成 HOME 当成宿主授权 |
 | `landlock`（Linux） | 默认写入范围与普通工作区一致，宿主文件可读，无挂载隔离 | 与宿主机相同 | 按普通工作区规则审批 |
 
 **严格模式默认也共享宿主临时目录**（Unix 的 `/tmp` 和有效的 `$TMPDIR`，Windows 用户目录内经核实的临时目录）。这些文件可跨会话读写，不会随会话清理。普通工作区和 Landlock 还允许包脚本修改后续任务会用到的缓存。工作区包含 `.git`，不会因位于临时目录而收紧。可分别关闭下面两个共享选项。
 
+### 仅允许本机连接
+
+本地和外网默认都开启。在 Sandbox 设置中只关闭「允许外网」（`network = true`、`external_network = false`），即可运行本地服务和测试。网络总开关 `network = false` 优先，仍按原有禁网策略执行。两项只约束受限 Shell，不改变网页工具、MCP 或 Full 的网络。
+
+- Linux 以每条命令的私有网络命名空间隔离外网与宿主。回环只在同一命令及其子进程间可用，服务与客户端应在一条命令中启动。原有禁网也使用独立命名空间，不保证关闭命名空间内部的回环。
+- macOS 和原生 Windows 的回环可能连接到宿主的数据库或代理等本地服务。仅回环模式不注入 HTTP(S) 或 SOCKS 代理，但不阻止本地服务自行转发。
+- 仅回环单独探测。不能执行时禁止启动，不会改用联网模式。
+
 ### 何时选择 Landlock
 
-开发任务优先用工作区。在 Linux 上需要保留宿主环境或容器不能创建用户命名空间时，可显式选 `/permission landlock`。此模式独立探测，要求 Linux Landlock ABI ≥ 3；`network = false`、非空 `deny_read_paths` 或 `deny_write_paths` 均与此模式冲突，包括尚不存在的拒绝路径。
+开发任务优先用工作区。在 Linux 上需要保留宿主环境或容器不能创建用户命名空间时，可显式选 `/permission landlock`。此模式独立探测，要求 Linux Landlock ABI ≥ 3；禁网、仅回环、非空 `deny_read_paths` 或 `deny_write_paths` 均与此模式冲突，包括尚不存在的拒绝路径。
 
 **轻量写保护不适合运行不可信代码。** 从严格工作区切到 Landlock 后，宿主文件和真实 HOME 重新可读。没有私有挂载、PID 或网络命名空间，不能阻止所有元数据更改（如 `chmod`）、隔绝 Docker 等宿主服务，或收回已经打开的描述符。关闭临时共享时，Landlock 把 `TMPDIR` 指向私有目录，不替换 `/tmp`。它没有 HOME 写时复制。
 
 `/doctor` 显示平台探测结果，权限菜单再按当前项目配置筛选。已选模式不能执行时会阻止启动，不自动改用其他模式。可查看历史、调整配置或手动切换。外部编辑配置后若提示策略已变，请在设置页重新保存或重启；旧版 Web 页面请刷新后再建会话。
+
+### 查看兼容性
+
+`/doctor` 的沙盒部分列出当前项目默认模式、受限 Shell 网络策略，以及通过启动检查的终端和回环组合。Linux 的终端检查针对联网的普通工作区；原生 macOS、Windows 分别检查不同网络模式。普通工作区内的嵌套检查独立运行，失败不会把外层工作区判为不可用。平台没有可用的外层工作区时，嵌套状态显示为「未检查」。
+
+共享缓存按已就绪、待启动确认和不可用分别计数，并标出 pnpm 存储是否共享。打开诊断不会创建缓存。实际启动会复核路径与目录身份。
 
 ## Full access 与 YOLO 模式
 
@@ -55,7 +69,11 @@
 
 **「允许在 full 模式下运行命令」表示模型请求扩大执行权限，不代表命令位于仓库外。** 弹窗中的理由由模型提供。`SIGKILL`、退出码 137 或超时本身不能证明文件访问被拒；切换到 `full` 也不会解除 Bash 资源上限。
 
-如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和已识别的拒绝短语。不会根据输出自动授权或重试。
+如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和可能的拒绝类别。
+
+前后台命令根据输出区分文件权限、网络、系统隔离和原因不明的拒绝。提示只是线索，不会自动授权或重试。网络不可达或无法创建嵌套沙盒时，扩大目录权限无效。即使关闭 `allow_unsandboxed`，只要 `on_denied = "ask"`，仍可申请指定目录。
+
+多个目录可用 `additional_directories: [{"path":"../sdk","access":"read"},{"path":"../build","access":"write"}]` 合并申请，限 1–8 个不同的现有目录。只能选择一种目录参数。已获授权的项目不重复询问，其余逐行显示权限，一次批准本次或本会话使用，不提供批量永久授权。任一目录被策略拒绝或审批时发生替换，整批不生效。
 
 - 本次、会话级的 Shell 目录授权与文件工具分开。
 - 永久授权可选项目或全局，Shell 和文件工具共用。读写写入 `allowed_dirs`，普通子项删除免确认；只读记录保存在 `allowed_read_dirs`，目录缺失或身份变更时停用，不阻止启动。可在设置页移除。
@@ -78,6 +96,7 @@
 [sandbox]
 default_mode = "workspace"     # full | workspace | workspace_only | landlock
 network = true                 # 仅约束沙盒内 Shell 命令
+external_network = true        # 仅关闭这项：保留回环，禁止外网
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
 share_host_tmp = true          # 三种受限模式共享 /tmp 和有效的宿主 TMPDIR
@@ -104,7 +123,10 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 
 - **临时文件和锁**：`TMPDIR`、`TMP`、`TEMP` 使用同一个有效临时目录。合成 HOME、会话运行数据与 overlay 工作层单独保存并按生命周期清理。pnpm 12 共享仓库必须共用全局和单库两把锁：锁位于有效 `XDG_RUNTIME_DIR` 下的 `pnpm-store-operation-locks-<uid>`，否则固定在 `/tmp` 下，和 `$TMPDIR` 无关。关闭临时共享后只为共享仓库开放这个锁目录。不能共用锁时，仓库和锁都改用私有目录。
 - **开发工具**：按宿主配置和已安装工具选取 pnpm、npm、Yarn、Bun、Corepack、Cargo、rustup、pip、uv、Go、Maven 和 Gradle 的缓存、依赖及工具链目录。Cargo 已有缓存复用 registry、git 和锁；冷启动用单独的持久数据目录，不开放整个 `~/.cargo`。不按命令名放行，不授写用户级工具入口或凭据。
+- **状态和配置**：工作区命令使用会话私有的 `XDG_STATE_HOME`，Windows 同时使用私有的 `LOCALAPPDATA`。普通工作区和 Landlock 将 Git 全局写入放到会话文件，Git 通过 include 按当前权限读取原配置，不复制凭据。显式设置了 `GIT_CONFIG_GLOBAL` 或已启用 HOME 写时复制时，保留原有方式。需读取包含文件时使用 `git config --global --includes`。
+- **构建缓存**：Windows 开启工具共享后在本地用户目录下单独建立 `moc-build-cache`，供 Cargo、NuGet 和 pnpm 元数据复用。pnpm 的存储和锁随会话隔离。macOS 为 SwiftPM 提供依赖缓存和会话内模块缓存，不改变系统对嵌套 Seatbelt 的限制。
 - **Linux**：工作区隔离挂载与进程，在支持时为严格工作区叠加写保护。禁网使用独立网络命名空间。普通联网工作区与独立 Landlock 保留 SSH Agent、Docker 等连接。独立 Landlock 不整体开放宿主伪终端，内部再建 PTY 可能受限。
+- **Linux 嵌套沙盒**：普通工作区默认允许子进程创建用户命名空间，例如在测试中启动另一个 `bwrap`，无需申请 Full。内层仍受外层挂载和网络限制，宿主或容器也可能禁止嵌套。宿主状态目录只读时，内层 moc 可在外层会话私有的 `/var/tmp` 中创建沙盒状态目录。严格工作区禁止创建子用户命名空间，以减少不可信代码能调用的内核功能。
 - **macOS**：按实际路径限制读写，无私有挂载或 HOME 写时复制，严格模式下仍可能看见部分目录名。停止任务时清理进程组和已确认身份的离组后代。若短时间内连续派生两次、在观察前就脱离亲缘链，系统无法保证找到全部后代。
 - **原生 Windows**：普通工作区默认只读当前用户可访问的本地固定卷内容；网络盘、可移动盘需要显式授权。开发工具入口只读，只共享已识别的数据目录。严格模式使用私有用户配置和缓存。Shell 须能解析到确定的 `.exe` 文件，不支持脚本入口。系统必须能强制拒绝未授权路径，包括启动后新建的子项。旧系统不一定提供工作区；Windows 版不会改用 WSL 或 Full。在 WSL2 中运行 Linux 版时遵循 Linux 规则。
 - **终端与网络**：普通和严格模式分别验证联网、禁网和伪终端。若只有伪终端不可用，请使用非交互命令。启动放行后若失去确认，命令可能已执行；先核实结果，不要自动重试。
@@ -114,6 +136,13 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 ## 原生验证
 
 在仓库根目录构建精简 CLI，用同一个可执行文件验证真实启动、文件访问、回环网络、终端及内置 Worker。macOS 还验证离组后代清理。
+
+```sh
+# Linux，宿主须允许嵌套用户命名空间
+cargo build --locked -p moc-cli --no-default-features
+MOC_TEST_BIN="$PWD/target/debug/moc" cargo test --locked -p moc-core --lib kernel_launch_nested_workspace -- --ignored
+MOC_TEST_BIN="$PWD/target/debug/moc" cargo test --locked -p moc-core --lib kernel_loopback_is_private -- --ignored
+```
 
 ```sh
 # macOS

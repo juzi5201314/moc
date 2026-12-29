@@ -603,10 +603,14 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             });
         }
     }
-    let network = if config.network || permission.is_unsandboxed() {
+    let network = if permission.is_unsandboxed() || config.shell_network().external() {
         "Shell network access is enabled."
-    } else {
+    } else if !config.network {
         "Shell network access is blocked; web tools unaffected."
+    } else if cfg!(target_os = "linux") {
+        "Only private loopback within one Shell command tree is available. Start local services and clients in the same command."
+    } else {
+        "Shell network access is limited to loopback. Host-local services may be reachable."
     };
     let approval = if permission == SessionPermission::Yolo {
         "Bash safety checks and execution permission prompts are disabled."
@@ -615,19 +619,19 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "For an existing directory request additional_directory {path, access: read|write} with justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
+        "Request an existing directory with additional_directory {path, access: read|write}, or up to 8 together with additional_directories, plus justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Check network and OS restrictions separately. Never auto-retry or escalate an unavailable sandbox."
     };
     let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
         (SessionPermission::Full | SessionPermission::Yolo, _, _)
         | (_, crate::config::OnDenied::Deny, _) => "",
         (SessionPermission::WorkspaceOnly, _, true) => {
-            "For access denials request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
+            "Only if directory grants are insufficient, request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
         }
         (SessionPermission::WorkspaceOnly, _, false) => {
             "For access denials only sandbox_permissions=workspace is available. Escalation to full is disabled."
         }
         (_, _, true) => {
-            "For access denials request sandbox_permissions=full with justification. Never escalate an unavailable sandbox."
+            "Request sandbox_permissions=full with justification only when narrower access cannot suffice."
         }
         (_, _, false) => "Escalation to full is disabled.",
     };
@@ -1211,6 +1215,7 @@ mod tests {
         let config = ResolvedSandboxConfig {
             default_mode: SessionPermission::WorkspaceOnly,
             network: false,
+            external_network: true,
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,

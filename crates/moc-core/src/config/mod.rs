@@ -68,6 +68,7 @@ pub struct ResolvedWebFetch {
 pub struct ResolvedSandboxConfig {
     pub default_mode: SessionPermission,
     pub network: bool,
+    pub external_network: bool,
     pub on_denied: OnDenied,
     pub allow_unsandboxed: bool,
     pub overlay_home: bool,
@@ -82,6 +83,14 @@ pub struct ResolvedSandboxConfig {
 }
 
 impl ResolvedSandboxConfig {
+    pub(crate) fn shell_network(&self) -> moc_shared::sandbox::ShellNetwork {
+        use moc_shared::sandbox::ShellNetwork;
+        match (self.network, self.external_network) {
+            (false, _) => ShellNetwork::Off,
+            (true, false) => ShellNetwork::Loopback,
+            (true, true) => ShellNetwork::Open,
+        }
+    }
     /// 判定单条 bash 命令是否命中持久化允许命令规则（前缀或严格单段正则）。
     pub(crate) fn matches_allowed_command(
         &self,
@@ -756,6 +765,7 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
     Ok(ResolvedSandboxConfig {
         default_mode: config.default_mode,
         network: config.network,
+        external_network: config.external_network,
         on_denied: config.on_denied,
         allow_unsandboxed: config.allow_unsandboxed,
         overlay_home: config.overlay_home,

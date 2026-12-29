@@ -15,6 +15,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
+- **Agent 效果评测**：`cargo test --locked -p moc-core --example agent_lab` 跑离线测试。`cargo run --locked -p moc-core --example agent_lab -- offline --case all --output <仓库外新目录>` 校验四题全链路；`run` 须显式指定 `--model`，会消耗真实用量。复算与对照见 [docs/agent-lab.md](docs/agent-lab.md)。
 
 ## 运行与发布要点
 
@@ -61,6 +62,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
+- `crates/moc-core/examples/agent_lab/` — Agent 研发测量、独立判分与版本对照
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
 - `distribution/` / `deploy/` / `site/` — 安装脚本、Cloudflare Workers Static Assets 部署配置与基于 Astro + Starlight 的官网和 `/docs` 文档站（统一发布到 `moc.harnes.si`）
 - `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化、`pr-review-merge/` PR 审查修复与合并清理）

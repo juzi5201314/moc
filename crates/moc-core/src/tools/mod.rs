@@ -361,7 +361,7 @@ impl SandboxPolicyInputs {
         policy.launch_policy = self.launch_policy;
         if self
             .sandbox_support
-            .profile(self.permission, policy.network)
+            .profile(self.permission, policy.network.external())
             != Default::default()
             || self.permission == moc_protocol::SessionPermission::Landlock
         {
@@ -755,6 +755,7 @@ impl ToolScope {
                         "lifecycle",
                         "sandbox_permissions",
                         "additional_directory",
+                        "additional_directories",
                         "justification",
                     ] {
                         properties.remove(key);

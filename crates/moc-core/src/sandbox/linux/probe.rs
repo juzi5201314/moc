@@ -2,9 +2,10 @@
 use super::{
     SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, SessionPermission as Mode,
     launch::{self, Launch},
-    probe_config, rules, wrap,
+    probe_config, rules, wrap_argv,
 };
 use crate::limits::BashLimits;
+use crate::sandbox::ShellNetwork;
 use std::{
     io::{self, Read, Seek},
     os::unix::process::CommandExt,
@@ -40,7 +41,7 @@ pub(crate) fn support() -> SandboxSupport {
             Err(error) => support.failures.push(("worker", error)),
         }
         let standalone = if abi >= 3 {
-            probe(Mode::Landlock, true, false, abi, None)
+            probe(Mode::Landlock, ShellNetwork::Open, Check::Shell, abi, None)
         } else {
             Err("Landlock ABI < 3".into())
         };
@@ -61,13 +62,13 @@ pub(crate) fn support() -> SandboxSupport {
                 continue;
             }
         };
-        if let Err(reason) = probe(mode, true, false, 0, None) {
+        if let Err(reason) = probe(mode, ShellNetwork::Open, Check::Shell, 0, None) {
             support.failures.push((mode.as_str(), reason));
             continue;
         }
         let harden = abi >= 3 && runner.bind_fd && launch::executable().is_ok();
         if harden {
-            if let Err(reason) = probe(mode, true, false, abi, None) {
+            if let Err(reason) = probe(mode, ShellNetwork::Open, Check::Shell, abi, None) {
                 support.failures.push((mode.as_str(), reason));
                 continue;
             }
@@ -81,22 +82,39 @@ pub(crate) fn support() -> SandboxSupport {
         let applied = if harden { abi } else { 0 };
         support.workspace_runner = Some(SandboxRunner::Bubblewrap);
         support.modes.push(mode);
-        match probe(mode, false, false, applied, None) {
-            Ok(()) => {
-                support.offline_modes.push(mode);
-                support.record(mode, false, applied);
+        for network in [ShellNetwork::Off, ShellNetwork::Loopback] {
+            match probe(mode, network, Check::Shell, applied, None) {
+                Ok(()) if network == ShellNetwork::Off => support.offline_modes.push(mode),
+                Ok(()) => support.loopback_modes.push(mode),
+                Err(reason) => {
+                    let key = match (mode, network) {
+                        (Mode::Workspace, ShellNetwork::Off) => "workspace-offline",
+                        (Mode::WorkspaceOnly, ShellNetwork::Off) => "workspace-only-offline",
+                        (Mode::Workspace, _) => "workspace-loopback",
+                        _ => "workspace-only-loopback",
+                    };
+                    support.failures.push((key, reason));
+                }
             }
-            Err(reason) => support.failures.push((
-                if mode == Mode::Workspace {
-                    "workspace-offline"
-                } else {
-                    "workspace-only-offline"
-                },
-                reason,
-            )),
+        }
+        // 两种隔离网络使用相同的 Landlock 域外套接字策略。
+        if support.offline_modes.contains(&mode) || support.loopback_modes.contains(&mode) {
+            support.record(mode, false, applied);
         }
         if mode == Mode::Workspace {
-            match probe(mode, true, true, applied, None) {
+            // 兼容性检查不决定普通命令能否执行。
+            support.nested_workspace = Some(probe(
+                mode,
+                ShellNetwork::Open,
+                Check::Nested,
+                applied,
+                None,
+            ));
+            match probe(mode, ShellNetwork::Open, Check::Pty, applied, None) {
+                Ok(()) => support.pty_modes.push((mode, ShellNetwork::Open)),
+                Err(reason) => support.failures.push(("pty", reason)),
+            }
+            match probe(mode, ShellNetwork::Open, Check::Overlay, applied, None) {
                 Ok(()) => support.home_overlay = true,
                 Err(reason) => support.failures.push(("home_overlay", reason)),
             }
@@ -114,7 +132,7 @@ pub(crate) fn support() -> SandboxSupport {
             } else {
                 0
             };
-            if let Err(reason) = probe(mode, true, false, applied, limits) {
+            if let Err(reason) = probe(mode, ShellNetwork::Open, Check::Shell, applied, limits) {
                 support
                     .failures
                     .push((super::limits_key(mode), format!("systemd-run: {reason}")));
@@ -124,19 +142,27 @@ pub(crate) fn support() -> SandboxSupport {
     support
 }
 
+#[derive(PartialEq, Eq)]
+enum Check {
+    Shell,
+    Overlay,
+    Nested,
+    Pty,
+}
 fn probe(
     mode: Mode,
-    network: bool,
-    overlay: bool,
+    network: ShellNetwork,
+    check: Check,
     abi: u32,
     limits: Option<BashLimits>,
 ) -> Result<(), String> {
     let scratch = SandboxScratch::new().map_err(|e| e.to_string())?;
     let workspace = tempfile::tempdir_in(scratch.root()).map_err(|e| e.to_string())?;
-    let shell = crate::shell::detect().ok_or("no shell")?;
+    crate::shell::detect().ok_or("no shell")?;
     let mut config = probe_config(mode);
-    config.network = network;
-    config.overlay_home = overlay;
+    config.network = network != ShellNetwork::Off;
+    config.external_network = network.external();
+    config.overlay_home = check == Check::Overlay;
     config.host = Arc::new(crate::sandbox::HostPaths::discover(true, false));
     let mut policy = SandboxPolicy::new(
         mode,
@@ -147,12 +173,24 @@ fn probe(
         Some(Arc::new(scratch)),
     );
     policy.landlock_abi = abi;
-    if overlay && super::mounts::overlay_home(&policy).is_none() {
+    if check == Check::Overlay && super::mounts::overlay_home(&policy).is_none() {
         return Err("HOME unavailable".into());
     }
     // 在独立子进程中验证写打开，不能仅凭 ABI 查询或创建规则成功就宣称可用。
     let script = if mode == Mode::Landlock {
         "test -r ../deny-probe && ! ( : >> ../deny-probe ) && : > ./allow-probe"
+    } else if network == ShellNetwork::Loopback {
+        // 读取当前 PID 命名空间的 procfs；不向外网发包，也不依赖 ip、Python 等可选工具。
+        r#"seen=0
+        while read -r dev rest; do
+            case "$dev" in lo:) seen=1 ;; *:) exit 1 ;; esac
+        done < /proc/net/dev
+        test "$seen" = 1 || exit 1
+        while read -r row; do
+            case "$row" in *127.0.0.1) : > ./allow-probe; break ;; esac
+        done < /proc/net/fib_trie"#
+    } else if check == Check::Pty {
+        "test -t 0 && test -t 1 && : > ./allow-probe"
     } else {
         ": > ./allow-probe"
     };
@@ -162,12 +200,37 @@ fn probe(
         std::fs::File::create(workspace.path().join("deny-probe")).map_err(|e| e.to_string())?;
     }
     policy.workspace.clone_from(&base);
-    let wrapped = wrap(shell, script, &base, &policy).map_err(|e| e.to_string())?;
+    // 探针使用固定的 POSIX 语法，不让用户选用的 fish、nu 等改变探测结果。
+    let argv = if check == Check::Nested {
+        let runner = launch::bwrap().map_err(|e| e.to_string())?;
+        let mut argv = vec![runner.path.clone().into_os_string()];
+        argv.extend(
+            [
+                "--die-with-parent",
+                "--unshare-user",
+                "--unshare-pid",
+                "--cap-drop",
+                "ALL",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--",
+                "/bin/true",
+            ]
+            .map(std::ffi::OsString::from),
+        );
+        argv
+    } else {
+        vec!["/bin/sh".into(), "-c".into(), script.into()]
+    };
+    let wrapped = wrap_argv(argv, &base, &policy).map_err(|e| e.to_string())?;
     let (command, launch) =
         Launch::prepare(wrapped, &base, &policy, limits, &Default::default(), None)
             .map_err(|e| e.to_string())?;
-    output(command, Some((launch, &policy)))?;
-    if !base.join("allow-probe").is_file() {
+    run(command, Some((launch, &policy)), check == Check::Pty)?;
+    if check != Check::Nested && !base.join("allow-probe").is_file() {
         return Err("workspace write probe failed".into());
     }
     Ok(())
@@ -187,19 +250,35 @@ fn worker(abi: u32) -> Result<(), String> {
 
 /// 探测输出与控制帧分离；避免堵在满管道、继承管道的子进程或异常的宿主程序上。
 pub(super) fn output(
+    command: Command,
+    launch: Option<(Launch, &SandboxPolicy)>,
+) -> Result<Vec<u8>, String> {
+    run(command, launch, false)
+}
+
+fn run(
     mut command: Command,
     mut launch: Option<(Launch, &SandboxPolicy)>,
+    pty: bool,
 ) -> Result<Vec<u8>, String> {
     let err = |e: io::Error| e.to_string();
     let mut stdout = tempfile::tempfile().map_err(err)?;
     let mut stderr = tempfile::tempfile().map_err(err)?;
-    let mut child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone().map_err(err)?)
-        .stderr(stderr.try_clone().map_err(err)?)
-        .spawn()
-        .map_err(err)?;
+    let pair = pty
+        .then(|| portable_pty::native_pty_system().openpty(Default::default()))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(pair) = &pair {
+        // 与实际终端共用从端和 setsid，不额外设置子进程组。
+        crate::tools::bash::attach_pty(&mut command, pair.master.as_raw_fd()).map_err(err)?;
+    } else {
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(stdout.try_clone().map_err(err)?)
+            .stderr(stderr.try_clone().map_err(err)?);
+    }
+    let mut child = command.spawn().map_err(err)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let result = (|| {
         if let Some((setup, policy)) = &mut launch {
@@ -259,7 +338,7 @@ fn kernel_launch_after_executable_replacement() {
     if std::env::var_os("MOC_TEST_REPLACE_LAUNCHER").is_none() {
         // 只用基础隔离判断平台能力，不能把启动器本身的失败当作不支持。
         if !launch::bwrap().is_ok_and(|runner| runner.bind_fd)
-            || probe(Mode::Workspace, true, false, 0, None).is_err()
+            || probe(Mode::Workspace, ShellNetwork::Open, Check::Shell, 0, None).is_err()
         {
             return;
         }
@@ -278,9 +357,10 @@ fn kernel_launch_after_executable_replacement() {
     let installed = dir.path().join("moc");
     fs::hard_link(bin, &installed).unwrap();
     launch::register_test_launcher(&installed);
-    probe(Mode::Workspace, true, false, abi, None).expect("替换前启动");
+    probe(Mode::Workspace, ShellNetwork::Open, Check::Shell, abi, None).expect("替换前启动");
     let replacement = dir.path().join("replacement");
     fs::write(&replacement, b"").unwrap();
     fs::rename(replacement, installed).unwrap();
-    probe(Mode::Workspace, true, false, abi, None).expect("替换后仍能启动原版本");
+    probe(Mode::Workspace, ShellNetwork::Open, Check::Shell, abi, None)
+        .expect("替换后仍能启动原版本");
 }

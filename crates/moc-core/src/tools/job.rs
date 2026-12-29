@@ -66,7 +66,7 @@ pub(super) enum StopOrigin {
 struct Job {
     invocation: Option<approval::Invocation>,
     policy_version: Option<String>,
-    denial: Option<&'static str>,
+    denial: Option<crate::sandbox::Denial>,
     id: String,
     command: String,
     description: Option<String>,

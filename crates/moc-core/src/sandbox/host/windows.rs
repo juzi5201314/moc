@@ -1,6 +1,9 @@
-//! 从宿主用户配置目录中选取已有的工具入口和数据目录；查询权限时不创建目录。
+//! 只识别宿主工具入口和数据目录。独立构建缓存延迟到启动时创建。
 use super::{HostPaths, Identity, Item, Source};
-use crate::sandbox::windows::{fixed, identity};
+use crate::sandbox::{
+    Access, Directory, SandboxPolicy,
+    windows::{create_dir, fixed, identity},
+};
 use std::path::{Path, PathBuf};
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -29,6 +32,82 @@ fn add(host: &mut HostPaths, base: &Path, name: &str, source: Source) -> Option<
     Some(path)
 }
 
+const CACHE: &str = "moc-build-cache";
+
+fn build_cache(host: &mut HostPaths, local: &Path) {
+    let Some(parent) = Directory::capture(local) else {
+        return;
+    };
+    let path = local.join(CACHE);
+    let id = std::sync::OnceLock::new();
+    match path.symlink_metadata() {
+        Ok(_) => {
+            let Ok((dev, file, kind)) = identity(&path) else {
+                return;
+            };
+            if !kind.is_dir() || path.canonicalize().as_ref().ok() != Some(&path) || !fixed(&path) {
+                return;
+            }
+            let _ = id.set(Identity(dev, file, kind));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(_) => return,
+    }
+    host.cache_parent = Some(parent);
+    host.items.push(Item {
+        path,
+        source: Source::Cache,
+        id,
+    });
+}
+
+pub(super) fn prepare(policy: &SandboxPolicy) -> Result<(), crate::tools::ToolError> {
+    let changed = crate::tools::ToolError::permission_changed;
+    for item in &policy.host.items {
+        if item
+            .access(policy.mode)
+            .is_none_or(|access| policy.denied(&item.path, access))
+        {
+            continue;
+        }
+        if item.id.get().is_none() {
+            let parent = policy.host.cache_parent.as_ref().ok_or_else(changed)?;
+            if !parent.active() || item.path != parent.resolved.join(CACHE) {
+                return Err(changed());
+            }
+            if let Err(e) = create_dir(&item.path)
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                // 宿主缓存无法建立时只使用会话私有缓存。
+                continue;
+            }
+            let (dev, file, kind) = identity(&item.path).map_err(|_| changed())?;
+            let id = Identity(dev, file, kind);
+            if !kind.is_dir()
+                || !fixed(&item.path)
+                || !parent.active()
+                || item.id.get_or_init(|| id) != &id
+            {
+                return Err(changed());
+            }
+        }
+        if !item.active() {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn cache(policy: &SandboxPolicy) -> Option<PathBuf> {
+    let root = policy.host.cache_parent.as_ref()?.resolved.join(CACHE);
+    policy
+        .host
+        .roots(policy)
+        .any(|r| {
+            r.path == root && r.access == Access::Write && !policy.denied(r.path, Access::Write)
+        })
+        .then_some(root)
+}
 pub(super) fn discover(tmp: bool, tools: bool) -> HostPaths {
     let mut host = HostPaths {
         tools,
@@ -56,6 +135,7 @@ pub(super) fn discover(tmp: bool, tools: bool) -> HostPaths {
     if !tools {
         return host;
     }
+    build_cache(&mut host, &local);
     // 只共享数据，不把包含配置、凭据、脚本入口的整个用户配置目录开放写入。
     for (env, leaf) in [
         ("PIP_CACHE_DIR", "pip/Cache"),
@@ -85,12 +165,7 @@ pub(super) fn discover(tmp: bool, tools: bool) -> HostPaths {
         ] {
             add(&mut host, &home, leaf, Source::Toolchain);
         }
-        for leaf in [
-            ".cargo/registry",
-            ".cargo/git/db",
-            ".gradle/caches",
-            "go/pkg/mod",
-        ] {
+        for leaf in [".gradle/caches", "go/pkg/mod"] {
             add(&mut host, &home, leaf, Source::Cache);
         }
     }

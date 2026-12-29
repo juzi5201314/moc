@@ -62,10 +62,17 @@ fn shared_paths_follow_mode_and_identity_not_environment_overrides() {
     for mode in [Mode::WorkspaceOnly, Mode::Workspace, Mode::Landlock] {
         let session = Arc::new(SandboxScratch::new().unwrap());
         let policy = policy(mode, &host, true, &session);
+        let preview = policy.cache_diagnostics();
+        if mode == Mode::WorkspaceOnly {
+            assert_eq!(preview, moc_i18n::t!("core.sandbox.cache_private"));
+        }
         if mode != Mode::Landlock {
             assert!(!cache.exists());
         }
         policy.prepare_paths().unwrap();
+        if mode == Mode::Workspace {
+            assert_ne!(policy.cache_diagnostics(), preview);
+        }
         let strict = mode == Mode::WorkspaceOnly;
         let decision = if strict {
             Decision::Ask

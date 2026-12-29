@@ -59,7 +59,7 @@ impl JobManager {
         }
         let code = job.exit_code?;
         Some(match job.denial {
-            Some(marker) if code != 137 => format!("exit {code} · {marker}"),
+            Some(denial) => format!("exit {code} · {}", denial.label()),
             _ => format!("exit {code}"),
         })
     }

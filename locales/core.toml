@@ -104,7 +104,26 @@ grok_build = { zh = "Grok Build", en = "Grok Build" }
 eocc = { zh = "EoCC", en = "EoCC" }
 
 [core.sandbox]
-workspace = { zh = "工作区写保护 · 支持禁网：%{offline}", en = "Workspace write protection · network isolation: %{offline}" }
+denial_path = { zh = "可能是文件权限问题", en = "Possible file access denial" }
+denial_network = { zh = "可能是网络限制", en = "Possible network restriction" }
+denial_isolation = { zh = "可能是系统隔离限制", en = "Possible OS isolation restriction" }
+denial_unknown = { zh = "疑似权限不足，原因未明", en = "Possible access denial, cause unknown" }
+workspace = { zh = "工作区写保护 · 支持禁网：%{offline} · 仅回环：%{loopback}", en = "Workspace write protection · offline: %{offline} · loopback only: %{loopback}" }
+verified = { zh = "已验证", en = "verified" }
+unchecked = { zh = "未检查", en = "not checked" }
+failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
+nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
+terminal = { zh = "已验证的终端：%{modes}", en = "Verified PTY: %{modes}" }
+terminal_unchecked = { zh = "终端：未检查", en = "PTY: not checked" }
+net_open = { zh = "联网", en = "online" }
+net_loopback = { zh = "仅回环", en = "loopback only" }
+net_off = { zh = "禁网", en = "offline" }
+policy = { zh = "项目默认：%{mode} · 受限 Shell 网络：%{network}", en = "Project default: %{mode} · sandboxed Shell network: %{network}" }
+cache = { zh = "共享缓存目录：已就绪 %{ready} · 待启动确认 %{pending} · 不可用 %{blocked} · pnpm 存储：%{store}", en = "Shared cache directories: %{ready} ready · %{pending} pending launch · %{blocked} unavailable · pnpm store: %{store}" }
+cache_private = { zh = "缓存：会话私有，不共享宿主工具缓存", en = "Session-private caches; no shared host tool cache" }
+private = { zh = "会话私有", en = "session-private" }
+shared = { zh = "共享", en = "shared" }
+pending = { zh = "待启动确认", en = "pending launch" }
 overlay = { zh = "HOME 写时复制：%{overlay}", en = "HOME overlay: %{overlay}" }
 worker_legacy = { zh = "系统缺少进程隔离，内置 Worker 仅使用 QuickJS 限制", en = "Process isolation unavailable on this system; built-in Worker uses QuickJS restrictions only" }
 worker_isolated = { zh = "内置 Worker：隔离文件、网络和子进程", en = "Built-in Worker: file, network and subprocess isolation" }
@@ -398,7 +417,11 @@ desc = { zh = "新会话的初始隔离级别。", en = "Initial isolation level
 
 [core.config.fields.sandbox_network]
 label = { zh = "Allow Network", en = "Allow Network" }
-desc = { zh = "允许沙盒内 bash 访问网络。", en = "Allow bash network access inside the sandbox." }
+desc = { zh = "沙盒 Shell 网络总开关，默认允许本地与外部网络。关闭时外网设置不生效。", en = "Master switch for sandboxed Shell networking. Local and external access are on by default. Overrides external access when off." }
+
+[core.config.fields.sandbox_external_network]
+label = { zh = "允许外网", en = "Allow external network" }
+desc = { zh = "关闭后只允许回环。Linux 限同一命令及其子进程；macOS 和 Windows 可连接宿主本地服务。", en = "Turn off for loopback only. Linux limits this to the command tree. macOS and Windows may reach host services." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }
@@ -1824,6 +1847,9 @@ perm_bash_note = { zh = "当前权限：%{current}；申请：%{target}。", en 
 perm_dir_read = { zh = "只读", en = "Read only" }
 perm_dir_write = { zh = "读写", en = "Read and write" }
 perm_dir_heading = { zh = "申请目录权限：%{access}", en = "Directory access: %{access}" }
+perm_dirs_batch = { zh = "%{count} 个目录", en = "%{count} folders" }
+perm_dirs_session = { zh = "本会话允许这些目录", en = "Allow these folders for this session" }
+perm_dirs_note = { zh = "按每行标注的权限一起批准或拒绝。仅限 Shell，不写入永久规则。", en = "Approve or deny these folders together with the access shown on each line. Shell only, no permanent rules." }
 perm_dir_read_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读取，不含写入和删除。", en = "Once and session grants apply to Shell only. Remembering also lets file tools read, not write or delete." }
 perm_dir_write_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读写，并免确认删除目录内的普通子项。", en = "Once and session grants apply to Shell only. Remembering also allows file tools to read and write, and ordinary child entries to be deleted without prompting." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }

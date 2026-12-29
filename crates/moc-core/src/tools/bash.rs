@@ -31,7 +31,7 @@ pub(crate) use guard::{
 mod process;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use process::attach_pty;
 pub(crate) mod urlfs;
 
@@ -45,7 +45,7 @@ enum BashLifecycle {
 }
 
 mod directory;
-pub(crate) use directory::requested_directory;
+pub(crate) use directory::{has_directory_request, requested_directories};
 /// `description` 参数的模型可见说明。
 const DESCRIPTION_PARAM: &str =
     "Concise 5-10 word active-voice summary shown in the UI (e.g. \"Show working tree status\").";
@@ -70,6 +70,7 @@ struct BashArgs {
     /// 模型申请更宽的执行模式；必须与 `justification` 同时出现。
     sandbox_permissions: Option<moc_protocol::SessionPermission>,
     additional_directory: Option<directory::Request>,
+    additional_directories: Option<Vec<directory::Request>>,
     justification: Option<String>,
     /// 只在 service/prompt/tools.rs 的 prefer_builtin 策略检查里通过 JSON 读取。
     #[serde(default)]
@@ -213,6 +214,11 @@ impl Tool for BashTool {
     }
     fn def(&self) -> ToolDef {
         let description = description_for(crate::shell::detect());
+        let directory = serde_json::json!({
+            "type":"object", "additionalProperties":false,
+            "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
+            "required":["path","access"],
+        });
         ToolDef::new(
             "bash",
             schema(
@@ -226,11 +232,10 @@ impl Tool for BashTool {
                     "pty":{"type":"boolean"},
                     "stdin":{"type":"string"},
                     "async":{"type":"boolean"},
-                    "additional_directory":{
-                        "type":"object", "additionalProperties":false,
-                        "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
-                        "required":["path","access"],
-                        "description":"Request one existing directory relative to cwd. Write includes read. Requires justification; cannot combine with sandbox_permissions."
+                    "additional_directory":directory,
+                    "additional_directories":{
+                        "type":"array", "items":directory, "minItems":1, "maxItems":directory::MAX,
+                        "description":"Request existing directories together, relative to cwd. Write includes read. Use either directory field with justification, never with sandbox_permissions."
                     },
                     "sandbox_permissions":{
                         "type":"string",
@@ -258,13 +263,12 @@ impl Tool for BashTool {
             let invocation = ctx.jobs.invocation(ctx, &args);
             let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
-            if let Some(req) = &args.additional_directory {
-                let grant = req.resolve(&args, &ctx.cwd)?;
-                if ctx
-                    .sandbox_policy()
-                    .path_decision(&grant.directory.resolved, grant.access, true)
-                    != crate::sandbox::Decision::Allow
-                {
+            if args.additional_directory.is_some() || args.additional_directories.is_some() {
+                let policy = ctx.sandbox_policy();
+                if directory::resolve(&args, &ctx.cwd)?.iter().any(|grant| {
+                    policy.path_decision(&grant.directory.resolved, grant.access, true)
+                        != crate::sandbox::Decision::Allow
+                }) {
                     return Err(ToolError::permission_changed());
                 }
             } else {
@@ -489,6 +493,7 @@ pub(crate) async fn run_manual(
         asynchronous: false,
         sandbox_permissions: None,
         additional_directory: None,
+        additional_directories: None,
         justification: None,
         force_bash: false,
     };
@@ -530,27 +535,7 @@ fn exit_outcome(
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    // 日志里的权限字样可能来自先前的警告；信号终止、取消和超时不是越界证据。
-    if result.denial.is_some()
-        && !permission.is_unsandboxed()
-        && !result.timed_out
-        && !result.killed
-        && code.is_some_and(|code| code != 0 && code != 137)
-    {
-        suffix.push_str(&format!(
-            "\n\n[sandbox: possible access denial under {} mode]",
-            permission.as_str()
-        ));
-        if allow_unsandboxed && on_denied == crate::config::OnDenied::Ask {
-            suffix.push_str(
-                "\n[sandbox: verify the denied resource. For a specific directory request additional_directory with justification. Use sandbox_permissions only if a wider mode is necessary. Never retry automatically.]",
-            );
-        } else {
-            suffix.push_str(
-                "\n[sandbox: escalation disabled by policy; adjust sandbox settings or use a permitted path]",
-            );
-        }
-    }
+    result.append_sandbox(&mut suffix, permission, on_denied, allow_unsandboxed);
     result.append_diagnostics(&mut suffix);
     let mut outcome = ToolOutcome::success(ToolOutput::File {
         path: output_path,
@@ -736,6 +721,7 @@ mod tests {
             asynchronous: false,
             sandbox_permissions: Some(moc_protocol::SessionPermission::Full),
             additional_directory: None,
+            additional_directories: None,
             justification: Some("cargo needs the network and host toolchain".into()),
             force_bash: false,
         };

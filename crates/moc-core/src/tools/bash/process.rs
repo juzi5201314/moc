@@ -438,7 +438,10 @@ impl Process {
 
 /// portable_pty 的 spawn_command 会关闭非标准 FD。只在需要交接 FD 时直接打开同一对 PTY 的从端。
 #[cfg(target_os = "linux")]
-fn attach_pty(command: &mut std::process::Command, master: Option<i32>) -> std::io::Result<()> {
+pub(crate) fn attach_pty(
+    command: &mut std::process::Command,
+    master: Option<i32>,
+) -> std::io::Result<()> {
     use std::os::fd::FromRawFd;
     let master = master.ok_or_else(|| std::io::Error::other("missing PTY fd"))?;
     // TIOCGPTPEER 返回新描述符，避免通过不稳定的 /dev/pts 路径重新查找。
@@ -824,6 +827,7 @@ mod unix_tests {
             asynchronous: false,
             sandbox_permissions: None,
             additional_directory: None,
+            additional_directories: None,
             justification: None,
             force_bash: false,
         }
@@ -850,6 +854,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: mode,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home,
@@ -935,6 +940,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -987,6 +993,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -1036,6 +1043,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
