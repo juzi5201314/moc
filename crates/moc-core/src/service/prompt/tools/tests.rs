@@ -326,6 +326,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
+        approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     };
     let calls = vec![
@@ -416,7 +417,10 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
     let outside = outside.canonicalize().unwrap();
     std::fs::write(
         home.join("config.toml"),
-        format!("[session]\ndir = {:?}\n", sessions.to_string_lossy()),
+        format!(
+            "[sandbox]\nshare_host_tmp = false\n[session]\ndir = {:?}\n",
+            sessions.to_string_lossy()
+        ),
     )
     .unwrap();
 
@@ -508,6 +512,7 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
         permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
+        approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     };
 
@@ -685,6 +690,7 @@ async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
         permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
+        approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     });
 

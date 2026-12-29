@@ -175,6 +175,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

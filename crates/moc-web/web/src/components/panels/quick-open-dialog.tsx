@@ -62,53 +62,48 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
   const panel = usePanel((state) => selectSessionPanel(state, sessionId));
 
   const [query, setQuery] = useState("");
-  const [remote, setRemote] = useState<ResourceCandidate[]>([]);
+  const needle = query.trim().replace(/^@/, "");
+  const [remote, setRemote] = useState<ResourceCandidate[]>();
 
   useEffect(() => {
-    if (!open || isDraft) return;
-    const needle = query.trim();
-    if (!needle) {
-      setRemote([]);
-      return;
-    }
+    setRemote(undefined);
+    if (!open || !needle || (isDraft && !cwd)) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       void rpc
         .call<{ candidates: ResourceCandidate[] }>("resource/complete", {
-          session_id: sessionId,
-          prefix: needle,
+          ...(isDraft ? { cwd } : { session_id: sessionId }),
+          prefix: `@${needle}`,
           kind: "file",
         })
         .then((res) => {
-          if (alive) setRemote(res.candidates ?? []);
+          if (alive) setRemote(res.candidates);
         })
-        .catch(() => {
-          if (alive) setRemote([]);
-        });
+        .catch(() => {});
     }, 100);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [open, isDraft, sessionId, query]);
+  }, [open, isDraft, sessionId, cwd, needle]);
 
   const items = useMemo<FileOption[]>(() => {
-    const needle = query.trim().toLowerCase();
+    const localQuery = needle.toLowerCase();
     const seen = new Set<string>();
     const out: FileOption[] = [];
-    const push = (opt: FileOption) => {
+    const push = (opt: FileOption, matched = false) => {
       if (seen.has(opt.path)) return;
-      if (needle && !opt.rel.toLowerCase().includes(needle)) return;
+      if (!matched && localQuery && !opt.rel.toLowerCase().includes(localQuery)) return;
       seen.add(opt.path);
       out.push(opt);
     };
 
-    // 1. 远端模糊匹配优先
-    for (const cand of remote) {
+    // 1. 远端已按模糊匹配排序，不能再要求连续子串命中。
+    for (const cand of remote ?? []) {
       if (cand.kind === "dir") continue;
       const raw = cand.uri.startsWith("@") ? cand.uri.slice(1) : cand.uri;
       const full = joinPath(cwd, raw);
-      push(makeOption(full, cwd));
+      push(makeOption(full, cwd), true);
     }
 
     // 2. 当前已打开的文件标签
@@ -123,7 +118,7 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
     // 3. 当前会话修改过的文件
     for (const file of aggregateSessionDiffs(diffs)) {
       if (!file.path.includes("://")) {
-        push(makeOption(file.path, cwd, t("panel.tag_changed")));
+        push(makeOption(joinPath(cwd, file.path), cwd, t("panel.tag_changed")));
       }
     }
 
@@ -137,7 +132,7 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
     }
 
     return out.slice(0, 60);
-  }, [query, remote, cwd, panel, diffs, nodes, t]);
+  }, [needle, remote, cwd, panel, diffs, nodes, t]);
 
   const select = (option: FileOption) => {
     useUi.getState().set({ quickOpen: false });
@@ -155,10 +150,7 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
       open={open}
       onOpenChange={(next) => {
         useUi.getState().set({ quickOpen: next });
-        if (!next) {
-          setQuery("");
-          setRemote([]);
-        }
+        if (!next) setQuery("");
       }}
       title={t("nt.quick_open")}
       description={t("nt.quick_open_hint")}

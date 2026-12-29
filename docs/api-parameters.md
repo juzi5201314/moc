@@ -75,7 +75,9 @@ websocket = true
 
 - **存储位置**：供应商默认值存放在 `providers.<供应商>.extra_body` / `headers`，模型级覆盖存放在 `providers.<供应商>.models.<模型>.compat.extra_body` / `compat.headers`。对象字段逐层合并，数组字段整体替换。
 - **JSON 编辑器**：与表单字段操作同一份数据，适合填写供应商私有字段、停止序列或联合类型工具选择（如 `stop = ["END,", "\n结束"]`）。
-- **思考强度优先级**：会话内手动选定的思考等级优先于 API 默认强度。选 `off` 时按协议关闭思考：`openai_responses` 移除摘要字段并发送 `reasoning.effort = "none"`；`openai_chat` 发送 `reasoning_effort = "none"`（若配置了 `toggle_field` 则写入对应禁用字段）；`anthropic_messages` 清除预算与显示字段并写入 `thinking.type = "disabled"`；`gemini_generate_content` 默认移除 `thinkingConfig`（显式配了 `thinkingBudget` 时写 `0`）。
+- **可选思考等级**：`reasoning = true` 时，`thinking_levels` 列出模型支持的全部等级，至少选一项。未配置时为 `["low", "medium", "high", "xhigh", "max", "off"]`。要默认关闭思考，可设为 `["off", "low", "high"]`；模型要求始终思考时，设为 `["low", "high"]` 等不含 `off` 的列表。
+- **默认等级**：未指定会话等级时，先用 API 参数中的默认强度，否则用列表首项。API 默认强度也须在列表中，例如 `reasoning_effort = "none"` 要求列表包含 `off`。`reasoning = false` 表示 moc 不自动添加思考参数。
+- **关闭思考**：选 `off` 时，`openai_responses` 移除摘要字段并发送 `reasoning.effort = "none"`；`openai_chat` 发送 `reasoning_effort = "none"`（若配置了 `toggle_field` 则写入对应禁用字段）；`anthropic_messages` 清除预算与显示字段并写入 `thinking.type = "disabled"`；`gemini_generate_content` 默认移除 `thinkingConfig`（显式配了 `thinkingBudget` 时写 `0`）。
 - **Gemini 2.5 与 Gemini 3+**：`thinkingLevel` 与 `thinkingBudget` 互斥。默认发 `thinkingLevel`（适配 Gemini 3+），显式配置 `thinkingBudget`（如 `-1` 动态预算）时切换预算模式；经预设或拉取添加 `gemini-2.5*` 时自动预填 `thinkingBudget = -1`。
 - **内置默认参数**（未显式覆盖时启用）：
   - Responses：`reasoning.summary = "auto"`；Anthropic：`thinking.display = "summarized"`；Gemini 开启思考时：`includeThoughts = true`；

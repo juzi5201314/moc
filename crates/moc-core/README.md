@@ -41,10 +41,12 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 ### 模型选择与协议接入
 
 - **共享模型记忆**：用户手动选择的完整模型 selector（含思考等级与 Fusion 组合）保存在 `~/.moc/model-selection.toml`，供 TUI、Web 与交互式 CLI 共用。新会话采用最近选择，恢复会话保持其自身模型。
-- **角色模型（`[models.roles]`）**：`explore` 控制 Explore 子代理（默认 `inherit`，`none` 禁用）；`browser` 控制浏览器子代理；`plan_reviewer` 控制独立计划审查（默认 `inherit`）；`image_gen` 控制生图工具（默认 `none`）；`title` 控制会话标题生成（默认继承主模型且关闭思考，`local` 为本地规则）。`[session].title_language` 控制标题语言（默认 `auto`）。标题生成复用模型重试策略，总耗时限 30 秒，用户手动改名后锁定标题。
+- **角色模型（`[models.roles]`）**：`explore` 控制 Explore 子代理（默认 `inherit`，`none` 禁用）；`browser` 控制浏览器子代理；`plan_reviewer` 控制独立计划审查（默认 `inherit`）；`image_gen` 控制生图工具（默认 `none`）。
+- **会话标题**：`[models.roles].title` 默认继承主模型，`local` 仅用本地规则。未指定标题等级时，支持 `off` 的模型关闭思考，其余使用模型默认等级。`[session].title_language` 控制标题语言（默认 `auto`）。首条只有寒暄或“继续”等指代时，先显示临时标题，等用户提出具体请求再命名。启用标题模型时，第 3、6 轮及此后每 5 轮会根据当前标题和最近 5 条用户请求评估主题变化。手动改名后锁定，主动重新生成可恢复自动更新。图文输入最多附一张预览，纯图最多两张；不支持图片的标题模型只收到 `[image]` 占位和已有正文。
+- **标题回退**：在 `Roles → Session Title` 下开启 `Title Fallback`（`[models.roles].title_fallback_to_main`，默认关闭），专用标题模型重试失败后会改用当前会话的主模型（Fusion 取 Lead）。每个模型按自己的重试策略执行，含排队和退避最多 30 秒。
 - **在线价格目录（`[models.pricing]`）**：默认开启自动匹配（`auto = true`，每 24 小时从 `models.dev` / `litellm` / `openrouter` 或自定义 HTTP(S) JSON 源刷新至 `$MOC_HOME/pricing-cache.json`），支持 `aliases` 绑定私有模型 ID；模型自身显式配置的 `pricing` 始终优先。
 - **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
-- **思考强度与快速档位**：开启 `reasoning` 后默认提供 `low` / `medium` / `high` / `xhigh` / `max`（`off` 始终可用），支持自定义等级名并通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；Gemini 发送 `serviceTier = "priority"`，其余协议发送 `service_tier = "fast"`）。
+- **思考强度与快速档位**：`thinking_levels` 列出全部可选等级，未设置 API 默认强度时以首项为默认值。上例的模型必须开启思考；允许关闭时将 `off` 加入列表。自定义等级可通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；Gemini 发送 `serviceTier = "priority"`，其余协议发送 `service_tier = "fast"`）。
 - **通配默认与兼容项**：`[defaults.models]` 支持 glob 匹配，按模式具体度合并，具体模型字段优先。`[providers.<id>.models.<model>.compat]` 提供 `supports_prompt_cache_key`、`requires_reasoning_content_for_all_assistant_turns`、`requires_reasoning_content_for_tool_calls` 与 `requires_assistant_content_for_tool_calls` 等兼容开关。
 - **超时、重试与并发**：`connect_timeout_secs` 默认 20 秒，仅限建连；`timeout_secs` 默认不设。默认最多尝试 10 次，退避 0.5–300 秒并带抖动，遵循 `Retry-After`。`providers.<id>.max_concurrency` 跨会话限制供应商总并发，模型 `max_concurrency` 独立限制该模型；`rate_limit_scope` 默认按供应商共享限流，可选 `model` 隔离 429 冷却和探测。详见[模型运行参数](../../docs/api-parameters.md#模型运行参数)。
 - **提示缓存（`providers.<id>.cache`）**：支持 `auto`（默认）、`short`、`long`、`off`。Anthropic 在静态系统前缀末块、指令边界与最后一条持久历史消息上放置缓存断点；OpenAI 兼容协议使用稳定会话路由键。提示词片段按顺序组装为单一 system 消息（含 `intro`、`output format` 等命名片段）。
@@ -63,6 +65,8 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **统一输出预算（`tools.output`）**：所有工具（含 MCP）共用首尾各 20 KiB 输出预算与 100 MiB 读写文件上限，超限文本自动归档至 `artifact://outputs/`。
 - **编辑锚点与撤销**：`read`、本地 `grep` 与 `edit` 共享 `[path#TAG]` 编辑快照，仅完整展示的行可编辑。已展示行位图、文件身份与最近 16 个版本保存在会话 sidecar 的 `anchors/` 下，重启后可恢复并校验文件修改状态。文件写入采用原子替换；撤销栈每文件最多 8 份、全会话最多 64 MiB。
 - **搜索与读取**：`find` 与 `grep` 默认忽略隐藏项与 `.git/`（传 `hidden=true` 可包含）。`grep` 支持 `pattern` 正则/字面量或 `literals` 多字面量单次扫描；目录搜索默认每页 20 文件、每文件 20 命中，超限返回续读参数与 `scan_incomplete`。`read` 遇超长行返回行首预览与 `byte_offset` 分片续读参数。
+  - 目录搜索与内部资源的单文件上限默认 4 MiB（`tools.grep.max_file_bytes`）。显式指定本地文件时，搜索上限默认 64 MiB（`tools.grep.max_single_file_bytes`），且不超过 `tools.output.max_file_bytes`。超过 4 MiB 的文件只返回只读预览和匹配坐标。
+  - 目录搜索跳过二进制文件。单文件搜索遇到 NUL 字节会标记扫描未完成；确认是含空洞的文本日志时，传 `text=true` 可只读搜索整个文件。
 - **网页抓取（`web_fetch`）**：单次抓取 1–20 个 URL（并发 4、单响应上限 50 MiB、整批上限 100 MiB、展示预算 16 KiB），支持站点感知提取（GitHub、docs.rs、MDN、arXiv、npm、PyPI）与会话级快照复用（`artifact://outputs/web-<id>.md`）。
 - **待办与后台任务**：`tools.todo` 在连续 20 次工具调用且有未完成项时注入提醒（`reminders_after = 20`，间隔逐次翻倍至 `reminders_max_interval = 80`，清单变更后重置）。`tools.job.max_running` 默认 8（`overflow` 支持 `"error"` / `"wait"`），前台命令运行超 60 秒自动转后台，详见 [docs/limits.md](../../docs/limits.md)。
 - **工具问题上报**：`tools.report.enabled` 默认 `false`；开启后模型可通过 `report` 上报工具故障，脱敏去重后异步压缩保存至 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`。
@@ -137,7 +141,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 
 ### 权限与计划语义
 
-- **沙盒与 Bash 护栏**：`workspace` 和 `workspace-only` 由操作系统限制文件读写（Linux `bwrap`、macOS `sandbox-exec`）。护栏只提醒直接清空工作区根的操作，并检查独立命令规则。使用或申请 `full` 时，护栏还检查语法陷阱和删除目标；工作区与已授权目录的严格子项可直接删除。YOLO 跳过护栏。授权范围与平台差异见 [沙盒与路径权限](../../docs/sandbox.md)。
+- **沙盒与 Bash 护栏**：工作区由 Linux bwrap 或 macOS Seatbelt 隔离；限制外部读取对应 `workspace_only`。Linux 按实测能力叠加 Landlock，也允许独立选择 `landlock` 写保护。轻量模式与 Full 使用完整护栏，只有 YOLO 跳过检查。详见[沙盒与路径权限](../../docs/sandbox.md)。
 - **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；支持 `/grill` 需求访谈与独立计划审查（`[plan.review]` / 专用 `plan-reviewer` 角色，见 [docs/plan-review.md](../../docs/plan-review.md)）。审批支持当前会话执行、压缩后执行、新会话执行与标记不执行（`reject`，可通过 `restore` 恢复待审）；切换计划模式不改变当前模型。
 
 ### 循环保护与请求时限

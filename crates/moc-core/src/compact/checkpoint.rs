@@ -73,7 +73,7 @@ pub(super) async fn snapshot(
 ) -> Result<Option<String>, CoreError> {
     if matches!(method, "grok_build" | "eocc") {
         return Ok(with_history(
-            super::grok_build::reminder::render(inner, state).await,
+            super::grok_build::reminder::render(inner, state, None).await,
             uri,
         ));
     }

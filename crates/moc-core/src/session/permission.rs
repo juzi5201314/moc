@@ -83,6 +83,38 @@ impl SessionTable {
         Ok(source.permission_snapshot())
     }
 
+    /// 查询不能调用 get：冷会话不得因此创建 sidecar、锁或写入日志。
+    pub(crate) async fn permission_info(&self, id: &str) -> Result<SessionInfo, CoreError> {
+        let mut next = id.to_owned();
+        let mut visited = std::collections::HashSet::new();
+        let mut initial: Option<SessionInfo> = None;
+        loop {
+            if !visited.insert(next.clone()) {
+                return Err(CoreError::Session(
+                    t!("core.err.session_id_mismatch").into_owned(),
+                ));
+            }
+            let info = if let Some(record) = self.get_loaded(&next) {
+                record.state.lock().await.session_info()
+            } else {
+                let paths = self.store.find(&next).await?.ok_or_else(|| {
+                    CoreError::Session(t!("core.err.session_id_mismatch").into_owned())
+                })?;
+                self.store.permission_info(&paths).await?
+            };
+            if !id.starts_with(crate::ids::REVIEW_PREFIX)
+                && let Some(parent) = info.parent_session_id.clone()
+            {
+                initial.get_or_insert(info);
+                next = parent;
+                continue;
+            }
+            let permission = info.permission;
+            let mut result = initial.unwrap_or(info);
+            result.permission = permission;
+            return Ok(result);
+        }
+    }
     pub(crate) async fn project_permission(&self, info: &mut SessionInfo) -> Result<(), CoreError> {
         if info.is_subagent() {
             info.permission = self.permission(&info.id).await?.mode;

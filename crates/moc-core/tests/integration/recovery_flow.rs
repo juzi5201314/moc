@@ -780,6 +780,22 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         .mount(&upstream)
         .await;
     let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'").await;
+    let approval_events = || {
+        h.updates
+            .lock()
+            .iter()
+            .filter_map(|update| match update {
+                SessionUpdate::PlanUpdated { plan } if plan.status == PlanStatus::Approved => {
+                    Some("已批准")
+                }
+                SessionUpdate::PlanUpdated { plan } if plan.status == PlanStatus::Submitted => {
+                    Some("待审")
+                }
+                SessionUpdate::ContextCompactionStarted => Some("开始压缩"),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     for action in [
         PlanAction::Execute,
         PlanAction::ExecuteCompacted,
@@ -788,6 +804,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         let id = h.session_plan(SessionEngine::Standard).await;
         h.prompt(&id, "提交计划").await;
         let plan = h.load(&id).await.plans.pop().unwrap();
+        h.updates.lock().clear();
         let result = h
             .client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
@@ -797,10 +814,14 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                 execution_engine: None,
                 execution_model: None,
                 auto_execute: false,
+                accept_risk: None,
             })
             .await
             .unwrap();
         let loaded = h.load(&id).await;
+        if action == PlanAction::ExecuteCompacted {
+            assert_eq!(approval_events(), ["已批准", "开始压缩"]);
+        }
         if action == PlanAction::Reject {
             assert_eq!(loaded.plans[0].status, PlanStatus::Rejected);
             assert!(result.plan_active);
@@ -843,6 +864,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "保存计划").await;
     let before = h.load(&id).await;
+    h.updates.lock().clear();
     let error = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
@@ -852,11 +874,15 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await;
     assert!(error.is_err(), "空摘要不能批准计划");
+    assert_eq!(approval_events(), ["已批准", "开始压缩", "待审"]);
     let after = h.load(&id).await;
     assert_eq!(after.plans[0].status, PlanStatus::Submitted);
+    assert!(after.session.plan_active);
+    assert_eq!(after.session.pending_plans, 1);
     assert_eq!(after.session.engine, before.session.engine);
     assert_eq!(after.session.model, before.session.model);
     h.close().await;

@@ -113,7 +113,7 @@ pub enum ParamKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicSource {
-    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。
+    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。
     SandboxMode,
     /// 当前工作区的 MCP 服务列表。
     McpServer,
@@ -540,6 +540,7 @@ pub enum BuiltinCommandId {
     ClmExperimental,
     Close,
     Compact,
+    Shake,
     CompactSkills,
     Config,
     ConfirmPlan,
@@ -584,6 +585,7 @@ impl BuiltinCommandId {
         Self::ClmExperimental,
         Self::Close,
         Self::Compact,
+        Self::Shake,
         Self::CompactSkills,
         Self::Config,
         Self::ConfirmPlan,
@@ -628,6 +630,7 @@ impl BuiltinCommandId {
             Self::ClmExperimental => "clm-experimental",
             Self::Close => "close",
             Self::Compact => "compact",
+            Self::Shake => "shake",
             Self::CompactSkills => "compact-skills",
             Self::Config => "config",
             Self::ConfirmPlan => "confirm-plan",
@@ -669,7 +672,20 @@ pub const AUTONOMY_CHOICES: &[&str] = &["default", "dont_ask", "unattended"];
 const ENGINE_CHOICES: &[&str] = &["standard", "ptc", "clm"];
 
 /// CLI 权限命令的静态取值。
-const CLI_PERMISSION_CHOICES: &[&str] = &["full", "yolo", "workspace", "workspace-only", "clear"];
+const CLI_PERMISSION_USAGE: &str = if cfg!(target_os = "linux") {
+    "<full|yolo|workspace|workspace-only|landlock|clear>"
+} else {
+    "<full|yolo|workspace|workspace-only|clear>"
+};
+const CLI_PERMISSION_CHOICES: &[&str] = &[
+    "full",
+    "yolo",
+    "workspace",
+    "workspace-only",
+    #[cfg(target_os = "linux")]
+    "landlock",
+    "clear",
+];
 
 /// 内置命令目录投影目标前端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1285,7 +1301,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .usage("web.commands.permission.usage")
                 .needs_session(false),
             FrontendCommandOverride::new(FrontendTarget::Cli, 11, "cli.commands.permission.desc")
-                .usage("<full|yolo|workspace|workspace-only|clear>")
+                .usage(CLI_PERMISSION_USAGE)
                 .args(ArgCompletion::Choices(CLI_PERMISSION_CHOICES)),
         ],
     },
@@ -1396,6 +1412,28 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .args(ArgCompletion::Dynamic(DynamicArg::Model)),
             FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc")
                 .usage("[model]"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Shake,
+        name: "shake",
+        aliases: &[],
+        usage: "media",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["media"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 36, "tui.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 35, "web.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 27, "cli.commands.shake.desc"),
         ],
     },
     BuiltinCommandEntry {
@@ -1992,10 +2030,7 @@ pub fn match_description_text(description: &str, query: &str) -> Option<TextMatc
 
     if all_ascii && m == 2 {
         for pos in 0..=n - m {
-            if d[pos..pos + m] == q[..]
-                && is_word_boundary(&d, pos)
-                && is_word_end(&d, pos + m)
-            {
+            if d[pos..pos + m] == q[..] && is_word_boundary(&d, pos) && is_word_end(&d, pos + m) {
                 return Some(TextMatch {
                     tier: 2,
                     secondary: u32::try_from(pos).unwrap_or(u32::MAX),
@@ -2181,7 +2216,11 @@ impl<I: 'static> CommandRegistry<I> {
         let mut ranked: Vec<((u8, u8, u8, u32, usize), CommandCandidate)> = Vec::new();
         let mut order = 0usize;
 
-        for spec in self.builtins.iter().filter(|spec| !spec.hidden && visible(spec)) {
+        for spec in self
+            .builtins
+            .iter()
+            .filter(|spec| !spec.hidden && visible(spec))
+        {
             let description = description_text(spec.description).into_owned();
             let desc_match = match_description_text(&description, query);
 
@@ -2196,12 +2235,12 @@ impl<I: 'static> CommandRegistry<I> {
             for &alias in spec.aliases {
                 if let Some(m) = match_command_text(alias, query) {
                     let key = (m.tier, 1u8, m.secondary);
-                    if best_name.as_ref().is_none_or(|(best_key, _, _)| key < *best_key) {
-                        best_name = Some((
-                            key,
-                            alias,
-                            m.indices.into_iter().map(|i| i + 1).collect(),
-                        ));
+                    if best_name
+                        .as_ref()
+                        .is_none_or(|(best_key, _, _)| key < *best_key)
+                    {
+                        best_name =
+                            Some((key, alias, m.indices.into_iter().map(|i| i + 1).collect()));
                     }
                 }
             }
@@ -2682,7 +2721,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 39);
+        assert_eq!(BuiltinCommandId::ALL.len(), 40);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2716,9 +2755,9 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 35),
-            (FrontendTarget::Web, 34),
-            (FrontendTarget::Cli, 26),
+            (FrontendTarget::Tui, 36),
+            (FrontendTarget::Web, 35),
+            (FrontendTarget::Cli, 27),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS
                 .iter()
@@ -2747,6 +2786,7 @@ mod tests {
                 .collect();
             assert!(!names.contains(&"pause"));
             assert!(names.contains(&"retry"));
+            assert!(names.contains(&"shake"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();
@@ -2786,7 +2826,11 @@ mod tests {
             find(FrontendTarget::Web, BuiltinCommandId::Goal).conflicts,
             &[SessionConflictTag::SwarmMember]
         );
-        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
+        assert!(
+            find(FrontendTarget::Cli, BuiltinCommandId::Goal)
+                .conflicts
+                .is_empty()
+        );
 
         for target in [FrontendTarget::Tui, FrontendTarget::Web] {
             let permission = find(target, BuiltinCommandId::Permission);
@@ -2827,10 +2871,25 @@ mod tests {
 
         // CLI 专属 ArgCompletion::Choices 与 usage。
         let cli_perm = find(FrontendTarget::Cli, BuiltinCommandId::Permission);
-        assert_eq!(cli_perm.usage, "<full|yolo|workspace|workspace-only|clear>");
+        assert_eq!(
+            cli_perm.usage,
+            if cfg!(target_os = "linux") {
+                "<full|yolo|workspace|workspace-only|landlock|clear>"
+            } else {
+                "<full|yolo|workspace|workspace-only|clear>"
+            }
+        );
         assert_eq!(
             cli_perm.args,
-            ArgCompletion::Choices(&["full", "yolo", "workspace", "workspace-only", "clear"])
+            ArgCompletion::Choices(&[
+                "full",
+                "yolo",
+                "workspace",
+                "workspace-only",
+                #[cfg(target_os = "linux")]
+                "landlock",
+                "clear"
+            ])
         );
         let cli_engine = find(FrontendTarget::Cli, BuiltinCommandId::Engine);
         assert_eq!(cli_engine.usage, "<standard|ptc|clm>");

@@ -55,6 +55,7 @@ type NotificationHandler = Arc<dyn Fn(Value, ClientRequestContext) -> BoxFuture<
 pub struct ClientBuilder {
     client: ClientInfo,
     capabilities: ClientCapabilities,
+    request_startup_tip: bool,
     framing: Framing,
     max_frame_bytes: usize,
     request_handlers: HashMap<&'static str, RequestHandler>,
@@ -68,6 +69,7 @@ impl ClientBuilder {
         Self {
             client,
             capabilities: ClientCapabilities::default(),
+            request_startup_tip: false,
             framing: Framing::ContentLength,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             request_handlers: HashMap::new(),
@@ -79,6 +81,12 @@ impl ClientBuilder {
     /// 声明前端能力。
     pub fn capabilities(mut self, capabilities: ClientCapabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// 只在可交互的前端启动时申请一次性建议。
+    pub fn request_startup_tip(mut self, request: bool) -> Self {
+        self.request_startup_tip = request;
         self
     }
 
@@ -209,6 +217,7 @@ impl ClientBuilder {
             client: self.client,
             capabilities: self.capabilities,
             locale: None,
+            request_startup_tip: self.request_startup_tip,
         };
         let handshake = traffic
             .call::<Initialize>(params)

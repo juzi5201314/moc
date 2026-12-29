@@ -150,6 +150,41 @@ fn normalized_title(title: Option<String>) -> Option<String> {
         .filter(|title| !title.is_empty())
 }
 
+/// 和工具成功结果一起提交。重启时不读取可能尚未提交的工作副本。
+pub(crate) async fn review_commit(
+    ctx: &ToolCtx,
+    call: &moc_llm::ToolCall,
+) -> Result<Option<crate::session::entries::TurnCommit>, crate::CoreError> {
+    use crate::session::stored::StoredEntry;
+    let state = ctx.state.lock().await;
+    let Some(turn) = &state.review_turn else {
+        return Ok(None);
+    };
+    let missing = || {
+        crate::CoreError::Session(moc_i18n::t!("core.err.review_evidence_revision").into_owned())
+    };
+    let handoff = state
+        .review
+        .as_ref()
+        .and_then(|cp| cp.handoff.as_ref())
+        .ok_or_else(missing)?;
+    let assistant = StoredEntry::tool_owner(&state.entries).ok_or_else(missing)?;
+    if assistant
+        .message
+        .tool_calls()
+        .filter(|c| c.id == call.id && c.name == call.name)
+        .count()
+        != 1
+    {
+        return Err(missing());
+    }
+    Ok(Some(crate::session::entries::TurnCommit::ReviewTool {
+        handoff: handoff.id.clone(),
+        assistant: assistant.id.clone(),
+        call: call.id.clone(),
+        snapshot: Box::new(turn.clone()),
+    }))
+}
 async fn save_draft(ctx: &ToolCtx, plan: &PlanInfo) -> Result<(), ToolError> {
     // 自动修订在 exit_plan 前只写独立工作文件，取消时不污染用户的计划列表。
     if let Some(turn) = ctx.state.lock().await.review_turn.as_mut() {
@@ -470,6 +505,10 @@ impl Tool for ExitPlanTool {
             schema(
                 serde_json::json!({
                     "response": {"type":"string","description":"Address each finding by ID with changes or counterevidence."},
+                    "evidence":{"type":"array","description":"Automatic revisions only. One answer per pending check. Give a source locator, probe steps, plan change or failed attempts in method and the result or missing input in result. External requires an attempted alternative.","items":{
+                        "type":"object","additionalProperties":false,"required":["id","kind","method","result"],
+                        "properties":{"id":{"type":"string"},"kind":{"enum":["source","probe","change","external"]},"method":{"type":"string"},"result":{"type":"string"},"alternative":{"type":"string"}}
+                    }},
                     "impossible": crate::agents::plan_review::impossible_schema()
                 }),
                 &[],
@@ -487,6 +526,7 @@ impl Tool for ExitPlanTool {
             #[serde(deny_unknown_fields)]
             struct ExitPlanArgs {
                 response: Option<String>,
+                evidence: Option<Vec<moc_protocol::PlanEvidence>>,
                 impossible: Option<moc_protocol::PlanImpossibility>,
             }
             let args: ExitPlanArgs = serde_json::from_value(args)
@@ -508,6 +548,29 @@ impl Tool for ExitPlanTool {
                 ));
             }
             let mut state = ctx.state.lock().await;
+            if let Some(turn) = &state.review_turn {
+                if args.impossible.is_none() {
+                    let changed = turn.draft.as_ref().is_some_and(|draft| {
+                        state
+                            .plans
+                            .iter()
+                            .rev()
+                            .find(|p| p.status == PlanStatus::Submitted)
+                            .is_none_or(|p| p.markdown != draft.markdown || p.title != draft.title)
+                    });
+                    crate::service::prompt::review::validate_evidence(
+                        &state,
+                        args.evidence.as_deref().unwrap_or_default(),
+                        changed,
+                    )
+                    .map_err(|message| ToolError::new("E_BAD_PAYLOAD", message))?;
+                } else if args.evidence.is_some() {
+                    return Err(ToolError::new(
+                        "E_BAD_PAYLOAD",
+                        "Submit an independent proof without evidence replies.",
+                    ));
+                }
+            }
             let crate::session::state::SessionState {
                 review_turn, plans, ..
             } = &mut *state;
@@ -521,6 +584,7 @@ impl Tool for ExitPlanTool {
                     ));
                 }
                 turn.response = args.response;
+                turn.evidence = args.evidence.unwrap_or_default();
                 turn.impossible = args.impossible;
                 if turn.impossible.is_none()
                     && let Some(draft) = turn.draft.as_mut()
@@ -548,7 +612,7 @@ impl Tool for ExitPlanTool {
                 ));
             }
             drop(state);
-            if args.response.is_some() {
+            if args.response.is_some() || args.evidence.is_some() {
                 return Err(ToolError::new(
                     "E_BAD_PAYLOAD",
                     "No revision is in progress.",
@@ -570,6 +634,7 @@ impl Tool for ExitPlanTool {
                     id,
                     None,
                     Some(claim),
+                    None,
                 )
                 .await
                 .map_err(|e| ToolError::new("E_PLAN_WRITE", e.to_string()))?;
@@ -636,6 +701,14 @@ impl Tool for ExitPlanTool {
                 )
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+            crate::service::queue::plan_checkpoint(
+                &ctx.sessions,
+                &ctx.op,
+                Some(&submitted.plan_id),
+                None,
+            )
+            .await
+            .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
             if let Some(mut previous) = previous {
                 previous.status = PlanStatus::Superseded;
                 ctx.sessions
@@ -656,6 +729,7 @@ impl Tool for ExitPlanTool {
                     &ctx.sessions,
                     &ctx.op,
                     Some(submitted.plan_id),
+                    None,
                     None,
                     None,
                 )

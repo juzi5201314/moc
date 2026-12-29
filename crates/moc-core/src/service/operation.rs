@@ -42,6 +42,65 @@ pub(super) enum OperationAdmission {
     Btw { request_id: u64 },
 }
 
+/// 重跑输入不等于人工授权。一次人工操作及它恢复的后代共享同一份限流范围集合。
+#[derive(Clone, Default)]
+pub(crate) enum Recovery {
+    #[default]
+    Internal,
+    Manual {
+        seen: Arc<parking_lot::Mutex<std::collections::HashSet<crate::concurrency::RateKey>>>,
+        burst: bool,
+    },
+    Probe {
+        owner: String,
+        deadline: tokio::time::Instant,
+    },
+}
+
+impl Recovery {
+    pub(crate) fn manual() -> Self {
+        Self::Manual {
+            seen: Default::default(),
+            burst: false,
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Probe { deadline, .. } => Some(*deadline),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn for_children(&self, batch: bool) -> Self {
+        match self {
+            Self::Manual { seen, burst } => Self::Manual {
+                seen: seen.clone(),
+                burst: *burst || batch,
+            },
+            Self::Internal | Self::Probe { .. } => Self::Internal,
+        }
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        inner: &super::CoreInner,
+        key: &crate::concurrency::RateKey,
+        burst: bool,
+    ) {
+        let Self::Manual { seen, burst: batch } = self else {
+            return;
+        };
+        let mut seen = seen.lock();
+        let gate = inner.provider_gate(&key.provider_id);
+        if seen.insert(key.clone()) {
+            gate.clear_recovery_block(&key.scope);
+        }
+        if burst || *batch {
+            gate.enable_burst_pacing(&key.scope, std::time::Duration::from_secs(10));
+        }
+    }
+}
 /// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
 #[derive(Clone)]
 pub(crate) struct OperationContext {
@@ -50,8 +109,11 @@ pub(crate) struct OperationContext {
     pub cancel: CancellationToken,
     pub capabilities: ClientCapabilitySnapshot,
     pub events: Arc<SessionEventHub>,
+    pub(crate) recovery: Recovery,
     /// 仅 Fusion 搭档的真实工具活动投影到主会话，普通子代理不挂载。
     pub(crate) tool_display: Option<Arc<SessionEventHub>>,
+    /// 本次提示为计划审查或自动修订时，向父会话同步进度摘要。
+    pub(crate) review: Option<Arc<super::prompt::review::Progress>>,
     pub interaction_observer: Option<UnboundedSender<(bool, Instant)>>,
 }
 
@@ -69,13 +131,18 @@ impl OperationContext {
             cancel,
             capabilities,
             events,
+            recovery: Recovery::Internal,
             tool_display: None,
+            review: None,
             interaction_observer: None,
         }
     }
 
     /// 同步向本会话事件中心发布事件；绝不因前端断连失败。
     pub(crate) fn emit(&self, update: SessionUpdate) -> u64 {
+        if let Some(progress) = &self.review {
+            progress.observe(&update);
+        }
         if let Some(parent) = &self.tool_display {
             parent.relay_tool(&self.session_id, &update);
         }
@@ -103,6 +170,7 @@ impl OperationContext {
 struct ActiveMainOp {
     operation_id: String,
     cancel: CancellationToken,
+    interrupted: bool,
     // 只有确实存在待交付消息时才分配通道，槽位释放或交接都会关闭旧发送端。
     released: Option<tokio::sync::watch::Sender<()>>,
 }
@@ -121,6 +189,9 @@ struct ActiveSkillsOp {
 
 #[derive(Default)]
 struct RegistryInner {
+    restarting: bool,
+    closing: std::collections::HashSet<String>,
+    last_main: HashMap<String, String>,
     main_ops: HashMap<String, ActiveMainOp>,
     btw_ops: HashMap<String, HashMap<String, ActiveBtwOp>>,
     skills_op: Option<ActiveSkillsOp>,
@@ -132,6 +203,62 @@ struct RegistryInner {
 #[derive(Default)]
 pub(crate) struct OperationRegistry {
     inner: Mutex<RegistryInner>,
+    pub(super) core: std::sync::OnceLock<std::sync::Weak<super::CoreInner>>,
+}
+
+/// 生命周期操作跨异步清理持有准入保留，不能把解锁与下一次启动交错。
+pub(crate) struct Closing<'a>(&'a OperationRegistry, &'a str);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().closing.remove(self.1);
+    }
+}
+
+impl OperationRegistry {
+    /// 与所有操作的准入共用一把锁，防止检查空闲后从另一个标签页抢入提示。
+    pub(super) fn restart_activity(&self, reserve: bool) -> usize {
+        let mut inner = self.inner.lock();
+        let active = inner.main_ops.len()
+            + inner.btw_ops.values().map(HashMap::len).sum::<usize>()
+            + usize::from(
+                inner
+                    .skills_op
+                    .as_ref()
+                    .is_some_and(|op| op.session_id.is_none()),
+            )
+            + inner.closing.len()
+            + usize::from(inner.restarting);
+        if reserve && active == 0 {
+            inner.restarting = true;
+        }
+        active
+    }
+    pub(crate) fn close_idle<'a>(&'a self, sid: &'a str) -> Result<Closing<'a>, RpcError> {
+        let mut inner = self.inner.lock();
+        if inner.restarting
+            || inner.main_ops.contains_key(sid)
+            || inner.btw_ops.get(sid).is_some_and(|ops| !ops.is_empty())
+            || !inner.closing.insert(sid.to_owned())
+        {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        Ok(Closing(self, sid))
+    }
+
+    // 在注册表锁内发布，保证真正释放与下一次准入按序可见，不为未附着的会话创建事件中心。
+    fn slot_changed(&self, sid: &str, id: Option<&str>) {
+        if let Some(core) = self.core.get().and_then(std::sync::Weak::upgrade)
+            && let Some(hub) = core.session_hub_if_present(sid)
+        {
+            hub.publish(
+                None,
+                SessionUpdate::MainSlotChanged {
+                    operation_id: id.map(str::to_owned),
+                },
+            );
+        }
+    }
 }
 
 /// 槽位守卫：持有一个已准入操作的释放责任，支持 `disarm()` 移交或原子交接。
@@ -205,10 +332,32 @@ impl OperationRegistry {
         cancel: CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<OperationGuard, RpcError> {
+        self.admit_after(session_id, cancel, shutdown, None)
+    }
+
+    /// 迟到入队只能紧接指定操作；检查与取得主槽在同一临界区。
+    pub(crate) fn admit_after(
+        self: &Arc<Self>,
+        session_id: String,
+        cancel: CancellationToken,
+        shutdown: &CancellationToken,
+        predecessor: Option<&str>,
+    ) -> Result<OperationGuard, RpcError> {
         if shutdown.is_cancelled() {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
+        if inner.restarting
+            || shutdown.is_cancelled()
+            || predecessor.is_some_and(|id| {
+                inner
+                    .last_main
+                    .get(&session_id)
+                    .is_none_or(|last| last != id)
+            })
+        {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+        }
         if inner
             .skills_op
             .as_ref()
@@ -216,7 +365,7 @@ impl OperationRegistry {
         {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
-        if inner.main_ops.contains_key(&session_id) {
+        if inner.closing.contains(&session_id) || inner.main_ops.contains_key(&session_id) {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
         let operation_id = format!("op_{}", crate::ids::entry_id());
@@ -226,8 +375,13 @@ impl OperationRegistry {
                 operation_id: operation_id.clone(),
                 cancel: cancel.clone(),
                 released: None,
+                interrupted: false,
             },
         );
+        inner
+            .last_main
+            .insert(session_id.clone(), operation_id.clone());
+        self.slot_changed(&session_id, Some(&operation_id));
         drop(inner);
 
         let registry = Arc::clone(self);
@@ -247,6 +401,26 @@ impl OperationRegistry {
         old_guard: &mut OperationGuard,
         shutdown: &CancellationToken,
     ) -> Result<OperationGuard, RpcError> {
+        self.replace_main(session_id, old_guard, shutdown, None)
+    }
+
+    pub(crate) fn handoff_checked(
+        self: &Arc<Self>,
+        session_id: String,
+        old_guard: &mut OperationGuard,
+        shutdown: &CancellationToken,
+        interrupt: bool,
+    ) -> Result<OperationGuard, RpcError> {
+        self.replace_main(session_id, old_guard, shutdown, Some(interrupt))
+    }
+
+    fn replace_main(
+        self: &Arc<Self>,
+        session_id: String,
+        old_guard: &mut OperationGuard,
+        shutdown: &CancellationToken,
+        expected_interrupt: Option<bool>,
+    ) -> Result<OperationGuard, RpcError> {
         if shutdown.is_cancelled() {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
@@ -254,14 +428,32 @@ impl OperationRegistry {
         let cancel = shutdown.child_token();
         {
             let mut inner = self.inner.lock();
+            if inner.main_ops.get(&session_id).is_none_or(|op| {
+                op.operation_id != old_guard.operation_id
+                    || expected_interrupt.is_some_and(|interrupt| {
+                        if interrupt {
+                            !op.interrupted
+                        } else {
+                            op.cancel.is_cancelled()
+                        }
+                    })
+            }) || shutdown.is_cancelled()
+            {
+                return Err(RpcError::of(RpcErrorCode::RequestCancelled));
+            }
             inner.main_ops.insert(
                 session_id.clone(),
                 ActiveMainOp {
                     operation_id: operation_id.clone(),
                     cancel: cancel.clone(),
                     released: None,
+                    interrupted: false,
                 },
             );
+            inner
+                .last_main
+                .insert(session_id.clone(), operation_id.clone());
+            self.slot_changed(&session_id, Some(&operation_id));
         }
         old_guard.disarm();
         let registry = Arc::clone(self);
@@ -283,6 +475,9 @@ impl OperationRegistry {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
+        if inner.restarting || inner.closing.contains(&session_id) {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
         let bucket = inner.btw_ops.entry(session_id.clone()).or_default();
         if bucket.len() >= MAX_CONCURRENT_BTW_PER_SESSION
             || bucket.values().any(|op| op.request_id == request_id)
@@ -333,11 +528,11 @@ impl OperationRegistry {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
-        if inner.skills_op.is_some() {
+        if inner.restarting || inner.skills_op.is_some() {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
         if let Some(sid) = session_id.as_deref()
-            && inner.main_ops.contains_key(sid)
+            && (inner.closing.contains(sid) || inner.main_ops.contains_key(sid))
         {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
@@ -355,8 +550,11 @@ impl OperationRegistry {
                     operation_id: operation_id.clone(),
                     cancel: cancel.clone(),
                     released: None,
+                    interrupted: false,
                 },
             );
+            inner.last_main.insert(sid.clone(), operation_id.clone());
+            self.slot_changed(sid, Some(&operation_id));
         }
         drop(inner);
 
@@ -394,12 +592,25 @@ impl OperationRegistry {
         Admission::NotOperation
     }
 
+    pub(crate) fn interrupt(&self, sid: &str, operation_id: &str) -> bool {
+        let mut inner = self.inner.lock();
+        if let Some(op) = inner.main_ops.get_mut(sid)
+            && op.operation_id == operation_id
+            && !op.cancel.is_cancelled()
+        {
+            op.interrupted = true;
+            op.cancel.cancel();
+            return true;
+        }
+        false
+    }
     /// 取消指定会话的主操作（若指定 `operation_id`，仅在匹配时取消，防迟到取消误杀新操作）。
     pub(crate) fn cancel_main(&self, session_id: &str, operation_id: Option<&str>) -> bool {
-        let inner = self.inner.lock();
-        if let Some(op) = inner.main_ops.get(session_id)
+        let mut inner = self.inner.lock();
+        if let Some(op) = inner.main_ops.get_mut(session_id)
             && operation_id.is_none_or(|id| id == op.operation_id)
         {
+            op.interrupted = false;
             op.cancel.cancel();
             return true;
         }
@@ -463,8 +674,20 @@ impl OperationRegistry {
         &self,
         session_id: &str,
     ) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.main_release_for(session_id, None)
+    }
+
+    /// 迟到的队列写入只等指定前置操作释放，不能跟着已经交接的新操作继续等。
+    pub(crate) fn main_release_for(
+        &self,
+        session_id: &str,
+        expected: Option<&str>,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
         let mut inner = self.inner.lock();
         let active = inner.main_ops.get_mut(session_id)?;
+        if expected.is_some_and(|id| active.operation_id != id) {
+            return None;
+        }
         Some(
             active
                 .released
@@ -548,7 +771,9 @@ impl OperationRegistry {
 
     /// 卸载或删除会话时清理全部续跑让位。
     pub(crate) fn clear_session_holds(&self, session_id: &str) {
-        self.inner.lock().continuation_holds.remove(session_id);
+        let mut inner = self.inner.lock();
+        inner.continuation_holds.remove(session_id);
+        inner.last_main.remove(session_id);
     }
 
     fn release_main(&self, session_id: &str, operation_id: &str) {
@@ -558,7 +783,14 @@ impl OperationRegistry {
             .get(session_id)
             .is_some_and(|op| op.operation_id == operation_id)
         {
-            inner.main_ops.remove(session_id);
+            if inner
+                .main_ops
+                .remove(session_id)
+                .is_some_and(|op| op.cancel.is_cancelled())
+            {
+                inner.last_main.remove(session_id);
+            }
+            self.slot_changed(session_id, None);
         }
     }
 
@@ -588,6 +820,45 @@ impl OperationRegistry {
                 .is_some_and(|op| op.operation_id == operation_id)
         {
             inner.main_ops.remove(sid);
+            self.slot_changed(sid, None);
         }
     }
+}
+
+#[test]
+fn update_restart_reservation_blocks_all_new_operations_only_when_idle() {
+    let operations = Arc::new(OperationRegistry::default());
+    let shutdown = CancellationToken::new();
+    let main = operations
+        .try_admit_main_internal("first".into(), &shutdown)
+        .unwrap();
+    assert_eq!(operations.restart_activity(true), 1);
+    let btw = operations
+        .try_admit_btw_internal("second".into(), 1, &shutdown)
+        .unwrap();
+    drop(main);
+    assert_eq!(operations.restart_activity(true), 1);
+    drop(btw);
+    assert_eq!(operations.restart_activity(false), 0);
+    let skills = operations
+        .try_admit_skills_internal(None, &shutdown)
+        .unwrap();
+    assert_eq!(operations.restart_activity(true), 1);
+    drop(skills);
+    assert_eq!(operations.restart_activity(true), 0);
+    assert!(
+        operations
+            .try_admit_main_internal("first".into(), &shutdown)
+            .is_err()
+    );
+    assert!(
+        operations
+            .try_admit_btw_internal("second".into(), 1, &shutdown)
+            .is_err()
+    );
+    assert!(
+        operations
+            .try_admit_skills_internal(None, &shutdown)
+            .is_err()
+    );
 }

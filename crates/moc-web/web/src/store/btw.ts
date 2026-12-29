@@ -35,6 +35,9 @@ export type BtwThread = { turns: BtwTurn[]; inflight: number | null };
 
 export type BtwState = {
   threads: Record<string, BtwThread>;
+  /** 独立于问答快照；预填、重连和切换标签均不提交或覆盖草稿。 */
+  drafts: Record<string, string>;
+  setDraft: (sessionId: string, text: string) => void;
   /** 提交一条旁路问题；同会话已有在飞请求时返回 false（调用方保留草稿）。 */
   ask: (sessionId: string, question: string) => boolean;
   cancel: (sessionId: string) => void;
@@ -81,6 +84,9 @@ export const useBtw = create<BtwState>()((set, get) => {
 
   return {
     threads: {},
+    drafts: {},
+    setDraft: (sessionId, text) =>
+      set((state) => ({ drafts: { ...state.drafts, [sessionId]: text } })),
     ask: (sessionId, question) => {
       const thread = get().threads[sessionId] ?? EMPTY_THREAD;
       if (thread.inflight !== null) return false;
@@ -167,11 +173,12 @@ export const useBtw = create<BtwState>()((set, get) => {
       );
     },
     dropSession: (sessionId) => {
-      set((state) => {
-        if (!(sessionId in state.threads)) return state;
-        const { [sessionId]: _, ...rest } = state.threads;
-        return { threads: rest };
-      });
+      set(
+        produce((state: BtwState) => {
+          delete state.threads[sessionId];
+          delete state.drafts[sessionId];
+        }),
+      );
     },
   };
 });

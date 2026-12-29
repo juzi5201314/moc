@@ -439,6 +439,7 @@ async fn allow(h: &Harness, id: &str) {
             session_id: id.into(),
             permission: moc_protocol::SessionPermission::Yolo,
             clear_grants: true,
+            policy_version: None,
         })
         .await
         .unwrap();

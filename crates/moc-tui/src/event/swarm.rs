@@ -422,6 +422,8 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
                     &client,
                     yolo,
                     SessionNewParams {
+                        permission: None,
+                        policy_version: None,
                         cwd: None,
                         model: None,
                         title: None,

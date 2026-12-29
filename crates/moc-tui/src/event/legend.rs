@@ -125,7 +125,9 @@ pub(super) fn handle_legend_menu_key(
         };
     }
     if app.permission_menu.is_some() {
-        if code == KeyCode::Char(' ') && modifiers.is_empty() && toggle_yolo(app, connection, None)
+        if code == KeyCode::Char(' ')
+            && modifiers.is_empty()
+            && toggle_permission(app, connection, None)
         {
             return true;
         }
@@ -141,13 +143,33 @@ pub(super) fn handle_legend_menu_key(
     false
 }
 
-fn toggle_yolo(app: &mut App, connection: &EmbeddedConnection, click: Option<(u16, u16)>) -> bool {
-    let (Some(menu), Some(session)) = (&app.permission_menu, &app.session) else {
+fn toggle_permission(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    click: Option<(u16, u16)>,
+) -> bool {
+    let (Some(menu), Some(active)) = (
+        &app.permission_menu,
+        app.session
+            .as_ref()
+            .map(|s| s.permission)
+            .or_else(|| app.pending_permission.as_ref()?.permission),
+    ) else {
         return false;
     };
-    let Some(permission) = menu.yolo_toggle(session.permission, click) else {
+    let Some(permission) = menu.permission_toggle(active, click) else {
         return false;
     };
+    if !app.sandbox_modes.contains(&permission.sandbox_mode())
+        && let Some(reason) = app
+            .permission_options
+            .as_ref()
+            .and_then(|opts| opts.modes.iter().find(|item| item.mode == permission))
+            .and_then(|item| item.reason.clone())
+    {
+        app.set_notice(moc_i18n::t!("tui.menu.perm_choose", reason = reason));
+        return true;
+    }
     app.permission_menu = None;
     apply_permission(app, connection, permission, false);
     true
@@ -176,7 +198,7 @@ pub(super) fn handle_legend_menu_mouse(
     if app.permission_menu.is_some() {
         use crossterm::event::{MouseButton, MouseEventKind};
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && toggle_yolo(app, connection, Some((mouse.column, mouse.row)))
+            && toggle_permission(app, connection, Some((mouse.column, mouse.row)))
         {
             return true;
         }

@@ -524,6 +524,7 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "yolo", desc: "perm.yolo_desc" },
   { id: "workspace", desc: "perm.workspace_desc" },
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
+  { id: "landlock", desc: "perm.landlock_desc" },
 ];
 
 const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
@@ -537,6 +538,7 @@ export const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   yolo: "perm.yolo",
   workspace: "perm.workspace",
   workspace_only: "perm.workspace_only",
+  landlock: "perm.landlock",
 };
 
 const GRILL_LABEL: Record<GrillIntensity, MsgKey> = {
@@ -595,6 +597,7 @@ export type CommandContext = {
   activeWork?: boolean;
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
+  permissionModes?: SessionPermission[];
   mcpServers?: McpServerInfo[];
   /** 输入框中除去当前斜杠触发片段外是否已有正文内容。 */
   hasDraftBody?: boolean;
@@ -1216,7 +1219,9 @@ export function commandTrailing(
     !command.plugin && command.name === "autonomy"
       ? t(AUTONOMY_LABEL[ctx.autonomy ?? "default"])
       : !command.plugin && command.name === "permission"
-        ? t(PERMISSION_LABEL[ctx.permission ?? "full"])
+        ? ctx.permission && ctx.permissionModes?.includes(ctx.permission)
+          ? t(PERMISSION_LABEL[ctx.permission])
+          : undefined
         : !command.plugin && command.name === "grill" && ctx.planActive
           ? t(GRILL_LABEL[ctx.grill ?? "off"])
           : undefined;
@@ -1383,11 +1388,13 @@ export function resolveParamChoices(
 ): ResolvedChoice[] {
   const result: ResolvedChoice[] = [];
   if (param.dynamic === "sandbox_mode") {
-    const activePerm = ctx.permission ?? "full";
+    const activePerm = ctx.permission;
     for (const item of SANDBOX_CHOICES) {
+      if (!ctx.permissionModes?.includes(item.id)) continue;
+      const name = item.id === "workspace_only" ? "workspace-only" : item.id;
       result.push({
-        value: item.id,
-        label: item.id,
+        value: name,
+        label: name,
         description: t(item.desc),
         current: item.id === activePerm,
         disabledReason: null,
@@ -2500,8 +2507,8 @@ function matchResolvedChoice(
   raw: string,
 ): ResolvedChoice | undefined {
   const normalized =
-    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace-only"
-      ? "workspace_only"
+    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace_only"
+      ? "workspace-only"
       : raw;
   return choices.find((item) => item.value.toLowerCase() === normalized.toLowerCase());
 }

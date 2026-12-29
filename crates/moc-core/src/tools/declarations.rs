@@ -5,7 +5,10 @@
 
 use moc_protocol::SessionEngine;
 
-use super::{ToolOrigin, catalog::ToolCatalog};
+use super::{
+    ToolOrigin,
+    catalog::{Route, Surface, ToolCatalog},
+};
 use crate::config::ResolvedConfig;
 
 /// 常驻索引取窗口 1%，通常限定在 256–2048 token；极小窗口最多占 1/32。
@@ -149,23 +152,24 @@ pub fn render_signatures(
     ask_supported: bool,
     config: &ResolvedConfig,
 ) -> Option<String> {
-    let directory = super::documentation::index(
+    Some(signatures(
         catalog,
-        engine,
-        crate::service::mode::Mode::Default,
-        ask_supported,
-        config,
-    );
-    if engine != SessionEngine::Ptc {
-        return Some(directory);
+        &catalog.surface(engine, ask_supported, config),
+    ))
+}
+
+pub(crate) fn signatures(catalog: &ToolCatalog, surface: &Surface) -> String {
+    let directory = super::documentation::index(catalog, surface);
+    if surface.engine != SessionEngine::Ptc || !surface.has("execute") {
+        return directory;
     }
     let mut lines = vec![
         "Tool signatures for execute: `const r = await tools.<name>(args)`; `?` marks optional properties. ToolResult fields are documented under execute.".to_owned(),
     ];
     let mut builtins = 0usize;
     // 声明渲染引擎面：模式只拦执行，不改写这段签名（系统前缀因此跨模式稳定）。
-    for tool in catalog.declared(engine, ask_supported, config) {
-        if tool.origin() == ToolOrigin::Mcp || catalog.scope.defers(tool.name()) {
+    for (tool, route) in &surface.tools {
+        if *route != Route::Hosted {
             continue;
         }
         builtins += 1;
@@ -195,12 +199,9 @@ pub fn render_signatures(
         ));
     }
     if builtins > 0 {
-        Some(format!(
-            "{directory}\n{}",
-            wrap("tool-declarations", &lines)
-        ))
+        format!("{directory}\n{}", wrap("tool-declarations", &lines))
     } else {
-        Some(directory)
+        directory
     }
 }
 

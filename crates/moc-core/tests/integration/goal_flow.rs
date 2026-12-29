@@ -15,6 +15,9 @@ use wiremock::{
 
 use crate::support::{Harness, text_stream};
 
+#[cfg(unix)]
+mod progress;
+
 /// `session/goal` 薄封装；`Err` 原样返回供断言错误码。
 async fn call(
     h: &Harness,

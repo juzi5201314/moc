@@ -103,6 +103,9 @@ impl Tool for EditTool {
                 }
                 Err(outcome) => return Ok(outcome),
             };
+            if ctx.goal_round.is_some() && changed && diff.is_none() {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             let count = ctx.anchors.observe_edit(payload, changed);
             if count >= ctx.config.tools.edit.noop_loop_threshold {
                 return Err(ToolError::new(
@@ -111,6 +114,7 @@ impl Tool for EditTool {
                 ));
             }
             Ok(ToolOutcome {
+                evidence: None,
                 content: content.into(),
                 is_error: false,
                 structured_content: None,
@@ -432,6 +436,7 @@ pub(crate) fn error_outcome(
         );
     }
     ToolOutcome {
+        evidence: None,
         // 回显已在行数与字节预算内裁切，不能再截断已登记为可编辑的正文。
         content: super::ToolOutput::Verbatim(content),
         is_error: true,

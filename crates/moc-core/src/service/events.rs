@@ -174,6 +174,7 @@ pub(crate) struct FrozenHubSnapshot {
     pub seq: u64,
     pub active_operation: Option<LiveOperationSnapshot>,
     pub last_outcome: Option<OperationOutcomeSummary>,
+    pub live_review: Option<Box<moc_protocol::PlanReviewSummary>>,
     pub btw_turns: Vec<BtwTurnSnapshot>,
     pub pending_interactions: Vec<PendingInteraction>,
 }
@@ -213,6 +214,7 @@ struct HubState {
     display: crate::fusion_view::Display,
     active_operation: Option<LiveOperationSnapshot>,
     last_outcome: Option<OperationOutcomeSummary>,
+    live_review: Option<Box<moc_protocol::PlanReviewSummary>>,
     btw_turns: VecDeque<BtwTurnSnapshot>,
     pending_interactions: Vec<PendingInteraction>,
     /// 当前会话待审（Submitted）计划数，随投影同步维护。
@@ -273,6 +275,7 @@ impl SessionEventHub {
                 display: Default::default(),
                 active_operation: None,
                 last_outcome: None,
+                live_review: None,
                 btw_turns: VecDeque::new(),
                 pending_interactions: Vec::new(),
                 pending_plans: 0,
@@ -301,6 +304,9 @@ impl SessionEventHub {
         &self.session_id
     }
 
+    pub(crate) fn live_review(&self) -> Option<Box<moc_protocol::PlanReviewSummary>> {
+        self.state.lock().live_review.clone()
+    }
     /// 同步注册订阅并原子冻结当前运行态投影与 `(epoch, seq)`。
     /// 调用方须先持有 `SessionRecord.state` 锁，确保与历史引用冻结处于同一原子边界。
     #[allow(clippy::too_many_arguments)]
@@ -370,6 +376,7 @@ impl SessionEventHub {
             seq,
             active_operation,
             last_outcome: guard.last_outcome.clone(),
+            live_review: guard.live_review.clone(),
             btw_turns: guard.btw_turns.iter().cloned().collect(),
             pending_interactions: {
                 let mut pending = guard.pending_interactions.clone();
@@ -1230,6 +1237,9 @@ fn apply_update_to_projection(
     update: &SessionUpdate,
 ) {
     match update {
+        SessionUpdate::PlanReviewUpdated { review } => {
+            state.live_review = review.phase.running().then(|| review.clone());
+        }
         SessionUpdate::OperationStarted {
             operation_id,
             kind,
@@ -1276,6 +1286,7 @@ fn apply_update_to_projection(
                 .is_some_and(|op| op.operation_id == outcome.operation_id)
             {
                 state.active_operation = None;
+                state.live_review = None;
                 state.outcome_synced = true;
                 state.last_outcome = Some(outcome.clone());
                 state.persisted_finish_reason = None;

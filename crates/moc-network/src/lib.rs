@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod public_ip;
 mod system;
 
 use std::fmt;
@@ -12,6 +13,8 @@ use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use moc_workspace_hack as _; // 只统一工作区依赖特性。
 use reqwest::{Client, ClientBuilder, NoProxy, Proxy, Url};
+
+pub use public_ip::is_public_ip;
 
 const LOOPBACK: &str = "localhost,127.0.0.1,127.0.0.0/8,::1";
 

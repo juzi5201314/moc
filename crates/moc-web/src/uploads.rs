@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use moc_i18n::t;
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 /// 单个上传文件的体积上限，与 `/fs/raw` 一致。
 pub const UPLOAD_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -27,7 +27,7 @@ pub const UPLOAD_MAX_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Debug, Deserialize)]
 pub struct UploadQuery {
     session_id: String,
-    sha256: String,
+    sha256: Option<String>,
     /// 仅 `PUT` 使用：保存文件名（取最后一段并去掉控制字符）。
     name: Option<String>,
 }
@@ -91,7 +91,8 @@ pub(crate) fn remove_idle_file(path: &Path, verify: impl FnOnce(&mut File) -> bo
 /// `GET /uploads`：同内容文件已在本会话上传过时返回它，否则 404。
 pub async fn lookup(State(state): State<AppState>, Query(query): Query<UploadQuery>) -> Response {
     let result = async {
-        let slot = slot(&state, &query).await?;
+        let digest = validate_digest(query.sha256.as_deref())?;
+        let slot = uploads(&state, &query).await?.join(digest);
         existing(&slot)
             .await
             .ok_or_else(|| (StatusCode::NOT_FOUND, t!("web.err.not_found").into_owned()))
@@ -104,27 +105,20 @@ pub async fn lookup(State(state): State<AppState>, Query(query): Query<UploadQue
 pub async fn store(
     State(state): State<AppState>,
     Query(query): Query<UploadQuery>,
-    headers: HeaderMap,
     request: Request,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied").into_owned(),
-        )
-            .into_response();
-    }
     let result = async {
-        let slot = slot(&state, &query).await?;
+        let direct = matches!(
+            request.extensions().get::<crate::Entry>(),
+            Some(crate::Entry::Direct { .. })
+        );
+        let digest = match query.sha256.as_deref() {
+            None if direct => None,
+            value => Some(validate_digest(value)?),
+        };
+        let dir = uploads(&state, &query).await?;
         let name = file_name(query.name.as_deref().unwrap_or_default());
-        save(
-            &slot,
-            &query.sha256,
-            &name,
-            request.into_body(),
-            UPLOAD_MAX_BYTES,
-        )
-        .await
+        save(&dir, digest, &name, request.into_body(), UPLOAD_MAX_BYTES).await
     }
     .await;
     respond(result)
@@ -137,9 +131,9 @@ fn respond(result: Result<Stored, Failure>) -> Response {
     }
 }
 
-/// 摘要对应的槽位目录 `<uploads>/<sha256>`；摘要必须是 64 位小写十六进制。
-async fn slot(state: &AppState, query: &UploadQuery) -> Result<PathBuf, Failure> {
-    let digest = &query.sha256;
+/// 只有直连 PUT 可以省略摘要；一旦携带，就必须是 64 位小写十六进制。
+fn validate_digest(value: Option<&str>) -> Result<&str, Failure> {
+    let digest = value.unwrap_or_default();
     if digest.len() != 64
         || !digest
             .bytes()
@@ -150,7 +144,11 @@ async fn slot(state: &AppState, query: &UploadQuery) -> Result<PathBuf, Failure>
             t!("web.err.upload_digest_invalid").into_owned(),
         ));
     }
-    let uploads = state
+    Ok(digest)
+}
+
+async fn uploads(state: &AppState, query: &UploadQuery) -> Result<PathBuf, Failure> {
+    state
         .core
         .session_uploads_dir(&query.session_id)
         .await
@@ -159,8 +157,7 @@ async fn slot(state: &AppState, query: &UploadQuery) -> Result<PathBuf, Failure>
                 StatusCode::NOT_FOUND,
                 t!("web.err.session_required").into_owned(),
             )
-        })?;
-    Ok(uploads.join(digest))
+        })
 }
 
 /// 槽位里已发布的文件；目录里只会有一个普通文件。
@@ -191,8 +188,8 @@ fn file_name(raw: &str) -> String {
 }
 
 async fn save(
-    slot: &Path,
-    digest: &str,
+    uploads: &Path,
+    digest: Option<&str>,
     name: &str,
     body: Body,
     max_bytes: u64,
@@ -200,12 +197,8 @@ async fn save(
     let bad = |key: &str, error: String| -> Failure {
         (StatusCode::BAD_REQUEST, t!(key, error = error).into_owned())
     };
-    if let Some(stored) = existing(slot).await {
-        return Ok(stored);
-    }
-    let root = slot
+    let root = uploads
         .parent()
-        .and_then(Path::parent)
         .expect("槽位在会话 uploads 目录下")
         .to_owned();
     let staged = moc_shared::task::spawn_blocking(move || {
@@ -244,12 +237,13 @@ async fn save(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    if actual != digest {
+    if digest.is_some_and(|expected| actual != expected) {
         return Err((
             StatusCode::BAD_REQUEST,
             t!("web.err.upload_digest_mismatch").into_owned(),
         ));
     }
+    let slot = uploads.join(actual);
     let target = slot.join(name);
     // 临时文件写完才拿发布锁。并发上传同一摘要但文件名不同时也只能占一个槽位。
     moc_shared::task::spawn_blocking(move || -> io::Result<()> {
@@ -274,7 +268,7 @@ async fn save(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
     .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;
-    existing(slot).await.ok_or_else(|| {
+    existing(&slot).await.ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             t!("web.err.not_found").into_owned(),
@@ -306,8 +300,20 @@ mod tests {
         let digest = sha(b"concurrent");
         let slot = dir.path().join("uploads").join(&digest);
         let (a, b) = tokio::join!(
-            save(&slot, &digest, "a", Body::from("concurrent"), 1024),
-            save(&slot, &digest, "b", Body::from("concurrent"), 1024),
+            save(
+                slot.parent().unwrap(),
+                Some(&digest),
+                "a",
+                Body::from("concurrent"),
+                1024
+            ),
+            save(
+                slot.parent().unwrap(),
+                None,
+                "b",
+                Body::from("concurrent"),
+                1024
+            ),
         );
         assert_eq!(a.unwrap(), b.unwrap());
         assert_eq!(fs::read_dir(slot).unwrap().count(), 1);
@@ -318,21 +324,35 @@ mod tests {
     async fn uploads_dedupe_by_content_and_reject_digest_mismatch() {
         let dir = tempfile::tempdir().unwrap();
         let digest = sha(b"hello");
-        let slot = dir.path().join("uploads").join(&digest);
+        let uploads = dir.path().join("uploads");
 
-        let first = save(&slot, &digest, "a.txt", Body::from("hello"), 1024)
+        let first = save(&uploads, Some(&digest), "a.txt", Body::from("hello"), 1024)
             .await
             .unwrap();
         assert!(first.path.ends_with("a.txt"), "{}", first.path);
         assert_eq!(first.size, 5);
-        let again = save(&slot, &digest, "b.txt", Body::from("hello"), 1024)
+        let again = save(&uploads, Some(&digest), "b.txt", Body::from("hello"), 1024)
             .await
             .unwrap();
         assert_eq!(again, first);
+        let direct = save(&uploads, None, "phone.txt", Body::from("hello"), 1024)
+            .await
+            .unwrap();
+        assert_eq!(direct, first);
+        let mismatch = save(
+            &uploads,
+            Some(&digest),
+            "bad.txt",
+            Body::from("other"),
+            1024,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatch.0, StatusCode::BAD_REQUEST);
 
         let wrong = sha(b"other");
         let wrong_slot = dir.path().join("uploads").join(&wrong);
-        let error = save(&wrong_slot, &wrong, "c.txt", Body::from("hello"), 1024)
+        let error = save(&uploads, Some(&wrong), "c.txt", Body::from("hello"), 1024)
             .await
             .unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);

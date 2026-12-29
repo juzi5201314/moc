@@ -1,4 +1,3 @@
-use super::DEFAULT_LEVELS;
 use super::DetailRow;
 use super::FUSION_ENTRY_SELECTOR;
 use super::FusionDraft;
@@ -7,17 +6,9 @@ use super::MenuItems;
 use super::ModelEntry;
 use super::ModelTarget;
 
-/// 思考等级的强弱次序；名字不可识别时比 `off` 还弱，不会成为默认等级。
-pub(super) fn level_rank(level: &str) -> usize {
-    DEFAULT_LEVELS
-        .iter()
-        .position(|known| *known == level)
-        .map_or(0, |index| index + 1)
-}
-
-/// 候选里没有手动指定时的默认等级：`level_rank` 最高者。
+/// 模型目录将默认等级排在首位。
 pub fn default_level(levels: &[String]) -> Option<String> {
-    levels.iter().max_by_key(|level| level_rank(level)).cloned()
+    levels.first().cloned()
 }
 
 /// 解析规范 Fusion selector（`fusion:<lead>+<sidekick>`）的两侧；非法形式返回 `None`。
@@ -60,9 +51,9 @@ impl FusionDraft {
                 return Some(row);
             };
             let invalid_level = side != &entry.selector
-                && side.rsplit_once(':').is_some_and(|(_, level)| {
-                    level != "off" && !entry.levels.iter().any(|item| item == level)
-                });
+                && side
+                    .rsplit_once(':')
+                    .is_some_and(|(_, level)| !entry.levels.iter().any(|item| item == level));
             if invalid_level || (row == DetailRow::Lead && side.contains('+')) {
                 return Some(row);
             }

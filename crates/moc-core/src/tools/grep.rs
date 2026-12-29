@@ -1,5 +1,7 @@
 //! grep 工具：遵守 ignore 规则的并行搜索，输出有上限；分页按路径排序。
 
+#[cfg(test)]
+mod file_tests;
 mod pool;
 mod projection;
 use super::output::{Delivery, PageGrant};
@@ -25,6 +27,8 @@ use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use crate::hashline::{AnchorStore, FileSnapshot, SnapshotId, content_hash};
 use crate::resources::{ResourceBacking, ResourceRouter};
 
+const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrepArgs {
@@ -42,6 +46,8 @@ struct GrepArgs {
     limit: Option<usize>,
     #[serde(default)]
     literal: bool,
+    #[serde(default)]
+    text: bool,
     #[serde(default)]
     word: bool,
     #[serde(default)]
@@ -195,7 +201,7 @@ impl Tool for GrepTool {
                 serde_json::json!({
                     "pattern":{"type":"string","minLength":1,"description":"Rust regex, or plain text with literal=true. Provide either pattern or literals."},
                     "literals":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Match any of these plain strings without regex escaping. Use instead of pattern."},
-                    "path":{"type":"string","description":"Scan root or resource URI; default cwd"},
+                    "path":{"type":"string","description":"Scan root or resource URI; default cwd. Specify one local file to search larger files read-only."},
                     "glob":{"type":"array","items":{"type":"string"},"description":"File globs to include or exclude with leading `!` (e.g. [\"*.rs\", \"!*_test.rs\"])"},
                     "case":{"type":"boolean","description":"Case-sensitive; default true"},
                     "gitignore":{"type":"boolean","description":"Respect .gitignore, .ignore and git excludes; default true. Set false to search ignored files"},
@@ -207,6 +213,7 @@ impl Tool for GrepTool {
                     "limit":{"type":"integer","minimum":1,"description":"Maximum matches to show (files with files_only); capped by the total match budget"},
                     "positions":{"type":"boolean","description":"Return read arguments for individual UTF-8 matches, including multiple matches per line. Automatic for truncated lines; limit caps positions as well as matching lines."},
                     "literal":{"type":"boolean","description":"Treat pattern as a literal string"},
+                    "text":{"type":"boolean","description":"Read-only search through NUL bytes in one local file. Default false."},
                     "word":{"type":"boolean","description":"Match whole words only"},
                     "files_only":{"type":"boolean","description":"List matching file paths only"},
                     "cross_filesystems":{"type":"boolean","description":"Default false"}
@@ -238,6 +245,9 @@ impl Tool for GrepTool {
                     .await
                     .map_err(|error| ToolError::new(error.code, error.message))?
             {
+                if args.text {
+                    return Err(text_requires_file());
+                }
                 let output = match resource.backing {
                     ResourceBacking::File(path) => {
                         search_resource_file(&resource.uri, &path, &args, &ctx.config.tools.grep)
@@ -258,11 +268,14 @@ impl Tool for GrepTool {
             }
             let cancel = ctx.cancel.child_token();
             let _cancel_on_drop = cancel.clone().drop_guard();
-            let search = Search::new(args, ctx.cwd.clone(), ctx.config.tools.grep.clone(), cancel)
+            let mut config = ctx.config.tools.grep.clone();
+            let max_bytes = ctx.config.tools.output.max_file_bytes;
+            config.max_single_file_bytes = config.max_single_file_bytes.min(max_bytes);
+            let search = Search::new(args, ctx.cwd.clone(), config, cancel)
                 .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
             let anchors = std::sync::Arc::clone(&ctx.anchors);
             let delivery = ctx.delivery.clone();
-            let max_edit_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
+            let max_edit_bytes = max_bytes.min(MAX_EDIT_BYTES);
             moc_shared::task::spawn_blocking(move || {
                 let result = if delivery.is_some() {
                     search.collect(None, max_edit_bytes)
@@ -275,6 +288,10 @@ impl Tool for GrepTool {
             .map_err(|error| ToolError::new("E_GREP", error.to_string()))?
         })
     }
+}
+
+fn text_requires_file() -> ToolError {
+    ToolError::new("E_ARGUMENT", "text=true requires a single local file")
 }
 
 fn search_resource_file(
@@ -906,6 +923,9 @@ impl Search {
         let cwd = crate::tools::normalized(&cwd);
         let root = crate::tools::resolve_scan_root(&cwd, args.path.as_deref())?;
         let single_file = root.is_file();
+        if args.text && !single_file {
+            return Err(text_requires_file());
+        }
         if args.offset.is_some() && !single_file {
             return Err(ToolError::new(
                 "E_ARGUMENT",
@@ -1029,9 +1049,14 @@ impl Search {
                         return ControlFlow::Continue(());
                     }
                 };
-                if result.skipped {
-                    skipped_large_files += 1;
-                    incomplete.store(true, Ordering::Relaxed);
+                if let Some(reason) = result.skipped {
+                    if self.single_file {
+                        page.incomplete = true;
+                        output = reason.single_file_notice();
+                    } else if matches!(reason, SkipReason::Oversized(_)) {
+                        skipped_large_files += 1;
+                        incomplete.store(true, Ordering::Relaxed);
+                    }
                     return ControlFlow::Continue(());
                 }
                 if result.matches == 0 {
@@ -1095,11 +1120,12 @@ impl Search {
                     rows.push(row);
                 }
                 // 只为即将展示的匹配文件取编辑快照；搜索时的文件身份必须仍然一致。
-                let snapshot = if rows.iter().all(|row| {
+                let previews_only = rows.iter().all(|row| {
                     row.positions
                         .as_ref()
                         .is_some_and(|(_, len, _)| *len > row.text.len())
-                }) {
+                });
+                let snapshot = if self.args.text || previews_only {
                     None
                 } else {
                     edit_snapshot(path, result.epoch, max_edit_bytes)
@@ -1234,6 +1260,15 @@ impl Search {
                     self.config.max_file_bytes
                 ),
             );
+            if self.config.max_single_file_bytes > self.config.max_file_bytes {
+                push_notice(
+                    &mut output,
+                    &format!(
+                        "[Search one local file by path to scan up to {} bytes.]",
+                        self.config.max_single_file_bytes
+                    ),
+                );
+            }
         }
         for notice in &skipped_files {
             push_notice(&mut output, notice);
@@ -1269,14 +1304,19 @@ impl Search {
         }
         let file = std::fs::File::open(path)?;
         let metadata = file.metadata()?;
-        if metadata.len() > self.config.max_file_bytes {
-            sink.skipped = true;
+        let limit = if self.single_file {
+            self.config.max_single_file_bytes
+        } else {
+            self.config.max_file_bytes
+        };
+        if metadata.len() > limit {
+            sink.skipped = Some(SkipReason::Oversized(limit));
             return Ok(sink);
         }
         let epoch = SnapshotId::from_metadata(&metadata);
         use std::io::{BufRead, BufReader, Read};
         // 保留首次预读的边界：Searcher 先检查整批 NUL，再派发匹配，分段会影响提前停止。
-        let mut reader = BufReader::new((&file).take(self.config.max_file_bytes));
+        let mut reader = BufReader::new((&file).take(limit));
         let bom = if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
             reader.consume(3);
             3
@@ -1297,9 +1337,14 @@ impl Search {
                     .multi_line(false)
                     .before_context(context_before)
                     .after_context(context_after)
-                    .binary_detection(BinaryDetection::quit(0))
                     .build()
             });
+
+        searcher.set_binary_detection(if self.args.text {
+            BinaryDetection::none()
+        } else {
+            BinaryDetection::quit(0)
+        });
         searcher.search_reader(
             &self.matcher,
             &mut reader,
@@ -1307,12 +1352,13 @@ impl Search {
                 search: self,
                 result: &mut sink,
                 bom,
+                read_only: self.args.text || metadata.len() > MAX_EDIT_BYTES,
             },
         )?;
         // 行缓冲扩容会改变下一文件的 NUL 检查边界。UTF-8 直通，仅带 BOM 的 UTF-16 转码；
         // 即使每个源字节都按 3 字节替换字符计，实读 16 KiB（含预读）也至多输出 48 KiB，
         // 不会填满 grep-searcher 的 64 KiB 初始行缓冲。
-        if self.config.max_file_bytes - reader.get_ref().limit() <= 16 * 1024 {
+        if limit - reader.get_ref().limit() <= 16 * 1024 {
             *cache = Some(searcher);
         }
         // 仅在有命中时执行第二次 metadata 校验；零命中文件结果会被调用方直接跳过。
@@ -1329,7 +1375,7 @@ fn edit_snapshot(
     epoch: Option<SnapshotId>,
     max_bytes: u64,
 ) -> Option<(PathBuf, FileSnapshot)> {
-    let epoch = epoch?;
+    let epoch = epoch.filter(|id| id.size <= max_bytes)?;
     let path = std::fs::canonicalize(path).ok()?;
     let snapshot = crate::hashline::served::read_snapshot(&path, max_bytes).ok()?;
     let mut identity = snapshot.epoch;
@@ -1353,12 +1399,28 @@ fn editable_windows(rows: &[Row], snapshot: &FileSnapshot) -> Vec<std::ops::Rang
     windows
 }
 
+enum SkipReason {
+    Oversized(u64),
+    Binary,
+}
+
+impl SkipReason {
+    fn single_file_notice(self) -> String {
+        match self {
+            Self::Binary => "[Scan incomplete: NUL byte detected. Retry with text=true to search this file as text (read-only).]".into(),
+            Self::Oversized(limit) => format!(
+                "[Scan incomplete: file exceeds the {limit}-byte single-file search limit. The limit argument caps matches, not input bytes.]"
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Matches {
     rows: Vec<Row>,
     matches: usize,
     truncated: bool,
-    skipped: bool,
+    skipped: Option<SkipReason>,
     epoch: Option<SnapshotId>,
 }
 struct Row {
@@ -1372,6 +1434,7 @@ struct MatchSink<'a> {
     search: &'a Search,
     result: &'a mut Matches,
     bom: u64,
+    read_only: bool,
 }
 
 impl MatchSink<'_> {
@@ -1384,7 +1447,10 @@ impl MatchSink<'_> {
     ) {
         let text = String::from_utf8_lossy(bytes);
         let text = text.trim_end_matches(['\r', '\n']);
-        let text = preview_line(text, self.search.config.line_max_chars, span);
+        let mut text = preview_line(text, self.search.config.line_max_chars, span);
+        if self.search.args.text && text.contains('\0') {
+            text = text.replace('\0', "␀");
+        }
         self.result.rows.push(Row {
             number: number.expect("搜索器已启用行号"),
             text,
@@ -1427,7 +1493,7 @@ impl Sink for MatchSink<'_> {
         let row = self.result.rows.last_mut().expect("已追加命中行");
         let raw = line.bytes().strip_suffix(b"\n").unwrap_or(line.bytes());
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        if (self.search.args.positions || row.text.as_bytes() != raw)
+        if (self.read_only || self.search.args.positions || row.text.as_bytes() != raw)
             && let Ok(text) = std::str::from_utf8(raw)
         {
             row.positions = Some((
@@ -1446,7 +1512,10 @@ impl Sink for MatchSink<'_> {
         Ok(true)
     }
     fn binary_data(&mut self, _: &Searcher, _: u64) -> Result<bool, Self::Error> {
-        *self.result = Matches::default();
+        *self.result = Matches {
+            skipped: Some(SkipReason::Binary),
+            ..Matches::default()
+        };
         Ok(false)
     }
 }

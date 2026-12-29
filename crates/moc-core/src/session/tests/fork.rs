@@ -38,6 +38,16 @@ async fn fork_whole_session_strips_usage_and_runtime_entries_and_copies_sidecar(
     let upload_file = source_uploads.join("a".repeat(64)).join("spec.txt");
     std::fs::create_dir_all(upload_file.parent().unwrap()).expect("uploads dir");
     std::fs::write(&upload_file, "upload-content").expect("upload file");
+    // 未提交提示和历史可以共享上传目录，甚至共享同一哈希目录。
+    let private = upload_file.with_file_name("queue-only.txt");
+    std::fs::write(&private, "仅待发可见").unwrap();
+    let queue = source_record.paths.sidecar.join("queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(
+        queue.join("payload"),
+        format!("{} {}", private.display(), upload_file.display()),
+    )
+    .unwrap();
     std::fs::create_dir_all(source_record.paths.artifacts()).expect("artifacts dir");
     std::fs::write(source_record.paths.artifacts().join("note.md"), "v1").expect("artifact");
     std::fs::create_dir_all(source_record.paths.plans()).expect("plans dir");
@@ -49,7 +59,7 @@ async fn fork_whole_session_strips_usage_and_runtime_entries_and_copies_sidecar(
         "请看附件 <moc-attachment kind=\"file\" ref=\"#spec.txt\" path=\"{}\"/>",
         upload_file.display()
     );
-    table
+    let anchor = table
         .append_message(&source.id, Message::user_text(user_text), None, None)
         .await
         .expect("用户消息");
@@ -119,6 +129,8 @@ async fn fork_whole_session_strips_usage_and_runtime_entries_and_copies_sidecar(
             "上传附件路径必须重写到新会话 sidecar：{copied_user}"
         );
         assert!(expected_upload.exists());
+        assert!(!expected_upload.with_file_name("queue-only.txt").exists());
+        assert!(!fork_record.paths.sidecar.join("queue").exists());
     }
 
     // 静态 sidecar 已复制且与源会话写隔离；运行态 jobs 目录不得复制。
@@ -157,6 +169,23 @@ async fn fork_whole_session_strips_usage_and_runtime_entries_and_copies_sidecar(
         .await
         .expect("自定义标题分叉");
     assert_eq!(fork3.title, "自定义实验分支");
+    let (draft, restored) = table
+        .fork(&source.id, Some(anchor.id()), None, false)
+        .await
+        .unwrap();
+    let draft = table.get(&draft.id).await.unwrap();
+    let path = draft.paths.uploads().join("a".repeat(64)).join("spec.txt");
+    assert!(
+        restored
+            .unwrap()
+            .message
+            .text()
+            .contains(path.to_str().unwrap())
+    );
+    assert!(path.is_file());
+    assert!(!path.with_file_name("queue-only.txt").exists());
+    assert!(!draft.paths.sidecar.join("queue").exists());
+    assert!(private.exists() && upload_file.exists());
 }
 
 #[tokio::test]
@@ -322,7 +351,12 @@ async fn fork_rejects_subagent_and_reads_fresh_disk_entries_when_readonly() {
     let reader = SessionTable::new(&root, true);
     let _ = reader.load(&parent.id, None).await.expect("只读加载");
     writer
-        .append_message(&parent.id, Message::assistant_text("新落盘回复"), None, None)
+        .append_message(
+            &parent.id,
+            Message::assistant_text("新落盘回复"),
+            None,
+            None,
+        )
         .await
         .unwrap();
 

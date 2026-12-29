@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::tools::ToolError;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 #[cfg(windows)]
 use crate::limits::BashLimits;
 
@@ -47,6 +50,8 @@ enum ProcessGroupInner {
 struct UnixGroup {
     pgid: u32,
     state: Mutex<StopState>,
+    #[cfg(target_os = "macos")]
+    tracker: std::sync::OnceLock<macos::Tracker>,
     stop_notify: Notify,
 }
 
@@ -64,6 +69,40 @@ enum StopState {
 }
 
 impl ProcessGroup {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn tracked(&self, pid: i32) -> Option<(u64, u64)> {
+        let ProcessGroupInner::Unix(group) = self.0.as_ref() else {
+            return None;
+        };
+        group.tracker.get()?.tracked(pid)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn identity(pid: i32) -> std::io::Result<Option<(u64, u64)>> {
+        macos::info(pid).map(|p| p.map(|info| (info.pbi_start_tvsec, info.pbi_start_tvusec)))
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn track_descendants(&self) -> Result<(), ToolError> {
+        let ProcessGroupInner::Unix(group) = self.0.as_ref() else {
+            return Err(ToolError::new(
+                "E_SANDBOX_UNAVAILABLE",
+                "missing process group",
+            ));
+        };
+        let _ = group.tracker.set(macos::Tracker::new(group.pgid)?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_descendants(&self) -> Result<(), ToolError> {
+        if let ProcessGroupInner::Unix(group) = self.0.as_ref()
+            && let Some(tracker) = group.tracker.get()
+        {
+            tracker.finish(group.pgid)?;
+            group.mark_reaped();
+        }
+        Ok(())
+    }
     #[cfg(unix)]
     pub(crate) fn new(pid: Option<u32>) -> Result<Self, ToolError> {
         let inner = create_group(pid)?;
@@ -73,7 +112,14 @@ impl ProcessGroup {
     #[cfg(windows)]
     pub(crate) fn new_windows(limits: Option<BashLimits>) -> Result<Self, ToolError> {
         Ok(Self(Arc::new(ProcessGroupInner::Windows(
-            create_windows_job(limits)?,
+            create_windows_job(limits, false)?,
+        ))))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn new_worker() -> Result<Self, ToolError> {
+        Ok(Self(Arc::new(ProcessGroupInner::Windows(
+            create_windows_job(None, true)?,
         ))))
     }
 
@@ -249,9 +295,26 @@ impl Drop for ProcessGroupInner {
 
 #[cfg(unix)]
 impl UnixGroup {
+    fn signal(&self, signal: i32) -> Result<bool, ToolError> {
+        #[cfg(target_os = "macos")]
+        if let Some(tracker) = self.tracker.get() {
+            return tracker.signal(self.pgid, signal);
+        }
+        send_signal_unix(self.pgid, signal)
+    }
+
+    fn alive(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(tracker) = self.tracker.get() {
+            return tracker.signal(self.pgid, 0).unwrap_or(true);
+        }
+        group_alive_unix(self.pgid)
+    }
     fn new(pgid: u32) -> Self {
         Self {
             pgid,
+            #[cfg(target_os = "macos")]
+            tracker: Default::default(),
             state: Mutex::new(StopState::Running),
             stop_notify: Notify::new(),
         }
@@ -266,7 +329,7 @@ impl UnixGroup {
         }
         // 在锁内先记录起始时间并投递 SIGTERM，确保子进程瞬间退出时 completion 必能看见 Graceful 态。
         let started_at = Instant::now();
-        match send_signal_unix(self.pgid, libc::SIGTERM) {
+        match self.signal(libc::SIGTERM) {
             Ok(true) => {
                 *state = StopState::Graceful { started_at };
                 drop(state);
@@ -288,7 +351,7 @@ impl UnixGroup {
         if *state == StopState::Reaped {
             return Ok(());
         }
-        match send_signal_unix(self.pgid, libc::SIGKILL) {
+        match self.signal(libc::SIGKILL) {
             Ok(true) => {
                 *state = StopState::Forced;
                 drop(state);
@@ -318,7 +381,7 @@ impl UnixGroup {
     }
 
     fn mark_reaped_if_empty(&self) {
-        if *self.state.lock() != StopState::Reaped && !group_alive_unix(self.pgid) {
+        if *self.state.lock() != StopState::Reaped && !self.alive() {
             self.mark_reaped();
         }
     }
@@ -364,7 +427,7 @@ impl UnixGroup {
             let StopState::Graceful { started_at } = current else {
                 return Ok(());
             };
-            if !group_alive_unix(self.pgid) {
+            if !self.alive() {
                 self.mark_reaped();
                 return Ok(());
             }
@@ -391,7 +454,7 @@ impl UnixGroup {
                 StopState::Graceful { started_at } => started_at,
                 StopState::Running | StopState::Forced | StopState::Reaped => return Ok(()),
             };
-            if !group_alive_unix(self.pgid) {
+            if !self.alive() {
                 self.mark_reaped();
                 return Ok(());
             }
@@ -416,13 +479,19 @@ fn create_group(pid: Option<u32>) -> Result<ProcessGroupInner, ToolError> {
 fn pgid_target(pid: u32) -> Result<libc::pid_t, ToolError> {
     let pid = libc::pid_t::try_from(pid)
         .map_err(|_| ToolError::new("E_BASH_KILL", "child-process PID exceeds the system range"))?;
-    if pid <= 0 {
-        return Err(ToolError::new(
-            "E_BASH_KILL",
-            "child-process PID must be positive",
-        ));
+    if pid <= 1 {
+        return Err(ToolError::new("E_BASH_KILL", "invalid child process group"));
     }
     Ok(-pid)
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn native_process_group_cannot_signal_all_processes() {
+    assert!(pgid_target(0).is_err());
+    assert!(pgid_target(1).is_err());
+    assert!(pgid_target(u32::MAX).is_err());
+    assert_eq!(pgid_target(2).unwrap(), -2);
 }
 
 /// 向进程组 `-pgid` 发送信号；返回 `Ok(true)` 表示已投递，`Ok(false)` 表示进程组已不存在（ESRCH）。
@@ -458,6 +527,7 @@ fn group_alive_unix(pid: u32) -> bool {
 #[cfg(windows)]
 fn create_windows_job(
     limits: Option<BashLimits>,
+    worker: bool,
 ) -> Result<std::os::windows::io::OwnedHandle, ToolError> {
     use std::mem::size_of;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -481,6 +551,12 @@ fn create_windows_job(
     let job = unsafe { OwnedHandle::from_raw_handle(raw_job) };
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if worker {
+        // 只允许启动器和目标 Worker，禁止目标再派生第三个进程。
+        info.BasicLimitInformation.LimitFlags |=
+            windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = 2;
+    }
     // SAFETY: info 在本地存活，指针与长度覆盖完整结构体。
     let configured = unsafe {
         SetInformationJobObject(

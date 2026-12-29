@@ -38,17 +38,16 @@ use moc_protocol::methods::SessionCancelParams;
 use moc_protocol::methods::SessionCompact;
 use moc_protocol::methods::SessionCompactParams;
 use moc_protocol::methods::SessionEngine;
+use moc_protocol::methods::SessionFork;
+use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionGoal;
 use moc_protocol::methods::SessionGoalParams;
 use moc_protocol::methods::SessionInfo;
-use moc_protocol::methods::SessionFork;
-use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionList;
 use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionNew;
 use moc_protocol::methods::SessionNewParams;
-use moc_protocol::methods::SessionPermission;
 use moc_protocol::methods::SessionPlanMode;
 use moc_protocol::methods::SessionPlanModeParams;
 use moc_protocol::methods::SessionSetAutonomy;
@@ -87,6 +86,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Approve
         | CommandId::CompactSkills
         | CommandId::Compact
+        | CommandId::Shake
         | CommandId::Usage
         | CommandId::Export
         | CommandId::DebugInfo
@@ -208,8 +208,18 @@ pub(super) async fn run_command(
             _ => bail!("{}", t!("cli.cmd.usage_plugins")),
         },
         CommandId::New => {
+            let options = client
+                .call::<moc_protocol::SessionPermissionOptions>(
+                    moc_protocol::SessionPermissionOptionsParams {
+                        cwd: Some(session.cwd.clone()),
+                        session_id: None,
+                    },
+                )
+                .await?;
             *session = client
                 .call::<SessionNew>(SessionNewParams {
+                    permission: Some(options.default_mode),
+                    policy_version: Some(options.version),
                     cwd: Some(session.cwd.clone()),
                     model: None,
                     title: None,
@@ -287,19 +297,43 @@ pub(super) async fn run_command(
                 .await?;
         }
         CommandId::Permission => {
+            let options = client
+                .call::<moc_protocol::SessionPermissionOptions>(
+                    moc_protocol::SessionPermissionOptionsParams {
+                        cwd: None,
+                        session_id: Some(session.id.clone()),
+                    },
+                )
+                .await?;
             let clear = argument == "clear";
-            let permission = match argument {
-                "full" => SessionPermission::Full,
-                "yolo" => SessionPermission::Yolo,
-                "workspace" => SessionPermission::Workspace,
-                "workspace-only" | "workspace_only" => SessionPermission::WorkspaceOnly,
-                "clear" => session.permission,
-                _ => bail!("{}", t!("cli.cmd.usage_permission")),
+            let name = if argument == "workspace_only" {
+                "workspace-only"
+            } else {
+                argument
+            };
+            let permission = if clear {
+                session.permission
+            } else if let Some(item) = options
+                .modes
+                .iter()
+                .find(|item| item.available && item.mode.as_str() == name)
+            {
+                item.mode
+            } else {
+                let modes = options
+                    .modes
+                    .iter()
+                    .filter(|item| item.available)
+                    .map(|item| item.mode.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|");
+                bail!("{}", t!("cli.cmd.usage_permission", modes = modes));
             };
             *session = client
                 .call::<SessionSetPermission>(SessionSetPermissionParams {
                     session_id: session.id.clone(),
                     permission,
+                    policy_version: Some(options.version),
                     clear_grants: clear,
                 })
                 .await?;
@@ -413,6 +447,17 @@ pub(super) async fn run_command(
                 eprintln!("{}", t!("cli.cmd.warning", msg = warning));
             }
         }
+        CommandId::Shake => {
+            if argument.trim() != "media" {
+                bail!("{}", t!("core.history.shake_usage"));
+            }
+            let result = client
+                .call::<moc_protocol::SessionShakeMedia>(moc_protocol::SessionShakeMediaParams {
+                    session_id: session.id.clone(),
+                })
+                .await?;
+            println!("{}", result.notice());
+        }
         CommandId::Compact => {
             let trimmed = argument.trim();
             let model = if trimmed.is_empty() {
@@ -477,9 +522,11 @@ pub(super) async fn run_command(
             {
                 let source = rest.trim();
                 let reply = client
-                    .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::RefreshPricing {
-                        source: (!source.is_empty()).then(|| source.to_owned()),
-                    })
+                    .call::<moc_protocol::ConfigManage>(
+                        moc_protocol::ConfigAction::RefreshPricing {
+                            source: (!source.is_empty()).then(|| source.to_owned()),
+                        },
+                    )
                     .await?;
                 if let moc_protocol::ConfigReply::PricingStatus(status) = reply {
                     print_pricing_status(&status, true);

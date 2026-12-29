@@ -37,6 +37,7 @@ pub(super) struct Attempts {
     pub number: u32,
     pub retry: RetryBudget,
     pub prepared: Option<moc_llm::PreparedStream>,
+    pub images: moc_llm::RequestDiagnostics,
 }
 
 /// 只有返回的响应可以提交；失败路径已释放流并撤销全部工具预览。
@@ -54,6 +55,7 @@ pub(super) struct Generation {
 
 pub(super) enum AttemptError {
     Cancelled,
+    ProbeBlocked,
     Local(CoreError),
     Rejected(FailurePhase, LlmError),
 }
@@ -84,16 +86,35 @@ impl Transport<'_> {
             ..
         } = *self;
         if attempts.prepared.is_none() {
-            attempts.prepared = Some(tokio::select! {
+            let prepared = tokio::select! {
                 biased;
                 _ = op.cancel.cancelled() => return Err(AttemptError::Cancelled),
                 result = inner.client.prepare_stream(&model.llm, request) => {
                     result.map_err(|error| AttemptError::Rejected(FailurePhase::Preparation, error))?
                 }
-            });
+            };
+            for read in prepared.video_reads() {
+                record_model_usage(
+                    inner,
+                    &op.session_id,
+                    model.actual_selector(),
+                    read.usage,
+                    read.active_ms,
+                    None,
+                    CallOutcome::Finished(FinishReason::Stop),
+                )
+                .await?;
+                crate::session::state::add_usage(usage, read.usage);
+            }
+            attempts.prepared = Some(prepared);
         }
         // 排队和本地编码不占请求预算，也不产生只有开始、没有结束的插件回调。
-        let mut permit = self.permit(context_tokens).await?;
+        let mut permit = match self.permit(context_tokens).await {
+            Err(_) if op.recovery.deadline().is_some() && !op.cancel.is_cancelled() => {
+                return Err(AttemptError::ProbeBlocked);
+            }
+            other => other?,
+        };
         if self.codex.is_some_and(|turn| turn.expired()) {
             return Err(AttemptError::Rejected(
                 FailurePhase::Preparation,
@@ -137,6 +158,10 @@ impl Transport<'_> {
             started,
         );
         let prepared = attempts.prepared.as_ref().expect("请求体已准备");
+        attempts.images = prepared.diagnostics();
+        if let Some(review) = &op.review {
+            review.requesting();
+        }
         let streamed = tokio::select! {
             biased;
             _ = op.cancel.cancelled() => None,
@@ -166,6 +191,12 @@ impl Transport<'_> {
                         &mut generation,
                     )
                     .await;
+                if let Some(review) = &op.review {
+                    review.confirm(match &response {
+                        Ok(response) => response.usage,
+                        Err((_, spent)) => *spent,
+                    });
+                }
                 if let Some(observation) = &mut observation {
                     observation.call.ttft_ms = generation.first_token_ms;
                 }
@@ -357,80 +388,88 @@ impl Transport<'_> {
             ..
         } = *self;
         let mut notified_provider_wait = false;
+        op.recovery.authorize(inner, &model.rate_key(), false);
         let permit_res = inner
-            .provider_permit_with_notice(model, priority, context_tokens, &op.cancel, |wait| {
-                let scope = if model.rate_scope == crate::concurrency::RateScope::Provider {
-                    &model.provider_id
-                } else {
-                    &model.id
-                };
-                let live_wait = match wait {
-                    crate::concurrency::GateWait::Cooldown(remaining)
-                        if remaining >= std::time::Duration::from_millis(200) =>
-                    {
-                        let wait_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
-                        Some(moc_protocol::methods::LiveProviderWait {
-                            provider: model.provider_id.clone(),
-                            kind: moc_protocol::methods::ProviderWaitKind::Cooldown,
-                            wait_ms: Some(wait_ms),
-                            in_flight: None,
-                            limit: None,
-                            message: t!(
-                                "core.err.provider_cooldown_wait",
-                                secs = format!("{:.1}", remaining.as_secs_f64()),
-                                provider = scope
-                            )
-                            .into_owned(),
-                            at_ms: now_ms(),
-                        })
-                    }
-                    crate::concurrency::GateWait::Cooldown(_) => None,
-                    crate::concurrency::GateWait::Concurrency {
-                        in_flight,
-                        limit,
-                        probing,
-                        model_limited,
-                    } => {
-                        let in_flight_u32 = u32::try_from(in_flight).unwrap_or(u32::MAX);
-                        let limit_u32 = u32::try_from(limit).unwrap_or(u32::MAX);
-                        let message = if probing {
-                            t!("core.err.provider_probing_wait", provider = scope).into_owned()
-                        } else {
-                            t!(
-                                "core.err.provider_concurrency_wait",
-                                provider = if model_limited {
-                                    &model.id
-                                } else {
-                                    &model.provider_id
-                                },
-                                in_flight = in_flight_u32,
-                                limit = limit_u32
-                            )
-                            .into_owned()
-                        };
-                        Some(moc_protocol::methods::LiveProviderWait {
-                            provider: model.provider_id.clone(),
-                            kind: if probing {
-                                moc_protocol::methods::ProviderWaitKind::Probing
+            .provider_permit_with_notice(
+                model,
+                priority,
+                context_tokens,
+                &op.cancel,
+                op.recovery.deadline(),
+                |wait| {
+                    let scope = if model.rate_scope == crate::concurrency::RateScope::Provider {
+                        &model.provider_id
+                    } else {
+                        &model.id
+                    };
+                    let live_wait = match wait {
+                        crate::concurrency::GateWait::Cooldown(remaining)
+                            if remaining >= std::time::Duration::from_millis(200) =>
+                        {
+                            let wait_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+                            Some(moc_protocol::methods::LiveProviderWait {
+                                provider: model.provider_id.clone(),
+                                kind: moc_protocol::methods::ProviderWaitKind::Cooldown,
+                                wait_ms: Some(wait_ms),
+                                in_flight: None,
+                                limit: None,
+                                message: t!(
+                                    "core.err.provider_cooldown_wait",
+                                    secs = format!("{:.1}", remaining.as_secs_f64()),
+                                    provider = scope
+                                )
+                                .into_owned(),
+                                at_ms: now_ms(),
+                            })
+                        }
+                        crate::concurrency::GateWait::Cooldown(_) => None,
+                        crate::concurrency::GateWait::Concurrency {
+                            in_flight,
+                            limit,
+                            probing,
+                            model_limited,
+                        } => {
+                            let in_flight_u32 = u32::try_from(in_flight).unwrap_or(u32::MAX);
+                            let limit_u32 = u32::try_from(limit).unwrap_or(u32::MAX);
+                            let message = if probing {
+                                t!("core.err.provider_probing_wait", provider = scope).into_owned()
                             } else {
-                                moc_protocol::methods::ProviderWaitKind::Concurrency
-                            },
-                            wait_ms: None,
-                            in_flight: Some(in_flight_u32),
-                            limit: Some(limit_u32),
-                            message,
-                            at_ms: now_ms(),
-                        })
+                                t!(
+                                    "core.err.provider_concurrency_wait",
+                                    provider = if model_limited {
+                                        &model.id
+                                    } else {
+                                        &model.provider_id
+                                    },
+                                    in_flight = in_flight_u32,
+                                    limit = limit_u32
+                                )
+                                .into_owned()
+                            };
+                            Some(moc_protocol::methods::LiveProviderWait {
+                                provider: model.provider_id.clone(),
+                                kind: if probing {
+                                    moc_protocol::methods::ProviderWaitKind::Probing
+                                } else {
+                                    moc_protocol::methods::ProviderWaitKind::Concurrency
+                                },
+                                wait_ms: None,
+                                in_flight: Some(in_flight_u32),
+                                limit: Some(limit_u32),
+                                message,
+                                at_ms: now_ms(),
+                            })
+                        }
+                    };
+                    if let Some(wait) = live_wait {
+                        notified_provider_wait = true;
+                        op.emit(SessionUpdate::ProviderWaiting {
+                            prompt_id: prompt_id.to_owned(),
+                            wait: Some(wait),
+                        });
                     }
-                };
-                if let Some(wait) = live_wait {
-                    notified_provider_wait = true;
-                    op.emit(SessionUpdate::ProviderWaiting {
-                        prompt_id: prompt_id.to_owned(),
-                        wait: Some(wait),
-                    });
-                }
-            })
+                },
+            )
             .await;
         if notified_provider_wait {
             op.emit(SessionUpdate::ProviderWaiting {

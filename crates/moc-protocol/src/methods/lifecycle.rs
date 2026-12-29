@@ -504,6 +504,11 @@ pub struct SessionSnapshot {
     pub session: SessionInfo,
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<super::QueueSnapshot>,
+    /// 与流式输出分离。生成结束后，收尾和交接期间仍有主操作。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Box<SessionLoadPageResult>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation: Option<LiveOperationSnapshot>,
@@ -583,8 +588,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de>
                     crate::methods::tagged_de::take_required(&mut map, "transfer_id")?;
                 let offset = crate::methods::tagged_de::take_required(&mut map, "offset")?;
                 let data = crate::methods::tagged_de::take_required(&mut map, "data")?;
-                let next_offset =
-                    crate::methods::tagged_de::take_default(&mut map, "next_offset")?;
+                let next_offset = crate::methods::tagged_de::take_default(&mut map, "next_offset")?;
                 crate::methods::tagged_de::ensure_empty(
                     &map,
                     &["transfer_id", "offset", "data", "next_offset"],

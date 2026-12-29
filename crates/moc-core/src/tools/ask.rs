@@ -17,6 +17,9 @@ use crate::session::state::SessionState;
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 
+mod record;
+pub(crate) use record::unavailable;
+
 /// `run_ask` 投影 `@` 路径与多模态附件所需的会话上下文。
 pub(crate) struct AskRunContext<'a> {
     pub cwd: &'a Path,
@@ -158,15 +161,18 @@ pub(crate) async fn run_ask(
         (guard.session.autonomy, guard.grill)
     };
     if !force && grill.is_off() && autonomy >= moc_protocol::SessionAutonomy::DontAsk {
-        return Ok(ToolOutcome::success(auto_answers(&questions)));
+        return Ok(record::automatic(&questions));
     }
     let caps = core
         .effective_session_capabilities(&op.session_id, &op.capabilities)
         .await;
     if !caps.ask_requests {
-        return Err(ToolError::new(
-            "E_ASK_UNAVAILABLE",
-            "The frontend does not support ask interactions.",
+        return Err(record::unavailable_error(
+            ToolError::new(
+                "E_ASK_UNAVAILABLE",
+                "The frontend does not support ask interactions.",
+            ),
+            &questions,
         ));
     }
     let params = AskParams {
@@ -177,7 +183,8 @@ pub(crate) async fn run_ask(
     };
     // 不设超时：用户不作答就一直等，问题在 Core 交互投影中持久挂起直到任意控制端回答、
     // 跳过、取消或 Core 关闭；单个前端断连不会终止等待。
-    let result = ask_settled(core.request_ask_interaction(op, params).await)?;
+    let (result, evidence) =
+        record::settle(&questions, core.request_ask_interaction(op, params).await)?;
     let extracted = crate::grill::extract_decisions(&questions, &result);
     if !extracted.is_empty() {
         let updated = {
@@ -202,6 +209,9 @@ pub(crate) async fn run_ask(
         }
     }
     let mut outcome = format_ask_answers(&questions, &result, run_ctx).await;
+    if !outcome.is_error {
+        outcome.evidence = Some(evidence);
+    }
     if !outcome.images.is_empty() {
         let images = std::mem::take(&mut outcome.images);
         let results = core
@@ -418,40 +428,12 @@ async fn format_ask_answers(
     outcome
 }
 
-fn combine_answer(selected: &str, note: Option<&str>) -> String {
+pub(crate) fn combine_answer(selected: &str, note: Option<&str>) -> String {
     match (selected.is_empty(), note) {
         (_, Some(note)) if !note.is_empty() && selected.is_empty() => note.to_owned(),
         (_, Some(note)) if !note.is_empty() => format!("{selected} ({note})"),
         (false, _) => selected.to_owned(),
         _ => "The user did not answer.".into(),
-    }
-}
-
-/// Don't Ask 自主程度下的自动代答：有推荐项选推荐项并注明自动代答，没有推荐项
-/// 就让模型按最佳判断自行决定并在结果里说明。返回给模型的文本一律英文。
-fn auto_answers(questions: &[AskQuestion]) -> String {
-    let render = |question: &AskQuestion| -> String {
-        if question.recommended.is_empty() {
-            "The user is unavailable; decide yourself using best judgment and state the choice you made.".into()
-        } else {
-            let labels = question
-                .recommended
-                .iter()
-                .filter_map(|index| question.options.get(*index as usize))
-                .map(|option| option.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{labels} (auto-selected recommended option; the user was not involved)")
-        }
-    };
-    if questions.len() == 1 {
-        render(&questions[0])
-    } else {
-        let mut output = String::from("Auto-answers (the user was not involved):\n");
-        for question in questions {
-            output.push_str(&format!("{}: {}\n", question.id, render(question)));
-        }
-        output
     }
 }
 
@@ -639,6 +621,30 @@ mod tests {
         )))
         .expect_err("前端无法处理才是故障");
         assert_eq!(error.code, "E_ASK_UNAVAILABLE");
+
+        use crate::session::entries::{AskSource, ToolEvidence};
+        let questions = normalize_questions(json!({"questions":[{
+            "id":"mode", "question":"怎么选？", "options":[{"label":"甲"},{"label":"乙"}]
+        }]}))
+        .unwrap();
+        for (interaction, source) in [
+            (InteractionOutcome::Cancelled, AskSource::Cancelled),
+            (InteractionOutcome::Dismissed, AskSource::Skipped),
+            (
+                InteractionOutcome::Unavailable(None),
+                AskSource::Unavailable,
+            ),
+        ] {
+            let evidence = match record::settle(&questions, interaction) {
+                Ok((_, evidence)) => evidence,
+                Err(error) => error.into_outcome().evidence.unwrap(),
+            };
+            let ToolEvidence::Ask(records) = *evidence else {
+                panic!()
+            };
+            assert_eq!(records[0].source, source);
+            assert!(records[0].selected.is_empty() && records[0].custom.is_none());
+        }
     }
 
     /// 单选问题的预览原样透传给前端，空白预览被剥成「无预览」。
@@ -826,10 +832,22 @@ mod tests {
                 ],
             },
         ];
-        let single = auto_answers(&questions[..1]);
+        let ToolOutput::Text(single) = record::automatic(&questions[..1]).content else {
+            panic!()
+        };
         assert!(single.contains("乙"), "{single}");
         assert!(single.contains("auto-selected"), "{single}");
-        let both = auto_answers(&questions);
+        let outcome = record::automatic(&questions);
+        let ToolOutput::Text(both) = outcome.content else {
+            panic!()
+        };
+        use crate::session::entries::{AskSource, ToolEvidence};
+        let Some(ToolEvidence::Ask(records)) = outcome.evidence.as_deref() else {
+            panic!()
+        };
+        assert_eq!(records[0].source, AskSource::Recommended);
+        assert_eq!(records[0].selected, ["乙"]);
+        assert_eq!(records[1].source, AskSource::Delegated);
         assert!(both.contains("choice: 乙"), "{both}");
         assert!(both.contains("open: The user is unavailable"), "{both}");
         assert!(both.contains("decide yourself"), "{both}");
@@ -966,6 +984,17 @@ mod tests {
                 },
             ],
         };
+        let (result, evidence) = record::settle(
+            &questions,
+            InteractionOutcome::Answered(InteractionAnswer::Ask { result }),
+        )
+        .unwrap();
+        let crate::session::entries::ToolEvidence::Ask(records) = evidence.as_ref() else {
+            panic!()
+        };
+        assert_eq!(records[0].attachments, ["#1"]);
+        assert_eq!(records[1].attachments, ["#1", "#spec.md"]);
+        assert!(!serde_json::to_string(&evidence).unwrap().contains("BBBB"));
 
         let outcome = format_ask_answers(&questions, &result, &run_ctx).await;
         assert_eq!(outcome.images, vec![img1, img2]);

@@ -1,3 +1,4 @@
+mod directory;
 use super::AllowedExecution;
 use super::Authorization;
 use super::PermissionAnswer;
@@ -40,6 +41,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
         Authorization::Allowed(_) => unreachable!("denied_outcome 不处理允许结果"),
     };
     ToolOutcome {
+        evidence: None,
         content: format!("[{code}] {message}").into(),
         is_error: true,
         structured_content: None,
@@ -78,15 +80,48 @@ pub(super) async fn check_bash_guard(
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let core = std::sync::Arc::clone(&ctx.core);
         let fallback_config = std::sync::Arc::clone(&ctx.config);
+        let launch_policy = ctx.launch_policy();
+        let policy_inputs = os_sandboxed.then(|| ctx.sandbox_policy_inputs());
+        let args_owned = os_sandboxed.then(|| args.clone());
         let grants = ctx.sandbox_grants.read().dangerous.clone();
         let command_owned = command.to_owned();
         let workspace = ctx.cwd.clone();
         let cwd_owned = cwd.to_path_buf();
         let env_owned = extra_env.clone();
         let verdict = moc_shared::task::spawn_blocking(move || {
-            let config = core
-                .project_config(&workspace)
-                .unwrap_or(fallback_config);
+            let config = match &launch_policy {
+                Some(ticket) => std::sync::Arc::clone(&ticket.config),
+                None => core
+                    .project_config(&workspace)
+                    .unwrap_or(fallback_config),
+            };
+            let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
+            if let Some(inputs) = policy_inputs {
+                let policy = inputs.build();
+                for root in policy.roots(true) {
+                    if root.access == crate::sandbox::Access::Write
+                        && !matches!(
+                            root.source,
+                            crate::sandbox::Source::Workspace
+                                | crate::sandbox::Source::Remembered
+                        )
+                        && let Some(path) = root.path.to_str()
+                        && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
+                    {
+                        allowed_dirs.push(rule);
+                    }
+                }
+                // 护栏先于目录审批；本次申请的根也不能整目录清空。
+                if let Some(args) = &args_owned
+                    && let Ok(Some(grant)) =
+                        crate::tools::bash::requested_directory(args, &workspace)
+                    && grant.access == crate::sandbox::Access::Write
+                    && let Some(path) = grant.directory.resolved.to_str()
+                    && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
+                {
+                    allowed_dirs.push(rule);
+                }
+            }
             let guard_ctx = GuardContext {
                 shell_kind,
                 workspace: &workspace,
@@ -96,7 +131,7 @@ pub(super) async fn check_bash_guard(
                 deny_patterns: &config.tools.bash.deny_patterns,
                 explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
                 grants: &grants,
-                allowed_dirs: &config.sandbox.allowed_dirs,
+                allowed_dirs: &allowed_dirs,
                 allowed_commands: &config.sandbox.allowed_commands,
                 os_sandboxed,
             };
@@ -112,6 +147,12 @@ pub(super) async fn check_bash_guard(
             }
             Ok(GuardVerdict::Confirm(finding)) => finding,
         };
+        if ctx.catalog.evidence_reviewer() {
+            return Ok(Some(ToolOutcome::failure(
+                "E_DENIED",
+                "This probe requires confirmation, unavailable in review. Use another evidence source.",
+            )));
+        }
         let Some(tool_call_id) = tool_call_id else {
             return Ok(Some(denied_outcome(Authorization::Denied)));
         };
@@ -657,6 +698,7 @@ pub(super) async fn request_paths(
                 permission: ctx.permission,
                 call_grants: grants,
                 authorized_paths,
+                policy: ctx.launch_policy(),
             }))
         }
         PermissionAnswer::Selected(option) => {
@@ -696,6 +738,7 @@ pub(super) async fn request_paths(
                     permission: ctx.permission,
                     call_grants: crate::sandbox::SandboxGrants::default(),
                     authorized_paths,
+                    policy: ctx.launch_policy(),
                 }))
             } else {
                 Ok(Authorization::Denied)
@@ -713,6 +756,13 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     };
     // 单次调用只允许申请沙盒范围，不能切换会话的 YOLO 开关。
+    match crate::tools::bash::requested_directory(arguments, &ctx.cwd) {
+        Ok(Some(grant)) => {
+            return directory::request(ctx, tool_call_id, arguments, command, grant).await;
+        }
+        Err(error) => return Ok(Authorization::SandboxDenied(error.to_string())),
+        Ok(None) => (),
+    }
     let target = match arguments.get("sandbox_permissions").and_then(Value::as_str) {
         Some("workspace") => moc_protocol::SessionPermission::Workspace,
         Some("full") => moc_protocol::SessionPermission::Full,
@@ -725,7 +775,7 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     // 非法或变窄的目标交给 bash 工具返回 E_BAD_PAYLOAD，不在授权层重复报错。
-    if target.width() <= ctx.permission.width() {
+    if ctx.permission.covers(target) || !ctx.permission.can_widen_to(target) {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     let live_config = ctx.live_config();
@@ -740,26 +790,33 @@ pub(super) async fn authorize_bash(
             "sandbox.allow_unsandboxed=false: unsandboxed execution is disabled".into(),
         ));
     }
-    let active_shell = crate::shell::resolve_configured(&live_config.tools.bash.shell)
-        .ok()
-        .map(|choice| choice.kind);
-    if live_config
-        .sandbox
-        .matches_allowed_command(command, active_shell)
+    if let Some(check) = ctx.launch_policy() {
+        check.validate(target)?;
+    }
+    let active_shell = match ctx.command_shell() {
+        Ok(shell) => Some(shell.kind),
+        Err(error) if cfg!(windows) => return Ok(Authorization::SandboxDenied(error.to_string())),
+        Err(_) => None,
+    };
+    if ctx.permission != moc_protocol::SessionPermission::Landlock
+        && live_config
+            .sandbox
+            .matches_allowed_command(command, active_shell)
         || ctx
             .sandbox_grants
             .read()
             .mode_for_command(command)
-            .is_some_and(|granted| granted.width() >= target.width())
+            .is_some_and(|granted| granted.covers(target))
     {
         return Ok(Authorization::Allowed(AllowedExecution {
             permission: target,
             call_grants: crate::sandbox::SandboxGrants::default(),
             authorized_paths: Vec::new(),
+            policy: ctx.launch_policy(),
         }));
     }
 
-    let planned = plan_bash_escalation_scopes(command);
+    let planned = plan_bash_escalation_scopes(command, ctx.permission, target);
     let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     let body = t!(
         "core.err.perm_bash_body",
@@ -773,6 +830,7 @@ pub(super) async fn authorize_bash(
         heading: Some(t!("core.err.perm_bash_heading", mode = target.as_str()).into_owned()),
         category: Some(target.as_str().to_owned()),
         summary: Some(justification.to_owned()),
+        source: ctx.jobs.last_execution(ctx, arguments),
         command: Some(command.to_owned()),
         note: Some(
             t!(
@@ -810,6 +868,7 @@ pub(super) async fn authorize_bash(
                 permission: target,
                 call_grants: crate::sandbox::SandboxGrants::default(),
                 authorized_paths: Vec::new(),
+                policy: ctx.launch_policy(),
             }))
         }
         PermissionAnswer::Selected(option) => {
@@ -828,6 +887,7 @@ pub(super) async fn authorize_bash(
                     permission: target,
                     call_grants: crate::sandbox::SandboxGrants::default(),
                     authorized_paths: Vec::new(),
+                    policy: ctx.launch_policy(),
                 }))
             } else {
                 Ok(Authorization::Denied)
@@ -858,22 +918,45 @@ async fn persist_approval(
     ctx: &ToolCtx,
     persist: Option<super::authorization_scopes::PersistAction>,
 ) -> Result<(), CoreError> {
+    save_approval(ctx, persist, None).await
+}
+
+async fn save_approval(
+    ctx: &ToolCtx,
+    persist: Option<super::authorization_scopes::PersistAction>,
+    read: Option<crate::sandbox::Directory>,
+) -> Result<(), CoreError> {
     let Some(persist) = persist else {
         return Ok(());
     };
+    use crate::config::policy::Approval;
+    let approval = read
+        .map(Approval::Read)
+        .unwrap_or_else(|| Approval::Text(persist.rule.clone()));
     let source = ctx.sessions.permission_source(&ctx.session_id).await?;
     let _change = source.permission_change.lock().await;
-    if !ctx.permission_epoch.changed.is_cancelled()
-        && let Err(error) = crate::service::management::persist_sandbox_rule(
+    if !ctx.permission_epoch.changed.is_cancelled() {
+        let check = ctx.launch_policy();
+        if let Some(check) = &check {
+            check.validate(ctx.permission)?;
+        }
+        match crate::service::management::persist_sandbox_rule(
             &ctx.core,
             persist.scope,
             &ctx.cwd,
             persist.field,
-            &persist.rule,
+            approval.clone(),
         )
         .await
-    {
-        tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化放行规则失败");
+        {
+            Ok(()) => {
+                if let (Some(check), Some(slot)) = (check, &ctx.approval) {
+                    *slot.write() =
+                        check.after_save(ctx, persist.scope, persist.field, approval)?;
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

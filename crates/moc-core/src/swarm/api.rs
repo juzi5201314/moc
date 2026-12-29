@@ -10,8 +10,8 @@ use moc_protocol::methods::{
 use moc_protocol::{RequestContext, RpcError};
 
 use super::board::{
-    active, format_evidence, format_member_post, format_recent, is_brief_post, leading_evidence_tag,
-    wake_summaries,
+    active, format_evidence, format_member_post, format_recent, is_brief_post,
+    leading_evidence_tag, wake_summaries,
 };
 use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, invalid, scheduler, stale, supported};
@@ -22,8 +22,11 @@ use crate::{CoreError, ResolvedConfig};
 
 pub(crate) fn check_start(state: &SessionState) -> Result<(), CoreError> {
     let snapshot = crate::service::control::SessionControlSnapshot::from_state(state);
-    crate::service::control::check_action(&snapshot, crate::service::control::SessionAction::SwarmStart)
-        .map_err(crate::service::control::ControlConflict::into_core)
+    crate::service::control::check_action(
+        &snapshot,
+        crate::service::control::SessionAction::SwarmStart,
+    )
+    .map_err(crate::service::control::ControlConflict::into_core)
 }
 
 pub(crate) async fn start(
@@ -337,8 +340,7 @@ pub(crate) async fn view(
         for ev in &tx.state.view.decisions {
             if let Some(post) = tx.store.post_by_seq(ev.seq) {
                 let m = &post.message;
-                if !m.control && !is_brief_post(m) && leading_evidence_tag(&m.text).is_some()
-                {
+                if !m.control && !is_brief_post(m) && leading_evidence_tag(&m.text).is_some() {
                     refreshed.push(moc_protocol::methods::SwarmEvidence {
                         seq: m.seq,
                         text: format_evidence(&m.author, &m.text),
@@ -381,14 +383,15 @@ pub(crate) async fn view(
         }
     }
     for m in &mut tx.state.view.members {
-        m.last_post = last_by_author
-            .get(m.name.as_str())
-            .map(|(seq, text)| moc_protocol::methods::SwarmEvidence {
+        m.last_post = last_by_author.get(m.name.as_str()).map(|(seq, text)| {
+            moc_protocol::methods::SwarmEvidence {
                 seq: *seq,
                 text: text.clone(),
-            });
+            }
+        });
     }
-    let mut wake_by_member = wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
+    let mut wake_by_member =
+        wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
     drop(tx.store);
     let mut cached_descendants = None;
     reconcile_members_with_summaries(inner, &mut tx.state, &mut cached_descendants).await;
@@ -567,9 +570,7 @@ async fn reconcile_members_with_summaries(
                     m.status = SwarmStatus::Stopped;
                     m.suspended = true;
                     if m.reason.is_none() {
-                        m.reason = last_message
-                            .as_deref()
-                            .map(crate::service::export::redact);
+                        m.reason = last_message.as_deref().map(crate::service::export::redact);
                     }
                     pulse_dirty = true;
                 }
@@ -927,8 +928,8 @@ pub(crate) async fn control(
             tx.store.submitted_by = None;
             tx.store.recovering.clear();
             for m in tx.state.view.members.iter_mut().filter(|m| active(m)) {
-                let archive_failure =
-                    m.kind.is_some() && (m.suspended || (m.status == SwarmStatus::Stopped && !m.done));
+                let archive_failure = m.kind.is_some()
+                    && (m.suspended || (m.status == SwarmStatus::Stopped && !m.done));
                 m.status = SwarmStatus::Stopped;
                 m.suspended = false;
                 if m.kind.is_some() {
@@ -1011,7 +1012,9 @@ pub(crate) async fn control(
     scheduler::cancel_sessions(inner, &stop).await;
     scheduler::retire_sessions(inner, &p.session_id, &retire).await;
     if !pause_ids.is_empty() {
-        scheduler::pause_sessions(inner, &p.session_id, &pause_ids).await;
+        scheduler::pause_sessions(inner, &p.session_id, &pause_ids)
+            .await
+            .map_err(to_rpc)?;
         drop(hibernate_guard);
     }
     view(inner, ctx, &p.session_id).await

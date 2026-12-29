@@ -291,6 +291,7 @@ impl ScriptedService {
                         permission_requests: true,
                         ask_requests: true,
                         session_locking: true,
+                        session_queue: false,
                     },
                     initialize: None,
                     prompt_mode: PromptMode::Full,
@@ -703,6 +704,7 @@ impl AgentService for ScriptedService {
             },
             capabilities,
             tips: Vec::new(),
+            startup_tip: None,
         })
         })
     }
@@ -1288,6 +1290,8 @@ impl UpdateLog {
 /// 更新的 `type` 标签。
 pub fn update_tag(update: &SessionUpdate) -> &'static str {
     match update {
+        SessionUpdate::MainSlotChanged { .. } => "main_slot_changed",
+        SessionUpdate::QueueChanged { .. } => "queue_changed",
         SessionUpdate::AgentStarted { .. } => "agent_started",
         SessionUpdate::AgentStatusChanged { .. } => "agent_status_changed",
         SessionUpdate::AgentMessage { .. } => "agent_message",
