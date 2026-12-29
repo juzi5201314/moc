@@ -615,7 +615,7 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "For an existing directory request additional_directory {path, access: read|write} with justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
+        "Request an existing directory with additional_directory {path, access: read|write}, or up to 8 together with additional_directories, plus justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
     };
     let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
         (SessionPermission::Full | SessionPermission::Yolo, _, _)

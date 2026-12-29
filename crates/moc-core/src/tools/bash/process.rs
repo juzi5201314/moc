@@ -824,6 +824,7 @@ mod unix_tests {
             asynchronous: false,
             sandbox_permissions: None,
             additional_directory: None,
+            additional_directories: None,
             justification: None,
             force_bash: false,
         }

@@ -158,7 +158,7 @@ pub(crate) async fn permitted_path(ctx: &crate::tools::ToolCtx, name: &str, raw:
         return args["async"] != true
             && args["lifecycle"] != "persistent"
             && args.get("sandbox_permissions").is_none()
-            && args.get("additional_directory").is_none();
+            && !crate::tools::bash::has_directory_request(&args);
     }
     if let Some(file) = path.strip_prefix("local://") {
         return name == "read"

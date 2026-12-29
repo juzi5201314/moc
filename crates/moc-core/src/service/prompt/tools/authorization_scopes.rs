@@ -104,6 +104,22 @@ fn push_dir_persist_pair<G: Clone>(
         });
     }
 }
+
+/// 批量批准不生成永久规则，避免逐条保存时只生效一部分。
+pub(super) fn directory_batch_scope() -> PlannedScope<()> {
+    PlannedScope {
+        scope: session_scope(
+            "allow_session".into(),
+            t!("core.err.perm_dirs_session").into_owned(),
+            None,
+            None,
+            None,
+            None,
+        ),
+        grant: (),
+        persist: None,
+    }
+}
 /// 仅提供所请求的目录，不生成祖先或命令前缀。
 pub(super) fn shell_directory_scopes(path: &str, read: bool) -> Vec<PlannedScope<()>> {
     let target = Some(PermissionSpanTarget::Path);

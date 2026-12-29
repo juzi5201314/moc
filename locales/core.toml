@@ -1824,6 +1824,9 @@ perm_bash_note = { zh = "当前权限：%{current}；申请：%{target}。", en 
 perm_dir_read = { zh = "只读", en = "Read only" }
 perm_dir_write = { zh = "读写", en = "Read and write" }
 perm_dir_heading = { zh = "申请目录权限：%{access}", en = "Directory access: %{access}" }
+perm_dirs_batch = { zh = "%{count} 个目录", en = "%{count} folders" }
+perm_dirs_session = { zh = "本会话允许这些目录", en = "Allow these folders for this session" }
+perm_dirs_note = { zh = "按每行标注的权限一起批准或拒绝。仅限 Shell，不写入永久规则。", en = "Approve or deny these folders together with the access shown on each line. Shell only, no permanent rules." }
 perm_dir_read_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读取，不含写入和删除。", en = "Once and session grants apply to Shell only. Remembering also lets file tools read, not write or delete." }
 perm_dir_write_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读写，并免确认删除目录内的普通子项。", en = "Once and session grants apply to Shell only. Remembering also allows file tools to read and write, and ordinary child entries to be deleted without prompting." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }

@@ -708,6 +708,7 @@ impl ToolScope {
                         "lifecycle",
                         "sandbox_permissions",
                         "additional_directory",
+                        "additional_directories",
                         "justification",
                     ] {
                         properties.remove(key);

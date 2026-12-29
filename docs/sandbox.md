@@ -57,6 +57,8 @@
 
 如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和已识别的拒绝短语。不会根据输出自动授权或重试。
 
+多个目录可用 `additional_directories: [{"path":"../sdk","access":"read"},{"path":"../build","access":"write"}]` 合并申请，限 1–8 个不同的现有目录。只能选择一种目录参数。已获授权的项目不重复询问，其余逐行显示权限，一次批准本次或本会话使用，不提供批量永久授权。任一目录被策略拒绝或审批时发生替换，整批不生效。
+
 - 本次、会话级的 Shell 目录授权与文件工具分开。
 - 永久授权可选项目或全局，Shell 和文件工具共用。读写写入 `allowed_dirs`，普通子项删除免确认；只读记录保存在 `allowed_read_dirs`，目录缺失或身份变更时停用，不阻止启动。可在设置页移除。
 - `on_denied = "deny"` 禁止申请。`allow_unsandboxed = false` 只禁用 Full，不阻止在当前沙盒内申请目录。

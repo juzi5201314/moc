@@ -111,12 +111,15 @@ pub(super) async fn check_bash_guard(
                 }
             }
             // 护栏先于目录审批；本次申请的根也不能整目录清空。
-            if let Ok(Some(grant)) = crate::tools::bash::requested_directory(args, &ctx.cwd)
-                && grant.access == crate::sandbox::Access::Write
-                && let Some(path) = grant.directory.resolved.to_str()
-                && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
-            {
-                allowed_dirs.push(rule);
+            if let Ok(Some(grants)) = crate::tools::bash::requested_directories(args, &ctx.cwd) {
+                for grant in grants {
+                    if grant.access == crate::sandbox::Access::Write
+                        && let Some(path) = grant.directory.resolved.to_str()
+                        && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
+                    {
+                        allowed_dirs.push(rule);
+                    }
+                }
             }
         }
         let guard_ctx = GuardContext {
@@ -132,14 +135,15 @@ pub(super) async fn check_bash_guard(
             allowed_commands: &config.sandbox.allowed_commands,
             os_sandboxed,
         };
-        let finding = match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
-            Err(error) => return Ok(Some(error.into_outcome())),
-            Ok(GuardVerdict::Allow) => return Ok(None),
-            Ok(GuardVerdict::Reject { code, message }) => {
-                return Ok(Some(ToolOutcome::failure(code, message)));
-            }
-            Ok(GuardVerdict::Confirm(finding)) => finding,
-        };
+        let finding =
+            match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
+                Err(error) => return Ok(Some(error.into_outcome())),
+                Ok(GuardVerdict::Allow) => return Ok(None),
+                Ok(GuardVerdict::Reject { code, message }) => {
+                    return Ok(Some(ToolOutcome::failure(code, message)));
+                }
+                Ok(GuardVerdict::Confirm(finding)) => finding,
+            };
         if ctx.catalog.evidence_reviewer() {
             return Ok(Some(ToolOutcome::failure(
                 "E_DENIED",
@@ -597,9 +601,9 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     };
     // 单次调用只允许申请沙盒范围，不能切换会话的 YOLO 开关。
-    match crate::tools::bash::requested_directory(arguments, &ctx.cwd) {
-        Ok(Some(grant)) => {
-            return directory::request(ctx, tool_call_id, arguments, command, grant).await;
+    match crate::tools::bash::requested_directories(arguments, &ctx.cwd) {
+        Ok(Some(grants)) => {
+            return directory::request(ctx, tool_call_id, arguments, command, grants).await;
         }
         Err(error) => return Ok(Authorization::SandboxDenied(error.to_string())),
         Ok(None) => (),
