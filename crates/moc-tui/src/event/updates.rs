@@ -186,6 +186,14 @@ pub(super) fn apply_update_and_refresh(
         .is_some_and(|session| session.id == session_id);
     match &update {
         SessionUpdate::MainSlotChanged { operation_id } => {
+            // Core 接手排队的 Bash 后不会再有本地 PromptReturned，主槽释放即为收尾。
+            if is_current
+                && operation_id.is_none()
+                && app.prompt_running
+                && !app.inflight_prompts.contains(&session_id)
+            {
+                app.finish_prompt();
+            }
             app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
             return;
         }
