@@ -5,6 +5,7 @@ import { BrowserWaitingBar } from "@/components/chat/browser-waiting-bar";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { WorktreeBanner } from "@/components/chat/worktree-banner";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DirectNotice } from "@/components/direct-notice";
@@ -16,6 +17,7 @@ import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorktreeNotice } from "@/components/worktrees/worktree-notice";
 import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
@@ -84,6 +86,9 @@ const RemoteDialog = lazy(() => import("@/components/dialogs/remote-dialog"));
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
 );
+const WorktreesDialog = lazy(() =>
+  import("@/components/worktrees/worktrees-dialog").then((m) => ({ default: m.WorktreesDialog })),
+);
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
 
@@ -148,6 +153,7 @@ export function App() {
   const updateOpen = useUpdates((state) => state.open);
   const remoteOpen = useRemote((state) => state.open);
   const monitorOpen = useUi((state) => state.monitor);
+  const worktreesOpen = useUi((state) => state.worktrees.open);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const confirmDeleteOpen = useUi((state) => state.confirmDelete !== null);
   const confirmDeleteWorkspaceOpen = useUi((state) => state.confirmDeleteWorkspace !== null);
@@ -168,6 +174,10 @@ export function App() {
   const stage = useTranscript((state) => {
     const view = state.bySession[sessionId];
     if (!view) return sessionId === "draft-session" ? "welcome" : "loading";
+    // 首条消息尚未入库时也要让用户能处理准备失败或恢复历史。
+    const status = view.info.worktree?.status;
+    if (status === "prepare_failed" || status === "preparing" || status === "cleaned")
+      return "chat";
     return view.blocks.length === 0 && !view.running && !view.hasMore ? "welcome" : "chat";
   });
   const showStageSpinner = useDelayedFlag(stage === "loading", 150);
@@ -306,6 +316,7 @@ export function App() {
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <WorktreeNotice sessionId={sessionId} />
                       <WelcomeView sessionId={sessionId} />
                     </div>
                   ) : stage === "loading" ? (
@@ -318,6 +329,10 @@ export function App() {
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
                       <ChatOutlineProvider>
                         <SessionHeader sessionId={sessionId} />
+                        <div className="shrink-0 px-4 empty:hidden">
+                          <WorktreeBanner sessionId={sessionId} />
+                          <WorktreeNotice sessionId={sessionId} />
+                        </div>
                         <Suspense fallback={<InspectorLoadingFallback />}>
                           <ChatThread sessionId={sessionId} />
                         </Suspense>
@@ -369,6 +384,9 @@ export function App() {
               </LazyModal>
               <LazyModal active={monitorOpen}>
                 <MonitorDialog />
+              </LazyModal>
+              <LazyModal active={worktreesOpen}>
+                <WorktreesDialog />
               </LazyModal>
               <LazyModal active={contextDialogOpen}>
                 <ContextDialog />

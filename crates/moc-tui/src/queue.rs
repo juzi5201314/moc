@@ -62,6 +62,24 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
         app.set_notice(t!("tui.queue.read_only"));
         return;
     }
+    if let Some(wt) = app.session.as_ref().and_then(|s| s.worktree.as_ref()) {
+        match wt.status {
+            moc_protocol::methods::SessionWorktreeStatus::Preparing => {
+                app.set_notice(t!("tui.worktree.blocked_preparing"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::PrepareFailed => {
+                app.set_notice(t!("tui.worktree.blocked_prepare_failed"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::Cleaned => {
+                app.set_notice(t!("tui.worktree.blocked_cleaned"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::Active
+            | moc_protocol::methods::SessionWorktreeStatus::DetachedMain => {}
+        }
+    }
     if app.prompt.is_bash_command() && app.prompt.has_attached_images() {
         app.set_notice(t!("tui.queue.no_images"));
         return;
@@ -917,6 +935,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         });
         for session in ["ses_test", "ses_other"] {
             app.queue_views.entry(session.into()).or_default().operation = Some("test".into());

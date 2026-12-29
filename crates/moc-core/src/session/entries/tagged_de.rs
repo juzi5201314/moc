@@ -156,6 +156,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "fusion_pending",
     "fusion_handoff",
     "session_suspend",
+    "worktree_change",
     "degradation_notice",
     "degradation_dismiss",
 ];
@@ -178,6 +179,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let forked_from = take_default(&mut map, "forked_from")?;
             let delegation_depth = take_default(&mut map, "delegation_depth")?;
             let agent = take_default(&mut map, "agent")?;
+            let worktree = take_default(&mut map, "worktree")?;
             let title = take_required(&mut map, "title")?;
             let created_at_ms = take_required(&mut map, "created_at_ms")?;
             ensure_empty(
@@ -196,6 +198,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "forked_from",
                     "delegation_depth",
                     "agent",
+                    "worktree",
                     "title",
                     "created_at_ms",
                 ],
@@ -214,8 +217,21 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 forked_from,
                 delegation_depth,
                 agent,
+                worktree,
                 title,
                 created_at_ms,
+            })
+        }
+        "worktree_change" => {
+            let cwd = take_required(&mut map, "cwd")?;
+            let worktree = take_default(&mut map, "worktree")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "cwd", "worktree"])?;
+            Ok(Entry::WorktreeChange {
+                id,
+                parent_id,
+                at_ms,
+                cwd,
+                worktree,
             })
         }
         "message" => {

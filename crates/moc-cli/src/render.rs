@@ -463,6 +463,20 @@ impl Renderer {
                     let _ = writeln!(out, "[browser] waiting for user: {reason}");
                 }
             }
+            SessionUpdate::WorktreePrepareProgress {
+                phase,
+                detail,
+                done: _,
+                error,
+            } => {
+                let msg = error.or(detail).unwrap_or_default();
+                let _ = writeln!(out, "[worktree:{phase}] {msg}");
+            }
+            SessionUpdate::WorktreeChanged { worktree, cwd: _ } => {
+                if let Some(wt) = worktree {
+                    let _ = writeln!(out, "[worktree] {} ({:?})", wt.branch, wt.status);
+                }
+            }
             SessionUpdate::PermissionResolved { .. }
             | SessionUpdate::SteeringApplied { .. }
             | SessionUpdate::PromptRewound { .. }

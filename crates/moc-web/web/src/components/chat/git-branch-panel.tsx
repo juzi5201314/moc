@@ -1,6 +1,6 @@
 // Git 分支选择弹层面板：独立拆包以便打开浮层时才按需加载 cmdk。
 
-import { AlertTriangleIcon, CheckIcon, Loader2Icon, PlusIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, GitForkIcon, Loader2Icon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -11,6 +11,7 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { type t as translateFn, useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import type {
   GitOperation,
   GitSwitchDirtyPolicy,
@@ -42,6 +43,7 @@ export type GitBranchPanelProps = {
   hardBlocked: boolean;
   dirtyNow: boolean;
   canCreate: boolean;
+  allowWorktreePick: boolean;
   trimmedQuery: string;
   filteredLocal: NonNullable<WorkspaceGitBranchesResult["local"]>;
   filteredRemote: NonNullable<WorkspaceGitBranchesResult["remote"]>;
@@ -53,6 +55,7 @@ export type GitBranchPanelProps = {
     remote: boolean;
     dirty: GitSwitchDirtyPolicy;
   }) => Promise<void>;
+  onOpenWorktreeStep: (baseBranch: string, remote: boolean, isCurrent: boolean) => void;
 };
 
 export function GitBranchPanel({
@@ -66,12 +69,14 @@ export function GitBranchPanel({
   hardBlocked,
   dirtyNow,
   canCreate,
+  allowWorktreePick,
   trimmedQuery,
   filteredLocal,
   filteredRemote,
   onRetry,
   onClose,
   onExecuteSwitch,
+  onOpenWorktreeStep,
 }: GitBranchPanelProps) {
   const t = useT();
 
@@ -166,7 +171,8 @@ export function GitBranchPanel({
               <CommandGroup heading={t("git.local")}>
                 {filteredLocal.map((entry) => {
                   const occupied = Boolean(entry.worktree_path);
-                  const itemDisabled = switching || occupied || (hardBlocked && !entry.current);
+                  const switchBlocked = switching || occupied || (hardBlocked && !entry.current);
+                  const itemDisabled = allowWorktreePick ? switching : switchBlocked;
                   return (
                     <CommandItem
                       key={`local:${entry.name}`}
@@ -182,6 +188,7 @@ export function GitBranchPanel({
                           onClose();
                           return;
                         }
+                        if (switchBlocked) return;
                         void onExecuteSwitch({
                           branch: entry.name,
                           create: false,
@@ -189,18 +196,38 @@ export function GitBranchPanel({
                           dirty: "check",
                         });
                       }}
-                      className="gap-2 py-1.5"
+                      className="group/branch-row gap-1.5 py-1.5"
                     >
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate font-mono text-xs",
+                          occupied ? "text-muted-foreground" : "text-foreground",
+                        )}
+                      >
                         {entry.name}
                       </span>
                       {entry.worktree_path && (
-                        <span className="max-w-[96px] shrink-0 truncate text-2xs text-text-tertiary">
+                        <span className="max-w-[84px] shrink-0 truncate text-2xs text-text-tertiary">
                           {workspaceName(entry.worktree_path)}
                         </span>
                       )}
                       {entry.current && (
                         <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      {allowWorktreePick && (
+                        <button
+                          type="button"
+                          title={t("wt.open_in_new")}
+                          aria-label={`${t("wt.open_in_new")}: ${entry.name}`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onOpenWorktreeStep(entry.name, false, Boolean(entry.current));
+                          }}
+                          className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-brand/15 hover:text-brand"
+                        >
+                          <GitForkIcon className="size-3" />
+                        </button>
                       )}
                     </CommandItem>
                   );
@@ -212,32 +239,52 @@ export function GitBranchPanel({
 
             {filteredRemote.length > 0 && (
               <CommandGroup heading={t("git.remote")}>
-                {filteredRemote.map((entry) => (
-                  <CommandItem
-                    key={`remote:${entry.name}`}
-                    value={`remote:${entry.name}`}
-                    disabled={switching || hardBlocked || Boolean(data?.unborn)}
-                    title={entry.name}
-                    onSelect={() =>
-                      void onExecuteSwitch({
-                        branch: entry.name,
-                        create: false,
-                        remote: true,
-                        dirty: "check",
-                      })
-                    }
-                    className="gap-2 py-1.5"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                      {entry.name}
-                    </span>
-                    {entry.has_local && (
-                      <span className="shrink-0 text-2xs text-text-tertiary">
-                        {t("git.local_exists")}
+                {filteredRemote.map((entry) => {
+                  const switchBlocked = switching || hardBlocked || Boolean(data?.unborn);
+                  const itemDisabled = allowWorktreePick ? switching : switchBlocked;
+                  return (
+                    <CommandItem
+                      key={`remote:${entry.name}`}
+                      value={`remote:${entry.name}`}
+                      disabled={itemDisabled}
+                      title={entry.name}
+                      onSelect={() => {
+                        if (switchBlocked) return;
+                        void onExecuteSwitch({
+                          branch: entry.name,
+                          create: false,
+                          remote: true,
+                          dirty: "check",
+                        });
+                      }}
+                      className="group/branch-row gap-1.5 py-1.5"
+                    >
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        {entry.name}
                       </span>
-                    )}
-                  </CommandItem>
-                ))}
+                      {entry.has_local && (
+                        <span className="shrink-0 text-2xs text-text-tertiary">
+                          {t("git.local_exists")}
+                        </span>
+                      )}
+                      {allowWorktreePick && (
+                        <button
+                          type="button"
+                          title={t("wt.open_in_new")}
+                          aria-label={`${t("wt.open_in_new")}: ${entry.name}`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onOpenWorktreeStep(entry.name, true, false);
+                          }}
+                          className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-brand/15 hover:text-brand"
+                        >
+                          <GitForkIcon className="size-3" />
+                        </button>
+                      )}
+                    </CommandItem>
+                  );
+                })}
               </CommandGroup>
             )}
 

@@ -697,6 +697,40 @@ export function WorkspaceSidebar() {
                           {group.name}
                         </span>
                       </button>
+                      {(() => {
+                        const wtIds = new Set(
+                          group.sessions.flatMap((s) =>
+                            s.worktree?.managed &&
+                            s.worktree.status !== "cleaned" &&
+                            s.worktree.status !== "detached_main"
+                              ? [s.worktree.id]
+                              : [],
+                          ),
+                        );
+                        if (wtIds.size === 0) return null;
+                        return (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  useUi.getState().set({
+                                    worktrees: { open: true, cwd: group.cwd },
+                                  });
+                                }}
+                                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-brand/10 px-1.5 text-2xs font-medium tabular-nums text-brand transition-colors hover:bg-brand/15 group-hover/ws:hidden group-focus-within/ws:hidden"
+                              >
+                                <GitForkIcon className="size-2.5" />
+                                {wtIds.size}
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="right" className="pointer-events-none">
+                              {t("wt.manage")}
+                            </TooltipContent>
+                          </Tooltip>
+                        );
+                      })()}
                       {isFolded && group.sessions.length > 0 && (
                         <WorkspaceFoldedBadge sessions={group.sessions} active={active} />
                       )}
@@ -922,6 +956,14 @@ function WorkspaceMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">
+        <DropdownMenuItem
+          onSelect={() => {
+            useUi.getState().set({ worktrees: { open: true, cwd } });
+          }}
+        >
+          <GitForkIcon />
+          {t("wt.manage")}
+        </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
             void navigator.clipboard.writeText(cwd);
@@ -1433,22 +1475,39 @@ function SessionRow({
           </span>
           <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7 max-md:pr-7">
             <span className="truncate text-ui text-sidebar-foreground">{title}</span>
-            <span
-              className={cn(
-                "truncate text-xs tabular-nums",
-                resolved.tone === "warn"
-                  ? "text-warn"
-                  : resolved.tone === "destructive"
-                    ? "text-destructive"
-                    : resolved.kind === "todo" ||
-                        (resolved.tone === "brand" && resolved.category !== "unread")
-                      ? "font-medium text-brand"
-                      : active
-                        ? "text-muted-foreground"
-                        : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
+            <span className="flex min-w-0 items-center gap-1.5">
+              {session.worktree && (
+                <span
+                  className={cn(
+                    "inline-flex max-w-[96px] shrink-0 items-center gap-0.5 truncate font-mono text-2xs",
+                    session.worktree.status === "cleaned"
+                      ? "text-text-tertiary line-through"
+                      : session.worktree.status === "prepare_failed"
+                        ? "text-warn"
+                        : "text-brand",
+                  )}
+                >
+                  <GitForkIcon className="size-2.5 shrink-0" />
+                  <span className="truncate">{session.worktree.branch}</span>
+                </span>
               )}
-            >
-              {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
+              <span
+                className={cn(
+                  "min-w-0 truncate text-xs tabular-nums",
+                  resolved.tone === "warn"
+                    ? "text-warn"
+                    : resolved.tone === "destructive"
+                      ? "text-destructive"
+                      : resolved.kind === "todo" ||
+                          (resolved.tone === "brand" && resolved.category !== "unread")
+                        ? "font-medium text-brand"
+                        : active
+                          ? "text-muted-foreground"
+                          : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
+                )}
+              >
+                {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
+              </span>
             </span>
           </span>
           <div

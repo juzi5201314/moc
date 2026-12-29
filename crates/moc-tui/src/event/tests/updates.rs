@@ -848,6 +848,7 @@ fn compaction_note_ticks_then_replaces_in_place() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     let note = |app: &App| match app.blocks.last().map(|entry| &entry.block) {
         Some(Block::Note { text, tone }) => (text.clone(), *tone),
@@ -957,6 +958,7 @@ fn pruning_compaction_is_labelled_as_trim() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
 
     apply_update(&mut app, SessionUpdate::ContextCompactionStarted);
@@ -1030,6 +1032,7 @@ fn failed_compaction_ends_the_running_note() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
 
     apply_update(&mut app, SessionUpdate::ContextCompactionStarted);
@@ -1280,6 +1283,7 @@ fn automatic_retry_discards_only_current_preview() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.prompt_running = true;
     app.push_block(Block::Assistant {

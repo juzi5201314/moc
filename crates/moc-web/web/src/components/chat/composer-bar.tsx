@@ -165,6 +165,7 @@ import { useSubscriptions } from "@/store/subscriptions";
 import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
@@ -504,6 +505,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const blockedBySync = syncing || (everOnline && connStatus !== "online");
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
+  const creatingWorktree = useWorktrees(
+    (state) => sessionId === "draft-session" && state.creatingDraft,
+  );
+  const worktreeStatus = sessionId === "draft-session" ? undefined : info?.worktree?.status;
+  const blockedByWorktree =
+    creatingWorktree ||
+    worktreeStatus === "preparing" ||
+    worktreeStatus === "prepare_failed" ||
+    worktreeStatus === "cleaned";
   const running = promptRunning || Boolean(activeOperationId) || skillsWorking;
   const queueState = useQueue((state) => state[sessionId]);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
@@ -1698,6 +1708,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     !readOnly &&
     !reading &&
     !blockedBySync &&
+    !blockedByWorktree &&
     !skillsWorking &&
     !queueState?.saving &&
     !files.some((file) => file.uploading || (running && !file.path));

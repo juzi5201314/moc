@@ -2,8 +2,15 @@
 // 支持搜索本地/远程分支、输入新名一键创建并切换、worktree 占用与进行中操作阻断提示，
 // 以及脏工作区 / 覆盖冲突 / detached HEAD / 未保存编辑器草稿的统一确认弹窗。
 
-import { ChevronDownIcon, GitBranchIcon, Loader2Icon } from "lucide-react";
-import { lazy, Suspense, useCallback, useMemo, useState } from "react";
+import {
+  ArrowLeftIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  GitForkIcon,
+  Loader2Icon,
+  XIcon,
+} from "lucide-react";
+import { lazy, Suspense, useCallback, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useFrozenValue } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
@@ -15,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type t as translateFn, useT } from "@/lib/i18n";
@@ -28,6 +36,8 @@ import type {
   WorkspaceGitSwitchResult,
 } from "@/protocol/types";
 import { dirtyEditorFilesForRepo, refreshRepoFiles } from "@/store/files";
+import { setDraftWorktree } from "@/store/lifecycle";
+import { useSessions } from "@/store/sessions";
 
 const LazyGitBranchPanel = lazy(() =>
   import("./git-branch-panel").then((module) => ({ default: module.GitBranchPanel })),
@@ -41,6 +51,12 @@ type PendingConfirm = {
   overwriteConflict: boolean;
   conflictFiles: string[];
   unsavedEditorFiles: string[];
+};
+
+type WorktreeDraftStep = {
+  baseBranch: string;
+  remote: boolean;
+  isCurrent: boolean;
 };
 
 const EMPTY_STATUS: GitWorktreeStatus = {
@@ -78,7 +94,11 @@ export function GitBranchPicker({
   disabledReason?: string;
 }) {
   const t = useT();
+  const wtBranchInputId = useId();
   const branchInfo = useGitBranch(cwd);
+  const draftWorktree = useSessions((state) =>
+    variant === "welcome" ? state.draftSession?.worktree : undefined,
+  );
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
@@ -86,6 +106,9 @@ export function GitBranchPicker({
   const [data, setData] = useState<WorkspaceGitBranchesResult | null>(null);
   const [switching, setSwitching] = useState(false);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  const [wtStep, setWtStep] = useState<WorktreeDraftStep | null>(null);
+  const [wtBranchName, setWtBranchName] = useState("");
+  const [wtCarryDirty, setWtCarryDirty] = useState(false);
 
   const loadBranches = useCallback(async () => {
     if (!cwd) return;
@@ -106,6 +129,9 @@ export function GitBranchPicker({
     setOpen(next);
     if (next) {
       setQuery("");
+      setWtStep(null);
+      setWtBranchName("");
+      setWtCarryDirty(false);
       void loadBranches();
     }
   };
@@ -145,6 +171,33 @@ export function GitBranchPicker({
     busySessions.length > 0 || Boolean(data?.in_progress) || (data?.status.conflicted ?? 0) > 0;
   const dirtyNow = data ? hasDirtyChanges(data.status) : false;
   const canCreate = Boolean(trimmedQuery) && !exactLocalExists && !hardBlocked;
+  const allowWorktreePick = variant === "welcome" && !data?.unborn;
+
+  const openWorktreeStep = (baseBranch: string, remote: boolean, isCurrent: boolean) => {
+    setWtStep({ baseBranch, remote, isCurrent });
+    setWtBranchName(
+      draftWorktree && draftWorktree.baseBranch === baseBranch && draftWorktree.remote === remote
+        ? (draftWorktree.branch ?? "")
+        : "",
+    );
+    setWtCarryDirty(
+      !remote && isCurrent && dirtyNow
+        ? Boolean(draftWorktree?.baseBranch === baseBranch && draftWorktree?.carryDirty)
+        : false,
+    );
+  };
+
+  const commitWorktreeDraft = () => {
+    if (!wtStep) return;
+    setDraftWorktree({
+      baseBranch: wtStep.baseBranch,
+      remote: wtStep.remote,
+      branch: wtBranchName.trim() || undefined,
+      carryDirty: !wtStep.remote && wtStep.isCurrent && dirtyNow ? wtCarryDirty : false,
+    });
+    setOpen(false);
+    setWtStep(null);
+  };
 
   const executeSwitch = async (options: {
     branch: string;
@@ -231,27 +284,39 @@ export function GitBranchPicker({
     }
   };
 
+  const worktreePillText = draftWorktree
+    ? draftWorktree.branch
+      ? t("wt.pill_label", { branch: draftWorktree.branch })
+      : t("wt.pill_base", { branch: draftWorktree.baseBranch })
+    : null;
+
   const triggerButton = (
     <button
       type="button"
       disabled={disabled || switching}
-      aria-label={t("git.switch_branch", { branch: label })}
+      aria-label={worktreePillText ?? t("git.switch_branch", { branch: label })}
       title={
-        disabled && disabledReason ? disabledReason : t("git.switch_branch", { branch: label })
+        disabled && disabledReason
+          ? disabledReason
+          : (worktreePillText ?? t("git.switch_branch", { branch: label }))
       }
       className={cn(
-        "group/git-branch inline-flex min-w-0 items-center transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-foreground",
-        variant === "welcome"
-          ? "h-8 gap-1.5 rounded-lg px-2 text-text-tertiary"
-          : "h-7 gap-1 rounded-md px-1.5 text-muted-foreground",
+        "group/git-branch inline-flex min-w-0 items-center transition-colors disabled:pointer-events-none",
+        draftWorktree
+          ? "h-8 gap-1.5 rounded-lg bg-brand/10 px-2 text-brand hover:bg-brand/15 data-[state=open]:bg-brand/15"
+          : variant === "welcome"
+            ? "h-8 gap-1.5 rounded-lg px-2 text-text-tertiary hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+            : "h-7 gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground",
       )}
     >
       {switching ? (
         <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+      ) : draftWorktree ? (
+        <GitForkIcon className="size-3.5 shrink-0" />
       ) : (
         <GitBranchIcon className="size-3.5 shrink-0" />
       )}
-      <span className="max-w-[160px] truncate font-mono text-xs">{label}</span>
+      <span className="max-w-[200px] truncate font-mono text-xs">{worktreePillText ?? label}</span>
       {!disabled && (
         <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/git-branch:rotate-180" />
       )}
@@ -267,55 +332,145 @@ export function GitBranchPicker({
 
   return (
     <>
-      <Popover open={open} onOpenChange={handleOpenChange}>
-        {disabled && disabledReason ? (
+      <span className="inline-flex min-w-0 items-center gap-0.5">
+        <Popover open={open} onOpenChange={handleOpenChange}>
+          {disabled && disabledReason ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex min-w-0">{triggerButton}</span>
+              </TooltipTrigger>
+              <TooltipContent>{disabledReason}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
+          )}
+
+          <PopoverContent
+            align="start"
+            side="bottom"
+            sideOffset={6}
+            className="w-80 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+          >
+            {wtStep ? (
+              <div className="space-y-3 p-3">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setWtStep(null)}
+                    aria-label={t("common.back")}
+                    className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <ArrowLeftIcon className="size-3.5" />
+                  </button>
+                  <GitForkIcon className="size-3.5 shrink-0 text-brand" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
+                    {t("wt.new_from_base", { base: wtStep.baseBranch })}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={wtBranchInputId}
+                    className="block text-2xs font-medium text-text-tertiary"
+                  >
+                    {t("wt.branch_label")}
+                  </label>
+                  <Input
+                    id={wtBranchInputId}
+                    autoFocus
+                    value={wtBranchName}
+                    onChange={(event) => setWtBranchName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitWorktreeDraft();
+                      }
+                    }}
+                    placeholder={t("wt.branch_placeholder")}
+                    className="h-8 font-mono text-xs"
+                  />
+                </div>
+
+                {!wtStep.remote && wtStep.isCurrent && dirtyNow && (
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-accent/55 px-2.5 py-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={wtCarryDirty}
+                      onChange={(event) => setWtCarryDirty(event.target.checked)}
+                      className="mt-0.5 size-3.5 shrink-0 accent-brand"
+                    />
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="block font-medium text-foreground">
+                        {t("wt.carry_dirty")}
+                      </span>
+                      <span className="block text-2xs text-muted-foreground">
+                        {t("wt.carry_dirty_hint")}
+                      </span>
+                    </span>
+                  </label>
+                )}
+
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  <Button size="xs" variant="ghost" onClick={() => setWtStep(null)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button size="xs" variant="default" onClick={commitWorktreeDraft}>
+                    {t("wt.use_worktree")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              open && (
+                <Suspense
+                  fallback={
+                    <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                      <Loader2Icon className="size-3.5 animate-spin" />
+                      <span>{t("git.loading")}</span>
+                    </div>
+                  }
+                >
+                  <LazyGitBranchPanel
+                    query={query}
+                    onQueryChange={setQuery}
+                    data={data}
+                    loading={loading}
+                    loadError={loadError}
+                    switching={switching}
+                    busySessions={busySessions}
+                    hardBlocked={hardBlocked}
+                    dirtyNow={dirtyNow}
+                    canCreate={canCreate}
+                    allowWorktreePick={allowWorktreePick}
+                    trimmedQuery={trimmedQuery}
+                    filteredLocal={filteredLocal}
+                    filteredRemote={filteredRemote}
+                    onRetry={() => void loadBranches()}
+                    onClose={() => setOpen(false)}
+                    onExecuteSwitch={executeSwitch}
+                    onOpenWorktreeStep={openWorktreeStep}
+                  />
+                </Suspense>
+              )
+            )}
+          </PopoverContent>
+        </Popover>
+        {draftWorktree && !disabled && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex min-w-0">{triggerButton}</span>
+              <button
+                type="button"
+                aria-label={t("wt.clear_draft")}
+                onClick={() => setDraftWorktree(undefined)}
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-brand/80 transition-colors hover:bg-brand/15 hover:text-brand"
+              >
+                <XIcon className="size-3.5" />
+              </button>
             </TooltipTrigger>
-            <TooltipContent>{disabledReason}</TooltipContent>
+            <TooltipContent>{t("wt.clear_draft")}</TooltipContent>
           </Tooltip>
-        ) : (
-          <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
         )}
-
-        <PopoverContent
-          align="start"
-          side="bottom"
-          sideOffset={6}
-          className="w-72 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
-        >
-          {open && (
-            <Suspense
-              fallback={
-                <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
-                  <Loader2Icon className="size-3.5 animate-spin" />
-                  <span>{t("git.loading")}</span>
-                </div>
-              }
-            >
-              <LazyGitBranchPanel
-                query={query}
-                onQueryChange={setQuery}
-                data={data}
-                loading={loading}
-                loadError={loadError}
-                switching={switching}
-                busySessions={busySessions}
-                hardBlocked={hardBlocked}
-                dirtyNow={dirtyNow}
-                canCreate={canCreate}
-                trimmedQuery={trimmedQuery}
-                filteredLocal={filteredLocal}
-                filteredRemote={filteredRemote}
-                onRetry={() => void loadBranches()}
-                onClose={() => setOpen(false)}
-                onExecuteSwitch={executeSwitch}
-              />
-            </Suspense>
-          )}
-        </PopoverContent>
-      </Popover>
+      </span>
 
       <Dialog
         open={confirm !== null}

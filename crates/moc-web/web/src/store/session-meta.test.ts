@@ -252,3 +252,50 @@ it("Core 文件尚未存在时一次性迁移旧 localStorage 数据（含旧版
   expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toBeNull();
   expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
 });
+
+it("worktree 会话按 repo_root 归入主仓库分组并支持按工作树分支搜索", async () => {
+  const { groupWorkspaces } = await import("./sessions");
+  const { workspaceKey } = await import("./session-meta");
+  const baseSession = {
+    id: "ses_main",
+    title: "Main session",
+    model: "m",
+    permission: "full" as const,
+    engine: "standard" as const,
+    autonomy: "default" as const,
+    plan_active: false,
+    grill: "off" as const,
+    pending_plans: 0,
+    fast_mode: false,
+    engine_locked: false,
+    delegation_depth: 0,
+    cwd: "/repos/moc",
+    created_at_ms: 10,
+    updated_at_ms: 100,
+  };
+  const wtSession = {
+    ...baseSession,
+    id: "ses_wt",
+    title: "Feature in worktree",
+    cwd: "/home/u/.moc/worktrees/moc-abc/wt_1",
+    updated_at_ms: 200,
+    worktree: {
+      id: "wt_1",
+      repo_root: "/repos/moc",
+      path: "/home/u/.moc/worktrees/moc-abc/wt_1",
+      base_branch: "main",
+      branch: "feat/cool-wt",
+      managed: true,
+      status: "active" as const,
+    },
+  };
+  expect(workspaceKey(wtSession)).toBe("/repos/moc");
+  const groups = groupWorkspaces([baseSession, wtSession], []);
+  expect(groups).toHaveLength(1);
+  expect(groups[0].cwd).toBe("/repos/moc");
+  expect(groups[0].sessions.map((s) => s.id)).toEqual(["ses_main", "ses_wt"]);
+
+  const filtered = groupWorkspaces([baseSession, wtSession], [], "cool-wt");
+  expect(filtered).toHaveLength(1);
+  expect(filtered[0].sessions.map((s) => s.id)).toEqual(["ses_wt"]);
+});
