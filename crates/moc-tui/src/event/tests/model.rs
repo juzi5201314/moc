@@ -81,7 +81,7 @@ async fn model_picker_asks_before_compacting() {
         .await;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
+        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
         upstream.uri(),
     )).unwrap();
     let core = Core::new(CoreConfig {
@@ -191,7 +191,7 @@ async fn model_picker_asks_before_compacting() {
         .collect::<String>();
     // 宽字符在缓冲区里占两个单元，拼接后每个汉字后面留一个占位空格。
     let compact: String = surface.chars().filter(|ch| !ch.is_whitespace()).collect();
-    assert!(compact.contains("超过test/tiny的窗口上限"), "{surface}");
+    assert!(compact.contains("超过test/tiny:off的窗口上限"), "{surface}");
 
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {

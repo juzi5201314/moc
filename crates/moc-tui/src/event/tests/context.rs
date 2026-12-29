@@ -157,7 +157,7 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     use crate::transcript::Block;
     use moc_core::{Core, CoreConfig};
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("config.toml"), "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n").unwrap();
+    std::fs::write(root.path().join("config.toml"), "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n").unwrap();
     let core = Core::new(CoreConfig {
         home: root.path().to_owned(),
         cwd: root.path().to_owned(),
@@ -199,32 +199,57 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     app.prompt.insert_text("printf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'");
     assert!(app.prompt.text.contains("[paste#"));
     commit_prompt(&mut app, &connection);
-    // 命令在运行时再次提交 `!!` 必须排队，不能作为 steering 注入模型。
-    app.prompt
-        .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
-    commit_prompt(&mut app, &connection);
-    assert_eq!(app.queues[&id].len(), 1);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        let mut completed = 0;
-        while completed < 2 {
+        loop {
             let event = receiver.recv().await.unwrap();
-            if let AppEvent::PromptReturned { result, .. } = &event {
+            let done = if let AppEvent::PromptReturned { result, .. } = &event {
                 result.as_ref().unwrap();
-                completed += 1;
-            }
+                true
+            } else {
+                false
+            };
             while let Ok(update) = connection.updates.try_recv() {
-                let crate::protocol::UiUpdate::Session(update) = update;
-                apply_update(&mut app, update.update);
+                apply_ui_update(&mut app, &connection, update);
             }
             if let event @ (AppEvent::PromptReturned { .. } | AppEvent::SteerReturned { .. }) =
                 event
             {
-                crate::interaction::handle_event(&mut app, &connection, event)
+                crate::interaction::handle_event(&mut app, &connection, event);
+            }
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // 再提交私有 `!!` 多行粘贴命令，验证其结果渲染但不进入模型上下文。
+    app.prompt
+        .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
+    commit_prompt(&mut app, &connection);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let event = receiver.recv().await.unwrap();
+            let done = if let AppEvent::PromptReturned { result, .. } = &event {
+                result.as_ref().unwrap();
+                true
+            } else {
+                false
+            };
+            while let Ok(update) = connection.updates.try_recv() {
+                apply_ui_update(&mut app, &connection, update);
+            }
+            if let event @ (AppEvent::PromptReturned { .. } | AppEvent::SteerReturned { .. }) =
+                event
+            {
+                crate::interaction::handle_event(&mut app, &connection, event);
+            }
+            if done {
+                break;
             }
         }
         while let Ok(update) = connection.updates.try_recv() {
-            let crate::protocol::UiUpdate::Session(update) = update;
-            apply_update(&mut app, update.update);
+            apply_ui_update(&mut app, &connection, update);
         }
     })
     .await

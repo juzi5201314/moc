@@ -73,7 +73,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
     assert_eq!(handshake.server.name, "moc-core");
     let session = client
         .call::<SessionNew>(SessionNewParams {
-            permission: None,
+            permission: Some(moc_protocol::SessionPermission::Full),
             policy_version: None,
             cwd: None,
             model: None,

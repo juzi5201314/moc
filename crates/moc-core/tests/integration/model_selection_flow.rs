@@ -24,9 +24,14 @@ async fn create(client: &ClientHandle, model: Option<&str>, plan_active: bool) -
         .call::<moc_protocol::SessionPermissionOptions>(Default::default())
         .await
         .unwrap();
+    let permission = if options.available(options.default_mode) {
+        options.default_mode
+    } else {
+        SessionPermission::Full
+    };
     client
         .call::<SessionNew>(SessionNewParams {
-            permission: Some(options.default_mode),
+            permission: Some(permission),
             policy_version: Some(options.version),
             cwd: None,
             model: model.map(str::to_owned),

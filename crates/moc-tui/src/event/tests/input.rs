@@ -789,7 +789,9 @@ async fn right_click_copies_selection() {
 #[tokio::test]
 async fn submitted_prompt_enters_input_history() {
     let (core, connection, mut app) = setup_test_app().await;
+    let session = app.session.as_ref().unwrap().id.clone();
     app.prompt_running = true;
+    app.queue_views.entry(session).or_default().operation = Some("test".into());
     app.prompt.insert_str_raw("继续");
     crate::queue::submit(&mut app, &connection, false);
     assert!(app.prompt.is_empty(), "提交后输入框清空");
@@ -887,6 +889,10 @@ async fn slash_paths_submit_as_normal_messages() {
     let (core, connection, mut app) = setup_test_app().await;
     app.prompt_running = true;
     let session = app.session.as_ref().unwrap().id.clone();
+    app.queue_views
+        .entry(session.clone())
+        .or_default()
+        .operation = Some("test".into());
     for text in [
         "/tmp/a.txt",
         "/tmp",

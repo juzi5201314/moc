@@ -405,7 +405,15 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     assert!(!cache_path(&harness).exists());
     let loaded = harness.load(&session).await;
     assert!(loaded.entries.is_empty());
-    assert!(harness.updates.lock().is_empty());
+    let updates = harness.updates.lock();
+    assert!(
+        updates
+            .iter()
+            .all(|u| matches!(u, moc_protocol::SessionUpdate::MainSlotChanged { .. })),
+        "除主操作槽占/放外不应产生会话更新: {:?}",
+        *updates
+    );
+    drop(updates);
     let after = harness
         .client
         .call::<SkillsCompact>(params(SkillsCompactAction::Cleanup))

@@ -675,7 +675,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
-            permission: None,
+            permission: Some(moc_protocol::SessionPermission::Full),
             policy_version: None,
             cwd: None,
             model: None,

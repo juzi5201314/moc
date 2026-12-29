@@ -1304,6 +1304,9 @@ api_key = "k"
 retry = {{ max_attempts = 1 }}
 [providers.gem.models.nano-banana]
 image_gen = true
+
+[sandbox]
+share_host_tmp = false
 "#,
             url = server.uri()
         );
