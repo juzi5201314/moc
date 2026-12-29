@@ -368,9 +368,28 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
           "reasoning",
           "summary",
         ],
-        label: "summary",
+        label: "reasoning.summary",
         description: "Reasoning summary",
-        kind: { type: "text" },
+        kind: {
+          type: "choice",
+          options: ["auto", "concise", "detailed"].map((value) => ({ value, label: value })),
+        },
+        advanced: true,
+      },
+      {
+        tab: "providers",
+        path: [
+          "providers",
+          "acme",
+          "models",
+          "gpt-5",
+          "compat",
+          "extra_body",
+          "parallel_tool_calls",
+        ],
+        label: "parallel_tool_calls",
+        description: "Parallel tool calls",
+        kind: { type: "optional_bool" },
         advanced: true,
       },
     ],
@@ -405,10 +424,15 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   expect(view.getByLabelText("Max Concurrency").getAttribute("placeholder")).toBe("0");
   expect(view.getByLabelText("Request Timeout (s)").getAttribute("placeholder")).toBe("120");
 
-  // 切到 Params 子页：未配置参数默认折叠，点击 Add parameter 后可在列表中找到
+  // 常用参数直接显示，其他未配置的参数仍按需添加。
   fireEvent.click(view.getByRole("button", { name: "Params & Headers" }));
-  expect(view.queryByText("Reasoning summary")).toBeNull();
-  expect(view.getByRole("button", { name: /Add parameter/ })).toBeTruthy();
+  expect(view.getByText("Reasoning summary")).toBeTruthy();
+  expect(view.getByRole("button", { name: "auto", pressed: true })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Default" })).toBeNull();
+  expect(view.queryByText("Parallel tool calls")).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Add parameter" }));
+  fireEvent.click(screen.getByRole("button", { name: /parallel_tool_calls/ }));
+  expect(view.getByRole("group", { name: "parallel_tool_calls" })).toBeTruthy();
 
   // 切到通配默认规则视图可见已有规则
   fireEvent.click(view.getByRole("button", { name: /Defaults/ }));

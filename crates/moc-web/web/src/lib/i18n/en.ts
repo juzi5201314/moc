@@ -2253,7 +2253,7 @@ export const en: Record<MsgKey, string> = {
   "sp.no_thinking": "No thinking",
   "sp.open_in_providers": "Open",
   "sp.param_search_ph": "Search {n} available parameters",
-  "sp.params_desc": "Override only the protocol parameters you need.",
+  "sp.params_desc": "Unset parameters use inherited values or protocol defaults.",
   "sp.params_empty": 'No parameter overrides yet. Click "Add parameter" or switch to Raw JSON.',
   "sp.params_title": "API Request Params",
   "sp.presets": "Presets",
@@ -2268,6 +2268,7 @@ export const en: Record<MsgKey, string> = {
   "sp.provider_renamed_refs": "Renamed provider {from} to {to} and updated {n} references.",
   "sp.provider_restored": "Restored provider {id}.",
   "sp.remove_model": "Remove",
+  "sp.remove_param": "Remove parameter {name}",
   "sp.rename_inherited_blocked": "Inherited from global config; switch to Global scope to rename.",
   "sp.rename_layered_blocked":
     "Defined in both global and project configs; remove one override first.",

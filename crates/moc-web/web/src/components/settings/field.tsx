@@ -757,12 +757,14 @@ export function FieldRow({
   doc,
   labelOverride,
   descriptionOverride,
+  paramDefault,
   browser,
 }: {
   field: ConfigField;
   doc: SettingsDocument;
   labelOverride?: ReactNode;
   descriptionOverride?: string;
+  paramDefault?: string | boolean;
   browser?: ReturnType<typeof useBrowserChoices.getState>;
 }) {
   const t = useT();
@@ -771,8 +773,11 @@ export function FieldRow({
   const models = useConnection(selectModels);
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
-  const { explicit, fallback } = fieldValues(doc, field.path);
-  const overridden = isFieldOverridden(explicit, fallback, scope);
+  const { explicit, fallback = paramDefault } = fieldValues(doc, field.path);
+  const overridden =
+    paramDefault !== undefined
+      ? explicit !== undefined
+      : isFieldOverridden(explicit, fallback, scope);
   const reset = () => {
     setError(null);
     void writeField(field.path, undefined, scope);
@@ -985,24 +990,25 @@ export function FieldRow({
   } else if (kind.type === "optional_bool") {
     wide = false;
     compactControl = true;
-    const current = explicit === true ? "true" : explicit === false ? "false" : "auto";
-    const fallbackLabel =
-      fallback === true ? t("common.on") : fallback === false ? t("common.off") : null;
+    const current = paramDefault === undefined ? explicit : (explicit ?? fallback);
+    const options = [
+      { value: "true", label: t("common.on") },
+      { value: "false", label: t("common.off") },
+    ];
+    if (paramDefault === undefined) {
+      const auto = t("common.auto");
+      const inherited =
+        typeof fallback === "boolean" ? t(fallback ? "common.on" : "common.off") : null;
+      options.unshift({ value: "auto", label: inherited ? `${auto} (${inherited})` : auto });
+    }
     editor = (
       <SegmentedControl
-        value={current}
+        value={typeof current === "boolean" ? String(current) : "auto"}
         ariaLabel={field.label}
         onChange={(next) =>
           void writeField(field.path, next === "auto" ? undefined : next === "true")
         }
-        options={[
-          {
-            value: "auto",
-            label: fallbackLabel ? `${t("common.auto")} (${fallbackLabel})` : t("common.auto"),
-          },
-          { value: "true", label: t("common.on") },
-          { value: "false", label: t("common.off") },
-        ]}
+        options={options}
       />
     );
   } else if (kind.type === "choice") {
@@ -1063,7 +1069,8 @@ export function FieldRow({
           value={effectiveText}
           ariaLabel={field.label}
           onChange={(next) => {
-            const shouldClear = scope === "global" && next === fallbackText;
+            const shouldClear =
+              paramDefault === undefined && scope === "global" && next === fallbackText;
             void writeField(field.path, shouldClear ? undefined : next);
           }}
           options={options.map((opt) => ({

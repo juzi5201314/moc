@@ -5,7 +5,7 @@
 // - ThinkingLevelsEditor：一键开关思考等级胶囊 + 清晰默认等级切换 + 自定义等级；
 // - EndpointEditor：分段切换 Default / Azure / Vertex AI + FoldPanel 参数展开；
 // - KeyValueEditor：支持常规行式与 compactGrid 2 列网格（effort_map）；
-// - RequestParamsEditor：按需添加 API 参数面板。
+// - RequestParamsEditor：常用请求参数、按需参数与请求头。
 
 import {
   CheckIcon,
@@ -18,6 +18,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -965,7 +966,28 @@ export function KeyValueEditor({
   );
 }
 
-// ---------- 按需添加 API 请求参数编辑器 ----------
+// ---------- API 请求参数 ----------
+
+// 使用协议目录中的请求体路径，Chat 和 Responses 的详细程度字段名不同。
+const COMMON_PARAMS = ["text.verbosity", "verbosity", "reasoning.summary", "store"];
+
+function commonParamDefault(doc: SettingsDocument, path: string[]): string | boolean {
+  switch (path.at(-1)) {
+    case "store": {
+      const api = getPath(doc.effective, ["providers", path[1], "api"]);
+      const websocket =
+        path[2] === "models" && getPath(doc.effective, [...path.slice(0, 4), "websocket"]);
+      return api === "openai_responses" && !websocket;
+    }
+    case "summary": {
+      // 与请求构建一致，未指定 summary 时先读旧字段 generate_summary。
+      const legacy = getPath(doc.effective, [...path.slice(0, -1), "generate_summary"]);
+      return typeof legacy === "string" ? legacy : "auto";
+    }
+    default:
+      return "medium";
+  }
+}
 
 function fieldPathKey(field: ConfigField): string {
   return field.path.join(".");
@@ -980,7 +1002,7 @@ export function RequestParamsEditor({
   fields: ConfigField[];
   rawFields: ConfigField[];
   doc: SettingsDocument;
-  renderField: (field: ConfigField) => React.ReactNode;
+  renderField: (field: ConfigField, paramDefault?: string | boolean) => React.ReactNode;
 }) {
   const t = useT();
   const [pinned, setPinned] = useState<string[]>([]);
@@ -988,33 +1010,37 @@ export function RequestParamsEditor({
   const [query, setQuery] = useState("");
   const [showRaw, setShowRaw] = useState(false);
 
-  const activeFields = useMemo(() => {
-    const pinnedSet = new Set(pinned);
-    return fields.filter((field) => {
-      if (pinnedSet.has(fieldPathKey(field))) return true;
-      const explicit = getPath(doc.document, field.path);
-      if (explicit !== undefined) return true;
-      const inherited = getPath(doc.inherited, field.path);
-      if (inherited !== undefined) return true;
-      const compatIdx = field.path.indexOf("compat");
-      if (compatIdx >= 0) {
-        const providerPath = [...field.path.slice(0, 2), ...field.path.slice(compatIdx + 1)];
-        if (getPath(doc.effective, providerPath) !== undefined) return true;
-      }
-      return false;
-    });
+  const headersField = rawFields.find((field) => field.path.at(-1) === "headers");
+  const { commonFields, activeFields, remaining, configuredCount } = useMemo(() => {
+    const common: ConfigField[] = [];
+    const activeFields: ConfigField[] = [];
+    const remaining: ConfigField[] = [];
+    let configuredCount = 0;
+    for (const field of fields) {
+      const { path } = field;
+      const compat = path.lastIndexOf("compat");
+      const configured =
+        getPath(doc.document, path) !== undefined ||
+        getPath(doc.inherited, path) !== undefined ||
+        (compat >= 0 &&
+          getPath(doc.effective, [...path.slice(0, 2), ...path.slice(compat + 1)]) !== undefined);
+      if (configured) configuredCount++;
+
+      const body = path.lastIndexOf("extra_body");
+      const index = body < 0 ? -1 : COMMON_PARAMS.indexOf(path.slice(body + 1).join("."));
+      if (index >= 0) common[index] = field;
+      else if (configured || pinned.includes(fieldPathKey(field))) activeFields.push(field);
+      else remaining.push(field);
+    }
+    return { commonFields: common.filter(Boolean), activeFields, remaining, configuredCount };
   }, [fields, pinned, doc]);
 
-  const activeKeys = useMemo(() => new Set(activeFields.map(fieldPathKey)), [activeFields]);
-
-  const available = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return fields.filter((field) => {
-      if (activeKeys.has(fieldPathKey(field))) return false;
-      if (!needle) return true;
-      return `${field.label} ${field.description}`.toLowerCase().includes(needle);
-    });
-  }, [fields, activeKeys, query]);
+  const needle = query.trim().toLowerCase();
+  const available = needle
+    ? remaining.filter((field) =>
+        `${field.label} ${field.description}`.toLowerCase().includes(needle),
+      )
+    : remaining;
 
   const pinField = (field: ConfigField) => {
     const key = fieldPathKey(field);
@@ -1023,12 +1049,20 @@ export function RequestParamsEditor({
     setQuery("");
   };
 
+  const removeField = async (field: ConfigField) => {
+    if (getPath(doc.document, field.path) !== undefined) {
+      const saved = await writeField(field.path, undefined);
+      if (!saved) return;
+    }
+    setPinned((prev) => prev.filter((key) => key !== fieldPathKey(field)));
+  };
+
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h4 className="text-xs font-medium text-text-tertiary">
-            {t("sp.params_title")} · {activeFields.length}/{fields.length}
+            {t("sp.params_title")} · {configuredCount}/{fields.length}
           </h4>
           <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{t("sp.params_desc")}</p>
         </div>
@@ -1051,7 +1085,7 @@ export function RequestParamsEditor({
                   type="button"
                   size="xs"
                   variant="secondary"
-                  disabled={available.length === 0}
+                  disabled={remaining.length === 0}
                 >
                   <PlusIcon className="size-3.5" />
                   {t("sp.add_param")}
@@ -1099,22 +1133,51 @@ export function RequestParamsEditor({
         </div>
       </div>
 
-      {showRaw ? (
+      {(showRaw || commonFields.length > 0) && (
         <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
-          {rawFields.map((field) => (
-            <div key={fieldPathKey(field)}>{renderField(field)}</div>
+          {(showRaw ? rawFields : commonFields).map((field) => (
+            <div key={fieldPathKey(field)}>
+              {renderField(field, showRaw ? undefined : commonParamDefault(doc, field.path))}
+            </div>
           ))}
         </div>
-      ) : activeFields.length === 0 ? (
+      )}
+      {!showRaw && commonFields.length === 0 && activeFields.length === 0 && (
         <div className="rounded-xl bg-card px-4 py-5 text-center text-xs text-text-tertiary ring-1 ring-inset ring-border-subtle">
           {t("sp.params_empty")}
         </div>
-      ) : (
+      )}
+      {!showRaw && activeFields.length > 0 && (
         <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
           {activeFields.map((field) => (
-            <div key={fieldPathKey(field)}>{renderField(field)}</div>
+            <div key={fieldPathKey(field)} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">{renderField(field)}</div>
+              {(pinned.includes(fieldPathKey(field)) ||
+                getPath(doc.document, field.path) !== undefined) && (
+                <IconButton
+                  size="xs"
+                  className="mt-3 shrink-0"
+                  label={t("sp.remove_param", { name: field.label })}
+                  onClick={() => void removeField(field)}
+                >
+                  <Trash2Icon />
+                </IconButton>
+              )}
+            </div>
           ))}
         </div>
+      )}
+      {!showRaw && headersField && (
+        <section className="mt-3 flex flex-col gap-1.5">
+          <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
+          <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
+            <KeyValueEditor
+              path={headersField.path}
+              explicit={getPath(doc.document, headersField.path)}
+              fallback={getPath(doc.inherited, headersField.path)}
+            />
+          </div>
+        </section>
       )}
     </div>
   );
