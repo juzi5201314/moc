@@ -54,7 +54,7 @@ pub(crate) use moc_bash_guard::sandbox_paths::{
 pub use rules::{AllowedCommandRule, AllowedDirRule};
 pub(crate) use scratch::SandboxScratch;
 
-pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport};
+pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport, ShellNetwork};
 
 /// 进程内只探测一次；测试/嵌入方可用 `Core::new_with_sandbox_support` 覆盖。
 pub fn detect() -> SandboxSupport {
@@ -228,7 +228,7 @@ pub(crate) struct SandboxPolicy {
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub cancel: Option<tokio_util::sync::CancellationToken>,
     pub workspace: PathBuf,
-    pub network: bool,
+    pub network: ShellNetwork,
     pub on_denied: OnDenied,
     pub overlay_home: bool,
     pub host: Arc<HostPaths>,
@@ -302,7 +302,7 @@ impl SandboxPolicy {
             launch_epoch: None,
             cancel: None,
             workspace,
-            network: true,
+            network: ShellNetwork::Open,
             on_denied: OnDenied::Ask,
             overlay_home: false,
             host: Default::default(),
@@ -335,7 +335,7 @@ impl SandboxPolicy {
             launch_epoch: None,
             cancel: None,
             workspace: resolve_access_path(&workspace).unwrap_or(workspace),
-            network: config.network,
+            network: config.shell_network(),
             on_denied: config.on_denied,
             overlay_home: config.overlay_home,
             host: config.host.clone(),
@@ -401,7 +401,6 @@ impl SandboxPolicy {
         }
     }
 }
-
 
 fn merge_paths(left: &[PathBuf], right: &[PathBuf]) -> Vec<PathBuf> {
     let mut merged = left.to_vec();
@@ -529,6 +528,7 @@ mod tests {
         ResolvedSandboxConfig {
             default_mode: SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
@@ -828,18 +828,48 @@ mod tests {
         policy.add_worktree_write(pool_dir.clone());
 
         // 工作区内部与嵌套的 shared_cargo 穿透 ~/.moc 祖先拒绝
-        assert_eq!(policy.check(&wt_dir.join("lib.rs"), Access::Read), Decision::Allow);
-        assert_eq!(policy.check(&wt_dir.join("lib.rs"), Access::Write), Decision::Allow);
-        assert_eq!(policy.check(&pool_dir.join("debug"), Access::Write), Decision::Allow);
+        assert_eq!(
+            policy.check(&wt_dir.join("lib.rs"), Access::Read),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&wt_dir.join("lib.rs"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&pool_dir.join("debug"), Access::Write),
+            Decision::Allow
+        );
         // ~/.moc 下兄弟文件仍被拒绝
-        assert_eq!(policy.check(&moc_home.join("config.toml"), Access::Read), Decision::Deny);
-        assert_eq!(policy.check(&moc_home.join("config.toml"), Access::Write), Decision::Deny);
+        assert_eq!(
+            policy.check(&moc_home.join("config.toml"), Access::Read),
+            Decision::Deny
+        );
+        assert_eq!(
+            policy.check(&moc_home.join("config.toml"), Access::Write),
+            Decision::Deny
+        );
         // 工作区内部的显式拒读仍生效
-        assert_eq!(policy.check(&wt_dir.join(".env"), Access::Read), Decision::Deny);
+        assert_eq!(
+            policy.check(&wt_dir.join(".env"), Access::Read),
+            Decision::Deny
+        );
         // 主仓库 .git 与 target 可读写，但主仓库源码目录保持隔离
-        assert_eq!(policy.check(&main_git.join("HEAD"), Access::Write), Decision::Allow);
-        assert_eq!(policy.check(&main_target.join("debug"), Access::Write), Decision::Allow);
-        assert_eq!(policy.check(&main_repo.join("main.rs"), Access::Write), Decision::Ask);
-        assert_eq!(policy.check(&main_repo.join("main.rs"), Access::Read), Decision::Ask);
+        assert_eq!(
+            policy.check(&main_git.join("HEAD"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&main_target.join("debug"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&main_repo.join("main.rs"), Access::Write),
+            Decision::Ask
+        );
+        assert_eq!(
+            policy.check(&main_repo.join("main.rs"), Access::Read),
+            Decision::Ask
+        );
     }
 }

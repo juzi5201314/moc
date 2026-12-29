@@ -82,6 +82,8 @@ monitor = "inherit"
 default_mode = "workspace"
 # 仅约束沙盒内 bash；web_fetch/MCP 不受影响
 network = true
+# 关闭外网但保留回环连接；network=false 时总开关优先
+external_network = true
 # ask：越界时向用户申请；deny：直接拒绝
 on_denied = "ask"
 # 是否允许模型申请 full（沙盒外）执行一次

@@ -78,8 +78,8 @@ pub(crate) fn terminal(command: &Command) -> portable_pty::CommandBuilder {
     builder
 }
 
-fn network(enabled: bool) -> NetworkPolicy {
-    let action = if enabled {
+fn network(mode: super::ShellNetwork) -> NetworkPolicy {
+    let action = if mode.external() {
         NetworkAction::Allow
     } else {
         NetworkAction::Deny
@@ -91,7 +91,12 @@ fn network(enabled: bool) -> NetworkPolicy {
         }),
         ingress: Some(NetworkIngressPolicy {
             default: Some(action),
-            host_loopback: Some(action),
+            // MXC 单独控制双向宿主回环，外部出入站仍使用上面的默认拒绝。
+            host_loopback: Some(if mode == super::ShellNetwork::Off {
+                NetworkAction::Deny
+            } else {
+                NetworkAction::Allow
+            }),
         }),
         ..Default::default()
     }
@@ -107,7 +112,11 @@ pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerReques
     target.working_directory = Some(path::dos(&request.cwd)?);
     target.inherit_default_environment = Some(false);
     target.environment = Some(request.env.into_iter().collect());
-    target.network = Some(network(request.rules.network && !request.worker));
+    target.network = Some(network(if request.worker {
+        super::ShellNetwork::Off
+    } else {
+        request.rules.network
+    }));
     target.filesystem = Some(request.rules.filesystem());
     let probe = v1::probe(Some(&target))
         .map_err(|_| io::Error::other("workspace policy validation failed"))?;

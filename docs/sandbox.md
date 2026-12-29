@@ -26,9 +26,17 @@
 
 **严格模式默认也共享宿主临时目录**（Unix 的 `/tmp` 和有效的 `$TMPDIR`，Windows 用户目录内经核实的临时目录）。这些文件可跨会话读写，不会随会话清理。普通工作区和 Landlock 还允许包脚本修改后续任务会用到的缓存。工作区包含 `.git`，不会因位于临时目录而收紧。可分别关闭下面两个共享选项。
 
+### 仅允许本机连接
+
+本地和外网默认都开启。在 Sandbox 设置中只关闭「允许外网」（`network = true`、`external_network = false`），即可运行本地服务和测试。网络总开关 `network = false` 优先，仍按原有禁网策略执行。两项只约束受限 Shell，不改变网页工具、MCP 或 Full 的网络。
+
+- Linux 以每条命令的私有网络命名空间隔离外网与宿主。回环只在同一命令及其子进程间可用，服务与客户端应在一条命令中启动。原有禁网也使用独立命名空间，不保证关闭命名空间内部的回环。
+- macOS 和原生 Windows 的回环可能连接到宿主的数据库或代理等本地服务。仅回环模式不注入 HTTP(S) 或 SOCKS 代理，但不阻止本地服务自行转发。
+- 仅回环单独探测。不能执行时禁止启动，不会改用联网模式。
+
 ### 何时选择 Landlock
 
-开发任务优先用工作区。在 Linux 上需要保留宿主环境或容器不能创建用户命名空间时，可显式选 `/permission landlock`。此模式独立探测，要求 Linux Landlock ABI ≥ 3；`network = false`、非空 `deny_read_paths` 或 `deny_write_paths` 均与此模式冲突，包括尚不存在的拒绝路径。
+开发任务优先用工作区。在 Linux 上需要保留宿主环境或容器不能创建用户命名空间时，可显式选 `/permission landlock`。此模式独立探测，要求 Linux Landlock ABI ≥ 3；禁网、仅回环、非空 `deny_read_paths` 或 `deny_write_paths` 均与此模式冲突，包括尚不存在的拒绝路径。
 
 **轻量写保护不适合运行不可信代码。** 从严格工作区切到 Landlock 后，宿主文件和真实 HOME 重新可读。没有私有挂载、PID 或网络命名空间，不能阻止所有元数据更改（如 `chmod`）、隔绝 Docker 等宿主服务，或收回已经打开的描述符。关闭临时共享时，Landlock 把 `TMPDIR` 指向私有目录，不替换 `/tmp`。它没有 HOME 写时复制。
 
@@ -80,6 +88,7 @@
 [sandbox]
 default_mode = "workspace"     # full | workspace | workspace_only | landlock
 network = true                 # 仅约束沙盒内 Shell 命令
+external_network = true        # 仅关闭这项：保留回环，禁止外网
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
 share_host_tmp = true          # 三种受限模式共享 /tmp 和有效的宿主 TMPDIR

@@ -15,6 +15,19 @@ pub enum SandboxRunner {
     ProcessContainer,
 }
 
+/// Shell 的实际网络边界。只有 Open 能使用外部网络与宿主代理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ShellNetwork {
+    Open,
+    Loopback,
+    Off,
+}
+
+impl ShellNetwork {
+    pub fn external(self) -> bool {
+        self == Self::Open
+    }
+}
 /// 旧会话可保留其他平台的权限值，但它们不是本机候选。
 pub const HOST_MODES: &[SessionPermission] = &[
     SessionPermission::Full,
@@ -61,13 +74,15 @@ pub struct SandboxSupport {
     /// 只描述工作区后端。独立写保护、附加层和 Worker 互不推断。
     pub workspace_runner: Option<SandboxRunner>,
     pub offline_modes: Vec<SessionPermission>,
+    /// 仅回环必须经过独立的正向探测，不能从支持禁网推断。
+    pub loopback_modes: Vec<SessionPermission>,
     /// 按模式、是否联网记录实际通过启动探针的能力。
     pub profiles: Vec<(SessionPermission, bool, LandlockProfile)>,
     pub landlock_abi: u32,
     pub policy_notes: Vec<String>,
     pub worker_abi: u32,
     pub worker: WorkerIsolation,
-    pub pty_modes: Vec<(SessionPermission, bool)>,
+    pub pty_modes: Vec<(SessionPermission, ShellNetwork)>,
     pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
@@ -94,6 +109,7 @@ impl SandboxSupport {
         Self {
             workspace_runner: None,
             offline_modes: Vec::new(),
+            loopback_modes: Vec::new(),
             profiles: Vec::new(),
             landlock_abi: 0,
             policy_notes: Vec::new(),

@@ -165,8 +165,12 @@ pub(in crate::sandbox) fn compile(
     rules.push(
         "(deny process-info*) (allow process-info* (target self) (target same-sandbox))".into(),
     );
-    if worker || !policy.network {
+    if worker || !policy.network.external() {
         rules.push("(deny network*)".into());
+        if !worker && policy.network == crate::sandbox::ShellNetwork::Loopback {
+            rules.push(r#"(allow network-bind network-inbound (local ip "localhost:*"))"#.into());
+            rules.push(r#"(allow network-outbound (remote ip "localhost:*"))"#.into());
+        }
     } else {
         // 路径过滤只匹配本地套接字，不能通过宿主代理套接字绕过严格读取。
         if strict {
@@ -239,13 +243,22 @@ mod tests {
     fn workspace_only_denies_reads_and_network() {
         let workspace = tempfile::tempdir().unwrap();
         let mut policy = policy(workspace.path(), SessionPermission::WorkspaceOnly);
-        policy.network = false;
+        policy.network = crate::sandbox::ShellNetwork::Off;
         let shell = Path::new("/bin/sh");
         let profile = compile(&policy, shell, shell, false).unwrap();
         assert!(profile.contains("(deny file-read-data)"));
         assert!(profile.contains("(allow file-read-data (literal \"/\"))"));
         assert!(!profile.contains("(subpath \"/\")"));
         assert!(profile.contains("(deny network*)"));
+        policy.network = crate::sandbox::ShellNetwork::Loopback;
+        let local = compile(&policy, shell, shell, false).unwrap();
+        assert!(local.contains("(deny network*)"));
+        assert!(local.contains(r#"(remote ip "localhost:*")"#));
+        assert!(
+            !compile(&policy, shell, shell, true)
+                .unwrap()
+                .contains("localhost")
+        );
     }
 
     #[test]

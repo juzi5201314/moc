@@ -398,7 +398,11 @@ desc = { zh = "新会话的初始隔离级别。", en = "Initial isolation level
 
 [core.config.fields.sandbox_network]
 label = { zh = "Allow Network", en = "Allow Network" }
-desc = { zh = "允许沙盒内 bash 访问网络。", en = "Allow bash network access inside the sandbox." }
+desc = { zh = "沙盒 Shell 网络总开关，默认允许本地与外部网络。关闭时外网设置不生效。", en = "Master switch for sandboxed Shell networking. Local and external access are on by default. Overrides external access when off." }
+
+[core.config.fields.sandbox_external_network]
+label = { zh = "允许外网", en = "Allow external network" }
+desc = { zh = "关闭后只允许回环。Linux 限同一命令及其子进程；macOS 和 Windows 可连接宿主本地服务。", en = "Turn off for loopback only. Linux limits this to the command tree. macOS and Windows may reach host services." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }

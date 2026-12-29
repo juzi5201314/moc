@@ -38,10 +38,9 @@ pub(super) struct SessionGrants {
 
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
-        let scratch = support
-            .modes
-            .iter()
-            .any(|mode| !mode.is_unsandboxed())
+        let scratch = support.workspace_runner.is_some()
+            || support.supports(moc_protocol::SessionPermission::Landlock);
+        let scratch = scratch
             .then(|| crate::sandbox::SandboxScratch::new().ok())
             .flatten()
             .map(Arc::new);

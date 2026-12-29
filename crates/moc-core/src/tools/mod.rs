@@ -381,7 +381,7 @@ impl ToolCtx {
         policy.launch_policy = self.launch_policy();
         if self
             .sandbox_support
-            .profile(self.permission, policy.network)
+            .profile(self.permission, policy.network.external())
             != Default::default()
             || self.permission == moc_protocol::SessionPermission::Landlock
         {

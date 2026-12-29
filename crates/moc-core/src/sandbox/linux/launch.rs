@@ -223,7 +223,7 @@ impl Launch {
                     abi: policy.landlock_abi,
                     profile: moc_shared::sandbox::LandlockProfile::for_mode(
                         policy.mode,
-                        policy.network,
+                        policy.network.external(),
                         policy.landlock_abi,
                     ),
                     host_pts: (policy.mode == Mode::WorkspaceOnly)

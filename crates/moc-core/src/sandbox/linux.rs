@@ -163,6 +163,7 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
     ResolvedSandboxConfig {
         default_mode: mode,
         network: true,
+        external_network: true,
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
@@ -198,7 +199,7 @@ pub(crate) fn wrap_argv(
     let scratch = policy.scratch()?;
     policy.prepare_paths()?;
     if policy.mode == SessionPermission::Landlock {
-        if !policy.network
+        if !policy.network.external()
             || !policy.deny_read.is_empty()
             || !policy.deny_write.is_empty()
             || policy.landlock_abi < 3
@@ -237,7 +238,7 @@ pub(crate) fn wrap_argv(
     if policy.mode == SessionPermission::WorkspaceOnly {
         args.push("--disable-userns".into());
     }
-    if !policy.network {
+    if !policy.network.external() {
         args.push("--unshare-net".into());
     }
 
@@ -386,6 +387,62 @@ mod tests {
         .expect("wrap");
         assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
         assert!(!wrapped.args.iter().any(|arg| arg == "--disable-userns"));
+        let mut local = policy;
+        local.network = crate::sandbox::ShellNetwork::Loopback;
+        let wrapped = wrap_argv(vec!["/bin/true".into()], Path::new("/work"), &local).unwrap();
+        assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(
+            wrapped
+                .envs
+                .iter()
+                .any(|(k, v)| k == "NO_PROXY" && v == "*")
+        );
+    }
+
+    #[test]
+    #[ignore = "需要宿主支持独立网络命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_loopback_is_private() {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+        use std::time::Duration;
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if let Ok(port) = std::env::var("MOC_TEST_LOOPBACK_PORT") {
+            let host = (Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap()).into();
+            assert!(TcpStream::connect_timeout(&host, Duration::from_secs(1)).is_err());
+            let local = bind();
+            TcpStream::connect(local.local_addr().unwrap()).unwrap();
+            // UDP connect 只查询路由，不发包。文档保留网段在独立命名空间中不可达。
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            assert!(socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_err());
+            std::fs::write("loopback-ok", "ok").unwrap();
+            return;
+        }
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        let mode = SessionPermission::Workspace;
+        assert!(support.loopback_modes.contains(&mode), "{support:?}");
+        let host = bind();
+        let work = tempfile::tempdir().unwrap();
+        let mut run = policy(mode);
+        run.workspace = work.path().into();
+        run.network = crate::sandbox::ShellNetwork::Loopback;
+        if support.profile(mode, false) != Default::default() {
+            run.landlock_abi = support.landlock_abi;
+        }
+        test_output(
+            &run,
+            vec![
+                "/usr/bin/env".into(),
+                format!(
+                    "MOC_TEST_LOOPBACK_PORT={}",
+                    host.local_addr().unwrap().port()
+                )
+                .into(),
+                std::env::current_exe().unwrap().into_os_string(),
+                "--ignored".into(),
+                "kernel_loopback_is_private".into(),
+            ],
+        )
+        .unwrap();
+        assert!(work.path().join("loopback-ok").is_file());
     }
 
     #[test]

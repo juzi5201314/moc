@@ -132,6 +132,22 @@ impl SandboxScratch {
             _ => self.var_tmp.join("state"),
         };
         vars.push(("XDG_STATE_HOME".into(), state.into()));
+        if policy.network == super::ShellNetwork::Loopback {
+            // 本地代理可能转发到外网。避免命令默认继承宿主或登录凭据中的代理地址。
+            for key in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ] {
+                vars.push((key.into(), OsString::new()));
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                vars.push((key.into(), "*".into()));
+            }
+        }
         if policy.mode != moc_protocol::SessionPermission::WorkspaceOnly
             && !policy.overlay_home
             && std::env::var_os("GIT_CONFIG_GLOBAL").is_none()

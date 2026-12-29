@@ -851,6 +851,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: mode,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home,
@@ -936,6 +937,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -988,6 +990,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -1037,6 +1040,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,

@@ -153,7 +153,11 @@ async fn kernel_launch_socket_scope_and_mounts() {
                 continue;
             }
             let mut run = policy(mode, cwd);
-            run.network = !offline;
+            run.network = if offline {
+                crate::sandbox::ShellNetwork::Off
+            } else {
+                crate::sandbox::ShellNetwork::Open
+            };
             let strict = mode == Mode::WorkspaceOnly || offline;
             let script = format!(
                 r#"exec /usr/bin/python3 -c 'import socket as s, os, tempfile
@@ -229,7 +233,7 @@ with new() as server:
                 assert_eq!(proc.completion.await.unwrap().code(), Some(0));
                 assert!(!host_path.exists());
             }
-            run.network = false;
+            run.network = crate::sandbox::ShellNetwork::Off;
             if support.offline_modes.contains(&mode) {
                 let proc = start(
                     cwd,
