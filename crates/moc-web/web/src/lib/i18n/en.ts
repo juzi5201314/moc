@@ -276,6 +276,8 @@ export const en: Record<MsgKey, string> = {
   "cb.ph_steer": "Steer the current turn, or press `{key}` to queue",
   "cb.ph_queue_interrupt": "Send to the queue, or press `{key}` to interrupt and send",
   "cb.ph_queue_steer": "Send to the queue, or press `{key}` to steer",
+  "cb.ph_touch_interrupt": "Enter for a new line. Tap ↑ to interrupt and send.",
+  "cb.ph_touch_steer": "Enter for a new line. Tap ↑ to steer the current turn.",
   "cb.ph_draft": "Describe a task, / for commands, ! to run bash",
   "cb.bash_include": "Run command · include in context",
   "cb.bash_exclude": "Run command · exclude from context",

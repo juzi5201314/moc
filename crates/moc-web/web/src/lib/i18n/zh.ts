@@ -268,6 +268,8 @@ export const zh = {
   "cb.ph_steer": "补充到当前轮次，或按 `{key}` 排入队列",
   "cb.ph_queue_interrupt": "排入队列，或按 `{key}` 中断并发送",
   "cb.ph_queue_steer": "排入队列，或按 `{key}` 补充到当前轮次",
+  "cb.ph_touch_interrupt": "回车换行，点 ↑ 中断并发送",
+  "cb.ph_touch_steer": "回车换行，点 ↑ 补充到当前轮次",
   "cb.ph_draft": "描述任务，输入 / 查看命令，输入 ! 执行 bash",
   "cb.bash_include": "Run command · include in context",
   "cb.bash_exclude": "Run command · exclude from context",

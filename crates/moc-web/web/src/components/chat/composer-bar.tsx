@@ -100,6 +100,7 @@ import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
 import { recoverableSwarm } from "@/lib/transcript-model";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -446,6 +447,7 @@ type ComposerBarProps = {
 
 export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const t = useT();
+  const touch = useTouchInput();
   const editorRef = useRef<ComposerEditorHandle>(null);
   const composerCardRef = useRef<HTMLDivElement>(null);
   const editorBoxRef = useRef<HTMLDivElement>(null);
@@ -2118,6 +2120,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       event.preventDefault();
       return true;
     };
+    // 先处理换行，避免触屏回车选中补全、执行命令或提交 Ask 回答。
+    if (event.key === "Enter" && (touch || event.shiftKey || event.altKey)) {
+      view.dispatch(view.state.replaceSelection("\n"), {
+        userEvent: "input",
+        scrollIntoView: true,
+      });
+      return handled();
+    }
     if (activeOverlay === "commands" && commandEntries.length > 0) {
       const subCount = activeSubmenu.flat.length;
       if (focusPane === "sub" && subCount > 0) {
@@ -2131,7 +2141,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           setSubActiveIndex(-1);
           return handled();
         }
-        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+        if (event.key === "Tab" || event.key === "Enter") {
           const chosen = subActiveIndex >= 0 ? activeSubmenu.flat[subActiveIndex] : undefined;
           if (chosen) pickSubAction(chosen);
           return handled();
@@ -2155,7 +2165,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             return handled();
           }
         }
-        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+        if (event.key === "Tab" || event.key === "Enter") {
           pickCommand(activeIndex, event.key === "Enter");
           return handled();
         }
@@ -2183,7 +2193,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
         return handled();
       }
-      if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+      if (event.key === "Enter") {
         if (activeIndex >= 0 && !stage2.items[activeIndex]?.disabledReason) {
           pickArgChoice(activeIndex);
           return handled();
@@ -2201,7 +2211,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         setActiveIndex((index) => (index + step + count) % count);
         return handled();
       }
-      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+      if (event.key === "Tab" || event.key === "Enter") {
         pickResource(activeIndex);
         return handled();
       }
@@ -2216,14 +2226,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (askExpanded) {
       if (event.key === "Escape") {
         useAsk.getState().setParked(activeAsk.request_id, true);
-        return handled();
-      }
-      // Shift+Enter / Alt+Enter 换行
-      if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
-        view.dispatch(view.state.replaceSelection("\n"), {
-          userEvent: "input",
-          scrollIntoView: true,
-        });
         return handled();
       }
       if (event.key === "Enter") {
@@ -2243,14 +2245,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
         return next;
       });
-    }
-    // Shift+Enter / Alt+Enter 换行（与 TUI 的 newline 键位一致）
-    if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
-      view.dispatch(view.state.replaceSelection("\n"), {
-        userEvent: "input",
-        scrollIntoView: true,
-      });
-      return handled();
     }
     if (event.key === "Enter") {
       send(event.ctrlKey || event.metaKey);
@@ -2349,31 +2343,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const altKey = "Ctrl+Enter";
   const queueKey = queueOnEnter ? "Enter" : altKey;
   const activeKey = queueOnEnter ? altKey : "Enter";
-  const askHasSelection =
-    askQuestion !== null && (askState.selected[askQuestion.id]?.length ?? 0) > 0;
-  const placeholder = askExpanded
-    ? askQuestion && askQuestion.options.length > 0
-      ? askHasSelection
-        ? t("req.other_composer")
-        : t("req.custom_composer")
-      : t("req.placeholder_composer")
-    : skillsWorking
-      ? t("cb.skills_busy")
-      : running
-        ? t(
-            queueOnEnter
-              ? runningEnter === "interrupt"
-                ? "cb.ph_queue_interrupt"
-                : "cb.ph_queue_steer"
-              : runningEnter === "interrupt"
-                ? "cb.ph_interrupt"
-                : "cb.ph_steer",
-            // 前半句是 Enter 的动作，键帽给另一个动作（Ctrl+Enter）的快捷键
-            { key: altKey },
-          )
-        : inline
-          ? t("cb.ph_draft")
-          : "";
+  const activeLabel = t(`cb.${runningEnter}_send`);
+  let placeholder = "";
+  if (askExpanded) {
+    const hasSelection = askQuestion && (askState.selected[askQuestion.id]?.length ?? 0) > 0;
+    if (!askQuestion?.options.length) placeholder = t("req.placeholder_composer");
+    else placeholder = t(hasSelection ? "req.other_composer" : "req.custom_composer");
+  } else if (skillsWorking) {
+    placeholder = t("cb.skills_busy");
+  } else if (running && touch) {
+    placeholder = t(`cb.ph_touch_${runningEnter}`);
+  } else if (running) {
+    placeholder = t(queueOnEnter ? `cb.ph_queue_${runningEnter}` : `cb.ph_${runningEnter}`, {
+      key: altKey,
+    });
+  } else if (inline) {
+    placeholder = t("cb.ph_draft");
+  }
   const askIsLast = activeAsk ? askIndex >= activeAsk.questions.length - 1 : true;
   const askShowSubmit = askAllAnswered || askIsLast;
   const askCanSubmit = askAllAnswered && !askUploading && !reading && !askState.submitting;
@@ -2640,6 +2626,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         ? t("req.notes", { n: askIndex + 1 })
                         : t("cb.input"),
                       "aria-autocomplete": "list",
+                      ...(touch && { enterkeyhint: "enter" }),
                       ...(activeOverlay === "commands" ||
                       activeOverlay === "args" ||
                       activeOverlay === "resources"
@@ -2791,7 +2778,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                               {askUploading
                                 ? t("cb.uploading")
                                 : askAllAnswered
-                                  ? t("req.submit_hint")
+                                  ? t(touch ? "req.submit" : "req.submit_hint")
                                   : t("req.complete_all")}
                             </TooltipContent>
                           </Tooltip>
@@ -2828,7 +2815,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           <ModelPicker sessionId={sessionId} />
                         </div>
                         {running && !canSend ? null : running && !bashMode ? (
-                          // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
+                          // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -2843,7 +2830,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent side="top">
-                                {t("cb.queue_hint", { key: queueKey })}
+                                {touch ? t("cb.queue_send") : t("cb.queue_hint", { key: queueKey })}
                               </TooltipContent>
                             </Tooltip>
                             <Tooltip>
@@ -2852,24 +2839,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                   size="icon-sm"
                                   onClick={() => send(false, "active")}
                                   className="rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95 @min-xs/composer:w-9"
-                                  aria-label={
-                                    runningEnter === "interrupt"
-                                      ? t("cb.interrupt_send")
-                                      : t("cb.steer_send")
-                                  }
+                                  aria-label={activeLabel}
                                 >
                                   <ArrowUpIcon className="size-4" strokeWidth={2.4} />
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent side="top">
-                                {t(
-                                  runningEnter === "interrupt"
-                                    ? "cb.interrupt_hint"
-                                    : "cb.steer_hint",
-                                  {
-                                    key: activeKey,
-                                  },
-                                )}
+                                {touch
+                                  ? activeLabel
+                                  : t(`cb.${runningEnter}_hint`, { key: activeKey })}
                               </TooltipContent>
                             </Tooltip>
                           </ButtonGroup>
@@ -2887,7 +2865,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 <ArrowUpIcon className="size-4" strokeWidth={2.4} />
                               </button>
                             </TooltipTrigger>
-                            <TooltipContent side="top">{t("cb.send_hint")}</TooltipContent>
+                            <TooltipContent side="top">
+                              {t(touch ? "cb.send" : "cb.send_hint")}
+                            </TooltipContent>
                           </Tooltip>
                         )}
                       </>

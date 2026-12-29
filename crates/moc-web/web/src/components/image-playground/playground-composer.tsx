@@ -78,6 +78,7 @@ import {
   type ImageModelRow,
   pgImageUrl,
 } from "@/lib/image-playground-api";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { type DraftUpload, useImagePlayground } from "@/store/image-playground";
 import { openSketch } from "@/store/sketch";
@@ -136,6 +137,7 @@ export function PlaygroundComposer({
   inline?: boolean;
 }) {
   const t = useT();
+  const touch = useTouchInput();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const input = textareaRef.current;
@@ -191,7 +193,7 @@ export function PlaygroundComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (touch || event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       onSend();
@@ -415,6 +417,7 @@ export function PlaygroundComposer({
           ref={textareaRef}
           value={prompt}
           rows={1}
+          enterKeyHint={touch ? "enter" : undefined}
           onChange={(e) => {
             updateDraft(sessionId, (prev) => ({ ...prev, prompt: e.target.value }));
             e.currentTarget.style.height = "auto";

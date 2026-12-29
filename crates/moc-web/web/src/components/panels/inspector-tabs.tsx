@@ -46,6 +46,7 @@ import {
 } from "@/lib/subagents";
 import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -862,6 +863,7 @@ export function UsageTab({
 
 export function BtwTab({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const touch = useTouchInput();
   const thread = useBtw((state) => state.threads[sessionId]);
   const focus = useUi((state) => state.focusBtw === sessionId);
   const question = useBtw((state) => state.drafts[sessionId] ?? "");
@@ -947,9 +949,11 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
             ref={inputRef}
             value={question}
             rows={1}
+            enterKeyHint={touch ? "enter" : undefined}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (touch || event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 ask();
               }
