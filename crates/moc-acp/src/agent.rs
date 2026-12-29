@@ -255,6 +255,8 @@ impl<B: Backend> Bridge<B> {
         }
         let info = self
             .moc_call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: Some(req.cwd.to_string_lossy().into_owned()),
                 model: self.options().model.clone(),
                 title: None,
@@ -645,6 +647,8 @@ mod tests {
             read_only: false,
             snapshot: SessionAttachSnapshotPayload::Inline {
                 snapshot: Box::new(SessionSnapshot {
+                    queue: None,
+                    main_operation_id: None,
                     swarm: None,
                     session: session_info(id),
                     read_only: false,

@@ -126,6 +126,18 @@ async fn wait_for_steering_applied(harness: &Harness, id: u64) -> SessionUpdate 
     .expect("应能观察到 SteeringApplied")
 }
 
+async fn active_operation(h: &Harness) -> String {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(id) = h.updates.lock().iter().rev().find_map(|update| match update {
+                SessionUpdate::OperationStarted { operation_id, .. } => Some(operation_id.clone()),
+                _ => None,
+            }) { return id; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("应已开始主提示")
+}
+
 #[tokio::test]
 async fn steering_is_delivered_after_the_current_response_and_before_next_request() {
     let (url, ready, release, server) = gated_upstream().await;
@@ -152,9 +164,11 @@ async fn steering_is_delivered_after_the_current_response_and_before_next_reques
             .unwrap()
     });
     ready.await.unwrap();
+    let target = active_operation(&harness).await;
     let accepted = harness
         .client
         .call::<SessionSteer>(SteerParams {
+            target_operation_id: target.clone(),
             session_id: id.clone(),
             input: vec![InputPart::Text {
                 text: "先保留原文件".into(),
@@ -195,6 +209,7 @@ async fn steering_is_delivered_after_the_current_response_and_before_next_reques
     let late = harness
         .client
         .call::<SessionUnsteer>(UnsteerParams {
+            target_operation_id: target.clone(),
             session_id: id.clone(),
             id: steering_id,
         })
@@ -204,6 +219,7 @@ async fn steering_is_delivered_after_the_current_response_and_before_next_reques
     let idle = harness
         .client
         .call::<SessionSteer>(SteerParams {
+            target_operation_id: target.clone(),
             session_id: id,
             input: vec![InputPart::Text {
                 text: "下一项".into(),
@@ -244,9 +260,11 @@ async fn unsteer_removes_pending_steering_before_boundary() {
             .unwrap()
     });
     ready.await.unwrap();
+    let target = active_operation(&harness).await;
     let accepted = harness
         .client
         .call::<SessionSteer>(SteerParams {
+            target_operation_id: target.clone(),
             session_id: id.clone(),
             input: vec![InputPart::Text {
                 text: "这条会被撤回".into(),
@@ -258,6 +276,7 @@ async fn unsteer_removes_pending_steering_before_boundary() {
     let removed = harness
         .client
         .call::<SessionUnsteer>(UnsteerParams {
+            target_operation_id: target.clone(),
             session_id: id.clone(),
             id: steering_id,
         })
@@ -296,6 +315,7 @@ async fn unsteer_removes_pending_steering_before_boundary() {
     let again = harness
         .client
         .call::<SessionUnsteer>(UnsteerParams {
+            target_operation_id: target.clone(),
             session_id: id,
             id: steering_id,
         })

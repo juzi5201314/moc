@@ -1966,6 +1966,13 @@
           "description": "条目 ID → 保留位置但省略了全文的内容块下标。",
           "type": "object"
         },
+        "earlier_changes": {
+          "description": "首屏正文之前的工具改动统计，补丁正文按 target 读取。",
+          "items": {
+            "$ref": "#/$defs/HistoryWorkChange"
+          },
+          "type": "array"
+        },
         "earlier_outline": {
           "description": "`earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。",
           "items": {
@@ -1974,7 +1981,7 @@
           "type": "array"
         },
         "earlier_turns": {
-          "description": "页首恰好是轮次边界时，此前可随机读取的完整轮数。",
+          "description": "以 partial_user 或页首为边界，此前可随机读取的完整轮数。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -3427,7 +3434,7 @@
       "oneOf": [
         {
           "const": "sandbox_mode",
-          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。",
+          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。",
           "type": "string"
         },
         {
@@ -5362,6 +5369,10 @@
         "protocol_version": {
           "description": "前端声明的协议版本，形状 `major.minor`；major 参与协商。",
           "type": "string"
+        },
+        "request_startup_tip": {
+          "description": "只有能展示启动建议的交互前端才申请，后台连接不消耗首次展示机会。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -5390,6 +5401,17 @@
         "server": {
           "$ref": "#/$defs/ServerInfo",
           "description": "服务端自报家门。"
+        },
+        "startup_tip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartupTip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "只供本次启动展示，不参与随机提示轮换。"
         },
         "tips": {
           "default": [],
@@ -7327,6 +7349,28 @@
       ],
       "type": "object"
     },
+    "PlanAcceptance": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "step",
+        "expected"
+      ],
+      "type": "object"
+    },
     "PlanAction": {
       "description": "用户对计划的处理动作。",
       "oneOf": [
@@ -7383,12 +7427,160 @@
       ],
       "type": "object"
     },
+    "PlanCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanAcceptance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "question": {
+          "description": "复核时提出外部依赖，只有仲裁者能将其确认为用户阻塞。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/PlanCheckScope"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/PlanCheckStatus"
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "claim",
+        "impact",
+        "status",
+        "basis"
+      ],
+      "type": "object"
+    },
+    "PlanCheckCounts": {
+      "properties": {
+        "acceptance": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dismissed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_input": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pending",
+        "verified",
+        "dismissed",
+        "acceptance",
+        "needs_input"
+      ],
+      "type": "object"
+    },
+    "PlanCheckScope": {
+      "enum": [
+        "fact",
+        "implementation"
+      ],
+      "type": "string"
+    },
+    "PlanCheckStatus": {
+      "enum": [
+        "pending",
+        "verified",
+        "dismissed",
+        "acceptance",
+        "needs_input"
+      ],
+      "type": "string"
+    },
     "PlanDisposition": {
       "enum": [
         "open",
         "resolved",
         "dismissed",
         "suggested"
+      ],
+      "type": "string"
+    },
+    "PlanEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "alternative": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PlanEvidenceKind"
+        },
+        "method": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "method",
+        "result"
+      ],
+      "type": "object"
+    },
+    "PlanEvidenceKind": {
+      "enum": [
+        "source",
+        "probe",
+        "change",
+        "external"
       ],
       "type": "string"
     },
@@ -7577,10 +7769,34 @@
     },
     "PlanReview": {
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "can_resume": {
+          "description": "仅当原交接仍可继续时显示恢复入口；终止裁决和旧验证失败必须重审。",
+          "type": "boolean"
+        },
         "focus": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "recovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewRecovery"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "rounds": {
@@ -7599,6 +7815,65 @@
       ],
       "type": "object"
     },
+    "PlanReviewAction": {
+      "additionalProperties": false,
+      "description": "在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。",
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "submission": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "plan_id",
+        "version",
+        "submission",
+        "checkpoint",
+        "review_id",
+        "round"
+      ],
+      "type": "object"
+    },
+    "PlanReviewInput": {
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "text"
+      ],
+      "type": "object"
+    },
     "PlanReviewPhase": {
       "enum": [
         "reviewing",
@@ -7606,6 +7881,7 @@
         "verifying",
         "arbitrating",
         "checking_impossibility",
+        "needs_input",
         "passed",
         "impossible",
         "cancelled",
@@ -7614,10 +7890,30 @@
       ],
       "type": "string"
     },
+    "PlanReviewRecovery": {
+      "enum": [
+        "legacy_limitations",
+        "from_child",
+        "unavailable"
+      ],
+      "type": "string"
+    },
     "PlanReviewRound": {
       "properties": {
         "arbitration": {
           "type": "boolean"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/PlanCheck"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/PlanEvidence"
+          },
+          "type": "array"
         },
         "findings": {
           "items": {
@@ -7650,6 +7946,16 @@
         },
         "summary": {
           "type": "string"
+        },
+        "supplement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7663,10 +7969,34 @@
     },
     "PlanReviewSummary": {
       "properties": {
+        "activity": {
+          "description": "运行中的工具、供应商排队或重试提示，不覆盖已提交的轮次结论。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "description": "本轮审查者或仲裁者的子会话，可用 observe 订阅。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "base_plan_id": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanCheckCounts"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "cost_microusd": {
@@ -7753,6 +8083,22 @@
         "resolved",
         "suggestions",
         "detail"
+      ],
+      "type": "object"
+    },
+    "PlanReviewSupplement": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PlanReviewAction"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "text"
       ],
       "type": "object"
     },
@@ -8469,6 +8815,365 @@
           "type": "string"
         }
       ]
+    },
+    "QueueAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "enqueue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "仅供内嵌 Core 的 TUI 使用。磁盘中只有顺序占位，不写命令正文。",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/BashCommand"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "shell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "未给出 before 时移到队尾。",
+          "properties": {
+            "before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "target_operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "send_now",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "prompt"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QueueChange": {
+      "enum": [
+        "enqueue",
+        "shell",
+        "remove",
+        "move",
+        "send_now",
+        "interrupt"
+      ],
+      "type": "string"
+    },
+    "QueueCommand": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "receipt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/QueueAction"
+            },
+            "expected_version": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "write",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "expected_version",
+            "action"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QueueItem": {
+      "properties": {
+        "item_id": {
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shell": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "item_id",
+        "shell"
+      ],
+      "type": "object"
+    },
+    "QueuePause": {
+      "enum": [
+        "interrupted",
+        "failed",
+        "unverified",
+        "review",
+        "impossible",
+        "missing_shell",
+        "invalid_input",
+        "storage"
+      ],
+      "type": "string"
+    },
+    "QueuePrompt": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "QueueReceipt": {
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/QueueChange"
+        },
+        "entry_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "change",
+        "item_id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "QueueSnapshot": {
+      "description": "可广播的轻量投影，不包含正文、附件或请求回执。",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuePause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submitting": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitting_entry_id": {
+          "description": "已领取提示的预留用户条目，允许前端只按 ID 识别提交事件。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "items"
+      ],
+      "type": "object"
     },
     "ReasoningBlock": {
       "description": "思维链块。",
@@ -9200,6 +9905,35 @@
         }
       ]
     },
+    "SandboxModeOption": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "protections": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "available",
+        "protections"
+      ],
+      "type": "object"
+    },
     "ServerCapabilities": {
       "additionalProperties": false,
       "description": "服务端能力。\n\n`session_locking = false` 的 core：`SessionInfo.lock` 恒为 `None`，\n`session/unlock` 返回 [`crate::RpcErrorCode::NotSupported`]。",
@@ -9217,6 +9951,10 @@
         "session_locking": {
           "default": false,
           "description": "是否实现跨进程会话锁语义。",
+          "type": "boolean"
+        },
+        "session_queue": {
+          "description": "支持按前置任务派发的持久队列。",
           "type": "boolean"
         }
       },
@@ -10564,6 +11302,17 @@
         "has_more": {
           "type": "boolean"
         },
+        "partial_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。"
+        },
         "plans": {
           "items": {
             "$ref": "#/$defs/PlanInfo"
@@ -10806,10 +11555,28 @@
             "null"
           ]
         },
+        "permission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "初始命令执行权限；未指定时按项目默认值。"
+        },
         "plan_active": {
           "default": false,
           "description": "新会话直接进入 plan 模式。",
           "type": "boolean"
+        },
+        "policy_version": {
+          "description": "来自同一目录的权限查询；Web 创建和切换时必填。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "description": "标题；`None` 由 core 生成（如取首条用户输入）。",
@@ -10925,13 +11692,74 @@
           "const": "workspace_only",
           "description": "工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。",
           "type": "string"
+        },
+        {
+          "const": "landlock",
+          "description": "Linux 文件写保护，不提供挂载视图或网络隔离。",
+          "type": "string"
         }
       ]
+    },
+    "SessionPermissionOptionsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionPermissionOptionsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "default_mode": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/SandboxModeOption"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "current",
+        "default_mode",
+        "modes"
+      ],
+      "type": "object"
     },
     "SessionPlanApproveParams": {
       "additionalProperties": false,
       "description": "计划批准参数。",
       "properties": {
+        "accept_risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。"
+        },
         "action": {
           "$ref": "#/$defs/PlanAction"
         },
@@ -11106,11 +11934,28 @@
             "null"
           ]
         },
+        "model": {
+          "description": "仅覆盖本次审查（含复核与仲裁），省略时使用 plan_reviewer 角色配置。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "plan_id": {
           "type": "string"
         },
         "session_id": {
           "type": "string"
+        },
+        "supplement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewSupplement"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -11209,6 +12054,61 @@
         "engine",
         "plan_active",
         "prompt"
+      ],
+      "type": "object"
+    },
+    "SessionQueueParams": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/QueueCommand"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "command"
+      ],
+      "type": "object"
+    },
+    "SessionQueueResult": {
+      "properties": {
+        "previews": {
+          "description": "仅列举时返回，与 items 一一对应。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queue": {
+          "$ref": "#/$defs/QueueSnapshot"
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "未命中不代表请求未曾到达。"
+        }
+      },
+      "required": [
+        "queue"
       ],
       "type": "object"
     },
@@ -11673,6 +12573,13 @@
         "permission": {
           "$ref": "#/$defs/SessionPermission"
         },
+        "policy_version": {
+          "description": "来自同一目录的权限查询；Web 创建和切换时必填。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "type": "string"
         }
@@ -11680,6 +12587,34 @@
       "required": [
         "session_id",
         "permission"
+      ],
+      "type": "object"
+    },
+    "SessionShakeMediaParams": {
+      "additionalProperties": false,
+      "description": "媒体裁剪只作用于指定会话。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionShakeMediaResult": {
+      "additionalProperties": false,
+      "description": "本次移除的媒体数。没有新增媒体时返回零，不写入记录。",
+      "properties": {
+        "removed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed"
       ],
       "type": "object"
     },
@@ -11763,6 +12698,13 @@
             }
           ]
         },
+        "main_operation_id": {
+          "description": "与流式输出分离。生成结束后，收尾和交接期间仍有主操作。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mcp_status": {
           "anyOf": [
             {
@@ -11794,6 +12736,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueSnapshot"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "read_only": {
@@ -13738,6 +14690,41 @@
           "type": "object"
         },
         {
+          "description": "主操作槽取得、原子交接或真正释放。",
+          "properties": {
+            "operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "main_slot_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "queue": {
+              "$ref": "#/$defs/QueueSnapshot"
+            },
+            "type": {
+              "const": "queue_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "queue"
+          ],
+          "type": "object"
+        },
+        {
           "description": "用户消息已提交落库（多端在线观察者据此同步另一端发出的输入，发起端按 `entry.id` 合并）。",
           "properties": {
             "entry": {
@@ -14297,6 +15284,28 @@
       ],
       "type": "object"
     },
+    "StartupTip": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/StartupTipAction"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "action"
+      ],
+      "type": "object"
+    },
+    "StartupTipAction": {
+      "enum": [
+        "install_git_bash",
+        "open_shell_settings"
+      ],
+      "type": "string"
+    },
     "SteerParams": {
       "additionalProperties": false,
       "description": "Steering 在下一安全工具边界加入当前提示；队列由前端等待前一次提示完成后提交。",
@@ -14309,10 +15318,14 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "target_operation_id": {
+          "type": "string"
         }
       },
       "required": [
         "session_id",
+        "target_operation_id",
         "input"
       ],
       "type": "object"
@@ -16248,10 +17261,14 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "target_operation_id": {
+          "type": "string"
         }
       },
       "required": [
         "session_id",
+        "target_operation_id",
         "id"
       ],
       "type": "object"
@@ -16476,6 +17493,14 @@
       },
       "type": "object"
     },
+    "WebHistoryScope": {
+      "enum": [
+        "off",
+        "workspace",
+        "global"
+      ],
+      "type": "string"
+    },
     "WebSessionMeta": {
       "additionalProperties": false,
       "description": "`config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。",
@@ -16692,6 +17717,11 @@
           "maximum": 255,
           "minimum": 0,
           "type": "integer"
+        },
+        "history_scope": {
+          "$ref": "#/$defs/WebHistoryScope",
+          "default": "workspace",
+          "description": "↑/↓ 输入历史的范围。仅同步偏好，历史正文保存在当前浏览器。"
         },
         "notify": {
           "default": false,
@@ -17701,6 +18731,15 @@
         },
         "type": "SessionPause"
       },
+      "session/permission_options": {
+        "params": {
+          "$ref": "#/$defs/SessionPermissionOptionsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPermissionOptionsResult"
+        },
+        "type": "SessionPermissionOptions"
+      },
       "session/plan_approve": {
         "params": {
           "$ref": "#/$defs/SessionPlanApproveParams"
@@ -17772,6 +18811,15 @@
           "$ref": "#/$defs/PromptResult"
         },
         "type": "SessionPrompt"
+      },
+      "session/queue": {
+        "params": {
+          "$ref": "#/$defs/SessionQueueParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionQueueResult"
+        },
+        "type": "SessionQueue"
       },
       "session/reask": {
         "params": {
@@ -17889,6 +18937,15 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionSetPermission"
+      },
+      "session/shake_media": {
+        "params": {
+          "$ref": "#/$defs/SessionShakeMediaParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionShakeMediaResult"
+        },
+        "type": "SessionShakeMedia"
       },
       "session/steer": {
         "params": {

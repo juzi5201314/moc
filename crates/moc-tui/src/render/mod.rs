@@ -137,7 +137,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
         header_area,
         _gap_top,
         scroll_area,
-        _gap_bottom,
+        tip_area,
         paste_area,
         prompt_area,
         status_area,
@@ -242,6 +242,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
     }
 
     draw_header(frame, app, inset(header_area, MARGIN_X));
+    if app.modal.is_none()
+        && let Some(tip) = &app.startup_tip
+    {
+        draw_startup_tip(frame, tip, inset(tip_area, MARGIN_X), theme);
+    }
     // 折叠的提问卡占住输入框位：输入框本体（含光标）不画，
     // 细条由 draw_ask_modal 以 prompt_area 为锚补画在最后。
     if !matches!(app.modal, Some(Modal::Ask { parked: true, .. })) {
@@ -369,6 +374,27 @@ fn highlight_selection(frame: &mut Frame, app: &App, area: Rect) {
             cell.set_style(Style::new().fg(theme.text_primary).bg(theme.bg_selection));
         }
     }
+}
+
+/// 复用输入框上方的空行；窄终端先缩短说明，避免把网址截成无效链接。
+fn draw_startup_tip(frame: &mut Frame, tip: &moc_protocol::StartupTip, area: Rect, theme: &Theme) {
+    let target = match tip.action {
+        moc_protocol::StartupTipAction::InstallGitBash => "https://gitforwindows.org/",
+        moc_protocol::StartupTipAction::OpenShellSettings => "/config → Tools → Shell",
+    };
+    let width = usize::from(area.width);
+    let target_width = str_width(target) + 2;
+    let message = if str_width(&tip.message) + target_width <= width {
+        tip.message.as_str()
+    } else {
+        "PowerShell → Git Bash"
+    };
+    let mut line = Line::styled(message, Style::new().fg(theme.text_secondary));
+    if str_width(message) + target_width <= width {
+        line.push_span("  ");
+        line.push_span(Span::styled(target, Style::new().fg(theme.accent_tool)));
+    }
+    frame.render_widget(line, area);
 }
 
 /// 一次性提示 toast：贴滚动区右下角的胶囊，TTL 由 [`App::notice_visible`] 决定。

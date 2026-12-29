@@ -31,35 +31,25 @@ function shimmerSpread(text: string): number {
 function useStableFocus(focus: LiveFocus): LiveFocus {
   const [shown, setShown] = useState(focus);
   const changedAt = useRef(Date.now());
-  const timer = useRef<number | null>(null);
+  // 流式更新会反复生成内容相同的焦点对象，不能因此不断重置回退计时器。
+  const { key, text, mode, tone, fallback, settled } = focus;
 
   useEffect(() => {
-    const clear = () => {
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
-    };
-    if (focus.key === shown.key && focus.text === shown.text) {
-      clear();
-      return;
-    }
-
-    const sameKey = focus.key === shown.key;
-    const enteringActive = !focus.fallback && !focus.settled;
+    const sameKey = key === shown.key;
+    if (sameKey && text === shown.text) return;
+    const enteringActive = !fallback && !settled;
     // 同 key 增量（连续思考流吐字）不刷新驻留计时；从思考流、已完成驻留态或回退态切入新活跃工作/告警时立即生效，
     // 避免快工具因防抖冷却被吞掉。
     const immediate =
       sameKey ||
-      focus.tone === "warn" ||
+      tone === "warn" ||
       ((Boolean(shown.fallback) || Boolean(shown.settled) || shown.mode === "stream") &&
         enteringActive) ||
-      focus.mode === "stream";
+      mode === "stream";
 
     const commit = () => {
-      clear();
       if (!sameKey) changedAt.current = Date.now();
-      setShown(focus);
+      setShown({ key, text, mode, tone, fallback, settled });
     };
 
     if (immediate) {
@@ -68,7 +58,7 @@ function useStableFocus(focus: LiveFocus): LiveFocus {
     }
 
     const wait =
-      !shown.fallback && focus.fallback
+      !shown.fallback && fallback
         ? FALLBACK_GRACE_MS
         : Math.max(0, MIN_DWELL_MS - (Date.now() - changedAt.current));
 
@@ -77,10 +67,9 @@ function useStableFocus(focus: LiveFocus): LiveFocus {
       return;
     }
 
-    clear();
-    timer.current = window.setTimeout(commit, wait);
-    return clear;
-  }, [focus, shown]);
+    const timer = window.setTimeout(commit, wait);
+    return () => window.clearTimeout(timer);
+  }, [key, text, mode, tone, fallback, settled, shown]);
 
   return shown;
 }

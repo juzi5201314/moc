@@ -158,6 +158,16 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
+    /// 未配置思考等级时的候选，首项为默认等级。
+    pub const DEFAULTS: &[Self] = &[
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+        Self::Off,
+    ];
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Off => "off",

@@ -49,10 +49,10 @@ import {
 import {
   buildStandaloneHtml,
   buildWidgetDocument,
-  buildWidgetFontCss,
   readWidgetTokens,
 } from "./widget-document";
 import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
+import { useWidgetFontCss } from "./widget-fonts";
 
 /** 轻度折中隔离策略：放行脚本、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
 const WIDGET_SANDBOX =
@@ -157,6 +157,11 @@ export function WidgetFrame({
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
   const locale = useI18n((state) => state.locale);
   const lang = locale === "zh" ? "zh-CN" : "en";
+  const faces = useMemo(() => collectReferencedUploadedFonts([
+    resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, lang),
+    resolveCodeFontStack(codeFontFamily, uploadedFonts),
+  ], uploadedFonts), [fontFamily, codeFontFamily, uploadedFonts, lang]);
+  const fontCss = useWidgetFontCss(faces);
   const rawId = useId();
   const codeRef = useRef(code);
   const codeRevRef = useRef(0);
@@ -183,7 +188,7 @@ export function WidgetFrame({
   }, [initialHeight]);
 
   // 保持最新回调与配置供 ready/bridge 握手读取，避免主题切换触发 iframe 重载。
-  const themeSig = `${dark ? 1 : 0}:${fontFamily}:${codeFontFamily}:${fontSize}:${lang}:${uploadedFonts.map((f) => f.id).join(",")}`;
+  const themeSig = `${dark ? 1 : 0}:${fontFamily}:${codeFontFamily}:${fontSize}:${lang}:${fontCss.length}:${uploadedFonts.map((f) => f.id).join(",")}`;
   const latestRef = useRef({
     code,
     dark,
@@ -191,6 +196,7 @@ export function WidgetFrame({
     codeFontFamily,
     fontSize,
     uploadedFonts,
+    fontCss,
     lang,
     themeSig,
     chrome,
@@ -211,6 +217,7 @@ export function WidgetFrame({
     codeFontFamily,
     fontSize,
     uploadedFonts,
+    fontCss,
     lang,
     themeSig,
     chrome,
@@ -287,11 +294,7 @@ export function WidgetFrame({
         fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
         fontSize: `${current.fontSize}px`,
       };
-      const uploadedFaces = collectReferencedUploadedFonts(
-        [tokens.fontSans, tokens.fontMono],
-        current.uploadedFonts,
-      );
-      return { current, tokens, uploadedFaces };
+      return { current, tokens };
     };
 
     const replyAck = (targetWindow: Window, reqId: unknown, ok: boolean) => {
@@ -314,13 +317,13 @@ export function WidgetFrame({
 
       if (data.type === "ready" && !renderedRef.current) {
         renderedRef.current = true;
-        const { current, tokens, uploadedFaces } = buildThemePayload();
+        const { current, tokens } = buildThemePayload();
         sentThemeSigRef.current = current.themeSig;
         const html = buildWidgetDocument(current.code, {
           id: instanceId,
           dark: current.dark,
           tokens,
-          uploadedFaces,
+          fontCss: current.fontCss,
           lang: current.lang,
           chrome: current.chrome,
           tailwind: current.tailwind,
@@ -333,7 +336,7 @@ export function WidgetFrame({
       if (data.type === "painted") {
         // render 发出到桥接脚本就绪之间若切换了主题或字号，此处补推一次避免漏同步。
         if (sentThemeSigRef.current !== latestRef.current.themeSig) {
-          const { current, tokens, uploadedFaces } = buildThemePayload();
+          const { current, tokens } = buildThemePayload();
           sentThemeSigRef.current = current.themeSig;
           targetWindow.postMessage(
             {
@@ -342,7 +345,7 @@ export function WidgetFrame({
               type: "theme",
               dark: current.dark,
               tokens,
-              fontCss: buildWidgetFontCss(uploadedFaces),
+              fontCss: current.fontCss,
             },
             "*",
           );
@@ -457,10 +460,6 @@ export function WidgetFrame({
       fontMono: resolveCodeFontStack(codeFontFamily, uploadedFonts),
       fontSize: `${fontSize}px`,
     };
-    const uploadedFaces = collectReferencedUploadedFonts(
-      [tokens.fontSans, tokens.fontMono],
-      uploadedFonts,
-    );
     sentThemeSigRef.current = themeSig;
     targetWindow.postMessage(
       {
@@ -469,11 +468,11 @@ export function WidgetFrame({
         type: "theme",
         dark,
         tokens,
-        fontCss: buildWidgetFontCss(uploadedFaces),
+        fontCss,
       },
       "*",
     );
-  }, [dark, fontFamily, codeFontFamily, fontSize, uploadedFonts, instanceId, lang, themeSig]);
+  }, [dark, fontFamily, codeFontFamily, fontSize, uploadedFonts, instanceId, lang, themeSig, fontCss]);
 
   return (
     <iframe

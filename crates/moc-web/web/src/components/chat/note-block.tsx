@@ -26,6 +26,7 @@ import {
 import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
+import { findNote } from "@/lib/transcript-notes";
 import { cn } from "@/lib/utils";
 import type {
   CompactStage,
@@ -217,8 +218,8 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
   const summary = !open ? collapsedSummary(block) : undefined;
   const toggle = () =>
     useTranscript.getState().mutate(sessionId, (view) => {
-      const target = view.blocks.find((item) => item.id === block.id);
-      if (target?.kind === "note") target.open = !open;
+      const target = findNote(view, block.id);
+      if (target) target.open = !open;
     });
 
   return (

@@ -1,346 +1,151 @@
-//! macOS Seatbelt 后端：SBPL profile 生成、能力探测与命令包装。
-//!
-//! `sandbox-exec` 已弃用但仍随 macOS 提供；profile 编译失败时只提供 full，
-//! 不做“看起来像沙盒”的静默降级。
-
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Arc;
-
-use moc_protocol::SessionPermission;
-
+//! macOS 工作区：先进入文件与网络策略，再通过继承的私有套接字取得目标环境。
 use super::{
-    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, WrappedCommand,
-    runtime_read_roots,
+    SandboxPolicy, SandboxRunner, WrappedCommand,
+    native::{Request, TIMEOUT, unavailable},
 };
-use crate::config::{OnDenied, ResolvedSandboxConfig};
-use crate::shell::ShellChoice;
-use crate::tools::ToolError;
+use crate::{shell::ShellChoice, tools::ToolError};
+use std::{
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
+    path::Path,
+    process::{Child, Command},
+};
+
+mod profile;
+pub(super) use profile::{compile, validate};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-pub(crate) fn support() -> SandboxSupport {
-    if !Path::new(SANDBOX_EXEC).is_file() {
-        return SandboxSupport::full_only();
-    }
-    let workspace = probe_mode(SessionPermission::Workspace);
-    let workspace_only = probe_mode(SessionPermission::WorkspaceOnly);
-    if !workspace && !workspace_only {
-        return SandboxSupport::full_only();
-    }
-    let mut modes = vec![SessionPermission::Full];
-    if workspace {
-        modes.push(SessionPermission::Workspace);
-    }
-    if workspace_only {
-        modes.push(SessionPermission::WorkspaceOnly);
-    }
-    SandboxSupport {
-        runner: Some(SandboxRunner::Seatbelt),
-        modes,
-        home_overlay: false,
+pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
+    match std::fs::metadata(SANDBOX_EXEC) {
+        Ok(meta) if meta.is_file() => Ok(Some(SandboxRunner::Seatbelt)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => Err("cannot verify the system isolation service".into()),
     }
 }
 
-fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
-    ResolvedSandboxConfig {
-        default_mode: mode,
-        network: true,
-        on_denied: OnDenied::Ask,
-        allow_unsandboxed: true,
-        overlay_home: false,
-        allowed_dirs: Vec::new(),
-        allowed_commands: Vec::new(),
-        extra_read_paths: Vec::new(),
-        extra_write_paths: Vec::new(),
-        deny_read_paths: Vec::new(),
-        deny_write_paths: Vec::new(),
-    }
-}
-
-fn probe_mode(mode: SessionPermission) -> bool {
-    let Ok(scratch) = SandboxScratch::new() else {
-        return false;
-    };
-    let Ok(workspace) = tempfile::tempdir() else {
-        return false;
-    };
-    let Some(shell) = crate::shell::detect() else {
-        return false;
-    };
-    let config = probe_config(mode);
-    let policy = SandboxPolicy::new(
-        mode,
-        workspace.path().to_path_buf(),
-        &config,
-        &Default::default(),
-        &Default::default(),
-        Some(Arc::new(scratch)),
-    );
-    let Ok(wrapped) = wrap(shell, "true", &policy) else {
-        return false;
-    };
-    std::process::Command::new(&wrapped.program)
-        .args(&wrapped.args)
-        .envs(wrapped.envs.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-pub(crate) fn wrap(
+pub(super) fn wrap(
     shell: &ShellChoice,
     command: &str,
-    policy: &SandboxPolicy,
-) -> Result<WrappedCommand, ToolError> {
-    let (shell_program, shell_args) = crate::shell::command_line(shell, command);
-    let mut tail = vec![shell_program.into_os_string()];
-    tail.extend(shell_args);
-    wrap_argv(tail, policy)
-}
-
-/// 不经 shell 的 argv 直跑变体（world.run）。
-pub(crate) fn wrap_argv(
-    tail: Vec<OsString>,
+    _cwd: &Path,
     policy: &SandboxPolicy,
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
-    let profile = profile(policy, &scratch);
-    let mut args: Vec<OsString> = vec!["-p".into(), profile.into(), "--".into()];
-    args.extend(tail);
-
-    let mut envs = vec![
-        (OsString::from("TMPDIR"), scratch.tmp.as_os_str().to_owned()),
-        (OsString::from("TMP"), scratch.tmp.as_os_str().to_owned()),
-        (OsString::from("TEMP"), scratch.tmp.as_os_str().to_owned()),
-        (
-            OsString::from("XDG_CACHE_HOME"),
-            scratch.tmp.join("cache").into_os_string(),
-        ),
-    ];
-    if policy.mode == SessionPermission::WorkspaceOnly {
-        envs.push((OsString::from("HOME"), scratch.home.as_os_str().to_owned()));
-    }
-
+    policy.prepare_paths()?;
+    let (program, args) = crate::shell::command_line(shell, command);
+    let program = program.canonicalize().map_err(unavailable)?;
     Ok(WrappedCommand {
-        program: OsString::from(SANDBOX_EXEC),
+        program: program.into_os_string(),
         args,
-        envs,
+        envs: scratch.target_env(policy),
         scratch: Some(scratch),
         overlay_work: None,
     })
 }
 
-fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
-    let mut rules = vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
-    if policy.mode == SessionPermission::WorkspaceOnly {
-        rules.push("(deny file-read-data)".to_owned());
-        // macOS 启动程序需要读取根目录本身；literal 不放开其子路径。
-        rules.push("(allow file-read-data (literal \"/\"))".to_owned());
-        let mut reads = runtime_read_roots()
-            .iter()
-            .copied()
-            .map(PathBuf::from)
-            .filter(|path| path.exists())
-            .collect::<Vec<_>>();
-        reads.push(policy.workspace.clone());
-        reads.push(scratch.tmp.clone());
-        reads.push(scratch.var_tmp.clone());
-        reads.push(scratch.home.clone());
-        reads.extend(policy.extra_read.iter().cloned());
-        reads.extend(policy.extra_write.iter().cloned());
-        reads.extend(
-            policy
-                .allowed_dirs
-                .iter()
-                .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
-        );
-        reads.extend(policy.grant_read.iter().cloned());
-        reads.extend(policy.grant_write.iter().cloned());
-        push_allow(&mut rules, "file-read-data", &reads);
-        // 显式拒读连元数据一起拒：只拒 file-read-data 时 stat 仍成功，
-        // `test -e`/目录列举能看到被拒内容，与 Linux 侧 Landlock 语义不一致。
-        push_deny(&mut rules, "file-read*", &policy.deny_read);
-    } else {
-        push_deny(&mut rules, "file-read*", &policy.deny_read);
-    }
-
-    rules.push("(deny file-write*)".to_owned());
-    let mut writes = vec![
-        policy.workspace.clone(),
-        scratch.tmp.clone(),
-        scratch.var_tmp.clone(),
-        scratch.home.clone(),
-    ];
-    writes.extend(policy.extra_write.iter().cloned());
-    writes.extend(
-        policy
-            .allowed_dirs
-            .iter()
-            .filter_map(|rule| rule.existing_mount_path().map(Path::to_path_buf)),
-    );
-    writes.extend(policy.grant_write.iter().cloned());
-    writes.push(PathBuf::from("/dev"));
-    push_allow(&mut rules, "file-write*", &writes);
-    push_deny(&mut rules, "file-write*", &policy.deny_write);
-
-    if !policy.network {
-        rules.push("(deny network*)".to_owned());
-    }
-    rules.join(" ")
+pub(super) fn command(entry: &Path, profile: &str) -> Result<Command, ToolError> {
+    let mut cmd = Command::new(SANDBOX_EXEC);
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir("/")
+        .args(["-p", profile])
+        .arg(entry);
+    Ok(cmd)
 }
 
-fn push_allow(rules: &mut Vec<String>, operation: &str, paths: &[PathBuf]) {
-    let paths = unique_existing(paths);
-    if paths.is_empty() {
-        return;
-    }
-    let forms = paths
-        .iter()
-        .map(|path| format!("(subpath {})", sbpl_string(path)))
-        .collect::<Vec<_>>()
-        .join(" ");
-    rules.push(format!("(allow {operation} {forms})"));
+pub(super) struct Channel {
+    server: Option<UnixStream>,
+    child: Option<UnixStream>,
 }
 
-fn push_deny(rules: &mut Vec<String>, operation: &str, paths: &[PathBuf]) {
-    let paths = unique_existing(paths);
-    if paths.is_empty() {
-        return;
-    }
-    let forms = paths
-        .iter()
-        .map(|path| format!("(subpath {})", sbpl_string(path)))
-        .collect::<Vec<_>>()
-        .join(" ");
-    rules.push(format!("(deny {operation} {forms})"));
-}
-
-fn unique_existing(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut output: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if path.exists() && !output.contains(&path) {
-            output.push(path);
+impl Channel {
+    pub(super) fn prepare(cmd: &mut Command) -> io::Result<Self> {
+        let (server, child) = UnixStream::pair()?;
+        let fd = child.as_raw_fd();
+        if fd < 3 {
+            return Err(io::Error::other("missing control descriptor"));
         }
+        cmd.arg(fd.to_string());
+        // 只在 fork 后的子进程清除 CLOEXEC，其他并发任务不能继承此端点。
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(Self {
+            server: Some(server),
+            child: Some(child),
+        })
     }
-    output.sort();
-    output
+
+    pub(super) fn connect(&mut self, _pid: u32) -> io::Result<UnixStream> {
+        self.child.take();
+        timed(self.server.take().expect("控制通道只能交接一次"))
+    }
 }
 
-fn sbpl_string(path: &Path) -> String {
-    let text = path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    format!("\"{text}\"")
+fn timed(stream: UnixStream) -> io::Result<UnixStream> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    Ok(stream)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sandbox::SandboxGrants;
-
-    fn policy(mode: SessionPermission, workspace: &Path) -> SandboxPolicy {
-        SandboxPolicy::new(
-            mode,
-            workspace.to_path_buf(),
-            &probe_config(mode),
-            &SandboxGrants::default(),
-            &SandboxGrants::default(),
-            Some(Arc::new(SandboxScratch::new().expect("scratch"))),
-        )
+pub(super) fn verify_peer(pid: u32, expected: &Path) -> io::Result<()> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // proc_pidpath 将已运行映像的路径写入指定容量的缓冲区。
+    let len =
+        unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
+    if len <= 0 || expected.as_os_str().as_bytes() != &path[..len as usize] {
+        return Err(io::Error::other("unexpected workspace launcher image"));
     }
+    Ok(())
+}
 
-    #[test]
-    fn workspace_profile_allows_writes_only_under_roots() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let policy = policy(SessionPermission::Workspace, workspace.path());
-        let scratch = policy.scratch().expect("scratch");
-        let profile = profile(&policy, &scratch);
-        let workspace = std::fs::canonicalize(workspace.path()).expect("canonical workspace");
-        assert!(profile.starts_with("(version 1) (allow default)"));
-        assert!(profile.contains("(deny file-write*)"));
-        assert!(profile.contains(format!("(subpath {})", sbpl_string(&workspace)).as_str()));
-        assert!(!profile.contains("(deny network*)"));
+pub(super) fn accept(parent: u32, descriptor: String) -> anyhow::Result<UnixStream> {
+    let fd: i32 = descriptor.parse()?;
+    // 还原 CLOEXEC 后才能启动目标。继承的 socketpair 无文件名，用户命令无法重新连接。
+    unsafe {
+        anyhow::ensure!(fd >= 3 && libc::getppid() as u32 == parent);
+        anyhow::ensure!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+        let stream = UnixStream::from_raw_fd(fd);
+        stream.peer_addr()?;
+        Ok(timed(stream)?)
     }
+}
 
-    #[test]
-    fn workspace_only_denies_reads_and_network() {
-        let workspace = tempfile::tempdir().expect("workspace");
-        let mut config = probe_config(SessionPermission::WorkspaceOnly);
-        config.network = false;
-        let policy = SandboxPolicy::new(
-            SessionPermission::WorkspaceOnly,
-            workspace.path().to_path_buf(),
-            &config,
-            &SandboxGrants::default(),
-            &SandboxGrants::default(),
-            Some(Arc::new(SandboxScratch::new().expect("scratch"))),
-        );
-        let scratch = policy.scratch().expect("scratch");
-        let profile = profile(&policy, &scratch);
-        assert!(profile.contains("(deny file-read-data)"));
-        assert!(profile.contains("(allow file-read-data (literal \"/\"))"));
-        assert!(!profile.contains("(subpath \"/\")"));
-        assert!(profile.contains("(deny network*)"));
-    }
+pub(super) fn prepare_target(request: Request) -> anyhow::Result<Command> {
+    anyhow::ensure!(!request.worker);
+    let mut cmd = Command::new(request.program);
+    cmd.env_clear()
+        .envs(request.env)
+        .args(request.args)
+        .current_dir(request.cwd);
+    Ok(cmd)
+}
 
-    #[test]
-    fn workspace_only_starts_programs_without_exposing_outside_files() {
-        if !probe_mode(SessionPermission::Workspace) {
-            return;
+pub(super) fn spawn(mut cmd: Command) -> io::Result<Child> {
+    cmd.spawn()
+}
+
+pub(super) fn wait(mut child: Child) -> anyhow::Result<i32> {
+    let status = child.wait()?;
+    if let Some(signal) = status.signal() {
+        // 让管道和终端保留信号退出语义，而不是把它误报为普通非零退出。
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
         }
-        assert!(support().supports(SessionPermission::WorkspaceOnly));
-        let workspace = tempfile::tempdir().expect("workspace");
-        let outside = tempfile::tempdir().expect("outside");
-        let marker = outside.path().join("marker");
-        std::fs::write(&marker, "hidden").expect("outside marker");
-        let policy = policy(SessionPermission::WorkspaceOnly, workspace.path());
-        let shell = crate::shell::detect().expect("shell");
-        let wrapped = wrap(
-            shell,
-            "printf sandbox > allowed; test \"$(/bin/cat allowed)\" = sandbox",
-            &policy,
-        )
-        .expect("wrap shell");
-        let output = std::process::Command::new(&wrapped.program)
-            .args(&wrapped.args)
-            .envs(wrapped.envs.iter().map(|(key, value)| (key, value)))
-            .env_remove("BASH_ENV")
-            .env_remove("ENV")
-            .current_dir(workspace.path())
-            .output()
-            .expect("sandbox shell");
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(
-            std::fs::read(workspace.path().join("allowed")).unwrap(),
-            b"sandbox"
-        );
-        for program in ["/usr/bin/true", "/bin/cat", "/usr/bin/touch"] {
-            let wrapped = wrap_argv(vec![program.into(), marker.as_os_str().to_owned()], &policy)
-                .expect("wrap argv");
-            let output = std::process::Command::new(&wrapped.program)
-                .args(&wrapped.args)
-                .envs(wrapped.envs.iter().map(|(key, value)| (key, value)))
-                .current_dir(workspace.path())
-                .output()
-                .expect("sandbox argv");
-            assert_eq!(
-                output.status.success(),
-                program == "/usr/bin/true",
-                "{program}: {output:?}"
-            );
-            assert!(output.stdout.is_empty(), "{program}: {output:?}");
-        }
-        assert_eq!(std::fs::read(&marker).unwrap(), b"hidden");
+        return Ok(128 + signal);
     }
-
-    #[test]
-    fn sbpl_escapes_quotes_and_backslashes() {
-        assert_eq!(sbpl_string(Path::new(r#"/a"b\c"#)), r#""/a\"b\\c""#);
-    }
+    Ok(status.code().unwrap_or(1))
 }

@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { compactTokens, modelCost, sessionCost } from "@/lib/models";
+import { compactTokens, isCompleteModelSelector, modelCost, sessionCost } from "@/lib/models";
 import { cacheHitRate, formatCost, formatTpsLabel, outputTps } from "@/lib/usage";
 import type { ModelInfo, ModelUsageSummary } from "@/protocol/types";
+
+it("模型补全只接受模型声明的思考等级", () => {
+  const models = [{ id: "p/m", display_name: "m", thinking_levels: ["high"] }];
+  expect(isCompleteModelSelector("model://p/m:off", models)).toBe(false);
+  expect(isCompleteModelSelector("p/m:high", models)).toBe(true);
+  models[0].thinking_levels.push("off");
+  expect(isCompleteModelSelector("p/m:off", models)).toBe(true);
+});
 
 function row(
   model: string,

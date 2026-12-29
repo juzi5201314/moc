@@ -13,3 +13,7 @@ rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
 
 [profile.dev.package.moc-protocol]
 rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[env]
+# Windows 沙盒 SDK 只写入本地诊断，构建时不嵌入远程遥测组件。
+MXC_TELEMETRY_COMPONENT_PATH = { value = "", force = true }

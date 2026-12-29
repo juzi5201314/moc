@@ -1,7 +1,7 @@
 //! 输入历史的持久化：全局一份 JSONL，启动读尾部，提交时追加。
 //!
 //! 存储不按项目分文件——所有记录写进同一个文件，每条带提交时的 cwd；
-//! [`HistoryScope`] 只控制展示时是否按项目过滤，切换范围不用重读磁盘。
+//! `global` 与 `project` 共用记录，按范围过滤；关闭后不再读写。
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -22,6 +22,8 @@ const FILE_NAME: &str = "tui-history.jsonl";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryScope {
+    /// 停止记录和召回，保留已有历史。
+    Off,
     /// 所有项目共享。
     #[default]
     Global,
@@ -285,6 +287,7 @@ impl InputHistory {
 
     pub(crate) fn handles(&self, scope: HistoryScope, project: &str) -> Vec<HistoryText> {
         match scope {
+            HistoryScope::Off => Vec::new(),
             HistoryScope::Global => self.global.iter().cloned().collect(),
             HistoryScope::Project => self
                 .projects

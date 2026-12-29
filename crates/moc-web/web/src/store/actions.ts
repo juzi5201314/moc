@@ -1,12 +1,8 @@
 // 跨组件共享的会话动作：发送提示、续跑（session/retry）、重答（session/reask）、手动 Bash、
-// 计划审批，以及提示结束后的待发队列续发。
-//
-// Unattended 自动批准、`reask → retry`、`plan_approve → execute` 由 Core 原子交接；
-// 断线导致 RPC 失败时保留当前运行态等待重连同步，待发队列仅在在线且同步完成后续发。
+// 计划审批。独立提示队列与自动续跑均由 Core 负责交接。
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
-import { leadSelector, parseSelector } from "@/lib/models";
 import { invalidateActiveToolIndex } from "@/lib/transcript-model";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -16,6 +12,8 @@ import type {
   GrillIntensity,
   InputPart,
   PlanAction,
+  PlanReviewAction,
+  PlanReviewSummary,
   PromptMode,
   PromptResult,
   SessionDismissDegradationResult,
@@ -23,30 +21,24 @@ import type {
   SessionLoadResult,
   SessionPlanApproveResult,
 } from "@/protocol/types";
-import {
-  type ComposerFile,
-  type Draft,
-  type PendingItem,
-  retainDraftImages,
-  splitDraftImages,
-  takeSubmittedDraft,
-  toInput,
-  useComposer,
-} from "./composer";
-import { selectModels, useConnection } from "./connection";
+import { type ComposerFile, type Draft, takeSubmittedDraft, useComposer } from "./composer";
+import { dismissStartupTip } from "./connection";
+import { migrateDraftFiles } from "./files";
 import {
   newSession,
   openSession,
+  setEnteringPlan,
   setSessionAutonomy,
-  setSessionPermission,
   syncEntryIds,
 } from "./lifecycle";
 import { usePanel } from "./panel";
+import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
+import { requestThreadFollow } from "./thread-scroll";
 import { useTranscript } from "./transcript";
-import { dispatchPaused, useUi } from "./ui";
+import { useUi } from "./ui";
 
 export type SendOptions = {
   mode?: PromptMode;
@@ -54,7 +46,7 @@ export type SendOptions = {
   enterPlan?: boolean;
   /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
   enterGoal?: boolean;
-  /** 原子设置 Grill 访谈强度后再执行本条提示（`/grill [level] <prompt>` 用）。 */
+  /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
   grill?: GrillIntensity;
   swarm?: boolean;
   echo?: boolean;
@@ -102,64 +94,12 @@ function isTransportClosed(error: unknown): boolean {
 
 /** 本端发起、RPC 尚未返回的提示所在会话。 */
 const ownPrompts = new Set<string>();
-/** 本端已声明 `session/continuation_hold` 让位的会话。 */
-const continuationHeld = new Set<string>();
-/** 从待发队列弹出、尚在途中的提示所在会话（避免释放 RPC 与 `session/prompt` 竞态）。 */
-const inflightQueued = new Set<string>();
-
-function hasQueuedItem(pending: readonly PendingItem[] | undefined): boolean {
-  return Boolean(pending?.some((item) => item.kind === "queue"));
-}
-
-/** 同步当前连接对该会话的 `session/continuation_hold` 状态；离线或草稿会话跳过。 */
-export function syncContinuationHold(sessionId: string): void {
-  if (sessionId === "draft-session") return;
-  const conn = useConnection.getState();
-  if (conn.status !== "online") {
-    continuationHeld.delete(sessionId);
-    return;
-  }
-  const shouldHold =
-    hasQueuedItem(useComposer.getState().pending[sessionId]) || inflightQueued.has(sessionId);
-  const currentlyHeld = continuationHeld.has(sessionId);
-  if (shouldHold === currentlyHeld) return;
-  if (shouldHold) continuationHeld.add(sessionId);
-  else continuationHeld.delete(sessionId);
-  void rpc
-    .call("session/continuation_hold", { session_id: sessionId, held: shouldHold })
-    .catch(() => {
-      if (shouldHold) continuationHeld.delete(sessionId);
-      else continuationHeld.add(sessionId);
-    });
-}
-
-useComposer.subscribe((state, prev) => {
-  if (state.pending === prev.pending) return;
-  const ids = new Set([...Object.keys(state.pending), ...Object.keys(prev.pending)]);
-  for (const sid of ids) {
-    if (state.pending[sid] !== prev.pending[sid]) {
-      syncContinuationHold(sid);
-    }
-  }
-});
-
-useConnection.subscribe((state, prev) => {
-  if (state.status === prev.status) return;
-  if (state.status !== "online") {
-    continuationHeld.clear();
-    return;
-  }
-  for (const sid of Object.keys(useComposer.getState().pending)) {
-    syncContinuationHold(sid);
-  }
-});
-
 /** 该会话是否有本端发起、尚未返回的提示。 */
 export function hasOwnPrompt(sessionId: string): boolean {
   return ownPrompts.has(sessionId);
 }
 
-/** 发起本端提示；正常返回后补齐持久化 ID 并续发队列，断线时保留运行态等待重连同步。 */
+/** 发起本端提示；正常返回后补齐持久化 ID，断线时等待重连同步。 */
 async function ownPrompt(
   sessionId: string,
   call: (reportError: (text: string) => void) => Promise<void>,
@@ -192,74 +132,40 @@ async function ownPrompt(
     }
   } finally {
     ownPrompts.delete(sessionId);
-    inflightQueued.delete(sessionId);
     if (!disconnected) {
       afterPrompt(sessionId);
-      dispatchNext(sessionId);
-      syncContinuationHold(sessionId);
     }
   }
-}
-
-/** 会话在线、同步完成、空闲、没有本端提示在跑且未暂停时，发出队首的队列项。 */
-export function dispatchNext(sessionId: string): void {
-  if (dispatchPaused(useUi.getState()) || ownPrompts.has(sessionId)) return;
-  const conn = useConnection.getState();
-  if ((conn.everOnline && conn.status !== "online") || isSessionSyncing(sessionId)) return;
-  const view = useTranscript.getState().bySession[sessionId];
-  if (!view || view.running || view.readOnly) return;
-  const model = parseSelector(
-    leadSelector(view.info.model),
-    selectModels(useConnection.getState()),
-  ).model;
-  const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
-  for (const next of useComposer.getState().pending[sessionId] ?? []) {
-    if (next.kind !== "queue") continue;
-    const keepHold = continuationHeld.has(sessionId);
-    if (keepHold) inflightQueued.add(sessionId);
-    useComposer.getState().removePending(sessionId, next.key);
-    const outgoing = splitDraftImages(next, acceptsImages);
-    if (outgoing.keep.images.length > 0) {
-      retainDraftImages(sessionId, outgoing.keep.images);
-      toast.warning(t("cb.images_retained"));
-    }
-    const { text, images, files } = outgoing.send;
-    const input = toInput(text, images, files);
-    if (input.length === 0) {
-      if (keepHold) {
-        inflightQueued.delete(sessionId);
-        syncContinuationHold(sessionId);
-      }
-      continue;
-    }
-    void sendPrompt(sessionId, input, { mode: next.mode });
-    return;
-  }
-  syncContinuationHold(sessionId);
 }
 
 /** 草稿会话首次发送时向 core 创建真实会话并立即订阅，返回可用的会话 id。 */
 async function materialize(sessionId: string): Promise<string> {
   if (sessionId !== "draft-session") return sessionId;
   const draft = useSessions.getState().draftSession;
+  if (!draft) throw new Error(t("perm.refresh"));
+  const options = await permissionOptions(sessionId, draft.cwd);
+  if (useSessions.getState().draftSession !== draft) throw new Error(t("perm.refresh"));
+  const permission = draftPermission(draft, options);
+  requireAvailable(options, permission);
   const localNotes =
     useTranscript
       .getState()
       .bySession[sessionId]?.blocks.filter((block) => block.kind === "note") ?? [];
-  const info = await newSession({
-    cwd: draft?.cwd,
-    model: draft?.model,
-    engine: draft?.engine,
-    plan: draft?.plan,
-    grill: draft?.grill,
-    fast: draft?.fast,
-  });
-  // session/new 不带权限与自主程度参数：与核心返回值不同时在创建后补设。
+  const info = await newSession(
+    {
+      permission,
+      policyVersion: options.version,
+      cwd: draft.cwd,
+      model: draft.model,
+      engine: draft.engine,
+      plan: draft.plan,
+      grill: draft.grill,
+      fast: draft.fast,
+    },
+    draft,
+  );
   const tasks: Promise<void>[] = [];
-  if (draft && draft.permission !== info.permission) {
-    tasks.push(setSessionPermission(info.id, draft.permission));
-  }
-  if (draft && draft.autonomy !== info.autonomy) {
+  if (draft.autonomy !== info.autonomy) {
     tasks.push(setSessionAutonomy(info.id, draft.autonomy));
   }
   for (const result of await Promise.allSettled(tasks)) {
@@ -282,6 +188,7 @@ async function materialize(sessionId: string): Promise<string> {
     composer.restore(info.id, remaining);
     composer.deleteDrafts([sessionId]);
   }
+  migrateDraftFiles(info.id);
   useSessions.getState().setDraftSession(null);
   useTabs.getState().replace("draft-session", info.id);
   usePanel.getState().migrateDraft(info.id);
@@ -326,11 +233,16 @@ export async function sendPrompt(
   if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
   const submittedDraft = takeSubmittedDraft(sessionId) ?? options.uploads?.draft;
+  const entering =
+    options.enterPlan && !useTranscript.getState().bySession[sessionId]?.info.plan_active;
+  if (entering) setEnteringPlan(sessionId, options.grill ?? "off");
   let input = prompt;
   let target: string;
   try {
     target = await materialize(sessionId);
   } catch (error) {
+    if (entering) setEnteringPlan(sessionId);
+    if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
     if (!isTransportClosed(error)) {
       useTranscript
         .getState()
@@ -350,6 +262,7 @@ export async function sendPrompt(
       );
       input = [...input, ...uploaded];
     } catch (error) {
+      if (entering) setEnteringPlan(target);
       useComposer.getState().restore(target, options.uploads.draft);
       useTranscript
         .getState()
@@ -370,7 +283,11 @@ export async function sendPrompt(
     localUserId = useTranscript.getState().localUser(target, text, images, attachments);
   }
   ensureListed(target);
-  if (!options.automatic) useSessions.getState().bumpSession(target);
+  if (!options.automatic) {
+    dismissStartupTip();
+    requestThreadFollow(target);
+    useSessions.getState().bumpSession(target);
+  }
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
     try {
@@ -401,6 +318,8 @@ export async function sendPrompt(
         return;
       }
       reportError(t("act.send_failed", { error: errorText(error) }));
+    } finally {
+      if (entering) setEnteringPlan(target);
     }
   });
 }
@@ -481,6 +400,7 @@ export async function runBash(
     return;
   }
   ensureListed(target);
+  dismissStartupTip();
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,
@@ -498,6 +418,23 @@ export async function runBash(
     .catch(() => undefined);
 }
 
+export async function supplementReview(action: PlanReviewAction, text: string) {
+  const summary = await rpc.call<PlanReviewSummary>("session/plan_review", {
+    session_id: action.session_id,
+    plan_id: action.plan_id,
+    supplement: { action, text },
+  });
+  useTranscript.getState().mutate(action.session_id, (view) => {
+    const current = view.planReviews.at(-1);
+    if (
+      current?.review_id === action.review_id &&
+      current.round === action.round &&
+      current.phase === "needs_input"
+    ) {
+      Object.assign(current, summary);
+    }
+  });
+}
 /**
  * 审批计划：`auto_execute: true` 让 Core 在压缩/新建会话后原子拉起后续执行操作，
  * 前端在 `execute_new_session` 时切到新会话并订阅，仅在 Core 未启动操作时兼容补发 `auto_prompt`。
@@ -508,11 +445,13 @@ export async function approvePlan(
   action: PlanAction,
   executionEngine?: SessionEngine,
   executionModel?: string,
+  acceptRisk?: PlanReviewAction,
 ): Promise<void> {
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
     action,
+    ...(acceptRisk ? { accept_risk: acceptRisk } : {}),
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),

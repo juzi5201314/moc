@@ -1,0 +1,135 @@
+//! 原生 Windows 工作区。启动器先进入 moc 的 Job，再创建受限进程并转交标准流。
+use super::{
+    SandboxRunner,
+    native::{Request, unavailable},
+};
+use crate::tools::ToolError;
+use mxc_sdk::v1::{
+    self, ContainerRequest, Containment, MxcProcess, NetworkAction, NetworkEgressPolicy,
+    NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions, SpawnStdio, WaitResult,
+};
+use std::{io, path::Path, process::Command};
+
+pub(super) mod boundary;
+mod channel;
+mod path;
+mod policy;
+mod private;
+mod shell;
+mod volumes;
+
+pub(super) use channel::{Channel, accept, verify_peer};
+pub(super) use path::{file_id, fixed};
+pub(crate) use path::{identity, landing};
+pub(super) use policy::{Rules, compile, runtime_read, validate};
+pub(super) use private::PrivateDir;
+pub(crate) use shell::{Bound, resolve, system_cmd};
+pub(super) use shell::{private_environment, wrap};
+
+pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
+    let support = v1::platform_support();
+    let reports = support
+        .available_methods
+        .iter()
+        .any(|method| method == "processcontainer");
+    let probe = v1::probe(None).map_err(|_| "system isolation capability check failed")?;
+    if !reports && !probe.probes.base_container_api_present {
+        return Ok(None);
+    }
+    if !reports
+        || probe.tier.is_none()
+        || probe.error.is_some()
+        || !probe.probes.base_container_supports_deny_paths
+    {
+        return Err("system cannot enforce workspace file restrictions".into());
+    }
+    Ok(Some(SandboxRunner::ProcessContainer))
+}
+
+pub(super) fn command(entry: &Path, _: &Rules) -> Result<Command, ToolError> {
+    let mut command = Command::new(entry);
+    let system = path::windows_dir().map_err(unavailable)?;
+    let local =
+        std::env::var_os("LOCALAPPDATA").ok_or_else(|| unavailable("LOCALAPPDATA unavailable"))?;
+    command
+        .env_clear()
+        .current_dir(&system)
+        .env("SystemRoot", &system)
+        .env("WINDIR", &system)
+        .env("LOCALAPPDATA", local)
+        .env("PATH", path::system_dir().map_err(unavailable)?);
+    Ok(command)
+}
+
+pub(crate) fn terminal(command: &Command) -> portable_pty::CommandBuilder {
+    let mut builder = portable_pty::CommandBuilder::new(command.get_program());
+    builder.env_clear();
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            builder.env(key, value);
+        }
+    }
+    if let Some(path) = command.get_current_dir() {
+        builder.cwd(path);
+    }
+    for arg in command.get_args() {
+        builder.arg(arg);
+    }
+    builder
+}
+
+fn network(enabled: bool) -> NetworkPolicy {
+    let action = if enabled {
+        NetworkAction::Allow
+    } else {
+        NetworkAction::Deny
+    };
+    NetworkPolicy {
+        egress: Some(NetworkEgressPolicy {
+            default: Some(action),
+            ..Default::default()
+        }),
+        ingress: Some(NetworkIngressPolicy {
+            default: Some(action),
+            host_loopback: Some(action),
+        }),
+        ..Default::default()
+    }
+}
+
+pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerRequest> {
+    let mut target = ContainerRequest::new(shell::command_line(
+        &request.program,
+        &request.args,
+        request.cmd,
+    )?);
+    target.containment = Containment::ProcessContainer(Default::default());
+    target.working_directory = Some(path::dos(&request.cwd)?);
+    target.inherit_default_environment = Some(false);
+    target.environment = Some(request.env.into_iter().collect());
+    target.network = Some(network(request.rules.network && !request.worker));
+    target.filesystem = Some(request.rules.filesystem());
+    let probe = v1::probe(Some(&target))
+        .map_err(|_| io::Error::other("workspace policy validation failed"))?;
+    anyhow::ensure!(
+        probe.tier.is_some()
+            && probe.error.is_none()
+            && probe.probes.base_container_supports_deny_paths
+            && probe.needs_dacl_augmentation != Some(true),
+        "workspace restrictions unavailable"
+    );
+    Ok(target)
+}
+
+pub(super) fn spawn(request: ContainerRequest) -> Result<MxcProcess, v1::Error> {
+    let mut options = SpawnExtendedOptions::default();
+    options.stdio = SpawnStdio::Inherit;
+    v1::spawn_with_extended_options(request, options)
+}
+
+pub(super) fn wait(mut child: MxcProcess) -> anyhow::Result<i32> {
+    Ok(match child.wait()? {
+        WaitResult::Exited(code) => code,
+        WaitResult::TimedOut => 124,
+    })
+}

@@ -28,22 +28,9 @@ pub(super) async fn session_set_permission(
     ctx: RequestContext,
     params: SessionSetPermissionParams,
 ) -> Result<SessionInfo, RpcError> {
-    if !core.inner.sandbox_support.supports(params.permission) {
-        let available = core
-            .inner
-            .sandbox_support
-            .modes
-            .iter()
-            .map(|mode| mode.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if ctx.client().frontend == "webui" && params.policy_version.is_none() {
         return Err(invalid_params(
-            t!(
-                "core.err.permission_unsupported",
-                mode = params.permission.as_str(),
-                available = available
-            )
-            .into_owned(),
+            t!("core.err.sandbox_refresh_web").into_owned(),
         ));
     }
     let record = core
@@ -73,6 +60,12 @@ pub(super) async fn session_set_permission(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let cwd = record.state.lock().await.session.cwd.clone();
+    core.inner.select_permission(
+        std::path::Path::new(&cwd),
+        Some(params.permission),
+        params.policy_version.as_deref(),
+    )?;
     let old_permission = record.state.lock().await.permission;
     if !params.clear_grants && old_permission == params.permission {
         return Ok(record.state.lock().await.session_info());

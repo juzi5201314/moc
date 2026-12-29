@@ -55,6 +55,8 @@ async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
     for (offset, payload) in [
         EntryPayload::TitleChange {
             title: "新标题".into(),
+            provisional: false,
+            automatic: false,
         },
         EntryPayload::ModelChange {
             model: "p/new".into(),
@@ -163,6 +165,8 @@ async fn agent_message_tracks_display_window_and_log_version() {
         push(message(Message::assistant_text(reply.clone())));
         push(EntryPayload::TitleChange {
             title: "不占展示位置".into(),
+            provisional: false,
+            automatic: false,
         });
         for _ in 0..127 {
             push(message(Message::user_text("后续")));
@@ -258,6 +262,8 @@ async fn list_skips_corrupted_records_without_failing_the_whole_page() {
     let title = Entry::from_payload(
         EntryPayload::TitleChange {
             title: "损坏行之后的标题".into(),
+            provisional: false,
+            automatic: false,
         },
         broken.id().into(),
         4,
@@ -322,6 +328,8 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
         let entry = Entry::from_payload(
             EntryPayload::TitleChange {
                 title: format!("不应采纳-{index}-{}", "x".repeat(128)),
+                provisional: false,
+                automatic: false,
             },
             parent,
             3 + index,
@@ -362,6 +370,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 last_finish_reason: None,
                 last_finish_at_ms: None,
                 has_message: true,
+                pending_delivery: false,
                 suspend_reason: None,
                 usage: Default::default(),
                 swarm: None,
@@ -663,6 +672,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         status,
         version,
         previous_plan_id: None,
+        review: None,
     };
 
     assert_eq!(append(plan("plan_1", PlanStatus::Draft, 0), 102).await, 0);
@@ -920,6 +930,8 @@ async fn list_summaries_keeps_last_finish_at_ms_stable_across_metadata_updates()
     let renamed = Entry::from_payload(
         EntryPayload::TitleChange {
             title: "重命名标题".into(),
+            provisional: false,
+            automatic: false,
         },
         failed.id().into(),
         900,

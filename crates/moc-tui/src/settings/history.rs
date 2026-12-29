@@ -126,18 +126,25 @@ impl SettingsPanel {
             .statusline
             .filter(|text| !text.trim().is_empty());
         let keys = KeyMap::compile(&preferences)?;
-        app.tui_store
+        let store = app
+            .tui_store
             .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("{}", t!("tui.hist.store_not_init")))?
-            .save(&preferences)?;
+            .ok_or_else(|| anyhow::anyhow!("{}", t!("tui.hist.store_not_init")))?;
+        store.save(&preferences)?;
         app.thinking_detail = preferences.thinking_detail;
         app.tool_detail = preferences.tool_detail;
         app.statusline_template = preferences.statusline.clone();
-        let scope_changed = app.preferences.history_scope != preferences.history_scope;
+        let previous_scope = app.preferences.history_scope;
         self.tui = serde_json::to_value(&preferences)?;
         app.preferences = preferences;
-        if scope_changed {
-            app.refresh_input_history();
+        if previous_scope != app.preferences.history_scope {
+            if previous_scope == crate::history::HistoryScope::Off {
+                // 关闭历史启动时没有读过文件，重新启用时才挂载。
+                let home = store.path.parent().expect("TUI 配置父目录").to_owned();
+                app.load_input_history(&home);
+            } else {
+                app.refresh_input_history();
+            }
         }
         app.keymap = keys;
         app.view_gen = app.view_gen.wrapping_add(1);

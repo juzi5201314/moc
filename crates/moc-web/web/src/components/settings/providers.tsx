@@ -69,7 +69,7 @@ import { selectModels, useConnection } from "@/store/connection";
 import { FieldList, FieldRow, fieldValues, isFieldOverridden } from "./field";
 import { ModelDefaultsView, ModelEditor } from "./model-editor";
 import { ProviderIcon } from "./provider-icon";
-import { ApiKeyInput, KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
+import { ApiKeyInput, RequestParamsEditor } from "./provider-widgets";
 import {
   AdvancedDisclosure,
   InlineEditableTitle,
@@ -768,7 +768,6 @@ function ProviderDetail({
     (field) =>
       field.path.length === 3 && (field.path[2] === "extra_body" || field.path[2] === "headers"),
   );
-  const headersField = rawParamFields.find((field) => field.path[2] === "headers");
   const secondaryConn = connection.filter(
     (field) =>
       !PRIMARY_CONN[field.path[2]] &&
@@ -1363,26 +1362,14 @@ function ProviderDetail({
         )}
 
         {tab === "params" && (
-          <div className="space-y-6">
-            {headersField && (
-              <section className="space-y-1.5">
-                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
-                <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
-                  <KeyValueEditor
-                    path={headersField.path}
-                    explicit={getPath(doc.document, headersField.path)}
-                    fallback={getPath(doc.inherited, headersField.path)}
-                  />
-                </div>
-              </section>
+          <RequestParamsEditor
+            fields={paramFields}
+            rawFields={rawParamFields}
+            doc={doc}
+            renderField={(field, paramDefault) => (
+              <FieldRow field={field} doc={doc} paramDefault={paramDefault} />
             )}
-            <RequestParamsEditor
-              fields={paramFields}
-              rawFields={rawParamFields}
-              doc={doc}
-              renderField={(field) => <FieldRow field={field} doc={doc} />}
-            />
-          </div>
+          />
         )}
       </div>
     </div>

@@ -73,6 +73,7 @@ pub(super) async fn approve_plan(
             execution_model: None,
             // 行式 REPL 需同步等待执行完毕并响应 Ctrl+C 后再打印下一行 `> `，由下方 `send_prompt` 发起。
             auto_execute: false,
+            accept_risk: None,
         })
         .await?;
     let next = client

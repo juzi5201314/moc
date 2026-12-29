@@ -214,22 +214,57 @@ struct Process {
     buffer: Vec<u8>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_task: JoinHandle<()>,
+    #[cfg(any(target_os = "macos", windows))]
+    _isolation: Option<crate::sandbox::native::worker::Lifetime>,
 }
 
 impl Process {
-    fn spawn(command: &PtcWorkerCommand) -> Result<Self, ToolError> {
-        let mut child = tokio::process::Command::from(
-            crate::shell::ChildKind::Helper.command(&command.program),
-        )
-        .args(&command.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
+    async fn spawn(command: &PtcWorkerCommand) -> Result<Self, ToolError> {
+        let ordinary = || {
+            #[cfg(target_os = "linux")]
+            if command.is_builtin() {
+                return crate::sandbox::linux::worker_command()
+                    .map_err(|e| worker_error(e.to_string()));
+            }
+            let mut cmd = crate::shell::ChildKind::Helper.command(&command.program);
+            cmd.args(&command.args);
+            Ok::<_, ToolError>((cmd, None::<[u8; 6]>))
+        };
+        let start = || {
+            let (cmd, expected) = ordinary()?;
+            let child = tokio::process::Command::from(cmd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
+            Ok::<_, ToolError>((child, expected))
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        let ((mut child, expected), isolation) = if command.is_builtin() {
+            use crate::sandbox::native::worker;
+            let (child, lifetime) = tokio::task::spawn_blocking(worker::spawn)
+                .await
+                .map_err(|e| worker_error(e.to_string()))?
+                .map_err(|e| worker_error(e.to_string()))?;
+            ((child, Some(worker::READY)), Some(lifetime))
+        } else {
+            (start()?, None)
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let (mut child, expected) = start()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
-        let stdout = child.stdout.take().expect("piped stdout");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        if let Some(expected) = expected {
+            let mut ready = [0; 6];
+            let received =
+                tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut ready)).await;
+            if !matches!(received, Ok(Ok(_))) || ready != expected {
+                let _ = child.kill().await;
+                return Err(worker_error("PTC worker failed isolation readiness check"));
+            }
+        }
         let mut stderr = child.stderr.take().expect("piped stderr");
         let (input, mut writes) = mpsc::unbounded_channel::<Vec<u8>>();
         let writer = tokio::spawn(async move {
@@ -259,6 +294,8 @@ impl Process {
             buffer: Vec::new(),
             stderr: tail,
             stderr_task,
+            #[cfg(any(target_os = "macos", windows))]
+            _isolation: isolation,
         })
     }
 
@@ -366,7 +403,7 @@ async fn manage(
                         continue;
                     }
                     if process.is_none() {
-                        match Process::spawn(&command) {
+                        match Process::spawn(&command).await {
                             Ok(child) => process = Some(child),
                             Err(error) => { let _ = steps.send(Err(error)); continue; }
                         }
@@ -467,3 +504,51 @@ async fn manage(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+fn request(code: &str) -> StartRequest {
+    StartRequest {
+        code: code.into(),
+        setup: None,
+        memory_limit_bytes: 64 * 1024 * 1024,
+        max_output_bytes: 1024,
+        max_message_bytes: 8192,
+        max_pending_calls: 8,
+        max_total_calls: 1000,
+        timeout_ms: 10_000,
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[tokio::test]
+async fn native_worker_ready_before_start_and_restart() {
+    use moc_shared::sandbox::WorkerIsolation;
+    let Some(entry) = std::env::var_os("MOC_TEST_LAUNCHER") else {
+        return;
+    };
+    let command = PtcWorkerCommand::builtin(entry.into());
+    let support = tokio::task::spawn_blocking(crate::sandbox::detect)
+        .await
+        .unwrap();
+    if support.worker == WorkerIsolation::Failed {
+        assert!(Process::spawn(&command).await.is_err());
+        return;
+    }
+    for id in 1..=2 {
+        let mut process = Process::spawn(&command).await.unwrap();
+        process
+            .send(&HostMessage::Start {
+                execution_id: id,
+                request: request("return 6 * 7;"),
+            })
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut process))
+            .await
+            .unwrap()
+            .unwrap();
+        let GuestMessage::Step { execution_id, step } = frame;
+        assert_eq!(execution_id, id);
+        assert!(matches!(step.state, GuestState::Done { value } if value == 42));
+        process.stop().await;
+    }
+}

@@ -119,5 +119,43 @@ async fn dont_ask_answers_ask_tool_without_frontend_handler() {
         body.contains("decide yourself"),
         "无推荐项必须给英文兜底指令：{body}"
     );
+    use moc_core::session::entries::{AskSource, Entry, ToolEvidence};
+    let entries = crate::support::transcript_entries(&h, &id).await;
+    let records = entries
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Message {
+                evidence: Some(fact),
+                ..
+            } => match fact.as_ref() {
+                ToolEvidence::Ask(answers) => Some(answers),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(records[0].source, AskSource::Recommended);
+    assert_eq!(records[0].selected, ["乙"]);
+    assert_eq!(records[1].source, AskSource::Delegated);
+
+    // 强制重答不能再自动选中，也不能把不可用的错误文案当作回答。
+    let loaded = h
+        .client
+        .call::<moc_protocol::SessionReask>(moc_protocol::SessionReaskParams {
+            session_id: id.clone(),
+            tool_call_id: "ask_1".into(),
+            max_entries: None,
+            omit_auxiliary: false,
+            auto_retry: false,
+        })
+        .await
+        .unwrap();
+    assert!(crate::support::tool_result_texts(&loaded)[0].contains("E_ASK_UNAVAILABLE"));
+    let log = crate::support::transcript_entries(&h, &id).await;
+    assert!(log.iter().any(|entry| matches!(entry,
+        Entry::Message { evidence: Some(fact), .. } if matches!(fact.as_ref(),
+            ToolEvidence::Ask(records) if records.len() == 2 && records.iter().all(|r| r.source == AskSource::Unavailable && r.selected.is_empty())
+        )
+    )));
     h.close().await;
 }

@@ -41,7 +41,9 @@ pub(crate) struct SessionRuntime {
     pub jobs: Arc<JobManager>,
     /// 主对话独占的 Responses 连接；不同会话和子代理不能共享续接状态。
     pub responses: moc_llm::ResponsesSession,
+    pub image_limits: prompt::recovery::LearnedLimits,
     context_files: parking_lot::Mutex<Arc<runtime::ContextFilesCache>>,
+    pub plugin_prompt: parking_lot::Mutex<Option<prompt::prefix::PluginPrompt>>,
     pub reminders: tokio::sync::Mutex<crate::system_prompt::reminder::ReminderState>,
     pub loaded_skills: Arc<RwLock<crate::skills::LoadedSkills>>,
     pub steering: Mutex<management::Steering>,
@@ -57,6 +59,8 @@ pub(crate) struct SessionRuntime {
     /// 由 `session/goal` 的 create/resume 或 `create_goal`/`update_goal` 工具置位。
     /// armed 位与代际打包在同一个字，见 [`crate::goal::GoalArmed`]。
     pub goal_armed: crate::goal::GoalArmed,
+    /// 仅保留自动续跑的证据指纹，不参与续跑判定或持久化。
+    pub goal_progress: crate::goal::progress::Progress,
     /// 正在跑的 goal 目标 ID（覆盖 `/goal <objective>` 首轮与后续 `goal_round`）；
     /// `/goal pause` 用它识别该不该中止当前提示。
     pub goal_active_id: parking_lot::Mutex<Option<String>>,
@@ -80,6 +84,7 @@ pub(crate) mod interactions;
 pub(crate) mod operation;
 pub(crate) mod pause;
 mod plugin_support;
+pub(crate) mod queue;
 pub(crate) use plugin_support::emit_session_config_changed;
 pub(crate) use plugin_support::flush_plugin_notices;
 pub(crate) use plugin_support::plugin_context;
@@ -97,8 +102,11 @@ pub(crate) use errors::to_rpc;
 pub(crate) struct CoreInner {
     pub config: RwLock<Arc<ResolvedConfig>>,
     pub boot: CoreConfig,
+    pub injected_settings: Option<toml::Value>,
     pub config_write: Mutex<()>,
     pub config_epoch: tokio::sync::RwLock<()>,
+    /// 不跨 await；发布配置与实际创建受控进程时的共同提交点。
+    pub policy_epoch: RwLock<u64>,
     pub provider_gates: RwLock<HashMap<String, Arc<crate::concurrency::ProviderGate>>>,
     pub client: Client,
     model_observer: std::sync::OnceLock<observation::Observer>,
@@ -267,13 +275,13 @@ async fn usage_descendants(
             if orphans.contains(&child.info.id) || !seen.insert(child.info.id.clone()) {
                 continue;
             }
-            let source =
-                if child.info.agent_preset.as_deref() == Some(crate::agents::preset::SIDEKICK_PRESET)
-                {
-                    UsageSource::Sidekick
-                } else {
-                    UsageSource::Subagent
-                };
+            let source = if child.info.agent_preset.as_deref()
+                == Some(crate::agents::preset::SIDEKICK_PRESET)
+            {
+                UsageSource::Sidekick
+            } else {
+                UsageSource::Subagent
+            };
             queue.push_back(child.info.id.clone());
             found.push((source, child));
         }
@@ -289,6 +297,7 @@ mod git;
 pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
+pub(crate) mod permissions;
 mod plugin_api;
 mod resource_api;
 mod session_api;

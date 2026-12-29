@@ -46,7 +46,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useT } from "@/lib/i18n";
 import { useMobile } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
-import { expandTo, setFileRoot } from "@/store/files";
+import { revealInExplorer } from "@/store/files";
 import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
 import {
   openNewTerminalTab,
@@ -56,8 +56,6 @@ import {
   requestCloseTabsToRight,
   terminateTerminalTab,
 } from "@/store/panel-actions";
-import { useSessions } from "@/store/sessions";
-import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 
 const TAB_BASE =
@@ -211,22 +209,8 @@ function SortableTab({
     transition,
   };
 
-  const reveal = () => {
-    if (!meta.revealTarget) return;
-    const panel = usePanel.getState();
-    panel.setExplorer(sessionId, "files");
-    if (meta.revealTarget.kind === "fs") {
-      setFileRoot(sessionId, "workspace");
-      const cwd =
-        sessionId === "draft-session"
-          ? (useSessions.getState().draftSession?.cwd ?? "")
-          : (useTranscript.getState().bySession[sessionId]?.info.cwd ?? "");
-      expandTo(sessionId, { kind: "workspace", cwd }, meta.revealTarget.path);
-    } else {
-      setFileRoot(sessionId, "session");
-      expandTo(sessionId, { kind: "session", sessionId }, meta.revealTarget.uri);
-    }
-  };
+  // 等菜单释放焦点后再定位，避免焦点被还给原标签。
+  const revealAfterClose = useRef(false);
 
   const otherGroup: GroupId = groupId === "primary" ? "secondary" : "primary";
 
@@ -324,7 +308,15 @@ function SortableTab({
           </span>
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent className="w-48">
+      <ContextMenuContent
+        className="w-48"
+        onCloseAutoFocus={(event) => {
+          if (!revealAfterClose.current || !meta.revealTarget) return;
+          revealAfterClose.current = false;
+          event.preventDefault();
+          revealInExplorer(sessionId, meta.revealTarget);
+        }}
+      >
         {tab.preview && (
           <ContextMenuItem onSelect={() => usePanel.getState().promotePreview(sessionId, tab.key)}>
             {t("panel.keep_open")}
@@ -358,7 +350,13 @@ function SortableTab({
           </ContextMenuItem>
         )}
         {meta.revealTarget && (
-          <ContextMenuItem onSelect={reveal}>{t("panel.reveal_explorer")}</ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => {
+              revealAfterClose.current = true;
+            }}
+          >
+            {t("panel.reveal_explorer")}
+          </ContextMenuItem>
         )}
         {tab.ref.kind === "terminal" && (
           <>

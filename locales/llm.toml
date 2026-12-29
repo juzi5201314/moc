@@ -332,6 +332,9 @@ hint = { zh = "请检查代理转译配置和供应商文档。", en = "Check pr
 inference = { zh = "模型推理", en = "Model inference" }
 websocket = { zh = "Responses WebSocket", en = "Responses WebSocket" }
 video_upload = { zh = "视频上传", en = "Video upload" }
+video_read = { zh = "视频分析", en = "Video analysis" }
+video_read_empty = { zh = "视频分析没有返回可用的文本，请确认上游支持非流式 video_read。", en = "Video analysis returned no usable text. Check that the provider supports non-streaming video_read." }
+video_read_limit = { zh = "视频分析请求体超限，未发送（%{diagnostics}）。", en = "Video analysis request not sent: body size exceeds the limit (%{diagnostics})." }
 audio_upload = { zh = "音频上传", en = "Audio upload" }
 start_upload = { zh = "初始化媒体上传", en = "Start media upload" }
 finish_upload = { zh = "上传媒体内容", en = "Upload media content" }
@@ -453,6 +456,7 @@ gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en
 
 [llm.img]
 diag_body = { zh = "请求体 %{body}（上限 %{limit}）", en = "body %{body} (limit %{limit})" }
+limit_hint = { zh = "请减少图片或缩小尺寸。也可用 /shake media 从上下文移除已有媒体，再用 /retry 继续。", en = "Send fewer or smaller images, or run /shake media to remove existing media from context, then /retry." }
 diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
 diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
 diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }

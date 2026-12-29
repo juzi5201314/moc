@@ -1,6 +1,6 @@
 //! 内存中的日志顺序只保存共享展示记录与少量日志专属字段。
 //! 对外持久化仍使用 Entry；消息元数据不在两份大数组中重复存储。
-use super::entries::{Entry, PersistedContextAnchor, ToolRecovery, UserInput};
+use super::entries::{Entry, PersistedContextAnchor, ToolEvidence, ToolRecovery, UserInput};
 use moc_protocol::TranscriptEntry;
 use std::sync::Arc;
 
@@ -10,9 +10,11 @@ pub enum StoredEntry {
         parent_id: Option<String>,
         entry: Arc<TranscriptEntry>,
         user_input: Option<UserInput>,
+        turn: Option<Box<super::entries::TurnCommit>>,
         context_anchor: Option<Box<PersistedContextAnchor>>,
         // 只有少数中断结果携带等待目标，避免扩大每条常驻日志记录。
         recovery: Option<Box<ToolRecovery>>,
+        evidence: Option<Box<ToolEvidence>>,
     },
     Other(Box<Entry>),
 }
@@ -23,14 +25,18 @@ impl StoredEntry {
             Entry::Message {
                 parent_id,
                 user_input,
+                turn,
                 context_anchor,
                 recovery,
+                evidence,
                 ..
             } => Self::Message {
                 parent_id,
                 user_input,
+                turn,
                 context_anchor,
                 recovery: recovery.map(Box::new),
+                evidence,
                 entry: projected.expect("消息已有共享投影"),
             },
             other => Self::Other(Box::new(other)),
@@ -41,6 +47,16 @@ impl StoredEntry {
         match self {
             Self::Message { entry, .. } => &entry.id,
             Self::Other(entry) => entry.id(),
+        }
+    }
+
+    pub(crate) fn evidence(&self) -> Option<&ToolEvidence> {
+        match self {
+            Self::Message { evidence, .. } => evidence.as_deref(),
+            Self::Other(entry) => match entry.as_ref() {
+                Entry::ChildTool { evidence, .. } => evidence.as_deref(),
+                _ => None,
+            },
         }
     }
 
@@ -73,14 +89,22 @@ impl StoredEntry {
         }
     }
 
+    pub(crate) fn turn(&self) -> Option<&super::entries::TurnCommit> {
+        match self {
+            Self::Message { turn, .. } => turn.as_deref(),
+            Self::Other(_) => None,
+        }
+    }
     pub fn to_entry(&self) -> Entry {
         match self {
             Self::Message {
                 parent_id,
                 entry,
                 user_input,
+                turn,
                 context_anchor,
                 recovery,
+                evidence,
             } => Entry::Message {
                 id: entry.id.clone(),
                 parent_id: parent_id.clone(),
@@ -88,6 +112,7 @@ impl StoredEntry {
                 message: entry.message.clone(),
                 tool: entry.tool.clone(),
                 recovery: recovery.as_deref().cloned(),
+                evidence: evidence.clone(),
                 finish_reason: entry.finish_reason.clone(),
                 failure: entry.failure,
                 bash: entry.bash.clone(),
@@ -99,6 +124,7 @@ impl StoredEntry {
                 swarm_wake: entry.swarm_wake.clone(),
                 response: entry.response.clone(),
                 user_input: user_input.clone(),
+                turn: turn.clone(),
                 context_anchor: context_anchor.clone(),
             },
             Self::Other(entry) => (**entry).clone(),

@@ -124,6 +124,7 @@ pub struct ModelRoles {
     pub plan_reviewer: String,
     pub explore: String,
     pub title: String,
+    pub title_fallback_to_main: bool,
     pub browser: String,
     pub image_gen: String,
 }
@@ -134,6 +135,7 @@ impl Default for ModelRoles {
             explore: ROLE_INHERIT.into(),
             plan_reviewer: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
+            title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
         }
@@ -430,7 +432,7 @@ pub struct ResolvedModel {
     pub max_output_tokens: u32,
     /// 解析后的模型 thinking level。
     pub thinking_level: ThinkingLevel,
-    /// 模型允许选择的 thinking level；`off` 始终可用于显式关闭推理。
+    /// 模型允许选择的全部思考等级。
     pub thinking_levels: Vec<ThinkingLevel>,
     /// 每百万 token 定价覆写（美元）；`None` 表示未手动覆盖。
     pub pricing: Option<ModelPricingOverride>,
@@ -620,12 +622,10 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
-            if let Some(levels) = &model.thinking_levels
-                && (levels.is_empty() || levels.contains(&ThinkingLevel::Off))
-            {
+            if model.thinking_levels.as_ref().is_some_and(Vec::is_empty) {
                 return Err(CoreError::Config(
                     t!(
-                        "core.err.model_thinking_non_off",
+                        "core.err.model_thinking_empty",
                         provider = id,
                         model = model_id
                     )
@@ -652,7 +652,6 @@ impl ResolvedProvider {
             if model.reasoning
                 && let Some(level) =
                     super::parameters::default_effort(api.protocol(), &body, &model.compat.thinking)
-                && level != ThinkingLevel::Off
                 && !effective_thinking_levels(model).contains(&level)
             {
                 return Err(CoreError::Config(
@@ -729,7 +728,8 @@ impl ResolvedProvider {
                 .entry("prompt_cache_retention".to_owned())
                 .or_insert_with(|| serde_json::json!("24h"));
         }
-        let thinking_levels = effective_thinking_levels(model);
+        let thinking_levels = effective_thinking_levels(model).to_vec();
+        debug_assert!(!thinking_levels.is_empty(), "配置校验要求至少一个思考等级");
         if cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
             for name in [
                 "prompt_cache_key",
@@ -748,12 +748,7 @@ impl ResolvedProvider {
                 &extra_body,
                 &model.compat.thinking,
             )
-            .unwrap_or_else(|| {
-                thinking_levels
-                    .first()
-                    .cloned()
-                    .unwrap_or(ThinkingLevel::Off)
-            })
+            .unwrap_or_else(|| thinking_levels[0].clone())
         });
         if self.api.protocol() == Protocol::AnthropicMessages
             && level != ThinkingLevel::Off
@@ -870,24 +865,16 @@ impl ResolvedProvider {
         }
     }
 }
-fn default_thinking_levels() -> Vec<ThinkingLevel> {
-    vec![
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-        ThinkingLevel::Xhigh,
-        ThinkingLevel::Max,
-    ]
-}
 
-fn effective_thinking_levels(model: &ModelDocument) -> Vec<ThinkingLevel> {
-    if !model.reasoning {
-        return Vec::new();
+fn effective_thinking_levels(model: &ModelDocument) -> &[ThinkingLevel] {
+    if !model.reasoning || model.image_gen {
+        // 非推理模型的规范选择串以 :off 结尾，请求不注入思考参数。
+        return &[ThinkingLevel::Off];
     }
     model
         .thinking_levels
-        .clone()
-        .unwrap_or_else(default_thinking_levels)
+        .as_deref()
+        .unwrap_or(ThinkingLevel::DEFAULTS)
 }
 
 #[derive(Debug, Clone)]
@@ -999,14 +986,11 @@ pub(super) fn resolve_one(
             t!("core.err.model_is_image_gen", selector = selector).into_owned(),
         ));
     }
-    let resolved = provider.resolve_model(
-        provider_id,
-        model_id,
-        model,
-        explicit_level.or(fallback_level),
-    );
+    let level = explicit_level.or_else(|| {
+        fallback_level.filter(|level| effective_thinking_levels(model).contains(level))
+    });
+    let resolved = provider.resolve_model(provider_id, model_id, model, level);
     if (model.reasoning || resolved.thinking_level == ThinkingLevel::Persistent)
-        && resolved.thinking_level != ThinkingLevel::Off
         && !resolved.thinking_levels.contains(&resolved.thinking_level)
     {
         return Err(CoreError::Config(
@@ -1281,8 +1265,7 @@ pub(super) fn validate_models(
     Ok(())
 }
 
-/// 解析会话标题生成模型：`local` 返回 `None`；`inherit` 继承主会话模型（Fusion 取 lead）
-/// 并强制关闭思考；显式模型未带 `:level` 时同样关闭思考，显式带 `:level` 时尊重该等级。
+/// 标题继承主模型（Fusion 取 Lead）。未指定等级时优先选 off，不支持时使用模型默认等级。
 pub(super) fn resolve_title_model(
     providers: &BTreeMap<String, ResolvedProvider>,
     fusion: &FusionDefaults,
@@ -1292,12 +1275,13 @@ pub(super) fn resolve_title_model(
     if role == ROLE_LOCAL {
         return Ok(None);
     }
-    if role == ROLE_INHERIT {
-        let base = resolve_selector(providers, fusion, session_selector)?;
-        return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
-    }
-    if is_fusion_selector(role) {
-        let base = resolve_selector(providers, fusion, role)?;
+    if role == ROLE_INHERIT || is_fusion_selector(role) {
+        let selector = if role == ROLE_INHERIT {
+            session_selector
+        } else {
+            role
+        };
+        let base = resolve_selector(providers, fusion, selector)?;
         return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
     }
     resolve_one(providers, role, Some(ThinkingLevel::Off)).map(Some)

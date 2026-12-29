@@ -1,9 +1,48 @@
 //! 主请求恢复只处理尚未接受的响应。建流后的增量都是预览，首 token 不是提交点。
 use super::MAX_THINKING_REDIRECTS;
+use super::attempt::Attempts;
 use crate::session::entries::FailurePhase;
-use moc_llm::retry::RetryBudget;
 use moc_llm::{ApiErrorKind, LlmError, LoopChannel, LoopViolation, RetryPolicy};
+use moc_llm::{ImageLimits, LlmConfig};
 use std::time::Duration;
+
+/// 仅记住本会话最后一次成功降档的模型；切换供应商、端点或协议不能复用。
+#[derive(Default)]
+pub(crate) struct LearnedLimits(parking_lot::Mutex<Option<ModelLimits>>);
+
+struct ModelLimits {
+    provider: String,
+    endpoint: String,
+    model: String,
+    protocol: moc_llm::Protocol,
+    limits: ImageLimits,
+}
+
+impl LearnedLimits {
+    pub(crate) fn get(&self, cfg: &LlmConfig) -> ImageLimits {
+        self.0
+            .lock()
+            .as_ref()
+            .filter(|saved| {
+                saved.provider == cfg.provider_id
+                    && saved.endpoint == cfg.base_url
+                    && saved.model == cfg.model
+                    && saved.protocol == cfg.protocol
+            })
+            .map(|saved| saved.limits)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn remember(&self, cfg: &LlmConfig, limits: ImageLimits) {
+        *self.0.lock() = Some(ModelLimits {
+            provider: cfg.provider_id.clone(),
+            endpoint: cfg.base_url.clone(),
+            model: cfg.model.clone(),
+            protocol: cfg.protocol,
+            limits: limits.reusable(),
+        });
+    }
+}
 
 pub(super) enum Action {
     Cancel,
@@ -11,21 +50,26 @@ pub(super) enum Action {
     Fail(LlmError),
     Backoff { delay: Duration, reason: String },
     Compact(LlmError),
+    ReduceImages(ImageLimits),
     StripReasoning(LlmError),
     Redirect(LoopViolation),
 }
 
-/// 这两项按轮计数，不随 HTTP / 流错误切换或输入重建重置。思考纠偏仍按整次提示计数。
+/// 恢复预算按轮计数，不随 HTTP / 流错误切换或输入重建重置。思考纠偏仍按整次提示计数。
 pub(super) struct Recovery {
     pub compactions_left: u8,
     pub can_strip: bool,
+    pub image_retries: u8,
+    pub image_limits: ImageLimits,
 }
 
 impl Recovery {
-    pub(super) fn new(compaction_enabled: bool) -> Self {
+    pub(super) fn new(compaction_enabled: bool, image_limits: ImageLimits) -> Self {
         Self {
             compactions_left: if compaction_enabled { 2 } else { 0 },
             can_strip: true,
+            image_retries: 0,
+            image_limits,
         }
     }
 
@@ -33,7 +77,7 @@ impl Recovery {
         &self,
         phase: FailurePhase,
         error: LlmError,
-        retry: &RetryBudget,
+        attempts: &Attempts,
         policy: &RetryPolicy,
         thinking_redirects: usize,
         cancelled: bool,
@@ -58,6 +102,15 @@ impl Recovery {
                 Action::Stop(violation)
             };
         }
+        if phase != FailurePhase::Preparation
+            && self.image_retries < 3
+            && let Some(limits) = self.image_limits.reduced(&error, attempts.images)
+        {
+            return Action::ReduceImages(limits);
+        }
+        if error.is_image_limit() {
+            return Action::Fail(error);
+        }
         if error.is_capacity_error() {
             return if self.compactions_left > 0 {
                 Action::Compact(error)
@@ -80,7 +133,7 @@ impl Recovery {
             };
         }
         let reason = error.retry_summary();
-        match retry.next_delay(policy, error) {
+        match attempts.retry.next_delay(policy, error) {
             Ok(delay) => Action::Backoff { delay, reason },
             Err(error) => Action::Fail(error),
         }

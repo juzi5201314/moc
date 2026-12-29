@@ -26,6 +26,8 @@ pub(in crate::session) struct CachedListing {
     pub suspend_reason: Option<SuspendReasonKind>,
     #[serde(default)]
     pub has_message: bool,
+    #[serde(default)]
+    pub pending_delivery: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired_actor: bool,
     #[serde(default, skip_serializing_if = "SessionUsageSnapshot::is_empty")]
@@ -37,6 +39,12 @@ pub(in crate::session) struct CachedListing {
     pub agent_message: Option<Option<log::LinePosition>>,
 }
 
+#[derive(serde::Deserialize)]
+struct DeliveryMeta {
+    kind: String,
+    route: Option<crate::session::entries::DeliveryRoute>,
+}
+
 pub(super) fn read_session_info_sync(
     path: &Path,
 ) -> Result<Option<(CachedListing, bool)>, CoreError> {
@@ -46,6 +54,7 @@ pub(super) fn read_session_info_sync(
         header_seen: false,
         skip: false,
         has_message: false,
+        deliveries: Default::default(),
         retired_actor: false,
         last_finish_reason: None,
         last_finish_at_ms: None,
@@ -61,21 +70,26 @@ pub(super) fn read_session_info_sync(
     };
     log::visit_lines(path, Policy::SkipFrame, &mut listing)?;
     Ok(listing.info.map(|info| {
-        let swarm = listing.active_swarm.and_then(|(swarm_id, revision, mut status)| {
-            if status.phase == SwarmPhase::Running
-                && !status.paused
-                && status.pulse.workers.is_none()
-                && status.pulse.members > 1
-                && status.pulse.working == 0
-                && status.pulse.queued == 0
-                && status.pulse.interrupted == 0
-            {
-                let sidecar = path.parent().unwrap_or_else(|| Path::new(".")).join(&info.id);
-                status.pulse.workers =
-                    crate::swarm::cold_active_workers(&sidecar, &swarm_id, revision);
-            }
-            crate::service::events::normalize_swarm_status(status)
-        });
+        let swarm = listing
+            .active_swarm
+            .and_then(|(swarm_id, revision, mut status)| {
+                if status.phase == SwarmPhase::Running
+                    && !status.paused
+                    && status.pulse.workers.is_none()
+                    && status.pulse.members > 1
+                    && status.pulse.working == 0
+                    && status.pulse.queued == 0
+                    && status.pulse.interrupted == 0
+                {
+                    let sidecar = path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(&info.id);
+                    status.pulse.workers =
+                        crate::swarm::cold_active_workers(&sidecar, &swarm_id, revision);
+                }
+                crate::service::events::normalize_swarm_status(status)
+            });
         (
             CachedListing {
                 info,
@@ -83,6 +97,7 @@ pub(super) fn read_session_info_sync(
                 last_finish_at_ms: listing.last_finish_at_ms,
                 suspend_reason: listing.suspend_reason,
                 has_message: listing.has_message,
+                pending_delivery: !listing.deliveries.is_empty(),
                 retired_actor: listing.retired_actor,
                 usage: listing.usage,
                 swarm,
@@ -96,6 +111,12 @@ pub(super) fn read_session_info_sync(
 /// 忽略大消息字段，不构造正文、工具参数或思维链的对象树。
 #[derive(serde::Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    turn: Option<DeliveryMeta>,
+    #[serde(default)]
+    candidate: Option<String>,
+    #[serde(default)]
+    acknowledged: bool,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -183,6 +204,7 @@ struct SwarmSummaryMeta {
 /// 帧大小与消息数量无关：每个字段只保留本帧最后一次变化，不复制已提交的 SessionInfo。
 #[derive(Default)]
 struct Pending {
+    deliveries: Vec<(String, Option<crate::session::entries::DeliveryRoute>, bool)>,
     header_seen: bool,
     header: Option<SessionInfo>,
     header_id: Option<String>,
@@ -219,6 +241,7 @@ struct Pending {
 }
 
 struct Listing<'path> {
+    deliveries: std::collections::HashMap<String, crate::session::entries::DeliveryRoute>,
     path: &'path Path,
     info: Option<SessionInfo>,
     header_seen: bool,
@@ -279,6 +302,25 @@ impl LineVisitor for Listing<'_> {
                 return Ok(());
             }
         };
+        let candidate = metadata
+            .turn
+            .as_ref()
+            .filter(|turn| turn.kind == "candidate");
+        if let Some(route) = candidate.and_then(|turn| turn.route)
+            && let Some(id) = &metadata.id
+        {
+            self.pending
+                .deliveries
+                .push((id.clone(), Some(route), false));
+        } else if let Some(id) = metadata.candidate {
+            self.pending
+                .deliveries
+                .push((id, None, metadata.acknowledged));
+            if !metadata.acknowledged {
+                self.pending.last_finish_reason = Some(Some(FinishReason::Stop));
+                self.pending.last_finish_at_ms = Some(Some(metadata.at_ms));
+            }
+        }
         if self.strict_chain_ok && !self.pending.chain_broken {
             let expected_parent = self
                 .pending
@@ -408,12 +450,9 @@ impl LineVisitor for Listing<'_> {
                         self.pending.last_finish_reason = Some(None);
                         self.pending.last_finish_at_ms = Some(None);
                         self.pending.suspend_reason = Some(None);
-                    } else if metadata.job_notice.is_some() {
-                        self.pending.last_finish_reason = Some(None);
-                        self.pending.last_finish_at_ms = Some(None);
-                        self.pending.suspend_reason = Some(None);
-                    } else if message.role == moc_llm::Role::Tool
-                        && metadata.finish_reason != Some(FinishReason::Stop)
+                    } else if metadata.job_notice.is_some()
+                        || (message.role == moc_llm::Role::Tool
+                            && metadata.finish_reason != Some(FinishReason::Stop))
                     {
                         self.pending.last_finish_reason = Some(None);
                         self.pending.last_finish_at_ms = Some(None);
@@ -429,6 +468,10 @@ impl LineVisitor for Listing<'_> {
                         self.pending.last_finish_reason = Some(Some(reason));
                         self.pending.last_finish_at_ms = Some(Some(metadata.at_ms));
                     }
+                }
+                if candidate.is_some() {
+                    self.pending.last_finish_reason = Some(None);
+                    self.pending.last_finish_at_ms = Some(None);
                 }
             }
             "usage" => {
@@ -534,6 +577,15 @@ impl LineVisitor for Listing<'_> {
             }
         }
         self.has_message |= pending.has_message;
+        for (id, route, ack) in pending.deliveries {
+            if let Some(route) = route {
+                self.deliveries.insert(id, route);
+            } else if ack
+                || self.deliveries.get(&id) == Some(&crate::session::entries::DeliveryRoute::Local)
+            {
+                self.deliveries.remove(&id);
+            }
+        }
         let Some(info) = self.info.as_mut() else {
             return;
         };

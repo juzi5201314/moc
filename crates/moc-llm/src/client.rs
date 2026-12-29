@@ -36,6 +36,19 @@ pub struct Client {
 /// 预处理完成的流式请求，可跨单次重试安全复用，避免重复压缩图片与编码 JSON。
 pub struct PreparedStream {
     prepared: crate::images::PreparedRequest,
+    video_reads: Vec<crate::media::VideoReadUsage>,
+}
+
+impl PreparedStream {
+    /// 仅持有计数，流式预览释放请求体后仍可据此恢复。
+    pub fn diagnostics(&self) -> crate::RequestDiagnostics {
+        self.prepared.diagnostics
+    }
+
+    /// 本次准备期间实际发出的独立视频分析请求，不含复用的结果。
+    pub fn video_reads(&self) -> &[crate::media::VideoReadUsage] {
+        &self.video_reads
+    }
 }
 
 #[derive(Debug)]
@@ -107,8 +120,25 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<ChatResponse, LlmError> {
-        let prepared = self.prepare(cfg, req, false).await?;
-        let encoded = &prepared.encoded;
+        let (prepared, _) = self.prepare(cfg, req, false).await?;
+        self.complete_encoded(
+            cfg,
+            req,
+            &prepared.encoded,
+            prepared.diagnostics,
+            RequestStage::Inference,
+        )
+        .await
+    }
+
+    pub(crate) async fn complete_encoded(
+        &self,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+        encoded: &EncodedRequest,
+        diagnostics: crate::RequestDiagnostics,
+        stage: RequestStage,
+    ) -> Result<ChatResponse, LlmError> {
         let started = Instant::now();
         let guard = req.options.stream_guard;
         let deadline_secs = req.options.connect_deadline_secs;
@@ -118,11 +148,9 @@ impl Client {
                 cfg,
                 &mut RetryBudget::default(),
                 || async {
-                    let response = self
-                        .execute(cfg, encoded, None, prepared.diagnostics)
-                        .await?;
+                    let response = self.execute(cfg, encoded, None, stage, diagnostics).await?;
                     let headers = response.headers().clone();
-                    let context = RequestStage::Inference.context(cfg, response.url());
+                    let context = stage.context(cfg, response.url());
                     let body = read_body(response)
                         .await
                         .map_err(|e| e.with_context(context.clone()))?;
@@ -136,10 +164,10 @@ impl Client {
         )
         .await
         .map_err(|_| {
-            deadline_error("nonstream", deadline_secs).with_inference_url(cfg, &encoded.url)
+            deadline_error("nonstream", deadline_secs).with_request_url(stage, cfg, &encoded.url)
         })
         .and_then(|result| result)
-        .map_err(|error| diagnose(error, prepared.diagnostics, started))
+        .map_err(|error| diagnose(error, diagnostics, started))
     }
 
     /// 流式请求。
@@ -167,8 +195,11 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<PreparedStream, LlmError> {
-        let prepared = self.prepare(cfg, req, true).await?;
-        Ok(PreparedStream { prepared })
+        let (prepared, video_reads) = self.prepare(cfg, req, true).await?;
+        Ok(PreparedStream {
+            prepared,
+            video_reads,
+        })
     }
 
     /// 发起单次流式尝试（不做自动退避重试），以便调用方在释放并发许可后再按全局策略等待。
@@ -222,7 +253,13 @@ impl Client {
             turn.disable_websocket();
         }
         let response = self
-            .execute(cfg, &prepared.encoded, Some(turn), prepared.diagnostics)
+            .execute(
+                cfg,
+                &prepared.encoded,
+                Some(turn),
+                RequestStage::Inference,
+                prepared.diagnostics,
+            )
             .await?;
         let headers = response.headers().clone();
         let context = RequestStage::Inference.context(cfg, response.url());
@@ -260,7 +297,7 @@ impl Client {
         F: FnMut(u32, Duration, LlmError) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let prepared = self.prepare(cfg, req, true).await?;
+        let (prepared, _) = self.prepare(cfg, req, true).await?;
         let turn = ResponsesTurn::default();
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
@@ -334,9 +371,15 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         stream: bool,
-    ) -> Result<crate::images::PreparedRequest, LlmError> {
-        let media = self.inner.media.prepare(self, cfg, req).await?;
-        let req = req.clone();
+    ) -> Result<
+        (
+            crate::images::PreparedRequest,
+            Vec<crate::media::VideoReadUsage>,
+        ),
+        LlmError,
+    > {
+        let mut req = req.clone();
+        let media = self.inner.media.prepare(self, cfg, &mut req).await?;
         let permit = Arc::clone(&self.inner.image_workers)
             .acquire_owned()
             .await
@@ -347,7 +390,8 @@ impl Client {
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
-            crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)
+            let prepared = crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)?;
+            Ok((prepared, media.video_reads))
         })
         .await
         .map_err(|error| {
@@ -437,6 +481,7 @@ impl Client {
         cfg: &LlmConfig,
         encoded: &EncodedRequest,
         turn: Option<&ResponsesTurn>,
+        stage: RequestStage,
         mut diagnostics: crate::RequestDiagnostics,
     ) -> Result<reqwest::Response, LlmError> {
         let stream = turn.is_some();
@@ -463,7 +508,7 @@ impl Client {
         }
 
         tracing::debug!(
-            url = ?reqwest::Url::parse(&encoded.url).ok().map(|url|RequestStage::Inference.endpoint(&url)),
+            url = ?reqwest::Url::parse(&encoded.url).ok().map(|url| stage.endpoint(&url)),
             protocol = ?cfg.protocol,
             model = %cfg.model,
             stream,
@@ -490,10 +535,10 @@ impl Client {
             }
             None => builder.send().await,
         }
-        .map_err(|e| LlmError::Transport(RequestStage::Inference.transport(cfg, e)))?;
+        .map_err(|e| LlmError::Transport(stage.transport(cfg, e)))?;
         let status = response.status();
         if !status.is_success() {
-            let mut error = RequestStage::Inference.http_error(cfg, response).await;
+            let mut error = stage.http_error(cfg, response).await;
             tracing::warn!(
                 status = status.as_u16(),
                 body_bytes = error.raw_body.len(),

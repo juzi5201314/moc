@@ -25,7 +25,7 @@ import { nextCopyId } from "@/lib/provider-presets";
 import { getPath, setPath } from "@/lib/settings-doc";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
 import { FieldRow, fieldValues, SettingRow } from "./field";
-import { KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
+import { RequestParamsEditor } from "./provider-widgets";
 import {
   InlineEditableTitle,
   SegmentedControl,
@@ -130,7 +130,6 @@ export function ModelEditor({
     compatCount,
     paramFields,
     rawParamFields,
-    headersField,
   } = useMemo(() => {
     const byKey = new Map<string, ConfigField>();
     const knownGeneral = new Set([
@@ -152,7 +151,6 @@ export function ModelEditor({
     const reasoningCompat: ConfigField[] = [];
     const params: ConfigField[] = [];
     const rawParams: ConfigField[] = [];
-    let headers: ConfigField | undefined;
 
     for (const field of allFields) {
       const sub = field.path.slice(prefixLen);
@@ -160,10 +158,7 @@ export function ModelEditor({
       if (["max_concurrency", "timeout_secs", "cache", "retry"].includes(sub[0])) {
         runtime.push(field);
       } else if (sub[0] === "compat") {
-        if (sub.length === 2 && sub[1] === "headers") {
-          headers = field;
-          rawParams.push(field);
-        } else if (sub.length === 2 && sub[1] === "extra_body") {
+        if (sub.length === 2 && (sub[1] === "headers" || sub[1] === "extra_body")) {
           rawParams.push(field);
         } else if (sub.length > 2 && (sub[1] === "extra_body" || sub[1] === "headers")) {
           params.push(field);
@@ -199,7 +194,6 @@ export function ModelEditor({
       compatCount: requestCompat.length + toolCompat.length + reasoningCompat.length,
       paramFields: params,
       rawParamFields: rawParams,
-      headersField: headers,
     };
   }, [allFields, prefixLen, t]);
 
@@ -537,26 +531,14 @@ export function ModelEditor({
         )}
 
         {activeTab === "params" && (
-          <div className="space-y-6">
-            {headersField && (
-              <section className="space-y-1.5">
-                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
-                <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
-                  <KeyValueEditor
-                    path={headersField.path}
-                    explicit={getPath(doc.document, headersField.path)}
-                    fallback={getPath(doc.inherited, headersField.path)}
-                  />
-                </div>
-              </section>
+          <RequestParamsEditor
+            fields={paramFields}
+            rawFields={rawParamFields}
+            doc={doc}
+            renderField={(field, paramDefault) => (
+              <FieldRow field={field} doc={doc} paramDefault={paramDefault} />
             )}
-            <RequestParamsEditor
-              fields={paramFields}
-              rawFields={rawParamFields}
-              doc={doc}
-              renderField={(field) => <FieldRow field={field} doc={doc} />}
-            />
-          </div>
+          />
         )}
       </div>
     </DrillView>

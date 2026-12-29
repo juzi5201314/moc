@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use moc_protocol::methods::{SwarmPhase, SwarmPulse, SwarmStatus};
 
@@ -140,6 +139,7 @@ impl Tx {
         }
         if resume {
             self.restore(Some(&selected)).await?;
+            self.recovery_origin = crate::service::operation::Recovery::manual();
             self.rearm(caps);
         }
         Ok(())
@@ -170,7 +170,7 @@ impl Tx {
                 continue;
             }
             if let Some(id) = m.session_id.as_ref()
-                && (self.store.running.contains(id) || self.store.recovering.remove(id))
+                && (self.store.running.contains(id) || self.store.recovering.contains(id))
             {
                 running_ids.push(id.clone());
             }
@@ -225,8 +225,7 @@ impl Tx {
             if self.store.running.contains(id) {
                 return Err(stale());
             }
-            self.store.recovering.remove(id);
-            self.inner.supervisor.remove(id);
+            self.recovered_ids.push(id.to_owned());
             let record = self.inner.sessions.get(id).await?;
             let state = record.state.lock().await;
             // 不能让先前回合在途时收到的点名覆盖重试。保留已投递标记到成功收尾，
@@ -364,6 +363,7 @@ pub(crate) async fn resume(
     inner: &Arc<CoreInner>,
     root: &str,
     caps: &ClientCapabilitySnapshot,
+    origin: &crate::service::operation::Recovery,
 ) -> Result<SwarmResume, CoreError> {
     if !supported(&caps.frontend) {
         return Ok(SwarmResume::default());
@@ -387,18 +387,11 @@ pub(crate) async fn resume(
         return Ok(SwarmResume::default());
     }
     tx.rearm(caps.clone());
+    tx.recovery_origin = origin.for_children(false);
     tx.state.view.summary.version += 1;
     tx.commit().await?;
     Ok(SwarmResume {
         resumed: true,
         agents: count,
     })
-}
-
-pub(super) fn pace(inner: &CoreInner, scopes: HashSet<crate::concurrency::RateKey>) {
-    for key in scopes {
-        let gate = inner.provider_gate(&key.provider_id);
-        gate.clear_recovery_block(&key.scope);
-        gate.enable_burst_pacing(&key.scope, Duration::from_secs(10));
-    }
 }

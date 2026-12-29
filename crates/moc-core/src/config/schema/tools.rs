@@ -282,6 +282,7 @@ pub struct GrepConfig {
     pub context_before: usize,
     pub context_after: usize,
     pub max_file_bytes: u64,
+    pub max_single_file_bytes: u64,
     pub timeout_ms: u64,
     pub max_candidate_files: usize,
 }
@@ -297,6 +298,7 @@ impl Default for GrepConfig {
             context_before: 0,
             context_after: 0,
             max_file_bytes: 4_194_304,
+            max_single_file_bytes: 64 * 1024 * 1024,
             timeout_ms: 30_000,
             max_candidate_files: 20_000,
         }

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// 命令、树搜索和派生资源的输出可能来自多个路径。仅检查 cwd 或搜索根不能证明
 /// 原先可见的子项仍可读，所以一并核对当时的有效读取范围（包括一次性放行）。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadScope {
     mode: SessionPermission,
@@ -18,20 +18,34 @@ struct ReadScope {
     roots: Vec<PathBuf>,
     allowed_dirs: Vec<String>,
     denied: Vec<PathBuf>,
+    #[serde(default)]
+    shell: bool,
+    #[serde(default)]
+    identities: Vec<crate::sandbox::Directory>,
 }
 
 impl ReadScope {
-    fn capture(policy: SandboxPolicy) -> Self {
+    fn capture(policy: SandboxPolicy, shell: bool) -> Self {
+        let mut roots = policy
+            .roots(shell)
+            .into_iter()
+            .map(|r| r.path.to_owned())
+            .collect::<Vec<_>>();
+        if !shell {
+            roots.extend(policy.grant_read.iter().chain(&policy.grant_write).cloned());
+        }
+        let identities = policy
+            .remembered
+            .iter()
+            .chain(policy.shell.iter().filter(|_| shell).map(|g| &g.directory))
+            .cloned()
+            .collect();
         Self {
             mode: policy.mode,
             workspace: policy.workspace,
-            roots: policy
-                .extra_read
-                .into_iter()
-                .chain(policy.extra_write)
-                .chain(policy.grant_read)
-                .chain(policy.grant_write)
-                .collect(),
+            roots,
+            shell,
+            identities,
             allowed_dirs: policy
                 .allowed_dirs
                 .iter()
@@ -42,16 +56,16 @@ impl ReadScope {
     }
 
     fn still_readable(&self, current: &SandboxPolicy) -> bool {
-        self.mode.width() <= current.mode.width()
+        current.mode.covers(self.mode)
             && self.workspace == current.workspace
+            && self.identities.iter().all(|identity| identity.active())
             && current
                 .deny_read
                 .iter()
                 .all(|path| self.denied.contains(path))
-            && self
-                .roots
-                .iter()
-                .all(|path| current.check(path, Access::Read) == Decision::Allow)
+            && self.roots.iter().all(|path| {
+                current.path_decision(path, Access::Read, self.shell) == Decision::Allow
+            })
             && self
                 .allowed_dirs
                 .iter()
@@ -59,8 +73,19 @@ impl ReadScope {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn replay_does_not_cross_incomparable_sandboxes() {
+    let mut policy = SandboxPolicy::full(PathBuf::from("/work"));
+    policy.mode = SessionPermission::Workspace;
+    let scope = ReadScope::capture(policy.clone(), true);
+    policy.mode = SessionPermission::Landlock;
+    assert!(!scope.still_readable(&policy));
+    assert!(ReadScope::capture(policy.clone(), true).still_readable(&policy));
+}
+
 /// 只在转发或改参时另存实际调用；记录不是授权，不能装回当前会话。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplayAccess {
     effective: Option<(String, Value)>,
@@ -84,7 +109,7 @@ impl ReplayAccess {
             })
             .flatten();
         let scope = (file.is_none() && !ctx.permission.is_unsandboxed())
-            .then(|| ReadScope::capture(ctx.sandbox_policy()));
+            .then(|| ReadScope::capture(ctx.sandbox_policy(), name == "bash"));
         Self {
             effective,
             file,
@@ -120,9 +145,13 @@ pub(super) async fn permits(
     }
     let mut active = ctx.clone();
     active.nested = true;
-    active.permission = active.permission_epoch.mode;
+    if !active.permission_epoch.mode.covers(active.permission) {
+        active.permission = active.permission_epoch.mode;
+    }
     active.call_grants = Default::default();
-    active.config = active.live_config();
+    let Ok(active) = active.checked() else {
+        return false;
+    };
     if active.permission_epoch.changed.is_cancelled()
         || !permits_replay(&active, name, arguments).await
     {

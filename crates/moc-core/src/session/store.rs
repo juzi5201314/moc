@@ -327,7 +327,8 @@ impl ListingCacheWriter {
 
             let path = self.path.clone();
             let saved =
-                moc_shared::task::spawn_blocking(move || write_listing_cache(&path, &snapshot)).await;
+                moc_shared::task::spawn_blocking(move || write_listing_cache(&path, &snapshot))
+                    .await;
 
             #[cfg(test)]
             self.test_hooks
@@ -452,6 +453,7 @@ pub struct PersistedSessionSummary {
     pub last_finish_at_ms: Option<u64>,
     pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     pub has_message: bool,
+    pub pending_delivery: bool,
     pub retired_actor: bool,
     pub usage: super::state::SessionUsageSnapshot,
     pub swarm: Option<moc_protocol::methods::SessionSwarmStatus>,
@@ -802,6 +804,23 @@ impl SessionStore {
         })
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?
+    }
+
+    /// 权限预览只回放会话摘要，不准备全文、索引、锁或可写副本。
+    pub(super) async fn permission_info(
+        &self,
+        paths: &SessionPaths,
+    ) -> Result<moc_protocol::SessionInfo, CoreError> {
+        let path = paths.transcript.clone();
+        moc_shared::task::spawn_blocking(move || {
+            read_session_info_sync(&path)?
+                .map(|(listing, _)| listing.info)
+                .ok_or_else(|| {
+                    CoreError::Session(moc_i18n::t!("core.err.session_id_mismatch").into_owned())
+                })
+        })
+        .await
+        .map_err(|e| CoreError::Session(e.to_string()))?
     }
 
     pub async fn read_state(
@@ -1304,6 +1323,7 @@ fn summaries_for_unlocked_sync(
                 last_finish_at_ms: item.last_finish_at_ms,
                 suspend_reason: item.suspend_reason,
                 has_message: item.has_message,
+                pending_delivery: item.pending_delivery,
                 retired_actor: item.retired_actor,
                 usage: item.usage,
                 swarm: item.swarm,

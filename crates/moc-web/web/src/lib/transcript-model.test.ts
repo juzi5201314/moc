@@ -1865,6 +1865,42 @@ describe("本地 Note", () => {
     open,
   });
 
+  it("最终正文只随 prompt_finished 到达时不能拼回便签上方的进度正文", () => {
+    const view = createView(INFO);
+    appendLocalUser(view, "检查", []);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "progress",
+      delta: { type: "text", delta: "先检查" },
+    });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "thinking",
+      delta: { type: "reasoning", delta: "核实" },
+    });
+    view.blocks.push(note("n", 1));
+    applyUpdate(view, {
+      type: "prompt_finished",
+      prompt_id: "p",
+      message: {
+        role: "Assistant",
+        content: [{ Text: "先检查" }, { Reasoning: { Text: { text: "核实" } } }, { Text: "完成" }],
+      },
+      finish_reason: "Stop",
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    expect(view.blocks.map((block) => (block.kind === "text" ? block.text : block.kind))).toEqual([
+      "user",
+      "先检查",
+      "reasoning",
+      "note",
+      "完成",
+      "footer",
+    ]);
+  });
   it("新用户消息收起此前未手动切换的 Note，快照重载按稳定身份放回原位且不依赖时钟", () => {
     const view = createView(INFO);
     view.blocks.push(note("n-kept", 1, true), note("n-old", 2));
@@ -2094,6 +2130,29 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
   ).toMatchObject({
     compaction: { phase: "done", durationMs: undefined },
   });
+});
+
+it("手动压缩快照与开始事件共用占位，操作取消或重同步时不残留进行中提示", () => {
+  const view = createView(INFO);
+  hydrateLiveOperation(view, {
+    operation_id: "op",
+    kind: "compact",
+    phase: "compacting",
+    compacting: true,
+    started_at_ms: 1,
+  });
+  const id = view.compactingId;
+  applyUpdate(view, { type: "context_compaction_started" });
+  expect(view.blocks).toMatchObject([{ id, compaction: { phase: "running" } }]);
+  applyUpdate(view, {
+    type: "operation_finished",
+    outcome: { operation_id: "op", kind: "compact", phase: "cancelled", finished_at_ms: 2 },
+  });
+  expect(view.compactingId).toBeNull();
+  expect(view.blocks).toEqual([]);
+  applyUpdate(view, { type: "context_compaction_started" });
+  hydrateLiveOperation(view, null);
+  expect(view.blocks).toEqual([]);
 });
 
 it("会话私有工件改动不进入 view.diffs 与 historyDiffs，真实工作区改动照常统计", () => {

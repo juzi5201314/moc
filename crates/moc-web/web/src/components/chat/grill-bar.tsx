@@ -1,5 +1,5 @@
 // Plan 模式下的 Grill 访谈状态条与近端优先决策面包屑：
-// 单行嵌入 composer 托盘顶栏（h-8），仅在 `plan_active && (grill !== "off" || decisions.length > 0)` 时显示；
+// 从 `/plan` 胶囊出现到提交计划或离开 Plan，关闭档也可随时改选。
 // 左侧只展示最新装得下的 1–2 词 `Topic: Value` 短签，早期溢出项折叠进 `+N ▾` 浮层（>10 条带搜索），
 // 右侧紧凑触发器支持在空闲、推理或待答提问期间随时热切换强度而不丢失草稿。
 
@@ -75,18 +75,17 @@ function errorText(error: unknown): string {
 
 export function GrillBar({
   sessionId,
+  grill,
+  onDraftChange,
   disabled = false,
 }: {
   sessionId: string;
+  grill: GrillIntensity;
+  onDraftChange?: (level: GrillIntensity) => void;
   disabled?: boolean;
 }) {
   const t = useT();
-  const planActive = useTranscript((state) =>
-    Boolean(state.bySession[sessionId]?.info.plan_active),
-  );
-  const grill: GrillIntensity = useTranscript(
-    (state) => state.bySession[sessionId]?.info.grill ?? "off",
-  );
+  const running = useTranscript((state) => state.bySession[sessionId]?.running);
   const decisions = useTranscript(
     (state) => state.bySession[sessionId]?.grillDecisions ?? EMPTY_DECISIONS,
   );
@@ -101,10 +100,7 @@ export function GrillBar({
   const [trackWidth, setTrackWidth] = useState(0);
   const [measuredWidths, setMeasuredWidths] = useState<Map<string, number>>(() => new Map());
 
-  const visibleBar = planActive && (grill !== "off" || decisions.length > 0);
-
   useEffect(() => {
-    if (!visibleBar) return;
     const element = trackRef.current;
     if (!element) return;
     const updateWidth = () => {
@@ -116,7 +112,7 @@ export function GrillBar({
     const observer = new ResizeObserver(updateWidth);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [visibleBar]);
+  }, []);
 
   useEffect(() => {
     if (!decisionsOpen) setQuery("");
@@ -139,13 +135,15 @@ export function GrillBar({
     );
   }, [decisions, query]);
 
-  if (!visibleBar) return null;
-
   const activeLevelLabel = t(`grill.level.${grill}` as MsgKey);
 
   const pickIntensity = (next: GrillIntensity) => {
     setIntensityOpen(false);
     if (next === grill || saving) return;
+    if (onDraftChange) {
+      onDraftChange(next);
+      return;
+    }
     setSaving(true);
     void setSessionGrill(sessionId, next)
       .catch((error) => {
@@ -181,7 +179,11 @@ export function GrillBar({
         className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap"
       >
         {decisions.length === 0 ? (
-          <span className="truncate text-2xs text-text-tertiary">{t("grill.interviewing")}</span>
+          <span className="truncate text-2xs text-text-tertiary">
+            {running && grill !== "off" && !onDraftChange
+              ? t("grill.interviewing")
+              : t(`grill.level.${grill}.desc`)}
+          </span>
         ) : (
           <>
             <Popover open={decisionsOpen} onOpenChange={setDecisionsOpen}>
