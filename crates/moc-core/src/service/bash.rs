@@ -102,6 +102,14 @@ pub(super) async fn run_with_lock(
         }
         let config = inner.project_config(&cwd).map_err(to_rpc)?;
         let call_id = format!("bash_{}", crate::ids::entry_id());
+        {
+            let mut gate = record.lease_gate.lock().await;
+            // 只允许从空队列开始的新命令接收后继，不能接管已暂停的队列。
+            if !gate.fault && gate.disk.items.is_empty() && gate.disk.claim.is_none() {
+                gate.completed = None;
+                gate.direct_shell = Some(op.operation_id.clone());
+            }
+        }
         op.emit(SessionUpdate::BashStarted {
             tool_call_id: call_id.clone(),
             command: params.command.clone(),

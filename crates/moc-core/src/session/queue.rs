@@ -101,6 +101,8 @@ impl LeaseGate {
 pub(crate) struct QueueState {
     pub disk: Manifest,
     pub current: Option<Task>,
+    /// 手动 Bash 没有可用作恢复凭证的用户条目，只在当前租约内允许命令接续。
+    pub direct_shell: Option<String>,
     pub completed: Option<Task>,
     pub interrupt: Option<(String, String)>,
     pub shells: Vec<(String, BashCommand)>,

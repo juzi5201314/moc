@@ -229,7 +229,7 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
                 crate::interaction::handle_event(&mut app, &connection, event);
             }
         }
-        assert_eq!(app.queues[&id].len(), 1);
+        assert_eq!(app.queues[&id].len(), 1, "排队回执：{:?}", app.notice);
         assert!(app.queue_views[&id].snapshot.items[0].shell);
         std::fs::write(root.path().join("tui-release"), "").unwrap();
 
