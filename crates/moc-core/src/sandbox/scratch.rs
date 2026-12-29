@@ -54,11 +54,18 @@ impl SandboxScratch {
             &var_tmp,
             &home,
             &tmp.join("cache"),
+            &tmp.join("state"),
+            &var_tmp.join("state"),
             &overlay_upper,
             &overlay_work,
         ] {
             std::fs::create_dir_all(directory)?;
         }
+        // 只写 include 指令。原配置仍由受限的 Git 自己打开，不把宿主凭据拷进会话。
+        std::fs::write(
+            tmp.join("gitconfig"),
+            git_layer(std::env::var_os("XDG_CONFIG_HOME").as_deref()),
+        )?;
         #[cfg(windows)]
         for name in ["Local", "Roaming"] {
             std::fs::create_dir_all(home.join("AppData").join(name))?;
@@ -119,6 +126,18 @@ impl SandboxScratch {
             ("TMP".into(), tmp.into()),
             ("TEMP".into(), tmp.into()),
         ];
+        let state = match policy.mode {
+            moc_protocol::SessionPermission::Landlock => private.join("state"),
+            _ if cfg!(target_os = "linux") => PathBuf::from("/var/tmp/state"),
+            _ => self.var_tmp.join("state"),
+        };
+        vars.push(("XDG_STATE_HOME".into(), state.into()));
+        if policy.mode != moc_protocol::SessionPermission::WorkspaceOnly
+            && !policy.overlay_home
+            && std::env::var_os("GIT_CONFIG_GLOBAL").is_none()
+        {
+            vars.push(("GIT_CONFIG_GLOBAL".into(), private.join("gitconfig").into()));
+        }
         if policy.mode == moc_protocol::SessionPermission::WorkspaceOnly {
             vars.push(("HOME".into(), self.home.as_os_str().to_owned()));
         }
@@ -145,6 +164,19 @@ impl SandboxScratch {
     }
 }
 
+fn git_layer(xdg: Option<&std::ffi::OsStr>) -> String {
+    let xdg = xdg.map(PathBuf::from).filter(|p| p.is_absolute());
+    let path = xdg
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("git/config");
+    let mut config = String::from("[include]\n");
+    if let Some(path) = path.to_str().filter(|s| !s.contains(char::is_control)) {
+        let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+        config.push_str(&format!("\tpath = \"{path}\"\n"));
+    }
+    config.push_str("\tpath = ~/.gitconfig\n");
+    config
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +203,35 @@ mod tests {
         let work = scratch.new_overlay_work().expect("创建 workdir");
         assert!(work.path().is_dir());
         assert!(scratch.deny_file.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_reads_host_config_but_global_writes_stay_in_session() {
+        let home = tempfile::tempdir().unwrap();
+        let original = home.path().join(".gitconfig");
+        let contents = "[user]\n    name = Host\n";
+        std::fs::write(&original, contents).unwrap();
+        let scratch = SandboxScratch::new().unwrap();
+        let layer = scratch.tmp.join("gitconfig");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .env_clear()
+                .env("HOME", home.path())
+                .env("GIT_CONFIG_GLOBAL", &layer)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(home.path())
+                .arg("config")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            output.stdout
+        };
+        assert_eq!(git(&["user.name"]), b"Host\n");
+        git(&["--global", "user.name", "Session"]);
+        assert_eq!(git(&["user.name"]), b"Session\n");
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), contents);
+        assert!(!std::fs::read_to_string(&layer).unwrap().contains("Host"));
     }
 }

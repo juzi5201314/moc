@@ -125,6 +125,13 @@ impl Host {
             }
         }
         out.env.insert("XDG_CACHE_HOME", cache.clone().into());
+        #[cfg(target_os = "macos")]
+        if installed("swift") {
+            let swift = home.join("Library/Caches/org.swift.swiftpm");
+            if crate::sandbox::resolve_access_path(&swift).as_ref() == Some(&swift) {
+                self.data(out, &swift, Source::Cache);
+            }
+        }
         if installed("cargo") {
             // 有完整缓存的 Cargo 使用宿主锁。冷启动时锁与 SQLite 日志均需父目录可写，
             // 因此单独提供可复用的数据目录，不对含凭据和 bin 的 CARGO_HOME 授写。

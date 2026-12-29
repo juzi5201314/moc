@@ -104,6 +104,8 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 
 - **临时文件和锁**：`TMPDIR`、`TMP`、`TEMP` 使用同一个有效临时目录。合成 HOME、会话运行数据与 overlay 工作层单独保存并按生命周期清理。pnpm 12 共享仓库必须共用全局和单库两把锁：锁位于有效 `XDG_RUNTIME_DIR` 下的 `pnpm-store-operation-locks-<uid>`，否则固定在 `/tmp` 下，和 `$TMPDIR` 无关。关闭临时共享后只为共享仓库开放这个锁目录。不能共用锁时，仓库和锁都改用私有目录。
 - **开发工具**：按宿主配置和已安装工具选取 pnpm、npm、Yarn、Bun、Corepack、Cargo、rustup、pip、uv、Go、Maven 和 Gradle 的缓存、依赖及工具链目录。Cargo 已有缓存复用 registry、git 和锁；冷启动用单独的持久数据目录，不开放整个 `~/.cargo`。不按命令名放行，不授写用户级工具入口或凭据。
+- **状态和配置**：工作区命令使用会话私有的 `XDG_STATE_HOME`，Windows 同时使用私有的 `LOCALAPPDATA`。普通工作区和 Landlock 将 Git 全局写入放到会话文件，Git 通过 include 按当前权限读取原配置，不复制凭据。显式设置了 `GIT_CONFIG_GLOBAL` 或已启用 HOME 写时复制时，保留原有方式。需读取包含文件时使用 `git config --global --includes`。
+- **构建缓存**：Windows 开启工具共享后在本地用户目录下单独建立 `moc-build-cache`，供 Cargo、NuGet 和 pnpm 元数据复用。pnpm 的存储和锁随会话隔离。macOS 为 SwiftPM 提供依赖缓存和会话内模块缓存，不改变系统对嵌套 Seatbelt 的限制。
 - **Linux**：工作区隔离挂载与进程，在支持时为严格工作区叠加写保护。禁网使用独立网络命名空间。普通联网工作区与独立 Landlock 保留 SSH Agent、Docker 等连接。独立 Landlock 不整体开放宿主伪终端，内部再建 PTY 可能受限。
 - **Linux 嵌套沙盒**：普通工作区默认允许子进程创建用户命名空间，例如在测试中启动另一个 `bwrap`，无需申请 Full。内层仍受外层挂载和网络限制，宿主或容器也可能禁止嵌套。宿主状态目录只读时，内层 moc 可在外层会话私有的 `/var/tmp` 中创建沙盒状态目录。严格工作区禁止创建子用户命名空间，以减少不可信代码能调用的内核功能。
 - **macOS**：按实际路径限制读写，无私有挂载或 HOME 写时复制，严格模式下仍可能看见部分目录名。停止任务时清理进程组和已确认身份的离组后代。若短时间内连续派生两次、在观察前就脱离亲缘链，系统无法保证找到全部后代。

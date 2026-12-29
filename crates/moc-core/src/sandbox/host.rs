@@ -25,6 +25,8 @@ pub(crate) struct HostPaths {
     items: Vec<Item>,
     env: BTreeMap<&'static str, OsString>,
     runtime: Option<PathBuf>,
+    #[cfg(windows)]
+    cache_parent: Option<super::Directory>,
     pub(super) aliases: BTreeMap<PathBuf, PathBuf>,
 }
 
@@ -168,7 +170,6 @@ impl SandboxPolicy {
             }
             for (key, leaf) in [
                 ("XDG_DATA_HOME", "data"),
-                ("XDG_STATE_HOME", "state"),
                 ("XDG_CONFIG_HOME", "config"),
                 ("CARGO_HOME", "cargo"),
                 ("PIP_CACHE_DIR", "pip"),
@@ -186,6 +187,33 @@ impl SandboxPolicy {
                 env.insert(key, private.join(leaf).into());
             }
         }
+        #[cfg(windows)]
+        {
+            if shared && let Some(root) = windows::cache(self) {
+                for (key, leaf) in [
+                    ("CARGO_HOME", "cargo"),
+                    ("NUGET_PACKAGES", "nuget/packages"),
+                    ("NUGET_HTTP_CACHE_PATH", "nuget/http"),
+                    ("PNPM_CONFIG_CACHE_DIR", "pnpm"),
+                ] {
+                    env.insert(key, root.join(leaf).into());
+                }
+            }
+            for (key, leaf) in [
+                ("CARGO_HOME", "cargo"),
+                ("NUGET_PACKAGES", "nuget/packages"),
+                ("NUGET_HTTP_CACHE_PATH", "nuget/http"),
+                ("NUGET_SCRATCH", "nuget/tmp"),
+                ("DOTNET_CLI_HOME", "dotnet"),
+                ("NPM_CONFIG_CACHE", "npm"),
+            ] {
+                env.entry(key).or_insert_with(|| private.join(leaf).into());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for key in ["SWIFTPM_MODULECACHE_OVERRIDE", "CLANG_MODULE_CACHE_PATH"] {
+            env.insert(key, private.join("cache/swift-modules").into());
+        }
         if pnpm {
             // 无有效 XDG_RUNTIME_DIR 时强制空值，pnpm 才会使用固定的 /tmp，而不是 TMPDIR。
             env.insert(
@@ -196,7 +224,8 @@ impl SandboxPolicy {
             env.insert("XDG_RUNTIME_DIR", private.join("runtime").into());
             env.insert("PNPM_HOME", private.join("pnpm").into());
             env.insert("PNPM_CONFIG_STORE_DIR", private.join("pnpm/store").into());
-            env.insert("PNPM_CONFIG_CACHE_DIR", private.join("cache/pnpm").into());
+            env.entry("PNPM_CONFIG_CACHE_DIR")
+                .or_insert_with(|| private.join("cache/pnpm").into());
             env.insert("PNPM_CONFIG_STATE_DIR", private.join("pnpm/state").into());
         }
         for (upper, lower) in [
@@ -214,14 +243,7 @@ impl SandboxPolicy {
     pub(super) fn prepare_paths(&self) -> Result<(), crate::tools::ToolError> {
         let _guard = self.begin_launch()?;
         #[cfg(windows)]
-        if self
-            .host
-            .items
-            .iter()
-            .any(|item| item.access(self.mode).is_some() && !item.active())
-        {
-            return Err(crate::tools::ToolError::permission_changed());
-        }
+        windows::prepare(self)?;
         #[cfg(unix)]
         for item in &self.host.items {
             let Some(access) = item.access(self.mode) else {

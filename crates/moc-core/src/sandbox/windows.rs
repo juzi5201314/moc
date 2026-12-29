@@ -22,7 +22,7 @@ pub(super) use channel::{Channel, accept, verify_peer};
 pub(super) use path::{file_id, fixed};
 pub(crate) use path::{identity, landing};
 pub(super) use policy::{Rules, compile, runtime_read, validate};
-pub(super) use private::PrivateDir;
+pub(super) use private::{PrivateDir, create_dir};
 pub(crate) use shell::{Bound, resolve, system_cmd};
 pub(super) use shell::{private_environment, wrap};
 
