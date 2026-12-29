@@ -248,6 +248,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
                     if let AppEvent::PromptReturned { result, .. } = &event {
                         result.as_ref().unwrap();
                         returned = true;
+                    } else if !matches!(event, AppEvent::Queue(_)) {
+                        continue;
                     }
                     crate::interaction::handle_event(&mut app, &connection, event);
                 }
