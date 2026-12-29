@@ -89,6 +89,41 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
     let directory = tempfile::tempdir().unwrap();
     let table = SessionTable::new(directory.path().join("sessions"), true);
     let info = create_plugin_state_session(&table).await;
+    // 子代理的追加任务不生成普通用户条目，两次正式答复仍是独立交付。
+    table
+        .append_message(&info.id, Message::user_text("首个任务"), None, None)
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text("第一份答复"),
+            None,
+            Some(FinishReason::Stop),
+        )
+        .await
+        .unwrap();
+    table
+        .append_agent_message(
+            &info.id,
+            Message::user_text("追加任务"),
+            AgentMessageMeta {
+                from_id: "parent".into(),
+                from_title: "父代理".into(),
+                delivery: AgentMessageOutcome::Woken,
+            },
+        )
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text("第二份答复"),
+            None,
+            Some(FinishReason::Stop),
+        )
+        .await
+        .unwrap();
     for (reason, terminal) in [
         (FinishReason::Length, None),
         (
@@ -136,6 +171,15 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
         )
         .await
         .unwrap();
+    let replies: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| entry.message.text())
+        .collect();
+    assert_eq!(
+        &replies[..4],
+        &["首个任务", "第一份答复", "追加任务", "第二份答复"]
+    );
     let folded = page.chat.unwrap().folded_work;
     assert_eq!(folded.len(), 1);
     assert!(folded.contains_key(&page.entries.last().unwrap().id));

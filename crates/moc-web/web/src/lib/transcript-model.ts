@@ -4,6 +4,7 @@
 import { filterWorkspaceDiff, isSessionArtifactPath } from "@/lib/artifacts";
 import { type MsgKey, t } from "@/lib/i18n";
 import { jobActive, jobFailed, jobNeedsAttention, jobRunState } from "@/lib/job-view";
+import type { NoteAnchor } from "@/lib/transcript-notes";
 import type {
   AgentInfo,
   AgentMessageOutcome,
@@ -60,6 +61,7 @@ import type {
   Usage,
 } from "@/protocol/types";
 
+export { mergeLocalNotes } from "@/lib/transcript-notes";
 export type ToolRunState = ToolStatus | "running" | "generating" | "queued";
 
 /** 未发送全文的用户消息或助手内容块范围；范围是原始内容块下标。 */
@@ -136,6 +138,8 @@ export type NoteBlock = {
   loading?: boolean;
   /** 折叠状态：undefined 为尚未结算的新便签（展开），之后的用户消息落入时置 false；手动切换写入显式值。 */
   open?: boolean;
+  /** 历史折叠或分页时用于恢复原位。 */
+  anchor?: NoteAnchor;
 };
 
 export type CompactionStatus = {
@@ -259,6 +263,7 @@ export type Block =
       kind: "status";
       id: string;
       entryId?: string;
+      atMs?: number;
       tone: StatusTone;
       text: string;
       /** 活动行中替代默认 `Status` 的语义动词（如 `Todo`）。 */
@@ -296,6 +301,9 @@ export type Block =
       title: string;
       path: string;
       version: number;
+      /** 提交与新提示启动的时刻，等待审批不计入两侧工作段。 */
+      atMs?: number;
+      resumeMs?: number;
     }
   | {
       kind: "footer";
@@ -367,6 +375,8 @@ export type ToolDiffRecord = {
 
 export type SessionView = {
   info: SessionInfo;
+  /** 已移入历史窗口的本地便签，按提问条目 ID 索引。 */
+  historyNotes?: Record<string, NoteBlock[]>;
   readOnly: boolean;
   holder: SessionLockInfo | null;
   blocks: Block[];
@@ -1088,12 +1098,14 @@ function completedCompaction(
 function degradationStatusBlock(
   id: string,
   entryId: string | undefined,
+  atMs: number,
   info: DegradationNoticeInfo,
 ): Extract<Block, { kind: "status" }> {
   return {
     kind: "status",
     id,
     entryId,
+    atMs,
     tone: "warn",
     text: info.summary,
     degradation: info,
@@ -1140,7 +1152,7 @@ export function entriesToBlocks(
     }
     if (entry.degradation) {
       if (!entry.degradation.dismissed) {
-        blocks.push(degradationStatusBlock(nextId(), entry.id, entry.degradation));
+        blocks.push(degradationStatusBlock(nextId(), entry.id, entry.at_ms, entry.degradation));
       }
       continue;
     }
@@ -1248,6 +1260,7 @@ export function entriesToBlocks(
       continue;
     }
     // 运行时提醒与计划执行上下文只交给模型。
+    if (entry.plan_execution) markPlanResume(blocks, entry.at_ms);
     if (entry.reminder || entry.plan_execution || message.role === "Custom") {
       continue;
     }
@@ -1402,6 +1415,7 @@ export function entriesToBlocks(
               title: t("tm.plan"),
               path,
               version: Number(version),
+              atMs: entry.at_ms,
             });
           }
         }
@@ -1638,6 +1652,16 @@ function backfill(blocks: Block[], entries: TranscriptEntry[], kind: "user" | "t
       }
       cursor = matched - 1;
     }
+  }
+}
+
+// 计划获批后没有新用户气泡。将隐式执行提示的起点记在对应卡片上，不跨过后续工作。
+function markPlanResume(blocks: Block[], atMs: number): void {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind === "footer" || block.kind === "note" || block.kind === "status") continue;
+    if (block.kind === "plan") block.resumeMs = atMs;
+    return;
   }
 }
 
@@ -2000,30 +2024,26 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   }
 }
 
-/** 权威正文覆盖时保留工具两侧的分段，避免把前段再次拼进最后一段。 */
+/** 对账已流出的正文，返回尚未落到时间线上的末段；整段定稿不跨过其间的便签或工具。 */
 function reconcileGenerationText(
-  view: SessionView,
-  kind: "text" | "reasoning",
+  blocks: Extract<Block, { kind: "text" | "reasoning" }>[],
   text: string,
-): boolean {
-  if (!text && view.live?.generationCommitted) return true;
-  const ids = new Set(view.live?.generationBlockIds ?? []);
-  const blocks = view.blocks.filter(
-    (block): block is Extract<Block, { kind: "text" | "reasoning" }> =>
-      block.kind === kind && ids.has(block.id),
-  );
+  finalPart?: string,
+): string {
   const last = blocks.at(-1);
-  if (!last) return false;
+  if (!last) return text;
   const prefix = blocks
     .slice(0, -1)
     .map((block) => block.text)
     .join("");
+  // 只有权威消息明确多出一个独立 Text 时才追加；同一正文块的流式修正仍原地更新。
+  if (finalPart?.trim() && text === prefix + last.text + finalPart) return finalPart;
   if (text.startsWith(prefix)) last.text = text.slice(prefix.length);
   else {
     for (const block of blocks) block.text = "";
     last.text = text;
   }
-  return true;
+  return "";
 }
 
 /** 权威思考覆盖：分段数一致时逐段对账，否则保留前缀并回填末段。 */
@@ -2041,7 +2061,8 @@ function reconcileGenerationReasoning(view: SessionView, segments: readonly stri
     return true;
   }
   const combined = segments.reduce(joinReasoningSegment, "");
-  return reconcileGenerationText(view, "reasoning", combined);
+  reconcileGenerationText(blocks, combined);
+  return true;
 }
 
 function previewCallToContent(call: ToolPreviewCall): ToolPreviewContent {
@@ -2433,6 +2454,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       clearTransientNotice(view);
       clearTrailingTurnErrors(view);
       if (update.user_entry_id) attachPendingUserEntryId(view.blocks, update.user_entry_id);
+      else markPlanResume(view.blocks, now);
       view.live = {
         promptId: update.prompt_id,
         model: update.model,
@@ -2891,11 +2913,16 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const text = rawText.trim() ? rawText : "";
       const reasoningSegments = collectReasoningSegments(update.message.content);
       if (live) {
-        if (!reconcileGenerationText(view, "text", text) && text) {
-          const id = nextId(view);
-          view.blocks.push({ kind: "text", id, text, startMs: now, endMs: now });
-          live.generationBlockIds.push(id);
-        }
+        const ids = new Set(live.generationBlockIds);
+        const texts = view.blocks.filter(
+          (block): block is Extract<Block, { kind: "text" }> =>
+            block.kind === "text" && ids.has(block.id),
+        );
+        const tail = update.message.content.at(-1);
+        const missing =
+          text || !live.generationCommitted
+            ? reconcileGenerationText(texts, text, tail && "Text" in tail ? tail.Text : undefined)
+            : "";
         if (
           reasoningSegments.length > 0 &&
           !reconcileGenerationReasoning(view, reasoningSegments)
@@ -2905,6 +2932,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             view.blocks.push({ kind: "reasoning", id, text: segment, atMs: now });
             live.generationBlockIds.push(id);
           }
+        }
+        if (missing) {
+          const id = nextId(view);
+          view.blocks.push({
+            kind: "text",
+            id,
+            text: missing,
+            entryId: live.generationCommitted ? live.lastAssistantEntryId : undefined,
+            startMs: now,
+            endMs: now,
+          });
+          live.generationBlockIds.push(id);
         }
       } else if (text) {
         view.blocks.push({ kind: "text", id: nextId(view), text, startMs: now, endMs: now });
@@ -3014,7 +3053,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         existing.degradation = update.notice;
         existing.text = update.notice.summary;
       } else {
-        view.blocks.push(degradationStatusBlock(nextId(view), update.entry_id, update.notice));
+        view.blocks.push(
+          degradationStatusBlock(nextId(view), update.entry_id, update.at_ms, update.notice),
+        );
       }
       break;
     }
@@ -3105,6 +3146,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         title: plan.title,
         path: plan.path,
         version: plan.version ?? 0,
+        atMs: now,
       });
       break;
     }
@@ -3592,31 +3634,6 @@ export function interruptLive(view: SessionView): void {
   view.running = false;
 }
 
-/** 按持久身份索引块；尾注绑定上一条可恢复内容，临时提示不占位置。 */
-function anchorIds(blocks: readonly Block[]): (string | undefined)[] {
-  const seen = new Map<string, number>();
-  let last: string | undefined;
-  return blocks.map((block) => {
-    let key: string | undefined;
-    if ("sourceId" in block && block.sourceId) {
-      key = `source:${block.sourceId}`;
-    } else if ((block.kind === "tool" || block.kind === "bash") && block.toolCallId) {
-      key = `call:${block.toolCallId}`;
-    } else if ("entryId" in block && block.entryId) {
-      const base = `${block.kind}:${block.entryId}`;
-      const ordinal = seen.get(base) ?? 0;
-      seen.set(base, ordinal + 1);
-      key = `${base}:${ordinal}`;
-    } else if (block.kind === "plan") {
-      key = `plan:${block.planId}:${block.version}`;
-    } else if (block.kind === "footer" && last) {
-      return `footer:${last}`;
-    }
-    if (key) last = key;
-    return key;
-  });
-}
-
 /**
  * 用户消息落入视图：上一条用户消息之后、尚未手动展开或折叠的本地 Note 收成单行摘要。
  * 更早的 Note 已在各自之后的用户消息落入时结算，回扫到上一条用户块即可停止。
@@ -3628,43 +3645,6 @@ function pushUserBlock(view: SessionView, block: Extract<Block, { kind: "user" }
     if (item.kind === "note" && item.open === undefined) item.open = false;
   }
   view.blocks.push(block);
-}
-
-/**
- * 按稳定内容身份恢复本地 Note：紧随仍存在的前驱；前驱已被回退/分页移除时置于后继前。
- * 临时提示的消失不改变锚点，不比较时间、不估算块数。两次线性扫描定位，再线性合并。
- */
-export function mergeLocalNotes(previous: readonly Block[], blocks: Block[]): Block[] {
-  if (!previous.some((block) => block.kind === "note")) return blocks;
-  const indexOf = new Map<string, number>();
-  anchorIds(blocks).forEach((id, index) => {
-    if (id !== undefined) indexOf.set(id, index);
-  });
-  const mapped = anchorIds(previous).map((id) => (id === undefined ? undefined : indexOf.get(id)));
-  const successors = new Array<number>(previous.length);
-  let next = blocks.length;
-  for (let index = previous.length - 1; index >= 0; index--) {
-    successors[index] = next;
-    const mappedIndex = mapped[index];
-    if (mappedIndex !== undefined) next = mappedIndex;
-  }
-  const merged: Block[] = [];
-  let cursor = 0;
-  let predecessor: number | undefined;
-  const lastUser = blocks.findLastIndex((block) => block.kind === "user");
-  for (let index = 0; index < previous.length; index++) {
-    const block = previous[index];
-    if (mapped[index] !== undefined) predecessor = mapped[index];
-    if (block.kind !== "note") continue;
-    const at = Math.max(
-      cursor,
-      Math.min(predecessor === undefined ? successors[index] : predecessor + 1, successors[index]),
-    );
-    while (cursor < at) merged.push(blocks[cursor++]);
-    merged.push(block.open === undefined && at <= lastUser ? { ...block, open: false } : block);
-  }
-  while (cursor < blocks.length) merged.push(blocks[cursor++]);
-  return merged;
 }
 
 export function appendLocalUser(

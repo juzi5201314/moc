@@ -1865,6 +1865,42 @@ describe("本地 Note", () => {
     open,
   });
 
+  it("最终正文只随 prompt_finished 到达时不能拼回便签上方的进度正文", () => {
+    const view = createView(INFO);
+    appendLocalUser(view, "检查", []);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "progress",
+      delta: { type: "text", delta: "先检查" },
+    });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "thinking",
+      delta: { type: "reasoning", delta: "核实" },
+    });
+    view.blocks.push(note("n", 1));
+    applyUpdate(view, {
+      type: "prompt_finished",
+      prompt_id: "p",
+      message: {
+        role: "Assistant",
+        content: [{ Text: "先检查" }, { Reasoning: { Text: { text: "核实" } } }, { Text: "完成" }],
+      },
+      finish_reason: "Stop",
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    expect(view.blocks.map((block) => (block.kind === "text" ? block.text : block.kind))).toEqual([
+      "user",
+      "先检查",
+      "reasoning",
+      "note",
+      "完成",
+      "footer",
+    ]);
+  });
   it("新用户消息收起此前未手动切换的 Note，快照重载按稳定身份放回原位且不依赖时钟", () => {
     const view = createView(INFO);
     view.blocks.push(note("n-kept", 1, true), note("n-old", 2));

@@ -19,7 +19,6 @@ import {
   invalidateActiveToolIndex,
   isCompacting,
   joinHistoryPages,
-  mergeLocalNotes,
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
@@ -28,6 +27,7 @@ import {
   syncJobsSnapshot,
   type ToolBlock,
 } from "@/lib/transcript-model";
+import { archiveNotes, findNote, restoreNotes } from "@/lib/transcript-notes";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import {
@@ -438,7 +438,7 @@ function applySnapshotToStores(
       hydrateLastOutcome(view, snapshot.last_outcome);
     }
     if (previous) {
-      view.blocks = mergeLocalNotes(previous, view.blocks);
+      restoreNotes(view, previous);
       invalidateActiveToolIndex(view);
       staleRows = reusedBlockIds(previous, view.blocks);
     }
@@ -810,7 +810,7 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
           (block) => block.kind === "user" && block.entryId === history.beforeId,
         );
         if (boundary > 0) {
-          const notes = view.blocks.slice(0, boundary).filter((block) => block.kind === "note");
+          const notes = archiveNotes(view, view.blocks.slice(0, boundary));
           view.blocks.splice(0, boundary, ...notes);
           invalidateActiveToolIndex(view);
           view.historyWindow = { ...history, previousId: view.historyWindow?.beforeId };
@@ -1413,8 +1413,8 @@ export function applySkillsSnapshot(snapshot: SkillsCompactSnapshot): void {
   const store = useTranscript.getState();
   if (store.bySession[noteSession]) {
     store.mutate(noteSession, (view) => {
-      const block = view.blocks.find((item) => item.id === noteId);
-      if (block?.kind === "note") {
+      const block = findNote(view, noteId);
+      if (block) {
         block.text = text;
         block.tone = tone;
         block.loading = loading;
@@ -1481,8 +1481,8 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
     data: SkillsCompactNoteData;
   }) => {
     store.mutate(sessionId, (view) => {
-      const block = view.blocks.find((item) => item.id === noteId);
-      if (block?.kind === "note") {
+      const block = findNote(view, noteId);
+      if (block) {
         block.text = patch.text;
         if (patch.tone) block.tone = patch.tone;
         if (patch.loading !== undefined) block.loading = patch.loading;

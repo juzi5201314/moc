@@ -251,8 +251,19 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
     let mut skipped_texts = 0;
     let mut reply_index = 0;
     let mut page_start = 0;
+    let mut legacy_reply = false;
     for (position, entry) in frozen.transcript[start..=end].iter().enumerate() {
         if entry.message.role != Role::Assistant {
+            // 旧记录没有结束原因，明确的唤醒才足以确认上一条正文已交付。
+            if legacy_reply
+                && (entry.goal_round.is_some()
+                    || entry.swarm_wake.is_some()
+                    || entry.agent.as_ref().is_some_and(|meta| {
+                        meta.delivery == moc_protocol::AgentMessageOutcome::Woken
+                    }))
+            {
+                return None;
+            }
             // 未静音的疑似降智提醒必须常显在时间线上，不能被收入折叠工作段。
             if entry
                 .degradation
@@ -269,6 +280,20 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
             continue;
         }
         let is_reply = position == range.len();
+        // 摘要只有一个最终正文槽，不能吞掉同一条提问下先前的正式答复。
+        if !is_reply {
+            let text_only = entry.message.content.has_text()
+                && entry.message.content.tool_call_ids().next().is_none();
+            if text_only
+                && matches!(
+                    entry.finish_reason,
+                    Some(FinishReason::Stop | FinishReason::StopSequence)
+                )
+            {
+                return None;
+            }
+            legacy_reply = text_only && entry.finish_reason.is_none();
+        }
         // 在下一次模型响应之前分页，单次并行调用对应的结果不会落到另一页。
         if !is_reply && position - page_start >= 24 {
             summary.page_starts.push(position.try_into().ok()?);

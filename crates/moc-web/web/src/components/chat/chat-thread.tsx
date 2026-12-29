@@ -58,6 +58,7 @@ import {
   FullHistoryText,
   FullHistoryTool,
   HistoryReadStatus,
+  HistoryTurnWithNotes,
   HistoryWorkContent,
   hasDeferredTool,
   readBodyText,
@@ -110,20 +111,9 @@ import {
   messageText,
   type SessionView,
 } from "@/lib/transcript-model";
-import {
-  assistantTurnForkEntryId,
-  formatDuration,
-  groupTurns,
-  pinnedSegment,
-  type Segment,
-  type Turn,
-  type TurnPart,
-  turnDelivery,
-  type WorkRun,
-  workDurationMs,
-  workParts,
-} from "@/lib/turn";
+import { assistantTurnForkEntryId, formatDuration, type Segment, type Turn } from "@/lib/turn";
 import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
+import { historyWorkParts, type TurnPart, turnTimeline, type WorkRun } from "@/lib/turn-timeline";
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
@@ -1255,6 +1245,18 @@ const TurnContent = memo(function TurnContent({
     turn.activity.every((block) => block.kind === "status");
   // 子代理的首条任务指令来自父代理，以无框左引导线块自然融入对话流顶部，区分于人类用户的右侧气泡。
   const isInitialParentTask = Boolean(context.parentSessionId) && first;
+  const annotatedWork = turn.segments.some((segment) => segment.kind === "note")
+    ? turn.activity.find((block) => block.kind === "history-work")
+    : undefined;
+  const renderAssistant = (item: Turn) => (
+    <AssistantTurn
+      turn={item}
+      last={last}
+      live={live}
+      liveStartedAt={liveStartedAt}
+      context={context}
+    />
+  );
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
   return (
     <section
@@ -1272,15 +1274,17 @@ const TurnContent = memo(function TurnContent({
         turn.texts.length > 0 ||
         Boolean(turn.footer) ||
         live ||
-        (last && !context.running && Boolean(turn.user))) && (
-        <AssistantTurn
-          turn={turn}
-          last={last}
-          live={live}
-          liveStartedAt={liveStartedAt}
-          context={context}
-        />
-      )}
+        (last && !context.running && Boolean(turn.user))) &&
+        (annotatedWork ? (
+          <HistoryTurnWithNotes
+            turn={turn}
+            work={annotatedWork.work}
+            sessionId={context.sessionId}
+            render={renderAssistant}
+          />
+        ) : (
+          renderAssistant(turn)
+        ))}
     </section>
   );
 });
@@ -1920,21 +1924,13 @@ function AssistantTurn({
 }) {
   const t = useT();
   const segments = turn.segments;
-  const parts = useMemo(() => workParts(turn), [turn]);
-  const userShell = turn.activity[0]?.kind === "bash" && !turn.user;
-  const delivery = live ? undefined : turnDelivery(turn);
-  const final = delivery?.kind === "text" ? delivery : undefined;
-  // 只有正常交付后才收纳中间正文。仅含常显片段的工作段不占折叠层级。
-  const inner = parts.filter((part) =>
-    part.kind === "text"
-      ? delivery && part !== final
-      : part.kind === "work" && part.blocks.length > 0,
+  const { rows, active, errorNotice, hasProcess } = useMemo(
+    () => turnTimeline(turn, live),
+    [turn, live],
   );
-  const hasProcess = !userShell && inner.length > 0;
+  const hasErrorNotice = Boolean(errorNotice);
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
   const hasCopyText = turn.texts.length > 1 || turn.texts.some((block) => block.text.length > 0);
-  const finalBlock = final?.block;
-  const durationMs = delivery ? workDurationMs(turn, finalBlock) : undefined;
   // 纯文本回复没有外层「Worked」折叠行，在回复尾注补展示本次耗时（与 TUI 对齐）。
   const replyDurationMs = hasProcess
     ? undefined
@@ -1947,10 +1943,6 @@ function AssistantTurn({
   const promptTerminalReason =
     typeof finish === "object" &&
     (finish.Other === "error" || finish.Other === "suspended" || finish.Other === "compacted");
-  const errorNotice = segments.findLast(
-    (segment) => segment.kind === "notice" && !segment.inline && segment.block.tone === "error",
-  );
-  const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。
   // 提示级终态（error / suspended / compacted）交给 incompleteNotice 呈现具体错误或挂起说明，不误报为「模型未返回任何内容」。
   const emptyReplyNotice =
@@ -2024,16 +2016,7 @@ function AssistantTurn({
             work={segment.block.work}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
-              const [expanded] = groupTurns([
-                ...(turn.user && !offset ? [turn.user] : []),
-                ...blocks,
-                ...(finalBlock && !paged ? [finalBlock] : []),
-                ...(turn.footer && !paged ? [turn.footer] : []),
-              ]);
-              if (!expanded) return null;
-              const body = workParts(expanded).filter(
-                (part) => part.kind !== "text" || part.block !== finalBlock,
-              );
+              const body = historyWorkParts(turn, blocks, offset, paged);
               const items =
                 body.length === 1 && body[0].kind === "work"
                   ? activityOf(body[0])
@@ -2125,9 +2108,7 @@ function AssistantTurn({
   };
 
   const activityOf = (run: WorkRun, animateInitial = false): ReactElement[] =>
-    run.segments
-      .filter((segment) => !pinnedSegment(segment))
-      .map((segment) => renderSegment(segment, { animateInitial }));
+    run.segments.map((segment) => renderSegment(segment, { animateInitial }));
   const foldRun = (run: WorkRun, nested: boolean): ReactElement => (
     <WorkFold
       key={run.id}
@@ -2135,75 +2116,32 @@ function AssistantTurn({
       durationMs={run.durationMs}
       blocks={run.blocks}
       nested={nested}
+      active={run === active}
+      sessionId={context.sessionId}
+      run={run}
+      startedAt={liveStartedAt}
     >
-      {activityOf(run)}
+      {activityOf(run, run === active && turnMountedRef.current)}
     </WorkFold>
   );
-  const innerFlat = inner.length === 1 && inner[0].kind === "work";
-
-  const lastPart = parts.at(-1);
-  const hasLiveWorkFold = live && lastPart?.kind === "work" && lastPart.blocks.length > 0;
-
-  // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
-  // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
-  // 未交付或含便签的轮次保留中间正文，只原位收起各工作段。
-  const foldTurn = delivery && !hasErrorNotice && !parts.some((part) => part.kind === "note");
-  const bodyNodes: ReactElement[] =
-    !foldTurn && !userShell
-      ? parts.flatMap((part, index) => {
-          if (part.kind !== "work") return [renderSegment(part, { body: true })];
-          if (part.blocks.length === 0)
-            return part.segments.map((segment) => renderSegment(segment));
-          const isCurrent = live && index === parts.length - 1;
-          return [
-            <WorkFold
-              id={part.id}
-              key={part.id}
-              active={isCurrent}
-              durationMs={part.durationMs}
-              blocks={part.blocks}
-              sessionId={context.sessionId}
-              run={part}
-              startedAt={liveStartedAt}
-            >
-              {activityOf(part, isCurrent && turnMountedRef.current)}
-            </WorkFold>,
-            ...part.segments.filter(pinnedSegment).map((segment) => renderSegment(segment)),
-          ];
-        })
-      : [
-          ...(hasProcess
-            ? innerFlat
-              ? [
-                  <WorkFold
-                    id={(inner[0] as WorkRun).id}
-                    key={(inner[0] as WorkRun).id}
-                    durationMs={durationMs}
-                    blocks={turn.activity}
-                  >
-                    {activityOf(inner[0] as WorkRun)}
-                  </WorkFold>,
-                ]
-              : [
-                  <WorkFold
-                    key={`turn-fold:${turn.id}`}
-                    id={`turn-fold:${turn.id}`}
-                    autoCollapse={justFinished}
-                    durationMs={durationMs}
-                    blocks={turn.activity}
-                  >
-                    {inner.map((part) =>
-                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
-                    )}
-                  </WorkFold>,
-                ]
-            : []),
-          ...segments.flatMap((segment) =>
-            segment === final || pinnedSegment(segment) || !hasProcess
-              ? [renderSegment(segment, { body: true })]
-              : [],
-          ),
-        ];
+  const bodyNodes = rows.map((row): ReactElement => {
+    if (row.kind === "group") {
+      return (
+        <WorkFold
+          key={row.id}
+          id={row.id}
+          autoCollapse={justFinished}
+          durationMs={row.durationMs}
+          blocks={row.blocks}
+        >
+          {row.inner.map((part) =>
+            part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+          )}
+        </WorkFold>
+      );
+    }
+    return row.kind === "work" ? foldRun(row, false) : renderSegment(row, { body: true });
+  });
 
   return (
     <div className="group/assistant flex flex-col gap-4">
@@ -2216,8 +2154,8 @@ function AssistantTurn({
         gap={16}
       />
 
-      {live && !hasLiveWorkFold && (
-        <LiveStatusLine sessionId={context.sessionId} part={lastPart} startedAt={liveStartedAt} />
+      {live && active?.kind !== "work" && (
+        <LiveStatusLine sessionId={context.sessionId} part={active} startedAt={liveStartedAt} />
       )}
 
       {emptyReplyNotice && (

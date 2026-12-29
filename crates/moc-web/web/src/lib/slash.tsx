@@ -16,6 +16,7 @@ import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { randomId } from "@/lib/random-id";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
+import { findNote } from "@/lib/transcript-notes";
 import { rpc } from "@/protocol/client";
 import type {
   CommandExecutionKind,
@@ -238,8 +239,8 @@ export async function runInspectionNote(
         session_id: sessionId,
       });
       useTranscript.getState().mutate(sessionId, (current) => {
-        const block = current.blocks.find((item) => item.id === noteId);
-        if (block?.kind === "note") {
+        const block = findNote(current, noteId);
+        if (block) {
           block.loading = false;
           block.text = data.text;
           block.body = { kind: "debug-info", data };
@@ -250,8 +251,8 @@ export async function runInspectionNote(
         session_id: sessionId,
       });
       useTranscript.getState().mutate(sessionId, (current) => {
-        const block = current.blocks.find((item) => item.id === noteId);
-        if (block?.kind === "note") {
+        const block = findNote(current, noteId);
+        if (block) {
           block.loading = false;
           block.text = data.text;
           block.body = { kind: "session-inspect", data };
@@ -261,8 +262,8 @@ export async function runInspectionNote(
   } catch (error) {
     const message = t("slash.exec_failed", { name: command, error: errorText(error) });
     useTranscript.getState().mutate(sessionId, (current) => {
-      const block = current.blocks.find((item) => item.id === noteId);
-      if (block?.kind !== "note") return;
+      const block = findNote(current, noteId);
+      if (!block) return;
       block.loading = false;
       block.tone = "error";
       block.text = message;

@@ -12,6 +12,7 @@ import { HistoryReadStatus } from "@/components/chat/history-content";
 import { ThreadViewport } from "@/components/chat/thread-window";
 import { PageHeights, prefetchRange, TURNS_PER_PAGE } from "@/lib/history-window";
 import { entriesToBlocks, reconcileJobBlocks, type SessionView } from "@/lib/transcript-model";
+import { insertNotes, pageNotes } from "@/lib/transcript-notes";
 import { groupTurns, type Turn } from "@/lib/turn";
 import { historyLatency, readHistoryView, useHistoryView } from "@/store/history-view";
 import { FALLBACK_VIEWPORT_HEIGHT } from "@/store/thread-scroll";
@@ -51,14 +52,16 @@ function HistoryPage({
   const target = pageTarget(history, page);
   const result = useHistoryView(sessionId, target);
   const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
+  const notes = useTranscript((state) => state.bySession[sessionId]?.historyNotes);
   const content = useRef<HTMLDivElement>(null);
   const { payload } = result;
   const blocks = useMemo(() => {
     if (payload?.kind !== "turns") return;
     const prefix = `history:${payload.entries[0]?.id}:`;
     const items = entriesToBlocks(payload.entries, [], prefix, payload.chat);
-    return reconcileJobBlocks(items, Object.values(jobs ?? {}));
-  }, [payload, jobs]);
+    const blocks = reconcileJobBlocks(items, Object.values(jobs ?? {}));
+    return insertNotes(blocks, pageNotes(blocks, notes));
+  }, [payload, jobs, notes]);
   const turns = useMemo(() => blocks && groupTurns(blocks), [blocks]);
   useLayoutEffect(() => {
     const node = content.current;

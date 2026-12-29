@@ -3,8 +3,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import type { Block } from "@/lib/transcript-model";
-import { createTurnGrouper, type Turn, type TurnGrouper, type TurnPart } from "@/lib/turn";
+import { createTurnGrouper, type Turn, type TurnGrouper } from "@/lib/turn";
 import { type LiveTurnRailItem, sameLiveRailItem, summarizeLiveUserTurn } from "@/lib/turn-rail";
+import type { TurnPart } from "@/lib/turn-timeline";
 import { useTranscript } from "./transcript";
 
 const IDS = Symbol("turn-ids");

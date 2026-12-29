@@ -116,6 +116,285 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
   expect(useTranscript.getState().bySession[info.id].plans).toEqual([plan]);
   thread.unmount();
 });
+
+it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
+  mockThreadResize();
+  const plan = {
+    plan_id: "plan_2",
+    version: 2,
+    title: "直连方案",
+    path: "local://plan_2.md",
+    markdown: "# 直连方案",
+    status: "submitted" as const,
+  };
+  const entries: TranscriptEntry[] = [
+    { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "出计划" }] } },
+    {
+      id: "a",
+      at_ms: 4000,
+      message: {
+        role: "Assistant",
+        content: [{ ToolCall: { id: "submit", name: "exit_plan", arguments: "{}" } }],
+      },
+    },
+    {
+      id: "result",
+      at_ms: 5000,
+      finish_reason: "Stop",
+      message: {
+        role: "Tool",
+        content: [
+          {
+            ToolResult: {
+              tool_call_id: "submit",
+              content: "Plan plan_2 (v2) is ready for review at local://plan_2.md.",
+              is_error: false,
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const view = createView(info);
+  view.blocks = entriesToBlocks(entries.slice(0, 2));
+  applyUpdate(view, { type: "plan_submitted", plan }, 5000);
+  view.blocks.push({ kind: "footer", id: "submitted", atMs: 5000, finishReason: "Stop" });
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const first = thread.getByRole("button", { name: "Worked 5s" });
+  const card = thread.getByText(plan.title);
+  const ordered = (...nodes: Element[]) => {
+    for (let i = 1; i < nodes.length; i++) {
+      expect(
+        nodes[i - 1].compareDocumentPosition(nodes[i]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  };
+  ordered(first, card);
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  mutate((current) => {
+    applyUpdate(current, { type: "plan_updated", plan: { ...plan, status: "approved" } });
+    applyUpdate(
+      current,
+      { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 90_000 },
+      90_000,
+    );
+    applyUpdate(
+      current,
+      {
+        type: "assistant_delta",
+        prompt_id: "p",
+        delta: { type: "reasoning", delta: "执行中" },
+      },
+      91_000,
+    );
+  });
+  expect(thread.queryByRole("button", { name: "Worked 5s" })).toBe(first);
+  ordered(first, card, thread.getByRole("button", { name: /^执行中/, expanded: true }));
+  mutate((current) => {
+    applyUpdate(
+      current,
+      {
+        type: "prompt_finished",
+        prompt_id: "p",
+        finish_reason: "Stop",
+        message: { role: "Assistant", content: [{ Text: "执行完成" }] },
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      94_000,
+    );
+  });
+  const check = () => {
+    expect(thread.getAllByRole("button", { name: /^Worked/ })).toHaveLength(2);
+    ordered(
+      thread.getByRole("button", { name: "Worked 5s" }),
+      thread.getByText(plan.title),
+      thread.getByRole("button", { name: "Worked 4s" }),
+      thread.getByText("执行完成"),
+    );
+  };
+  check();
+  entries.push(
+    { id: "execute", at_ms: 90_000, plan_execution: true, message: { role: "User", content: [] } },
+    {
+      id: "progress",
+      at_ms: 91_000,
+      message: { role: "Assistant", content: [{ Text: "正在实施" }] },
+      response: { model: "m", text_spans: [{ start_ms: 91_000, end_ms: 92_000 }] },
+    },
+    {
+      id: "answer",
+      at_ms: 95_000,
+      message: {
+        role: "Assistant",
+        content: [{ Reasoning: { Text: { text: "执行中" } } }, { Text: "执行完成" }],
+      },
+      response: { model: "m", text_spans: [{ start_ms: 94_000, end_ms: 95_000 }] },
+      finish_reason: "Stop",
+    },
+  );
+  mutate((current) => {
+    current.blocks = entriesToBlocks(entries, [], "restored");
+  });
+  check();
+  expect(thread.queryByText("正在实施")).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Worked 4s" }));
+  ordered(thread.getByText(plan.title), thread.getByText("正在实施"), thread.getByText("执行完成"));
+  thread.unmount();
+});
+
+it("执行、收尾与回放都在常显提醒处切段，延迟的后台异常排在答复后", () => {
+  mockThreadResize();
+  const view = createView(info);
+  const notice = {
+    model: "m",
+    summary: "上游计量异常",
+    signals: ["upstream_tokens"],
+    wave_id: "wave",
+  };
+  const job: JobInfo = {
+    job_id: "late",
+    tool_call_id: "cmd",
+    command: "build",
+    description: "后台构建",
+    lifecycle: "monitored",
+    origin: "explicit",
+    status: "timed_out",
+    stalled: false,
+    output_elided: false,
+    started_at_ms: 1000,
+    duration_ms: 11_000,
+    log_uri: "artifact://jobs/late.log",
+  };
+  const thought = (id: string, at_ms: number): TranscriptEntry => ({
+    id,
+    at_ms,
+    message: { role: "Assistant", content: [{ Reasoning: { Text: { text: id } } }] },
+  });
+  const entries: TranscriptEntry[] = [
+    { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "检查" }] } },
+    thought("前段", 1000),
+    { id: "warning", at_ms: 3000, degradation: notice, message: { role: "Custom", content: [] } },
+    thought("后段", 4000),
+    {
+      id: "reply",
+      at_ms: 9000,
+      finish_reason: "Stop",
+      message: { role: "Assistant", content: [{ Text: "检查完毕" }] },
+      response: { model: "m", text_spans: [{ start_ms: 8000, end_ms: 9000 }] },
+    },
+    { id: "late", at_ms: 12_000, job_notice: job, message: { role: "Custom", content: [] } },
+  ];
+  view.blocks = entriesToBlocks(entries.slice(0, 2));
+  applyUpdate(view, { type: "degradation_notice", entry_id: "warning", at_ms: 3000, notice });
+  view.blocks.push(...entriesToBlocks([entries[3]], [], "next"));
+  view.running = true;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const check = () => {
+    const [first, second, late] = thread.getAllByRole("button", { name: /^(Worked|Process)/ });
+    expect(first).toBeTruthy();
+    expect(second).toBeTruthy();
+    const warning = thread.getByText(notice.summary, { exact: false });
+    expect(first.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(warning.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reply = thread.getByText("检查完毕");
+    expect(second.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reply.compareDocumentPosition(late) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(late);
+    expect(thread.getByText("后台构建")).toBeTruthy();
+  };
+  expect(thread.getByRole("button", { name: "Worked 3s" })).toBeTruthy();
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Thought 后段" })).toBeTruthy();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.running = false;
+      current.blocks.push(...entriesToBlocks([entries[4]], [], "response"));
+      applyUpdate(current, { type: "job_finished", job });
+    }),
+  );
+  check();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.blocks = entriesToBlocks(entries, [], "replay");
+    }),
+  );
+  check();
+  thread.unmount();
+});
+it("提示结束轮换历史窗口时，工作中的便签不会被挪到回复之后", async () => {
+  mockHistoryIntersection();
+  const user = (i: number): TranscriptEntry => ({
+    id: `question-${i}`,
+    at_ms: i * 10_000,
+    message: { role: "User", content: [{ Text: `问题 ${i}` }] },
+  });
+  const work = (id: string, at_ms: number): TranscriptEntry => ({
+    id,
+    at_ms,
+    message: { role: "Assistant", content: [{ Reasoning: { Text: { text: id } } }] },
+    response: { model: "m", block_ids: [id] },
+  });
+  const before = work("before-note", 1000);
+  const after = work("after-note", 4000);
+  const answer: TranscriptEntry = {
+    id: "answer",
+    at_ms: 7000,
+    message: { role: "Assistant", content: [{ Text: "首轮回复" }] },
+    response: { model: "m", text_spans: [{ start_ms: 6000, end_ms: 7000 }] },
+  };
+  const tail = Array.from({ length: 7 }, (_, i) => user(i + 1));
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.blocks = entriesToBlocks([user(0), before, after, answer, ...tail]);
+    view.blocks.splice(2, 0, {
+      kind: "note",
+      id: "in-work",
+      command: "/session",
+      text: "会话信息",
+      tone: "info",
+      atMs: 2000,
+    });
+  });
+  vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const target = (params as { target?: { kind: string } }).target;
+    if (!target)
+      return { type: "page", page: { entries: tail, has_more: true, chat: { earlier_turns: 1 } } };
+    if (target.kind === "work")
+      return { type: "view", payload: { kind: "work", entries: [before, after], chat: {} } };
+    return {
+      type: "view",
+      payload: {
+        kind: "turns",
+        entries: [user(0), answer],
+        chat: {
+          folded_work: {
+            answer: { first_id: before.id, last_id: answer.id, at_ms: 1000, has_text: false },
+          },
+        },
+      },
+    };
+  });
+  await lifecycle.syncEntryIds(info.id);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const reply = await thread.findByText("首轮回复");
+    const note = await thread.findByRole("button", { name: /\/session/ });
+    expect(note.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const folds = await thread.findAllByRole("button", { name: /^Worked/ });
+    expect(folds).toHaveLength(2);
+    expect(folds[0].compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(note.compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(note);
+    expect(note.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    thread.unmount();
+    store.drop(info.id);
+  }
+});
 it.each([
   [false, 1, false],
   [true, 1, false],
