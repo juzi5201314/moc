@@ -11,6 +11,7 @@ import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { clearInputHistory, recordInputHistory } from "@/store/input-history";
 import { usePrefs } from "@/store/prefs";
+import * as queue from "@/store/queue";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { ComposerBar } from "./composer-bar";
@@ -101,8 +102,16 @@ it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文�
   act(() =>
     useTranscript.getState().mutate(id, (view) => {
       view.running = true;
+      view.mainOperationId = "op-1";
     }),
   );
+  vi.spyOn(queue, "enqueue").mockImplementation(async (sid, _, prompt) => {
+    useComposer.getState().restore(sid, { text: "", images: [], files: [] });
+    useComposer
+      .getState()
+      .pushPending(sid, { key: "item-1", kind: "queue", ...queue.draftFromPrompt(prompt) });
+    return true;
+  });
   set("排队");
   key("Enter", { ctrlKey: true });
   expect(useComposer.getState().pending[id]?.[0]?.text).toBe("排队");
