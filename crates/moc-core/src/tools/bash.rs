@@ -61,7 +61,7 @@ pub(crate) fn validate_scope(ctx: &ToolCtx, args: &Value) -> Result<(), ToolErro
     {
         return Err(ToolError::new(
             "E_DENIED",
-            "Read-only agents cannot request a wider sandbox or writable directories.",
+            "Read-only agents cannot request a wider sandbox or writable directories. Report the command, path and reason to the parent agent.",
         ));
     }
     Ok(())

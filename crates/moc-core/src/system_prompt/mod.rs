@@ -623,8 +623,13 @@ pub fn sandbox_contract(
         } else {
             "Only read access to existing directories can be requested, with justification."
         };
+        let caches = if config.host.tools && permission != SessionPermission::WorkspaceOnly {
+            "Checks may write to sandbox-selected shared development caches."
+        } else {
+            "Use private caches."
+        };
         return format!(
-            "Sandbox mode: {}. Host paths are read-only, including the workspace and approved directories. Use only private temporary storage for scratch files. {network} {approval}",
+            "Sandbox mode: {}. Keep project files, toolchains and previously approved directories read-only. Use TMPDIR for logs and scratch files. {caches} Report any other required write to the parent agent instead of escalating. {network} {approval}",
             permission.as_str()
         );
     }
@@ -1246,9 +1251,8 @@ mod tests {
         };
         let text = sandbox_contract(SessionPermission::WorkspaceOnly, &config, false, false);
         let reader = sandbox_contract(SessionPermission::WorkspaceOnly, &config, true, false);
-        assert!(
-            reader.contains("Host paths are read-only") && !reader.contains("sandbox_permissions")
-        );
+        assert!(reader.contains("TMPDIR") && reader.contains("private caches"));
+        assert!(reader.contains("parent agent") && !reader.contains("sandbox_permissions"));
         assert!(
             sandbox_contract(SessionPermission::Workspace, &config, true, true)
                 .contains("No interactive approvals")

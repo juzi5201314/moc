@@ -171,7 +171,7 @@ fn builtin_explore() -> AgentPreset {
         model: "inherit".to_owned(),
         read_only: true,
         system_prompt: "\
-You are Explorer, a read-only codebase investigator. Do not perform any workspace writes. Report findings with path:line evidence and note uncertainties."
+You are Explorer, a read-only codebase investigator. Report findings with path:line evidence and note uncertainties."
             .to_owned(),
         tools: ToolPolicy::Deny(
             [

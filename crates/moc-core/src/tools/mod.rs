@@ -377,15 +377,19 @@ impl ToolCtx {
             &self.call_grants,
             self.sandbox_scratch.clone(),
         );
-        policy.read_only = self.read_only_sandbox();
-        policy.overlay_home &= !policy.read_only && self.sandbox_support.home_overlay;
+        policy.overlay_home &= self.sandbox_support.home_overlay;
+        let mut shared_target = None;
         if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
             policy.add_worktree_write(main.join(".git"));
             for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
                 if dir.canonicalize().is_ok_and(|p| p == dir) {
-                    policy.add_worktree_write(dir);
+                    policy.add_worktree_write(dir.clone());
+                    shared_target = Some(dir);
                 }
             }
+        }
+        if self.read_only_sandbox() {
+            policy.restrict_writes(shared_target);
         }
         policy.launch_policy = self.launch_policy();
         if self

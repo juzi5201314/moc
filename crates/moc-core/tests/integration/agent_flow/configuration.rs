@@ -463,7 +463,7 @@ async fn nested_delegation_respects_max_depth() {
     assert!(
         depth_two["messages"]
             .to_string()
-            .contains("Do not perform any workspace writes.")
+            .contains("Keep project files read-only.")
     );
     let shell = depth_two["tools"]
         .as_array()
@@ -700,7 +700,7 @@ async fn explorer_sandbox_rejects_direct_and_nested_write_escalation() {
     mount_router(&upstream, |body| {
         if !is_subagent_request(body) { return text_response("done"); }
         if body.to_string().contains("try_widen") { return yield_call("done", "done"); }
-        let probe = json!({"description":"核对临时区与项目权限", "command":"printf ok > \"$TMPDIR/ro-test\" && printf scratch-ok; (printf leak > protected) || printf blocked", "force_bash":true});
+        let probe = json!({"description":"核对临时区与项目权限", "command":r#"log=$(mktemp "$TMPDIR/ro-test.XXXXXX") && printf ok > "$log" && rm -- "$log" && printf scratch-ok; (printf leak > protected) || printf blocked"#, "force_bash":true});
         let nested = format!("return (await tools.bash({probe})).content");
         let background = format!(r#"
             const started = await tools.bash({{...{probe}, async:true}});

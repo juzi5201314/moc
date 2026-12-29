@@ -115,12 +115,7 @@ impl SandboxScratch {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn target_env(&self, policy: &super::SandboxPolicy) -> Vec<(OsString, OsString)> {
         let private = self.private_tmp(policy);
-        let tmp = policy
-            .host
-            .tmp
-            .as_deref()
-            .filter(|p| !policy.read_only && !policy.denied(p, super::Access::Write))
-            .unwrap_or(private);
+        let tmp = policy.shared_tmp().unwrap_or(private);
         let mut vars = vec![
             ("TMPDIR".into(), tmp.into()),
             ("TMP".into(), tmp.into()),

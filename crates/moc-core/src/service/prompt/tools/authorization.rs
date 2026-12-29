@@ -80,8 +80,8 @@ pub(super) async fn check_bash_guard(
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
         let grants = ctx.sandbox_grants.read().dangerous.clone();
-        let protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
-        let merged_env = if protected_caches.is_empty() {
+        let mut protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
+        let mut merged_env = if protected_caches.is_empty() {
             None
         } else {
             let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &config);
@@ -98,6 +98,15 @@ pub(super) async fn check_bash_guard(
         let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
         if os_sandboxed {
             let policy = ctx.sandbox_policy();
+            if let Some(target) = &policy.read_only_target {
+                if !protected_caches.contains(&target.resolved) {
+                    protected_caches.push(target.resolved.clone());
+                }
+                merged_env.get_or_insert_default().insert(
+                    "CARGO_TARGET_DIR".into(),
+                    target.resolved.to_string_lossy().into_owned(),
+                );
+            }
             for root in policy.roots(true) {
                 if root.access == crate::sandbox::Access::Write
                     && !matches!(

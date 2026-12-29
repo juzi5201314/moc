@@ -64,9 +64,10 @@ fn build_cache(host: &mut HostPaths, local: &Path) {
 pub(super) fn prepare(policy: &SandboxPolicy) -> Result<(), crate::tools::ToolError> {
     let changed = crate::tools::ToolError::permission_changed;
     for item in &policy.host.items {
-        if item
-            .access(policy.mode)
-            .is_none_or(|access| policy.denied(&item.path, access))
+        let Some(access) = item.access(policy) else {
+            continue;
+        };
+        if policy.denied(&item.path, access) || (access == Access::Read && item.id.get().is_none())
         {
             continue;
         }

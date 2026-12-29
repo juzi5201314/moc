@@ -1785,7 +1785,7 @@ export const en: Record<MsgKey, string> = {
   "pr.resume_review": "Resume review",
   "pr.restart_review": "New review (billed separately)",
   "pr.full_access":
-    "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to private scratch space. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data.",
+    "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data.",
   "pr.accept_run": "Accept risk and run",
   "pr.confirm_risk": "Run v{version} with unverified assumptions?",
   "pr.risk_desc":

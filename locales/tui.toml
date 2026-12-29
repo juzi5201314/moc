@@ -1056,7 +1056,7 @@ review_focus = { zh = "审查重点", en = "Focus" }
 review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
 review_start = { zh = "开始审查", en = "Start review" }
 review_cancel = { zh = "停止审查", en = "Stop review" }
-review_access = { zh = "审查与仲裁跟随根会话权限。沙盒内 Bash 仅可写私有临时区；Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to private scratch space. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
+review_access = { zh = "审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
 review_input = { zh = "需要补充信息", en = "Needs input" }
 review_next = { zh = "请在计划审查页按 Enter 补充材料，按 n 重新审查（另计用量），或按 r 返回计划修订或确认风险执行。", en = "In Review, press Enter to supply evidence, n for a separately billed review, or r to revise or accept risk and run." }
 review_continue = { zh = "补充并继续", en = "Supply and continue" }

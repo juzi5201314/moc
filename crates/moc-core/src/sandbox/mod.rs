@@ -226,6 +226,8 @@ pub(crate) struct SandboxPolicy {
     pub mode: SessionPermission,
     /// 只收紧宿主写权限，不改变模式提供的读取和网络范围。
     pub read_only: bool,
+    /// 只读 Shell 可复用的既有 Cargo 构建目录，启动时复核目录身份。
+    pub read_only_target: Option<Directory>,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
     pub landlock_abi: u32,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
@@ -287,6 +289,10 @@ impl SandboxPolicy {
             return Err(ToolError::permission_changed());
         }
         if self.cancelled()
+            || self
+                .read_only_target
+                .as_ref()
+                .is_some_and(|dir| !dir.active())
             || self.shell.iter().any(|grant| !grant.directory.active())
             || self.remembered.iter().any(|dir| !dir.active())
         {
@@ -305,6 +311,7 @@ impl SandboxPolicy {
             landlock_abi: 0,
             mode: SessionPermission::Full,
             read_only: false,
+            read_only_target: None,
             launch_epoch: None,
             cancel: None,
             workspace,
@@ -339,6 +346,7 @@ impl SandboxPolicy {
             landlock_abi: 0,
             mode: mode.sandbox_mode(),
             read_only: false,
+            read_only_target: None,
             launch_epoch: None,
             cancel: None,
             workspace: resolve_access_path(&workspace).unwrap_or(workspace),
@@ -400,8 +408,8 @@ impl SandboxPolicy {
         }
     }
 
-    fn outside_decision(&self) -> Decision {
-        if self.on_denied == OnDenied::Ask {
+    fn outside_decision(&self, access: Access) -> Decision {
+        if self.on_denied == OnDenied::Ask && !(self.read_only && access == Access::Write) {
             Decision::Ask
         } else {
             Decision::Deny

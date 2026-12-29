@@ -880,7 +880,7 @@ mod unix_tests {
     }
 
     #[tokio::test]
-    async fn read_only_agent_shell_can_write_only_private_scratch() {
+    async fn read_only_agent_shell_uses_private_scratch_when_sharing_is_off() {
         use moc_protocol::SessionPermission::{Landlock, Workspace, WorkspaceOnly};
         let support = crate::sandbox::detect();
         for mode in [Workspace, WorkspaceOnly, Landlock] {
@@ -899,7 +899,7 @@ mod unix_tests {
                 p.landlock_abi = support.landlock_abi;
             }
             p.extra_write.push(root.path().canonicalize().unwrap());
-            p.read_only = true;
+            p.restrict_writes(None);
             let script = r#"test "$(cat file)" = original || exit 11
                 printf ok > "$TMPDIR/check" && test "$(cat "$TMPDIR/check")" = ok || exit 12
                 ( : > created ) && exit 13

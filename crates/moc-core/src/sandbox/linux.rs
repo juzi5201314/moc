@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_agent_mounts_only_private_scratch_for_writes() {
+    fn read_only_agent_with_sharing_off_mounts_only_private_scratch_for_writes() {
         let mut policy = policy(SessionPermission::Workspace);
         policy.read_only = true;
         policy.overlay_home = true;

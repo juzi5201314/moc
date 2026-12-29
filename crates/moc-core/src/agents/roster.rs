@@ -542,10 +542,8 @@ Helpers:\n\
         block.push_str(prompt);
         block.push('\n');
     }
-    if meta.as_ref().is_some_and(|m| {
-        m.is_read_only() && m.preset.as_deref() != Some(super::preset::EXPLORER_ROLE)
-    }) {
-        block.push_str("Do not perform any workspace writes.\n");
+    if meta.as_ref().is_some_and(|m| m.is_read_only()) {
+        block.push_str("Keep project files read-only. For checks, use only temporary storage and permitted build caches. Report any other required write to the parent agent with the command, path and reason.\n");
     }
     if can_yield && let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
         block.push_str("\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ");

@@ -51,7 +51,7 @@ export interface AgentPresetDefinition {
   model?: string;
   /** 注入子代理系统块的提示片段（非空，≤4000 字符）；模型可见文本请用英文。 */
   systemPrompt: string;
-  /** 只读角色（默认 false）。禁用内置文件写入，沙盒内 Bash 仅可写私有临时区。 */
+  /** 只读角色（默认 false）。禁用内置文件写入，沙盒内 Bash 只能写入临时目录和允许的开发缓存。 */
   readOnly?: boolean;
   /**
    * 工具面策略。`allow` 是白名单（`yield` 由宿主保留，无需列入）、`deny` 是
