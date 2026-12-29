@@ -44,6 +44,7 @@ impl SessionTable {
             EntryPayload::TitleChange {
                 title,
                 provisional: false,
+                automatic: false,
             },
         )
         .await

@@ -418,6 +418,7 @@ pub(super) async fn prepare(
     });
     // 重试与后台唤醒没有新消息：不触发 `messageReceived`，也不做 `/skill:` 改写。
     let mut title_input = None;
+    let mut refresh_title = false;
     let mut user_input = UserInput::Manual;
     let mut goal_objective: Option<String> = None;
     if params.enter_goal && *run != PromptRun::Normal {
@@ -454,14 +455,14 @@ pub(super) async fn prepare(
                     Some(crate::goal::strip_command_prefix(&message.text()).to_owned());
             }
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
-            if title_snapshot.is_some()
-                && !generated
+            let title_eligible = !generated
                 && plan_execution.is_none()
                 && !(has_plan && is_plan_execution_text(original_text.trim()))
                 && goal_meta.is_none()
                 && agent_meta.is_none()
-                && !matches!(run, PromptRun::SwarmWake(_))
-            {
+                && !matches!(run, PromptRun::SwarmWake(_));
+            refresh_title = title_eligible && title_snapshot.is_none();
+            if title_eligible && title_snapshot.is_some() {
                 let mut input = super::title::TitleInput::from_message(&message, input_image_names);
                 if params.enter_goal {
                     input.user_text =
@@ -699,6 +700,15 @@ pub(super) async fn prepare(
                 title_input,
             )
             .await?;
+        } else if refresh_title {
+            super::title::refresh::schedule(
+                inner,
+                &op.capabilities.frontend,
+                &params.session_id,
+                record,
+                project_config,
+            )
+            .await;
         }
     }
     Ok(Prepared {

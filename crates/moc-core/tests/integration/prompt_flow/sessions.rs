@@ -523,7 +523,17 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                 .is_some_and(|s| s.contains("Generate a concise, descriptive title"));
             if is_title {
                 captured.lock().push(body.clone());
-                let reply = if body["model"] == "titler-vision" {
+                let reply = if body["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("KEEP_TITLE"))
+                {
+                    let recent = body["messages"][1]["content"].as_str().unwrap();
+                    if recent.contains("实现远程连接") {
+                        "开发远程连接"
+                    } else {
+                        "KEEP_TITLE"
+                    }
+                } else if body["model"] == "titler-vision" {
                     "\"截图布局错位排查\"."
                 } else if body["messages"][1]["content"] == "[image]" {
                     "[image]"
@@ -818,7 +828,40 @@ input=['text']\n";
     }
     assert_eq!(title_requests.lock()[0]["model"], "vision-main");
 
-    // 弱首轮只显示临时标题，下一次明确输入补生成一次，之后不随主题反复变化。
+    // 第三轮仍是同一任务，第六轮换题。只发送最近五条用户请求和当前标题。
+    h2.prompt(&id5, "补上测试").await;
+    assert_eq!(title_requests.lock().len(), 1);
+    h2.prompt(&id5, "覆盖配置缺失的情况").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while title_requests.lock().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("第三轮应评估标题");
+    h2.prompt(&id5, "运行测试").await;
+    h2.prompt(&id5, "提交改动").await;
+    assert_eq!(h2.load(&id5).await.session.title, "Fix Image Title");
+    assert_eq!(title_requests.lock().len(), 2);
+    h2.prompt(&id5, "接下来实现远程连接").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h2.load(&id5).await.session.title != "开发远程连接" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("第六轮应改为新任务的标题");
+    {
+        let requests = title_requests.lock();
+        assert_eq!(requests.len(), 3);
+        let recent = requests[2]["messages"][1]["content"].as_str().unwrap();
+        assert!(recent.contains("Fix Image Title"));
+        assert!(recent.contains("补上测试"));
+        assert!(!recent.contains("重构工作区配置加载流程"));
+        assert!(!recent.contains("主回复完成"));
+    }
+
+    // 弱首轮只显示临时标题，下一次明确输入补生成一次。
     title_requests.lock().clear();
     let id6 = h2.session(SessionEngine::Standard).await;
     let initial_title = h2.load(&id6).await.session.title;
@@ -876,6 +919,7 @@ input=['text']\n";
         .unwrap();
     let before = title_requests.lock().len();
     h2.prompt(&locked, "对比两套缓存实现").await;
+    h2.prompt(&locked, "实现远程连接").await;
     assert_eq!(h2.load(&locked).await.session.title, initial_title);
     assert_eq!(title_requests.lock().len(), before);
 

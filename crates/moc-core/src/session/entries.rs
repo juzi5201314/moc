@@ -420,6 +420,9 @@ pub enum Entry {
         /// 首条输入尚无主题，后续明确请求可替换这个临时标题。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         provisional: bool,
+        /// 只有明确由系统生成的标题才可随主题更新，旧记录按手动命名保护。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     /// Todo 清单快照。
     Todos {
@@ -720,6 +723,7 @@ pub enum EntryPayload {
     TitleChange {
         title: String,
         provisional: bool,
+        automatic: bool,
     },
     Todos {
         phases: Vec<TodoPhase>,

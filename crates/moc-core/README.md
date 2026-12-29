@@ -42,7 +42,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 
 - **共享模型记忆**：用户手动选择的完整模型 selector（含思考等级与 Fusion 组合）保存在 `~/.moc/model-selection.toml`，供 TUI、Web 与交互式 CLI 共用。新会话采用最近选择，恢复会话保持其自身模型。
 - **角色模型（`[models.roles]`）**：`explore` 控制 Explore 子代理（默认 `inherit`，`none` 禁用）；`browser` 控制浏览器子代理；`plan_reviewer` 控制独立计划审查（默认 `inherit`）；`image_gen` 控制生图工具（默认 `none`）。
-- **会话标题**：`[models.roles].title` 默认继承主模型并关闭思考，`local` 仅用本地规则。`[session].title_language` 控制标题语言（默认 `auto`）。首条只有寒暄或“继续”等指代时，先显示临时标题，等用户提出具体请求再命名。手动改名后锁定标题。图文输入最多附一张预览，纯图最多两张；不支持图片的标题模型只收到 `[image]` 占位和已有正文。
+- **会话标题**：`[models.roles].title` 默认继承主模型并关闭思考，`local` 仅用本地规则。`[session].title_language` 控制标题语言（默认 `auto`）。首条只有寒暄或“继续”等指代时，先显示临时标题，等用户提出具体请求再命名。启用标题模型时，第 3、6 轮及此后每 5 轮会根据当前标题和最近 5 条用户请求评估主题变化。手动改名后锁定，主动重新生成可恢复自动更新。图文输入最多附一张预览，纯图最多两张；不支持图片的标题模型只收到 `[image]` 占位和已有正文。
 - **标题回退**：在 `Roles → Session Title` 下开启 `Title Fallback`（`[models.roles].title_fallback_to_main`，默认关闭），专用标题模型重试失败后会改用当前会话的主模型（Fusion 取 Lead）。每个模型按自己的重试策略执行，含排队和退避最多 30 秒。
 - **在线价格目录（`[models.pricing]`）**：默认开启自动匹配（`auto = true`，每 24 小时从 `models.dev` / `litellm` / `openrouter` 或自定义 HTTP(S) JSON 源刷新至 `$MOC_HOME/pricing-cache.json`），支持 `aliases` 绑定私有模型 ID；模型自身显式配置的 `pricing` 始终优先。
 - **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。

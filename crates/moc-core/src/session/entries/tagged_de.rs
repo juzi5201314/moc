@@ -453,13 +453,25 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         "title_change" => {
             let title = take_required(&mut map, "title")?;
             let provisional = take_default(&mut map, "provisional")?;
-            ensure_empty(&map, &["id", "parent_id", "at_ms", "title", "provisional"])?;
+            let automatic = take_default(&mut map, "automatic")?;
+            ensure_empty(
+                &map,
+                &[
+                    "id",
+                    "parent_id",
+                    "at_ms",
+                    "title",
+                    "provisional",
+                    "automatic",
+                ],
+            )?;
             Ok(Entry::TitleChange {
                 id,
                 parent_id,
                 at_ms,
                 title,
                 provisional,
+                automatic,
             })
         }
         "todos" => {

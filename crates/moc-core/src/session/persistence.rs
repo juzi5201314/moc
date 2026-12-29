@@ -31,6 +31,12 @@ impl TitleSnapshot {
             generation: record.title_generation.load(Ordering::Relaxed),
         }
     }
+
+    /// 新一轮评估取代仍在等待的旧结果，即使本次决定保留原标题。
+    pub(crate) fn for_refresh(record: &SessionRecord, state: &SessionState) -> Self {
+        record.title_generation.fetch_add(1, Ordering::Relaxed);
+        Self::new(record, state, true)
+    }
 }
 
 impl SessionRecord {
@@ -121,12 +127,18 @@ impl SessionTable {
                             .get(index)
                             .is_none_or(|entry| entry.id() != id)
                     })
-                    || (state.session.title == title && state.title_provisional == provisional)
+                    || (state.title_automatic
+                        && state.session.title == title
+                        && state.title_provisional == provisional)
                 {
                     return Ok(None);
                 }
                 Entry::from_payload(
-                    EntryPayload::TitleChange { title, provisional },
+                    EntryPayload::TitleChange {
+                        title,
+                        provisional,
+                        automatic: true,
+                    },
                     state.last_entry_id.clone(),
                     now_ms(),
                 )

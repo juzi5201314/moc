@@ -569,6 +569,7 @@ async fn background_cache_writer_is_non_blocking_serialized_and_monotonic() {
             EntryPayload::TitleChange {
                 title: title.into(),
                 provisional: false,
+                automatic: false,
             },
             parent_id,
             1_728_000_000_000 + idx * 10,
@@ -631,6 +632,7 @@ async fn singleflight_reruns_after_mutation_epoch_advances() {
         EntryPayload::TitleChange {
             title: "最新标题_v2".into(),
             provisional: false,
+            automatic: false,
         },
         parent_id,
         1_728_000_000_050,
