@@ -229,11 +229,14 @@ pub(crate) fn wrap_argv(
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
-            "--disable-userns",
             "--cap-drop",
             "ALL",
         ],
     );
+    // 普通工作区允许开发工具再建沙盒；严格工作区禁止创建子用户命名空间。
+    if policy.mode == SessionPermission::WorkspaceOnly {
+        args.push("--disable-userns".into());
+    }
     if !policy.network {
         args.push("--unshare-net".into());
     }
@@ -319,6 +322,9 @@ mod tests {
             .collect();
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         assert!(args.iter().any(|arg| arg == "--die-with-parent"));
+        assert!(args.iter().any(|arg| arg == "--unshare-user"));
+        assert!(!args.iter().any(|arg| arg == "--disable-userns"));
+        assert!(args.windows(2).any(|w| w == ["--cap-drop", "ALL"]));
         assert!(
             wrapped
                 .envs
@@ -344,6 +350,7 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(!args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.iter().any(|arg| arg == "--disable-userns"));
         let scratch = wrapped.scratch.as_ref().unwrap();
         assert!(
             args.windows(3)
@@ -378,6 +385,44 @@ mod tests {
         )
         .expect("wrap");
         assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(!wrapped.args.iter().any(|arg| arg == "--disable-userns"));
+    }
+
+    #[test]
+    #[ignore = "需要宿主允许嵌套用户命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_launch_nested_workspace() {
+        let mode = SessionPermission::Workspace;
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        assert!(support.supports(mode), "{support:?}");
+        let mut run = policy(mode);
+        if support.profile(mode, true) != Default::default() {
+            run.landlock_abi = support.landlock_abi;
+        }
+        // 在外层工作区重新探测并启动 moc 沙盒，覆盖内层私有状态目录的创建。
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_some() {
+            run.workspace = std::env::current_dir().unwrap();
+            let script =
+                "test -f secret && test ! -s secret && ! ( : >> secret ) && printf ok > marker";
+            test_output(&run, vec!["/bin/sh".into(), "-c".into(), script.into()]).unwrap();
+            return;
+        }
+
+        let work = tempfile::tempdir().unwrap();
+        let secret = work.path().join("secret");
+        std::fs::write(&secret, "private").unwrap();
+        run.workspace = work.path().to_owned();
+        run.deny_read.push(secret.clone());
+        let argv = vec![
+            "/usr/bin/env".into(),
+            "MOC_TEST_INNER_WORKSPACE=1".into(),
+            std::env::current_exe().unwrap().into_os_string(),
+            "--ignored".into(),
+            "kernel_launch_nested_workspace".into(),
+        ];
+        test_output(&run, argv).unwrap();
+        let marker = work.path().join("marker");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "ok");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private");
     }
 
     #[test]
