@@ -468,7 +468,12 @@ fn status_legend_hit_area_carries_the_menu() {
             assert_eq!(row_text(&terminal, app.engine_area), "standard+plan");
             assert_eq!(row_text(&terminal, app.permission_tag_area), "full");
             let model = row_text(&terminal, app.model_tag_area);
-            assert_eq!(model, "Fusion", "状态栏不展开组合的任一侧");
+            assert_eq!(
+                model,
+                "Fusion",
+                "状态栏不展开组合的任一侧，宽度={width}，运行中={running}：{}",
+                row_text(&terminal, Rect::new(0, app.engine_area.y, width, 1))
+            );
             assert!(app.model_tag_area.right() < app.engine_area.x);
             if width <= 86 {
                 let selector = app.session.as_ref().unwrap().model.clone();
