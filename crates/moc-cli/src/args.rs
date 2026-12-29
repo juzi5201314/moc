@@ -52,6 +52,33 @@ pub struct CliArgs {
     pub token: Option<Option<String>>,
     #[arg(long, help = t!("cli.args.no_open").into_owned())]
     pub no_open: bool,
+    /// 在受管 Git worktree 中打开新会话；省略值时以当前分支为基线。
+    #[arg(short = 'w', long = "worktree", num_args = 0..=1, default_missing_value = "", value_name = "BASE", conflicts_with_all = ["resume", "continue_session"], help = t!("cli.args.worktree").into_owned())]
+    pub worktree: Option<String>,
+    /// 为 `--worktree` 指定分支名。
+    #[arg(long = "worktree-branch", value_name = "NAME", requires = "worktree", help = t!("cli.args.worktree_branch").into_owned())]
+    pub worktree_branch: Option<String>,
+    /// 配合 `--worktree` 带入主仓库当前未提交改动（复制，不清空主目录）。
+    #[arg(long = "worktree-carry-dirty", requires = "worktree", help = t!("cli.args.worktree_carry_dirty").into_owned())]
+    pub worktree_carry_dirty: bool,
+}
+
+impl CliArgs {
+    /// 将 CLI worktree 参数转换为 `session/new` 的 [`moc_protocol::methods::SessionNewWorktreeSpec`]。
+    pub fn worktree_spec(&self) -> Option<moc_protocol::methods::SessionNewWorktreeSpec> {
+        let base = self.worktree.as_ref()?;
+        Some(moc_protocol::methods::SessionNewWorktreeSpec {
+            base_branch: (!base.trim().is_empty()).then(|| base.trim().to_owned()),
+            remote: false,
+            branch: self
+                .worktree_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned),
+            carry_dirty: self.worktree_carry_dirty,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -116,5 +143,42 @@ mod tests {
             Some(Some("a+b".into()))
         );
         assert!(CliArgs::try_parse_from(["moc", "--token="]).is_err());
+    }
+
+    #[test]
+    fn worktree_flags_parse_optional_base_branch_and_conflicts() {
+        assert!(CliArgs::parse_from(["moc"]).worktree_spec().is_none());
+
+        let bare = CliArgs::parse_from(["moc", "-w"]);
+        assert_eq!(
+            bare.worktree_spec(),
+            Some(moc_protocol::methods::SessionNewWorktreeSpec {
+                base_branch: None,
+                remote: false,
+                branch: None,
+                carry_dirty: false,
+            })
+        );
+
+        let full = CliArgs::parse_from([
+            "moc",
+            "--worktree",
+            "origin/main",
+            "--worktree-branch",
+            "feat/wt-1",
+            "--worktree-carry-dirty",
+        ]);
+        assert_eq!(
+            full.worktree_spec(),
+            Some(moc_protocol::methods::SessionNewWorktreeSpec {
+                base_branch: Some("origin/main".into()),
+                remote: false,
+                branch: Some("feat/wt-1".into()),
+                carry_dirty: true,
+            })
+        );
+
+        assert!(CliArgs::try_parse_from(["moc", "-w", "--continue"]).is_err());
+        assert!(CliArgs::try_parse_from(["moc", "--worktree-carry-dirty"]).is_err());
     }
 }

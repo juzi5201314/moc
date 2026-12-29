@@ -287,7 +287,13 @@ impl CoreInner {
         self.context_views.lock().remove_connection(connection_id);
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         for hub in hubs {
+            let was_attached = hub.has_subscribers();
             hub.remove_connection(connection_id);
+            if was_attached && !hub.has_subscribers() {
+                self.worktree_departures
+                    .lock()
+                    .insert(hub.session_id().to_owned());
+            }
         }
         self.operations.clear_connection_holds(connection_id)
     }
@@ -1361,6 +1367,20 @@ impl CoreInner {
             self.workspace_files.evict(&stale_cwds);
             for manager in managers_to_shutdown {
                 manager.shutdown().await;
+            }
+        }
+
+        // 5 分钟兜底巡检，与启动、任务结束和离开会话共用同一判定。
+        const WORKTREE_GC_INTERVAL_MS: u64 = 5 * 60 * 1000;
+        {
+            let last_gc = self.last_worktree_gc_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(last_gc) >= WORKTREE_GC_INTERVAL_MS
+                && self
+                    .last_worktree_gc_ms
+                    .compare_exchange(last_gc, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                crate::worktree::gc::maintain(self).await;
             }
         }
     }

@@ -237,6 +237,8 @@ pub(crate) struct SandboxPolicy {
     pub allowed_dirs: Vec<AllowedDirRule>,
     pub extra_read: Vec<PathBuf>,
     pub extra_write: Vec<PathBuf>,
+    /// 受管/链接工作树自动放行的外部可写挂载（主仓库 `.git`、外部共享缓存目录）。
+    pub worktree_write: Vec<PathBuf>,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
     pub grant_read: Vec<PathBuf>,
@@ -309,6 +311,7 @@ impl SandboxPolicy {
             allowed_dirs: Vec::new(),
             extra_read: Vec::new(),
             extra_write: Vec::new(),
+            worktree_write: Vec::new(),
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             grant_read: Vec::new(),
@@ -352,11 +355,19 @@ impl SandboxPolicy {
             allowed_dirs: config.allowed_dirs.clone(),
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
+            worktree_write: Vec::new(),
             deny_read: config.deny_read_paths.clone(),
             deny_write: config.deny_write_paths.clone(),
             grant_read: merge_paths(&session.read_paths, &call.read_paths),
             grant_write: merge_paths(&session.write_paths, &call.write_paths),
             scratch,
+        }
+    }
+
+    /// 自动追加 linked worktree 所需的外部可写挂载（主仓库 `.git` 与共享编译缓存目录）。
+    pub(crate) fn add_worktree_write(&mut self, path: PathBuf) {
+        if !self.worktree_write.contains(&path) {
+            self.worktree_write.push(path);
         }
     }
 
@@ -390,6 +401,7 @@ impl SandboxPolicy {
         }
     }
 }
+
 
 fn merge_paths(left: &[PathBuf], right: &[PathBuf]) -> Vec<PathBuf> {
     let mut merged = left.to_vec();
@@ -779,5 +791,55 @@ mod tests {
             policy.check(Path::new("/var/tmp/other/out.log"), Access::Write),
             Decision::Ask
         );
+    }
+
+    #[test]
+    fn worktree_mounts_and_ancestor_deny_punch_through() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let moc_home = dir.path().join(".moc");
+        let wt_dir = moc_home.join("worktrees/repo/wt_1");
+        let pool_dir = moc_home.join("worktrees/_shared_cargo/repo");
+        let main_repo = dir.path().join("main-repo");
+        let main_git = main_repo.join(".git");
+        let main_target = main_repo.join("target");
+        for p in [&wt_dir, &pool_dir, &main_git, &main_target] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(moc_home.join("config.toml"), "secret").unwrap();
+        std::fs::write(wt_dir.join("lib.rs"), "pub fn f() {}").unwrap();
+        std::fs::write(wt_dir.join(".env"), "KEY=1").unwrap();
+        std::fs::write(main_repo.join("main.rs"), "fn main() {}").unwrap();
+
+        let mut cfg = config();
+        cfg.default_mode = SessionPermission::WorkspaceOnly;
+        cfg.deny_read_paths = vec![moc_home.clone(), wt_dir.join(".env")];
+        cfg.deny_write_paths = vec![moc_home.clone()];
+
+        let mut policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            wt_dir.clone(),
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            Some(scratch()),
+        );
+        policy.add_worktree_write(main_git.clone());
+        policy.add_worktree_write(main_target.clone());
+        policy.add_worktree_write(pool_dir.clone());
+
+        // 工作区内部与嵌套的 shared_cargo 穿透 ~/.moc 祖先拒绝
+        assert_eq!(policy.check(&wt_dir.join("lib.rs"), Access::Read), Decision::Allow);
+        assert_eq!(policy.check(&wt_dir.join("lib.rs"), Access::Write), Decision::Allow);
+        assert_eq!(policy.check(&pool_dir.join("debug"), Access::Write), Decision::Allow);
+        // ~/.moc 下兄弟文件仍被拒绝
+        assert_eq!(policy.check(&moc_home.join("config.toml"), Access::Read), Decision::Deny);
+        assert_eq!(policy.check(&moc_home.join("config.toml"), Access::Write), Decision::Deny);
+        // 工作区内部的显式拒读仍生效
+        assert_eq!(policy.check(&wt_dir.join(".env"), Access::Read), Decision::Deny);
+        // 主仓库 .git 与 target 可读写，但主仓库源码目录保持隔离
+        assert_eq!(policy.check(&main_git.join("HEAD"), Access::Write), Decision::Allow);
+        assert_eq!(policy.check(&main_target.join("debug"), Access::Write), Decision::Allow);
+        assert_eq!(policy.check(&main_repo.join("main.rs"), Access::Write), Decision::Ask);
+        assert_eq!(policy.check(&main_repo.join("main.rs"), Access::Read), Decision::Ask);
     }
 }

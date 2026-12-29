@@ -96,6 +96,7 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     plan_active: opts.plan,
                     policy_version: Some(options.version.clone()),
                     permission: Some(default),
+                    worktree: opts.worktree.clone(),
                     ..Default::default()
                 };
                 if !options.available(default) {
@@ -116,7 +117,13 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                         let list = client.call::<SessionList>(SessionListParams {}).await?;
                         list.sessions
                             .into_iter()
-                            .find(|session| session.cwd == config.cwd)
+                            .find(|session| {
+                                session.cwd == config.cwd
+                                    || session
+                                        .worktree
+                                        .as_ref()
+                                        .is_some_and(|wt| wt.repo_root == config.cwd)
+                            })
                             .map(|session| session.id)
                             .context(t!("tui.event.no_restorable"))?
                     }
@@ -197,8 +204,18 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
             }
+            let prepare_failed_err = info.worktree.as_ref().and_then(|wt| {
+                (wt.status == moc_protocol::methods::SessionWorktreeStatus::PrepareFailed)
+                    .then(|| wt.prepare_error.clone().unwrap_or_default())
+            });
             refresh_git_branch(app, &info.cwd);
             app.switch_session(info, blocks);
+            if let Some(err) = prepare_failed_err {
+                app.push_note(
+                    t!("tui.worktree.prepare_failed_banner_fmt", err = err).into_owned(),
+                    crate::transcript::NoteTone::Error,
+                );
+            }
             load_context(client, app).await;
             load_subagents_for_parent(
                 app,

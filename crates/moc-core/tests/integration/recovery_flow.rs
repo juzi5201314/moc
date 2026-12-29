@@ -1426,6 +1426,33 @@ async fn disabled_auto_threshold_keeps_manual_compaction_available() {
     h.close().await;
 }
 
+// 工具输出会按自动压缩阈值预分预算。先完整写入待裁剪的历史，再用真实配置切换触发阈值。
+async fn set_auto_compaction(h: &Harness, enabled: bool) {
+    let cwd = h.root.path().join("work").to_string_lossy().into_owned();
+    let ConfigReply::Settings(view) = h
+        .client
+        .call::<ConfigManage>(ConfigAction::Read {
+            scope: ConfigScope::Global,
+            cwd: cwd.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("应返回配置文档");
+    };
+    let mut document = view.document;
+    document["compaction"]["auto"] = json!(enabled);
+    h.client
+        .call::<ConfigManage>(ConfigAction::Save {
+            scope: ConfigScope::Global,
+            cwd,
+            document,
+            revision: view.revision,
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let upstream = MockServer::builder().start().await;
@@ -1447,7 +1474,14 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n[compaction.shake]\nsoft_trim_chars=64").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         [compaction.shake]\nsoft_trim_chars=64",
+    )
+    .await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
         // 固定系统提示词约 5k token；单行控制在 read 的 4 KB 限额内，14 行加标题行共 15 行（< 16），
@@ -1458,10 +1492,9 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let id = h.session(SessionEngine::Standard).await;
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
+    set_auto_compaction(&h, true).await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
-    // 工具输出预算会预留安全余量，补足触发提示词以越过自动压缩阈值。
-    let trigger = format!("验证回放 {}", "补足上下文 ".repeat(400));
-    h.prompt(&id, &trigger).await;
+    h.prompt(&id, "验证回放").await;
     let updates = h.updates.lock().clone();
     assert!(
         updates.iter().any(|update| matches!(
@@ -1896,12 +1929,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行约 3.4 KB（< 4 KB 限额）。
-    let dense_line = (0..700)
-        .map(|i| format!("w{i}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    std::fs::write(file.path(), format!("{dense_line}\n").repeat(14)).unwrap();
+    std::fs::write(file.path(), dense_shake_input()).unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1915,14 +1943,17 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
                     .set_body_raw(text_stream("已触发"), "text/event-stream");
             }
             let step = round.fetch_add(1, Ordering::SeqCst);
-            let stream = match step % 3 {
-                0 => tool_stream(vec![(
-                    "todos",
-                    "todo",
-                    json!({"op":"init","items":[format!("第{}次任务", (step / 3) * 2), "检查"]}),
-                )]),
-                1 => tool_stream(vec![("read", "read", json!({"path":path}))]),
-                _ => text_stream("完成"),
+            let stream = if step % 2 == 0 {
+                tool_stream(vec![
+                    (
+                        "todos",
+                        "todo",
+                        json!({"op":"init","items":[format!("第{step}次任务"), "检查"]}),
+                    ),
+                    ("read", "read", json!({"path":path})),
+                ])
+            } else {
+                text_stream("完成")
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
@@ -1932,9 +1963,8 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=22000}\n\
-         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n\
-         target={mode='net_percent',value=40}\n",
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=18000}\n\
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
     let id = h.session(SessionEngine::Standard).await;
@@ -1954,25 +1984,32 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             assert!(result.full);
             assert_eq!(result.method, "soft");
         } else {
-            // 后续两轮通过阈值自动压缩触发纯 shake（补足触发提示词越过工具预算预留余量）。
+            // 后续两轮通过阈值自动压缩触发纯 shake。
+            set_auto_compaction(&h, true).await;
             trigger_only.store(true, Ordering::SeqCst);
-            let trigger = format!("触发裁剪 {}", "补足上下文 ".repeat(350));
-            h.prompt(&id, &trigger).await;
+            h.prompt(&id, "触发裁剪").await;
             trigger_only.store(false, Ordering::SeqCst);
+            if index == 1 {
+                set_auto_compaction(&h, false).await;
+            }
         }
         let paths = store.find(&id).await.unwrap().unwrap();
         let entries = store.read_entries(&paths).await.unwrap();
-        let (entry_id, method, full) = entries
+        let (entry_id, method, full, stages) = entries
             .iter()
             .rev()
             .find_map(|entry| match entry {
                 moc_core::session::entries::Entry::Compaction {
-                    id, method, full, ..
-                } => Some((id.as_str(), method.as_str(), *full)),
+                    id,
+                    method,
+                    full,
+                    stages,
+                    ..
+                } => Some((id.as_str(), method.as_str(), *full, stages)),
                 _ => None,
             })
             .expect("压缩检查点已落盘");
-        assert_eq!(full, Some(index == 0));
+        assert_eq!(full, Some(index == 0), "第 {index} 轮压缩阶段：{stages:?}");
         assert_eq!(method, "soft");
         let adoption = moc_core::compact::diagnostics::Adoption::load(&paths, entry_id).unwrap();
         assert_eq!(adoption.is_some(), index == 0, "纯裁剪不能继承采纳记录");
@@ -2003,21 +2040,24 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     h.close().await;
 }
 
-#[tokio::test]
-async fn shake_archives_the_full_pre_compaction_history() {
-    let workspace = tempfile::tempdir().expect("临时目录");
-    let long_file = workspace.path().join("long.txt");
-    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行短词约 3.1 KB（< 4 KB 限额），
-    // 总计超过 20k token，确保稳定触发阈值 14k 且裁剪后低于半数 7k。
+// 14 行正文避开稀疏摘录，单行低于 read 的 4 KB 限额，整份输出能越过自动压缩阈值。
+fn dense_shake_input() -> String {
     let dense_line = (0..650)
         .map(|i| format!("w{i}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let content = format!(
+    format!(
         "{}\n{}",
         support::PRUNE_MARKER,
         format!("{dense_line}\n").repeat(13)
-    );
+    )
+}
+
+#[tokio::test]
+async fn shake_archives_the_full_pre_compaction_history() {
+    let workspace = tempfile::tempdir().expect("临时目录");
+    let long_file = workspace.path().join("long.txt");
+    let content = dense_shake_input();
     std::fs::write(&long_file, &content).expect("写长文件");
     let upstream = MockServer::builder().start().await;
     support::mount_read_round(&upstream, &long_file, "压缩摘要").await;
@@ -2025,7 +2065,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -2061,8 +2101,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
-    let trigger = format!("触发裁剪 {}", "补足上下文 ".repeat(350));
-    h.prompt(&id, &trigger).await;
+    set_auto_compaction(&h, true).await;
+    h.prompt(&id, "触发裁剪").await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
         .into_iter()

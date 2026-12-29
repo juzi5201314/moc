@@ -41,7 +41,6 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             "language='zh'\n[models.roles]\ndefault='test/glm:off'\nexplore='test/glm:off'\nplan='test/glm:off'\ntitle='local'\n\
              [providers.test]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n\
              [providers.test.models.glm]\ncontext_window=100000\nmax_output_tokens=4096\n\
-             [sandbox]\ndefault_mode='full'\n\
              [providers.test.models.ds]\ncontext_window=100000\nmax_output_tokens=4096\n\
              [session]\ndir={:?}\n\
              [context_files]\nenabled=false\n[compaction]\nmethod='moc'\n",
@@ -84,6 +83,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -769,6 +769,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new tui session");
@@ -812,14 +813,14 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
 
     // 2. WebUI 默认开启 widgets/sketches：内置 skill 进入 <skills> 目录，详细契约按需读取不常驻系统提示。
     let (web_client, web_conn) = connect_as("webui").await;
-    let web_options = web_client
+    let options = web_client
         .call::<moc_protocol::SessionPermissionOptions>(Default::default())
         .await
-        .expect("webui permission options");
+        .expect("读取 WebUI 初始权限和策略版本");
     let web_session = web_client
         .call::<SessionNew>(SessionNewParams {
-            permission: Some(web_options.default_mode),
-            policy_version: Some(web_options.version),
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: None,
             title: None,
@@ -827,6 +828,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new webui session");
@@ -1317,6 +1319,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new session");

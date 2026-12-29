@@ -307,13 +307,27 @@ pub(super) fn dispatch_command(
         }
         CommandId::Config => crate::settings::open(app, connection),
         CommandId::New => {
+            let worktree = match super::worktrees::parse_new_worktree_args(rest) {
+                Ok(spec) => spec,
+                Err(usage) => {
+                    app.set_notice(usage);
+                    return;
+                }
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
             let yolo = app.preferences.yolo;
             let (cwd, engine, fast_mode) = app
                 .session
                 .as_ref()
-                .map(|session| (Some(session.cwd.clone()), session.engine, session.fast_mode))
+                .map(|session| {
+                    let base = session
+                        .worktree
+                        .as_ref()
+                        .map(|wt| wt.repo_root.clone())
+                        .unwrap_or_else(|| session.cwd.clone());
+                    (Some(base), session.engine, session.fast_mode)
+                })
                 .unwrap_or((None, SessionEngine::Standard, false));
             moc_shared::task::spawn(async move {
                 match crate::protocol::new_session(
@@ -329,6 +343,7 @@ pub(super) fn dispatch_command(
                         plan_active: false,
                         grill: GrillIntensity::Off,
                         fast_mode,
+                        worktree,
                     },
                 )
                 .await
@@ -355,6 +370,7 @@ pub(super) fn dispatch_command(
                 }
             });
         }
+        CommandId::Worktree => super::worktrees::command(app, connection, rest),
         CommandId::Mcp => {
             let trimmed = rest.trim();
             if trimmed.is_empty() {

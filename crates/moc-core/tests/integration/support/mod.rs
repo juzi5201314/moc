@@ -38,16 +38,8 @@ impl Harness {
     /// `plan` 传 `none` 表示进入计划模式不切换模型；`extra` 追加在配置末尾，只能
     /// 新增表，不能重复定义已有的表。
     pub async fn with_roles(url: &str, api: &str, default: &str, plan: &str, extra: &str) -> Self {
-        let support = moc_core::sandbox::detect();
-        if !support
-            .modes
-            .contains(&moc_protocol::SessionPermission::Workspace)
-            && !extra.contains("[sandbox]")
-        {
-            let extra = format!("[sandbox]\ndefault_mode='full'\n{extra}");
-            return Self::with_sandbox_support(url, api, default, plan, &extra, support).await;
-        }
-        Self::with_sandbox_support(url, api, default, plan, extra, support).await
+        Self::with_sandbox_support(url, api, default, plan, extra, moc_core::sandbox::detect())
+            .await
     }
 
     /// 与 [`Self::with_roles`] 相同，但显式注入沙盒能力，避免测试依赖宿主机 runner。
@@ -122,21 +114,11 @@ impl Harness {
         let cwd = root.path().join("work");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
-        let support = moc_core::sandbox::detect();
-        let sandbox_default = if !support
-            .modes
-            .contains(&moc_protocol::SessionPermission::Workspace)
-            && !extra.contains("[sandbox]")
-        {
-            "[sandbox]\ndefault_mode='full'\n"
-        } else {
-            ""
-        };
         std::fs::write(home.join("config.toml"), format!(
             "language='zh'\n[models.roles]\ndefault='{default}'\nexplore='{default}'\nplan='{plan}'\ntitle='local'\n\
              [providers.test]\napi='{api}'\nbase_url='{url}/v1'\napi_key=''\nretry={{max_attempts=1,max_backoff_secs=0.001}}\n\
              [providers.test.models.gpt-test]\ncontext_window=1000000\nmax_output_tokens=4096\n\
-             [context_files]\nenabled=false\n{sandbox_default}{extra}\n"
+             [context_files]\nenabled=false\n{extra}\n"
         )).unwrap();
         let core = Core::new_with_sandbox_support(
             CoreConfig {
@@ -152,7 +134,7 @@ impl Harness {
                     args: vec!["--ptc-worker".into()],
                 }),
             },
-            support,
+            moc_core::sandbox::detect(),
         )
         .unwrap();
         (root, core)
@@ -250,19 +232,10 @@ impl Harness {
             .call::<moc_protocol::SessionPermissionOptions>(Default::default())
             .await
             .unwrap();
-        let permission = if options
-            .modes
-            .iter()
-            .any(|item| item.mode == options.default_mode && item.available)
-        {
-            options.default_mode
-        } else {
-            moc_protocol::SessionPermission::Full
-        };
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
-                permission: Some(permission),
+                permission: Some(options.default_mode),
                 policy_version: Some(options.version),
                 cwd: None,
                 model: None,
@@ -271,6 +244,7 @@ impl Harness {
                 plan_active: false,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()
@@ -286,19 +260,10 @@ impl Harness {
             .call::<moc_protocol::SessionPermissionOptions>(Default::default())
             .await
             .unwrap();
-        let permission = if options
-            .modes
-            .iter()
-            .any(|item| item.mode == options.default_mode && item.available)
-        {
-            options.default_mode
-        } else {
-            moc_protocol::SessionPermission::Full
-        };
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
-                permission: Some(permission),
+                permission: Some(options.default_mode),
                 policy_version: Some(options.version),
                 cwd: None,
                 model: None,
@@ -307,6 +272,7 @@ impl Harness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()

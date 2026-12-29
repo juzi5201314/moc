@@ -63,6 +63,7 @@ async fn app_with_core() -> (
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -208,6 +209,7 @@ impl SlowCompactionHarness {
                 plan_active: false,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap();
@@ -349,6 +351,7 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -585,6 +588,7 @@ async fn alt_m_cycles_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -685,6 +689,7 @@ async fn engine_menu_switches_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -879,6 +884,7 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -899,12 +905,13 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
         snapshot.main_operation_id,
     );
     app.tool_detail = DetailLevel::Full;
-    // 长粘贴经 chip 展开，再作为多行 Bash 脚本执行；留出短暂停顿以便并发排队第二条 `!!` 命令。
+    // 长粘贴经 chip 展开，再作为多行 Bash 脚本执行。
     app.prompt.insert_str_raw("!");
-    app.prompt.insert_text("sleep 0.5\nprintf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'");
+    app.prompt.insert_text("printf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'\nuntil test -f tui-release; do sleep 0.02; done");
     assert!(app.prompt.text.contains("[paste#"));
     commit_prompt(&mut app, &connection);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // 第一条命令保持运行，直到第二条命令已在 Core 入队。
         loop {
             let UiUpdate::Session(update) = connection.updates.recv().await.unwrap();
             let started = matches!(update.update, SessionUpdate::BashStarted { .. });
@@ -913,113 +920,42 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
                 break;
             }
         }
-    })
-    .await
-    .expect("应先收到首个命令的执行开始事件");
-    // 手动 `!` 命令不是用户提示任务，运行时再次提交 `!!` 既不能作为 steering 注入模型，
-    // 也不会挂到无前置任务的持久队列上，而是保留草稿待命令结束后提交。
-    app.prompt
-        .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
-    commit_prompt(&mut app, &connection);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        app.prompt
+            .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
+        commit_prompt(&mut app, &connection);
+        assert!(app.queue_views[&id].saving, "运行中的命令必须排队");
         while app.queue_views[&id].saving {
-            let event = receiver.recv().await.unwrap();
-            if matches!(
-                event,
-                AppEvent::PromptReturned { .. }
-                    | AppEvent::SteerReturned { .. }
-                    | AppEvent::Queue(_)
-            ) {
+            if let event @ AppEvent::Queue(_) = receiver.recv().await.unwrap() {
                 moc_tui::interaction::handle_event(&mut app, &connection, event);
             }
         }
-    })
-    .await
-    .expect("应收到排队回执");
-    assert!(
-        app.steers.get(&id).is_none_or(|steers| steers.is_empty()),
-        "运行中提交 !! 不能作为 steering 注入模型"
-    );
-    assert!(
-        app.queues.get(&id).is_none_or(|queue| queue.is_empty()),
-        "手动 bash 不是用户提示任务，不应挂载待发队列"
-    );
-    assert!(
-        app.prompt.text.starts_with("!!printf TUI_PRIVATE"),
-        "被拒绝的 !! 草稿应保留在输入框中：{:?}",
-        app.prompt.text
-    );
-    // 等待首个 `!` 命令彻底收尾后，再提交保留的 `!!` 命令。
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut idle = false;
+        assert_eq!(app.queues[&id].len(), 1, "排队回执：{:?}", app.notice);
+        assert!(app.queue_views[&id].snapshot.items[0].shell);
+        std::fs::write(root.path().join("tui-release"), "").unwrap();
+
+        // 只有直接提交的命令返回 RPC 回执，排队命令由 Core 驱动。
         let mut returned = false;
-        while !(idle && returned && !app.prompt_running) {
+        let mut completed = 0;
+        while !returned || completed < 2 || app.queue_views[&id].operation.is_some() {
             tokio::select! {
+                Some(UiUpdate::Session(update)) = connection.updates.recv() => {
+                    if matches!(update.update, SessionUpdate::ToolFinished { .. }) {
+                        completed += 1;
+                    }
+                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+                }
                 Some(event) = receiver.recv() => {
                     if let AppEvent::PromptReturned { result, .. } = &event {
                         result.as_ref().unwrap();
                         returned = true;
+                    } else if !matches!(event, AppEvent::Queue(_)) {
+                        continue;
                     }
-                    if matches!(
-                        event,
-                        AppEvent::PromptReturned { .. }
-                            | AppEvent::SteerReturned { .. }
-                            | AppEvent::Queue(_)
-                    ) {
-                        moc_tui::interaction::handle_event(&mut app, &connection, event);
-                    }
-                }
-                Some(UiUpdate::Session(update)) = connection.updates.recv() => {
-                    if matches!(
-                        update.update,
-                        SessionUpdate::MainSlotChanged { operation_id: None }
-                    ) {
-                        idle = true;
-                    }
-                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+                    moc_tui::interaction::handle_event(&mut app, &connection, event);
                 }
             }
         }
-        while let Ok(UiUpdate::Session(update)) = connection.updates.try_recv() {
-            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
-        }
-    })
-    .await
-    .unwrap();
-    commit_prompt(&mut app, &connection);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut idle = false;
-        let mut returned = false;
-        while !(idle && returned && !app.prompt_running) {
-            tokio::select! {
-                Some(event) = receiver.recv() => {
-                    if let AppEvent::PromptReturned { result, .. } = &event {
-                        result.as_ref().unwrap();
-                        returned = true;
-                    }
-                    if matches!(
-                        event,
-                        AppEvent::PromptReturned { .. }
-                            | AppEvent::SteerReturned { .. }
-                            | AppEvent::Queue(_)
-                    ) {
-                        moc_tui::interaction::handle_event(&mut app, &connection, event);
-                    }
-                }
-                Some(UiUpdate::Session(update)) = connection.updates.recv() => {
-                    if matches!(
-                        update.update,
-                        SessionUpdate::MainSlotChanged { operation_id: None }
-                    ) {
-                        idle = true;
-                    }
-                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
-                }
-            }
-        }
-        while let Ok(UiUpdate::Session(update)) = connection.updates.try_recv() {
-            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
-        }
+        assert!(app.queues[&id].is_empty());
     })
     .await
     .unwrap();
@@ -1144,6 +1080,7 @@ async fn model_picker_asks_before_compacting() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -1200,10 +1137,16 @@ async fn model_picker_asks_before_compacting() {
     })
     .await
     .expect("选择模型后应回报容量缺口");
-    let AppEvent::ModelSwitchConfirm { overflow, .. } = &event else {
+    let AppEvent::ModelSwitchConfirm {
+        selector, overflow, ..
+    } = &event
+    else {
         unreachable!("循环只返回确认事件");
     };
     assert_eq!(overflow.context_window, 32000);
+    assert!(overflow.tokens > overflow.context_window, "{overflow:?}");
+    assert_eq!(selector.strip_suffix(":off").unwrap_or(selector), "test/tiny");
+    let warning = format!("超过{selector}的窗口上限");
     moc_tui::interaction::handle_event(&mut app, &connection, event);
     assert!(
         matches!(app.modal, Some(Modal::SwitchModel { option: 0, .. })),
@@ -1224,7 +1167,7 @@ async fn model_picker_asks_before_compacting() {
         .collect::<String>();
     // 宽字符在缓冲区里占两个单元，拼接后每个汉字后面留一个占位空格。
     let compact: String = surface.chars().filter(|ch| !ch.is_whitespace()).collect();
-    assert!(compact.contains("超过test/tiny:off的窗口上限"), "{surface}");
+    assert!(compact.contains(&warning), "{compact}");
 
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {

@@ -167,6 +167,7 @@ impl AgentService for MockAgentService {
             created_at_ms: seq,
             updated_at_ms: seq,
             lock: None,
+            worktree: None,
         };
         self.sessions
             .lock()

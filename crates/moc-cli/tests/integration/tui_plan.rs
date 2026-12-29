@@ -114,6 +114,7 @@ impl PlanHarness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .expect("计划会话");
@@ -1011,6 +1012,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("新会话");
@@ -1124,6 +1126,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("尚无计划文件的会话");

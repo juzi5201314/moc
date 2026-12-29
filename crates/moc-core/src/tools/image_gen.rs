@@ -1284,6 +1284,9 @@ image_gen = true
         let dir = tempfile::tempdir().unwrap();
         let toml = format!(
             r#"
+[sandbox]
+# 测试工作区和越界目标都位于临时目录，不能把父目录共享给工具。
+share_host_tmp = false
 [models.roles]
 image_gen = "oa/gpt-img"
 
@@ -1479,12 +1482,8 @@ image_gen = true
         );
         assert_eq!(edit_json["images"][0]["target"], "assets/mug-v2.png");
 
-        // 4. WorkspaceOnly 下拒绝写入工作区与临时目录外路径。
-        let outside = std::path::PathBuf::from(if cfg!(windows) {
-            r"C:\moc-image-gen-escape.png"
-        } else {
-            "/opt/moc-image-gen-escape.png"
-        });
+        // 4. WorkspaceOnly 下拒绝写入工作区外路径。
+        let outside = dir.path().join("escape.png");
         let escape_err = ImageGenTool
             .run(
                 &edit_ctx,
@@ -1496,5 +1495,6 @@ image_gen = true
             .await
             .unwrap_err();
         assert_eq!(escape_err.code, "E_SANDBOX_DENIED");
+        assert!(!outside.exists());
     }
 }

@@ -156,6 +156,7 @@ fn prompt_resource_refs_render_and_map_atomically() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.refs.take_missing("ses_test", "@src/main.rs");
     app.refs.store(
@@ -220,6 +221,7 @@ fn terminal_title_reflects_app_state() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     assert_eq!(terminal_title(&app), "moc — myproject");
 
@@ -356,6 +358,7 @@ fn status_legend_hit_area_carries_the_menu() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("构造测试终端");
     let mut view = ScrollbackView::new();
@@ -448,7 +451,7 @@ fn status_legend_hit_area_carries_the_menu() {
         "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         "zai-org/GLM-5.3-Flash",
     );
-    for width in [70, 86, 120] {
+    for width in [60, 86, 120] {
         for running in [false, true] {
             app.prompt_running = running;
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
@@ -465,7 +468,12 @@ fn status_legend_hit_area_carries_the_menu() {
             assert_eq!(row_text(&terminal, app.engine_area), "standard+plan");
             assert_eq!(row_text(&terminal, app.permission_tag_area), "full");
             let model = row_text(&terminal, app.model_tag_area);
-            assert_eq!(model, "Fusion", "状态栏不展开组合的任一侧");
+            assert_eq!(
+                model,
+                "Fusion",
+                "状态栏不展开组合的任一侧，宽度={width}，运行中={running}：{}",
+                row_text(&terminal, Rect::new(0, app.engine_area.y, width, 1))
+            );
             assert!(app.model_tag_area.right() < app.engine_area.x);
             if width <= 86 {
                 let selector = app.session.as_ref().unwrap().model.clone();
