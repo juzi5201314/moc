@@ -36,3 +36,4 @@ mod skills_compact_flow;
 mod soft_checkpoint_guard;
 mod tool_output_budget;
 mod web_state_flow;
+mod worktree_flow;

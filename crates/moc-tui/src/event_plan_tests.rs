@@ -77,7 +77,7 @@ impl PlanHarness {
              [providers.test]\napi='openai_chat'\nbase_url='{}/v1'\nretry={{max_attempts=1}}\n\
              [providers.test.models.planner]\ncontext_window=100000\nmax_output_tokens=4096\n\
              [providers.test.models.executor]\ncontext_window=200000\nmax_output_tokens=4096\n\
-             [context_files]\nenabled=false\n[skills]\nenabled=false\n[compaction]\nauto=false\n[sandbox]\ndefault_mode='full'\n",
+             [context_files]\nenabled=false\n[skills]\nenabled=false\n[compaction]\nauto=false\n",
                 upstream.uri()
             ),
         )
@@ -108,6 +108,7 @@ impl PlanHarness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .expect("计划会话");
@@ -1002,6 +1003,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("新会话");
@@ -1115,6 +1117,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("尚无计划文件的会话");

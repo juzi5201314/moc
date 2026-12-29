@@ -675,7 +675,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
-            permission: Some(moc_protocol::SessionPermission::Full),
+            permission: None,
             policy_version: None,
             cwd: None,
             model: None,
@@ -684,6 +684,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");

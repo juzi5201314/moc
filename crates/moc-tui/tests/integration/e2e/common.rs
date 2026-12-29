@@ -228,6 +228,7 @@ pub fn sample_session_info(id: &str, title: &str, cwd: &str) -> SessionInfo {
         created_at_ms: 1000,
         updated_at_ms: 2000,
         lock: None,
+        worktree: None,
     }
 }
 

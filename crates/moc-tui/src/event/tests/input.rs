@@ -788,17 +788,14 @@ async fn right_click_copies_selection() {
 /// 普通提示（非 `/` 命令）发送后必须能按 ↑ 召回，不能只有斜杠命令进历史。
 #[tokio::test]
 async fn submitted_prompt_enters_input_history() {
-    let (core, connection, mut app) = setup_test_app().await;
-    let session = app.session.as_ref().unwrap().id.clone();
-    app.prompt_running = true;
-    app.queue_views.entry(session).or_default().operation = Some("test".into());
-    app.prompt.insert_str_raw("继续");
-    crate::queue::submit(&mut app, &connection, false);
-    assert!(app.prompt.is_empty(), "提交后输入框清空");
-    assert!(app.prompt.history_up(), "刚发送的提示应在历史里");
-    assert_eq!(app.prompt.text, "继续");
-    connection.shutdown().await;
-    core.shutdown().await;
+    let mut h = super::queue::running().await;
+    h.app.prompt.insert_str_raw("继续");
+    crate::queue::submit(&mut h.app, &h.connection, false);
+    assert!(h.app.prompt.is_empty(), "提交后输入框清空");
+    assert!(h.app.prompt.history_up(), "刚发送的提示应在历史里");
+    assert_eq!(h.app.prompt.text, "继续");
+    h.gate.open();
+    h.shutdown().await;
 }
 
 /// 提交历史会写入磁盘；重新挂载（等价重启）后仍能召回。
@@ -886,13 +883,8 @@ async fn submitting_without_session_keeps_the_draft() {
 
 #[tokio::test]
 async fn slash_paths_submit_as_normal_messages() {
-    let (core, connection, mut app) = setup_test_app().await;
-    app.prompt_running = true;
-    let session = app.session.as_ref().unwrap().id.clone();
-    app.queue_views
-        .entry(session.clone())
-        .or_default()
-        .operation = Some("test".into());
+    let mut h = super::queue::running().await;
+    let app = &mut h.app;
     for text in [
         "/tmp/a.txt",
         "/tmp",
@@ -908,8 +900,8 @@ async fn slash_paths_submit_as_normal_messages() {
                     app.prompt.insert_char(ch);
                 }
             }
-            commit_prompt(&mut app, &connection);
-            assert_eq!(app.steers[&session].back().unwrap().draft.text, text);
+            commit_prompt(app, &h.connection);
+            assert_eq!(app.steers[&h.session].back().unwrap().draft.text, text);
             assert!(app.prompt.is_empty(), "提交后清空输入框");
             assert!(
                 app.notice
@@ -918,8 +910,8 @@ async fn slash_paths_submit_as_normal_messages() {
             );
         }
     }
-    connection.shutdown().await;
-    core.shutdown().await;
+    h.gate.open();
+    h.shutdown().await;
 }
 
 /// 斜杠命令不吃附件：带图片时拒绝执行并原样保留输入，删掉占位后同一条命令可执行。

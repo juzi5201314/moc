@@ -27,7 +27,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        format!("language='zh'\n[models.roles]\ntitle='local'\n[providers.p]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.p.models.m]\n[plugins]\nenabled=false\n[sandbox]\ndefault_mode='full'\n", upstream.uri()),
+        format!("language='zh'\n[models.roles]\ntitle='local'\n[providers.p]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.p.models.m]\n[plugins]\nenabled=false\n", upstream.uri()),
     )
     .unwrap();
     let core = Core::new(moc_core::CoreConfig {
@@ -424,7 +424,7 @@ async fn session_fusion_pair_applies_and_closes() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
+        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -460,6 +460,7 @@ async fn session_fusion_pair_applies_and_closes() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -544,7 +545,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
+        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -580,6 +581,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -670,7 +672,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\nfast_mode=true\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
+        "language='zh'\n[models.roles]\ndefault='test/big:low'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.big]\nreasoning=true\nthinking_levels=['low','max']\nfast_mode=true\n[providers.test.models.small]\nreasoning=true\nthinking_levels=['medium']\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
     )
     .unwrap();
     let core = Core::new(CoreConfig {
@@ -706,6 +708,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

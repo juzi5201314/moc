@@ -1284,6 +1284,9 @@ image_gen = true
         let dir = tempfile::tempdir().unwrap();
         let toml = format!(
             r#"
+[sandbox]
+# 测试工作区和越界目标都位于临时目录，不能把父目录共享给工具。
+share_host_tmp = false
 [models.roles]
 image_gen = "oa/gpt-img"
 
@@ -1304,9 +1307,6 @@ api_key = "k"
 retry = {{ max_attempts = 1 }}
 [providers.gem.models.nano-banana]
 image_gen = true
-
-[sandbox]
-share_host_tmp = false
 "#,
             url = server.uri()
         );
@@ -1495,5 +1495,6 @@ share_host_tmp = false
             .await
             .unwrap_err();
         assert_eq!(escape_err.code, "E_SANDBOX_DENIED");
+        assert!(!outside.exists());
     }
 }

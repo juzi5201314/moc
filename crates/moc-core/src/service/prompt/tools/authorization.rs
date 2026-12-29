@@ -62,7 +62,7 @@ pub(super) async fn check_bash_guard(
     cwd: &std::path::Path,
     args: &Value,
 ) -> Result<Option<ToolOutcome>, CoreError> {
-    use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
+    use crate::tools::bash::{GuardContext, GuardVerdict, guard_command_with_protected_caches};
 
     let requests_full_escalation =
         args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
@@ -80,6 +80,21 @@ pub(super) async fn check_bash_guard(
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
         let grants = ctx.sandbox_grants.read().dangerous.clone();
+        let protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
+        let merged_env = if protected_caches.is_empty() {
+            None
+        } else {
+            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &config);
+            if wt_env.is_empty() {
+                None
+            } else {
+                let mut map = extra_env.clone().unwrap_or_default();
+                for (k, v) in wt_env {
+                    map.entry(k).or_insert(v);
+                }
+                Some(map)
+            }
+        };
         let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
         if os_sandboxed {
             let policy = ctx.sandbox_policy();
@@ -108,7 +123,7 @@ pub(super) async fn check_bash_guard(
             shell_kind,
             workspace: &ctx.cwd,
             cwd,
-            env: extra_env.as_ref(),
+            env: merged_env.as_ref().or(extra_env.as_ref()),
             safety_guard: config.tools.bash.safety_guard,
             deny_patterns: &config.tools.bash.deny_patterns,
             explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
@@ -117,7 +132,7 @@ pub(super) async fn check_bash_guard(
             allowed_commands: &config.sandbox.allowed_commands,
             os_sandboxed,
         };
-        let finding = match guard_command(command, &guard_ctx) {
+        let finding = match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
             Err(error) => return Ok(Some(error.into_outcome())),
             Ok(GuardVerdict::Allow) => return Ok(None),
             Ok(GuardVerdict::Reject { code, message }) => {

@@ -772,7 +772,8 @@ empty_svg = { zh = "SVG 内容为空", en = "SVG content is empty" }
 debuginfo.desc = { zh = "查看工具调用统计、成功率与上下文压缩次数", en = "Tool call stats, success rates, and compaction count" }
 export.desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
-new.desc = { zh = "新建会话", en = "Start a new session" }
+new.desc = { zh = "新建会话（支持 --worktree [base]）", en = "Start a new session (supports --worktree [base])" }
+worktree.desc = { zh = "管理受管 Git Worktree：查看占用、回收或清理工作树", en = "Manage Git worktrees: inspect disk usage, clean, or remove" }
 fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
@@ -1543,3 +1544,49 @@ scale = { zh = "Scale", en = "Scale" }
 scale_log = { zh = "Log scale", en = "Log scale" }
 log_note = { zh = "Log scale", en = "Log scale" }
 scaled_per_panel = { zh = "Scaled per panel", en = "Scaled per panel" }
+
+[tui.worktree]
+title_repo = { zh = "工作树（当前仓库）", en = "Worktrees (Current repo)" }
+title_all = { zh = "工作树（全部仓库）", en = "Worktrees (All repos)" }
+loading = { zh = "正在扫描受管工作树…", en = "Loading managed worktrees…" }
+empty = { zh = "当前没有受管工作树。可使用 /new --worktree [base] 创建。", en = "No managed worktrees. Create one with /new --worktree [base]." }
+cow_supported = { zh = "CoW Reflink 可用", en = "CoW Reflink" }
+cow_fallback = { zh = "无 CoW（离线硬链接降级）", en = "No CoW (offline fallback)" }
+summary_fmt = { zh = "共 %{count} 个工作树 · 占用 %{size} · %{cow}", en = "%{count} worktree(s) · %{size} · %{cow}" }
+warn_count_fmt = { zh = "⚠ 活跃工作树已达 %{n} 个（上限提醒 %{limit}）", en = "⚠ %{n} active worktrees (warn threshold %{limit})" }
+warn_disk_fmt = { zh = "⚠ 总占用 %{size} 超过提醒阈值", en = "⚠ Disk usage %{size} exceeds threshold" }
+warn_orphans_fmt = { zh = "⚠ 发现 %{n} 个孤儿工作树", en = "⚠ %{n} orphan worktree(s)" }
+prepare_failed_banner_fmt = { zh = "当前工作树准备失败：%{err}（[r] 重试 / [i] 忽略继续 / [x] 回滚删除）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] rollback)" }
+cleaned_banner = { zh = "当前工作树已清理（历史只读）：[r] 重建工作树 / [m] 切回主仓库", en = "Worktree cleaned (read-only history): [r] recreate / [m] switch to main" }
+confirm_remove_fmt = { zh = "确认强制移除工作树 %{branch}？[d] 仅删目录 / [D] 连同删未合并分支 / [esc] 取消", en = "Force remove worktree %{branch}? [d] remove dir / [D] also delete branch (-D) / [esc] cancel" }
+blocked_prepare_failed = { zh = "当前工作树准备失败，无法发送消息；输入 /worktree 重试、忽略或回滚。", en = "Worktree preparation failed; run /worktree to retry, ignore, or rollback." }
+blocked_cleaned = { zh = "当前工作树已清理（只读）；输入 /worktree 重建工作树或切回主仓库。", en = "Worktree was cleaned (read-only); run /worktree to recreate or switch to main repo." }
+blocked_preparing = { zh = "工作树仍在准备中，请稍候完成。", en = "Worktree is still preparing; please wait." }
+status_preparing_fmt = { zh = "正在准备工作树（%{stage}）：%{msg}", en = "Preparing worktree (%{stage}): %{msg}" }
+cleaned_notice = { zh = "工作树已清理，会话历史已保留。", en = "Worktree cleaned; session history preserved." }
+recreated_notice = { zh = "工作树已重建并就绪。", en = "Worktree recreated and ready." }
+switched_main_notice = { zh = "已切换到主仓库继续对话。", en = "Switched session to main repository." }
+removed_notice = { zh = "已移除工作树。", en = "Worktree removed." }
+gc_done_fmt = { zh = "已安全回收 %{cleaned} 个工作树，释放 %{freed}。", en = "Cleaned %{cleaned} worktree(s), freed %{freed}." }
+gc_none = { zh = "没有可安全自动回收的工作树。", en = "No eligible worktrees to clean." }
+no_linked_session = { zh = "该孤儿工作树没有关联会话。", en = "Orphan worktree has no linked session." }
+no_active_worktree = { zh = "当前会话未绑定受管工作树。", en = "Current session is not in a managed worktree." }
+action_failed_fmt = { zh = "工作树操作失败：%{err}", en = "Worktree action failed: %{err}" }
+new_usage = { zh = "用法：/new [--worktree [base]] [--branch <name>] [--carry-dirty]", en = "Usage: /new [--worktree [base]] [--branch <name>] [--carry-dirty]" }
+cmd_usage = { zh = "用法：/worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]" }
+preview_fmt = { zh = "仅预览：可回收 %{cleaned} 个工作树，约 %{freed}。未删除文件。", en = "Preview: %{cleaned} eligible worktree(s), about %{freed}. Nothing deleted." }
+merged_fmt = { zh = "已合并 · 离开后自动释放约 %{size} · /worktree → c 立即释放，p 保留", en = "Merged · free ~%{size} on leave · /worktree → c release, p keep" }
+inspect = { zh = "工作树需要检查 · /worktree 查看详情", en = "Worktree needs attention · /worktree for details" }
+pressure_fmt = { zh = "%{n} 个工作树 · 占用 %{size} · 可释放 %{freed} · /worktree list --all → g", en = "%{n} worktree(s) · %{size} used · %{freed} available · /worktree list --all → g" }
+hint_keep = { zh = "保留/取消", en = "pin/unpin" }
+hint_release = { zh = "释放并保留分支", en = "free, keep branch" }
+policy_saved = { zh = "已更新工作树保留策略。", en = "Worktree retention updated." }
+kept = { zh = "已保留", en = "kept" }
+hint_scope = { zh = "切换范围", en = "scope" }
+hint_open = { zh = "打开会话", en = "open" }
+hint_clean = { zh = "清理当前", en = "clean" }
+hint_remove = { zh = "移除", en = "remove" }
+hint_gc = { zh = "回收", en = "gc" }
+hint_refresh = { zh = "刷新", en = "refresh" }
+hint_recover = { zh = "r重试 i忽略 x回滚", en = "r retry / i ignore / x rollback" }
+hint_cleaned = { zh = "r重建 m切主仓库", en = "r recreate / m main" }

@@ -142,6 +142,9 @@ fn validate_acp_args(args: &CliArgs) -> anyhow::Result<()> {
     if args.port.is_some() || args.token.is_some() || args.no_open {
         bad.push(t!("cli.repl.web_opts").into_owned());
     }
+    if args.worktree.is_some() {
+        bad.push("--worktree".to_owned());
+    }
     anyhow::ensure!(
         bad.is_empty(),
         "{}",
@@ -320,6 +323,7 @@ fn tui_options(args: &CliArgs) -> moc_tui::TuiOptions {
         resume,
         initial_prompt: args.prompt.clone(),
         detail: args.detail.map(Into::into),
+        worktree: args.worktree_spec(),
         updates: None,
     }
 }
@@ -626,9 +630,16 @@ async fn run_repl(
             .call::<SessionList>(SessionListParams {})
             .await?
             .sessions;
+        let cwd_str = cwd.to_string_lossy();
         sessions
             .into_iter()
-            .filter(|session| session.cwd == cwd.to_string_lossy())
+            .filter(|session| {
+                session.cwd == cwd_str.as_ref()
+                    || session
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|wt| wt.repo_root == cwd_str.as_ref())
+            })
             .max_by_key(|session| session.updated_at_ms)
             .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.repl.no_resumable")))?
     } else {
@@ -640,7 +651,7 @@ async fn run_repl(
                 },
             )
             .await?;
-        client
+        let created = client
             .call::<SessionNew>(SessionNewParams {
                 permission: Some(options.default_mode),
                 policy_version: Some(options.version),
@@ -651,8 +662,21 @@ async fn run_repl(
                 plan_active: args.plan,
                 grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
+                worktree: args.worktree_spec(),
             })
-            .await?
+            .await?;
+        if let Some(wt) = &created.worktree
+            && wt.status == moc_protocol::methods::SessionWorktreeStatus::PrepareFailed
+        {
+            eprintln!(
+                "{}",
+                t!(
+                    "cli.cmd.worktree_prepare_failed_hint",
+                    err = wt.prepare_error.as_deref().unwrap_or("")
+                )
+            );
+        }
+        created
     };
     // 订阅当前会话实时事件流（含 `--print` 模式，确保 `stream-json` 与权限/提问交互可达）。
     let mut attached_subscription = Some((

@@ -326,12 +326,24 @@ impl Scrollback {
 }
 
 /// 起一个新终端；`cwd` 必须是已存在的绝对目录。
+#[allow(dead_code)] // 供单测直接调用
 fn spawn(
     cwd: PathBuf,
     id: u64,
     cols: u16,
     rows: u16,
     proxy: &moc_network::Route,
+) -> std::io::Result<Arc<Terminal>> {
+    spawn_with_env(cwd, id, cols, rows, proxy, Vec::new())
+}
+
+fn spawn_with_env(
+    cwd: PathBuf,
+    id: u64,
+    cols: u16,
+    rows: u16,
+    proxy: &moc_network::Route,
+    extra_env: Vec<(String, String)>,
 ) -> std::io::Result<Arc<Terminal>> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -377,6 +389,9 @@ fn spawn(
     }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
+    for (key, value) in extra_env {
+        builder.env(key, value);
+    }
 
     let mut child = pair
         .slave
@@ -707,9 +722,10 @@ pub async fn create(State(state): State<AppState>, Json(body): Json<CreateBody>)
         inner.next_id
     };
     let terminals = state.terminals.clone();
+    let extra_env = state.core.worktree_env(&cwd);
     let proxy = state.core.terminal_proxy();
     match moc_shared::task::spawn_blocking(move || {
-        let terminal = spawn(cwd, id, body.cols, body.rows, &proxy)?;
+        let terminal = spawn_with_env(cwd, id, body.cols, body.rows, &proxy, extra_env)?;
         let info = terminal.info();
         terminals
             .inner

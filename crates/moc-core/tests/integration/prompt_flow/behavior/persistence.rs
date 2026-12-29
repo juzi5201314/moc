@@ -73,7 +73,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
     assert_eq!(handshake.server.name, "moc-core");
     let session = client
         .call::<SessionNew>(SessionNewParams {
-            permission: Some(moc_protocol::SessionPermission::Full),
+            permission: None,
             policy_version: None,
             cwd: None,
             model: None,
@@ -82,6 +82,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");

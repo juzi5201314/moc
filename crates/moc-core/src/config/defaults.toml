@@ -295,6 +295,34 @@ append = ""
 # 开启后，创建 git commit 时自动添加 moc 为 Co-authored-by 协作者
 co_author = false
 
+[worktree]
+# 受管工作树根目录；留空表示默认 ~/.moc/worktrees
+base_dir = ""
+# 自动生成分支名前缀
+branch_prefix = "moc/"
+# Rust Cargo target/ 缓存复用策略：shared_main | cow_or_shared | shared_pool | isolated
+cargo_target = "shared_main"
+# 支持 CoW Reflink 的文件系统优先写时复制克隆常见大依赖目录（node_modules/.venv/vendor 等）
+cow_clone_deps = true
+# 不支持 CoW 的系统（如 ext4/NTFS）按锁文件自动执行离线快速装配（pnpm/uv/bun）
+offline_install_fallback = true
+# 默认复制（优先 CoW）到新工作树的本地忽略文件/glob
+copy_ignored = [".env", ".env.local", ".env.*.local"]
+# 显式建立符号链接/目录联接到主仓库的相对路径列表
+symlink = []
+# 可选高级项：创建工作树后执行的自定义初始化命令
+setup = []
+# 零风险自动回收开关（仅已合并或零提交 + 工作区干净 + 无活跃锁）
+auto_gc_enabled = true
+# 零风险自动回收宽限小时数
+auto_gc_grace_hours = 24
+# 单仓库活跃受管工作树数量提醒阈值（0 表示关闭）
+warn_max_per_repo = 5
+# 全局受管工作树磁盘占用提醒阈值（MiB，0 表示关闭）
+warn_max_disk_mib = 2048
+
+[worktree.env]
+
 [context_files]
 enabled = true
 user = true

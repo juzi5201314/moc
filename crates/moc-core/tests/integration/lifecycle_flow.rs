@@ -844,6 +844,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("创建计划会话")

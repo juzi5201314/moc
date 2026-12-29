@@ -81,7 +81,7 @@ async fn model_picker_asks_before_compacting() {
         .await;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n[sandbox]\ndefault_mode='full'\n",
+        "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=32000\nmax_output_tokens=4096\n[compaction]\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
         upstream.uri(),
     )).unwrap();
     let core = Core::new(CoreConfig {
@@ -111,6 +111,7 @@ async fn model_picker_asks_before_compacting() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -167,10 +168,16 @@ async fn model_picker_asks_before_compacting() {
     })
     .await
     .expect("选择模型后应回报容量缺口");
-    let AppEvent::ModelSwitchConfirm { overflow, .. } = &event else {
+    let AppEvent::ModelSwitchConfirm {
+        selector, overflow, ..
+    } = &event
+    else {
         unreachable!("循环只返回确认事件");
     };
     assert_eq!(overflow.context_window, 32000);
+    assert!(overflow.tokens > overflow.context_window, "{overflow:?}");
+    assert_eq!(selector.strip_suffix(":off").unwrap_or(selector), "test/tiny");
+    let warning = format!("超过{selector}的窗口上限");
     crate::interaction::handle_event(&mut app, &connection, event);
     assert!(
         matches!(app.modal, Some(Modal::SwitchModel { option: 0, .. })),
@@ -191,7 +198,7 @@ async fn model_picker_asks_before_compacting() {
         .collect::<String>();
     // 宽字符在缓冲区里占两个单元，拼接后每个汉字后面留一个占位空格。
     let compact: String = surface.chars().filter(|ch| !ch.is_whitespace()).collect();
-    assert!(compact.contains("超过test/tiny:off的窗口上限"), "{surface}");
+    assert!(compact.contains(&warning), "{compact}");
 
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {

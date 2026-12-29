@@ -621,6 +621,7 @@ mod tests {
             agent: None,
             title: "test".into(),
             created_at_ms: 1,
+            worktree: None,
         };
         SessionState::from_entries(vec![header]).expect("合法会话头")
     }

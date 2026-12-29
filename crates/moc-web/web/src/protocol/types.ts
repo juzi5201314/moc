@@ -134,6 +134,8 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   prompt_rewound: true,
   browser_state_changed: true,
   browser_action_hint: true,
+  worktree_prepare_progress: true,
+  worktree_changed: true,
 };
 
 export const BTW_UPDATE_TYPES: Record<BtwUpdate["type"], true> = {

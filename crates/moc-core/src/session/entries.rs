@@ -240,6 +240,9 @@ pub enum Entry {
         /// spawn 时解析的 agent preset 快照；普通子代理为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentSessionMeta>,
+        /// 受管工作树元信息；普通目录会话与旧日志为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
         title: String,
         created_at_ms: u64,
     },
@@ -584,6 +587,15 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminated_jobs: Vec<String>,
     },
+    /// 受管工作树状态或目录变更（准备完成/失败、回收、重建、切回主仓库）。
+    WorktreeChange {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    },
     /// 疑似上游路由异常或模型降智的实验性检测提醒（同 `wave_id` 的后续条目原地更新证据，不重复展示）。
     DegradationNotice {
         id: String,
@@ -719,6 +731,10 @@ pub enum EntryPayload {
     },
     FastModeChange {
         enabled: bool,
+    },
+    WorktreeChange {
+        cwd: String,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
     },
     TitleChange {
         title: String,
