@@ -497,11 +497,8 @@ fn test_f8_b1_status_tag_plan_styling() {
         Some(SessionEngine::Standard)
     );
     app.session.as_mut().unwrap().plan_active = true;
-    assert_eq!(
-        app.status_label(),
-        "standard+plan",
-        "plan 是叠加态，不改引擎"
-    );
+    assert_eq!(app.mode_label(), "standard+plan", "plan 是叠加态，不改引擎");
+    assert_eq!(app.status_label(), "standard+plan·grill:off");
 }
 
 #[test]
