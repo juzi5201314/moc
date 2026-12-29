@@ -16,8 +16,12 @@ import type {
   WorktreeWarnings,
 } from "@/protocol/types";
 import { useSessions } from "./sessions";
+import { useTranscript } from "./transcript";
 
 export type WorktreesState = {
+  overview: WorkspaceWorktreeListResult | null;
+  checkOverview: () => Promise<void>;
+  setKeep: (entry: WorktreeEntry, keep: boolean) => Promise<void>;
   entries: WorktreeEntry[];
   totalDiskBytes: number;
   cowSupported: boolean | null;
@@ -36,6 +40,7 @@ export type WorktreesState = {
     sessionId: string,
     force?: boolean,
     deleteUnmergedBranch?: boolean,
+    preserveBranch?: boolean,
   ) => Promise<WorkspaceWorktreeCleanResult>;
   recreateSessionWorktree: (
     sessionId: string,
@@ -50,11 +55,38 @@ export type WorktreesState = {
     worktreeId: string,
     force?: boolean,
     deleteUnmergedBranch?: boolean,
+    preserveBranch?: boolean,
   ) => Promise<WorkspaceWorktreeRemoveResult>;
   runGc: (cwd?: string, allRepos?: boolean) => Promise<WorkspaceWorktreeGcResult>;
 };
 
+let overviewVersion = 0;
 export const useWorktrees = create<WorktreesState>()((set, get) => ({
+  overview: null,
+  checkOverview: async () => {
+    const version = ++overviewVersion;
+    try {
+      const overview = await rpc.call<WorkspaceWorktreeListResult>("workspace/worktree_list", {
+        all_repos: true,
+      });
+      if (version !== overviewVersion) return;
+      const prev = get().overview?.warnings?.last_gc_ms;
+      set({ overview });
+      if (overview.warnings?.last_gc_ms && overview.warnings.last_gc_ms !== prev) {
+        void useSessions.getState().refresh();
+      }
+    } catch {
+      // 连接恢复后重新盘点，不以空结果覆盖上次已知的风险。
+    }
+  },
+  setKeep: async (entry, keep) => {
+    await rpc.call<WorkspaceWorktreeRemoveResult>("workspace/worktree_remove", {
+      repo_root: entry.repo_root,
+      worktree_id: entry.id,
+      keep,
+    });
+    void get().refresh(get().lastCwd, get().lastCwd === undefined);
+  },
   entries: [],
   totalDiskBytes: 0,
   cowSupported: null,
@@ -84,6 +116,8 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
         warnings,
         loading: false,
       });
+      if (allRepos) set({ overview: result });
+      else void get().checkOverview();
       return result;
     } catch (error) {
       set({
@@ -96,11 +130,17 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
 
   setCreatingDraft: (creating) => set({ creatingDraft: creating }),
 
-  cleanSessionWorktree: async (sessionId, force = false, deleteUnmergedBranch = false) => {
+  cleanSessionWorktree: async (
+    sessionId,
+    force = false,
+    deleteUnmergedBranch = false,
+    preserveBranch = false,
+  ) => {
     const result = await rpc.call<WorkspaceWorktreeCleanResult>("workspace/worktree_clean", {
       session_id: sessionId,
       force,
       delete_unmerged_branch: deleteUnmergedBranch,
+      preserve_branch: preserveBranch,
     });
     syncSessionInfo(result.session);
     void get().refresh(get().lastCwd, get().lastCwd === undefined);
@@ -131,12 +171,19 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
     return result;
   },
 
-  removeWorktree: async (repoRoot, worktreeId, force = false, deleteUnmergedBranch = false) => {
+  removeWorktree: async (
+    repoRoot,
+    worktreeId,
+    force = false,
+    deleteUnmergedBranch = false,
+    preserveBranch = false,
+  ) => {
     const result = await rpc.call<WorkspaceWorktreeRemoveResult>("workspace/worktree_remove", {
       repo_root: repoRoot,
       worktree_id: worktreeId,
       force,
       delete_unmerged_branch: deleteUnmergedBranch,
+      preserve_branch: preserveBranch,
     });
     void get().refresh(get().lastCwd, get().lastCwd === undefined);
     void useSessions.getState().refresh();
@@ -158,6 +205,10 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
 
 function syncSessionInfo(session: SessionInfo): void {
   useSessions.getState().patch(session);
+  useTranscript.getState().mutate(session.id, (view) => {
+    view.info = session;
+    view.worktreeProgress = null;
+  });
 }
 
 /** 统计工作树脏文件总数。 */

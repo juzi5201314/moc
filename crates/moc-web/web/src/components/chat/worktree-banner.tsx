@@ -59,10 +59,7 @@ export function WorktreeBanner({ sessionId }: { sessionId: string }) {
           toast.success(t("wt.removed_toast"));
         } else if (res.session) {
           const updated = res.session;
-          useTranscript.getState().mutate(sessionId, (view) => {
-            view.info = updated;
-            view.worktreeProgress = null;
-          });
+
           if (updated.worktree?.status === "active") {
             toast.success(t("wt.recreated_toast"));
           }
@@ -128,11 +125,7 @@ export function WorktreeBanner({ sessionId }: { sessionId: string }) {
       if (busy) return;
       setBusy(true);
       try {
-        const res = await useWorktrees.getState().recreateSessionWorktree(sessionId, switchToMain);
-        useTranscript.getState().mutate(sessionId, (view) => {
-          view.info = res.session;
-          view.worktreeProgress = null;
-        });
+        await useWorktrees.getState().recreateSessionWorktree(sessionId, switchToMain);
         toast.success(switchToMain ? t("wt.switched_main_toast") : t("wt.recreated_toast"));
       } catch (error) {
         toast.error(t("wt.action_failed", { error: errorText(error) }));

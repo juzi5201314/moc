@@ -583,6 +583,8 @@ impl Core {
             pricing,
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
             last_worktree_gc_ms: std::sync::atomic::AtomicU64::new(0),
+            worktree_report: Default::default(),
+            worktree_departures: Default::default(),
         });
         let _ = inner.operations.core.set(Arc::downgrade(&inner));
         inner.ensure_maintenance();
@@ -681,7 +683,7 @@ impl Core {
         self.inner
             .hibernating
             .store(true, std::sync::atomic::Ordering::Release);
-        crate::worktree::gc::cleanup_ephemeral_on_shutdown(&self.inner).await;
+
         self.inner.supervisor.clear_all();
         let loaded_ids: Vec<String> = self.inner.runtimes.lock().await.keys().cloned().collect();
         for id in &loaded_ids {
@@ -785,6 +787,7 @@ impl Core {
         self.inner.browser.shutdown().await;
         self.inner.workspace_files.shutdown().await;
         self.inner.report_sink.shutdown().await;
+        crate::worktree::gc::cleanup_on_shutdown(&self.inner).await;
         self.inner.runtimes.lock().await.clear();
         self.inner.session_hubs.lock().clear();
         self.inner.global_sinks.lock().clear();

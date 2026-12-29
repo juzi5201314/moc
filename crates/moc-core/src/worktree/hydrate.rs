@@ -17,7 +17,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use moc_i18n::t;
 
 use super::reflink::{copy_file_prefer_cow, cow_clone_path, create_link, probe_cow_support};
-use super::{find_managed_worktree, shared_cargo_pool_dir};
+use super::{registry, shared_cargo_pool_dir};
 use crate::config::{CargoTargetStrategy, ResolvedConfig};
 
 /// `copy_ignored` 单文件复制上限（10 MiB），避免误把巨型本地归档整份拷贝。
@@ -56,7 +56,7 @@ impl std::fmt::Display for HydrateError {
 ///
 /// 零子进程、纯本地路径探测，可安全在每次命令或终端启动时调用。
 pub fn resolve_worktree_env(cwd: &Path, config: &ResolvedConfig) -> Vec<(String, String)> {
-    let Some((wt_root, repo_root)) = worktree_and_main_root(cwd) else {
+    let Some((wt_root, repo_root)) = registry::managed_roots(&config.home, cwd) else {
         return Vec::new();
     };
     let mut envs = Vec::new();
@@ -85,7 +85,7 @@ pub fn resolve_worktree_env(cwd: &Path, config: &ResolvedConfig) -> Vec<(String,
 
 /// 返回该工作树需要自动放行可写挂载、且须受 Bash 护栏防误清保护的外部共享缓存目录。
 pub fn shared_cache_dirs(cwd: &Path, config: &ResolvedConfig) -> Vec<PathBuf> {
-    let Some((wt_root, repo_root)) = worktree_and_main_root(cwd) else {
+    let Some((wt_root, repo_root)) = registry::managed_roots(&config.home, cwd) else {
         return Vec::new();
     };
     let mut dirs = Vec::new();
@@ -99,19 +99,7 @@ pub fn shared_cache_dirs(cwd: &Path, config: &ResolvedConfig) -> Vec<PathBuf> {
 
 /// 若 `cwd` 属于一个 linked worktree，返回 `(worktree_root, main_repo_root)`。
 pub fn worktree_and_main_root(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
-    if let Some((wt_root, manifest)) = find_managed_worktree(cwd) {
-        let repo_root = PathBuf::from(&manifest.repo_root);
-        let repo_root = std::fs::canonicalize(&repo_root).unwrap_or(repo_root);
-        if wt_root != repo_root {
-            return Some((wt_root, repo_root));
-        }
-    }
-    let found = crate::service::git::discover_git_fast(cwd)?;
-    let main_root = crate::service::git::main_repo_root_fast(cwd)?;
-    if main_root != found.work_tree {
-        return Some((found.work_tree, main_root));
-    }
-    None
+    registry::linked_roots(cwd).map(|(root, repo, _)| (root, repo))
 }
 
 fn resolved_cargo_target_dir(
@@ -122,7 +110,7 @@ fn resolved_cargo_target_dir(
     if !wt_root.join("Cargo.toml").is_file() {
         return None;
     }
-    match config.worktree.cargo_target {
+    let target = match config.worktree.cargo_target {
         CargoTargetStrategy::SharedMain => Some(repo_root.join("target")),
         CargoTargetStrategy::CowOrShared => {
             // 若 worktree 内部已存在通过 CoW 克隆得到的独立 target/，直接使用它；否则降级共享主仓库 target/。
@@ -132,21 +120,32 @@ fn resolved_cargo_target_dir(
                 Some(repo_root.join("target"))
             }
         }
-        CargoTargetStrategy::SharedPool => Some(shared_cargo_pool_dir(&config.worktree_dir, repo_root)),
+        CargoTargetStrategy::SharedPool => Some(shared_cargo_pool_dir(
+            wt_root.parent()?.parent()?,
+            repo_root,
+        )),
         CargoTargetStrategy::Isolated => None,
+    }?;
+    // 已存在的软链接不能扩大允许写入的目录范围。
+    if target.parent()?.canonicalize().ok()? != target.parent()? || target.is_symlink() {
+        return None;
     }
+    Some(target)
 }
 
 /// 执行完整的分层依赖复原与可选 `setup` 命令。
-pub async fn hydrate_worktree<F>(
-    repo_root: &Path,
-    wt_root: &Path,
+pub(crate) async fn hydrate_worktree<F>(
+    guard: &registry::RepoGuard,
+    row: &mut registry::Registration,
     config: &ResolvedConfig,
     mut on_progress: F,
 ) -> Result<(), HydrateError>
 where
     F: FnMut(PrepareProgress),
 {
+    let repo_root = guard.repo.as_path();
+    let wt_root = row.path.as_path();
+    let mut generated = Vec::new();
     // 1. 复制本地忽略文件白名单（.env* 等）与显式 symlink。
     if !config.worktree.copy_ignored.is_empty() || !config.worktree.symlink.is_empty() {
         on_progress(PrepareProgress {
@@ -172,15 +171,28 @@ where
             CargoTargetStrategy::CowOrShared => {
                 let main_target = repo_root.join("target");
                 let dst_target = wt_root.join("target");
-                if cow_ok && main_target.is_dir() && !dst_target.exists() {
+                if cow_ok
+                    && main_target.is_dir()
+                    && !main_target.is_symlink()
+                    && safe_destination(wt_root, &dst_target)
+                {
                     let src = main_target.clone();
                     let dst = dst_target.clone();
-                    let _ = moc_shared::task::spawn_blocking(move || cow_clone_path(&src, &dst)).await;
+                    if matches!(
+                        moc_shared::task::spawn_blocking(move || cow_clone_path(&src, &dst)).await,
+                        Ok(Ok(true))
+                    ) {
+                        generated.push(PathBuf::from("target"));
+                    }
                 }
             }
             CargoTargetStrategy::SharedPool => {
-                let pool = shared_cargo_pool_dir(&config.worktree_dir, repo_root);
-                let _ = std::fs::create_dir_all(&pool);
+                super::cache::ensure_pool(&config.home, wt_root, repo_root).map_err(|err| {
+                    HydrateError {
+                        phase: "cargo_target".into(),
+                        message: err.to_string(),
+                    }
+                })?;
             }
             CargoTargetStrategy::SharedMain => {
                 // 确保主仓库 target/ 存在，方便沙盒绑定挂载与 Cargo 立即命中缓存。
@@ -195,11 +207,12 @@ where
     let dep_dirs = discover_existing_dep_dirs(repo_root, &config.worktree.symlink);
     let mut needs_offline_parents: Vec<PathBuf> = Vec::new();
     let mut seen_parents: HashSet<PathBuf> = HashSet::new();
+    let mut offline_candidates = HashSet::new();
 
     for rel_dep in &dep_dirs {
         let src = repo_root.join(rel_dep);
         let dst = wt_root.join(rel_dep);
-        if dst.exists() || std::fs::symlink_metadata(&dst).is_ok() {
+        if !safe_destination(wt_root, &dst) {
             continue;
         }
         let cloned = if config.worktree.cow_clone_deps && cow_ok {
@@ -213,11 +226,11 @@ where
         } else {
             false
         };
-        if !cloned {
-            let parent_rel = rel_dep
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default();
+        if cloned {
+            generated.push(rel_dep.clone());
+        } else {
+            offline_candidates.insert(rel_dep.clone());
+            let parent_rel = rel_dep.parent().map(Path::to_path_buf).unwrap_or_default();
             if seen_parents.insert(parent_rel.clone()) {
                 needs_offline_parents.push(parent_rel);
             }
@@ -246,16 +259,32 @@ where
                     phase: t!("core.worktree.phase_hydrating_deps").into_owned(),
                     detail: Some(label.clone()),
                 });
-                run_offline_command(&pkg_dir, tool_name, args, &injected_env).await.map_err(
-                    |message| HydrateError {
+                run_offline_command(&pkg_dir, tool_name, args, &injected_env)
+                    .await
+                    .map_err(|message| HydrateError {
                         phase: format!("offline_install ({label})"),
                         message,
-                    },
-                )?;
+                    })?;
+                for dep in DEP_DIR_NAMES {
+                    let rel = rel_parent.join(dep);
+                    if offline_candidates.contains(&rel)
+                        && wt_root.join(&rel).is_dir()
+                        && !wt_root.join(&rel).is_symlink()
+                    {
+                        generated.push(rel);
+                    }
+                }
             }
         }
     }
 
+    if !generated.is_empty() {
+        row.caches.extend(generated);
+        row.save(&config.home, guard).map_err(|err| HydrateError {
+            phase: "cache".into(),
+            message: err.to_string(),
+        })?;
+    }
     // 3. 可选高级项：按序执行 `[worktree].setup`。
     for command in &config.worktree.setup {
         let trimmed = command.trim();
@@ -299,6 +328,25 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet, std::io::Error> {
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
 }
 
+pub(super) fn safe_destination(root: &Path, dest: &Path) -> bool {
+    let Ok(rel) = dest.strip_prefix(root) else {
+        return false;
+    };
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    if !matches!(dest.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return false;
+    }
+    dest.ancestors()
+        .skip(1)
+        .take_while(|p| *p != root)
+        .all(|p| !p.is_symlink())
+}
+
 fn copy_ignored_and_symlinks(
     repo_root: &Path,
     wt_root: &Path,
@@ -312,7 +360,7 @@ fn copy_ignored_and_symlinks(
         }
         let src = repo_root.join(rel);
         let dst = wt_root.join(rel);
-        if src.exists() && std::fs::symlink_metadata(&dst).is_err() {
+        if src.exists() && safe_destination(wt_root, &dst) {
             create_link(&src, &dst)?;
         }
     }
@@ -355,7 +403,7 @@ fn copy_ignored_and_symlinks(
             let rel_unix = rel_path.to_string_lossy().replace('\\', "/");
             if globs.is_match(name_str.as_ref()) || globs.is_match(&rel_unix) {
                 let dst = wt_root.join(&rel_path);
-                if dst.exists() || std::fs::symlink_metadata(&dst).is_ok() {
+                if !safe_destination(wt_root, &dst) {
                     continue;
                 }
                 if let Ok(meta) = entry.metadata()
@@ -419,7 +467,12 @@ fn detect_offline_installer(dir: &Path) -> Option<(&'static str, &'static [&'sta
     if dir.join("pnpm-lock.yaml").is_file() {
         return Some((
             "pnpm",
-            &["install", "--offline", "--prefer-offline", "--frozen-lockfile"],
+            &[
+                "install",
+                "--offline",
+                "--prefer-offline",
+                "--frozen-lockfile",
+            ],
         ));
     }
     if dir.join("bun.lock").is_file() || dir.join("bun.lockb").is_file() {
@@ -449,7 +502,12 @@ async fn run_offline_command(
     }
     let output = tokio::time::timeout(OFFLINE_INSTALL_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| format!("{program} timed out after {}s", OFFLINE_INSTALL_TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "{program} timed out after {}s",
+                OFFLINE_INSTALL_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|err| format!("failed to spawn {program}: {err}"))?;
     if output.status.success() {
         return Ok(());
@@ -457,10 +515,7 @@ async fn run_offline_command(
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = tail_message(&stderr, &stdout);
-    Err(format!(
-        "{program} exited with {}: {detail}",
-        output.status
-    ))
+    Err(format!("{program} exited with {}: {detail}", output.status))
 }
 
 async fn run_setup_command(
@@ -482,7 +537,12 @@ async fn run_setup_command(
     }
     let output = tokio::time::timeout(SETUP_CMD_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| format!("setup command timed out after {}s", SETUP_CMD_TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "setup command timed out after {}s",
+                SETUP_CMD_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|err| format!("failed to spawn setup command: {err}"))?;
     if output.status.success() {
         return Ok(());

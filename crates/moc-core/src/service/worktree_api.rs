@@ -5,19 +5,21 @@ use std::path::PathBuf;
 use moc_i18n::t;
 use moc_protocol::methods::{
     SessionDeleteParams, SessionUpdate, SessionWorktreeMeta, SessionWorktreeStatus,
-    WorktreeDeleteAction, WorktreePrepareDecision, WorkspaceWorktreeCleanParams,
-    WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult,
-    WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
+    WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
+    WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
     WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
     WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult, WorktreeDeleteAction,
+    WorktreePrepareDecision,
 };
 use moc_protocol::{RequestContext, RpcError, RpcErrorCode};
-use serde_json::json;
 
 use super::errors::write_lease_error;
 use super::{Core, invalid_params, session_api, to_rpc};
-use crate::worktree::{gc, git_ops, hydrate};
+use crate::worktree::{
+    gc, git_ops, hydrate, lifecycle,
+    registry::{Registration, RepoGuard},
+};
 
 pub(super) async fn workspace_worktree_list(
     core: &Core,
@@ -35,46 +37,49 @@ pub(super) async fn workspace_worktree_prepare_action(
 ) -> Result<WorkspaceWorktreePrepareActionResult, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+    if params.action == WorktreePrepareDecision::RollbackDelete {
+        session_api::delete_session(
+            core,
+            ctx,
+            SessionDeleteParams {
+                session_id: params.session_id,
+                worktree_action: WorktreeDeleteAction::Default,
+            },
+            true,
+        )
+        .await?;
+        return Ok(WorkspaceWorktreePrepareActionResult {
+            session: None,
+            deleted: true,
+        });
+    }
     let record = core
         .inner
         .sessions
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|err| write_lease_error(core, &params.session_id, &record, err))?;
     let info = record.state.lock().await.session_info();
-    let Some(mut wt) = info.worktree.clone() else {
+    let Some(mut wt) = info
+        .worktree
+        .filter(|wt| wt.managed && wt.status == SessionWorktreeStatus::PrepareFailed)
+    else {
         return Err(invalid_params(
             t!("core.worktree.err_not_managed").into_owned(),
         ));
     };
-    if !wt.managed {
-        return Err(invalid_params(
-            t!("core.worktree.err_not_managed").into_owned(),
-        ));
-    }
-
+    let (guard, mut row) = lifecycle::lock_session(&core.inner, &wt)
+        .await
+        .map_err(to_rpc)?;
     match params.action {
-        WorktreePrepareDecision::RollbackDelete => {
-            session_api::session_delete(
-                core,
-                ctx,
-                SessionDeleteParams {
-                    session_id: params.session_id,
-                    worktree_action: WorktreeDeleteAction::ForceRemoveWithBranch,
-                },
-            )
-            .await?;
-            Ok(WorkspaceWorktreePrepareActionResult {
-                session: None,
-                deleted: true,
-            })
-        }
+        WorktreePrepareDecision::RollbackDelete => unreachable!(),
         WorktreePrepareDecision::IgnoreAndContinue => {
-            core.inner
-                .sessions
-                .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
-                .await
-                .map_err(|err| write_lease_error(core, &params.session_id, &record, err))?;
             wt.status = SessionWorktreeStatus::Active;
             wt.prepare_error = None;
             let updated = core
@@ -89,16 +94,18 @@ pub(super) async fn workspace_worktree_prepare_action(
             })
         }
         WorktreePrepareDecision::Retry => {
-            core.inner
-                .sessions
-                .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+            if lifecycle::other_references(&core.inner, &row, &params.session_id)
                 .await
-                .map_err(|err| write_lease_error(core, &params.session_id, &record, err))?;
-            let repo_root = PathBuf::from(&wt.repo_root);
+                .map_err(to_rpc)?
+                > 0
+            {
+                return Err(RpcError::of(RpcErrorCode::SessionBusy));
+            }
+
             let wt_root = PathBuf::from(&wt.path);
             let config = core.inner.project_config(&wt_root).map_err(to_rpc)?;
             let hub = core.inner.session_hub_if_present(&params.session_id);
-            let res = hydrate::hydrate_worktree(&repo_root, &wt_root, &config, |progress| {
+            let res = hydrate::hydrate_worktree(&guard, &mut row, &config, |progress| {
                 if let Some(ref hub) = hub {
                     hub.publish(
                         None,
@@ -183,12 +190,12 @@ pub(super) async fn workspace_worktree_clean(
         .map_err(|err| write_lease_error(core, &params.session_id, &record, err))?;
 
     let info = record.state.lock().await.session_info();
-    let Some(mut wt) = info.worktree.clone() else {
+    let Some(wt) = info.worktree.clone() else {
         return Err(invalid_params(
             t!("core.worktree.err_not_managed").into_owned(),
         ));
     };
-    if !wt.managed {
+    if !wt.managed || wt.status == SessionWorktreeStatus::DetachedMain {
         return Err(invalid_params(
             t!("core.worktree.err_not_managed").into_owned(),
         ));
@@ -204,80 +211,47 @@ pub(super) async fn workspace_worktree_clean(
         });
     }
 
-    // 检查是否被其他 fork 会话共享（引用计数保护）。
-    let others = gc::referencing_sessions(&core.inner, &wt.id, Some(&params.session_id))
+    let (guard, mut row) = lifecycle::lock_session(&core.inner, &wt)
         .await
         .map_err(to_rpc)?;
-    if !others.is_empty() {
-        wt.status = SessionWorktreeStatus::Cleaned;
-        wt.prepare_error = None;
-        let updated = core
-            .inner
-            .sessions
-            .update_worktree(&params.session_id, info.cwd.clone(), Some(wt))
+    let remaining = lifecycle::other_references(&core.inner, &row, &params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    let mut outcome = git_ops::RemoveWorktreeOutcome::default();
+    if remaining == 0 {
+        let policy = lifecycle::RemovePolicy {
+            force: params.force,
+            delete_branch: params.delete_unmerged_branch,
+            preserve_branch: params.preserve_branch,
+        };
+        lifecycle::confirm(&row, policy, "worktree_clean_confirm").await?;
+        core.inner
+            .runtime(&params.session_id)
             .await
-            .map_err(to_rpc)?;
-        return Ok(WorkspaceWorktreeCleanResult {
-            session: updated,
-            removed_dir: false,
-            removed_branch: false,
-            shared_remaining: others.len() as u32,
-        });
+            .jobs
+            .kill_all()
+            .await;
+        outcome = lifecycle::remove_for_session(
+            &core.inner,
+            &guard,
+            &mut row,
+            policy,
+            "worktree_clean_confirm",
+        )
+        .await?;
     }
-
-    let repo_root = PathBuf::from(&wt.repo_root);
-    let wt_path = PathBuf::from(&wt.path);
-    let state = git_ops::inspect_worktree_state(&repo_root, &wt_path, &wt.base_branch, &wt.branch)
-        .await;
-    let is_dirty = state.status.has_changes() || state.status.conflicted > 0;
-    let has_unmerged = !state.merged && state.ahead > 0;
-    if !params.force && state.exists && (is_dirty || has_unmerged) {
-        return Err(
-            RpcError::new(
-                RpcErrorCode::InvalidRequest.code(),
-                t!("core.worktree.err_dirty_or_unmerged").into_owned(),
-            )
-            .with_data(json!({
-                "kind": "worktree_clean_confirm",
-                "worktree_id": wt.id,
-                "branch": state.current_branch.as_deref().unwrap_or(&wt.branch),
-                "base_branch": wt.base_branch,
-                "status": state.status,
-                "ahead": state.ahead,
-                "merged": state.merged,
-            })),
-        );
-    }
-
-    // 停掉该会话可能占用工作树目录的后台任务，避免 Windows/Linux 目录句柄占用。
-    let runtime = core.inner.runtime(&params.session_id).await;
-    runtime.jobs.kill_all().await;
-
-    let outcome = git_ops::remove_worktree(
-        &repo_root,
-        &wt_path,
-        &wt.base_branch,
-        &wt.branch,
-        params.force,
-        params.delete_unmerged_branch,
-    )
-    .await
-    .map_err(to_rpc)?;
-
-    wt.status = SessionWorktreeStatus::Cleaned;
-    wt.prepare_error = None;
-    let updated = core
-        .inner
-        .sessions
-        .update_worktree(&params.session_id, info.cwd.clone(), Some(wt))
+    let updated = lifecycle::cleaned(&core.inner, &params.session_id, wt)
         .await
         .map_err(to_rpc)?;
-
+    if remaining == 0 {
+        row.forget(&core.inner.config().home, &guard)
+            .map_err(to_rpc)?;
+    }
     Ok(WorkspaceWorktreeCleanResult {
         session: updated,
         removed_dir: outcome.removed_dir,
         removed_branch: outcome.removed_branch,
-        shared_remaining: 0,
+        shared_remaining: remaining,
     })
 }
 
@@ -311,7 +285,12 @@ pub(super) async fn workspace_worktree_recreate(
         ));
     };
 
+    if !wt.managed || wt.status != SessionWorktreeStatus::Cleaned {
+        return Err(RpcError::of(RpcErrorCode::InvalidRequest));
+    }
     let repo_root = PathBuf::from(&wt.repo_root);
+    let home = &core.inner.config().home;
+    let guard = RepoGuard::acquire(home, &repo_root).await.map_err(to_rpc)?;
     if params.switch_to_main {
         if !repo_root.is_dir() {
             return Err(invalid_params(
@@ -332,13 +311,44 @@ pub(super) async fn workspace_worktree_recreate(
         return Ok(WorkspaceWorktreeRecreateResult { session: updated });
     }
 
+    // 共享引用仍在时仅恢复连接，不重复执行 setup、更不修改目录。
+    if let Ok(row) = Registration::for_session(home, &wt) {
+        if row.removing
+            || lifecycle::other_references(&core.inner, &row, &params.session_id)
+                .await
+                .map_err(to_rpc)?
+                == 0
+        {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        row.verify().map_err(to_rpc)?;
+        wt.status = SessionWorktreeStatus::Active;
+        let updated = core
+            .inner
+            .sessions
+            .update_worktree(&params.session_id, wt.path.clone(), Some(wt))
+            .await
+            .map_err(to_rpc)?;
+        return Ok(WorkspaceWorktreeRecreateResult { session: updated });
+    }
+    if !matches!(std::fs::symlink_metadata(&wt.path),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+    {
+        return Err(RpcError::of(RpcErrorCode::InvalidRequest));
+    }
     let config = core.inner.project_config(&repo_root).map_err(to_rpc)?;
-    let created = git_ops::recreate_worktree(&repo_root, &config, &wt.id, &wt.base_branch, &wt.branch)
+    let spec = moc_protocol::SessionNewWorktreeSpec {
+        base_branch: Some(wt.base_branch.clone()),
+        branch: Some(wt.branch.clone()),
+        ..Default::default()
+    };
+    let mut created = git_ops::create_worktree(&guard, &config, &spec, Some(&wt))
         .await
         .map_err(to_rpc)?;
-    let wt_config = core.inner.project_config(&created.path).unwrap_or(config);
+    created.creator_lock = Some(record.paths.lock_file(&params.session_id));
+    created.save(home, &guard).map_err(to_rpc)?;
+    let wt_config = core.inner.project_config(&created.path).map_err(to_rpc)?;
     let hub = core.inner.session_hub_if_present(&params.session_id);
-    let hydrate_res = hydrate::hydrate_worktree(&created.repo_root, &created.path, &wt_config, |p| {
+    let hydrate_res = hydrate::hydrate_worktree(&guard, &mut created, &wt_config, |p| {
         if let Some(ref hub) = hub {
             hub.publish(
                 None,
@@ -358,11 +368,11 @@ pub(super) async fn workspace_worktree_recreate(
         Err(err) => (SessionWorktreeStatus::PrepareFailed, Some(err.to_string())),
     };
     let next_meta = SessionWorktreeMeta {
-        id: created.id,
-        repo_root: created.repo_root.to_string_lossy().into_owned(),
+        id: created.manifest.id,
+        repo_root: created.manifest.repo_root,
         path: created.path.to_string_lossy().into_owned(),
-        base_branch: created.base_branch,
-        branch: created.branch,
+        base_branch: created.manifest.base_branch,
+        branch: created.manifest.branch,
         managed: true,
         status,
         prepare_error,
@@ -385,78 +395,7 @@ pub(super) async fn workspace_worktree_remove(
     core: &Core,
     params: WorkspaceWorktreeRemoveParams,
 ) -> Result<WorkspaceWorktreeRemoveResult, RpcError> {
-    let list = gc::list_worktrees(
-        &core.inner,
-        &WorkspaceWorktreeListParams {
-            cwd: Some(params.repo_root.clone()),
-            all_repos: true,
-        },
-    )
-    .await
-    .map_err(to_rpc)?;
-
-    let Some(entry) = list
-        .worktrees
-        .into_iter()
-        .find(|item| item.id == params.worktree_id)
-    else {
-        return Err(invalid_params(
-            t!("core.worktree.err_not_found", id = &params.worktree_id).into_owned(),
-        ));
-    };
-
-    if entry.locked {
-        return Err(RpcError::new(
-            RpcErrorCode::SessionBusy.code(),
-            t!("core.worktree.err_locked_by_active").into_owned(),
-        ));
-    }
-
-    let is_dirty = entry.status.has_changes() || entry.status.conflicted > 0;
-    let has_unmerged = !entry.merged && entry.ahead > 0;
-    if !params.force && entry.exists && (is_dirty || has_unmerged) {
-        return Err(
-            RpcError::new(
-                RpcErrorCode::InvalidRequest.code(),
-                t!("core.worktree.err_dirty_or_unmerged").into_owned(),
-            )
-            .with_data(json!({
-                "kind": "worktree_remove_confirm",
-                "worktree_id": entry.id,
-                "branch": entry.branch,
-                "base_branch": entry.base_branch,
-                "status": entry.status,
-                "ahead": entry.ahead,
-                "merged": entry.merged,
-            })),
-        );
-    }
-
-    let repo_root = PathBuf::from(&entry.repo_root);
-    let wt_path = PathBuf::from(&entry.path);
-    let outcome = git_ops::remove_worktree(
-        &repo_root,
-        &wt_path,
-        &entry.base_branch,
-        &entry.branch,
-        params.force,
-        params.delete_unmerged_branch,
-    )
-    .await
-    .map_err(to_rpc)?;
-
-    let sids: Vec<String> = entry
-        .sessions
-        .into_iter()
-        .map(|s| s.session_id)
-        .collect();
-    let affected_sessions = gc::mark_sessions_cleaned(&core.inner, &entry.id, &sids).await;
-
-    Ok(WorkspaceWorktreeRemoveResult {
-        removed_dir: outcome.removed_dir,
-        removed_branch: outcome.removed_branch,
-        affected_sessions,
-    })
+    lifecycle::manage(&core.inner, params).await
 }
 
 pub(super) async fn workspace_worktree_gc(

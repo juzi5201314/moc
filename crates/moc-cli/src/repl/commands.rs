@@ -1034,6 +1034,7 @@ async fn handle_worktree_command(
                     session_id: session.id.clone(),
                     force,
                     delete_unmerged_branch,
+                    preserve_branch: tokens.contains(&"--keep-branch"),
                 })
                 .await?;
             *session = result.session;

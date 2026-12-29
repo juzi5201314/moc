@@ -1573,7 +1573,15 @@ no_linked_session = { zh = "该孤儿工作树没有关联会话。", en = "Orph
 no_active_worktree = { zh = "当前会话未绑定受管工作树。", en = "Current session is not in a managed worktree." }
 action_failed_fmt = { zh = "工作树操作失败：%{err}", en = "Worktree action failed: %{err}" }
 new_usage = { zh = "用法：/new [--worktree [base]] [--branch <name>] [--carry-dirty]", en = "Usage: /new [--worktree [base]] [--branch <name>] [--carry-dirty]" }
-cmd_usage = { zh = "用法：/worktree [gc|clean|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [gc|clean|recreate|main|retry|ignore|rollback]" }
+cmd_usage = { zh = "用法：/worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]" }
+preview_fmt = { zh = "仅预览：可回收 %{cleaned} 个工作树，约 %{freed}。未删除文件。", en = "Preview: %{cleaned} eligible worktree(s), about %{freed}. Nothing deleted." }
+merged_fmt = { zh = "已合并 · 离开后自动释放约 %{size} · /worktree → c 立即释放，p 保留", en = "Merged · free ~%{size} on leave · /worktree → c release, p keep" }
+inspect = { zh = "工作树需要检查 · /worktree 查看详情", en = "Worktree needs attention · /worktree for details" }
+pressure_fmt = { zh = "%{n} 个工作树 · 占用 %{size} · 可释放 %{freed} · /worktree list --all → g", en = "%{n} worktree(s) · %{size} used · %{freed} available · /worktree list --all → g" }
+hint_keep = { zh = "保留/取消", en = "pin/unpin" }
+hint_release = { zh = "释放并保留分支", en = "free, keep branch" }
+policy_saved = { zh = "已更新工作树保留策略。", en = "Worktree retention updated." }
+kept = { zh = "已保留", en = "kept" }
 hint_scope = { zh = "切换范围", en = "scope" }
 hint_open = { zh = "打开会话", en = "open" }
 hint_clean = { zh = "清理当前", en = "clean" }
@@ -1582,4 +1590,3 @@ hint_gc = { zh = "回收", en = "gc" }
 hint_refresh = { zh = "刷新", en = "refresh" }
 hint_recover = { zh = "r重试 i忽略 x回滚", en = "r retry / i ignore / x rollback" }
 hint_cleaned = { zh = "r重建 m切主仓库", en = "r recreate / m main" }
-

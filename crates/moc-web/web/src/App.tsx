@@ -21,6 +21,7 @@ import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorktreeNotice } from "@/components/worktrees/worktree-notice";
 import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
@@ -159,6 +160,10 @@ export function App() {
   const stage = useTranscript((state) => {
     const view = state.bySession[sessionId];
     if (!view) return sessionId === "draft-session" ? "welcome" : "loading";
+    // 首条消息尚未入库时也要让用户能处理准备失败或恢复历史。
+    const status = view.info.worktree?.status;
+    if (status === "prepare_failed" || status === "preparing" || status === "cleaned")
+      return "chat";
     return view.blocks.length === 0 && !view.running && !view.hasMore ? "welcome" : "chat";
   });
   const showStageSpinner = useDelayedFlag(stage === "loading", 150);
@@ -293,6 +298,7 @@ export function App() {
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <WorktreeNotice sessionId={sessionId} />
                       <WelcomeView sessionId={sessionId} />
                     </div>
                   ) : stage === "loading" ? (
@@ -307,6 +313,7 @@ export function App() {
                         <SessionHeader sessionId={sessionId} />
                         <div className="shrink-0 px-4 empty:hidden">
                           <WorktreeBanner sessionId={sessionId} />
+                          <WorktreeNotice sessionId={sessionId} />
                         </div>
                         <ChatThread sessionId={sessionId} />
                       </ChatOutlineProvider>

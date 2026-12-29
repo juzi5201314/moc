@@ -1076,7 +1076,8 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     if entry.merged {
                         tags.push("merged".to_owned());
                     }
-                    if dirty > 0 {
+                    if entry.kept {tags.push(t!("tui.worktree.kept").into_owned());}
+                    if let Some(err)=&entry.cleanup_error {tags.push(err.clone());} else if dirty>0 {
                         tags.push(format!("{dirty} dirty"));
                     } else {
                         tags.push("clean".to_owned());
@@ -1112,6 +1113,8 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 ("c", t!("tui.worktree.hint_clean")),
                 ("d", t!("tui.worktree.hint_remove")),
                 ("g", t!("tui.worktree.hint_gc")),
+            ("p", t!("tui.worktree.hint_keep")),
+            ("b", t!("tui.worktree.hint_release")),
             ];
             match current_wt.map(|wt| wt.status) {
                 Some(SessionWorktreeStatus::PrepareFailed) => {

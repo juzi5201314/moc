@@ -370,23 +370,11 @@ impl ToolCtx {
             self.sandbox_scratch.clone(),
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
-        if crate::worktree::hydrate::worktree_and_main_root(&self.cwd).is_some() {
-            if let Some(found) = crate::service::git::discover_git_fast(&self.cwd) {
-                let common = crate::service::git::common_git_dir(&found.git_dir);
-                if common.exists() && !crate::sandbox::is_within(&common, &policy.workspace) {
-                    let canonical = std::fs::canonicalize(&common).unwrap_or(common);
-                    policy.add_worktree_write(canonical);
-                }
-            }
-            for cache_dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
-                if !cache_dir.exists()
-                    && cache_dir.parent().is_some_and(std::path::Path::is_dir)
-                {
-                    let _ = std::fs::create_dir_all(&cache_dir);
-                }
-                if cache_dir.exists() && !crate::sandbox::is_within(&cache_dir, &policy.workspace) {
-                    let canonical = std::fs::canonicalize(&cache_dir).unwrap_or(cache_dir);
-                    policy.add_worktree_write(canonical);
+        if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
+            policy.add_worktree_write(main.join(".git"));
+            for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
+                if dir.canonicalize().is_ok_and(|p| p == dir) {
+                    policy.add_worktree_write(dir);
                 }
             }
         }

@@ -84,17 +84,22 @@ pub(super) fn command(app: &mut App, connection: &EmbeddedConnection, rest: &str
             let all_repos = tokens.iter().any(|tok| *tok == "--all");
             open_modal(app, connection, all_repos);
         }
-        Some("gc") => {
-            let all_repos = tokens.iter().any(|tok| *tok == "--all");
-            let cwd = current_repo_cwd(app);
-            run_gc(app, connection, cwd, all_repos);
-        }
+        Some("gc") => match gc_options(&tokens[1..]) {
+            Some((all, preview)) => run_gc(app, connection, current_repo_cwd(app), all, preview),
+            None => app.set_notice(t!("tui.worktree.cmd_usage")),
+        },
         Some("clean") => {
             let force = tokens.iter().any(|tok| *tok == "--force" || *tok == "-f");
             let delete_unmerged_branch = tokens
                 .iter()
                 .any(|tok| *tok == "-D" || *tok == "--delete-branch");
-            clean_current(app, connection, force, delete_unmerged_branch);
+            clean_current(
+                app,
+                connection,
+                force,
+                delete_unmerged_branch,
+                tokens.contains(&"--keep-branch"),
+            );
         }
         Some("recreate") => recreate_current(app, connection, false),
         Some("main" | "switch-main") => recreate_current(app, connection, true),
@@ -142,6 +147,7 @@ pub(super) fn clean_current(
     connection: &EmbeddedConnection,
     force: bool,
     delete_unmerged_branch: bool,
+    preserve_branch: bool,
 ) {
     let Some(session) = app.session.as_ref() else {
         app.set_notice(t!("tui.common.no_session"));
@@ -164,6 +170,7 @@ pub(super) fn clean_current(
                 session_id,
                 force,
                 delete_unmerged_branch,
+                preserve_branch,
             })
             .await
         {
@@ -270,13 +277,19 @@ pub(super) fn prepare_action(
     });
 }
 
+pub(super) enum EntryAction {
+    Remove,
+    Force { delete_branch: bool },
+    Release,
+    Keep(bool),
+}
+
 pub(super) fn remove_entry(
     app: &App,
     connection: &EmbeddedConnection,
     repo_root: String,
     worktree_id: String,
-    force: bool,
-    delete_unmerged_branch: bool,
+    action: EntryAction,
 ) {
     let client = connection.client.clone();
     let events = app.events.clone();
@@ -285,8 +298,19 @@ pub(super) fn remove_entry(
             .call::<WorkspaceWorktreeRemove>(WorkspaceWorktreeRemoveParams {
                 repo_root,
                 worktree_id,
-                force,
-                delete_unmerged_branch,
+                force: matches!(action, EntryAction::Force { .. }),
+                delete_unmerged_branch: matches!(
+                    action,
+                    EntryAction::Force {
+                        delete_branch: true
+                    }
+                ),
+                preserve_branch: matches!(action, EntryAction::Release),
+                keep: if let EntryAction::Keep(keep) = action {
+                    Some(keep)
+                } else {
+                    None
+                },
             })
             .await
             .map_err(Into::into);
@@ -294,11 +318,19 @@ pub(super) fn remove_entry(
     });
 }
 
+fn gc_options(flags: &[&str]) -> Option<(bool, bool)> {
+    flags
+        .iter()
+        .all(|arg| matches!(*arg, "--all" | "--dry-run"))
+        .then(|| (flags.contains(&"--all"), flags.contains(&"--dry-run")))
+}
+
 pub(super) fn run_gc(
     app: &App,
     connection: &EmbeddedConnection,
     cwd: String,
     all_repos: bool,
+    dry_run: bool,
 ) {
     let client = connection.client.clone();
     let events = app.events.clone();
@@ -307,11 +339,91 @@ pub(super) fn run_gc(
             .call::<WorkspaceWorktreeGc>(WorkspaceWorktreeGcParams {
                 cwd: (!all_repos && !cwd.is_empty()).then_some(cwd),
                 all_repos,
-                dry_run: false,
+                dry_run,
                 include_unexpired_clean: true,
             })
             .await
             .map_err(Into::into);
         let _ = events.send(AppEvent::WorktreeGcCompleted(result));
     });
+}
+
+pub(super) fn check(app: &App, connection: &EmbeddedConnection) {
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    let cwd = current_repo_cwd(app);
+    moc_shared::task::spawn(async move {
+        if let Ok(list) = client
+            .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+                cwd: Some(cwd),
+                all_repos: true,
+            })
+            .await
+        {
+            let _ = events.send(AppEvent::WorktreeOverview(Box::new(list)));
+        }
+    });
+}
+
+pub(super) fn overview(app: &mut App, list: moc_protocol::WorkspaceWorktreeListResult) {
+    let warnings = list.warnings;
+    let size = crate::modal::format_worktree_bytes;
+    let current = app
+        .session
+        .as_ref()
+        .and_then(|s| s.worktree.as_ref())
+        .filter(|wt| wt.status == SessionWorktreeStatus::Active);
+    let entry = list
+        .worktrees
+        .iter()
+        .find(|row| current.is_some_and(|wt| wt.id == row.id) && !row.kept);
+    let reminder = if let Some(row) = entry.filter(|row| row.merged || row.cleanup_error.is_some())
+    {
+        Some(if row.merged && row.can_release && row.auto_gc {
+            t!("tui.worktree.merged_fmt", size = size(row.disk_bytes)).into_owned()
+        } else {
+            t!("tui.worktree.inspect").into_owned()
+        })
+    } else if warnings.attention_count > 0 || warnings.disk_exceeded || warnings.repo_count_exceeded
+    {
+        Some(
+            t!(
+                "tui.worktree.pressure_fmt",
+                n = list.worktrees.len(),
+                size = size(warnings.total_disk_bytes),
+                freed = size(warnings.cleanable_bytes)
+            )
+            .into_owned(),
+        )
+    } else {
+        None
+    };
+    if reminder != app.worktree_reminder
+        && let Some(text) = &reminder
+    {
+        app.set_notice(text.clone());
+    }
+    app.worktree_reminder = reminder;
+    if warnings.last_gc_ms > app.worktree_report_ms {
+        app.worktree_report_ms = warnings.last_gc_ms;
+        app.set_notice(
+            t!(
+                "tui.worktree.gc_done_fmt",
+                cleaned = warnings.last_gc_count,
+                freed = size(warnings.last_gc_bytes)
+            )
+            .into_owned(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gc_options;
+    #[test]
+    fn preview_never_becomes_a_destructive_gc() {
+        assert_eq!(gc_options(&["--dry-run"]), Some((false, true)));
+        assert_eq!(gc_options(&["--all", "--dry-run"]), Some((true, true)));
+        assert_eq!(gc_options(&["--dryrun"]), None);
+    }
 }

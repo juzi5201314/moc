@@ -18345,6 +18345,11 @@
           "description": "工作树存在未提交改动或未合并提交时是否强制移除。",
           "type": "boolean"
         },
+        "preserve_branch": {
+          "default": false,
+          "description": "仅在干净时释放目录，始终保留分支（包括未合并分支）。",
+          "type": "boolean"
+        },
         "session_id": {
           "type": "string"
         }
@@ -18482,9 +18487,14 @@
         "warnings": {
           "$ref": "#/$defs/WorktreeWarnings",
           "default": {
+            "attention_count": 0,
+            "cleanable_bytes": 0,
             "cleanable_count": 0,
             "disk_exceeded": false,
             "disk_limit_bytes": 0,
+            "last_gc_bytes": 0,
+            "last_gc_count": 0,
+            "last_gc_ms": 0,
             "orphan_count": 0,
             "repo_count": 0,
             "repo_count_exceeded": false,
@@ -18580,6 +18590,17 @@
           "default": false,
           "type": "boolean"
         },
+        "keep": {
+          "description": "仅修改保留策略，不删除任何资源。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preserve_branch": {
+          "default": false,
+          "type": "boolean"
+        },
         "repo_root": {
           "type": "string"
         },
@@ -18655,6 +18676,10 @@
           "description": "是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。",
           "type": "boolean"
         },
+        "auto_gc": {
+          "default": false,
+          "type": "boolean"
+        },
         "base_branch": {
           "type": "string"
         },
@@ -18666,6 +18691,17 @@
         },
         "branch": {
           "type": "string"
+        },
+        "can_release": {
+          "default": false,
+          "description": "工作区经核实干净，可在保留分支的条件下移除目录。",
+          "type": "boolean"
+        },
+        "cleanup_error": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "created_at_ms": {
           "format": "uint64",
@@ -18685,6 +18721,10 @@
         "id": {
           "type": "string"
         },
+        "kept": {
+          "default": false,
+          "type": "boolean"
+        },
         "last_active_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -18695,7 +18735,7 @@
           "type": "boolean"
         },
         "merged": {
-          "description": "当前分支是否已合并进基线分支（或与基线指向同一提交）。",
+          "description": "相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。",
           "type": "boolean"
         },
         "orphan": {
@@ -18795,6 +18835,18 @@
       "additionalProperties": false,
       "description": "受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。",
       "properties": {
+        "attention_count": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cleanable_bytes": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "cleanable_count": {
           "format": "uint32",
           "minimum": 0,
@@ -18804,6 +18856,24 @@
           "type": "boolean"
         },
         "disk_limit_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_bytes": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_count": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_ms": {
+          "default": 0,
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

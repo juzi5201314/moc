@@ -61,7 +61,11 @@ async fn worktree_create_hydrate_carry_dirty_and_env() {
     init_rust_repo(&repo);
 
     // 在主仓库制造未提交改动（已跟踪修改 + 未跟踪文件）
-    std::fs::write(repo.join("src/main.rs"), "fn main() { println!(\"dirty\"); }\n").unwrap();
+    std::fs::write(
+        repo.join("src/main.rs"),
+        "fn main() { println!(\"dirty\"); }\n",
+    )
+    .unwrap();
     std::fs::write(repo.join("notes.txt"), "untracked-note").unwrap();
 
     let info = h
@@ -347,6 +351,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
             session_id: forked.session.id.clone(),
             force: false,
             delete_unmerged_branch: false,
+            preserve_branch: false,
         })
         .await
         .expect("clean 应成功");
@@ -471,15 +476,541 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
             worktree_id: rec_wt.id.clone(),
             force: true,
             delete_unmerged_branch: false,
+            preserve_branch: false,
+            keep: None,
         })
         .await
         .expect("force remove 应成功");
     assert!(removed.removed_dir);
-    assert!(!removed.removed_branch, "未勾选强制删分支时应保留未合并分支");
+    assert!(
+        !removed.removed_branch,
+        "未勾选强制删分支时应保留未合并分支"
+    );
     assert!(!new_wt_dir.exists());
     let branches = git(&repo, &["branch", "--list", &rec_wt.branch]);
     assert!(
         branches.contains(&rec_wt.branch),
         "未合并分支应仍存在于仓库中"
+    );
+}
+
+async fn managed_session(h: &Harness, repo: &Path) -> SessionInfo {
+    let info = h
+        .client
+        .call::<SessionNew>(SessionNewParams {
+            cwd: Some(repo.to_string_lossy().into_owned()),
+            worktree: Some(SessionNewWorktreeSpec::default()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    attach_control(&h.client, &info.id).await;
+    info
+}
+
+#[tokio::test]
+async fn recovery_never_overwrites_live_or_shared_work() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let file = Path::new(&info.cwd).join("unfinished.txt");
+    std::fs::write(&file, "不可覆盖").unwrap();
+    let recreate = WorkspaceWorktreeRecreateParams {
+        session_id: info.id.clone(),
+        switch_to_main: false,
+    };
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeRecreate>(recreate.clone())
+            .await
+            .is_err()
+    );
+    for action in [
+        WorktreePrepareDecision::RollbackDelete,
+        WorktreePrepareDecision::Retry,
+        WorktreePrepareDecision::IgnoreAndContinue,
+    ] {
+        assert!(
+            h.client
+                .call::<WorkspaceWorktreePrepareAction>(WorkspaceWorktreePrepareActionParams {
+                    session_id: info.id.clone(),
+                    action,
+                })
+                .await
+                .is_err()
+        );
+    }
+    h.client
+        .call::<SessionBash>(BashParams {
+            session_id: info.id.clone(),
+            command: BashCommand {
+                command: "echo ready".into(),
+                exclude_from_context: true,
+            },
+        })
+        .await
+        .unwrap();
+    let fork = h
+        .client
+        .call::<SessionFork>(SessionForkParams {
+            session_id: info.id.clone(),
+            entry_id: None,
+            title: None,
+        })
+        .await
+        .unwrap();
+    let clean = h
+        .client
+        .call::<WorkspaceWorktreeClean>(WorkspaceWorktreeCleanParams {
+            session_id: info.id.clone(),
+            force: false,
+            delete_unmerged_branch: false,
+            preserve_branch: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(clean.shared_remaining, 1);
+    let restored = h
+        .client
+        .call::<WorkspaceWorktreeRecreate>(recreate)
+        .await
+        .unwrap();
+    assert_eq!(restored.session.cwd, fork.session.cwd);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "不可覆盖");
+}
+
+#[tokio::test]
+async fn cleanup_requires_proven_clean_state_and_correct_scope() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let wt = Path::new(&info.cwd);
+    let clean = WorkspaceWorktreeCleanParams {
+        session_id: info.id.clone(),
+        force: false,
+        delete_unmerged_branch: false,
+        preserve_branch: false,
+    };
+    let foreign = tempfile::tempdir().unwrap();
+    let list = h
+        .client
+        .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+            cwd: Some(foreign.path().to_string_lossy().into_owned()),
+            all_repos: false,
+        })
+        .await;
+    assert!(list.is_err() || list.unwrap().worktrees.is_empty());
+    git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(wt.join("new.txt"), "未跟踪").unwrap();
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeClean>(clean.clone())
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(wt.join("new.txt")).unwrap();
+    git(&repo, &["worktree", "lock", &info.cwd]);
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeClean>(clean.clone())
+            .await
+            .is_err()
+    );
+    git(&repo, &["worktree", "unlock", &info.cwd]);
+    std::fs::write(wt.join(".env"), "只存在于此工作树的配置").unwrap();
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeClean>(clean.clone())
+            .await
+            .is_err()
+    );
+    std::fs::rename(&repo, h.root.path().join("moved")).unwrap();
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeClean>(clean)
+            .await
+            .is_err()
+    );
+    assert!(wt.join(".env").exists());
+}
+
+#[tokio::test]
+async fn merged_worktree_is_reclaimed_without_waiting_for_age_or_history_deletion() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let wt = Path::new(&info.cwd);
+    let meta = info.worktree.as_ref().unwrap();
+    h.client
+        .call::<SessionBash>(BashParams {
+            session_id: info.id.clone(),
+            command: BashCommand {
+                command: "echo saved".into(),
+                exclude_from_context: true,
+            },
+        })
+        .await
+        .unwrap();
+    std::fs::write(wt.join("feature.rs"), "// 已完工").unwrap();
+    git(wt, &["add", "feature.rs"]);
+    git(wt, &["commit", "-m", "新增功能"]);
+    git(&repo, &["merge", "--ff-only", &meta.branch]);
+    let params = WorkspaceWorktreeGcParams {
+        cwd: Some(meta.repo_root.clone()),
+        ..Default::default()
+    };
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeGc>(params.clone())
+            .await
+            .unwrap()
+            .removed_ids
+            .is_empty()
+    );
+    h.client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: info.id.clone(),
+        })
+        .await
+        .unwrap();
+    h.client.call::<WorkspaceWorktreeGc>(params).await.unwrap();
+    if wt.exists() {
+        let state = h
+            .client
+            .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+                cwd: None,
+                all_repos: true,
+            })
+            .await
+            .unwrap();
+        panic!("合并后未回收：{:?}", state.worktrees);
+    }
+    assert!(repo.join("target").is_dir());
+    let history = h
+        .client
+        .call::<SessionLoad>(SessionLoadParams {
+            session_id: info.id,
+            max_entries: None,
+            omit_auxiliary: false,
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        history.session.worktree.unwrap().status,
+        SessionWorktreeStatus::Cleaned
+    );
+    assert!(!history.entries.is_empty());
+}
+
+#[tokio::test]
+async fn keep_preview_and_preserve_branch_are_distinct() {
+    let h = Harness::new(
+        "http://127.0.0.1:9",
+        "openai_chat",
+        "[worktree]\nauto_gc_enabled=false\nwarn_max_disk_mib=1",
+    )
+    .await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let meta = info.worktree.as_ref().unwrap();
+    let wt = Path::new(&info.cwd);
+    h.client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: info.id,
+            worktree_action: WorktreeDeleteAction::Keep,
+        })
+        .await
+        .unwrap();
+    let gc = WorkspaceWorktreeGcParams {
+        all_repos: true,
+        include_unexpired_clean: true,
+        ..Default::default()
+    };
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeGc>(gc.clone())
+            .await
+            .unwrap()
+            .removed_ids
+            .is_empty()
+    );
+    let action = WorkspaceWorktreeRemoveParams {
+        repo_root: meta.repo_root.clone(),
+        worktree_id: meta.id.clone(),
+        force: false,
+        delete_unmerged_branch: false,
+        preserve_branch: false,
+        keep: Some(false),
+    };
+    h.client
+        .call::<WorkspaceWorktreeRemove>(action.clone())
+        .await
+        .unwrap();
+    let preview = h
+        .client
+        .call::<WorkspaceWorktreeGc>(WorkspaceWorktreeGcParams {
+            dry_run: true,
+            ..gc.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview.removed_ids, [meta.id.clone()]);
+    assert!(wt.exists());
+    std::fs::write(wt.join("data"), vec![1u8; 1_048_576]).unwrap();
+    let release = WorkspaceWorktreeRemoveParams {
+        keep: None,
+        preserve_branch: true,
+        ..action
+    };
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeRemove>(release.clone())
+            .await
+            .is_err()
+    );
+    let list = h
+        .client
+        .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+            all_repos: true,
+            cwd: None,
+        })
+        .await
+        .unwrap();
+    assert!(list.warnings.disk_exceeded);
+    assert_eq!(list.warnings.cleanable_count, 0);
+    git(wt, &["add", "data"]);
+    git(wt, &["commit", "-m", "本地成果"]);
+    let sha = git(wt, &["rev-parse", "HEAD"]);
+    assert!(
+        h.client
+            .call::<WorkspaceWorktreeGc>(gc)
+            .await
+            .unwrap()
+            .removed_ids
+            .is_empty()
+    );
+    let outcome = h
+        .client
+        .call::<WorkspaceWorktreeRemove>(release)
+        .await
+        .unwrap();
+    assert!(outcome.removed_dir && !outcome.removed_branch);
+    assert_eq!(git(&repo, &["rev-parse", &meta.branch]), sha);
+}
+
+#[tokio::test]
+async fn failed_cleanup_is_tracked_and_retried_without_session_or_marker() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let wt = Path::new(&info.cwd);
+    git(&repo, &["worktree", "lock", &info.cwd]);
+    h.client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: info.id,
+        })
+        .await
+        .unwrap();
+    let list = h
+        .client
+        .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+            cwd: None,
+            all_repos: true,
+        })
+        .await
+        .unwrap();
+    assert!(list.worktrees[0].cleanup_error.is_some());
+    assert!(!list.worktrees[0].auto_clean_eligible);
+    git(&repo, &["worktree", "unlock", &info.cwd]);
+    let result = h
+        .client
+        .call::<WorkspaceWorktreeGc>(WorkspaceWorktreeGcParams {
+            all_repos: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.removed_ids, [info.worktree.unwrap().id]);
+    assert!(!wt.exists());
+}
+
+#[tokio::test]
+async fn empty_session_shutdown_respects_policy_and_keeps_main_target() {
+    for enabled in [false, true] {
+        let h = Harness::new(
+            "http://127.0.0.1:9",
+            "openai_chat",
+            &format!("[worktree]\nauto_gc_enabled={enabled}"),
+        )
+        .await;
+        let repo = h.root.path().join("work");
+        init_rust_repo(&repo);
+        let info = managed_session(&h, &repo).await;
+        h.core.shutdown().await;
+        assert_eq!(Path::new(&info.cwd).exists(), !enabled);
+        assert!(repo.join("target").exists());
+    }
+}
+
+async fn peer(h: &Harness) -> Harness {
+    let root = h.root.path();
+    let core = moc_core::Core::new(moc_core::CoreConfig {
+        home: root.join("home"),
+        cwd: root.join("work"),
+        user_home: Some(root.join("userhome")),
+        overlays: vec![],
+        session_dir: Some(root.join("sessions")),
+        client: moc_llm::Client::new(),
+        ptc_worker: None,
+    })
+    .unwrap();
+    Harness::build_for(tempfile::tempdir().unwrap(), core, "test-peer").await
+}
+
+#[tokio::test]
+async fn foreign_lease_protects_empty_and_read_only_cached_sessions() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let other = peer(&h).await;
+    let gc = WorkspaceWorktreeGcParams {
+        all_repos: true,
+        include_unexpired_clean: true,
+        ..Default::default()
+    };
+    assert!(
+        other
+            .client
+            .call::<WorkspaceWorktreeGc>(gc.clone())
+            .await
+            .unwrap()
+            .removed_ids
+            .is_empty()
+    );
+    assert!(Path::new(&info.cwd).exists());
+    h.client
+        .call::<SessionBash>(BashParams {
+            session_id: info.id.clone(),
+            command: BashCommand {
+                command: "echo persisted".into(),
+                exclude_from_context: true,
+            },
+        })
+        .await
+        .unwrap();
+    other
+        .client
+        .call::<SessionLoad>(SessionLoadParams {
+            session_id: info.id.clone(),
+            max_entries: None,
+            omit_auxiliary: false,
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    let list = other
+        .client
+        .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+            cwd: None,
+            all_repos: true,
+        })
+        .await
+        .unwrap();
+    assert!(list.worktrees[0].sessions[0].locked);
+    assert!(
+        other
+            .client
+            .call::<WorkspaceWorktreeGc>(gc.clone())
+            .await
+            .unwrap()
+            .removed_ids
+            .is_empty()
+    );
+    h.client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: info.id,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        other
+            .client
+            .call::<WorkspaceWorktreeGc>(gc)
+            .await
+            .unwrap()
+            .removed_ids,
+        [info.worktree.unwrap().id]
+    );
+    assert!(!Path::new(&info.cwd).exists());
+}
+
+#[tokio::test]
+async fn recovery_and_cache_collection_survive_crash_and_root_change() {
+    let h = Harness::new(
+        "http://127.0.0.1:9",
+        "openai_chat",
+        "[worktree]\ncargo_target='shared_pool'\nauto_gc_grace_hours=0",
+    )
+    .await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let tree = Path::new(&info.cwd);
+    let pool = tree.parent().unwrap().join(".shared-target");
+    std::fs::write(pool.join("cache"), "temporary").unwrap();
+    git(&repo, &["worktree", "lock", &info.cwd]);
+    h.client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: info.id,
+        })
+        .await
+        .unwrap();
+    assert!(pool.exists());
+    let config = h.root.path().join("home/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let root = h.root.path().join("elsewhere");
+    std::fs::write(&config, format!("{text}\nbase_dir='{}'\n", root.display())).unwrap();
+    git(&repo, &["worktree", "unlock", &info.cwd]);
+    let _other = peer(&h).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while tree.exists() || pool.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("重启后应继续回收旧根目录的工作树和独立池");
+    assert!(repo.join("target").exists());
+}
+
+#[tokio::test]
+async fn patch_equivalent_merge_releases_only_the_directory() {
+    let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    let info = managed_session(&h, &repo).await;
+    let tree = Path::new(&info.cwd);
+    std::fs::write(tree.join("feature"), "feature").unwrap();
+    git(tree, &["add", "feature"]);
+    git(tree, &["commit", "-m", "功能"]);
+    let sha = git(tree, &["rev-parse", "HEAD"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "独立提交"]);
+    git(&repo, &["cherry-pick", &sha]);
+    h.client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: info.id,
+        })
+        .await
+        .unwrap();
+    assert!(!tree.exists());
+    assert_eq!(
+        git(&repo, &["rev-parse", &info.worktree.unwrap().branch]),
+        sha
     );
 }

@@ -99,6 +99,12 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::new().fg(color).add_modifier(Modifier::BOLD),
         ));
     }
+    if let Some(text) = &app.worktree_reminder {
+        spans.push(Span::styled(
+            format!("  {text}"),
+            Style::new().fg(theme.accent_warning),
+        ));
+    }
     if !data.workdir.is_empty() {
         spans.push(Span::styled("  ".to_owned(), Style::new()));
         let used = spans

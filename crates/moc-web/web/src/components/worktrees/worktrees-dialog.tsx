@@ -104,11 +104,18 @@ export function WorktreesDialog() {
     }
   };
 
-  const handleRemove = async (entry: WorktreeEntry, force: boolean, deleteBranch: boolean) => {
+  const handleRemove = async (
+    entry: WorktreeEntry,
+    force: boolean,
+    deleteBranch: boolean,
+    preserveBranch = false,
+  ) => {
     if (busyId) return;
     setBusyId(entry.id);
     try {
-      await useWorktrees.getState().removeWorktree(entry.repo_root, entry.id, force, deleteBranch);
+      await useWorktrees
+        .getState()
+        .removeWorktree(entry.repo_root, entry.id, force, deleteBranch, preserveBranch);
       setConfirmEntry(null);
       setDeleteBranchToo(false);
       toast.success(t("wt.removed_toast"));
@@ -195,7 +202,7 @@ export function WorktreesDialog() {
             <Button
               size="xs"
               variant="secondary"
-              disabled={gcBusy || entries.length === 0}
+              disabled={gcBusy || !warnings?.cleanable_count}
               onClick={() => void handleRunGc()}
               className="gap-1.5"
             >
@@ -324,7 +331,9 @@ export function WorktreesDialog() {
                           )}
                           {entry.orphan && <Badge variant="warn">{t("wt.orphan")}</Badge>}
                           {entry.merged && <Badge variant="success">{t("wt.merged")}</Badge>}
-                          {dirtyCount > 0 ? (
+                          {entry.cleanup_error ? (
+                            <Badge variant="warn">{t("wt.unknown")}</Badge>
+                          ) : dirtyCount > 0 ? (
                             <Badge variant="warn">{t("wt.dirty_files", { n: dirtyCount })}</Badge>
                           ) : (
                             <Badge variant="secondary">{t("wt.clean")}</Badge>
@@ -351,21 +360,55 @@ export function WorktreesDialog() {
                             {formatWorktreeBytes(entry.disk_bytes)}
                           </span>
                         </div>
-                      </div>
-                      <Button
-                        size="xs"
-                        variant={needsForce ? "ghost" : "secondary"}
-                        disabled={isBusy || entry.locked}
-                        onClick={() => requestRemove(entry)}
-                        className="shrink-0 gap-1"
-                      >
-                        {isBusy ? (
-                          <Loader2Icon className="size-3 animate-spin" />
-                        ) : (
-                          <Trash2Icon className="size-3" />
+                        {entry.cleanup_error && (
+                          <p className="break-words text-xs text-warn">{entry.cleanup_error}</p>
                         )}
-                        {needsForce ? t("wt.force_remove") : t("wt.remove")}
-                      </Button>
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void useWorktrees
+                              .getState()
+                              .setKeep(entry, !entry.kept)
+                              .catch((err) =>
+                                toast.error(t("wt.action_failed", { error: errorText(err) })),
+                              )
+                          }
+                        >
+                          {entry.kept ? t("wt.resume_gc") : t("wt.keep_tree")}
+                        </Button>
+                        {entry.can_release && !entry.locked && entry.ahead > 0 && !entry.merged && (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            disabled={isBusy}
+                            onClick={() => void handleRemove(entry, false, false, true)}
+                          >
+                            {t("wt.keep_branch")}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant={needsForce ? "ghost" : "secondary"}
+                          disabled={
+                            isBusy ||
+                            entry.locked ||
+                            Boolean(entry.cleanup_error && !entry.can_release)
+                          }
+                          onClick={() => requestRemove(entry)}
+                          className="shrink-0 gap-1"
+                        >
+                          {isBusy ? (
+                            <Loader2Icon className="size-3 animate-spin" />
+                          ) : (
+                            <Trash2Icon className="size-3" />
+                          )}
+                          {needsForce ? t("wt.force_remove") : t("wt.remove")}
+                        </Button>
+                      </div>
                     </div>
 
                     {/* 关联会话快捷跳转 */}

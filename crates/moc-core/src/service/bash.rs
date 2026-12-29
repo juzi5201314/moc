@@ -30,8 +30,12 @@ pub(super) async fn run(
 }
 
 pub(super) async fn run_with_lock(
-    inner: Arc<CoreInner>, op: OperationContext, mut guard: OperationGuard, params: BashParams,
-    record: Arc<crate::session::SessionRecord>, lock: tokio::sync::OwnedMutexGuard<()>,
+    inner: Arc<CoreInner>,
+    op: OperationContext,
+    mut guard: OperationGuard,
+    params: BashParams,
+    record: Arc<crate::session::SessionRecord>,
+    lock: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<BashResult, RpcError> {
     let session_id = params.session_id.clone();
     let (result, status, duration_ms, effective_caps, handed_off) = {
@@ -246,6 +250,7 @@ pub(super) async fn run_with_lock(
     drop(guard);
     if !handed_off && status != ToolStatus::Cancelled {
         super::control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
+        crate::worktree::gc::schedule(&inner, record.state.lock().await.session.cwd.clone());
     }
     Ok(BashResult {
         result,

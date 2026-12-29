@@ -5,19 +5,21 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use moc_i18n::t;
-use moc_protocol::methods::{GitWorktreeStatus, SessionNewWorktreeSpec};
+use moc_protocol::methods::{SessionNewWorktreeSpec, SessionWorktreeMeta};
 
-use super::{WorktreeManifest, ensure_git_exclude, repo_write_lock, worktree_path_for, write_manifest};
+use super::registry::{Registration, RepoGuard, invalid};
+use super::{WorktreeManifest, worktree_path_for};
 use crate::config::ResolvedConfig;
 use crate::error::CoreError;
 use crate::session::store::now_ms;
 
-const GIT_READ_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const GIT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct RawGitOutput {
     pub success: bool,
+    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: String,
 }
@@ -29,6 +31,13 @@ pub async fn run_git_bytes(
 ) -> Result<RawGitOutput, CoreError> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -44,6 +53,7 @@ pub async fn run_git_bytes(
         })?;
     Ok(RawGitOutput {
         success: output.status.success(),
+        code: output.status.code(),
         stdout: output.stdout,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
@@ -62,7 +72,7 @@ async fn run_git_text(
     ))
 }
 
-fn first_err_line(stderr: &str) -> String {
+pub(super) fn first_err_line(stderr: &str) -> String {
     stderr
         .lines()
         .map(str::trim)
@@ -109,71 +119,110 @@ pub async fn resolve_main_repo_root(cwd: &Path) -> Result<PathBuf, CoreError> {
     Ok(std::fs::canonicalize(&p).unwrap_or(p))
 }
 
-/// 工作树创建结果。
-#[derive(Debug, Clone)]
-pub struct CreatedWorktree {
-    pub id: String,
-    pub repo_root: PathBuf,
-    pub path: PathBuf,
-    pub base_branch: String,
-    pub branch: String,
-    pub auto_branch: bool,
-    pub created_at_ms: u64,
-}
-
-/// 单个受管工作树的 Git 状态快照。
-#[derive(Debug, Clone, Default)]
-pub struct WorktreeGitState {
-    pub exists: bool,
-    pub current_branch: Option<String>,
-    pub status: GitWorktreeStatus,
-    pub ahead: u32,
-    pub behind: u32,
-    pub merged: bool,
-}
-
-/// 移除工作树的结果摘要。
-#[derive(Debug, Clone, Default)]
-pub struct RemoveWorktreeOutcome {
+#[derive(Debug, Default)]
+pub(crate) struct RemoveWorktreeOutcome {
     pub removed_dir: bool,
     pub removed_branch: bool,
 }
 
-async fn local_branch_exists(repo_root: &Path, branch: &str) -> bool {
-    let ref_name = format!("refs/heads/{branch}");
-    run_git_text(
-        repo_root,
-        &["show-ref", "--verify", "--quiet", &ref_name],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    .is_ok_and(|(ok, _, _)| ok)
-}
-
-async fn ref_resolves_to_commit(repo_root: &Path, rev: &str) -> bool {
-    let commit_rev = format!("{rev}^{{commit}}");
-    run_git_text(
-        repo_root,
-        &["rev-parse", "--verify", "--quiet", &commit_rev],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    .is_ok_and(|(ok, _, _)| ok)
-}
-
-async fn current_branch_name(repo_root: &Path) -> Option<String> {
-    let (ok, stdout, _) = run_git_text(
-        repo_root,
-        &["symbolic-ref", "--short", "-q", "HEAD"],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    .ok()?;
-    if !ok {
-        return None;
+pub(super) async fn checked(repo: &Path, args: &[&str]) -> Result<String, CoreError> {
+    let out = run_git_bytes(repo, args, GIT_READ_TIMEOUT).await?;
+    if !out.success {
+        return Err(git_error(&out.stderr));
     }
-    let name = stdout.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    String::from_utf8(out.stdout)
+        .map(|s| s.trim_end().to_owned())
+        .map_err(|_| invalid())
+}
+
+fn git_error(stderr: &str) -> CoreError {
+    CoreError::Session(
+        t!(
+            "core.worktree.err_git_failed",
+            error = first_err_line(stderr)
+        )
+        .into_owned(),
+    )
+}
+
+pub(super) async fn commit(repo: &Path, name: &str) -> Result<String, CoreError> {
+    let oid = checked(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
+    .await?;
+    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    Ok(oid)
+}
+
+async fn branch_exists(repo: &Path, branch: &str) -> Result<bool, CoreError> {
+    let output = run_git_bytes(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git_error(&output.stderr)),
+    }
+}
+
+async fn baseline(
+    repo: &Path,
+    spec: &SessionNewWorktreeSpec,
+) -> Result<(String, String, String), CoreError> {
+    let base = spec
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("HEAD");
+    let full = if base == "HEAD" {
+        let head = run_git_bytes(repo, &["symbolic-ref", "-q", "HEAD"], GIT_READ_TIMEOUT).await?;
+        match head.code {
+            Some(0) => String::from_utf8(head.stdout)
+                .map_err(|_| invalid())?
+                .trim()
+                .to_owned(),
+            Some(1) => commit(repo, "HEAD").await?,
+            _ => return Err(git_error(&head.stderr)),
+        }
+    } else if !spec.remote && branch_exists(repo, base).await? {
+        format!("refs/heads/{base}")
+    } else if !spec.remote
+        && matches!(base.len(), 40 | 64)
+        && base.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        base.to_owned()
+    } else {
+        format!("refs/remotes/{base}")
+    };
+    if full.starts_with("refs/") {
+        checked(repo, &["check-ref-format", &full]).await?;
+    }
+    let oid = commit(repo, &full).await.map_err(|_| {
+        CoreError::Session(t!("core.worktree.err_base_not_found", base = base).into_owned())
+    })?;
+    let name = full
+        .strip_prefix("refs/heads/")
+        .or_else(|| full.strip_prefix("refs/remotes/"))
+        .unwrap_or(&full)
+        .to_owned();
+    Ok((name, full, oid))
 }
 
 fn normalize_branch_prefix(prefix: &str) -> String {
@@ -188,153 +237,101 @@ fn normalize_branch_prefix(prefix: &str) -> String {
     }
 }
 
-/// 在受管目录下基于指定 Base 分支创建新工作树与分支。
-pub async fn create_worktree(
-    source_cwd: &Path,
+/// 创建和重建都先登记再检出，直到会话建立写租约前不释放仓库锁。
+pub(crate) async fn create_worktree(
+    guard: &RepoGuard,
     config: &ResolvedConfig,
     spec: &SessionNewWorktreeSpec,
-) -> Result<CreatedWorktree, CoreError> {
-    let repo_root = resolve_main_repo_root(source_cwd).await?;
-    let _guard = repo_write_lock(&repo_root);
-    let _lock = _guard.lock().await;
-
-    // 校验非空仓库（存在至少一次提交）。
-    if !ref_resolves_to_commit(&repo_root, "HEAD").await {
-        return Err(CoreError::Session(
-            t!("core.worktree.err_unborn_repo").into_owned(),
-        ));
+    restore: Option<&SessionWorktreeMeta>,
+) -> Result<Registration, CoreError> {
+    let repo = &guard.repo;
+    if repo.canonicalize()? != *repo || repo.join(".git").canonicalize()? != repo.join(".git") {
+        return Err(invalid());
     }
-
-    let main_current = current_branch_name(&repo_root).await;
-    let base_branch = match spec.base_branch.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => raw.to_owned(),
-        _ => main_current.clone().unwrap_or_else(|| "HEAD".into()),
-    };
-
-    // 解析基线引用，支持本地分支、远程跟踪分支或 HEAD。
-    let base_ref = if spec.remote {
-        let remote_ref = format!("refs/remotes/{base_branch}");
-        if ref_resolves_to_commit(&repo_root, &remote_ref).await {
-            remote_ref
-        } else if ref_resolves_to_commit(&repo_root, &base_branch).await {
-            base_branch.clone()
-        } else {
-            return Err(CoreError::Session(
-                t!("core.worktree.err_base_not_found", base = &base_branch).into_owned(),
-            ));
-        }
-    } else if ref_resolves_to_commit(&repo_root, &base_branch).await {
-        base_branch.clone()
-    } else {
-        return Err(CoreError::Session(
-            t!("core.worktree.err_base_not_found", base = &base_branch).into_owned(),
-        ));
-    };
-
-    let wt_id = crate::ids::worktree_id();
-    let short_suffix = wt_id.strip_prefix("wt_").unwrap_or(&wt_id);
-    let (branch, auto_branch) = match spec.branch.as_deref().map(str::trim) {
-        Some(custom) if !custom.is_empty() => {
-            let (valid, _, _) = run_git_text(
-                &repo_root,
-                &["check-ref-format", "--branch", custom],
-                GIT_READ_TIMEOUT,
-            )
-            .await?;
-            if !valid {
-                return Err(CoreError::Session(
-                    t!("core.worktree.err_invalid_branch", branch = custom).into_owned(),
-                ));
-            }
-            if local_branch_exists(&repo_root, custom).await {
-                return Err(CoreError::Session(
-                    t!("core.worktree.err_branch_exists", branch = custom).into_owned(),
-                ));
-            }
-            (custom.to_owned(), false)
-        }
-        _ => {
-            let prefix = normalize_branch_prefix(&config.worktree.branch_prefix);
-            let mut candidate = format!("{prefix}{short_suffix}");
-            let mut attempt = 1u32;
-            while local_branch_exists(&repo_root, &candidate).await {
-                attempt += 1;
-                candidate = format!("{prefix}{short_suffix}-{attempt}");
-            }
-            (candidate, true)
-        }
-    };
-
-    let wt_path = worktree_path_for(&config.worktree_dir, &repo_root, &wt_id);
-    if let Some(parent) = wt_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let wt_path_str = wt_path.to_string_lossy().into_owned();
-    let (ok, _, stderr) = run_git_text(
-        &repo_root,
-        &["worktree", "add", "-b", &branch, &wt_path_str, &base_ref],
-        GIT_WRITE_TIMEOUT,
-    )
-    .await?;
-    if !ok {
-        return Err(CoreError::Session(
-            t!("core.worktree.err_git_failed", error = first_err_line(&stderr)).into_owned(),
-        ));
-    }
-
-    let canonical_wt = std::fs::canonicalize(&wt_path).unwrap_or(wt_path);
-    let created_at_ms = now_ms();
-    let manifest = WorktreeManifest {
-        id: wt_id.clone(),
-        repo_root: repo_root.to_string_lossy().into_owned(),
-        base_branch: base_branch.clone(),
-        branch: branch.clone(),
-        created_at_ms,
-        auto_branch,
-        cargo_target_dir: None,
-    };
-    if let Err(err) = write_manifest(&config.worktree_dir, &canonical_wt, &manifest) {
-        let _ = rollback_created_worktree(&repo_root, &canonical_wt, &branch).await;
-        return Err(err);
-    }
-
-    // 当用户显式勾选带入主目录未提交改动，且基线对应主目录当前分支时，只读复制改动到新树（绝不清空主目录）。
-    if spec.carry_dirty
-        && !spec.remote
-        && (spec.base_branch.is_none()
-            || main_current.as_deref() == Some(base_branch.as_str())
-            || base_branch == "HEAD")
-        && let Err(err) = carry_dirty_changes(&repo_root, &canonical_wt).await
+    let (base_branch, base_ref, start_oid) = baseline(repo, spec).await?;
+    let id = restore
+        .map(|wt| wt.id.clone())
+        .unwrap_or_else(crate::ids::worktree_id);
+    let suffix = id.strip_prefix("wt_").ok_or_else(invalid)?;
+    let branch = spec
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auto_branch = branch.is_none();
+    let branch = branch.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "{}{suffix}",
+            normalize_branch_prefix(&config.worktree.branch_prefix)
+        )
+    });
+    if branch.starts_with('-')
+        || checked(repo, &["check-ref-format", &format!("refs/heads/{branch}")])
+            .await
+            .is_err()
     {
-        let _ = rollback_created_worktree(&repo_root, &canonical_wt, &branch).await;
-        return Err(err);
+        return Err(CoreError::Session(
+            t!("core.worktree.err_invalid_branch", branch = &branch).into_owned(),
+        ));
     }
-
-    Ok(CreatedWorktree {
-        id: wt_id,
-        repo_root,
-        path: canonical_wt,
-        base_branch,
-        branch,
-        auto_branch,
-        created_at_ms,
-    })
-}
-
-async fn rollback_created_worktree(repo_root: &Path, wt_path: &Path, branch: &str) {
-    let wt_str = wt_path.to_string_lossy().into_owned();
-    let _ = run_git_text(
-        repo_root,
-        &["worktree", "remove", "--force", &wt_str],
-        GIT_WRITE_TIMEOUT,
-    )
-    .await;
-    if wt_path.exists() {
-        let _ = std::fs::remove_dir_all(wt_path);
+    let exists = branch_exists(repo, &branch).await?;
+    if exists && restore.is_none() {
+        return Err(CoreError::Session(
+            t!("core.worktree.err_branch_exists", branch = &branch).into_owned(),
+        ));
     }
-    let _ = run_git_text(repo_root, &["worktree", "prune"], GIT_READ_TIMEOUT).await;
-    let _ = run_git_text(repo_root, &["branch", "-D", branch], GIT_READ_TIMEOUT).await;
+    let path = worktree_path_for(&config.worktree_dir, repo, &id);
+    let bucket = path.parent().ok_or_else(invalid)?;
+    if !matches!(Registration::load(&config.home,&id), Err(CoreError::Io(e)) if e.kind()==std::io::ErrorKind::NotFound)
+        || !super::hydrate::safe_destination(bucket, &path)
+        || bucket.is_symlink()
+    {
+        return Err(invalid());
+    }
+    std::fs::create_dir_all(bucket)?;
+    let path = bucket.canonicalize()?.join(&id);
+    let mut row = Registration {
+        manifest: WorktreeManifest {
+            id,
+            repo_root: repo.to_str().ok_or_else(invalid)?.into(),
+            base_branch,
+            branch: branch.clone(),
+            created_at_ms: now_ms(),
+            auto_branch,
+        },
+        path,
+        base_ref,
+        start_oid,
+        merged_pr_head: None,
+        creator_lock: None,
+        keep: false,
+        removing: false,
+        error: None,
+        caches: Vec::new(),
+    };
+    row.save(&config.home, guard)?;
+    let path_str = row.path.to_str().ok_or_else(invalid)?;
+    let mut args = vec!["worktree", "add"];
+    if exists {
+        args.extend([path_str, &branch]);
+    } else {
+        args.extend(["-b", &branch, path_str, &row.start_oid]);
+    }
+    let (ok, _, stderr) = run_git_text(repo, &args, GIT_WRITE_TIMEOUT).await?;
+    if !ok {
+        if !row.path.try_exists()? && !row.path.is_symlink() {
+            row.forget(&config.home, guard)?;
+        } else {
+            row.error = Some(first_err_line(&stderr));
+            row.save(&config.home, guard)?;
+        }
+        return Err(git_error(&stderr));
+    }
+    row.verify()?;
+    if spec.carry_dirty && !spec.remote && commit(repo, "HEAD").await? == row.start_oid {
+        carry_dirty_changes(repo, &row.path).await?;
+    }
+    Ok(row)
 }
 
 /// 将主工作区相对 HEAD 的未提交改动（含 staged / unstaged / untracked 非忽略文件）复制到新工作树，不改动主目录。
@@ -390,13 +387,16 @@ async fn carry_dirty_changes(repo_root: &Path, wt_path: &Path) -> Result<(), Cor
         GIT_READ_TIMEOUT,
     )
     .await?;
-    if untracked.success && !untracked.stdout.is_empty() {
+    if !untracked.success {
+        return Err(git_error(&untracked.stderr));
+    }
+    if !untracked.stdout.is_empty() {
         for raw in untracked.stdout.split(|b| *b == 0) {
             if raw.is_empty() {
                 continue;
             }
-            let rel = String::from_utf8_lossy(raw);
-            let rel_path = Path::new(rel.as_ref());
+            let rel = std::str::from_utf8(raw).map_err(|_| invalid())?;
+            let rel_path = Path::new(rel);
             if rel_path.is_absolute()
                 || rel_path
                     .components()
@@ -406,7 +406,8 @@ async fn carry_dirty_changes(repo_root: &Path, wt_path: &Path) -> Result<(), Cor
             }
             let src = repo_root.join(rel_path);
             let dst = wt_path.join(rel_path);
-            if src.is_file() {
+            if src.symlink_metadata()?.is_file() && super::hydrate::safe_destination(wt_path, &dst)
+            {
                 super::reflink::copy_file_prefer_cow(&src, &dst)?;
             }
         }
@@ -414,363 +415,52 @@ async fn carry_dirty_changes(repo_root: &Path, wt_path: &Path) -> Result<(), Cor
     Ok(())
 }
 
-/// 解析 `git status --porcelain=v2 --branch` 输出获取脏文件计数与当前分支。
-fn parse_porcelain_v2(stdout: &str) -> (Option<String>, GitWorktreeStatus) {
-    let mut branch = None;
-    let mut status = GitWorktreeStatus::default();
-    for line in stdout.lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
-            let head = head.trim();
-            if !head.is_empty() && head != "(detached)" {
-                branch = Some(head.to_owned());
-            }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("1 ") {
-            let xy = rest.split_whitespace().next().unwrap_or("..");
-            let bytes = xy.as_bytes();
-            if bytes.first().copied().unwrap_or(b'.') != b'.' {
-                status.staged = status.staged.saturating_add(1);
-            }
-            if bytes.get(1).copied().unwrap_or(b'.') != b'.' {
-                status.unstaged = status.unstaged.saturating_add(1);
-            }
-        } else if let Some(rest) = line.strip_prefix("2 ") {
-            let xy = rest.split_whitespace().next().unwrap_or("..");
-            let bytes = xy.as_bytes();
-            if bytes.first().copied().unwrap_or(b'.') != b'.' {
-                status.staged = status.staged.saturating_add(1);
-            }
-            if bytes.get(1).copied().unwrap_or(b'.') != b'.' {
-                status.unstaged = status.unstaged.saturating_add(1);
-            }
-        } else if line.starts_with("u ") {
-            status.conflicted = status.conflicted.saturating_add(1);
-        } else if line.starts_with("? ") {
-            status.untracked = status.untracked.saturating_add(1);
-        }
+/// 不以递归删目录兜底。Git 拒绝（锁、子模块、新改动等）就保留登记等待重试。
+pub(super) async fn remove(
+    row: &Registration,
+    state: &super::inspect::Snapshot,
+    policy: super::lifecycle::RemovePolicy,
+) -> Result<RemoveWorktreeOutcome, CoreError> {
+    let repo = row.repo();
+    let git_dir = row.verify()?;
+    let branch = &row.manifest.branch;
+    let reference = format!("refs/heads/{branch}");
+    if git_dir.join("locked").try_exists()?
+        || checked(&row.path, &["symbolic-ref", "HEAD"]).await? != reference
+        || commit(&row.path, "HEAD").await? != state.head
+    {
+        return Err(invalid());
     }
-    (branch, status)
-}
-
-/// 探测受管工作树的脏状态、相对基线的 ahead/behind 及合并态（同时兼容普通合并与 squash/rebase 合并）。
-pub async fn inspect_worktree_state(
-    repo_root: &Path,
-    wt_path: &Path,
-    base_branch: &str,
-    branch: &str,
-) -> WorktreeGitState {
-    let exists = wt_path.is_dir();
-    let mut state = WorktreeGitState {
-        exists,
-        ..Default::default()
-    };
-
-    if exists
-        && let Ok((true, stdout, _)) = run_git_text(
-            wt_path,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "status",
-                "--porcelain=v2",
-                "--branch",
-            ],
-            GIT_READ_TIMEOUT,
+    let mut args = vec!["worktree", "remove"];
+    if policy.force {
+        args.push("--force");
+    }
+    args.extend(["--", row.path.to_str().ok_or_else(invalid)?]);
+    let (ok, _, err) = run_git_text(repo, &args, GIT_WRITE_TIMEOUT).await?;
+    if !ok || row.path.try_exists()? {
+        return Err(git_error(&err));
+    }
+    // 只有精确祖先关系允许自动删除自动命名分支。补丁等价和远程证据只能释放目录。
+    let mut removed_branch = false;
+    if (policy.delete_branch && policy.force
+        || row.manifest.auto_branch && state.ancestor && !policy.preserve_branch && !policy.force)
+        && checked(
+            repo,
+            &["for-each-ref", "--format=%(worktreepath)", &reference],
         )
         .await
-    {
-        let (cur, status) = parse_porcelain_v2(&stdout);
-        state.current_branch = cur;
-        state.status = status;
-    }
-
-    if !repo_root.is_dir() {
-        return state;
-    }
-
-    let effective_branch = state
-        .current_branch
-        .as_deref()
-        .unwrap_or(branch);
-    let branch_exists = local_branch_exists(repo_root, effective_branch).await;
-    if !branch_exists {
-        // 分支已不存在（通常合并后已被清理），视为无未合并提交。
-        state.merged = true;
-        return state;
-    }
-
-    let base_ref = if ref_resolves_to_commit(repo_root, base_branch).await {
-        Some(base_branch.to_owned())
-    } else {
-        let remote_candidate = format!("refs/remotes/{base_branch}");
-        if ref_resolves_to_commit(repo_root, &remote_candidate).await {
-            Some(remote_candidate)
-        } else {
-            None
-        }
-    };
-
-    let Some(base_ref) = base_ref else {
-        return state;
-    };
-
-    let range = format!("{base_ref}...{effective_branch}");
-    if let Ok((true, stdout, _)) = run_git_text(
-        repo_root,
-        &["rev-list", "--left-right", "--count", &range],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    {
-        let mut parts = stdout.split_whitespace();
-        state.behind = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        state.ahead = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    }
-
-    if state.ahead == 0 {
-        state.merged = true;
-        return state;
-    }
-
-    // 1. 快进 / 普通 merge：`merge-base --is-ancestor` 直接命中。
-    if run_git_text(
-        repo_root,
-        &["merge-base", "--is-ancestor", effective_branch, &base_ref],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    .is_ok_and(|(ok, _, _)| ok)
-    {
-        state.merged = true;
-        return state;
-    }
-
-    // 2. rebase / cherry-pick 合并：`git cherry` 若无 `+ ` 未合入补丁也视为已合并。
-    if let Ok((true, stdout, _)) = run_git_text(
-        repo_root,
-        &["cherry", &base_ref, effective_branch],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    {
-        let has_unmerged_patch = stdout.lines().any(|line| line.starts_with("+ "));
-        if !has_unmerged_patch && !stdout.trim().is_empty() {
-            state.merged = true;
-        }
-    }
-
-    state
-}
-
-async fn is_branch_checked_out(repo_root: &Path, branch: &str) -> bool {
-    let Ok((true, stdout, _)) = run_git_text(
-        repo_root,
-        &["worktree", "list", "--porcelain"],
-        GIT_READ_TIMEOUT,
-    )
-    .await
-    else {
-        return false;
-    };
-    let target = format!("branch refs/heads/{branch}");
-    stdout.lines().any(|line| line.trim() == target)
-}
-
-/// 移除受管工作树并按安全规则联动清理本地分支，同时执行 `git worktree prune`。
-pub async fn remove_worktree(
-    repo_root: &Path,
-    wt_path: &Path,
-    base_branch: &str,
-    branch: &str,
-    force: bool,
-    delete_unmerged_branch: bool,
-) -> Result<RemoveWorktreeOutcome, CoreError> {
-    let _guard = repo_write_lock(repo_root);
-    let _lock = _guard.lock().await;
-
-    let state = inspect_worktree_state(repo_root, wt_path, base_branch, branch).await;
-    let is_dirty = state.status.has_changes() || state.status.conflicted > 0;
-    let has_unmerged = !state.merged && state.ahead > 0;
-
-    if !force && state.exists && (is_dirty || has_unmerged) {
-        return Err(CoreError::Session(
-            t!("core.worktree.err_dirty_or_unmerged").into_owned(),
-        ));
-    }
-
-    let mut outcome = RemoveWorktreeOutcome::default();
-    if wt_path.exists() {
-        let wt_str = wt_path.to_string_lossy().into_owned();
-        let args: &[&str] = if force {
-            &["worktree", "remove", "--force", &wt_str]
-        } else {
-            &["worktree", "remove", &wt_str]
-        };
-        let git_ok = if repo_root.is_dir() {
-            run_git_text(repo_root, args, GIT_WRITE_TIMEOUT)
+        .is_ok_and(|s| s.is_empty())
+        && (policy.force
+            || commit(repo, &row.base_ref)
                 .await
-                .is_ok_and(|(ok, _, _)| ok)
-        } else {
-            false
-        };
-        if !git_ok && wt_path.exists() {
-            // 仅在存在托管标记或目录已脱离 git 登记时兜底清理，确保绝不误删外部目录。
-            if super::read_manifest(wt_path).is_some() || force {
-                std::fs::remove_dir_all(wt_path)?;
-            } else {
-                return Err(CoreError::Session(
-                    t!(
-                        "core.worktree.err_git_failed",
-                        error = "git worktree remove failed"
-                    )
-                    .into_owned(),
-                ));
-            }
-        }
-        outcome.removed_dir = true;
-    }
-
-    if repo_root.is_dir() {
-        let _ = run_git_text(repo_root, &["worktree", "prune"], GIT_READ_TIMEOUT).await;
-        let effective_branch = state.current_branch.as_deref().unwrap_or(branch);
-        if !effective_branch.is_empty()
-            && effective_branch != base_branch
-            && local_branch_exists(repo_root, effective_branch).await
-            && !is_branch_checked_out(repo_root, effective_branch).await
-        {
-            if state.merged || state.ahead == 0 {
-                if run_git_text(repo_root, &["branch", "-d", effective_branch], GIT_READ_TIMEOUT)
-                    .await
-                    .is_ok_and(|(ok, _, _)| ok)
-                {
-                    outcome.removed_branch = true;
-                }
-            } else if delete_unmerged_branch
-                && run_git_text(repo_root, &["branch", "-D", effective_branch], GIT_READ_TIMEOUT)
-                    .await
-                    .is_ok_and(|(ok, _, _)| ok)
-            {
-                outcome.removed_branch = true;
-            }
-        }
-    }
-
-    Ok(outcome)
-}
-
-/// 为已回收（`Cleaned`）的历史会话重建工作树：原分支仍在则直接检出原分支，否则基于原基线新建分支。
-pub async fn recreate_worktree(
-    repo_root: &Path,
-    config: &ResolvedConfig,
-    old_id: &str,
-    base_branch: &str,
-    branch: &str,
-) -> Result<CreatedWorktree, CoreError> {
-    if !repo_root.is_dir() {
-        return Err(CoreError::Session(
-            t!("core.worktree.err_not_a_repo").into_owned(),
-        ));
-    }
-    let _guard = repo_write_lock(repo_root);
-    let _lock = _guard.lock().await;
-
-    let wt_id = if old_id.is_empty() {
-        crate::ids::worktree_id()
-    } else {
-        old_id.to_owned()
-    };
-    let wt_path = worktree_path_for(&config.worktree_dir, repo_root, &wt_id);
-    if wt_path.exists() {
-        let _ = std::fs::remove_dir_all(&wt_path);
-    }
-    if let Some(parent) = wt_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let _ = run_git_text(repo_root, &["worktree", "prune"], GIT_READ_TIMEOUT).await;
-
-    let wt_str = wt_path.to_string_lossy().into_owned();
-    let final_branch: String;
-    let auto_branch: bool;
-
-    if local_branch_exists(repo_root, branch).await && !is_branch_checked_out(repo_root, branch).await
+                .is_ok_and(|oid| oid == state.base))
     {
-        let (ok, _, stderr) = run_git_text(
-            repo_root,
-            &["worktree", "add", &wt_str, branch],
-            GIT_WRITE_TIMEOUT,
-        )
-        .await?;
-        if !ok {
-            return Err(CoreError::Session(
-                t!("core.worktree.err_git_failed", error = first_err_line(&stderr)).into_owned(),
-            ));
-        }
-        final_branch = branch.to_owned();
-        auto_branch = false;
-    } else {
-        let base_ref = if ref_resolves_to_commit(repo_root, base_branch).await {
-            base_branch.to_owned()
-        } else {
-            "HEAD".into()
-        };
-        let target_branch = if !local_branch_exists(repo_root, branch).await {
-            branch.to_owned()
-        } else {
-            let prefix = normalize_branch_prefix(&config.worktree.branch_prefix);
-            let short = crate::ids::worktree_id();
-            let suffix = short.strip_prefix("wt_").unwrap_or(&short);
-            format!("{prefix}{suffix}")
-        };
-        let (ok, _, stderr) = run_git_text(
-            repo_root,
-            &["worktree", "add", "-b", &target_branch, &wt_str, &base_ref],
-            GIT_WRITE_TIMEOUT,
-        )
-        .await?;
-        if !ok {
-            return Err(CoreError::Session(
-                t!("core.worktree.err_git_failed", error = first_err_line(&stderr)).into_owned(),
-            ));
-        }
-        final_branch = target_branch;
-        auto_branch = true;
+        removed_branch = checked(repo, &["update-ref", "-d", &reference, &state.head])
+            .await
+            .is_ok();
     }
-
-    let canonical_wt = std::fs::canonicalize(&wt_path).unwrap_or(wt_path);
-    let created_at_ms = now_ms();
-    let manifest = WorktreeManifest {
-        id: wt_id.clone(),
-        repo_root: repo_root.to_string_lossy().into_owned(),
-        base_branch: base_branch.to_owned(),
-        branch: final_branch.clone(),
-        created_at_ms,
-        auto_branch,
-        cargo_target_dir: None,
-    };
-    write_manifest(&config.worktree_dir, &canonical_wt, &manifest)?;
-    if let Some(git) = crate::service::git::discover_git_fast(&canonical_wt) {
-        let common = crate::service::git::common_git_dir(&git.git_dir);
-        let _ = ensure_git_exclude(&common, super::WORKTREE_MARKER_FILE);
-    }
-
-    Ok(CreatedWorktree {
-        id: wt_id,
-        repo_root: repo_root.to_path_buf(),
-        path: canonical_wt,
-        base_branch: base_branch.to_owned(),
-        branch: final_branch,
-        auto_branch,
-        created_at_ms,
+    Ok(RemoveWorktreeOutcome {
+        removed_dir: true,
+        removed_branch,
     })
-}
-
-/// 对仓库执行 `git worktree prune` 清理悬空管理引用。
-pub async fn prune_repo_worktrees(repo_root: &Path) {
-    if !repo_root.is_dir() {
-        return;
-    }
-    let _guard = repo_write_lock(repo_root);
-    let _lock = _guard.lock().await;
-    let _ = run_git_text(repo_root, &["worktree", "prune"], GIT_READ_TIMEOUT).await;
 }

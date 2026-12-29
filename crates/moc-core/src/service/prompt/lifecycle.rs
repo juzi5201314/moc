@@ -566,6 +566,9 @@ async fn run_owned(
         error_text,
     );
 
+    if !plugin_state.session.is_subagent() {
+        crate::worktree::gc::schedule(&inner, plugin_state.session.cwd.clone());
+    }
     inner.user_cancelled_sessions.write().remove(&session_id);
     // 后台命令完成不能替用户重试失败的 Fusion，也不能在只读查询后唤醒待恢复的搭档。
     let hold_fusion = crate::config::model::is_fusion_selector(&plugin_state.model)

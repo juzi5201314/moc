@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 8161e70886e0e565
+// schema sha256: c152f7923b3497a3
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10546,6 +10546,10 @@ export interface WorkspaceWorktreeCleanParams {
    * 工作树存在未提交改动或未合并提交时是否强制移除。
    */
   force?: boolean;
+  /**
+   * 仅在干净时释放目录，始终保留分支（包括未合并分支）。
+   */
+  preserve_branch?: boolean;
   session_id: string;
 }
 /**
@@ -10622,9 +10626,14 @@ export interface WorkspaceWorktreeListResult {
  * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
  */
 export interface WorktreeWarnings {
+  attention_count?: number;
+  cleanable_bytes?: number;
   cleanable_count: number;
   disk_exceeded: boolean;
   disk_limit_bytes: number;
+  last_gc_bytes?: number;
+  last_gc_count?: number;
+  last_gc_ms?: number;
   orphan_count: number;
   repo_count: number;
   repo_count_exceeded: boolean;
@@ -10646,12 +10655,18 @@ export interface WorktreeEntry {
    * 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
    */
   auto_clean_eligible: boolean;
+  auto_gc?: boolean;
   base_branch: string;
   /**
    * 相对基线分支落后的提交数。
    */
   behind: number;
   branch: string;
+  /**
+   * 工作区经核实干净，可在保留分支的条件下移除目录。
+   */
+  can_release?: boolean;
+  cleanup_error?: string | null;
   created_at_ms: number;
   /**
    * 估算磁盘占用字节数（排除外部 symlink 目标）。
@@ -10662,13 +10677,14 @@ export interface WorktreeEntry {
    */
   exists: boolean;
   id: string;
+  kept?: boolean;
   last_active_ms: number;
   /**
    * 是否存在会话正持有写租约或运行任务。
    */
   locked: boolean;
   /**
-   * 当前分支是否已合并进基线分支（或与基线指向同一提交）。
+   * 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
    */
   merged: boolean;
   /**
@@ -10761,6 +10777,11 @@ export interface WorkspaceWorktreeRecreateResult {
 export interface WorkspaceWorktreeRemoveParams {
   delete_unmerged_branch?: boolean;
   force?: boolean;
+  /**
+   * 仅修改保留策略，不删除任何资源。
+   */
+  keep?: boolean | null;
+  preserve_branch?: boolean;
   repo_root: string;
   worktree_id: string;
 }
@@ -10780,9 +10801,14 @@ export interface WorkspaceWorktreeRemoveResult {
  * via the `definition` "WorktreeWarnings".
  */
 export interface WorktreeWarnings1 {
+  attention_count?: number;
+  cleanable_bytes?: number;
   cleanable_count: number;
   disk_exceeded: boolean;
   disk_limit_bytes: number;
+  last_gc_bytes?: number;
+  last_gc_count?: number;
+  last_gc_ms?: number;
   orphan_count: number;
   repo_count: number;
   repo_count_exceeded: boolean;

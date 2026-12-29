@@ -121,8 +121,17 @@ pub struct WorktreeEntry {
     pub ahead: u32,
     /// 相对基线分支落后的提交数。
     pub behind: u32,
-    /// 当前分支是否已合并进基线分支（或与基线指向同一提交）。
+    /// 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
     pub merged: bool,
+    #[serde(default)]
+    pub kept: bool,
+    /// 工作区经核实干净，可在保留分支的条件下移除目录。
+    #[serde(default)]
+    pub can_release: bool,
+    #[serde(default)]
+    pub auto_gc: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
     /// 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
     pub auto_clean_eligible: bool,
     /// 估算磁盘占用字节数（排除外部 symlink 目标）。
@@ -146,6 +155,16 @@ pub struct WorktreeWarnings {
     pub disk_limit_bytes: u64,
     pub orphan_count: u32,
     pub cleanable_count: u32,
+    #[serde(default)]
+    pub cleanable_bytes: u64,
+    #[serde(default)]
+    pub attention_count: u32,
+    #[serde(default)]
+    pub last_gc_ms: u64,
+    #[serde(default)]
+    pub last_gc_count: u32,
+    #[serde(default)]
+    pub last_gc_bytes: u64,
 }
 
 // ---------- workspace/worktree_list ----------
@@ -258,6 +277,9 @@ pub struct WorkspaceWorktreeCleanParams {
     /// 存在未合并提交时是否同时强制删除本地分支（`git branch -D`）。
     #[serde(default)]
     pub delete_unmerged_branch: bool,
+    /// 仅在干净时释放目录，始终保留分支（包括未合并分支）。
+    #[serde(default)]
+    pub preserve_branch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +351,11 @@ pub struct WorkspaceWorktreeRemoveParams {
     pub force: bool,
     #[serde(default)]
     pub delete_unmerged_branch: bool,
+    #[serde(default)]
+    pub preserve_branch: bool,
+    /// 仅修改保留策略，不删除任何资源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

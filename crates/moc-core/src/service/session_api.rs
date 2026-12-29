@@ -10,6 +10,7 @@ use super::plugin_events;
 use super::prompt;
 use crate::error::CoreError;
 use crate::paths::default_workspace;
+use crate::worktree::{gc,git_ops,lifecycle,registry::{RepoGuard,Registration}};
 use crate::service::invalid_params;
 use crate::service::to_rpc;
 use crate::session::TranscriptEntryId;
@@ -132,21 +133,25 @@ pub(super) async fn session_new(
     core.inner
         .select_permission(&cwd, Some(permission), version.as_deref())?;
 
+    let mut creating = None;
     let (cwd, config, worktree_meta) = if let Some(wt_spec) = params.worktree.as_ref() {
-        let created = crate::worktree::git_ops::create_worktree(&cwd, &source_config, wt_spec)
+        let repo = git_ops::resolve_main_repo_root(&cwd)
+            .await
+            .map_err(to_rpc)?;
+        gc::revisit(&core.inner, &repo.to_string_lossy()).await;
+        let guard = RepoGuard::acquire(&source_config.home, &repo)
+            .await
+            .map_err(to_rpc)?;
+        let mut created = git_ops::create_worktree(&guard, &source_config, wt_spec, None)
             .await
             .map_err(to_rpc)?;
         let wt_config = core
             .inner
             .project_config(&created.path)
             .unwrap_or_else(|_| Arc::clone(&source_config));
-        let hydrate_res = crate::worktree::hydrate::hydrate_worktree(
-            &created.repo_root,
-            &created.path,
-            &wt_config,
-            |_| {},
-        )
-        .await;
+        let hydrate_res =
+            crate::worktree::hydrate::hydrate_worktree(&guard, &mut created, &wt_config, |_| {})
+                .await;
         let (status, prepare_error) = match hydrate_res {
             Ok(()) => (moc_protocol::SessionWorktreeStatus::Active, None),
             Err(err) => (
@@ -155,16 +160,18 @@ pub(super) async fn session_new(
             ),
         };
         let meta = moc_protocol::SessionWorktreeMeta {
-            id: created.id,
-            repo_root: created.repo_root.to_string_lossy().into_owned(),
+            id: created.manifest.id.clone(),
+            repo_root: created.manifest.repo_root.clone(),
             path: created.path.to_string_lossy().into_owned(),
-            base_branch: created.base_branch,
-            branch: created.branch,
+            base_branch: created.manifest.base_branch.clone(),
+            branch: created.manifest.branch.clone(),
             managed: true,
             status,
             prepare_error,
         };
-        (created.path, wt_config, Some(meta))
+        let path = created.path.clone();
+        creating = Some((guard, created));
+        (path, wt_config, Some(meta))
     } else {
         (cwd, source_config, None)
     };
@@ -189,6 +196,10 @@ pub(super) async fn session_new(
         .ensure_write_lease(&info.id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &info.id, &record, error))?;
+    if let Some((guard, mut row)) = creating {
+        row.creator_lock = Some(record.paths.lock_file(&info.id));
+        row.save(&config.home, &guard).map_err(to_rpc)?;
+    }
     core.inner.warm_mcp(&cwd).await;
     if params.plan_active {
         info = core
@@ -483,7 +494,11 @@ pub(super) async fn session_fork(
         .map_err(to_rpc)?;
     // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    let cwd = record.state.lock().await.session.cwd.clone();
+    let source=record.state.lock().await.session_info();
+    let _worktree=if let Some(wt)=source.worktree.as_ref().filter(|wt|wt.managed && matches!(wt.status,moc_protocol::SessionWorktreeStatus::Active|moc_protocol::SessionWorktreeStatus::PrepareFailed)) {
+        Some(lifecycle::lock_session(&core.inner,wt).await.map_err(to_rpc)?)
+    } else {None};
+    let cwd = source.cwd;
     let config = core.inner.project_config(Path::new(&cwd)).map_err(to_rpc)?;
     let (mut info, restored_user) = core
         .inner
@@ -516,6 +531,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
     params: SessionAttachParams,
     inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
 ) -> Result<SessionAttachResult<T>, RpcError> {
+    let attached_id=params.session_id.clone();
     let (hub, subscription_id, epoch, seq, read_only, snapshot) =
         attach_snapshot(core, &ctx, params).await?;
     let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
@@ -525,6 +541,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             return Err(error);
         }
     };
+    core.inner.worktree_departures.lock().remove(&attached_id);
     Ok(SessionAttachResult {
         subscription_id,
         epoch,
@@ -873,7 +890,24 @@ pub(super) async fn session_detach(
     params: SessionDetachParams,
 ) -> Result<Empty, RpcError> {
     if let Some(hub) = core.inner.session_hub_if_present(&params.session_id) {
-        hub.detach(ctx.connection_id(), &params.subscription_id);
+        if hub.detach(ctx.connection_id(), &params.subscription_id)
+            && !hub.has_subscribers()
+            && let Some((_, record)) = core
+                .inner
+                .sessions
+                .loaded_records()
+                .into_iter()
+                .find(|(id, _)| id == &params.session_id)
+        {
+            let info = record.state.lock().await.session_info();
+            if let Some(wt) = info.worktree.filter(|wt| wt.managed) {
+                core.inner
+                    .worktree_departures
+                    .lock()
+                    .insert(params.session_id.clone());
+                gc::schedule(&core.inner, wt.repo_root);
+            }
+        }
     }
     Ok(Empty {})
 }
@@ -1239,6 +1273,18 @@ pub(super) async fn session_unload(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+    core.inner
+        .worktree_departures
+        .lock()
+        .remove(&params.session_id);
+    drop(gate);
+    drop(_closing);
+    drop(_prompt);
+    drop(_change);
+    drop(record);
+    if let Some(wt) = state.session.worktree.filter(|wt| wt.managed) {
+        gc::revisit(&core.inner, &wt.repo_root).await;
+    }
     Ok(Empty {})
 }
 
@@ -1296,6 +1342,15 @@ pub(super) async fn session_delete(
     ctx: RequestContext,
     params: SessionDeleteParams,
 ) -> Result<Empty, RpcError> {
+    delete_session(core, ctx, params, false).await
+}
+
+pub(super) async fn delete_session(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDeleteParams,
+    rollback: bool,
+) -> Result<Empty, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     if core.inner.operations.is_session_busy(&params.session_id)
@@ -1322,68 +1377,55 @@ pub(super) async fn session_delete(
         .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
-    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+
     let state = record.state.lock().await.metadata();
 
-    // 若会话关联了受管工作树且为最后引用，先校验是否需要用户确认脏/未合并处置。
-    let worktree_to_remove = if !state.session.is_subagent()
-        && let Some(wt) = state.session.worktree.clone()
-        && wt.managed
-        && !matches!(
-            wt.status,
-            moc_protocol::SessionWorktreeStatus::Cleaned
-                | moc_protocol::SessionWorktreeStatus::DetachedMain
+    let managed = state.session.worktree.as_ref().filter(|wt| {
+        !state.session.is_subagent()
+            && wt.managed
+            && !matches!(
+                wt.status,
+                moc_protocol::SessionWorktreeStatus::Cleaned
+                    | moc_protocol::SessionWorktreeStatus::DetachedMain
+            )
+    });
+    if rollback
+        && managed.is_none_or(|wt| wt.status != moc_protocol::SessionWorktreeStatus::PrepareFailed)
+    {
+        return Err(RpcError::of(RpcErrorCode::InvalidRequest));
+    }
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let mut worktree_to_remove = None;
+    let mut worktree_guard = None;
+    if let Some(wt) = managed {
+        let home = &core.inner.config().home;
+        let guard = RepoGuard::acquire(home, Path::new(&wt.repo_root))
+            .await
+            .map_err(to_rpc)?;
+        let mut row = Registration::for_session(home, wt).map_err(to_rpc)?;
+        let remaining = lifecycle::other_references(&core.inner, &row, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
+        if matches!(
+            params.worktree_action,
+            moc_protocol::WorktreeDeleteAction::Keep
         ) {
-        let others = crate::worktree::gc::referencing_sessions(
-            &core.inner,
-            &wt.id,
-            Some(&params.session_id),
-        )
-        .await
-        .map_err(to_rpc)?;
-        if !others.is_empty() {
-            // 仍有其他 fork 会话共享该工作树：仅删除本会话，绝不删目录。
-            None
-        } else {
-            match params.worktree_action {
-                moc_protocol::WorktreeDeleteAction::Keep => None,
-                moc_protocol::WorktreeDeleteAction::Default => {
-                    let repo_root = PathBuf::from(&wt.repo_root);
-                    let wt_path = PathBuf::from(&wt.path);
-                    let wt_state = crate::worktree::git_ops::inspect_worktree_state(
-                        &repo_root,
-                        &wt_path,
-                        &wt.base_branch,
-                        &wt.branch,
-                    )
-                    .await;
-                    let is_dirty =
-                        wt_state.status.has_changes() || wt_state.status.conflicted > 0;
-                    let has_unmerged = !wt_state.merged && wt_state.ahead > 0;
-                    if wt_state.exists && (is_dirty || has_unmerged) {
-                        return Err(RpcError::new(
-                            RpcErrorCode::InvalidRequest.code(),
-                            t!("core.worktree.err_dirty_or_unmerged").into_owned(),
-                        )
-                        .with_data(json!({
-                            "kind": "worktree_delete_confirm",
-                            "worktree_id": wt.id,
-                            "branch": wt_state.current_branch.as_deref().unwrap_or(&wt.branch),
-                            "base_branch": wt.base_branch,
-                            "status": wt_state.status,
-                            "ahead": wt_state.ahead,
-                            "merged": wt_state.merged,
-                        })));
-                    }
-                    Some((wt, false, false))
-                }
-                moc_protocol::WorktreeDeleteAction::ForceRemove => Some((wt, true, false)),
-                moc_protocol::WorktreeDeleteAction::ForceRemoveWithBranch => Some((wt, true, true)),
-            }
+            row.keep = true;
+            row.save(home, &guard).map_err(to_rpc)?;
+        } else if remaining == 0
+            && (!row.keep || params.worktree_action != moc_protocol::WorktreeDeleteAction::Default)
+        {
+            let policy = lifecycle::RemovePolicy {
+                force: params.worktree_action != moc_protocol::WorktreeDeleteAction::Default,
+                delete_branch: params.worktree_action
+                    == moc_protocol::WorktreeDeleteAction::ForceRemoveWithBranch,
+                preserve_branch: false,
+            };
+            lifecycle::confirm(&row, policy, "worktree_delete_confirm").await?;
+            worktree_to_remove = Some((row, policy));
         }
-    } else {
-        None
-    };
+        worktree_guard = Some(guard);
+    }
 
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
@@ -1403,6 +1445,10 @@ pub(super) async fn session_delete(
     if !state.session.is_subagent() {
         core.inner.browser.close_session(&params.session_id).await;
     }
+    if let (Some(guard), Some((row, policy))) = (&worktree_guard, &mut worktree_to_remove) {
+        lifecycle::remove_for_session(&core.inner, guard, row, *policy, "worktree_delete_confirm")
+            .await?;
+    }
     core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
@@ -1414,21 +1460,17 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
-    if let Some((wt, force, delete_branch)) = worktree_to_remove {
-        let repo_root = PathBuf::from(&wt.repo_root);
-        let wt_path = PathBuf::from(&wt.path);
-        if let Err(err) = crate::worktree::git_ops::remove_worktree(
-            &repo_root,
-            &wt_path,
-            &wt.base_branch,
-            &wt.branch,
-            force,
-            delete_branch,
-        )
-        .await
-        {
-            tracing::warn!(worktree = %wt.id, %err, "删除会话后移除受管工作树失败");
-        }
+    if let (Some(guard), Some((row, _))) = (&worktree_guard, &worktree_to_remove) {
+        row.forget(&core.inner.config().home, guard)
+            .map_err(to_rpc)?;
+    }
+    core.inner
+        .worktree_departures
+        .lock()
+        .remove(&params.session_id);
+    drop(worktree_guard);
+    if let Some(wt) = managed {
+        gc::schedule(&core.inner, wt.repo_root.clone());
     }
     super::management::prune_deleted_session_meta(&core.inner, &params.session_id).await;
     Ok(Empty {})

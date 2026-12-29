@@ -8,7 +8,8 @@ use super::Actions;
 use crate::app::App;
 use crate::event::load_and_attach_session;
 use crate::event::worktrees::{
-    clean_current, prepare_action, recreate_current, refresh_modal, remove_entry, run_gc,
+    EntryAction, clean_current, prepare_action, recreate_current, refresh_modal, remove_entry,
+    run_gc,
 };
 use crate::modal::{Modal, dirty_file_count};
 use crate::protocol::{AppEvent, EmbeddedConnection};
@@ -38,7 +39,15 @@ pub(super) fn handle(
                 if let Some(entry) = state.entries.get(idx).cloned() {
                     state.pending_remove = None;
                     state.loading = true;
-                    remove_entry(app, connection, entry.repo_root, entry.id, true, false);
+                    remove_entry(
+                        app,
+                        connection,
+                        entry.repo_root,
+                        entry.id,
+                        EntryAction::Force {
+                            delete_branch: false,
+                        },
+                    );
                 }
                 return true;
             }
@@ -46,7 +55,15 @@ pub(super) fn handle(
                 if let Some(entry) = state.entries.get(idx).cloned() {
                     state.pending_remove = None;
                     state.loading = true;
-                    remove_entry(app, connection, entry.repo_root, entry.id, true, true);
+                    remove_entry(
+                        app,
+                        connection,
+                        entry.repo_root,
+                        entry.id,
+                        EntryAction::Force {
+                            delete_branch: true,
+                        },
+                    );
                 }
                 return true;
             }
@@ -107,8 +124,7 @@ pub(super) fn handle(
                 };
                 match loaded {
                     Ok(loaded) => {
-                        let before_entry_id =
-                            loaded.entries.first().map(|entry| entry.id.clone());
+                        let before_entry_id = loaded.entries.first().map(|entry| entry.id.clone());
                         let _ = events.send(AppEvent::Loaded(
                             loaded.session,
                             crate::transcript_restore::blocks_from_entries_with_children(
@@ -124,18 +140,36 @@ pub(super) fn handle(
                     }
                     Err(error) => {
                         let _ = events.send(AppEvent::PickerError(
-                            t!(
-                                "tui.event.session_load_failed_fmt",
-                                err = error.to_string()
-                            )
-                            .into_owned(),
+                            t!("tui.event.session_load_failed_fmt", err = error.to_string())
+                                .into_owned(),
                         ));
                     }
                 }
             });
         }
         (KeyCode::Char('c'), KeyModifiers::NONE) => {
-            clean_current(app, connection, false, false);
+            clean_current(app, connection, false, false, false);
+        }
+        (KeyCode::Char('p' | 'b'), KeyModifiers::NONE) => {
+            let Some(entry) = state.selected_entry().cloned() else {
+                return true;
+            };
+            let action = if code == KeyCode::Char('p') {
+                EntryAction::Keep(!entry.kept)
+            } else {
+                if app
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.worktree.as_ref())
+                    .is_some_and(|wt| wt.id == entry.id)
+                {
+                    clean_current(app, connection, false, false, true);
+                    return true;
+                }
+                EntryAction::Release
+            };
+            state.loading = true;
+            remove_entry(app, connection, entry.repo_root, entry.id, action);
         }
         (KeyCode::Char('d'), KeyModifiers::NONE) => {
             let Some(entry) = state.selected_entry().cloned() else {
@@ -147,14 +181,20 @@ pub(super) fn handle(
                 state.pending_remove = Some(state.selected);
             } else {
                 state.loading = true;
-                remove_entry(app, connection, entry.repo_root, entry.id, false, false);
+                remove_entry(
+                    app,
+                    connection,
+                    entry.repo_root,
+                    entry.id,
+                    EntryAction::Remove,
+                );
             }
         }
         (KeyCode::Char('g'), KeyModifiers::NONE) => {
             state.loading = true;
             let cwd = state.cwd.clone();
             let all_repos = state.all_repos;
-            run_gc(app, connection, cwd, all_repos);
+            run_gc(app, connection, cwd, all_repos, false);
         }
         (KeyCode::Char('r'), KeyModifiers::NONE) => match current_wt_status {
             Some(SessionWorktreeStatus::PrepareFailed) => {

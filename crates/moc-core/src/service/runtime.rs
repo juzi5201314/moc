@@ -287,7 +287,13 @@ impl CoreInner {
         self.context_views.lock().remove_connection(connection_id);
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         for hub in hubs {
+            let was_attached = hub.has_subscribers();
             hub.remove_connection(connection_id);
+            if was_attached && !hub.has_subscribers() {
+                self.worktree_departures
+                    .lock()
+                    .insert(hub.session_id().to_owned());
+            }
         }
         self.operations.clear_connection_holds(connection_id)
     }
@@ -1364,9 +1370,9 @@ impl CoreInner {
             }
         }
 
-        // 4. 低频零风险工作树自动回收（每 30 分钟最多执行一次，仅清理已合并/零提交 + 干净 + 无锁 + 超宽限期）。
-        const WORKTREE_GC_INTERVAL_MS: u64 = 30 * 60 * 1000;
-        if self.config().worktree.auto_gc_enabled {
+        // 5 分钟兜底巡检，与启动、任务结束和离开会话共用同一判定。
+        const WORKTREE_GC_INTERVAL_MS: u64 = 5 * 60 * 1000;
+        {
             let last_gc = self.last_worktree_gc_ms.load(Ordering::Relaxed);
             if now_ms.saturating_sub(last_gc) >= WORKTREE_GC_INTERVAL_MS
                 && self
@@ -1374,16 +1380,7 @@ impl CoreInner {
                     .compare_exchange(last_gc, now_ms, Ordering::AcqRel, Ordering::Relaxed)
                     .is_ok()
             {
-                let _ = crate::worktree::gc::run_gc(
-                    self,
-                    &moc_protocol::WorkspaceWorktreeGcParams {
-                        cwd: None,
-                        all_repos: true,
-                        dry_run: false,
-                        include_unexpired_clean: false,
-                    },
-                )
-                .await;
+                crate::worktree::gc::maintain(self).await;
             }
         }
     }

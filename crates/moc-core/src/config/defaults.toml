@@ -315,7 +315,7 @@ setup = []
 # 零风险自动回收开关（仅已合并或零提交 + 工作区干净 + 无活跃锁）
 auto_gc_enabled = true
 # 零风险自动回收宽限小时数
-auto_gc_grace_hours = 72
+auto_gc_grace_hours = 24
 # 单仓库活跃受管工作树数量提醒阈值（0 表示关闭）
 warn_max_per_repo = 5
 # 全局受管工作树磁盘占用提醒阈值（MiB，0 表示关闭）

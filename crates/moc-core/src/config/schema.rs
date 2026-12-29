@@ -591,7 +591,7 @@ impl Default for WorktreeConfig {
             env: BTreeMap::new(),
             setup: Vec::new(),
             auto_gc_enabled: true,
-            auto_gc_grace_hours: 72,
+            auto_gc_grace_hours: 24,
             warn_max_per_repo: 5,
             warn_max_disk_mib: 2048,
         }
