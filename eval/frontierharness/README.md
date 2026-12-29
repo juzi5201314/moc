@@ -119,8 +119,8 @@ harbor 的 `-a/--agent` 直接接受 `module.path:ClassName`。
 
 ## 注意事项
 
-- **任务环境隔离**：moc 默认 `[sandbox].default_mode = "full"`，工具不做沙盒；隔离靠
-  Runta runtime 边界，评测任务本就如此设计。
+- **任务环境隔离**：moc 默认使用 `workspace`。若任务只使用 Runta runtime 隔离，
+  请在 `config` 覆盖层的 `[sandbox]` 下显式设置 `default_mode = "full"`。
 - **联网**：任务 `network_mode` 由 Runta egress 策略执行；no-network 任务里
   moc 的 LLM 请求走不通属于预期。v1.1 的 62 个任务均为 Terminal-Bench
   系，按数据集声明放行对应出口即可。

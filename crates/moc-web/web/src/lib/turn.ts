@@ -1,6 +1,5 @@
 // 轮次重组：把扁平的 block 流切成「用户提示 → 按时间排列的片段」的轮次结构。
-// 片段保留原始先后：连续的思考/工具/命令合成一个活动组，中间穿插的正文、
-// 计划卡与告警各自成段。正文把过程切成多个工作段，正常交付后才收进外层「工作了」。
+// 每个片段只合并相邻块。工作段的计时、折叠和常显边界统一由 turn-timeline 处理。
 
 import { firstChangedBlock } from "@/lib/block-changes";
 import { type MsgKey, t } from "@/lib/i18n";
@@ -16,8 +15,8 @@ type StatusBlock = Extract<Block, { kind: "status" }>;
 
 export type Segment =
   | { kind: "history-work"; id: string; block: Extract<Block, { kind: "history-work" }> }
-  | { kind: "activity"; id: string; blocks: Block[] }
-  | { kind: "text"; id: string; block: TextBlock }
+  | { kind: "activity"; id: string; blocks: Block[]; deliveredAt?: number }
+  | { kind: "text"; id: string; block: TextBlock; deliveredAt?: number }
   | { kind: "yield"; id: string; block: ToolBlock }
   | { kind: "plan"; id: string; block: PlanBlock }
   | { kind: "notice"; id: string; block: StatusBlock; inline?: boolean }
@@ -57,6 +56,8 @@ export type Turn = {
   /** 按时间排列的渲染片段。 */
   segments: Segment[];
   footer?: FooterBlock;
+  /** 在尾注出现时确定本次交付，之后到达的异步消息不改变交付位置。 */
+  delivery?: Segment;
 };
 
 function pushSegment(turn: Turn, block: Block): void {
@@ -77,11 +78,10 @@ function pushSegment(turn: Turn, block: Block): void {
     turn.segments.push({ kind: "yield", id: block.id, block });
     return;
   }
-  // 成功与停止只更新原工具；每轮异常合成一个随工作流折叠的日志入口，不展示模型通知原文。
+  const last = turn.segments.at(-1);
+  // 同一任务的状态已在转写层去重，这里只能合并相邻的异常通知。
   if (block.kind === "job-notice") {
-    if (!jobNeedsAttention(block.job)) return;
-    const group = turn.segments.find((segment) => segment.kind === "job-notice");
-    if (group?.kind === "job-notice") group.blocks.push(block);
+    if (last?.kind === "job-notice") last.blocks.push(block);
     else turn.segments.push({ kind: "job-notice", id: block.id, blocks: [block] });
     return;
   }
@@ -94,9 +94,17 @@ function pushSegment(turn: Turn, block: Block): void {
     turn.segments.push({ kind: "notice", id: block.id, block });
     return;
   }
-  const last = turn.segments.at(-1);
-  if (last?.kind === "activity") last.blocks.push(block);
+  if (last?.kind === "activity" && last.deliveredAt === undefined && last !== turn.delivery)
+    last.blocks.push(block);
   else turn.segments.push({ kind: "activity", id: block.id, blocks: [block] });
+}
+
+function startsPrompt(block: Block): boolean {
+  return (
+    block.kind === "swarm-wake" ||
+    block.kind === "goal-round" ||
+    (block.kind === "agent-message" && block.delivery === "woken")
+  );
 }
 
 /** 判断块是否代表同轮内产生的新进展（用于淘汰过时终态并把前序告警收入工作流原位）。 */
@@ -105,8 +113,7 @@ function isResumeWorkBlock(block: Block): boolean {
   return (
     block.kind === "tool" ||
     block.kind === "reasoning" ||
-    block.kind === "swarm-wake" ||
-    block.kind === "goal-round" ||
+    startsPrompt(block) ||
     block.kind === "history-work" ||
     block.kind === "plan"
   );
@@ -116,6 +123,45 @@ function isLiveWaitNotice(block: StatusBlock): boolean {
   return Boolean(block.retryWait || block.providerWait || block.transient);
 }
 
+/** 续跑只替换尾注，已经交付的片段仍留在原位。旧日志的推断尾注仅在明确换轮时保留。 */
+function resumeTurn(turn: Turn, block: Block, hasTrailingNotice: boolean): void {
+  const { delivery, footer } = turn;
+  if (footer) {
+    if (
+      (delivery?.kind === "text" || delivery?.kind === "activity") &&
+      (footer.finishReason !== undefined || startsPrompt(block))
+    ) {
+      delivery.deliveredAt = footer.atMs;
+    }
+    turn.delivery = undefined;
+    turn.footer = undefined;
+  }
+  if (!hasTrailingNotice) return;
+
+  // 清除已被续跑取代的终态错误；普通告警留在过程里，等待与降智提醒常显。
+  const superseded = new Set<string>();
+  for (const segment of turn.segments) {
+    if (segment.kind !== "notice" || segment.inline) continue;
+    if (footer && segment.block.tone === "error") superseded.add(segment.id);
+    else if (!isLiveWaitNotice(segment.block) && !segment.block.degradation) segment.inline = true;
+  }
+  if (!superseded.size) return;
+  const kept: Segment[] = [];
+  for (const segment of turn.segments) {
+    if (superseded.has(segment.id)) continue;
+    const prev = kept.at(-1);
+    if (
+      segment.kind === "activity" &&
+      prev?.kind === "activity" &&
+      prev.deliveredAt === undefined
+    ) {
+      for (const item of segment.blocks) prev.blocks.push(item);
+      prev.deliveredAt = segment.deliveredAt;
+    } else kept.push(segment);
+  }
+  turn.segments = kept;
+  turn.activity = turn.activity.filter((item) => !superseded.has(item.id));
+}
 function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
   const turns: Turn[] = [];
   const starts: number[] = [];
@@ -159,51 +205,13 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
     }
     if (block.kind === "footer") {
       current.footer = block;
+      current.delivery = turnDelivery(current);
       continue;
     }
     if (block.kind === "job-notice" && !jobNeedsAttention(block.job)) continue;
-    // 同轮内继续产生新的模型输出/工具调用（如重试、蜂群唤醒或非致命告警后继续执行）：
-    // 1. 若存在过时的终态尾注，一并清掉该次失败遗留的终态错误；
-    // 2. 其余非等待态告警改为内联随工作流原位滚动与折叠，不再钉在底部。
-    if (isResumeWorkBlock(block)) {
-      if (current.footer) {
-        current.footer = undefined;
-        if (hasTrailingNotice) {
-          const supersededIds = new Set<string>();
-          for (const segment of current.segments) {
-            if (segment.kind === "notice" && !segment.inline && segment.block.tone === "error") {
-              supersededIds.add(segment.id);
-            }
-          }
-          if (supersededIds.size > 0) {
-            const nextSegments: Segment[] = [];
-            for (const segment of current.segments) {
-              if (supersededIds.has(segment.id)) continue;
-              const prev = nextSegments.at(-1);
-              if (segment.kind === "activity" && prev?.kind === "activity") {
-                prev.blocks.push(...segment.blocks);
-              } else {
-                nextSegments.push(segment);
-              }
-            }
-            current.segments = nextSegments;
-            current.activity = current.activity.filter((item) => !supersededIds.has(item.id));
-          }
-        }
-      }
-      if (hasTrailingNotice) {
-        for (const segment of current.segments) {
-          if (
-            segment.kind === "notice" &&
-            !segment.inline &&
-            !isLiveWaitNotice(segment.block) &&
-            !segment.block.degradation
-          ) {
-            segment.inline = true;
-          }
-        }
-        hasTrailingNotice = false;
-      }
+    if ((current.footer || hasTrailingNotice) && isResumeWorkBlock(block)) {
+      resumeTurn(current, block, hasTrailingNotice);
+      hasTrailingNotice = false;
     }
     if (block.kind === "text") current.texts.push(block);
     else current.activity.push(block);
@@ -454,67 +462,8 @@ export function formatDuration(ms: number): string {
   return minutes > 0 ? t("dur.minsec", { m: minutes, s: seconds }) : t("dur.sec", { s: seconds });
 }
 
-/** 轮次开始的时刻：用户块优先，续接轮退回首个带时间戳的块。 */
-function turnStartMs(turn: Turn): number | undefined {
-  if (turn.user) return turn.user.atMs;
-  for (const block of turn.activity) {
-    if ("atMs" in block && block.atMs !== undefined) return block.atMs;
-  }
-  return undefined;
-}
-
-/**
- * 一轮的耗时。实时轮带 footer.durationMs；回放历史会话没有这一项，
- * 用 footer 与轮次开始的时刻推算。
- */
-export function turnDurationMs(turn: Turn): number | undefined {
-  if (turn.footer?.durationMs !== undefined) return turn.footer.durationMs;
-  if (!turn.footer) return undefined;
-  const startedAt = turnStartMs(turn);
-  return startedAt === undefined ? undefined : Math.max(1000, turn.footer.atMs - startedAt);
-}
-
-/** 推算一组活动或正文块中最晚的结束时间戳（用于缺 footer 的中断轮补算已工作时长）。 */
-function lastActivityEndMs(
-  blocks: readonly Block[],
-  texts: readonly TextBlock[] = [],
-): number | undefined {
-  let latest: number | undefined;
-  const push = (ms: number | undefined) => {
-    if (ms !== undefined && (latest === undefined || ms > latest)) latest = ms;
-  };
-  for (const block of blocks) {
-    if (block.kind === "tool" || block.kind === "reasoning") {
-      if (block.atMs !== undefined) push(block.atMs + (block.durationMs ?? 0));
-    } else if (block.kind === "text") {
-      push(block.endMs ?? block.startMs);
-    } else if ("atMs" in block && block.atMs !== undefined) {
-      push(block.atMs);
-    }
-  }
-  for (const block of texts) {
-    push(block.endMs ?? block.startMs);
-  }
-  return latest;
-}
-
-/**
- * 外层「工作了」的时长：与内层同一口径，算到最终回复的首个增量；
- * 没有最终回复或缺首字时间窗时止于 footer 时刻（与 workParts 末段一致，避免同轮重试、
- * 续跑或重连后 footer.durationMs 只计入最后一次提示而比内层段更短）；
- * 缺 footer 的中断轮退回最后一个有时间戳的活动结束时刻；全缺时退回整轮耗时。
- */
-export function workDurationMs(turn: Turn, final: TextBlock | undefined): number | undefined {
-  const startedAt = turnStartMs(turn);
-  const endMs = final?.startMs ?? turn.footer?.atMs ?? lastActivityEndMs(turn.activity, turn.texts);
-  if (endMs !== undefined && startedAt !== undefined && endMs >= startedAt) {
-    return Math.max(1000, endMs - startedAt);
-  }
-  return turnDurationMs(turn);
-}
-
-/** 只有正常收尾的正文或交付工具能收起整轮。旧日志的正文有尾注但可能没有结束原因。 */
-export function turnDelivery(turn: Turn): Segment | undefined {
+/** 只在尾注落地时判断交付，不用后来追加的活动重新推断。 */
+function turnDelivery(turn: Turn): Segment | undefined {
   const { footer, segments } = turn;
   if (!footer || footer.empty) return;
   const finish = footer.finishReason;
@@ -525,7 +474,8 @@ export function turnDelivery(turn: Turn): Segment | undefined {
     const segment = segments[index];
     if (segment.kind === "text") return skippedCancelled ? undefined : segment;
     if (segment.kind === "compaction") return;
-    if (segment.kind === "yield") return finish === "Stop" ? segment : undefined;
+    if (segment.kind === "plan" || segment.kind === "yield")
+      return finish === "Stop" ? segment : undefined;
     if (segment.kind !== "activity") continue;
     if (finish !== "Stop") return;
     // EndTurn 后同批未执行的调用会补取消占位。只允许越过占位查找交付工具。
@@ -547,75 +497,6 @@ export function turnDelivery(turn: Turn): Segment | undefined {
     }
     return;
   }
-}
-
-/** 常显片段含子代理交付卡、计划卡、末尾或活跃会话告警与本地命令 Note；已有后续工作推进的告警、压缩与后台任务异常随工作流折叠。 */
-export function pinnedSegment(segment: Segment): boolean {
-  if (segment.kind === "notice") return !segment.inline;
-  return segment.kind === "yield" || segment.kind === "plan" || segment.kind === "note";
-}
-
-/** 「工作了」段：两段正文之间的全部活动与常显片段。 */
-export type WorkRun = {
-  kind: "work";
-  id: string;
-  segments: Segment[];
-  /** 段内全部活动块，供标题合计改动。 */
-  blocks: Block[];
-  /** 段开始的时刻；进行中计时与收尾后的 durationMs 共用同一口径。 */
-  startMs?: number;
-  durationMs?: number;
-};
-
-export type TurnPart =
-  | WorkRun
-  | Extract<Segment, { kind: "text" }>
-  | Extract<Segment, { kind: "note" }>;
-
-/**
- * 以正文和本地 Note 为界把片段切成「工作了」段：Note 把进行中的工作段收尾，之后的活动另起一段，
- * 使 Note 停在触发时刻的位置。时长从上一个边界（正文末个增量或 Note 时刻，首段从轮次开始）
- * 算到下一个边界，没有后续边界时止于 footer；与整轮耗时一样不足 1 秒按 1 秒计，
- * 缺时间戳的旧会话给不出时长。
- */
-export function workParts(turn: Turn): TurnPart[] {
-  const parts: TurnPart[] = [];
-  let from = turnStartMs(turn);
-  let run: WorkRun | undefined;
-  const close = (to: number | undefined) => {
-    if (run && from !== undefined && to !== undefined) run.durationMs = Math.max(1000, to - from);
-    run = undefined;
-  };
-  for (const segment of turn.segments) {
-    if (segment.kind === "text") {
-      close(segment.block.startMs);
-      parts.push(segment);
-      from = segment.block.endMs;
-      continue;
-    }
-    if (segment.kind === "note") {
-      close(segment.block.atMs);
-      parts.push(segment);
-      from = segment.block.atMs;
-      continue;
-    }
-    if (!run) {
-      run = { kind: "work", id: segment.id, segments: [], blocks: [], startMs: from };
-      parts.push(run);
-    }
-    run.segments.push(segment);
-    if (segment.kind === "activity" || segment.kind === "job-notice") {
-      run.blocks.push(...segment.blocks);
-    } else if (
-      segment.kind === "compaction" ||
-      segment.kind === "history-work" ||
-      (segment.kind === "notice" && segment.inline)
-    ) {
-      run.blocks.push(segment.block);
-    }
-  }
-  close(turn.footer?.atMs ?? (run ? lastActivityEndMs(run.blocks) : undefined));
-  return parts;
 }
 
 /** 从工具参数里挑一个最能说明动作的字段；description 优先（工具侧的语义化行标题）。 */

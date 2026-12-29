@@ -105,7 +105,7 @@ export interface Session {
   cwd: string;
   /** 混合词表：执行模式非默认时报 `ask`/`plan`，否则报引擎名 `standard`/`ptc`/`clm_experimental`。 */
   mode: string;
-  /** `full` | `workspace` | `workspace-only`。 */
+  /** `full` | `yolo` | `workspace` | `workspace-only` | `landlock`。 */
   permission: string;
   /** 当前模型选择器（`provider/model`）。 */
   model: string;

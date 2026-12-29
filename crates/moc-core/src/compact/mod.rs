@@ -12,6 +12,7 @@ pub mod grok_build;
 mod guard;
 pub mod images;
 mod input;
+pub(crate) mod projection;
 pub mod replay;
 pub(crate) mod sample;
 pub mod shake;
@@ -21,7 +22,7 @@ pub(crate) mod tail;
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use moc_llm::{ContentPart, Message, ToolDef};
-use moc_protocol::methods::{CompactResult, CompactStage, SessionEngine, SessionUpdate};
+use moc_protocol::methods::{CompactResult, CompactStage, PlanInfo, SessionEngine, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
 use crate::error::CoreError;
@@ -86,8 +87,12 @@ impl TokenCounter {
 
     pub fn message_tokens(self, message: &Message) -> u64 {
         message.content.with_parts(|parts| {
-            MESSAGE_TOKEN_OVERHEAD
-                .saturating_add(parts.iter().map(|part| self.content_part_tokens(part)).sum())
+            MESSAGE_TOKEN_OVERHEAD.saturating_add(
+                parts
+                    .iter()
+                    .map(|part| self.content_part_tokens(part))
+                    .sum(),
+            )
         })
     }
 
@@ -224,11 +229,13 @@ pub(crate) fn entry_tokens_for(
         return 0;
     }
     if state.transcript_token_encoding == counter.encoding
+        && !(index < state.media_start
+            && (entry.message.content.has_images() || entry.message.content.has_media()))
         && (counter.protocol.is_none() || !message_has_image(&entry.message))
     {
         return state.transcript_token_counts[index];
     }
-    entry.context_message().map_or(0, |message| {
+    state.context_message(index).map_or(0, |message| {
         counter.entry_message_tokens(&message, entry.response.as_ref())
     })
 }
@@ -489,54 +496,67 @@ pub(crate) async fn model_context(
         skill_flags.swarm = state.swarm_role();
     }
     let project = inner.prompt_project(&state.session.id, cwd).await?;
-    let skills = inner.prompt_skills(&project, skill_flags).await?;
-    let summary = inner.mcp_summary(&project).await?;
-    let plugins = inner.project_plugins(cwd).await?;
-    let tool_scope = crate::tools::ToolScope::for_session(
-        state,
+    let metadata = state.metadata();
+    let mode = state.transcript_mode();
+    let reviewing = state.session.id.starts_with(crate::ids::REVIEW_PREFIX);
+    let skills = if reviewing {
+        std::sync::Arc::new(crate::skills::SkillIndex::empty())
+    } else {
+        inner.prompt_skills(&project, skill_flags).await?
+    };
+    let plugins = if reviewing {
+        None
+    } else {
+        Some(inner.project_plugins(cwd).await?)
+    };
+    let prompt_tools = crate::service::prompt::prefix::PromptTools::new(
+        inner,
         config,
-        crate::agents::roles::descriptions_for(
-            inner,
-            config,
-            &plugins,
-            state.session.agent_preset.as_deref(),
-        ),
-    );
-    let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
-    let tool_declarations = inner
-        .tool_declarations(state.engine, &project, ask_supported, tool_scope.clone())
-        .await?;
+        &metadata,
+        plugins.as_deref(),
+        crate::service::prompt::persistent::CodexTurn::new(model),
+        if reviewing && !metadata.evidence_reviewer {
+            moc_mcp::McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new())
+        } else {
+            inner.prompt_mcp(&project).await?
+        },
+        inner.ask_available_for_caps(&effective_caps, state.session.autonomy),
+    )?
+    .for_turn(state.session.is_subagent(), mode);
     let context_files = project.context_files().await?;
-    let plugin_prompt = plugins
-        .prompt_text(&crate::service::plugin_context(state, &model.selector))
-        .await;
-    // 子代理的身份与任务块在普通请求里进系统提示；压缩请求必须复用同一段前缀。
-    let subagent = crate::agents::subagent_prompt(inner, &state.session.id).await;
-    let web_render = inner.effective_web_render_options(&effective_caps, state.session.is_subagent());
-    let prompt = crate::system_prompt::build(
+    let plugin_prompt = match plugins {
+        Some(host) => {
+            host.prompt_text(&crate::service::plugin_context(state, &model.selector))
+                .await
+        }
+        None => String::new(),
+    };
+    let subagent = crate::agents::subagent_prompt(
+        inner,
+        &state.session.id,
+        prompt_tools.surface.allows_in("yield", mode),
+    )
+    .await;
+    let prompt = crate::system_prompt::compose(prompt_tools.pieces(
+        inner,
         config,
         model,
-        cwd,
+        &metadata,
+        &effective_caps,
         &context_files.files,
         &skills,
-        &summary,
-        &tool_declarations,
         &plugin_prompt,
         subagent.as_ref().map(|prompt| prompt.block.as_str()),
-        &effective_caps.frontend,
-        web_render,
-    );
+    ));
     let system = prompt.messages;
-    let plugins = inner.plugin_tools(cwd).await;
-    let tools = inner
-        .tools
-        .definitions(state.engine, ask_supported, config, tool_scope, &plugins);
-    let messages = replay::model_messages(state, None, Some(model));
+    let tools = prompt_tools.definitions;
+    let view = projection::ModelView::project(state, model, &[], None);
     let counter = TokenCounter::for_model(model);
     let fixed_tokens = counter
         .messages_tokens(&system)
         .saturating_add(counter.tools_tokens(&tools));
-    let tokens = context_tokens(state, &messages, fixed_tokens, Some(model));
+    let tokens = view.measure(fixed_tokens).total_tokens;
+    let messages = view.messages;
     Ok(ModelContext {
         system,
         static_prefix: prompt.static_prefix,
@@ -563,7 +583,9 @@ pub(crate) struct ContextMeasurement {
 /// 对无内嵌词表的模型家族（如 Gemini）或带特殊帧开销的兼容网关，第 1 轮响应后即可自动校准增量误差。
 pub(crate) fn anchor_scale(anchor: &crate::session::state::ContextAnchor) -> f64 {
     const MIN_CALIBRATION_ESTIMATE: u64 = 1024;
-    let Some(est) = anchor.estimated_input_tokens.filter(|&est| est >= MIN_CALIBRATION_ESTIMATE)
+    let Some(est) = anchor
+        .estimated_input_tokens
+        .filter(|&est| est >= MIN_CALIBRATION_ESTIMATE)
     else {
         return 1.0;
     };
@@ -621,9 +643,9 @@ fn anchored_total_tokens(
     let tail_raw: u64 = (anchor.transcript_len..state.transcript.len())
         .map(|idx| entry_tokens_for(state, idx, counter))
         .sum();
-    let fixed_delta_raw = anchor
-        .fixed_tokens
-        .map_or(0i64, |anchor_fixed| fixed_tokens as i64 - anchor_fixed as i64);
+    let fixed_delta_raw = anchor.fixed_tokens.map_or(0i64, |anchor_fixed| {
+        fixed_tokens as i64 - anchor_fixed as i64
+    });
     let base = anchor
         .input_tokens
         .saturating_add(anchor.replayed_output_tokens);
@@ -639,6 +661,7 @@ fn anchored_total_tokens(
 /// - 存在匹配当前目标模型的有效上游锚点时，以 `input_tokens + replayed_output_tokens` 为真值基准，
 ///   仅对锚点之后的尾部消息、`fixed_delta`（系统提示/工具 schema 变化）与 `shake` 锚点前裁剪量做在线校准增量；
 /// - 仅当无锚点、模型不匹配、或上游返回明显异常的极小假值（本地估算 ≥2048 且上游不足估算 1/4）时退回本地估算。
+#[cfg(test)]
 pub(crate) fn context_measurement(
     state: &crate::session::state::SessionState,
     history_messages: &[Message],
@@ -647,23 +670,6 @@ pub(crate) fn context_measurement(
 ) -> ContextMeasurement {
     let browser_compacted =
         state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
-    context_measurement_inner(
-        state,
-        history_messages,
-        fixed_tokens,
-        model,
-        browser_compacted,
-    )
-}
-
-/// 提示执行轮次专用测算入口：由调用方传入 `browser_compacted`，未折叠浏览器旧视图且锚点有效时走 O(tail) 短路。
-pub(crate) fn context_measurement_for_turn(
-    state: &crate::session::state::SessionState,
-    history_messages: &[Message],
-    fixed_tokens: u64,
-    model: Option<&crate::ResolvedModel>,
-    browser_compacted: bool,
-) -> ContextMeasurement {
     context_measurement_inner(
         state,
         history_messages,
@@ -753,15 +759,6 @@ pub(crate) fn context_measurement_from_local(
         local_total_tokens,
         anchored: true,
     }
-}
-
-pub(crate) fn context_tokens(
-    state: &crate::session::state::SessionState,
-    history_messages: &[Message],
-    fixed_tokens: u64,
-    model: Option<&crate::ResolvedModel>,
-) -> u64 {
-    context_measurement(state, history_messages, fixed_tokens, model).total_tokens
 }
 
 /// 压缩触发线：只按模型上下文窗口计算，不扣除输出上限；上游报溢出时仍由自动压缩恢复。
@@ -915,7 +912,7 @@ pub(crate) async fn manual(
     session_id: &str,
     instructions: Option<&str>,
     model_selector: Option<&str>,
-    plan: Option<&str>,
+    plan: Option<&PlanInfo>,
 ) -> Result<CompactResult, CoreError> {
     Box::pin(compact(
         inner,
@@ -937,7 +934,7 @@ pub(crate) async fn compact(
     reason: CompactReason,
     instructions: Option<&str>,
     model_selector: Option<&str>,
-    plan: Option<&str>,
+    plan: Option<&PlanInfo>,
 ) -> Result<CompactReport, CoreError> {
     let record = inner.sessions.get(session_id).await?;
     let state = record.state.lock().await.clone();
@@ -952,8 +949,7 @@ pub(crate) async fn compact(
         .with_fast_mode(state.session.fast_mode);
     let override_model = match model_selector {
         Some(selector) => Some(
-            resolve_compaction_model(&config, selector)?
-                .with_fast_mode(state.session.fast_mode),
+            resolve_compaction_model(&config, selector)?.with_fast_mode(state.session.fast_mode),
         ),
         None => None,
     };
@@ -967,7 +963,12 @@ pub(crate) async fn compact(
         let measured =
             model_context(inner, &op.capabilities, &state, &config, summary_model).await?;
         let messages = sanitize_cross_model_messages(measured.messages, summary_model);
-        Some((measured.system, measured.static_prefix, measured.tools, messages))
+        Some((
+            measured.system,
+            measured.static_prefix,
+            measured.tools,
+            messages,
+        ))
     };
     let (skeleton, summary_messages) = match &cross_model_view {
         Some((system, static_prefix, tools, messages)) => (
@@ -1027,24 +1028,15 @@ pub(crate) async fn compact_turn(
 ) -> Result<CompactReport, CoreError> {
     let record = sampler.inner.sessions.get(sampler.session_id).await?;
     let state = record.state.lock().await.clone();
-    let rebuilt;
-    let messages = match messages {
-        Some(all) => {
-            debug_assert!(all.starts_with(sampler.skeleton.system));
-            &all[sampler.skeleton.system.len()..]
-        }
-        None => {
-            rebuilt = replay::model_messages(&state, None, Some(sampler.model));
-            &rebuilt
-        }
-    };
+    let messages =
+        projection::turn_history(&state, sampler.model, sampler.skeleton.system, messages);
     run(
         SoftInput {
             sampler,
             session_model: sampler.model,
             op,
             state: &state,
-            messages,
+            messages: &messages,
             instructions: None,
             plan: None,
             budget: CompactionBudget::new(tokens, fixed_tokens),
@@ -1261,8 +1253,8 @@ pub(crate) struct SoftInput<'a> {
     /// 本次裁剪前交给摘要模型的有效上下文（指令消息已在 sampler 中）。
     pub messages: &'a [Message],
     pub instructions: Option<&'a str>,
-    /// 仅供本地提取步骤编号，禁止拼入摘要请求。审批执行时该计划尚未标为已批准。
-    pub plan: Option<&'a str>,
+    /// 已批准但尚未发出执行提示的计划。正文只用于本地提取步号，提醒只引用 URI。
+    pub plan: Option<&'a PlanInfo>,
     pub budget: CompactionBudget,
 }
 
@@ -1307,16 +1299,30 @@ pub(crate) async fn record_compaction(
         pruned_tokens,
     } = checkpoint;
     // 本步骤接在已完成阶段之后：阶段链首尾相接，末段终点就是整次压缩的终点。
-    let stage_before = stages.last().map_or(tokens_before, |stage| stage.tokens_after);
+    let stage_before = stages
+        .last()
+        .map_or(tokens_before, |stage| stage.tokens_after);
     stages.push(CompactStage {
         // 阶段名取本次实际执行的步骤：摘要步与 checkpoint 方法同名；纯裁剪步固定为
         // `shake`——它的 `method` 可能复用上一份摘要，不能当步骤名。
-        method: if full { method.clone() } else { "shake".to_owned() },
+        method: if full {
+            method.clone()
+        } else {
+            "shake".to_owned()
+        },
         tokens_before: stage_before,
         tokens_after,
     });
-    debug_assert!(stages.first().is_some_and(|stage| stage.tokens_before == tokens_before));
-    debug_assert!(stages.windows(2).all(|pair| pair[0].tokens_after == pair[1].tokens_before));
+    debug_assert!(
+        stages
+            .first()
+            .is_some_and(|stage| stage.tokens_before == tokens_before)
+    );
+    debug_assert!(
+        stages
+            .windows(2)
+            .all(|pair| pair[0].tokens_after == pair[1].tokens_before)
+    );
     inner.reset_loaded_skills(session_id).await;
     let summary_chars = summary.chars().count().min(u32::MAX as usize) as u32;
     let duration_ms = Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -1422,12 +1428,25 @@ mod tests {
         let disabled = config_with("\n[compaction.shake]\nenabled = false\n");
         assert!(!disabled.compaction.shake.enabled);
         // 默认 net_percent = 17：300k/20k 固定 → 59,950；500k/20k 固定 → 88,850；固定开销过大时仍被 cap/2 封顶。
-        assert_eq!(local_target(&default, 300_000, &budget(260_000, 20_000)), 59_950);
-        assert_eq!(local_target(&default, 500_000, &budget(430_000, 20_000)), 88_850);
-        assert_eq!(local_target(&default, 100_000, &budget(90_000, 60_000)), 42_500);
+        assert_eq!(
+            local_target(&default, 300_000, &budget(260_000, 20_000)),
+            59_950
+        );
+        assert_eq!(
+            local_target(&default, 500_000, &budget(430_000, 20_000)),
+            88_850
+        );
+        assert_eq!(
+            local_target(&default, 100_000, &budget(90_000, 60_000)),
+            42_500
+        );
 
-        let percent = config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 20 }\n");
-        assert_eq!(local_target(&percent, 300_000, &budget(260_000, 20_000)), 60_000);
+        let percent =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 20 }\n");
+        assert_eq!(
+            local_target(&percent, 300_000, &budget(260_000, 20_000)),
+            60_000
+        );
         let wide_percent =
             config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 60 }\n");
         assert_eq!(
@@ -1435,8 +1454,12 @@ mod tests {
             127_500
         );
 
-        let tokens = config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 55000 }\n");
-        assert_eq!(local_target(&tokens, 300_000, &budget(260_000, 20_000)), 55_000);
+        let tokens =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 55000 }\n");
+        assert_eq!(
+            local_target(&tokens, 300_000, &budget(260_000, 20_000)),
+            55_000
+        );
         let wide_tokens =
             config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 200000 }\n");
         assert_eq!(
@@ -1620,6 +1643,7 @@ mod tests {
             },
             tool: None,
             recovery: None,
+            evidence: None,
             finish_reason: Some(moc_llm::FinishReason::ToolCalls),
             failure: None,
             bash: None,
@@ -1637,6 +1661,7 @@ mod tests {
                 reasoning_tokens: Some(1_234),
             }),
             user_input: None,
+            turn: None,
             context_anchor: None,
         };
         let orig_msg = match &assistant {
@@ -1651,14 +1676,15 @@ mod tests {
 
         // 模拟 repair_tool_history 补入空 Text("") 导致 storage_id 变化。
         let mut repaired = orig_msg.clone();
-        repaired
-            .content
-            .insert(0, ContentPart::Text(String::new()));
+        repaired.content.insert(0, ContentPart::Text(String::new()));
         assert_ne!(repaired.content.storage_id(), orig_msg.content.storage_id());
 
         let counter = TokenCounter::for_selector(&state.model);
         let expected = counter.entry_message_tokens(&orig_msg, orig_meta.as_ref());
-        assert_eq!(cached_message_tokens_vec(&state, &[repaired], counter), vec![expected]);
+        assert_eq!(
+            cached_message_tokens_vec(&state, &[repaired], counter),
+            vec![expected]
+        );
 
         // 若旧思考块已被 strip_reasoning 剥离，即使补了空 Text("") 也绝不能错误加回 reasoning_tokens。
         let stripped_repaired = Message {
@@ -1719,6 +1745,7 @@ mod tests {
             message: Message::user_text("cargo test ok\n12 passed"),
             tool: None,
             recovery: None,
+            evidence: None,
             finish_reason: None,
             failure: None,
             bash: Some(BashCommand {
@@ -1733,6 +1760,7 @@ mod tests {
             swarm_wake: None,
             response: None,
             user_input: None,
+            turn: None,
             context_anchor: None,
         };
         parent = bash.id().to_owned();
@@ -1876,6 +1904,7 @@ mod tests {
             message: Message::assistant_text("Investigating the token cache path now."),
             tool: None,
             recovery: None,
+            evidence: None,
             finish_reason: Some(moc_llm::FinishReason::Stop),
             failure: None,
             bash: None,
@@ -1893,6 +1922,7 @@ mod tests {
                 reasoning_tokens: None,
             }),
             user_input: None,
+            turn: None,
             context_anchor: Some(Box::new(crate::session::entries::PersistedContextAnchor {
                 model: "gpt-x".into(),
                 input_tokens: turn1_local + 40,
@@ -1946,6 +1976,7 @@ mod tests {
                 status: moc_protocol::methods::PlanStatus::Approved,
                 version: 1,
                 previous_plan_id: None,
+                review: None,
             },
             parent_for_plan,
             5,
@@ -1974,7 +2005,9 @@ mod tests {
                 duration_ms: Some(1),
                 instructions: None,
                 model: None,
-                reminder: Some("Archive index: session://archive/1\nActive reminders...".repeat(10)),
+                reminder: Some(
+                    "Archive index: session://archive/1\nActive reminders...".repeat(10),
+                ),
                 pruned_tokens: Some(0),
                 full: false,
                 stages: Vec::new(),

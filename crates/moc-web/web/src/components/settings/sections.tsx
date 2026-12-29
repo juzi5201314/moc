@@ -45,6 +45,7 @@ import type {
   SettingsDocument,
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
+import { clearInputHistory } from "@/store/input-history";
 import { refreshSideData } from "@/store/lifecycle";
 import {
   type ChatWidth,
@@ -59,6 +60,7 @@ import {
 } from "@/store/prefs";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
 import { SegmentedControl } from "./settings-controls";
@@ -161,6 +163,7 @@ function PixelStepper({
 export function GeneralSection({ activeCwd }: { activeCwd: string }) {
   const t = useT();
   const prefs = usePrefs();
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const server = useConnection((state) => state.server);
   const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
@@ -416,6 +419,48 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               onCheckedChange={(queueOnEnter) => prefs.set({ queueOnEnter })}
             />
           </SettingRow>
+          <SettingRow
+            label={t("ss.input_history")}
+            description={t(confirmClearHistory ? "ss.history_clear_confirm" : "ss.history_desc")}
+            compactControl
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmClearHistory ? (
+                <>
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    onClick={() => {
+                      if (clearInputHistory()) toast.success(t("ss.history_cleared"));
+                      else toast.error(t("ss.history_clear_failed"));
+                      setConfirmClearHistory(false);
+                    }}
+                  >
+                    {t("common.confirm")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <SegmentedControl
+                    value={prefs.historyScope}
+                    ariaLabel={t("ss.input_history")}
+                    onChange={(historyScope) => prefs.set({ historyScope })}
+                    options={[
+                      { value: "off", label: t("common.off") },
+                      { value: "workspace", label: t("ft.workspace") },
+                      { value: "global", label: t("sd.scope_global") },
+                    ]}
+                  />
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(true)}>
+                    {t("common.clear")}
+                  </Button>
+                </>
+              )}
+            </div>
+          </SettingRow>
           <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")} compactControl>
             <Switch
               aria-label={t("ss.notify")}
@@ -435,11 +480,55 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               server ? `${server.server.name} ${server.server.version}` : t("sd.not_connected")
             }
           />
+          <UpdateSettings />
           <InfoRow label={t("ss.protocol")} value={server?.protocol_version ?? "—"} />
           <InfoRow label={t("ss.cwd")} value={cwd ?? "—"} mono />
         </Card>
       </section>
     </div>
+  );
+}
+
+function UpdateSettings() {
+  const t = useT();
+  const { status, act, connected, pending, setOpen } = useUpdates();
+  if (!status) return null;
+  if (status.phase === "unavailable")
+    return <InfoRow label={t("up.title")} value={t("up.unavailable")} />;
+  const label = updateLabel(status);
+  return (
+    <>
+      <SettingRow label={t("up.auto")} description={t("up.auto_hint")} compactControl>
+        <Switch
+          aria-label={t("up.auto")}
+          checked={status.autoCheck}
+          disabled={!connected || !!pending}
+          onCheckedChange={(enabled) => void act({ action: "auto_check", enabled })}
+        />
+      </SettingRow>
+      <SettingRow label={t("up.title")} compactControl>
+        <div className="flex flex-wrap justify-end gap-1">
+          {label && (
+            <Button variant="link" size="xs" onClick={() => setOpen(true)}>
+              {label}
+            </Button>
+          )}
+          {(!label || status.phase === "available" || status.phase === "failed") && (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!connected || !!pending || status.phase === "checking"}
+              onClick={() => {
+                setOpen(true);
+                void act({ action: "check" });
+              }}
+            >
+              {t(status.phase === "checking" ? "up.checking" : "up.check")}
+            </Button>
+          )}
+        </div>
+      </SettingRow>
+    </>
   );
 }
 
@@ -722,7 +811,7 @@ function ChatModelSelectorRow({
     displayLabel = t("ss.title_local");
   } else if (parsed.model) {
     displayLabel = modelName(parsed.id);
-    displayLevel = parsed.level && parsed.level !== "off" ? parsed.level : undefined;
+    displayLevel = parsed.level;
   } else {
     displayLabel = t("ss.not_found", { id: parsed.id });
   }
@@ -772,9 +861,13 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
             {t("ss.roles_subagents")}
           </h3>
           <Card>
-            {subagents.map((field) => (
-              <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
-            ))}
+            {subagents.map((field) =>
+              field.kind.type === "bool" ? (
+                <FieldRow key={field.path.join(".")} field={field} doc={doc} />
+              ) : (
+                <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+              ),
+            )}
           </Card>
         </section>
       )}

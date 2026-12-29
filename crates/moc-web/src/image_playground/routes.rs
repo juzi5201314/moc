@@ -14,8 +14,8 @@ use moc_llm::{ImageGenParams, ImageInputFile};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
+use crate::AppState;
 use crate::media::{CachePolicy, MediaFileError, MediaServeOptions};
-use crate::{AppState, origin_allowed};
 
 use super::codec;
 use super::config::{
@@ -59,16 +59,6 @@ fn service_err_response(error: ServiceError) -> Response {
         ServiceError::NotFound(msg) => err_response(StatusCode::NOT_FOUND, msg),
         ServiceError::Internal(msg) => err_response(StatusCode::INTERNAL_SERVER_ERROR, msg),
     }
-}
-
-fn check_origin(headers: &HeaderMap) -> Result<(), Response> {
-    if !origin_allowed(headers) {
-        return Err(err_response(
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied"),
-        ));
-    }
-    Ok(())
 }
 
 // ---------- 模型列表 ----------
@@ -133,12 +123,8 @@ pub async fn get_config(State(state): State<AppState>) -> Response {
 
 pub async fn put_config(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(next): Json<PlaygroundConfig>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state.image_playground.update_config(&home, next).await {
         Ok(pair) => Json(ConfigResponse {
@@ -150,10 +136,7 @@ pub async fn put_config(
     }
 }
 
-pub async fn open_storage_dir(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn open_storage_dir(State(state): State<AppState>) -> Response {
     let home = state.core.config_home();
     let dir = match state.image_playground.storage_dir(&home).await {
         Ok(dir) => dir,
@@ -199,12 +182,8 @@ pub struct SessionDetailResponse {
 
 pub async fn create_session(
     State(state): State<AppState>,
-    headers: HeaderMap,
     body: Option<Json<CreateSessionBody>>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let body = body.map(|b| b.0).unwrap_or_default();
     let home = state.core.config_home();
     match state
@@ -296,12 +275,8 @@ pub struct PatchSessionBody {
 pub async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<PatchSessionBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -352,11 +327,7 @@ pub async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<DeleteSessionQuery>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     let delete_unfavorited = query.delete_unfavorited.unwrap_or(true);
     match state
@@ -406,12 +377,8 @@ enum TranscodeOutcome {
 pub async fn generate(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let upload_permit = match UPLOAD_READ_SEMAPHORE.acquire().await {
         Ok(permit) => permit,
         Err(_) => {
@@ -970,11 +937,7 @@ pub async fn generate(
 pub async fn cancel_generate(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     state.image_playground.cancel_session(&session_id);
     Json(serde_json::json!({ "ok": true })).into_response()
 }
@@ -1050,14 +1013,7 @@ pub async fn list_images(
 }
 
 /// 直接上传本地参考图到收藏夹（支持可选 `folder_id` 字段归入指定收藏文件夹）。
-pub async fn upload_favorites(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn upload_favorites(State(state): State<AppState>, mut multipart: Multipart) -> Response {
     let upload_permit = match UPLOAD_READ_SEMAPHORE.acquire().await {
         Ok(permit) => permit,
         Err(_) => {
@@ -1208,12 +1164,8 @@ pub struct ToggleFavoriteBody {
 pub async fn toggle_favorite(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<ToggleFavoriteBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1312,12 +1264,8 @@ pub struct FolderNameBody {
 
 pub async fn create_favorite_folder(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<FolderNameBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let name = body.name.trim().to_owned();
     if name.is_empty() {
         return err_response(
@@ -1353,12 +1301,8 @@ pub async fn create_favorite_folder(
 pub async fn rename_favorite_folder(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<FolderNameBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let name = body.name.trim().to_owned();
     if name.is_empty() {
         return err_response(
@@ -1393,11 +1337,7 @@ pub async fn rename_favorite_folder(
 pub async fn delete_favorite_folder(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1434,12 +1374,8 @@ pub struct CreatePresetBody {
 
 pub async fn create_favorite_preset(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<CreatePresetBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let prompt = body.prompt.trim().to_owned();
     let title = body.title.trim().to_owned();
     if prompt.is_empty() && body.image_ids.is_empty() && body.source_uploads.is_empty() {
@@ -1587,12 +1523,8 @@ struct PatchPresetResponse {
 pub async fn patch_favorite_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<PatchPresetBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1681,11 +1613,7 @@ pub async fn patch_favorite_preset(
 pub async fn delete_favorite_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1719,14 +1647,7 @@ pub async fn delete_favorite_preset(
     }
 }
 
-pub async fn delete_image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn delete_image(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1777,12 +1698,8 @@ pub struct ConvertImageResponse {
 pub async fn convert_image(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<ConvertImageBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     match state
         .image_playground
@@ -1911,14 +1828,7 @@ pub async fn convert_image(
     }
 }
 
-pub async fn reveal_image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn reveal_image(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let home = state.core.config_home();
     let path = match state.image_playground.get_image(&home, &id).await {
         Ok(Some(img)) => PathBuf::from(&img.file_path),

@@ -25,6 +25,12 @@ pub(in super::super) fn display_value(value: &Value, field: &ConfigField) -> Str
     if value.is_null() {
         return t!("tui.values.unset").into_owned();
     }
+    if field.path.as_slice() == ["sandbox", "default_mode"]
+        && let FieldKind::Choice(options) = &field.kind
+        && !options.iter().any(|opt| value == &opt.value)
+    {
+        return t!("core.err.permission_unavailable").into_owned();
+    }
     if matches!(field.kind, FieldKind::Secret) {
         return match value.as_str() {
             Some(text) if text.starts_with("env:") || text.starts_with('!') => text.to_owned(),

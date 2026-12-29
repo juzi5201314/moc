@@ -3,11 +3,15 @@ import { expect, it, vi } from "vitest";
 import { PlanReview } from "@/components/plan/plan-review";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { FileTarget } from "@/lib/file-target";
+import { t } from "@/lib/i18n";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
 import { rawFileUrl } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
+import type { ConfigGetResult } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { openFile, useFiles } from "@/store/files";
 import { usePanel } from "@/store/panel";
+import { useTranscript } from "@/store/transcript";
 import { FileTabView } from "./editor-area";
 
 it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会话控制请求", async () => {
@@ -52,16 +56,85 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
   }
 });
 
-it("独立计划审查提交指定重点且不触发执行", async () => {
+it("Markdown 预览按文档目录打开带标题的相对链接，页内重复跳转不重读文件", async () => {
+  const sessionId = "markdown-panel";
+  const source = { kind: "fs", path: "/repo/docs/http-errors.md" } as const;
+  const target = { kind: "fs", path: "/repo/docs/images.md" } as const;
+  const heading = "上游拒收图片时如何继续";
+  const initialFiles = useFiles.getState();
+  const initialPanel = usePanel.getState();
+  const initialTranscript = useTranscript.getState();
+  useTranscript.setState({ bySession: { [sessionId]: { info: { cwd: "/repo" } } as never } });
+  const scroll = vi.fn();
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method === "fs/list_dirs") {
+      return {
+        items: (params as { paths: string[] }).paths.map(() => ({ result: { entries: [] } })),
+      };
+    }
+    if (method !== "fs/read_file") throw new Error(`意外的 RPC：${method}`);
+    const content =
+      (params as { path: string }).path === source.path
+        ? `[缩减图片后重试](images.md#${heading})`
+        : `# 图片\n\n### ${heading}\n\n[跳转](#more-info) [末节](#details-1)\n\n## More **Info**\n\n### Details\n\n### Details\n\n末段`;
+    return { content, encoding: "utf8", size: content.length, truncated: false };
+  });
+  const view = render(<FileTabView sessionId={sessionId} target={source} />, {
+    wrapper: TooltipProvider,
+  });
+  try {
+    fireEvent.click(await view.findByText("缩减图片后重试"));
+    expect(call).toHaveBeenCalledWith("fs/read_file", { path: target.path });
+    view.rerender(<FileTabView sessionId={sessionId} target={target} />);
+    const title = await view.findByRole("heading", { name: heading });
+    expect(scroll.mock.contexts.at(-1)).toBe(title);
+    const link = view.getByText("跳转");
+    fireEvent.click(link);
+    fireEvent.click(link);
+    const more = view.getByRole("heading", { name: "More Info" });
+    expect(scroll.mock.contexts.slice(-2)).toEqual([more, more]);
+    fireEvent.click(view.getAllByRole("button", { name: t("md.toggle_section") })[2]);
+    expect(view.getByText("末段").hasAttribute("hidden")).toBe(true);
+    fireEvent.click(view.getByText("末节"));
+    expect(scroll.mock.contexts.at(-1)).toBe(view.getAllByRole("heading", { name: "Details" })[1]);
+    expect(view.getByText("末段").hasAttribute("hidden")).toBe(false);
+    expect(call.mock.calls.filter(([method]) => method === "fs/read_file")).toHaveLength(2);
+  } finally {
+    view.unmount();
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    call.mockRestore();
+    useFiles.setState(initialFiles);
+    usePanel.setState(initialPanel);
+    useTranscript.setState(initialTranscript);
+  }
+});
+
+it("独立计划审查提交本次模型和重点，不切换会话模型或执行计划", async () => {
   const plan = {
     plan_id: "plan-check",
     title: "检查",
     path: "local://plan-check.md",
-    markdown: "# 方案",
+    markdown: "# 方案\n\n## 验收",
     version: 1,
     status: "submitted" as const,
   };
   const onAction = vi.fn();
+  const initialConnection = useConnection.getState();
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  useConnection.setState({
+    config: { models: [{ id: "test/auditor", display_name: "Auditor" }] } as ConfigGetResult,
+  });
   const call = vi.spyOn(rpc, "call").mockResolvedValue({ reviews: [] });
   const view = render(
     <PlanReview
@@ -74,7 +147,11 @@ it("独立计划审查提交指定重点且不触发执行", async () => {
     { wrapper: TooltipProvider },
   );
   try {
-    fireEvent.click(view.getByRole("button", { name: "Review" }));
+    expect(view.getByRole("button", { name: t("md.outline") })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: t("pr.review") }));
+    expect(view.queryByRole("button", { name: t("md.outline") })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Review model" }));
+    fireEvent.click(await view.findByRole("option", { name: /auditor/i }));
     fireEvent.change(view.getByLabelText("Review focus (optional)"), {
       target: { value: "回滚风险" },
     });
@@ -84,12 +161,16 @@ it("独立计划审查提交指定重点且不触发执行", async () => {
         session_id: "review",
         plan_id: "plan-check",
         focus: "回滚风险",
+        model: "test/auditor",
       }),
     );
     expect(onAction).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     call.mockRestore();
+    useConnection.setState(initialConnection);
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    vi.unstubAllGlobals();
   }
 });
 

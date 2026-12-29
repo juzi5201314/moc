@@ -1,6 +1,7 @@
 // 模型 selector 的纯函数：`provider/model[:level]` ↔ 模型条目与思考等级。
 
 import { t } from "@/lib/i18n";
+import { BUILTIN_THINKING_LEVELS } from "@/lib/provider-presets";
 import type {
   ModelInfo,
   ModelPricing,
@@ -81,10 +82,11 @@ export const COMPACT_CURRENT_MODEL = "__current__";
 export function isCompleteModelSelector(raw: string, models: ModelInfo[]): boolean {
   const normalized = raw.startsWith("model://") ? raw.slice("model://".length) : raw;
   if (!normalized || normalized.endsWith(":") || parseFusion(normalized)) return false;
-  const parsed = parseSelector(normalized, models);
-  if (!parsed.model) return false;
-  if (!parsed.level) return true;
-  return parsed.level === "off" || Boolean(parsed.model.thinking_levels?.includes(parsed.level));
+  return validModelSelection(parseSelector(normalized, models));
+}
+
+export function validModelSelection({ model, level }: ParsedSelector): boolean {
+  return Boolean(model && (!level || reasoningLevels(model).includes(level)));
 }
 
 /** 格式化紧凑模型标签（如 `claude-sonnet-4-6 · medium`；Fusion 取实际发请求的 lead 侧）。 */
@@ -92,7 +94,7 @@ export function formatModelLabel(selector: string | undefined, models: ModelInfo
   if (!selector) return "";
   const parsed = parseSelector(leadSelector(selector), models);
   const name = modelName(parsed.id);
-  return parsed.level && parsed.level !== "off" ? `${name} · ${parsed.level}` : name;
+  return parsed.level ? `${name} · ${parsed.level}` : name;
 }
 
 /** 按供应商分组，组内保持 core 给出的顺序。 */
@@ -107,9 +109,9 @@ export function groupByProvider(models: ModelInfo[]): [string, ModelInfo[]][] {
   return [...groups.entries()];
 }
 
-/** 模型可选的非 off 思考等级；不支持思考时为空。 */
-export function reasoningLevels(model: ModelInfo | undefined): string[] {
-  return (model?.thinking_levels ?? []).filter((level) => level !== "off");
+/** 未提供等级时使用内置集合；显式列表即模型支持的全部等级。 */
+export function reasoningLevels(model: ModelInfo | undefined): readonly string[] {
+  return model ? (model.thinking_levels ?? BUILTIN_THINKING_LEVELS) : [];
 }
 
 export function compactTokens(value: number | undefined): string {

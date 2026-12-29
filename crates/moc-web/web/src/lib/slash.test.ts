@@ -31,6 +31,16 @@ function meta(partial: Partial<CommandMeta> & { name: string }): CommandMeta {
 }
 
 describe("slash 注册表语义", () => {
+  it("/shake media 只对当前会话发起裁剪，缺失或错误参数不执行", async () => {
+    const commands = [fromMeta(meta({ name: "shake", needsSession: true }))];
+    const call = vi.spyOn(rpc, "call").mockResolvedValue({ removed: 0 });
+    runSlash("session", "/shake", commands);
+    runSlash("session", "/shake media all", commands);
+    expect(call).not.toHaveBeenCalled();
+    runSlash("session", "/shake media", commands);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+    expect(call).toHaveBeenCalledWith("session/shake_media", { session_id: "session" });
+  });
   it("空历史与草稿显示友好提示，正常压缩和真正失败保持原反馈", async () => {
     const originalLocale = useI18n.getState().locale;
     const call = vi.spyOn(rpc, "call");

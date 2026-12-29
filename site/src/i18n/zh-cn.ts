@@ -130,7 +130,7 @@ export const zhCn: SiteDictionary = {
         title: 'OS 沙盒、Bash 护栏与 cgroup 限流解耦',
         summary:
           '提供 full / workspace / workspace-only 三档隔离与 YOLO 开关，并独立支持限制单条 Shell 命令的 CPU 核数与内存软硬顶，防编译拖死宿主机。',
-        caveat: '新会话默认 full 不隔离；原生 Windows 无 OS 沙盒，macOS 无 cgroup 限流后端；手动 ! 命令不受沙盒约束。',
+        caveat: '新会话默认使用 workspace；原生 Windows 无 OS 沙盒，macOS 无 cgroup 限流后端；手动 ! 命令不受沙盒约束。',
         docSlug: 'sandbox',
         docLabel: '沙盒与权限',
         secondarySlug: 'limits',

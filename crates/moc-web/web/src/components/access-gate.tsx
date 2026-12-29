@@ -4,11 +4,30 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
-import { type Access, clientListeners, signIn } from "@/protocol/client";
+import { isDirect, isRemote } from "@/lib/remote-entry";
+import {
+  type Access,
+  clientListeners,
+  hasLoginFragment,
+  initialAccess,
+  renewWhileActive,
+  signIn,
+} from "@/protocol/client";
+import { type ApprovalState, requestApproval } from "@/protocol/direct-login";
 import type { ConnectionStatus } from "@/protocol/rpc";
 
 export function AccessGate({ initial, children }: { initial: Access; children: ReactNode }) {
   const [access, setAccess] = useState(initial);
+
+  // 在同一页面打开登录书签只触发 hashchange，仍需立即清除地址栏中的凭据。
+  useEffect(() => {
+    if (!isRemote) return;
+    const pair = () => {
+      if (hasLoginFragment()) void initialAccess().then(setAccess);
+    };
+    window.addEventListener("hashchange", pair);
+    return () => window.removeEventListener("hashchange", pair);
+  }, []);
 
   useEffect(() => {
     if (access !== "granted") return;
@@ -24,7 +43,9 @@ export function AccessGate({ initial, children }: { initial: Access; children: R
       });
     };
     clientListeners.status.add(onStatus);
+    const stopRenewal = renewWhileActive(() => setAccess("required"));
     return () => {
+      stopRenewal?.();
       probe?.abort();
       clientListeners.status.delete(onStatus);
     };
@@ -34,6 +55,46 @@ export function AccessGate({ initial, children }: { initial: Access; children: R
   return <LoginForm access={access} onAccess={setAccess} />;
 }
 
+function DirectApproval({ auto, onAccess }: { auto: boolean; onAccess: (result: Access) => void }) {
+  const t = useT();
+  const [attempt, setAttempt] = useState(auto ? 1 : 0);
+  const [status, setStatus] = useState<ApprovalState>("waiting");
+  const [code, setCode] = useState<string>();
+  useEffect(() => {
+    if (!attempt) return;
+    return requestApproval((state, next) => {
+      if (state === "granted") onAccess("granted");
+      else {
+        setStatus(state);
+        setCode(next);
+      }
+    });
+  }, [attempt, onAccess]);
+  return (
+    <div role="status" className="mb-4 flex flex-col items-center gap-2 text-ui">
+      {code && (
+        <strong className="font-mono text-heading tabular-nums">
+          {code.slice(0, 3)} {code.slice(3)}
+        </strong>
+      )}
+      {attempt > 0 && status !== "granted" && (
+        <p className="text-muted-foreground">{t(`direct.${status}`)}</p>
+      )}
+      {(!attempt || status !== "waiting") && (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            setStatus("waiting");
+            setAttempt(attempt + 1);
+          }}
+        >
+          {t("direct.request")}
+        </Button>
+      )}
+    </div>
+  );
+}
 function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Access) => void }) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
@@ -44,12 +105,12 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const field = input.current;
-    if (!field || pending) return;
+    if ((!field && !isRemote) || pending) return;
     setPending(true);
-    const result = await signIn(field.value || undefined);
+    const result = await signIn(isDirect ? field?.value.trim() : field?.value || undefined);
     setPending(false);
     onAccess(result);
-    if (result === "invalid") field.select();
+    if (result === "invalid") field?.select();
   }
 
   return (
@@ -62,30 +123,43 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
               <MocWordmark label="moc" />
             </h1>
           </CardTitle>
-          <CardDescription id="login-prompt">{t("login.prompt")}</CardDescription>
+          <CardDescription id="login-prompt">
+            {t(isDirect ? "direct.login" : isRemote ? "remote.login" : "login.prompt")}
+          </CardDescription>
         </CardHeader>
         <CardContent>
+          {isDirect && <DirectApproval auto={access === "required"} onAccess={onAccess} />}
           <form className="flex flex-col gap-3" onSubmit={submit} aria-busy={pending}>
-            <Input
-              ref={input}
-              type="password"
-              aria-label="Token"
-              placeholder="Token"
-              aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
-              aria-invalid={invalid}
-              autoComplete="off"
-              autoFocus
-              required={access !== "unavailable"}
-              readOnly={pending}
-              onChange={() => error && onAccess("required")}
-            />
+            {(!isRemote || isDirect) && (
+              <Input
+                ref={input}
+                type="password"
+                aria-label={isDirect ? "Direct Token" : "Token"}
+                placeholder={isDirect ? "Direct Token" : "Token"}
+                aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
+                aria-invalid={invalid}
+                autoComplete="off"
+                autoFocus={!isDirect}
+                required={isDirect || access !== "unavailable"}
+                readOnly={pending}
+                onChange={() => error && onAccess("required")}
+              />
+            )}
             {error && (
               <p id="login-error" role="alert" className="text-ui text-destructive">
-                {t(invalid ? "login.invalid" : "login.unavailable")}
+                {t(
+                  invalid
+                    ? isRemote && !isDirect
+                      ? "remote.expired"
+                      : "login.invalid"
+                    : "login.unavailable",
+                )}
               </p>
             )}
             <Button type="submit" disabled={pending}>
-              {t(pending ? "login.pending" : "login.submit")}
+              {t(
+                pending ? "login.pending" : isRemote && !isDirect ? "remote.retry" : "login.submit",
+              )}
             </Button>
           </form>
         </CardContent>

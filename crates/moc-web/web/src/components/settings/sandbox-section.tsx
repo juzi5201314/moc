@@ -36,6 +36,8 @@ const POLICY_KEYS = new Set([
   "on_denied",
   "allow_unsandboxed",
   "overlay_home",
+  "share_host_tmp",
+  "share_tool_paths",
 ]);
 
 const ADVANCED_PATH_KEYS = new Set([
@@ -375,6 +377,38 @@ function RuleManagerCard({
   );
 }
 
+function ReadOnlyFolders({ doc, field }: { doc: SettingsDocument; field: ConfigField }) {
+  const t = useT();
+  const { explicit, fallback } = fieldValues(doc, field.path);
+  const entries = explicit ?? fallback;
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-1.5">
+      <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{field.label}</h3>
+      <p className="break-words px-0.5 text-xs text-muted-foreground">{field.description}</p>
+      <Card>
+        {entries.map((entry) => (
+          <div key={entry.path} className="flex items-center gap-2 px-3 py-2">
+            <code className="min-w-0 flex-1 break-all text-mono">{entry.resolved}</code>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`${t("sb.revoke_read")} ${entry.path}`}
+              onClick={() =>
+                void writeField(
+                  field.path,
+                  entries.filter((item) => item !== entry),
+                )
+              }
+            >
+              <XIcon />
+            </Button>
+          </div>
+        ))}
+      </Card>
+    </section>
+  );
+}
 export function SandboxSection({
   doc,
   fields,
@@ -394,6 +428,7 @@ export function SandboxSection({
     !onlyMatched || fields.some((f) => f.path[0] === "sandbox" && f.path[1] === "allowed_dirs");
   const showCommands =
     !onlyMatched || fields.some((f) => f.path[0] === "sandbox" && f.path[1] === "allowed_commands");
+  const reads = fields.find((f) => f.path[1] === "allowed_read_dirs");
 
   const policyFields = useMemo(
     () => fields.filter((f) => POLICY_KEYS.has(f.path[1] ?? "")),
@@ -423,6 +458,7 @@ export function SandboxSection({
         />
       )}
 
+      {reads && <ReadOnlyFolders doc={doc} field={reads} />}
       {showCommands && (
         <RuleManagerCard domain="command" fieldPath={["sandbox", "allowed_commands"]} doc={doc} />
       )}

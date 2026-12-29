@@ -6,6 +6,7 @@
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
+import { randomId } from "@/lib/random-id";
 import { dropSessionRefInspect } from "@/lib/ref-inspect";
 import { routeOf } from "@/lib/route";
 import { setAlertOpenSessionHandler } from "@/lib/session-notify";
@@ -16,8 +17,8 @@ import {
   hydrateLastOutcome,
   hydrateLiveOperation,
   invalidateActiveToolIndex,
+  isCompacting,
   joinHistoryPages,
-  mergeLocalNotes,
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
@@ -26,6 +27,7 @@ import {
   syncJobsSnapshot,
   type ToolBlock,
 } from "@/lib/transcript-model";
+import { archiveNotes, findNote, restoreNotes } from "@/lib/transcript-notes";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import {
@@ -49,6 +51,7 @@ import type {
   SessionLoadResult,
   SessionPermission,
   SessionSetModelResult,
+  SessionShakeMediaResult,
   SessionSnapshot,
   SkillsCompactAction,
   SkillsCompactResult,
@@ -57,11 +60,14 @@ import type {
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
+import { askCloseSessionFiles, dropSessionFiles, saveSessionFiles } from "./files";
 import { readHistoryView } from "./history-view";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
+import { invalidatePermissions, permissionOptions, requireAvailable } from "./permissions";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
+import { attachQueue } from "./queue";
 import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
 import { advanceStatusEpoch, type DraftSession, useSessions } from "./sessions";
@@ -152,6 +158,8 @@ function evictStaleTranscripts(keepSessionId: string): void {
 /** 已在加载/重同步中的会话：防止重复点击并发两次 attach。 */
 const opening = new Map<string, { signal: AbortSignal; task: Promise<void> }>();
 const closing = new Map<string, Promise<void>>();
+/** 仅由审查进度临时打开的只读会话，正文和面板共用一份订阅。 */
+const reviewObservers = new Map<string, number>();
 /** 最近发起的 skills/compact note 索引：`operation_id -> { sessionId, noteId }`。 */
 const skillsNoteByOp = new Map<string, { sessionId: string; noteId: string }>();
 let pendingLocalSkillsNote: { sessionId: string; noteId: string } | null = null;
@@ -175,8 +183,17 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** 后台会话无需前端在线，Core 仍负责派发已确认队列。 */
+export function detachInactiveSession(sessionId: string): void {
+  if (useTabs.getState().active === sessionId) return;
+  if (useComposer.getState().pending[sessionId]?.some((item) => item.kind === "steer")) return;
+  const view = useTranscript.getState().bySession[sessionId];
+  if (view && !view.info.parent_session_id) detachSession(sessionId);
+}
+
 /** 打开会话：加入标签并 attach；已有效订阅且未失步的只切换。若此前有未提交的空白新会话，自动丢弃。 */
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
+  reviewObservers.delete(sessionId);
   if (sessionId !== "draft-session") {
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop("draft-session");
@@ -193,17 +210,8 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
   ) {
     useSessionMeta.getState().markRead(sessionId);
   }
-  // 切换主视图会话时仅对旧的非活跃主会话 detach，绝不 unload 或中断其后台操作。
-  if (
-    activate &&
-    previousActive &&
-    previousActive !== sessionId &&
-    previousActive !== "draft-session"
-  ) {
-    const prevView = useTranscript.getState().bySession[previousActive];
-    if (prevView && !prevView.info.parent_session_id) {
-      detachSession(previousActive);
-    }
+  if (activate && previousActive && previousActive !== "draft-session") {
+    detachInactiveSession(previousActive);
   }
   touchCachedSession(sessionId);
   if (activate && sessionId !== "draft-session") {
@@ -246,6 +254,37 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
 
 /** 仅按只读 `observe` 模式 attach 会话（不切换主舞台标签，供侧栏子代理标签使用）。 */
 export function loadReadOnlySession(sessionId: string): Promise<void> {
+  // 用户打开子代理后，订阅不再随审查进度行卸载。
+  reviewObservers.delete(sessionId);
+  return attachReadOnlySession(sessionId);
+}
+
+export function watchReviewAgent(sessionId: string) {
+  const count = reviewObservers.get(sessionId);
+  if (count === undefined && getSubscription(sessionId)) return;
+  reviewObservers.set(sessionId, (count ?? 0) + 1);
+  if (!count) void attachReadOnlySession(sessionId).catch(() => undefined);
+  return () => {
+    void releaseReviewAgent(sessionId);
+  };
+}
+
+async function releaseReviewAgent(sessionId: string) {
+  // 包括审查者收尾触发的重同步，避免迟到的快照重新挂上已结束的审查。
+  await opening.get(sessionId)?.task.catch(() => undefined);
+  const count = reviewObservers.get(sessionId);
+  if (!count) return;
+  if (count > 1) {
+    reviewObservers.set(sessionId, count - 1);
+    return;
+  }
+  reviewObservers.delete(sessionId);
+  detachSession(sessionId);
+  dropAuxiliarySessionStores(sessionId);
+  useTranscript.getState().drop(sessionId);
+}
+
+function attachReadOnlySession(sessionId: string): Promise<void> {
   const sub = getSubscription(sessionId);
   if (
     useTranscript.getState().bySession[sessionId] &&
@@ -317,7 +356,7 @@ function historyCursor(page: SessionLoadPageResult): string | undefined {
 
 function historyWindow(page: SessionLoadPageResult) {
   const count = page.chat?.earlier_turns;
-  const beforeId = historyCursor(page);
+  const beforeId = page.partial_user?.id ?? historyCursor(page);
   if (!count || !beforeId) return undefined;
   const outline = page.chat?.earlier_outline;
   return outline?.length ? { beforeId, count, outline } : { beforeId, count };
@@ -360,16 +399,18 @@ function applySnapshotToStores(
       view.historySnapshot = historySnapshot;
       view.loadingOlder = false;
       if (!keepHistory) {
+        const partial = page.partial_user;
+        view.partialUserId = partial?.id;
         view.blocks = entriesToBlocks(
-          page.entries,
+          partial ? [partial, ...page.entries] : page.entries,
           page.child_calls ?? [],
           "p0-",
           page.chat ?? undefined,
         );
-        view.diffs = historyDiffs(view.blocks);
+        view.diffs = historyDiffs(view.blocks, page.chat?.earlier_changes);
         view.olderFailed = false;
         view.historyWindow = historyWindow(page);
-        view.hasMore = page.has_more && !view.historyWindow;
+        view.hasMore = page.has_more && (!!partial || !view.historyWindow);
         view.beforeEntryId = first;
       }
       view.todos = page.todos ?? [];
@@ -377,6 +418,7 @@ function applySnapshotToStores(
       view.goal = page.goal ?? null;
     }
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
+    view.planSubmitted = Boolean(snapshot.session.pending_plans && !snapshot.active_operation);
     view.planReviews = snapshot.plan_reviews ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
@@ -389,11 +431,14 @@ function applySnapshotToStores(
     view.agents = nextAgents;
     setRecoverableWork(view, snapshot.active_operation ? null : (snapshot.recoverable ?? null));
     hydrateLiveOperation(view, snapshot.active_operation);
+    view.mainOperationId =
+      snapshot.main_operation_id ?? snapshot.active_operation?.operation_id ?? null;
+    view.submittingEntryId = snapshot.queue?.submitting_entry_id;
     if (!snapshot.active_operation) {
       hydrateLastOutcome(view, snapshot.last_outcome);
     }
     if (previous) {
-      view.blocks = mergeLocalNotes(previous, view.blocks);
+      restoreNotes(view, previous);
       invalidateActiveToolIndex(view);
       staleRows = reusedBlockIds(previous, view.blocks);
     }
@@ -427,19 +472,8 @@ function applySnapshotToStores(
     return { activity: rest };
   });
 
-  useUi.setState((state) => {
-    const compacting =
-      snapshot.active_operation?.kind === "compact" ||
-      Boolean(snapshot.active_operation?.compacting);
-    if (compacting) {
-      return { compactingSessions: { ...state.compactingSessions, [sessionId]: true } };
-    }
-    if (!state.compactingSessions[sessionId]) return state;
-    const { [sessionId]: _, ...rest } = state.compactingSessions;
-    return { compactingSessions: rest };
-  });
-
   hydratePendingInteractions(sessionId, snapshot.pending_interactions ?? []);
+  attachQueue(sessionId, snapshot.read_only ? null : snapshot.queue);
   useBtw.getState().hydrate(sessionId, snapshot.btw_turns ?? []);
   if (snapshot.skills_compact) {
     applySkillsSnapshot(snapshot.skills_compact);
@@ -637,7 +671,7 @@ export async function loadOlder(sessionId: string, stillNearTop?: () => boolean)
   if (!signal || !view?.hasMore || view.loadingOlder || !view.beforeEntryId) return;
   const { beforeEntryId, historySnapshot } = view;
   const head = view.blocks[0]?.kind;
-  const partial = head !== "user" && head !== "bash";
+  const partial = !!view.partialUserId || (head !== "user" && head !== "bash");
   const mutate = useTranscript.getState().mutate;
   mutate(sessionId, (draft) => {
     draft.loadingOlder = true;
@@ -710,17 +744,32 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
     draft.olderFailed = failed;
     if (!oldest) return;
     // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
-    const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
-    draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
-    invalidateActiveToolIndex(draft);
-    const olderDiffs = historyDiffs(older);
-    if (olderDiffs.length) {
-      const ids = new Set(olderDiffs.map((record) => record.toolCallId));
-      draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
+    const { blocks, diffs, jobs, partialUserId } = useTranscript.getState().bySession[sessionId];
+    const cursor = historyCursor(oldest);
+    // 首屏已索引全部改动。补读只补正文，保留提问的块 ID、历史窗口和实时追加的改动。
+    if (partialUserId) {
+      const start =
+        blocks.findIndex((block) => block.kind === "user" && block.entryId === partialUserId) + 1;
+      const complete = cursor === partialUserId;
+      if (complete) older.shift();
+      const body = joinHistoryPages(older, blocks.slice(start), Object.values(jobs));
+      draft.blocks = blocks.slice(0, start).concat(body);
+      draft.hasMore = !complete;
+      if (complete) draft.partialUserId = undefined;
+    } else {
+      draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
+      // 无轮次索引的记录仍按条目续读，跨页工具结果可能已在首屏出现。
+      const changes = historyDiffs(older);
+      if (changes.length) {
+        const known = new Set(diffs.map((record) => record.toolCallId));
+        const missing = changes.filter((record) => !known.has(record.toolCallId));
+        if (missing.length) draft.diffs = missing.concat(diffs);
+      }
+      draft.historyWindow = historyWindow(oldest);
+      draft.hasMore = oldest.has_more && !draft.historyWindow;
     }
-    draft.historyWindow = historyWindow(oldest);
-    draft.hasMore = oldest.has_more && !draft.historyWindow;
-    draft.beforeEntryId = historyCursor(oldest);
+    invalidateActiveToolIndex(draft);
+    draft.beforeEntryId = cursor;
   });
 }
 
@@ -761,11 +810,12 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
           (block) => block.kind === "user" && block.entryId === history.beforeId,
         );
         if (boundary > 0) {
-          const notes = view.blocks.slice(0, boundary).filter((block) => block.kind === "note");
+          const notes = archiveNotes(view, view.blocks.slice(0, boundary));
           view.blocks.splice(0, boundary, ...notes);
           invalidateActiveToolIndex(view);
           view.historyWindow = { ...history, previousId: view.historyWindow?.beforeId };
           view.beforeEntryId = history.beforeId;
+          view.partialUserId = undefined;
           view.hasMore = false;
           view.historySnapshot = undefined;
         }
@@ -821,7 +871,14 @@ function waitForIdle(sessionId: string): Promise<void> {
  * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw → 等收尾 → `session/unload`。
  * 只读观察者仅 `session/detach` 释放本地订阅。
  */
-export function closeSession(sessionId: string): Promise<void> {
+export function closeSession(sessionId: string, edits?: "save" | "discard"): Promise<void> {
+  if (edits === "save") {
+    return saveSessionFiles(sessionId).then((saved) => {
+      // 保存期间可能又有修改，重新经过关闭检查。
+      if (saved) return closeSession(sessionId);
+    });
+  }
+  if (edits !== "discard" && askCloseSessionFiles(sessionId)) return Promise.resolve();
   useTabs.getState().close(sessionId);
   cancelViewReads(sessionId);
   const pending = closing.get(sessionId);
@@ -835,6 +892,7 @@ async function finishClose(sessionId: string): Promise<void> {
   const loading = opening.get(sessionId);
   if (loading) await loading.task.catch(() => undefined);
   if (sessionId === "draft-session") {
+    dropSessionFiles(sessionId);
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop(sessionId);
     return;
@@ -873,6 +931,8 @@ export async function releaseSession(sessionId: string): Promise<void> {
 }
 
 export type NewSessionOptions = {
+  permission: SessionPermission;
+  policyVersion: string;
   cwd?: string;
   model?: string;
   engine?: SessionEngine;
@@ -881,19 +941,41 @@ export type NewSessionOptions = {
   fast?: boolean;
 };
 
-export async function newSession(options: NewSessionOptions = {}): Promise<SessionInfo> {
-  const info = await rpc.call<SessionInfo>("session/new", {
-    cwd: options.cwd,
-    model: options.model,
-    engine: options.engine ?? "standard",
-    plan_active: options.plan ?? false,
-    ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
-    fast_mode: options.fast ?? false,
-  });
+export async function newSession(
+  options: NewSessionOptions,
+  draft?: DraftSession,
+): Promise<SessionInfo> {
+  if (!options.policyVersion) throw new Error(t("perm.refresh"));
+  const info = await rpc
+    .call<SessionInfo>("session/new", {
+      permission: options.permission,
+      policy_version: options.policyVersion,
+      cwd: options.cwd,
+      model: options.model,
+      engine: options.engine ?? "standard",
+      plan_active: options.plan ?? false,
+      ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
+      fast_mode: options.fast ?? false,
+    })
+    .catch((error: unknown) => {
+      invalidatePermissions();
+      throw error;
+    });
+  if (
+    info.permission !== options.permission ||
+    (draft && useSessions.getState().draftSession !== draft)
+  ) {
+    invalidatePermissions();
+    throw new Error(t("perm.refresh"));
+  }
   // session/new 已取写租约；立即建立 `session/attach` 订阅，保证首条消息绝不丢事件。
   useSessions.getState().upsert(info);
   const store = useTranscript.getState();
   store.ensureView(info);
+  if (draft) {
+    const entering = store.bySession["draft-session"]?.enteringPlan;
+    if (entering !== undefined) setEnteringPlan(info.id, entering);
+  }
   useTabs.getState().add(info.id);
   const signal = startViewReads(info.id);
   beginAttach(info.id, "control");
@@ -937,7 +1019,7 @@ export function createQuickSession(
       ? useTranscript.getState().bySession[activeId]?.info
       : undefined;
   const { list } = useSessions.getState();
-  const { workspaces, permission } = usePrefs.getState();
+  const { workspaces } = usePrefs.getState();
   const config = useConnection.getState().config;
   const cwd =
     targetCwd ??
@@ -963,7 +1045,6 @@ export function createQuickSession(
     grill: "off",
     fast_mode: fast,
     engine_locked: false,
-    permission,
     created_at_ms: now,
     updated_at_ms: now,
   };
@@ -975,7 +1056,6 @@ export function createQuickSession(
     plan: false,
     grill: "off",
     fast,
-    permission,
   });
   useTranscript.getState().drop(draftInfo.id);
   useTranscript.getState().ensureView(draftInfo);
@@ -1009,9 +1089,11 @@ function applyInfo(info: SessionInfo): void {
   });
 }
 
-/** 欢迎页切换工作目录：只改草稿的 cwd，保留已选的模型、权限与输入，并预热新目录的 MCP 状态。 */
+/** 欢迎页切换工作目录：保留模型与输入，重新查询权限，并预热新目录的 MCP 状态。 */
 export function setDraftCwd(cwd: string): void {
-  patchDraft({ cwd }, { cwd });
+  if (useSessions.getState().draftSession?.cwd === cwd) return;
+  patchDraft({ cwd, permission: undefined }, { cwd, permission: undefined });
+  invalidatePermissions();
   if (cwd) {
     void useMcp
       .getState()
@@ -1020,16 +1102,38 @@ export function setDraftCwd(cwd: string): void {
   }
 }
 
-/** 切换 plan 叠加态：草稿会话只改本地标记，真实会话走 `session/plan_mode`。 */
-export async function togglePlanMode(sessionId: string, active: boolean): Promise<void> {
+/** 等待内核确认进 Plan 时保留选择器；失败则回到原来的会话状态。 */
+export function setEnteringPlan(sessionId: string, grill?: GrillIntensity): void {
+  useTranscript.getState().mutate(sessionId, (view) => {
+    view.enteringPlan = grill;
+  });
+}
+
+/** 草稿只改本地标记；带预选强度的 `/plan` 通过一次 RPC 同时进入并设档。 */
+export async function togglePlanMode(
+  sessionId: string,
+  active: boolean,
+  selectedGrill?: GrillIntensity,
+): Promise<void> {
+  const grill = active
+    ? (selectedGrill ?? useComposer.getState().drafts[sessionId]?.planGrill ?? "off")
+    : "off";
   if (sessionId === "draft-session") {
-    patchDraft(
-      active ? { plan: true } : { plan: false, grill: "off" },
-      active ? { plan_active: true } : { plan_active: false, grill: "off" },
-    );
+    patchDraft({ plan: active, grill }, { plan_active: active, grill });
     return;
   }
-  applyInfo(await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }));
+  if (active) setEnteringPlan(sessionId, grill);
+  try {
+    if (active && grill !== "off") {
+      await setSessionGrill(sessionId, grill, true);
+    } else {
+      applyInfo(
+        await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }),
+      );
+    }
+  } finally {
+    if (active) setEnteringPlan(sessionId);
+  }
 }
 
 /** 切换 Plan 模式下的 Grill 访谈强度（运行中与待答提问期间均可无锁热切；`enterPlan=true` 时由内核单次原子切入 Plan 并设强度）。 */
@@ -1084,22 +1188,30 @@ export async function setSessionPermission(
   permission: SessionPermission,
   clearGrants = false,
 ): Promise<void> {
+  const draft = sessionId === "draft-session" ? useSessions.getState().draftSession : null;
+  const options = await permissionOptions(sessionId, draft?.cwd);
+  requireAvailable(options, permission);
   if (sessionId === "draft-session") {
-    patchDraft({ permission, permissionTouched: true }, { permission });
-    if (usePrefs.getState().permission !== permission) {
-      usePrefs.getState().set({ permission });
-    }
+    if (!draft || draft !== useSessions.getState().draftSession) throw new Error(t("perm.refresh"));
+    patchDraft({ permission }, { permission });
     return;
   }
-  const info = await rpc.call<SessionInfo>("session/set_permission", {
-    session_id: sessionId,
-    permission,
-    clear_grants: clearGrants,
-  });
-  applyInfo(info);
-  if (!clearGrants && usePrefs.getState().permission !== info.permission) {
-    usePrefs.getState().set({ permission: info.permission });
+  const info = await rpc
+    .call<SessionInfo>("session/set_permission", {
+      session_id: sessionId,
+      permission,
+      clear_grants: clearGrants,
+      policy_version: options.version,
+    })
+    .catch((error: unknown) => {
+      invalidatePermissions();
+      throw error;
+    });
+  if (info.permission !== permission) {
+    invalidatePermissions();
+    throw new Error(t("perm.refresh"));
   }
+  applyInfo(info);
 }
 
 /** 切换模型（selector 可带 `:level`）；返回 core 的容量检查结果供调用方提示。 */
@@ -1148,7 +1260,6 @@ export async function compactSession(sessionId: string, model?: string): Promise
   useUi.setState((state) => ({
     compactingSessions: { ...state.compactingSessions, [sessionId]: true },
   }));
-  let disconnected = false;
   try {
     const result = await rpc.call<CompactResult>("session/compact", {
       session_id: sessionId,
@@ -1156,25 +1267,30 @@ export async function compactSession(sessionId: string, model?: string): Promise
     });
     void refreshSideData(sessionId);
     return result;
-  } catch (error) {
-    if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
-      disconnected = true;
-    }
-    throw error;
   } finally {
-    if (!disconnected) {
-      useUi.setState((state) => {
-        if (!state.compactingSessions[sessionId]) return state;
-        const { [sessionId]: _, ...rest } = state.compactingSessions;
-        return { compactingSessions: rest };
-      });
-    }
+    useUi.setState((state) => {
+      const { [sessionId]: _, ...rest } = state.compactingSessions;
+      return { compactingSessions: rest };
+    });
   }
+}
+
+export async function shakeMedia(sessionId: string): Promise<void> {
+  const result = await rpc.call<SessionShakeMediaResult>("session/shake_media", {
+    session_id: sessionId,
+  });
+  if (result.removed === 0) {
+    toast(t("slash.shake_empty"));
+    return;
+  }
+  void refreshSideData(sessionId);
+  toast.success(t("slash.shake_removed", { count: result.removed }));
 }
 
 /** 发起手动压缩并统一反馈结果（`/compact` 与上下文浮层共用）。 */
 export async function triggerSessionCompact(sessionId: string, model?: string): Promise<void> {
-  if (useUi.getState().compactingSessions[sessionId]) return;
+  const view = useTranscript.getState().bySession[sessionId];
+  if (useUi.getState().compactingSessions[sessionId] || isCompacting(view)) return;
   try {
     const result = await compactSession(sessionId, model);
     if (result.method === "noop") {
@@ -1297,8 +1413,8 @@ export function applySkillsSnapshot(snapshot: SkillsCompactSnapshot): void {
   const store = useTranscript.getState();
   if (store.bySession[noteSession]) {
     store.mutate(noteSession, (view) => {
-      const block = view.blocks.find((item) => item.id === noteId);
-      if (block?.kind === "note") {
+      const block = findNote(view, noteId);
+      if (block) {
         block.text = text;
         block.tone = tone;
         block.loading = loading;
@@ -1338,7 +1454,7 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   }
   const draft = sessionId === "draft-session" ? useSessions.getState().draftSession : null;
   useUi.getState().set({ skillsWorking: sessionId });
-  const noteId = `skills-${crypto.randomUUID()}`;
+  const noteId = `skills-${randomId()}`;
   const isClean = action === "cleanup" || action === "clear";
   const initialText = isClean ? t("skills.cleaning") : t("skills.preparing");
   pendingLocalSkillsNote = { sessionId, noteId };
@@ -1365,8 +1481,8 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
     data: SkillsCompactNoteData;
   }) => {
     store.mutate(sessionId, (view) => {
-      const block = view.blocks.find((item) => item.id === noteId);
-      if (block?.kind === "note") {
+      const block = findNote(view, noteId);
+      if (block) {
         block.text = patch.text;
         if (patch.tone) block.tone = patch.tone;
         if (patch.loading !== undefined) block.loading = patch.loading;
@@ -1615,25 +1731,9 @@ useConnection.subscribe((state, previous) => {
   }
 });
 
-usePrefs.subscribe((state, previous) => {
-  if (state.permission === previous.permission) return;
-  const draft = useSessions.getState().draftSession;
-  if (draft && !draft.permissionTouched) {
-    patchDraft({ permission: state.permission }, { permission: state.permission });
-  }
-});
-
-// 另一端卸载或删除会话时同步清理本地控制态并刷新列表。
-subscribeSessionUpdate(({ session_id: sessionId, update }) => {
+// 另一端卸载或删除会话时刷新列表。
+subscribeSessionUpdate(({ update }) => {
   if (update.type !== "session_unloaded") return;
-  useTranscript.getState().mutate(sessionId, (view) => {
-    view.readOnly = true;
-    view.holder = null;
-    view.running = false;
-    view.live = null;
-    view.activeOperationId = null;
-    view.activeOperationKind = null;
-  });
   void useSessions
     .getState()
     .refresh()
@@ -1663,12 +1763,14 @@ clientListeners.ready.add(() => {
     if (active && active !== "draft-session") {
       toResync.add(active);
     }
-    // 保留重连前仍在打开的只读子代理订阅（例如主舞台聚焦或侧栏子代理标签）。
-    for (const sub of activeSubscriptions()) {
-      if (sub.sessionId !== "draft-session" && sub.mode === "observe") {
-        if (useTranscript.getState().bySession[sub.sessionId]) {
-          toResync.add(sub.sessionId);
-        }
+    // 恢复只读观察与需接收当轮回执的 Steer。
+    for (const { sessionId, mode } of activeSubscriptions()) {
+      if (sessionId === "draft-session" || !useTranscript.getState().bySession[sessionId]) continue;
+      if (
+        mode === "observe" ||
+        useComposer.getState().pending[sessionId]?.some((item) => item.kind === "steer")
+      ) {
+        toResync.add(sessionId);
       }
     }
     for (const stack of Object.values(useUi.getState().focusedAgents)) {

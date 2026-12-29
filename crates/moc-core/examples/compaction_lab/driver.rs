@@ -176,6 +176,7 @@ impl Session<'_> {
                 message,
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -187,6 +188,7 @@ impl Session<'_> {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             };
             file.append(&entry, None).await?;

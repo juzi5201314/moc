@@ -23,13 +23,12 @@ use super::warnings::{discard_preview, emit_fatal, emit_request_retry};
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
-use crate::service::{CallOutcome, CoreInner};
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
+use crate::service::{CallOutcome, CoreInner};
 use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
-use crate::system_prompt::build;
 use crate::system_prompt::reminder;
 use crate::tools::ToolCtx;
 use moc_i18n::t;
@@ -50,797 +49,896 @@ pub(super) fn run_prompt_locked<'a>(
     run: PromptRun,
 ) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
     Box::pin(async move {
-    let input::Prepared {
-        state_snapshot,
-        project,
-        model,
-        mut replay_calls,
-        user_message,
-        user_entry_id,
-        plugins,
-        engine,
-        mode,
-        permission,
-        mut plugin_context,
-        agent_meta,
-        goal_meta,
-        swarm_wake,
-        source,
-        images,
-        first_prompt,
-        prepared_sidekick,
-        abandoned_ptc_journals,
-    } = input::prepare(&inner, op, &mut params, &record, &run).await?;
-    let project_config = Arc::clone(&project.config);
-    let runtime = inner.runtime(&params.session_id).await;
-    let guard = runtime
-        .guard
-        .lock()
-        .clone()
-        .expect("运行中的提示一定持有共享预算");
-    let mut tool_cycles = ToolCycles::default();
-    let mut state = record.state.lock().await;
-    if !matches!(
-        run,
-        PromptRun::Normal
-            | PromptRun::AgentUserWake
-            | PromptRun::Swarm
-            | PromptRun::SwarmWake(Some(_))
-    ) {
-        // 重试与后台唤醒不落库用户/唤醒消息，`prompt_sequence` 不会随 append 自增；
-        // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
-        // transcript 推导、不写入磁盘，协议层也不解释它，重启后重新计数即可）。
-        state.prompt_sequence = state.prompt_sequence.saturating_add(1);
-    }
-    let prompt_id = crate::ids::prompt_id(state.prompt_sequence);
-    let clm_active = engine == moc_protocol::methods::SessionEngine::ClmExperimental;
-    let cwd = std::path::PathBuf::from(&state.session.cwd);
-    drop(state);
-    if clm_active {
-        let current = record.state.lock().await.clone();
-        if current.clm_context.is_none() {
-            let initial = model_messages(&current, None, Some(&model));
-            crate::tools::clm::ensure_context(
-                &inner.sessions,
-                &params.session_id,
-                &current,
-                &initial,
-            )
-            .await?;
-        } else if let Some(user_message) = &user_message {
-            let clm_message = match &swarm_wake {
-                Some(meta) => Message::custom(meta.context_text(&user_message.text())),
-                None => user_message.clone(),
-            };
-            crate::tools::clm::append_message(
-                &inner.sessions,
-                &record.state,
-                &params.session_id,
-                &clm_message,
-            )
-            .await?;
-        }
-    }
-
-    // 重试与后台唤醒没有新的用户正文：`beforePrompt` 仍触发，但 `text` 为空、`images` 为 0。
-    let prompt_text = user_message.as_ref().map(Message::text).unwrap_or_default();
-    crate::service::plugin_events::before_prompt(
-        &plugins,
-        &plugin_context,
-        crate::service::plugin_events::prompt_started_payload(
-            &prompt_id,
-            first_prompt,
-            &model.selector,
-            &plugin_context.mode,
+        let input::Prepared {
+            state_snapshot,
+            project,
+            model,
+            mut replay_calls,
+            user_message,
+            user_entry_id,
+            plugins,
+            engine,
+            mode,
             permission,
+            mut plugin_context,
+            agent_meta,
+            goal_meta,
+            swarm_wake,
             source,
-            &prompt_text,
             images,
-        ),
-    )
-    .await;
-    op.emit(SessionUpdate::PromptStarted {
-        prompt_id: prompt_id.clone(),
-        model: model.selector.clone(),
-        at_ms: now_ms(),
-        user_entry_id,
-    });
-    let codex = super::persistent::CodexTurn::new(&model);
-    let responses_turn = runtime.responses.turn(&params.session_id, &prompt_id);
-    if let Some(turn) = codex {
-        op.emit(SessionUpdate::PersistentDeadline {
-            prompt_id: prompt_id.clone(),
-            deadline: turn.deadline(),
-            local: true,
-        });
-    }
+            first_prompt,
+            prepared_sidekick,
+            abandoned_ptc_journals,
+        } = input::prepare(&inner, op, &mut params, &record, &run).await?;
+        let project_config = Arc::clone(&project.config);
+        let runtime = inner.runtime(&params.session_id).await;
+        let guard = runtime
+            .guard
+            .lock()
+            .clone()
+            .expect("运行中的提示一定持有共享预算");
+        let mut tool_cycles = ToolCycles::default();
+        let mut state = record.state.lock().await;
+        if !matches!(
+            run,
+            PromptRun::Normal
+                | PromptRun::AgentUserWake
+                | PromptRun::Swarm
+                | PromptRun::SwarmWake(Some(_))
+        ) {
+            // 重试与后台唤醒不落库用户/唤醒消息，`prompt_sequence` 不会随 append 自增；
+            // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
+            // transcript 推导、不写入磁盘，协议层也不解释它，重启后重新计数即可）。
+            state.prompt_sequence = state.prompt_sequence.saturating_add(1);
+        }
+        let prompt_id = crate::ids::prompt_id(state.prompt_sequence);
+        let clm_active = engine == moc_protocol::methods::SessionEngine::ClmExperimental;
+        let cwd = std::path::PathBuf::from(&state.session.cwd);
+        drop(state);
+        if clm_active {
+            let current = record.state.lock().await.clone();
+            if current.clm_context.is_none() {
+                let initial = model_messages(&current, None, Some(&model));
+                crate::tools::clm::ensure_context(
+                    &inner.sessions,
+                    &params.session_id,
+                    &current,
+                    &initial,
+                )
+                .await?;
+            } else if let Some(user_message) = &user_message {
+                let clm_message = match &swarm_wake {
+                    Some(meta) => Message::custom(meta.context_text(&user_message.text())),
+                    None => user_message.clone(),
+                };
+                crate::tools::clm::append_message(
+                    &inner.sessions,
+                    &record.state,
+                    &params.session_id,
+                    &clm_message,
+                )
+                .await?;
+            }
+        }
 
-    // 提示前给仍在首次握手的 MCP 极短宽限窗口，快服务首轮即可用，慢/卡死服务不阻塞任何模式（Standard/PTC/CLM）的提示。
-    const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
-    let cancel = op.cancel.clone();
-    // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
-    let reviewing = params.session_id.starts_with(crate::ids::REVIEW_PREFIX);
-    let mut mcp = if reviewing {
-        moc_mcp::McpManager::new(Vec::new(), cancel.child_token())
-    } else {
-        inner.prompt_mcp(&project).await?
-    };
-    mcp.start().await;
-    let connecting = mcp.connecting();
-    let notified_mcp = !connecting.is_empty();
-    if notified_mcp {
-        op.emit(SessionUpdate::McpConnecting {
-            prompt_id: prompt_id.clone(),
-            servers: connecting,
-        });
-    }
-    mcp.wait_ready_within(&cancel, MCP_PROMPT_GRACE)
-        .await
-        .map_err(|_| crate::CoreError::Cancelled)?;
-    if notified_mcp {
-        // 宽限等待已结束：后续可能进入工具重放、自动压缩或请求重试，不能等 GenerationStarted 再清。
-        op.emit(SessionUpdate::McpConnecting {
-            prompt_id: prompt_id.clone(),
-            servers: Vec::new(),
-        });
-    }
-    let mcp_snapshot = mcp.snapshot().await;
-    // 加载期失败的插件只有在宿主建好后才有通知：先把积压送达模型与前端。
-    flush_plugin_notices(&plugins, &record.state, &inner, &params.session_id).await;
-    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
-    if let Some(turn) = codex {
-        turn.register(&mut plugin_tools);
-    }
-    let subagent = state_snapshot.session.is_subagent();
-    let partner = crate::agents::roles::is_sidekick(state_snapshot.session.agent_preset.as_deref());
-    let grants_owner = if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
-        inner.runtime(parent).await
-    } else {
-        Arc::clone(&runtime)
-    };
-    let effective_caps = inner
-        .effective_session_capabilities(&params.session_id, &op.capabilities)
+        // 重试与后台唤醒没有新的用户正文：`beforePrompt` 仍触发，但 `text` 为空、`images` 为 0。
+        let prompt_text = user_message.as_ref().map(Message::text).unwrap_or_default();
+        crate::service::plugin_events::before_prompt(
+            &plugins,
+            &plugin_context,
+            crate::service::plugin_events::prompt_started_payload(
+                &prompt_id,
+                first_prompt,
+                &model.selector,
+                &plugin_context.mode,
+                permission,
+                source,
+                &prompt_text,
+                images,
+            ),
+        )
         .await;
-    let mut skill_flags = inner.builtin_skill_flags_for_caps(&effective_caps, subagent);
-    skill_flags.swarm = state_snapshot.swarm;
-    let tool_scope = crate::tools::ToolScope::for_metadata(
-        &state_snapshot,
-        &project_config,
-        crate::agents::roles::descriptions_for(
+        op.emit(SessionUpdate::PromptStarted {
+            prompt_id: prompt_id.clone(),
+            model: model.selector.clone(),
+            at_ms: now_ms(),
+            user_entry_id,
+        });
+        let codex = super::persistent::CodexTurn::new(&model);
+        let responses_turn = runtime.responses.turn(&params.session_id, &prompt_id);
+        if let Some(turn) = codex {
+            op.emit(SessionUpdate::PersistentDeadline {
+                prompt_id: prompt_id.clone(),
+                deadline: turn.deadline(),
+                local: true,
+            });
+        }
+
+        // 提示前给仍在首次握手的 MCP 极短宽限窗口，快服务首轮即可用，慢/卡死服务不阻塞任何模式（Standard/PTC/CLM）的提示。
+        const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+        let cancel = op.cancel.clone();
+        // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
+        let reviewing = params.session_id.starts_with(crate::ids::REVIEW_PREFIX);
+        let legacy_reviewer = reviewing && !state_snapshot.evidence_reviewer;
+        let mut mcp = if legacy_reviewer {
+            moc_mcp::McpManager::new(Vec::new(), cancel.child_token())
+        } else {
+            inner.prompt_mcp(&project).await?
+        };
+        mcp.start().await;
+        let connecting = mcp.connecting();
+        let notified_mcp = !connecting.is_empty();
+        if notified_mcp {
+            op.emit(SessionUpdate::McpConnecting {
+                prompt_id: prompt_id.clone(),
+                servers: connecting,
+            });
+        }
+        mcp.wait_ready_within(&cancel, MCP_PROMPT_GRACE)
+            .await
+            .map_err(|_| crate::CoreError::Cancelled)?;
+        if notified_mcp {
+            // 宽限等待已结束：后续可能进入工具重放、自动压缩或请求重试，不能等 GenerationStarted 再清。
+            op.emit(SessionUpdate::McpConnecting {
+                prompt_id: prompt_id.clone(),
+                servers: Vec::new(),
+            });
+        }
+        // 加载期失败的插件只有在宿主建好后才有通知：先把积压送达模型与前端。
+        flush_plugin_notices(&plugins, &record.state, &inner, &params.session_id).await;
+        let subagent = state_snapshot.session.is_subagent();
+        let partner =
+            crate::agents::roles::is_sidekick(state_snapshot.session.agent_preset.as_deref());
+        let grants_owner =
+            if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
+                inner.runtime(parent).await
+            } else {
+                Arc::clone(&runtime)
+            };
+        let effective_caps = inner
+            .effective_session_capabilities(&params.session_id, &op.capabilities)
+            .await;
+        let mut skill_flags = inner.builtin_skill_flags_for_caps(&effective_caps, subagent);
+        skill_flags.swarm = state_snapshot.swarm;
+        let ask_supported = !state_snapshot.review_revision
+            && inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
+        let prompt_tools = super::prefix::PromptTools::new(
             &inner,
             &project_config,
-            &plugins,
-            state_snapshot.session.agent_preset.as_deref(),
-        ),
-    );
-    let catalog = Arc::new(
-        inner
-            .tools
-            .catalog(
-                &mcp_snapshot,
-                Arc::clone(&mcp),
-                plugin_tools.clone(),
-                tool_scope.clone(),
-            )
-            .map_err(|error| crate::CoreError::Tool(error.to_string()))?,
-    );
-    let skills = if reviewing {
-        Arc::new(crate::skills::SkillIndex::empty())
-    } else {
-        inner.prompt_skills(&project, skill_flags).await?
-    };
-    let ask_supported =
-        inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
-    let tools_available = inner.tools.definitions(
-        engine,
-        ask_supported,
-        &project_config,
-        tool_scope,
-        &plugin_tools,
-    );
-    let mut last_message = Message::default();
-    // 只在 break 前赋值；循环没有别的出口，所以不需要初值。
-    let mut final_reason: FinishReason;
-    let mut usage = Usage::default();
-    let mut length_continues = 0usize;
-    let mut yield_reminders = 0usize;
-    let mut persistent_deadline = None;
-    let mut cycle_redirect = None;
-    // 思维链重复时先纠偏再重试；只有反复命中才按循环终止。
-    let mut thinking_redirects = 0usize;
-    let summary = catalog.summary();
-    // 声明与工具表用同一份快照渲染，保证提示里的签名和实际可调用的集合一致。
-    // 只有内置签名进系统提示；MCP 索引随服务器刷新，走下面的尾部提醒。
-    let tool_declarations = crate::tools::declarations::render_signatures(
-        &catalog,
-        engine,
-        ask_supported,
-        &project_config,
-    )
-    .unwrap_or_default();
-    // 目录在每轮请求前同步 MCP 状态、工具集及配置重载；变化时通过尾部提醒告知模型，不改写系统前缀。
-    let mut catalog_rev = catalog.revision();
-    let mut mcp_index = crate::tools::declarations::render_mcp_index(
-        &catalog,
-        engine,
-        mode,
-        ask_supported,
-        &project_config,
-        model.context_window,
-    );
-    let mut mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
-    let context_files = project.context_files().await?;
-    if let Some(message) = context_files.take_warning() {
-        op.emit(SessionUpdate::GuardNotice {
-            prompt_id: prompt_id.clone(),
-            message,
-            terminal: false,
-            transient: false,
-        });
-    }
-    let subagent_prompt = crate::agents::subagent_prompt(&inner, &params.session_id).await;
-    let plugin_prompt = plugins.prompt_text(&plugin_context).await;
-    let web_render = inner.effective_web_render_options(&effective_caps, subagent);
-    let system = build(
-        &project_config,
-        &model,
-        &cwd,
-        &context_files.files,
-        &skills,
-        &summary,
-        &tool_declarations,
-        &plugin_prompt,
-        subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
-        &effective_caps.frontend,
-        web_render,
-    );
-    // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
-    let roster = subagent_prompt.map(|prompt| prompt.roster);
-    // 系统提示与工具定义在整次提示运行内不变，在锁外预计算一次固定 token 开销。
-    let fixed_tokens = {
-        let counter = compact::TokenCounter::for_model(&model);
-        counter
-            .messages_tokens(&system.messages)
-            .saturating_add(counter.tools_tokens(&tools_available))
-    };
+            &state_snapshot,
+            Some(&plugins),
+            codex,
+            Arc::clone(&mcp),
+            ask_supported,
+        )?
+        .for_turn(subagent, mode);
+        let catalog = Arc::clone(&prompt_tools.catalog);
+        let skills = if reviewing {
+            Arc::new(crate::skills::SkillIndex::empty())
+        } else {
+            inner.prompt_skills(&project, skill_flags).await?
+        };
+        let mut last_message = Message::default();
+        // 只在 break 前赋值；循环没有别的出口，所以不需要初值。
+        let mut final_reason: FinishReason;
+        let mut usage = Usage::default();
+        let mut length_continues = 0usize;
+        let mut yield_reminders = 0usize;
+        let mut persistent_deadline = None;
+        let mut cycle_redirect = None;
+        // 思维链重复时先纠偏再重试；只有反复命中才按循环终止。
+        let mut thinking_redirects = 0usize;
+        // 目录在每轮请求前同步 MCP 状态、工具集及配置重载；变化时通过尾部提醒告知模型，不改写系统前缀。
+        let mut catalog_rev = catalog.revision();
+        let mut mcp_index = crate::tools::declarations::render_mcp_index(
+            &catalog,
+            engine,
+            mode,
+            ask_supported,
+            &project_config,
+            model.context_window,
+        );
+        let mut mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
+        let context_files = project.context_files().await?;
+        if let Some(message) = context_files.take_warning() {
+            op.emit(SessionUpdate::GuardNotice {
+                prompt_id: prompt_id.clone(),
+                message,
+                terminal: false,
+                transient: false,
+            });
+        }
+        let can_yield = prompt_tools.surface.allows_in("yield", mode);
+        let subagent_prompt =
+            crate::agents::subagent_prompt(&inner, &params.session_id, can_yield).await;
+        let plugin_prompt = plugins.prompt_text(&plugin_context).await;
+        *runtime.plugin_prompt.lock() =
+            super::prefix::PluginPrompt::capture(&plugins, &plugin_context, &plugin_prompt);
+        let system = crate::system_prompt::compose(prompt_tools.pieces(
+            &inner,
+            &project_config,
+            &model,
+            &state_snapshot,
+            &effective_caps,
+            &context_files.files,
+            &skills,
+            &plugin_prompt,
+            subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
+        ));
+        let tools_available = prompt_tools.definitions;
+        let surface = prompt_tools.surface;
+        // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
+        let roster = subagent_prompt.map(|prompt| prompt.roster);
+        // 系统提示与工具定义在整次提示运行内不变，在锁外预计算一次固定 token 开销。
+        let fixed_tokens = {
+            let counter = compact::TokenCounter::for_model(&model);
+            counter
+                .messages_tokens(&system.messages)
+                .saturating_add(counter.tools_tokens(&tools_available))
+        };
 
-    // 已发起过的模型请求轮数；`max_turns` 在发起下一轮前截断，默认 `None` 不限制。
-    // 同一轮内的重试与溢出重发不算新一轮；重放 `/retry` 剪掉的批次不占轮次。
-    let mut model_turns = 0u32;
-    let mut suspend_meta: Option<crate::service::SuspendExecutionMeta> = None;
-    // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
-    let fusion = model.fusion.as_ref().filter(|_| {
-        !subagent && state_snapshot.swarm.is_none() && mode == crate::service::mode::Mode::Default
-    });
-    if !crate::config::model::is_fusion_selector(&state_snapshot.model)
-        && !subagent
-        && state_snapshot.swarm.is_none()
-        && mode == crate::service::mode::Mode::Default
-    {
-        let pending = record.state.lock().await.pending_sidekick.clone();
-        if let Some(id) = pending {
-            // 单模型真正收到新一轮默认输入后，任务所有权转给主会话。仅切换模型或只读查询不会走到这里，
-            // 因此用户可以在没有新请求的情况下切回 Fusion 并继续原 Sidekick。
-            collection::take_over(&inner, &params.session_id, &id)
-                .await
-                .map_err(PromptError::from)?;
-        }
-        for dir in abandoned_ptc_journals {
-            crate::tools::ptc::clear_journal(&dir).await;
-        }
-    }
-    let mut join_sidekick = run == PromptRun::Retry;
-    if let Some(prepared) = prepared_sidekick {
-        crate::agents::sidekick::launch_resume(&inner, op, prepared).await?;
-        join_sidekick = true;
-    } else if let Some(pair) = fusion {
-        let pending = record.state.lock().await.pending_sidekick.clone();
-        if let Some(id) = pending {
-            let desired = project_config.resolve_model(&pair.sidekick)?;
-            match Box::pin(crate::agents::sidekick::resume_pending(
-                &inner, op, &id, &desired,
-            ))
-            .await
-            {
-                Err(error @ crate::CoreError::Llm(_)) => {
-                    guard.fail_partner_compaction(error, &desired.selector);
-                }
-                result => result?,
-            }
-            join_sidekick = true;
-        }
-    }
-    let mut waiting_on_children = false;
-    'turns: loop {
-        if cancel.is_cancelled() {
-            final_reason = FinishReason::Cancelled;
-            break 'turns;
-        }
-        let (calls, epoch, budget) = match replay_calls.take() {
-            // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
-            Some(tail) => {
-                let epoch = inner.sessions.permission(&params.session_id).await?;
-                (tail.commit(&inner, &params.session_id).await?, epoch, None)
-            }
-            None => {
-                let mut parallel = false;
-                if fusion.is_some() {
-                    // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
-                    let join = std::mem::take(&mut join_sidekick)
-                        || params
-                            .max_turns
-                            .is_some_and(|max| model_turns.saturating_add(1) >= max);
-                    match collection::before_request(
-                        &inner,
-                        &record,
-                        op,
-                        &prompt_id,
-                        &project_config,
-                        join,
-                    )
-                    .await?
-                    {
-                        collection::Next::Ready => {}
-                        collection::Next::Parallel => parallel = true,
-                        collection::Next::Suspended => {
-                            waiting_on_children = true;
-                            final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
-                            break 'turns;
-                        }
-                        collection::Next::Cancelled => {
-                            final_reason = FinishReason::Cancelled;
-                            break 'turns;
-                        }
-                    }
-                }
-                if params.max_turns.is_some_and(|max| model_turns >= max) {
-                    final_reason = FinishReason::MaxTurns;
-                    break 'turns;
-                }
-                model_turns += 1;
-                let first_turn = model_turns == 1;
-                for entry in
-                    super::super::management::drain_steering(&inner, &params.session_id, false)
-                        .await?
-                {
-                    op.emit(SessionUpdate::SteeringApplied {
-                        id: entry.id,
-                        text: entry.text,
-                        entry_id: Some(entry.entry_id),
-                    });
-                }
-                crate::agents::drain_inbox(&inner, op, &params.session_id, false).await?;
-                if !reviewing && let Ok(latest_mcp) = inner.project_mcp(&cwd).await
-                    && !Arc::ptr_eq(&mcp, &latest_mcp)
-                {
-                    mcp = latest_mcp;
-                    mcp.start().await;
-                }
-                catalog.sync(&mcp);
-                let next_rev = catalog.revision();
-                if next_rev != catalog_rev {
-                    catalog_rev = next_rev;
-                    mcp_index = crate::tools::declarations::render_mcp_index(
-                        &catalog,
-                        engine,
-                        mode,
-                        ask_supported,
-                        &project_config,
-                        model.context_window,
-                    );
-                    mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
-                }
-                let permission = inner.sessions.permission(&params.session_id).await?.mode;
-                plugin_context.permission = permission.as_str().to_owned();
-                let candidates = reminders::prepare(reminders::Scope {
-                    inner: &inner,
-                    record: &record,
-                    runtime: &runtime,
-                    op,
-                    session_id: &params.session_id,
-                    prompt_id: &prompt_id,
-                    project_config: &project_config,
-                    tools_available: &tools_available,
-                    catalog: &catalog,
-                    engine,
-                    mode,
-                    permission,
-                    roster: &roster,
-                    mcp_index: &mcp_index,
-                    mcp_state: &mcp_state,
-                    cycle_redirect: cycle_redirect.take(),
-                    codex: codex.filter(|_| !clm_active),
-                    first_turn,
-                })
-                .await?;
-                let load_inputs = async || {
-                    let state = record.state.lock().await;
-                    turn_inputs(&state, &system.messages, &model, fixed_tokens)
-                };
-                let mut inputs = load_inputs().await;
-                let skeleton = compact::sample::PromptSkeleton {
-                    system: &system.messages,
-                    static_prefix: &system.static_prefix,
-                    tools: &tools_available,
-                };
-                let sampler = compact::sample::Sampler::new(
-                    &inner,
-                    &project_config,
-                    &params.session_id,
-                    &model,
-                    skeleton,
-                );
-                // 预火只改变 grok_build 压缩的输入来源；触发条件在函数内部判断。
-                compact::grok_build::prefire::maybe_prefire(
-                    &inner,
-                    &params.session_id,
-                    &project_config,
-                    &model,
-                    inputs.context_tokens,
-                    skeleton,
-                    &op.cancel,
-                )
-                .await;
-                if compact::auto_threshold_enabled(&project_config, engine)
-                    && (first_turn || project_config.compaction.mid_prompt)
-                    && inputs.context_tokens > compact::threshold(&project_config, model.context_window)
-                {
-                    match compact::compact_turn(
-                        &sampler,
-                        op,
-                        compact::CompactReason::Threshold,
-                        Some(&inputs.messages),
-                        inputs.context_tokens,
-                        inputs.fixed_tokens,
-                    )
+        // 已发起过的模型请求轮数；`max_turns` 在发起下一轮前截断，默认 `None` 不限制。
+        // 同一轮内的重试与溢出重发不算新一轮；重放 `/retry` 剪掉的批次不占轮次。
+        let mut model_turns = 0u32;
+        let mut suspend_meta: Option<crate::service::SuspendExecutionMeta> = None;
+        // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
+        let fusion = model.fusion.as_ref().filter(|_| {
+            !subagent
+                && state_snapshot.swarm.is_none()
+                && mode == crate::service::mode::Mode::Default
+        });
+        if !crate::config::model::is_fusion_selector(&state_snapshot.model)
+            && !subagent
+            && state_snapshot.swarm.is_none()
+            && mode == crate::service::mode::Mode::Default
+        {
+            let pending = record.state.lock().await.pending_sidekick.clone();
+            if let Some(id) = pending {
+                // 单模型真正收到新一轮默认输入后，任务所有权转给主会话。仅切换模型或只读查询不会走到这里，
+                // 因此用户可以在没有新请求的情况下切回 Fusion 并继续原 Sidekick。
+                collection::take_over(&inner, &params.session_id, &id)
                     .await
-                    {
-                        Ok(report) => {
-                            super::degradation::check_and_notify(&inner, &params.session_id).await;
-                            if !report.created_headroom {
-                                tracing::warn!(
-                                    session_id = %params.session_id,
-                                    tokens_after = report.result.tokens_after,
-                                    recovery_band = compact::recovery_band(&project_config, model.context_window),
-                                    "压缩没有腾出足够的上下文空间，停止自动续写，避免反复压缩"
-                                );
-                            }
-                            if !report.created_headroom || !project_config.compaction.auto_continue
-                            {
-                                final_reason = FinishReason::Other("compacted".into());
-                                break 'turns;
-                            }
-                            // 压缩重写了可见历史，先前写进去的提醒可能被摘要取代；
-                            // 状态层已经清空去重表，这里补一份仍生效的持久/基线条目（不重发一次性通知）。
-                            flush_reminders(
-                                &inner,
-                                &params.session_id,
-                                &record,
-                                engine,
-                                &candidates,
-                                false,
-                            )
-                            .await?;
-                            inputs = load_inputs().await;
-                        }
-                        Err(error) => {
-                            tracing::warn!(session_id = %params.session_id, %error, "自动上下文压缩失败，继续请求")
-                        }
+                    .map_err(PromptError::from)?;
+            }
+            for dir in abandoned_ptc_journals {
+                crate::tools::ptc::clear_journal(&dir).await;
+            }
+        }
+        let mut join_sidekick = run == PromptRun::Retry;
+        if let Some(prepared) = prepared_sidekick {
+            crate::agents::sidekick::launch_resume(&inner, op, prepared).await?;
+            join_sidekick = true;
+        } else if let Some(pair) = fusion {
+            let pending = record.state.lock().await.pending_sidekick.clone();
+            if let Some(id) = pending {
+                let desired = project_config.resolve_model(&pair.sidekick)?;
+                match Box::pin(crate::agents::sidekick::resume_pending(
+                    &inner, op, &id, &desired,
+                ))
+                .await
+                {
+                    Err(error @ crate::CoreError::Llm(_)) => {
+                        guard.fail_partner_compaction(error, &desired.selector);
                     }
+                    result => result?,
                 }
-                let make_request = |mut messages: Vec<Message>| {
-                    // CLM 用整块实时上下文替代历史消息，时钟仍须直接送达。
-                    if let Some(turn) = codex.filter(|_| clm_active) {
-                        messages.push(Message::custom(format!(
-                            "{} {}",
-                            turn.instructions(),
-                            turn.time()
-                        )));
-                    }
-                    build_request(
-                        &model,
-                        &project_config,
-                        messages,
-                        tools_available.clone(),
-                        &params.session_id,
-                        CacheAnchors {
-                            instruction_static: &system.static_prefix,
-                            trailing_reminders: usize::from(clm_active && codex.is_some()),
-                        },
-                    )
-                };
-                let mut request = make_request(std::mem::take(&mut inputs.messages));
-                let priority = if !subagent {
-                    crate::concurrency::RequestPriority::Interactive
-                } else if model_turns >= 4 {
-                    crate::concurrency::RequestPriority::Finishing
-                } else {
-                    crate::concurrency::RequestPriority::Subagent
-                };
-                // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
-                let suspend_member = |error: &moc_llm::LlmError| {
-                    subagent
-                        && !partner
-                        && (error.is_transient_upstream()
-                            || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
-                };
-                let make_suspend_meta = |error: &moc_llm::LlmError| {
-                    let reason = if error.is_quota_or_auth() {
-                        moc_protocol::methods::SuspendReasonKind::Escalated
-                    } else if error.is_rate_limit() {
-                        moc_protocol::methods::SuspendReasonKind::RateLimited
-                    } else {
-                        moc_protocol::methods::SuspendReasonKind::TransientUpstream
-                    };
-                    crate::service::SuspendExecutionMeta {
-                        reason,
-                        detail: Some(error.summary()),
-                        rate_key: model.rate_key(),
-                        retry_after: error.retry_after(),
-                        max_attempts: model.llm.retry.max_attempts,
-                        max_backoff_secs: model.llm.retry.max_backoff_secs,
-                        max_concurrency: model.recovery_limit(),
-                        auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
-                    }
-                };
-                let transport = Transport {
-                    inner: &inner,
-                    op,
-                    prompt_id: &prompt_id,
-                    model: &model,
-                    project_config: &project_config,
-                    priority,
-                    guard: &guard,
-                    plugins: &plugins,
-                    plugin_context: &plugin_context,
-                    responses_turn: &responses_turn,
-                    codex,
-                    parallel,
-                };
-                let mut attempts = Attempts::default();
-                let mut recovery = Recovery::new(project_config.compaction.enabled);
-                // 进入此循环后不再领取轮次、消费追加输入或准备提醒。只有接受响应才能离开它去提交。
-                let (response, Generation {
-                    response_id, interrupted, mut previews, preview_identities,
-                    text_spans, reasoning_timing, first_token_ms, active_ms,
-                }) = loop {
-                    if cancel.is_cancelled() {
-                        final_reason = guard.reason();
-                        break 'turns;
-                    }
-                    let warning = RequestWarning::spawn(
-                        op, &prompt_id, project_config.limits.request_warn_secs,
-                    );
-                    let result = transport.send(
-                        &mut request,
-                        inputs.context_tokens,
-                        &mut attempts,
-                        &mut persistent_deadline,
-                        &mut usage,
-                    ).await;
-                    drop(warning);
-                    let (phase, error) = match result {
-                        Ok(received) => break received,
-                        Err(AttemptError::Cancelled) => {
-                            final_reason = guard.reason();
-                            break 'turns;
-                        }
-                        Err(AttemptError::Local(error)) => return Err(error.into()),
-                        Err(AttemptError::Rejected(phase, error)) => (phase, error),
-                    };
-                    let sent = (phase != FailurePhase::Preparation).then(|| attempts.retry.attempts());
-                    let action = recovery.decide(
-                        phase,
-                        error,
-                        &attempts.retry,
-                        &model.llm.retry,
-                        thinking_redirects,
-                        cancel.is_cancelled(),
-                    );
-                    let streaming = phase == FailurePhase::Stream;
-                    // 需要重写历史时先释放失效的编码结果。流内只在失败后才重建旧投影，供压缩和比对使用。
-                    if matches!(action, Action::Compact(_) | Action::StripReasoning(_) | Action::Redirect(_)) {
-                        attempts.prepared = None;
-                        if streaming {
-                            request = make_request(load_inputs().await.messages);
-                        }
-                    }
-                    let repair = match action {
-                        Action::Cancel => {
-                            final_reason = guard.reason();
-                            break 'turns;
-                        }
-                        Action::Stop(violation) => {
-                            guard.stop(violation);
-                            final_reason = guard.reason();
-                            break 'turns;
-                        }
-                        Action::Fail(error) => {
-                            if phase != FailurePhase::Preparation && suspend_member(&error) {
-                                emit_fatal(op, &prompt_id, &error.to_string());
-                                last_message = Message::assistant_text(error.summary());
-                                suspend_meta = Some(make_suspend_meta(&error));
+                join_sidekick = true;
+            }
+        }
+        let mut waiting_on_children = false;
+        'turns: loop {
+            if cancel.is_cancelled() {
+                final_reason = FinishReason::Cancelled;
+                break 'turns;
+            }
+            let (calls, epoch, budget) = match replay_calls.take() {
+                // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
+                Some(tail) => {
+                    let epoch = inner.sessions.permission(&params.session_id).await?;
+                    (tail.commit(&inner, &params.session_id).await?, epoch, None)
+                }
+                None => {
+                    let mut parallel = false;
+                    if fusion.is_some() {
+                        // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
+                        let join = std::mem::take(&mut join_sidekick)
+                            || params
+                                .max_turns
+                                .is_some_and(|max| model_turns.saturating_add(1) >= max);
+                        match collection::before_request(
+                            &inner,
+                            &record,
+                            op,
+                            &prompt_id,
+                            &project_config,
+                            join,
+                        )
+                        .await?
+                        {
+                            collection::Next::Ready => {}
+                            collection::Next::Parallel => parallel = true,
+                            collection::Next::Suspended => {
+                                waiting_on_children = true;
                                 final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                 break 'turns;
                             }
-                            if phase != FailurePhase::Preparation && subagent && !partner
-                                && error.is_quota_or_auth()
-                            {
-                                *runtime.pending_suspend.lock() = Some(make_suspend_meta(&error));
+                            collection::Next::Cancelled => {
+                                final_reason = FinishReason::Cancelled;
+                                break 'turns;
                             }
-                            return Err(PromptError::model(error, phase, sent));
                         }
-                        Action::Backoff { delay, reason } => {
-                            emit_request_retry(
-                                op, &prompt_id, attempts.retry.attempts() + 1,
-                                model.llm.retry.max_attempts, delay, reason, streaming,
-                            );
-                            tokio::select! {
-                                biased;
-                                _ = cancel.cancelled() => {
-                                    final_reason = guard.reason();
+                    }
+                    if params.max_turns.is_some_and(|max| model_turns >= max) {
+                        final_reason = FinishReason::MaxTurns;
+                        break 'turns;
+                    }
+                    model_turns += 1;
+                    let first_turn = model_turns == 1;
+                    for entry in super::super::management::drain_steering(
+                        &inner,
+                        &params.session_id,
+                        &op.operation_id,
+                        false,
+                    )
+                    .await?
+                    {
+                        guard.goal_evidence.lock().interrupt();
+                        op.emit(SessionUpdate::SteeringApplied {
+                            id: entry.id,
+                            text: entry.text,
+                            entry_id: Some(entry.entry_id),
+                        });
+                    }
+                    if crate::agents::drain_inbox(&inner, op, &params.session_id, false).await? > 0
+                    {
+                        guard.goal_evidence.lock().interrupt();
+                    }
+                    if !legacy_reviewer
+                        && let Ok(latest_mcp) = inner.project_mcp(&cwd).await
+                        && !Arc::ptr_eq(&mcp, &latest_mcp)
+                    {
+                        mcp = latest_mcp;
+                        mcp.start().await;
+                    }
+                    catalog.sync(&mcp);
+                    let next_rev = catalog.revision();
+                    if next_rev != catalog_rev {
+                        catalog_rev = next_rev;
+                        mcp_index = crate::tools::declarations::render_mcp_index(
+                            &catalog,
+                            engine,
+                            mode,
+                            ask_supported,
+                            &project_config,
+                            model.context_window,
+                        );
+                        mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
+                    }
+                    let permission = inner.sessions.permission(&params.session_id).await?.mode;
+                    plugin_context.permission = permission.as_str().to_owned();
+                    let candidates = reminders::prepare(reminders::Scope {
+                        inner: &inner,
+                        record: &record,
+                        runtime: &runtime,
+                        op,
+                        session_id: &params.session_id,
+                        prompt_id: &prompt_id,
+                        project_config: &project_config,
+                        surface: &surface,
+                        engine,
+                        mode,
+                        permission,
+                        roster: &roster,
+                        mcp_index: &mcp_index,
+                        mcp_state: &mcp_state,
+                        cycle_redirect: cycle_redirect.take(),
+                        codex: codex.filter(|_| !clm_active),
+                        first_turn,
+                    })
+                    .await?;
+                    let load_inputs = async || {
+                        let state = record.state.lock().await;
+                        turn_inputs(&state, &system.messages, &model, fixed_tokens)
+                    };
+                    let mut inputs = load_inputs().await;
+                    let skeleton = compact::sample::PromptSkeleton {
+                        system: &system.messages,
+                        static_prefix: &system.static_prefix,
+                        tools: &tools_available,
+                    };
+                    let sampler = compact::sample::Sampler::new(
+                        &inner,
+                        &project_config,
+                        &params.session_id,
+                        &model,
+                        skeleton,
+                    );
+                    // 预火只改变 grok_build 压缩的输入来源；触发条件在函数内部判断。
+                    compact::grok_build::prefire::maybe_prefire(
+                        &inner,
+                        &params.session_id,
+                        &project_config,
+                        &model,
+                        inputs.context_tokens,
+                        skeleton,
+                        &op.cancel,
+                    )
+                    .await;
+                    if compact::auto_threshold_enabled(&project_config, engine)
+                        && (first_turn || project_config.compaction.mid_prompt)
+                        && inputs.context_tokens
+                            > compact::threshold(&project_config, model.context_window)
+                    {
+                        match compact::compact_turn(
+                            &sampler,
+                            op,
+                            compact::CompactReason::Threshold,
+                            Some(&inputs.messages),
+                            inputs.context_tokens,
+                            inputs.fixed_tokens,
+                        )
+                        .await
+                        {
+                            Ok(report) => {
+                                super::degradation::check_and_notify(&inner, &params.session_id)
+                                    .await;
+                                if !report.created_headroom {
+                                    tracing::warn!(
+                                        session_id = %params.session_id,
+                                        tokens_after = report.result.tokens_after,
+                                        recovery_band = compact::recovery_band(&project_config, model.context_window),
+                                        "压缩没有腾出足够的上下文空间，停止自动续写，避免反复压缩"
+                                    );
+                                }
+                                if !report.created_headroom
+                                    || !project_config.compaction.auto_continue
+                                {
+                                    final_reason = FinishReason::Other("compacted".into());
                                     break 'turns;
                                 }
-                                _ = tokio::time::sleep(delay) => {}
+                                // 压缩重写了可见历史，先前写进去的提醒可能被摘要取代；
+                                // 状态层已经清空去重表，这里补一份仍生效的持久/基线条目（不重发一次性通知）。
+                                flush_reminders(
+                                    &inner,
+                                    &params.session_id,
+                                    &record,
+                                    engine,
+                                    &candidates,
+                                    false,
+                                )
+                                .await?;
+                                inputs = load_inputs().await;
                             }
-                            if !streaming {
-                                // 建流前的原样重试复用压图和编码结果。
-                                continue;
+                            Err(error) => {
+                                tracing::warn!(session_id = %params.session_id, %error, "自动上下文压缩失败，继续请求")
                             }
-                            None
                         }
-                        Action::Compact(error) => {
-                            recovery.compactions_left -= 1;
-                            if streaming {
-                                discard_preview(op, &prompt_id, error.summary());
-                            }
-                            let report = compact::compact_turn(
-                                &sampler,
-                                op,
-                                compact::CompactReason::Overflow,
-                                Some(&request.messages),
+                    }
+                    let make_request = |mut messages: Vec<Message>| {
+                        // CLM 用整块实时上下文替代历史消息，时钟仍须直接送达。
+                        if let Some(turn) = codex.filter(|_| clm_active) {
+                            messages.push(Message::custom(format!(
+                                "{} {}",
+                                turn.instructions(),
+                                turn.time()
+                            )));
+                        }
+                        build_request(
+                            &model,
+                            &project_config,
+                            messages,
+                            tools_available.clone(),
+                            &params.session_id,
+                            CacheAnchors {
+                                instruction_static: &system.static_prefix,
+                                trailing_reminders: usize::from(clm_active && codex.is_some()),
+                            },
+                        )
+                    };
+                    let mut request = make_request(std::mem::take(&mut inputs.messages));
+                    let priority = if !subagent {
+                        crate::concurrency::RequestPriority::Interactive
+                    } else if model_turns >= 4 {
+                        crate::concurrency::RequestPriority::Finishing
+                    } else {
+                        crate::concurrency::RequestPriority::Subagent
+                    };
+                    // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
+                    let suspend_member = |error: &moc_llm::LlmError| {
+                        subagent
+                            && !partner
+                            && (error.is_transient_upstream()
+                                || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
+                    };
+                    let make_suspend_meta = |error: &moc_llm::LlmError| {
+                        let reason = if error.is_quota_or_auth() {
+                            moc_protocol::methods::SuspendReasonKind::Escalated
+                        } else if error.is_rate_limit() {
+                            moc_protocol::methods::SuspendReasonKind::RateLimited
+                        } else {
+                            moc_protocol::methods::SuspendReasonKind::TransientUpstream
+                        };
+                        crate::service::SuspendExecutionMeta {
+                            reason,
+                            detail: Some(error.summary()),
+                            rate_key: model.rate_key(),
+                            retry_after: error.retry_after(),
+                            max_attempts: model.llm.retry.max_attempts,
+                            max_backoff_secs: model.llm.retry.max_backoff_secs,
+                            max_concurrency: model.recovery_limit(),
+                            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+                        }
+                    };
+                    let transport = Transport {
+                        inner: &inner,
+                        op,
+                        prompt_id: &prompt_id,
+                        model: &model,
+                        project_config: &project_config,
+                        priority,
+                        guard: &guard,
+                        plugins: &plugins,
+                        plugin_context: &plugin_context,
+                        responses_turn: &responses_turn,
+                        codex,
+                        parallel,
+                    };
+                    let mut attempts = Attempts::default();
+                    let mut recovery = Recovery::new(
+                        project_config.compaction.enabled,
+                        runtime.image_limits.get(&model.llm),
+                    );
+                    // 进入此循环后不再领取轮次、消费追加输入或准备提醒。只有接受响应才能离开它去提交。
+                    let (
+                        response,
+                        Generation {
+                            response_id,
+                            interrupted,
+                            mut previews,
+                            preview_identities,
+                            text_spans,
+                            reasoning_timing,
+                            first_token_ms,
+                            active_ms,
+                        },
+                    ) = loop {
+                        if cancel.is_cancelled() {
+                            final_reason = guard.reason();
+                            break 'turns;
+                        }
+                        let warning = RequestWarning::spawn(
+                            op,
+                            &prompt_id,
+                            project_config.limits.request_warn_secs,
+                        );
+                        request.options.image_limits = recovery.image_limits;
+                        let result = transport
+                            .send(
+                                &mut request,
                                 inputs.context_tokens,
-                                inputs.fixed_tokens,
-                            ).await;
-                            if cancel.is_cancelled() {
+                                &mut attempts,
+                                &mut persistent_deadline,
+                                &mut usage,
+                            )
+                            .await;
+                        drop(warning);
+                        let (phase, error) = match result {
+                            Ok(received) => {
+                                if recovery.image_retries > 0 && attempts.images.images > 0 {
+                                    runtime
+                                        .image_limits
+                                        .remember(&model.llm, recovery.image_limits);
+                                }
+                                break received;
+                            }
+                            Err(AttemptError::Cancelled) => {
                                 final_reason = guard.reason();
                                 break 'turns;
                             }
-                            match report {
-                                Ok(report) if report.created_headroom => {
-                                    super::degradation::check_and_notify(&inner, &params.session_id).await;
-                                }
-                                Ok(_) => return Err(PromptError::no_headroom(error, sent)),
-                                Err(crate::CoreError::Llm(error)) if suspend_member(&error) => {
+                            Err(AttemptError::ProbeBlocked) => {
+                                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                suspend_meta = Some(crate::service::SuspendExecutionMeta {
+                                reason: moc_protocol::SuspendReasonKind::Escalated,
+                                detail: Some("Automatic recovery expired or the provider quota is blocked.".into()),
+                                rate_key: model.rate_key(), retry_after: None,
+                                max_attempts: model.llm.retry.max_attempts,
+                                max_backoff_secs: model.llm.retry.max_backoff_secs,
+                                max_concurrency: model.recovery_limit(), auto_resume_window_secs: 0,
+                            });
+                                break 'turns;
+                            }
+                            Err(AttemptError::Local(error)) => return Err(error.into()),
+                            Err(AttemptError::Rejected(phase, error)) => (phase, error),
+                        };
+                        let sent =
+                            (phase != FailurePhase::Preparation).then(|| attempts.retry.attempts());
+                        let streaming = phase == FailurePhase::Stream;
+                        let action = recovery.decide(
+                            phase,
+                            error,
+                            &attempts,
+                            &model.llm.retry,
+                            thinking_redirects,
+                            cancel.is_cancelled(),
+                        );
+                        // 需要重写历史时先释放失效的编码结果。流内只在失败后才重建旧投影，供压缩和比对使用。
+                        if matches!(
+                            action,
+                            Action::Compact(_)
+                                | Action::StripReasoning(_)
+                                | Action::Redirect(_)
+                                | Action::ReduceImages(_)
+                        ) {
+                            attempts.prepared = None;
+                            if streaming {
+                                request = make_request(load_inputs().await.messages);
+                            }
+                        }
+                        let repair = match action {
+                            Action::Cancel => {
+                                final_reason = guard.reason();
+                                break 'turns;
+                            }
+                            Action::Stop(violation) => {
+                                guard.stop(violation);
+                                final_reason = guard.reason();
+                                break 'turns;
+                            }
+                            Action::ReduceImages(limits) => {
+                                recovery.image_retries += 1;
+                                recovery.image_limits = limits;
+                                discard_preview(
+                                    op,
+                                    &prompt_id,
+                                    t!("core.err.image_retry").into_owned(),
+                                );
+                                continue;
+                            }
+                            Action::Fail(error) => {
+                                if phase != FailurePhase::Preparation && suspend_member(&error) {
                                     emit_fatal(op, &prompt_id, &error.to_string());
                                     last_message = Message::assistant_text(error.summary());
                                     suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                     break 'turns;
                                 }
-                                Err(compact_error) => {
-                                    return Err(PromptError::overflow(error, compact_error));
+                                if phase != FailurePhase::Preparation
+                                    && subagent
+                                    && !partner
+                                    && error.is_quota_or_auth()
+                                {
+                                    *runtime.pending_suspend.lock() =
+                                        Some(make_suspend_meta(&error));
                                 }
-                            }
-                            if !project_config.compaction.auto_continue {
-                                final_reason = FinishReason::Other("compacted".into());
-                                break 'turns;
-                            }
-                            flush_reminders(
-                                &inner, &params.session_id, &record, engine, &candidates, false,
-                            ).await?;
-                            Some(error)
-                        }
-                        Action::StripReasoning(error) => {
-                            if !request.messages.iter().any(|message| {
-                                message.role == moc_llm::Role::Assistant
-                                    && replays_reasoning(&model, &request, message)
-                            }) || !try_strip_old_reasoning(
-                                &inner, op, &record, &params.session_id, &prompt_id,
-                            ).await? {
                                 return Err(PromptError::model(error, phase, sent));
                             }
-                            recovery.can_strip = false;
-                            if streaming {
-                                discard_preview(op, &prompt_id, error.summary());
+                            Action::Backoff { delay, reason } => {
+                                emit_request_retry(
+                                    op,
+                                    &prompt_id,
+                                    attempts.retry.attempts() + 1,
+                                    model.llm.retry.max_attempts,
+                                    delay,
+                                    reason,
+                                    streaming,
+                                );
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel.cancelled() => {
+                                        final_reason = guard.reason();
+                                        break 'turns;
+                                    }
+                                    _ = tokio::time::sleep(delay) => {}
+                                }
+                                if !streaming {
+                                    // 建流前的原样重试复用压图和编码结果。
+                                    continue;
+                                }
+                                None
                             }
-                            Some(error)
+                            Action::Compact(error) => {
+                                recovery.compactions_left -= 1;
+                                if streaming {
+                                    discard_preview(op, &prompt_id, error.summary());
+                                }
+                                let report = compact::compact_turn(
+                                    &sampler,
+                                    op,
+                                    compact::CompactReason::Overflow,
+                                    Some(&request.messages),
+                                    inputs.context_tokens,
+                                    inputs.fixed_tokens,
+                                )
+                                .await;
+                                if cancel.is_cancelled() {
+                                    final_reason = guard.reason();
+                                    break 'turns;
+                                }
+                                match report {
+                                    Ok(report) if report.created_headroom => {
+                                        super::degradation::check_and_notify(
+                                            &inner,
+                                            &params.session_id,
+                                        )
+                                        .await;
+                                    }
+                                    Ok(_) => return Err(PromptError::no_headroom(error, sent)),
+                                    Err(crate::CoreError::Llm(error)) if suspend_member(&error) => {
+                                        emit_fatal(op, &prompt_id, &error.to_string());
+                                        last_message = Message::assistant_text(error.summary());
+                                        suspend_meta = Some(make_suspend_meta(&error));
+                                        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                                        break 'turns;
+                                    }
+                                    Err(compact_error) => {
+                                        return Err(PromptError::overflow(error, compact_error));
+                                    }
+                                }
+                                if !project_config.compaction.auto_continue {
+                                    final_reason = FinishReason::Other("compacted".into());
+                                    break 'turns;
+                                }
+                                flush_reminders(
+                                    &inner,
+                                    &params.session_id,
+                                    &record,
+                                    engine,
+                                    &candidates,
+                                    false,
+                                )
+                                .await?;
+                                Some(error)
+                            }
+                            Action::StripReasoning(error) => {
+                                if !request.messages.iter().any(|message| {
+                                    message.role == moc_llm::Role::Assistant
+                                        && replays_reasoning(&model, &request, message)
+                                }) || !try_strip_old_reasoning(
+                                    &inner,
+                                    op,
+                                    &record,
+                                    &params.session_id,
+                                    &prompt_id,
+                                )
+                                .await?
+                                {
+                                    return Err(PromptError::model(error, phase, sent));
+                                }
+                                recovery.can_strip = false;
+                                if streaming {
+                                    discard_preview(op, &prompt_id, error.summary());
+                                }
+                                Some(error)
+                            }
+                            Action::Redirect(violation) => {
+                                thinking_redirects += 1;
+                                discard_preview(op, &prompt_id, violation.to_string());
+                                flush_reminders(
+                                    &inner,
+                                    &params.session_id,
+                                    &record,
+                                    engine,
+                                    &[reminders::thinking_redirect(&violation.detail)],
+                                    true,
+                                )
+                                .await?;
+                                Some(moc_llm::LlmError::Guard(violation))
+                            }
+                        };
+                        inputs = load_inputs().await;
+                        let next = make_request(std::mem::take(&mut inputs.messages));
+                        if let Some(cause) = repair {
+                            // 压缩目标线可能本就高于实际请求大小；相同输入不能据此获得新预算。
+                            if next.messages != request.messages {
+                                attempts.retry = moc_llm::retry::RetryBudget::default();
+                            } else if cause.is_capacity_error() {
+                                return Err(PromptError::no_headroom(cause, sent));
+                            } else if !matches!(cause, moc_llm::LlmError::Guard(_)) {
+                                return Err(PromptError::model(cause, phase, sent));
+                            }
                         }
-                        Action::Redirect(violation) => {
-                            thinking_redirects += 1;
-                            discard_preview(op, &prompt_id, violation.to_string());
-                            flush_reminders(
-                                &inner, &params.session_id, &record, engine,
-                                &[reminders::thinking_redirect(&violation.detail)], true,
-                            ).await?;
-                            Some(moc_llm::LlmError::Guard(violation))
-                        }
+                        request = next;
                     };
-                    inputs = load_inputs().await;
-                    let next = make_request(std::mem::take(&mut inputs.messages));
-                    if let Some(cause) = repair {
-                        // 压缩目标线可能本就高于实际请求大小；相同输入不能据此获得新预算。
-                        if next.messages != request.messages {
-                            attempts.retry = moc_llm::retry::RetryBudget::default();
-                        } else if cause.is_capacity_error() {
-                            return Err(PromptError::no_headroom(cause, sent));
-                        } else if !matches!(cause, moc_llm::LlmError::Guard(_)) {
-                            return Err(PromptError::model(cause, phase, sent));
-                        }
-                    }
-                    request = next;
-                };
-                let attempt = attempts.number;
-                final_reason = if interrupted {
-                    FinishReason::Cancelled
-                } else {
-                    response.finish_reason.clone()
-                };
-                let discard_answer =
-                    parallel && (interrupted || response.message.tool_calls().next().is_none());
-                last_message = if discard_answer {
-                    Message::default()
-                } else {
-                    response.message.clone()
-                };
-                if guard.violation().is_some() {
-                    final_reason = guard.reason();
-                    crate::service::record_model_usage(
-                        &inner,
-                        &params.session_id,
-                        model.actual_selector(),
-                        response.usage,
-                        active_ms,
-                        first_token_ms,
-                        CallOutcome::Cancelled,
-                    )
-                    .await?;
-                    crate::service::plugin_events::after_model_call(
-                        &plugins,
-                        &plugin_context,
-                        &prompt_id,
-                        attempt,
-                        Some(&final_reason),
-                        Some(response.usage),
-                        first_token_ms,
-                        active_ms,
-                        &[],
-                        Some(&final_reason.to_string()),
-                    )
-                    .await;
-                    break 'turns;
-                }
-                let empty_interrupted = interrupted && response.message.content.is_empty();
-                // 未复核的候选答复以及尚未产生任何内容即被取消的响应不写入历史、CLM 或缓存锚点，
-                // 避免在相邻用户消息间夹入空 assistant 记录，但仍正常计费并由外层记录终态。
-                let owner = if !discard_answer && !empty_interrupted {
-                    if parallel {
-                        super::stream::forward_deferred(op, &prompt_id, &response_id, &response);
-                    }
-                    // 完整响应先落库，再发通知和记用量：辅助步骤失败不能吞掉已经完整收到的模型响应。
-                    // 可见思考决定展示耗时；只要消息包含任意思考块（含 Anthropic Redacted 或无摘要
-                    // Responses Item），就必须保留上游 `reasoning_tokens` 供上下文精确计费。
-                    let has_visible_reasoning = response.message.content.iter().any(|part| {
-                        matches!(
-                            part,
-                            moc_llm::ContentPart::Reasoning(block)
-                                if block
-                                    .display_text()
-                                    .is_some_and(|text| !text.trim().is_empty())
+                    let attempt = attempts.number;
+                    final_reason = if interrupted {
+                        FinishReason::Cancelled
+                    } else {
+                        response.finish_reason.clone()
+                    };
+                    let discard_answer =
+                        parallel && (interrupted || response.message.tool_calls().next().is_none());
+                    last_message = if discard_answer {
+                        Message::default()
+                    } else {
+                        response.message.clone()
+                    };
+                    if guard.violation().is_some() {
+                        final_reason = guard.reason();
+                        crate::service::record_model_usage(
+                            &inner,
+                            &params.session_id,
+                            model.actual_selector(),
+                            response.usage,
+                            active_ms,
+                            first_token_ms,
+                            CallOutcome::Cancelled,
                         )
-                    });
-                    let has_any_reasoning = response
-                        .message
-                        .content
-                        .iter()
-                        .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)));
-                    let reasoning_duration_ms = has_visible_reasoning
-                        .then(|| reasoning_timing.into_duration_ms(crate::session::store::now_ms()))
-                        .flatten();
-                    let reasoning_tokens = has_any_reasoning
-                        .then(|| response.usage.reasoning_tokens.filter(|&tokens| tokens > 0))
-                        .flatten();
-                    let context_anchor =
+                        .await?;
+                        crate::service::plugin_events::after_model_call(
+                            &plugins,
+                            &plugin_context,
+                            &prompt_id,
+                            attempt,
+                            Some(&final_reason),
+                            Some(response.usage),
+                            first_token_ms,
+                            active_ms,
+                            &[],
+                            Some(&final_reason.to_string()),
+                        )
+                        .await;
+                        break 'turns;
+                    }
+                    let empty_interrupted = interrupted && response.message.content.is_empty();
+                    // 未复核的候选答复以及尚未产生任何内容即被取消的响应不写入历史、CLM 或缓存锚点，
+                    // 避免在相邻用户消息间夹入空 assistant 记录，但仍正常计费并由外层记录终态。
+                    let owner = if !discard_answer && !empty_interrupted {
+                        let candidate = if subagent
+                            && state_snapshot.swarm.is_none()
+                            && !interrupted
+                            && matches!(
+                                final_reason,
+                                FinishReason::Stop | FinishReason::StopSequence
+                            )
+                            && response.message.tool_calls().next().is_none()
+                            && blocked_response_notice(&response).is_none()
+                        {
+                            let final_allowed =
+                                !can_yield || yield_reminders >= crate::agents::MAX_YIELD_REMINDERS;
+                            crate::agents::delivery::candidate(
+                                &inner,
+                                &params.session_id,
+                                false,
+                                final_allowed,
+                            )
+                            .await?
+                        } else {
+                            None
+                        };
+                        if parallel {
+                            super::stream::forward_deferred(
+                                op,
+                                &prompt_id,
+                                &response_id,
+                                &response,
+                            );
+                        }
+                        // 完整响应先落库，再发通知和记用量：辅助步骤失败不能吞掉已经完整收到的模型响应。
+                        // 可见思考决定展示耗时；只要消息包含任意思考块（含 Anthropic Redacted 或无摘要
+                        // Responses Item），就必须保留上游 `reasoning_tokens` 供上下文精确计费。
+                        let has_visible_reasoning = response.message.content.iter().any(|part| {
+                            matches!(
+                                part,
+                                moc_llm::ContentPart::Reasoning(block)
+                                    if block
+                                        .display_text()
+                                        .is_some_and(|text| !text.trim().is_empty())
+                            )
+                        });
+                        let has_any_reasoning = response
+                            .message
+                            .content
+                            .iter()
+                            .any(|part| matches!(part, moc_llm::ContentPart::Reasoning(_)));
+                        let reasoning_duration_ms = has_visible_reasoning
+                            .then(|| {
+                                reasoning_timing.into_duration_ms(crate::session::store::now_ms())
+                            })
+                            .flatten();
+                        let reasoning_tokens = has_any_reasoning
+                            .then(|| response.usage.reasoning_tokens.filter(|&tokens| tokens > 0))
+                            .flatten();
+                        let context_anchor =
                         (response.usage.input_tokens > 0 && !interrupted).then(|| {
                             if inputs.after_compaction {
                                 let actual = response.usage.input_tokens;
@@ -865,123 +963,124 @@ pub(super) fn run_prompt_locked<'a>(
                                 estimated_input_tokens: inputs.estimated_input_tokens,
                             }
                         });
-                    let entry = inner
-                        .sessions
-                        .append_response(
-                            &params.session_id,
-                            response.message.clone(),
-                            final_reason.clone(),
-                            moc_protocol::ResponseMeta {
-                                model: model.selector.clone(),
-                                block_ids: response
-                                    .message
-                                    .content
-                                    .iter()
-                                    .zip(&response.content_indices)
-                                    .map(|(part, index)| match part {
-                                        moc_llm::ContentPart::Text(_) => {
-                                            Some(format!("{response_id}:text:{index}"))
-                                        }
-                                        moc_llm::ContentPart::Reasoning(_) => {
-                                            Some(format!("{response_id}:reasoning:{index}"))
-                                        }
-                                        moc_llm::ContentPart::ToolCall(_) => {
-                                            previews.block_id(*index)
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect(),
-                                text_spans: text_spans.into_spans(),
-                                reasoning_duration_ms,
-                                reasoning_tokens,
-                            },
-                            context_anchor,
-                        )
-                        .await?;
-                    Some(Arc::<str>::from(entry.id()))
-                } else {
-                    None
-                };
-                let mismatches = upstream_mismatches(&model, &request, &response);
-                if !mismatches.is_empty() {
-                    op.emit(SessionUpdate::UpstreamMismatch {
-                        prompt_id: prompt_id.clone(),
-                        fields: mismatches.clone(),
-                    });
-                }
-                if !interrupted {
-                    super::degradation::check_and_notify(&inner, &params.session_id).await;
-                }
-                crate::service::record_model_usage(
-                    &inner,
-                    &params.session_id,
-                    model.actual_selector(),
-                    response.usage,
-                    active_ms,
-                    first_token_ms,
-                    if interrupted {
-                        CallOutcome::Cancelled
-                    } else {
-                        CallOutcome::Finished(final_reason.clone())
-                    },
-                )
-                .await?;
-                crate::service::plugin_events::after_model_call(
-                    &plugins,
-                    &plugin_context,
-                    &prompt_id,
-                    attempt,
-                    Some(&final_reason),
-                    Some(response.usage),
-                    first_token_ms,
-                    active_ms,
-                    &mismatches,
-                    None,
-                )
-                .await;
-                crate::session::state::add_usage(&mut usage, response.usage);
-                if discard_answer {
-                    previews.resolve(op, &prompt_id, &[]);
-                    if interrupted {
-                        break 'turns;
-                    }
-                    join_sidekick = true;
-                    continue 'turns;
-                }
-                if !empty_interrupted
-                    && engine == moc_protocol::methods::SessionEngine::ClmExperimental
-                {
-                    crate::tools::clm::append_message(
-                        &inner.sessions,
-                        &record.state,
-                        &params.session_id,
-                        &response.message,
-                    )
-                    .await?;
-                }
-
-                previews.resolve(op, &prompt_id, &preview_identities);
-                let calls: Vec<_> = response.message.tool_calls().cloned().collect();
-                if calls.is_empty() || interrupted {
-                    if interrupted {
-                        for call in &calls {
-                            persist_tool_result(
-                                &inner,
+                        let entry = inner
+                            .sessions
+                            .append_response(
                                 &params.session_id,
-                                call.id.clone(),
-                                NOT_EXECUTED.into(),
-                                true,
-                                ToolStatus::Cancelled,
-                                0,
-                                Some(crate::session::entries::ToolRecovery::NotDispatched),
+                                response.message.clone(),
+                                final_reason.clone(),
+                                moc_protocol::ResponseMeta {
+                                    model: model.selector.clone(),
+                                    block_ids: response
+                                        .message
+                                        .content
+                                        .iter()
+                                        .zip(&response.content_indices)
+                                        .map(|(part, index)| match part {
+                                            moc_llm::ContentPart::Text(_) => {
+                                                Some(format!("{response_id}:text:{index}"))
+                                            }
+                                            moc_llm::ContentPart::Reasoning(_) => {
+                                                Some(format!("{response_id}:reasoning:{index}"))
+                                            }
+                                            moc_llm::ContentPart::ToolCall(_) => {
+                                                previews.block_id(*index)
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    text_spans: text_spans.into_spans(),
+                                    reasoning_duration_ms,
+                                    reasoning_tokens,
+                                },
+                                context_anchor,
+                                candidate,
                             )
                             .await?;
+                        Some(Arc::<str>::from(entry.id()))
+                    } else {
+                        None
+                    };
+                    let mismatches = upstream_mismatches(&model, &request, &response);
+                    if !mismatches.is_empty() {
+                        op.emit(SessionUpdate::UpstreamMismatch {
+                            prompt_id: prompt_id.clone(),
+                            fields: mismatches.clone(),
+                        });
+                    }
+                    if !interrupted {
+                        super::degradation::check_and_notify(&inner, &params.session_id).await;
+                    }
+                    crate::service::record_model_usage(
+                        &inner,
+                        &params.session_id,
+                        model.actual_selector(),
+                        response.usage,
+                        active_ms,
+                        first_token_ms,
+                        if interrupted {
+                            CallOutcome::Cancelled
+                        } else {
+                            CallOutcome::Finished(final_reason.clone())
+                        },
+                    )
+                    .await?;
+                    crate::service::plugin_events::after_model_call(
+                        &plugins,
+                        &plugin_context,
+                        &prompt_id,
+                        attempt,
+                        Some(&final_reason),
+                        Some(response.usage),
+                        first_token_ms,
+                        active_ms,
+                        &mismatches,
+                        None,
+                    )
+                    .await;
+                    crate::session::state::add_usage(&mut usage, response.usage);
+                    if discard_answer {
+                        previews.resolve(op, &prompt_id, &[]);
+                        if interrupted {
+                            break 'turns;
                         }
-                    } else if final_reason == FinishReason::Length
-                        && length_continues < project_config.limits.max_length_continues
+                        join_sidekick = true;
+                        continue 'turns;
+                    }
+                    if !empty_interrupted
+                        && engine == moc_protocol::methods::SessionEngine::ClmExperimental
                     {
-                        length_continues += 1;
-                        inner
+                        crate::tools::clm::append_message(
+                            &inner.sessions,
+                            &record.state,
+                            &params.session_id,
+                            &response.message,
+                        )
+                        .await?;
+                    }
+
+                    previews.resolve(op, &prompt_id, &preview_identities);
+                    let calls: Vec<_> = response.message.tool_calls().cloned().collect();
+                    if calls.is_empty() || interrupted {
+                        if interrupted {
+                            for call in &calls {
+                                persist_tool_result(
+                                    &inner,
+                                    &params.session_id,
+                                    call.id.clone(),
+                                    NOT_EXECUTED.into(),
+                                    true,
+                                    ToolStatus::Cancelled,
+                                    0,
+                                    Some(crate::session::entries::ToolRecovery::NotDispatched),
+                                )
+                                .await?;
+                            }
+                        } else if final_reason == FinishReason::Length
+                            && length_continues < project_config.limits.max_length_continues
+                        {
+                            length_continues += 1;
+                            inner
                     .sessions
                     .append_message(
                         &params.session_id,
@@ -992,254 +1091,263 @@ pub(super) fn run_prompt_locked<'a>(
                         None,
                     )
                     .await?;
-                        continue 'turns;
-                    } else if final_reason == FinishReason::Length {
-                        tracing::warn!(session_id = %params.session_id, "模型连续输出达到长度上限");
+                            continue 'turns;
+                        } else if final_reason == FinishReason::Length {
+                            tracing::warn!(session_id = %params.session_id, "模型连续输出达到长度上限");
+                        }
+                        if !interrupted {
+                            if let Some(notice) = blocked_response_notice(&response) {
+                                op.emit(SessionUpdate::GuardNotice {
+                                    prompt_id: prompt_id.clone(),
+                                    message: notice,
+                                    terminal: true,
+                                    transient: false,
+                                });
+                                break 'turns;
+                            }
+                            // 子代理必须用 `yield` 交付结果；如果只用普通文本结束回合，父代理拿到的
+                            // 只是一段正文而不是交付结果。所以先提醒几次，仍然没有再退回用最后一条消息。
+                            if subagent
+                                && can_yield
+                                && state_snapshot.swarm.is_none()
+                                && yield_reminders < crate::agents::MAX_YIELD_REMINDERS
+                                && !crate::agents::has_yielded(&inner, &params.session_id).await
+                            {
+                                yield_reminders += 1;
+                                let text = format!(
+                                    "Reminder {yield_reminders}/{}: call `yield` with your complete report; do not end the turn with a plain message.",
+                                    crate::agents::MAX_YIELD_REMINDERS
+                                );
+                                inner
+                                    .sessions
+                                    .append_message(
+                                        &params.session_id,
+                                        Message::custom(reminder::wrap(&text)),
+                                        None,
+                                        None,
+                                    )
+                                    .await?;
+                                continue 'turns;
+                            }
+                            let mut steering = runtime.steering.lock().await;
+                            if !steering.messages.is_empty() {
+                                continue 'turns;
+                            }
+                            // 收件箱里还压着投递就先别收：继续跑一轮把消息答掉。
+                            // 持 steering 锁时再取 inbox 锁（锁序 steering→inbox）。
+                            if !crate::agents::close_inbox_if_empty(&inner, &params.session_id)
+                                .await
+                            {
+                                continue 'turns;
+                            }
+                            steering.accepting = None;
+                        }
+                        break 'turns;
                     }
-                    if !interrupted {
-                        if let Some(notice) = blocked_response_notice(&response) {
-                            op.emit(SessionUpdate::GuardNotice {
-                                prompt_id: prompt_id.clone(),
-                                message: notice,
-                                terminal: true,
-                                transient: false,
-                            });
-                            break 'turns;
-                        }
-                        // 子代理必须用 `yield` 交付结果；如果只用普通文本结束回合，父代理拿到的
-                        // 只是一段正文而不是交付结果。所以先提醒几次，仍然没有再退回用最后一条消息。
-                        if subagent
-                            && state_snapshot.swarm.is_none()
-                            && yield_reminders < crate::agents::MAX_YIELD_REMINDERS
-                            && !crate::agents::has_yielded(&inner, &params.session_id).await
-                        {
-                            yield_reminders += 1;
-                            let text = format!(
-                                "Reminder {yield_reminders}/{}: call `yield` with your complete report; do not end the turn with a plain message.",
-                                crate::agents::MAX_YIELD_REMINDERS
-                            );
-                            inner
-                                .sessions
-                                .append_message(
-                                    &params.session_id,
-                                    Message::custom(reminder::wrap(&text)),
-                                    None,
-                                    None,
-                                )
-                                .await?;
-                            continue 'turns;
-                        }
-                        let mut steering = runtime.steering.lock().await;
-                        if !steering.messages.is_empty() {
-                            continue 'turns;
-                        }
-                        // 收件箱里还压着投递就先别收：继续跑一轮把消息答掉。
-                        // 持 steering 锁时再取 inbox 锁（锁序 steering→inbox）。
-                        if !crate::agents::close_inbox_if_empty(&inner, &params.session_id).await {
-                            continue 'turns;
-                        }
-                        steering.accepting = false;
-                    }
-                    break 'turns;
+                    let owner = owner.expect("可派发的工具调用已有 assistant 条目");
+                    let calls: Vec<_> = calls
+                        .into_iter()
+                        .map(|call| ReplayCall {
+                            owner: Arc::clone(&owner),
+                            wait: None,
+                            call,
+                        })
+                        .collect();
+                    // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
+                    let epoch = inner.sessions.permission(&params.session_id).await?;
+                    let budget = {
+                        let state = record.state.lock().await;
+                        let measured = super::batch_measurement(&state, &model, fixed_tokens);
+                        super::tools::BatchBudget::new(
+                            &project_config,
+                            engine,
+                            &model,
+                            measured,
+                            calls.len(),
+                        )
+                    };
+                    (calls, epoch, Some(budget))
                 }
-                let owner = owner.expect("可派发的工具调用已有 assistant 条目");
-                let calls: Vec<_> = calls
-                    .into_iter()
-                    .map(|call| ReplayCall {
-                        owner: Arc::clone(&owner),
-                        wait: None,
-                        call,
-                    })
-                    .collect();
-                // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
-                let epoch = inner.sessions.permission(&params.session_id).await?;
-                let budget = {
-                    let state = record.state.lock().await;
-                    let measured = super::batch_measurement(&state, &model, fixed_tokens);
-                    super::tools::BatchBudget::new(
-                        &project_config, engine, &model, measured, calls.len(),
-                    )
-                };
-                (calls, epoch, Some(budget))
-            }
-        };
-        let tool_ctx = ToolCtx {
-            session_id: params.session_id.clone(),
-            prompt_id: prompt_id.clone(),
-            cwd: cwd.clone(),
-            paths: record.paths.clone(),
-            config: Arc::clone(&project_config),
-            state: Arc::clone(&record.state),
-            anchors: Arc::clone(&runtime.anchors),
-            op: op.clone(),
-            cancel: cancel.clone(),
-            guard: Arc::clone(&guard),
-            sessions: Arc::clone(&inner.sessions),
-            core: Arc::clone(&inner),
-            catalog: Arc::clone(&catalog),
-            engine,
-            mode,
-            permission: epoch.mode,
-            permission_epoch: Arc::clone(&epoch),
-            allow_agents: crate::agents::roles::can_control_agents(
-                state_snapshot.session.delegation_depth,
-                state_snapshot.session.agent_preset.as_deref(),
-                &project_config,
-            ),
-            subagent,
-            user_initiated: agent_meta.is_none()
-                && goal_meta.is_none()
-                && swarm_wake.is_none()
-                && !matches!(run, PromptRun::SwarmWake(_) | PromptRun::SwarmRetry),
-            goal_round: goal_meta.clone(),
-            nested: false,
-            delivery: None,
-            jobs: Arc::clone(&runtime.jobs),
-            execution_started: Arc::default(),
-            replay_dispatch: None,
-            mcp: Arc::clone(&mcp),
-            skills: Arc::clone(&skills),
-            plugins: Arc::clone(&plugins),
-            model: model.selector.clone(),
-            accepts_image: model.capabilities.image,
-            tool_call_id: String::new(),
-            tool_owner: None,
-            resume_wait: None,
-            loaded_skills: Arc::clone(&runtime.loaded_skills),
-            sandbox_support: inner.sandbox_support.clone(),
-            sandbox_grants: grants_owner.sandbox_grants(&epoch),
-            call_grants: crate::sandbox::SandboxGrants::default(),
-            sandbox_scratch: runtime.sandbox_scratch.clone(),
-        };
-        let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget))
-            .await
-            .map_err(PromptError::tool)?;
-        if batch.suspend_turn && !cancel.is_cancelled() {
-            waiting_on_children = true;
-            final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
-            break 'turns;
-        }
-        let control_end = batch.control_end;
-        if !control_end && !cancel.is_cancelled() && project_config.limits.loop_detection {
-            match tool_cycles.record(&batch.observations) {
-                CycleAction::Continue => {}
-                CycleAction::Redirect(detail) => {
-                    op.emit(SessionUpdate::GuardNotice {
-                        prompt_id: prompt_id.clone(),
-                        message: moc_i18n::t!("core.err.tool_loop_redirect", detail = detail)
-                            .into_owned(),
-                        terminal: false,
-                        transient: false,
-                    });
-                    cycle_redirect = Some(detail);
-                }
-                CycleAction::Stop(detail) => guard.stop(moc_llm::LoopViolation::new(
-                    moc_llm::LoopChannel::Tool,
-                    detail,
-                )),
-            }
-        }
-        // 子代理 `yield` 后收件箱可能还压着投递：有消息就再跑一轮作答，
-        // 后一轮的 yield 会覆盖前一份报告。
-        if control_end
-            && subagent
-            && !cancel.is_cancelled()
-            && !crate::agents::close_inbox_if_empty(&inner, &params.session_id).await
-        {
-            continue 'turns;
-        }
-        if control_end || cancel.is_cancelled() {
-            final_reason = if control_end {
-                FinishReason::Stop
-            } else {
-                FinishReason::Cancelled
             };
-            break;
-        }
-    }
-    if guard.fusion_interrupted() {
-        // 真正的上游错误由主回合收尾，不能再追加等待子代理的挂起记录。
-        waiting_on_children = false;
-        final_reason = FinishReason::Cancelled;
-    }
-    if waiting_on_children {
-        let reason = inner
-            .hibernate_reason(&params.session_id)
-            .unwrap_or(moc_protocol::methods::SuspendReasonKind::WaitingOnChildren);
-        if !subagent && reason == moc_protocol::methods::SuspendReasonKind::WaitingOnChildren {
-            op.emit(SessionUpdate::GuardNotice {
+            let tool_ctx = ToolCtx {
+                session_id: params.session_id.clone(),
                 prompt_id: prompt_id.clone(),
-                message: t!("core.err.suspended_wait_notice").into_owned(),
-                terminal: true,
-                transient: false,
-            });
-        } else if subagent {
-            last_message = Message::assistant_text("Waiting for suspended child subagents");
+                cwd: cwd.clone(),
+                paths: record.paths.clone(),
+                config: Arc::clone(&project_config),
+                state: Arc::clone(&record.state),
+                anchors: Arc::clone(&runtime.anchors),
+                op: op.clone(),
+                cancel: cancel.clone(),
+                guard: Arc::clone(&guard),
+                sessions: Arc::clone(&inner.sessions),
+                core: Arc::clone(&inner),
+                catalog: Arc::clone(&catalog),
+                engine,
+                mode,
+                permission: epoch.mode,
+                permission_epoch: Arc::clone(&epoch),
+                allow_agents: crate::agents::roles::can_control_agents(
+                    state_snapshot.session.delegation_depth,
+                    state_snapshot.session.agent_preset.as_deref(),
+                    &project_config,
+                ),
+                subagent,
+                user_initiated: agent_meta.is_none()
+                    && goal_meta.is_none()
+                    && swarm_wake.is_none()
+                    && !matches!(run, PromptRun::SwarmWake(_) | PromptRun::SwarmRetry),
+                goal_round: goal_meta.clone(),
+                nested: false,
+                delivery: None,
+                jobs: Arc::clone(&runtime.jobs),
+                execution_started: Arc::default(),
+                replay_dispatch: None,
+                mcp: Arc::clone(&mcp),
+                skills: Arc::clone(&skills),
+                plugins: Arc::clone(&plugins),
+                model: model.selector.clone(),
+                accepts_image: model.capabilities.image,
+                tool_call_id: String::new(),
+                tool_owner: None,
+                resume_wait: None,
+                loaded_skills: Arc::clone(&runtime.loaded_skills),
+                sandbox_support: inner.sandbox_support.clone(),
+                sandbox_grants: grants_owner.sandbox_grants(&epoch),
+                call_grants: crate::sandbox::SandboxGrants::default(),
+                approval: None,
+                sandbox_scratch: runtime.sandbox_scratch.clone(),
+            };
+            let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget)
+                .await
+                .map_err(PromptError::tool)?;
+            if batch.suspend_turn && !cancel.is_cancelled() {
+                waiting_on_children = true;
+                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                break 'turns;
+            }
+            let control_end = batch.control_end;
+            if !control_end && !cancel.is_cancelled() && project_config.limits.loop_detection {
+                match tool_cycles.record(&batch.observations) {
+                    CycleAction::Continue => {}
+                    CycleAction::Redirect(detail) => {
+                        op.emit(SessionUpdate::GuardNotice {
+                            prompt_id: prompt_id.clone(),
+                            message: moc_i18n::t!("core.err.tool_loop_redirect", detail = detail)
+                                .into_owned(),
+                            terminal: false,
+                            transient: false,
+                        });
+                        cycle_redirect = Some(detail);
+                    }
+                    CycleAction::Stop(detail) => guard.stop(moc_llm::LoopViolation::new(
+                        moc_llm::LoopChannel::Tool,
+                        detail,
+                    )),
+                }
+            }
+            // 子代理 `yield` 后收件箱可能还压着投递：有消息就再跑一轮作答，
+            // 后一轮的 yield 会覆盖前一份报告。
+            if control_end
+                && subagent
+                && !cancel.is_cancelled()
+                && (!runtime.steering.lock().await.messages.is_empty()
+                    || !crate::agents::close_inbox_if_empty(&inner, &params.session_id).await)
+            {
+                continue 'turns;
+            }
+            if control_end || cancel.is_cancelled() {
+                final_reason = if control_end {
+                    FinishReason::Stop
+                } else {
+                    FinishReason::Cancelled
+                };
+                break;
+            }
         }
-        suspend_meta = Some(crate::service::SuspendExecutionMeta {
-            reason,
-            detail: None,
-            rate_key: model.rate_key(),
-            retry_after: None,
-            max_attempts: model.llm.retry.max_attempts,
-            max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: model.recovery_limit(),
-            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
-        });
-    }
-
-    // 停机或会话树休眠触发的取消按可恢复挂起保存，用户手动终止仍记为 Cancelled。
-    if final_reason == FinishReason::Cancelled
-        && guard.violation().is_none()
-        && let Some(hibernate_reason) = inner.hibernate_reason(&params.session_id)
-    {
-        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
-        suspend_meta = Some(crate::service::SuspendExecutionMeta {
-            reason: hibernate_reason,
-            detail: None,
-            rate_key: model.rate_key(),
-            retry_after: None,
-            max_attempts: model.llm.retry.max_attempts,
-            max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: model.recovery_limit(),
-            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
-        });
-    }
-
-    if super::is_suspended_reason(Some(&final_reason)) {
-        let meta = suspend_meta.unwrap_or_else(|| crate::service::SuspendExecutionMeta {
-            reason: inner
+        if guard.fusion_interrupted() {
+            // 真正的上游错误由主回合收尾，不能再追加等待子代理的挂起记录。
+            waiting_on_children = false;
+            final_reason = FinishReason::Cancelled;
+        }
+        if waiting_on_children {
+            let reason = inner
                 .hibernate_reason(&params.session_id)
-                .unwrap_or(moc_protocol::methods::SuspendReasonKind::TransientUpstream),
-            detail: None,
-            rate_key: model.rate_key(),
-            retry_after: None,
-            max_attempts: model.llm.retry.max_attempts,
-            max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: model.recovery_limit(),
-            auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
-        });
-        *runtime.pending_suspend.lock() = Some(meta.clone());
-        let _ = inner
-            .sessions
-            .append(
-                &params.session_id,
-                crate::session::entries::EntryPayload::SessionSuspend {
-                    reason: meta.reason,
-                    detail: meta.detail,
-                    terminated_jobs: Vec::new(),
-                },
-            )
-            .await;
-    }
+                .unwrap_or(moc_protocol::methods::SuspendReasonKind::WaitingOnChildren);
+            if !subagent && reason == moc_protocol::methods::SuspendReasonKind::WaitingOnChildren {
+                op.emit(SessionUpdate::GuardNotice {
+                    prompt_id: prompt_id.clone(),
+                    message: t!("core.err.suspended_wait_notice").into_owned(),
+                    terminal: true,
+                    transient: false,
+                });
+            } else if subagent {
+                last_message = Message::assistant_text("Waiting for suspended child subagents");
+            }
+            suspend_meta = Some(crate::service::SuspendExecutionMeta {
+                reason,
+                detail: None,
+                rate_key: model.rate_key(),
+                retry_after: None,
+                max_attempts: model.llm.retry.max_attempts,
+                max_backoff_secs: model.llm.retry.max_backoff_secs,
+                max_concurrency: model.recovery_limit(),
+                auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+            });
+        }
 
-    Ok(PromptResult {
-        session_id: params.session_id,
-        prompt_id,
-        message: last_message,
-        finish_reason: final_reason,
-        usage,
-    })
+        // 停机或会话树休眠触发的取消按可恢复挂起保存，用户手动终止仍记为 Cancelled。
+        if final_reason == FinishReason::Cancelled
+            && guard.violation().is_none()
+            && let Some(hibernate_reason) = inner.hibernate_reason(&params.session_id)
+        {
+            final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+            suspend_meta = Some(crate::service::SuspendExecutionMeta {
+                reason: hibernate_reason,
+                detail: None,
+                rate_key: model.rate_key(),
+                retry_after: None,
+                max_attempts: model.llm.retry.max_attempts,
+                max_backoff_secs: model.llm.retry.max_backoff_secs,
+                max_concurrency: model.recovery_limit(),
+                auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+            });
+        }
+
+        if super::is_suspended_reason(Some(&final_reason)) {
+            let meta = suspend_meta.unwrap_or_else(|| crate::service::SuspendExecutionMeta {
+                reason: inner
+                    .hibernate_reason(&params.session_id)
+                    .unwrap_or(moc_protocol::methods::SuspendReasonKind::TransientUpstream),
+                detail: None,
+                rate_key: model.rate_key(),
+                retry_after: None,
+                max_attempts: model.llm.retry.max_attempts,
+                max_backoff_secs: model.llm.retry.max_backoff_secs,
+                max_concurrency: model.recovery_limit(),
+                auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
+            });
+            *runtime.pending_suspend.lock() = Some(meta.clone());
+            inner
+                .sessions
+                .append(
+                    &params.session_id,
+                    crate::session::entries::EntryPayload::SessionSuspend {
+                        reason: meta.reason,
+                        detail: meta.detail,
+                        terminated_jobs: Vec::new(),
+                    },
+                )
+                .await?;
+        }
+
+        Ok(PromptResult {
+            session_id: params.session_id,
+            prompt_id,
+            message: last_message,
+            finish_reason: final_reason,
+            usage,
+        })
     })
 }
 

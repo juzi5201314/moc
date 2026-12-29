@@ -1,7 +1,7 @@
 //! 平台 shell 的选择、发现、可用性探测、启动参数与 PTY 输入。
 //!
 //! 目标只有一个：同一段命令只依赖确定的解释器语义。自动探测在 Unix 上优先
-//! bash/zsh（其余 shell 回退），Windows 按 Git Bash → PowerShell → cmd 回退；
+//! bash/zsh（其余 shell 回退），Windows 按 Git Bash → MSYS2 → Cygwin → PowerShell → cmd 回退；
 //! 同时支持通过 `[tools.bash].shell` 显式指定任意可用 shell，并在设置页提供
 //! 全部已安装 shell 枚举与即时可用性检测。
 
@@ -16,6 +16,9 @@ use moc_i18n::t;
 use moc_protocol::ShellTestResult;
 
 pub use moc_env_types::{ChildKind, ShellKind};
+
+#[cfg(any(windows, test))]
+mod windows_bash;
 
 /// 选中的 shell：类型与可执行文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +36,8 @@ impl ShellChoice {
     pub fn display_name(&self) -> String {
         let stem = program_stem(&self.program);
         match self.kind {
+            #[cfg(windows)]
+            ShellKind::Bash => windows_bash::display_name(&self.program).to_owned(),
             ShellKind::PowerShell if stem.starts_with("pwsh") => "pwsh".to_owned(),
             ShellKind::Sh if !stem.is_empty() => stem,
             _ => self.kind.label().to_owned(),
@@ -47,6 +52,15 @@ impl ShellChoice {
     /// 设置页下拉项展示的 `zsh (/bin/zsh)` / `dash (/usr/bin/dash)` 形式。
     pub fn display_summary(&self) -> String {
         format!("{} ({})", self.display_name(), self.program.display())
+    }
+
+    /// MSYS2 和 Cygwin 直接启动 bash.exe，不经登录脚本设置 PATH。
+    #[cfg(windows)]
+    pub fn bash_tool_path(&self) -> Option<OsString> {
+        if self.kind != ShellKind::Bash {
+            return None;
+        }
+        windows_bash::tool_path(&self.program, std::env::var_os("PATH").as_deref())
     }
 }
 
@@ -419,6 +433,10 @@ pub fn apply_arguments(command: &mut std::process::Command, choice: &ShellChoice
         command.raw_arg(wrap_cmd(text));
         return;
     }
+    #[cfg(windows)]
+    if let Some(path) = choice.bash_tool_path() {
+        command.env("PATH", path);
+    }
     let (_, args) = command_line(choice, text);
     command.args(args);
 }
@@ -535,7 +553,7 @@ pub fn kind_for(program: &Path) -> ShellKind {
     } else if stem == "bash" || stem.starts_with("bash-") || stem.starts_with("bash.") {
         #[cfg(windows)]
         {
-            ShellKind::GitBash
+            windows_bash::kind(program)
         }
         #[cfg(not(windows))]
         {
@@ -758,39 +776,9 @@ pub fn find_in_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn available_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Vec<ShellChoice> {
-    let mut candidates: Vec<(PathBuf, Option<ShellKind>)> = Vec::new();
-    if let Some(program) = git_bash.map(PathBuf::from) {
-        candidates.push((program, Some(ShellKind::GitBash)));
-    }
-    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(directory) = std::env::var_os(key) {
-            candidates.push((
-                PathBuf::from(directory)
-                    .join("Git")
-                    .join("bin")
-                    .join("bash.exe"),
-                Some(ShellKind::GitBash),
-            ));
-        }
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push((
-            PathBuf::from(local)
-                .join("Programs")
-                .join("Git")
-                .join("bin")
-                .join("bash.exe"),
-            Some(ShellKind::GitBash),
-        ));
-    }
-    if let Some(git) = find_in_path_windows("git", path)
-        && let Some(root) = git.parent().and_then(Path::parent)
-    {
-        candidates.push((root.join("bin").join("bash.exe"), Some(ShellKind::GitBash)));
-    }
-    for unix_env in [r"C:\msys64\usr\bin\bash.exe", r"C:\cygwin64\bin\bash.exe"] {
-        candidates.push((PathBuf::from(unix_env), Some(ShellKind::GitBash)));
-    }
+    let mut candidates: Vec<_> = windows_bash::candidates(path, git_bash)
+        .map(|choice| (choice.program, Some(choice.kind)))
+        .collect();
     if let Some(pwsh) = find_in_path_windows("pwsh", path) {
         candidates.push((pwsh, Some(ShellKind::PowerShell)));
     }
@@ -834,10 +822,12 @@ fn available_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Vec<Shel
     });
     for name in ["nu", "fish", "zsh", "bash"] {
         if let Some(found) = find_in_path_windows(name, path) {
+            // 原始 MSYS2/Cygwin Bash 已在前面处理，这里只补充其他手动可选项。
             if name == "bash"
-                && wsl_stub
-                    .as_ref()
-                    .is_some_and(|stub| found.to_string_lossy().to_ascii_lowercase() == *stub)
+                && (windows_bash::kind(&found) == ShellKind::Bash
+                    || wsl_stub
+                        .as_ref()
+                        .is_some_and(|stub| found.to_string_lossy().to_ascii_lowercase() == *stub))
             {
                 continue;
             }
@@ -864,44 +854,10 @@ fn available_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Vec<Shel
 
 #[cfg(windows)]
 fn resolve_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Option<ShellChoice> {
-    // 1. 显式指定的 Git Bash（测试与高级用户的逃生口）。
-    if let Some(program) = git_bash
-        .map(PathBuf::from)
-        .filter(|candidate| is_bash_program(candidate) && candidate.is_file())
-    {
-        return Some(ShellChoice {
-            kind: ShellKind::GitBash,
-            program,
-        });
+    if let Some(choice) = windows_bash::candidates(path, git_bash).next() {
+        return Some(choice);
     }
-    // 2. Git for Windows 的默认安装位置。
-    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(directory) = std::env::var_os(key) {
-            let program = PathBuf::from(directory)
-                .join("Git")
-                .join("bin")
-                .join("bash.exe");
-            if program.is_file() {
-                return Some(ShellChoice {
-                    kind: ShellKind::GitBash,
-                    program,
-                });
-            }
-        }
-    }
-    // 3. 从 PATH 里的 git.exe 推导 <root>/bin/bash.exe。
-    if let Some(git) = find_in_path_windows("git", path)
-        && let Some(root) = git.parent().and_then(Path::parent)
-    {
-        let program = root.join("bin").join("bash.exe");
-        if program.is_file() {
-            return Some(ShellChoice {
-                kind: ShellKind::GitBash,
-                program,
-            });
-        }
-    }
-    // 4. PowerShell 7，其次 Windows PowerShell 5.1。
+    // PowerShell 7，其次 Windows PowerShell 5.1。
     if let Some(program) = find_in_path_windows("pwsh", path).or_else(|| {
         std::env::var_os("ProgramFiles").map(|directory| {
             PathBuf::from(directory)
@@ -931,7 +887,7 @@ fn resolve_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Option<She
             program,
         });
     }
-    // 5. cmd.exe 始终存在；COMSPEC 只是优先提供绝对路径。
+    // cmd.exe 始终存在；COMSPEC 只是优先提供绝对路径。
     let program = std::env::var_os("COMSPEC")
         .map(PathBuf::from)
         .filter(|candidate| candidate.is_file())
@@ -939,16 +895,6 @@ fn resolve_windows(path: Option<&OsStr>, git_bash: Option<&OsStr>) -> Option<She
     Some(ShellChoice {
         kind: ShellKind::Cmd,
         program,
-    })
-}
-
-#[cfg(windows)]
-fn is_bash_program(program: &Path) -> bool {
-    program.file_name().is_some_and(|name| {
-        matches!(
-            name.to_string_lossy().to_ascii_lowercase().as_str(),
-            "bash.exe" | "sh.exe" | "bash" | "sh"
-        )
     })
 }
 

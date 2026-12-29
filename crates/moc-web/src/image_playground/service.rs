@@ -554,6 +554,14 @@ impl ImagePlaygroundService {
         .map_err(|error| ServiceError::Internal(error.to_string()))?
     }
 
+    pub(crate) fn active_count(&self) -> usize {
+        self.inner
+            .flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub(crate) fn register_flight(&self, session_id: &str) -> FlightGuard {
         let flight_id = self.inner.next_flight_id.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();

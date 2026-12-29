@@ -108,6 +108,8 @@ pub struct WebState {
     pub active_submit: WebSubmitAction,
     /// 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
     pub queue_on_enter: bool,
+    /// ↑/↓ 输入历史的范围。仅同步偏好，历史正文保存在当前浏览器。
+    pub history_scope: WebHistoryScope,
     /// 后台中弹出需要处理的授权/提问时，发一条系统通知。
     pub notify: bool,
     /// 新建会话默认使用的命令执行权限；记住用户上次主动选择，初始默认 `full`。
@@ -153,6 +155,7 @@ impl Default for WebState {
             chat_width: WebChatWidth::Standard,
             active_submit: WebSubmitAction::Steering,
             queue_on_enter: false,
+            history_scope: WebHistoryScope::Workspace,
             notify: false,
             permission: SessionPermission::Full,
             thinking_detail: WebDetailLevel::Brief,
@@ -175,6 +178,16 @@ pub enum WebChatWidth {
     Standard,
     Wide,
     Full,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WebHistoryScope {
+    Off,
+    #[default]
+    Workspace,
+    Global,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +456,7 @@ mod tests {
                 chat_width: WebChatWidth::Wide,
                 active_submit: WebSubmitAction::Interrupt,
                 queue_on_enter: true,
+                history_scope: WebHistoryScope::Off,
                 notify: true,
                 permission: SessionPermission::Workspace,
                 thinking_detail: WebDetailLevel::Full,
@@ -469,6 +483,7 @@ mod tests {
                     "chat_width": "wide",
                     "active_submit": "interrupt",
                     "queue_on_enter": true,
+                    "history_scope": "off",
                     "notify": true,
                     "permission": "workspace",
                     "thinking_detail": "full",
@@ -490,6 +505,7 @@ mod tests {
         // 文件缺字段按默认值补齐；未知字段按写错的键名报错。
         let sparse: WebState =
             serde_json::from_value(json!({"theme": "light"})).expect("可反序列化");
+        assert_eq!(sparse.history_scope, WebHistoryScope::Workspace);
         assert_eq!(
             sparse,
             WebState {

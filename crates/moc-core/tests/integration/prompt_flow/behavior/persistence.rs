@@ -73,6 +73,8 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
     assert_eq!(handshake.server.name, "moc-core");
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -186,7 +188,7 @@ async fn unload_is_refused_while_a_prompt_is_in_flight() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,

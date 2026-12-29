@@ -7,10 +7,20 @@
 
 import { PlusIcon } from "lucide-react";
 import type { CSSProperties, ElementType, MouseEvent } from "react";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  isValidElement,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { ReadingCode, readableCode, TableReader } from "@/components/common/markdown-blocks";
+import { MarkdownReading, ReadingHeading } from "@/components/common/markdown-reader";
 import {
   createMarkdownAnchor,
   MarkdownImage,
@@ -179,18 +189,25 @@ function Annotated({
     );
   }
 
+  const blockProps = {
+    ...props,
+    className: cn(interactive && "moc-plan-block", className),
+    "data-annotated": annotatedKind,
+    "data-line-start": fullRange?.startLine,
+    "data-line-end": fullRange?.endLine,
+  };
   return (
     <>
-      <Tag
-        {...props}
-        className={cn(interactive && "moc-plan-block", className)}
-        data-annotated={annotatedKind}
-        data-line-start={fullRange?.startLine}
-        data-line-end={fullRange?.endLine}
-      >
-        {gutter}
-        {body}
-      </Tag>
+      {typeof tag === "string" && /^h[1-6]$/.test(tag) ? (
+        <ReadingHeading as={tag} {...blockProps} gutter={gutter}>
+          {body}
+        </ReadingHeading>
+      ) : (
+        <Tag {...blockProps}>
+          {gutter}
+          {body}
+        </Tag>
+      )}
       {footer}
     </>
   );
@@ -240,19 +257,29 @@ const planRemarkPlugins = [remarkGfm, markdownRefRewrite];
 // 代码块自带 overflow:hidden，批注外壳要套在外面，否则悬停「+」会被裁掉；
 // 外壳已经吃掉块间距，内层清掉 .moc-prose 给代码块的外边距。
 function Pre({ children, ...props }: BlockProps) {
+  const reading = useContext(MarkdownReading);
+  const code =
+    reading && isValidElement<BlockProps>(children)
+      ? readableCode(children.props.children, children.props.className)
+      : null;
   return (
     <Annotated tag="div" {...props}>
-      <div data-streamdown="code-block" style={{ margin: 0 }}>
-        <pre data-streamdown="code-block-body" className="overflow-x-auto">
-          <InPre.Provider value={true}>{children}</InPre.Provider>
-        </pre>
-      </div>
+      {code !== null ? (
+        <ReadingCode code={code} />
+      ) : (
+        <div data-streamdown="code-block" style={{ margin: 0 }}>
+          <pre data-streamdown="code-block-body" className="overflow-x-auto">
+            <InPre.Provider value={true}>{children}</InPre.Provider>
+          </pre>
+        </div>
+      )}
     </Annotated>
   );
 }
 
 // 表格外层补齐与正文一致的横向滚动壳与列宽下限，避免窄侧栏下宽表撑破布局或把中文列压成单字竖排。
 function PlanTable({ children, ...props }: BlockProps) {
+  const reading = useContext(MarkdownReading);
   const tableRef = useRef<HTMLTableElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 表格子内容变化后重算各列最小宽度
   useLayoutEffect(() => {
@@ -267,6 +294,7 @@ function PlanTable({ children, ...props }: BlockProps) {
           {children}
         </table>
       </div>
+      {reading && <TableReader tableRef={tableRef}>{children}</TableReader>}
     </Annotated>
   );
 }

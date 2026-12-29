@@ -15,6 +15,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 impl JobManager {
+    pub(crate) fn running_count(&self) -> usize {
+        self.jobs
+            .lock()
+            .values()
+            .filter(|job| job.status == JobStatus::Running)
+            .count()
+    }
     /// 全部任务（含前台），按 ID 升序。
     pub fn list(&self) -> Vec<JobInfo> {
         let mut jobs: Vec<_> = self.jobs.lock().values().map(Job::info).collect();
@@ -288,7 +295,6 @@ impl JobManager {
     }
 
     pub(crate) fn suppress_wake(&self, suppressed: bool) {
-
         self.wake_suppressed.store(suppressed, Ordering::Release);
     }
 }

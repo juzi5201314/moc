@@ -40,7 +40,7 @@ impl Tool for ReadTool {
         "read"
     }
     fn description(&self) -> &'static str {
-        "Read files, images, directories or internal resources. For very large files use grep first, then read a precise byte range; for JSON/JSONL use query with from_line/to_line/limit in one call instead of looping line-by-line. Per-file and prompt budgets include execute. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
+        "Read files, images, directories or internal resources. For large files, grep the specific path first if within its search limit, then read a precise byte range; for JSON/JSONL use query with from_line/to_line/limit in one call instead of looping line-by-line. Per-file and prompt budgets include execute. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -266,7 +266,7 @@ fn preview(line_no: usize, line: &str, total: usize) -> String {
         end -= 1;
     }
     format!(
-        "[Line {line_no} is {} KB; content omitted; read-only preview after this notice; continue with offset={line_no}, limit=1, byte_offset={end}, or grep this path to locate text] {}…",
+        "[Line {line_no} is {} KB; content omitted; read-only preview after this notice; continue with offset={line_no}, limit=1, byte_offset={end}] {}…",
         total.div_ceil(1024),
         &line[..end],
     )
