@@ -1,3 +1,7 @@
-// 仅专用监听器的入口 HTML 带此标记，不能根据域名或 URL 参数切换认证方式。
-export const isRemote =
-  typeof document !== "undefined" && document.querySelector('meta[name="moc-remote"]') !== null;
+// 入口由服务端在校验 Host 和对端后标记，不从 URL 参数推断。
+const marker =
+  typeof document === "undefined"
+    ? null
+    : document.querySelector<HTMLMetaElement>('meta[name="moc-remote"]');
+export const isRemote = marker !== null;
+export const isDirect = marker?.content === "direct";

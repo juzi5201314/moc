@@ -10,6 +10,7 @@ import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
+import { DirectNotice } from "@/components/direct-notice";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
@@ -366,6 +367,7 @@ export function App() {
           <SessionAlertSyncHost />
           <SketchModalHost />
           <Toaster />
+          <DirectNotice />
         </TooltipProvider>
       </LazyMotion>
     </MotionConfig>

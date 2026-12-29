@@ -62,7 +62,7 @@ impl Restart {
     }
 }
 
-/// 显式给的令牌已在原始参数中，只有 --token 无值时才需要接收原进程的随机值。
+/// 显式指定的令牌留在原参数中；默认启动和无值 `--token` 都从管道接收随机令牌。
 pub fn restore(args: &mut crate::CliArgs, mut input: impl Read) -> anyhow::Result<()> {
     let mut port = [0; 2];
     input.read_exact(&mut port)?;
@@ -70,7 +70,7 @@ pub fn restore(args: &mut crate::CliArgs, mut input: impl Read) -> anyhow::Resul
     anyhow::ensure!(port != 0, "{}", t!("cli.update.restart_failed"));
     args.port = Some(port);
     args.no_open = true;
-    if args.token == Some(None) {
+    if args.token.as_ref().is_none_or(Option::is_none) {
         let mut bytes = vec![0; 32];
         input.read_exact(&mut bytes)?;
         anyhow::ensure!(
@@ -94,7 +94,7 @@ mod tests {
             let mut args = crate::CliArgs::parse_from(["moc", "--port", "0"]);
             args.token = token.clone();
             let mut handoff = 38001u16.to_be_bytes().to_vec();
-            let expected = if token == Some(None) {
+            let expected = if token.as_ref().is_none_or(Option::is_none) {
                 assert!(restore(&mut args, &handoff[..]).is_err());
                 let generated = "a".repeat(32);
                 handoff.extend(generated.as_bytes());

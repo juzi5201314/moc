@@ -184,16 +184,19 @@ async fn run_frontend(
         #[cfg(feature = "web")]
         {
             let mut args = args;
-            let generated = args.token == Some(None);
+            // 恢复会把随机令牌写回 args；下一次重启仍须通过管道交接它。
+            let generated = args.token.as_ref().is_none_or(Option::is_none);
             if std::env::args_os()
                 .nth(1)
                 .is_some_and(|arg| arg == crate::restart::ENTRY)
             {
                 crate::restart::restore(&mut args, std::io::stdin().lock())?;
             }
-            let token = args
-                .token
-                .map(|value| value.unwrap_or_else(moc_web::generate_token));
+            let token = match args.token {
+                None => moc_web::local_token(&core.config_home())?,
+                Some(None) => moc_web::generate_token(),
+                Some(Some(token)) => token,
+            };
             // Linux 替换后 current_exe 可能带 (deleted)，必须在启动时就记下原路径。
             let exe = std::env::current_exe()?;
             let updates = crate::update::Service::start(core.config_home(), exe.clone());
@@ -202,11 +205,13 @@ async fn run_frontend(
                 None => (moc_web::DEFAULT_PORT, true),
             };
             let open_browser = !args.no_open;
+            let cwd = core.config_snapshot().cwd.clone();
             let Some(port) = moc_web::run(
                 core,
                 moc_web::WebOptions {
                     port,
                     fallback,
+                    cwd,
                     token: token.clone(),
                     open_browser,
                     log_path: web_log_path,
@@ -221,7 +226,7 @@ async fn run_frontend(
             return Ok(Some(crate::restart::Restart {
                 exe,
                 port,
-                generated_token: token.filter(|_| generated),
+                generated_token: generated.then_some(token),
             }));
         }
         #[cfg(not(feature = "web"))]

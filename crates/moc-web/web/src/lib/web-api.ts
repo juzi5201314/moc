@@ -1,5 +1,6 @@
 // `moc web` 进程内 JSON 端点的类型化读取：这些路由不进 JSON-RPC。
 
+import { isDirect } from "@/lib/remote-entry";
 import { authedUrl, wsUrl } from "@/protocol/client";
 
 async function apiFetch<T>(
@@ -184,17 +185,20 @@ export async function uploadSessionFile(
   sessionId: string,
   file: Blob & { name?: string },
 ): Promise<{ path: string; size: number }> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
-  const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const failed = async (response: Response) =>
     new Error((await response.text()) || `HTTP ${response.status}`);
-  const probe = await fetch(authedUrl("/uploads", { session_id: sessionId, sha256 }));
-  if (probe.ok) return (await probe.json()) as { path: string; size: number };
-  if (probe.status !== 404) throw await failed(probe);
-  const response = await fetch(
-    authedUrl("/uploads", { session_id: sessionId, sha256, name: file.name ?? "file" }),
-    { method: "PUT", body: file },
-  );
+  const query: Record<string, string> = { session_id: sessionId };
+  if (!isDirect || crypto.subtle) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+    query.sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const probe = await fetch(authedUrl("/uploads", query));
+    if (probe.ok) return await probe.json();
+    if (probe.status !== 404) throw await failed(probe);
+  }
+  const response = await fetch(authedUrl("/uploads", { ...query, name: file.name ?? "file" }), {
+    method: "PUT",
+    body: file,
+  });
   if (!response.ok) throw await failed(response);
   return (await response.json()) as { path: string; size: number };
 }

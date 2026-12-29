@@ -63,8 +63,8 @@ repl = { zh = "使用行式交互模式（无终端时自动启用）。", en = 
 hide_thinking = { zh = "行式或 --print 输出中隐藏思考过程（TUI 请用 --detail）。", en = "Hide reasoning in line/--print output (use --detail in TUI)." }
 detail = { zh = "启动时的显示详细程度（hidden / brief / full）。", en = "Initial detail level (hidden, brief, or full)." }
 session_dir = { zh = "指定会话保存目录。", en = "Override the session storage directory." }
-port = { zh = "moc web 监听端口（默认 7432，仅绑定 127.0.0.1）。", en = "Port for moc web (default 7432, binds 127.0.0.1 only)." }
-token = { zh = "为 moc web 启用访问令牌；省略值时随机生成。", en = "Require an access token for moc web; omit the value to generate one." }
+port = { zh = "moc web 监听端口（默认 127.0.0.1:7432）。", en = "Port for moc web (default 127.0.0.1:7432)." }
+token = { zh = "指定本机访问令牌；只写 --token 时临时生成，默认复用首次生成的令牌。", en = "Set the local access token. Use --token alone for a temporary one. By default, reuse the token from the first launch." }
 no_open = { zh = "启动 moc web 后不自动打开浏览器。", en = "Do not open a browser when moc web starts." }
 
 [cli.output_format]

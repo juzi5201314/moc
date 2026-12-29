@@ -14,6 +14,7 @@ import {
 } from "@/lib/command-params";
 import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
+import { randomId } from "@/lib/random-id";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
 import { rpc } from "@/protocol/client";
 import type {
@@ -219,7 +220,7 @@ export async function runInspectionNote(
   sessionId: string,
   command: "debuginfo" | "session",
 ): Promise<void> {
-  const noteId = `${command}-${crypto.randomUUID()}`;
+  const noteId = `${command}-${randomId()}`;
   useTranscript.getState().mutate(sessionId, (current) => {
     current.blocks.push({
       kind: "note",
@@ -491,7 +492,7 @@ export function runSlash(
           useTranscript.getState().mutate(sessionId, (current) => {
             current.blocks.push({
               kind: "note",
-              id: `plugin-${crypto.randomUUID()}`,
+              id: `plugin-${randomId()}`,
               command: `/${command.name}`,
               tone: "info",
               text: output,

@@ -144,7 +144,8 @@ write_failed = { zh = "写入文件失败：%{error}", en = "Write failed: %{err
 publish_failed = { zh = "保存文件失败：%{error}", en = "Failed to save uploaded file: %{error}" }
 io_broken = { zh = "连接已中断", en = "Connection interrupted" }
 session_required = { zh = "当前操作需要有效的会话", en = "A session is required" }
-bind_failed = { zh = "无法监听 127.0.0.1:%{port}：端口已被占用或权限不足", en = "Cannot listen on 127.0.0.1:%{port}: port in use or insufficient permissions" }
+bind_failed = { zh = "无法监听端口 %{port}：端口已被占用或权限不足", en = "Cannot listen on port %{port}: port in use or insufficient permissions" }
+token_file = { zh = "无法读写本机登录令牌 %{path}。请检查文件权限，或用 --token 临时启动。", en = "Cannot read or write the local login token at %{path}. Check its permissions or use --token for a temporary session." }
 port_fallback = { zh = "端口 %{port} 已被占用，改用随机端口 %{addr}", en = "Port %{port} is in use; falling back to random port %{addr}" }
 started = { zh = "moc web 已启动：%{url}", en = "moc web is running: %{url}" }
 log_file = { zh = "运行日志：%{path}", en = "Runtime log: %{path}" }

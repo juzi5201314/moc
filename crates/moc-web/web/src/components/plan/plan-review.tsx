@@ -33,6 +33,7 @@ import {
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
+import { randomId } from "@/lib/random-id";
 import { rpc } from "@/protocol/client";
 import type {
   PlanAction,
@@ -247,7 +248,7 @@ export function PlanReview({
     const active = selectPlanDraft(usePlanReview.getState(), sessionId, plan.plan_id).editor;
     if (!active || active.body.trim().length === 0) return;
     const saved: PlanAnnotation = {
-      id: active.id ?? crypto.randomUUID(),
+      id: active.id ?? randomId(),
       start_line: active.startLine,
       end_line: active.endLine,
       quote: active.quote.slice(0, 4096),
@@ -300,7 +301,7 @@ export function PlanReview({
       return;
     }
     const annotation: PlanAnnotation = {
-      id: active.id ?? crypto.randomUUID(),
+      id: active.id ?? randomId(),
       start_line: active.startLine,
       end_line: active.endLine,
       quote: active.quote.slice(0, 4096),
@@ -487,7 +488,7 @@ export function PlanReview({
     const finalAnnotations: PlanAnnotation[] =
       editor && editor.body.trim().length > 0
         ? effectiveAnnotations.map((item) =>
-            item.id === "pending-editor" ? { ...item, id: crypto.randomUUID() } : item,
+            item.id === "pending-editor" ? { ...item, id: randomId() } : item,
           )
         : drafts;
 

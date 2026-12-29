@@ -6,6 +6,7 @@
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
+import { randomId } from "@/lib/random-id";
 import { dropSessionRefInspect } from "@/lib/ref-inspect";
 import { routeOf } from "@/lib/route";
 import { setAlertOpenSessionHandler } from "@/lib/session-notify";
@@ -1453,7 +1454,7 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   }
   const draft = sessionId === "draft-session" ? useSessions.getState().draftSession : null;
   useUi.getState().set({ skillsWorking: sessionId });
-  const noteId = `skills-${crypto.randomUUID()}`;
+  const noteId = `skills-${randomId()}`;
   const isClean = action === "cleanup" || action === "clear";
   const initialText = isClean ? t("skills.cleaning") : t("skills.preparing");
   pendingLocalSkillsNote = { sessionId, noteId };

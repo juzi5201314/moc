@@ -1523,10 +1523,49 @@ export const en: Record<MsgKey, string> = {
   "remote.title": "Remote",
   "remote.mode": "Tunnel mode",
   "remote.warning":
-    "Traffic passes through Cloudflare. Paired devices can read and write files, control sessions, and use your terminal. Only share pairing links with devices you trust.",
-  "remote.login":
-    "Generate a pairing code in Remote on the host WebUI. Scan it or open the pairing link on this device.",
-  "remote.expired": "This pairing link is no longer valid. Generate a new one on the host.",
+    "Approved devices can edit files, control sessions, and use this computer’s terminal. Keep login links and tokens private.",
+  "direct.intro":
+    "Use your LAN or existing private network without Cloudflare. Direct resumes when you start moc web in this directory.",
+  "direct.first":
+    "Open this computer’s network address and the port below on your phone, then approve the request here. Or set the address first to get a QR code.",
+  "direct.login": "Match the code on your computer and approve sign-in, or enter the Direct Token.",
+  "direct.waiting": "Waiting for approval…",
+  "direct.denied": "Your computer declined this request.",
+  "direct.expired": "This request expired. Request access again.",
+  "direct.busy": "Too many requests or devices. Check Remote on your computer.",
+  "direct.failed": "Could not reach your computer. Try again.",
+  "direct.request": "Request access",
+  "direct.verify": "Do the code and address match your phone?",
+  "direct.pending": "Sign-in request",
+  "direct.allow": "Allow",
+  "direct.deny": "Deny",
+  "direct.name": "Device name",
+  "direct.address": "Access address",
+  "direct.address_help":
+    "Enter the full URL to keep a fixed external port. Save an empty field to learn the address at the next sign-in.",
+  "direct.proxy": "Trusted reverse proxy IPv4 address (blank for loopback only)",
+  "direct.proxy_help":
+    "Preserve Host, set X-Forwarded-Proto: https and forward WebSocket upgrades.",
+  "direct.check_manual":
+    "The local port changed. Check that this address forwards to the port below.",
+  "direct.check_port":
+    "The local port changed. Check the new address and forwarding target before copying or scanning.",
+  "direct.confirm": "Confirm address",
+  "direct.link_help":
+    "Scan or open the private link to sign in. Revoking a device rotates the token and link without signing out other devices.",
+  "direct.copy_token": "Copy Direct Token",
+  "direct.settings": "Address and network settings",
+  "direct.lan": "Listen on all IPv4 interfaces after restart (LAN)",
+  "direct.http": "HTTP is not encrypted. Use a trusted LAN or encrypted private network.",
+  "direct.reset": "Reset Direct Token and sign out all Direct devices",
+  "direct.listening": "Listening on",
+  "direct.restart_local": "Loopback only after restart",
+  "direct.restart_lan": "LAN after restart",
+  "direct.locked": "Another moc instance owns Direct in this directory. Manage it there.",
+  "direct.invalid": "Check the address and proxy IP or make sure the request is still active.",
+  "remote.login": "Open your private login link or scan the QR code in Remote on the host.",
+  "remote.expired":
+    "This link is no longer valid. Copy the current login link from Remote on the host.",
   "remote.retry": "Retry",
   "remote.copy_failed": "Could not copy. Check clipboard permissions.",
   "remote.install":
@@ -1535,12 +1574,11 @@ export const en: Record<MsgKey, string> = {
   "remote.detect": "Check again",
   "remote.dashboard": "Open Cloudflare Tunnels",
   "remote.route":
-    "Route the root of your hostname to the HTTP service below on a dedicated tunnel you control. Preserve the original Host.",
+    "Route the hostname’s root path to the service URL below. Preserve the original Host. Once connected, copy your private login link.",
+  "remote.copy_origin": "Copy service URL",
   "remote.domain": "Hostname",
-  "remote.port": "Origin port",
   "remote.keep_token": "Leave blank to reuse the configured token",
-  "remote.remember_token":
-    "Remember configuration (the Tunnel Token is stored in plain text in a private file on this host)",
+  "remote.auto_start": "Save the Tunnel Token and connect when moc web starts in this directory",
   "remote.forget": "Forget configuration and devices",
   "remote.quick":
     "No Cloudflare account needed. Devices must pair with the temporary hostname again each time you start a new tunnel.",
@@ -1555,7 +1593,11 @@ export const en: Record<MsgKey, string> = {
   "remote.pair_help":
     "Scan or open the pairing link once within 5 minutes. Bookmark the address above for later visits.",
   "remote.new_device": "Adding a device? Generating a new link invalidates the previous link.",
-  "remote.remember_device": "Trust this device until it has been inactive for 90 days",
+  "remote.private_qr": "Private login QR code",
+  "remote.copy_login": "Copy login link",
+  "remote.private_help":
+    "Scan or open the private link to sign in. Revoking a device changes the link but keeps other devices signed in.",
+  "remote.reset_link": "Reset link and sign out all devices",
   "remote.copy_pair": "Copy pairing link",
   "remote.generate": "New link",
   "remote.devices": "Paired devices",
@@ -1564,14 +1606,12 @@ export const en: Record<MsgKey, string> = {
   "remote.trusted": "Trusted",
   "remote.temporary": "This tunnel only",
   "remote.error.invalid": "Check your configuration and token length.",
-  "remote.error.busy": "The tunnel state changed. Try again.",
+  "remote.error.busy": "Remote access changed. Try again.",
   "remote.error.missing": "Could not start cloudflared. Check its path and permissions.",
   "remote.error.domain": "Enter a hostname without a scheme, port, or path.",
   "remote.error.token": "Invalid Tunnel Token. Copy the connector token from your existing tunnel.",
-  "remote.error.port":
-    "Invalid or busy port. Change the port and update the tunnel route to match.",
   "remote.error.origin":
-    "Could not reach this tunnel through the hostname. Check DNS, the origin URL, Host, and access policies.",
+    "Hostname verification failed. Check DNS, the workbench address in the tunnel route, and access policies. Preserve the original Host.",
   "remote.error.disconnected":
     "The connector exited or took too long to register. Check your connection and try again.",
   "remote.error.storage":

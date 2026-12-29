@@ -48,7 +48,7 @@ fn usable(path: &Path) -> bool {
 
 pub(super) struct Connector {
     pub path: PathBuf,
-    pub port: u16,
+    pub origin_url: String,
     pub standard: Option<super::storage::Standard>,
 }
 
@@ -79,8 +79,7 @@ impl Connector {
         if let Some(standard) = &self.standard {
             cmd.arg("run").env("TUNNEL_TOKEN", &standard.token);
         } else {
-            cmd.arg("--url")
-                .arg(format!("http://127.0.0.1:{}", self.port));
+            cmd.arg("--url").arg(&self.origin_url);
         }
         cmd
     }
@@ -249,34 +248,34 @@ exec sleep 10
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn concurrent_start_cancel_and_failed_origin_release_the_listener() {
+    async fn concurrent_start_cancel_and_failed_origin_keep_the_workbench_listener() {
         use super::super::{Remote, Start};
         let dir = tempfile::tempdir().unwrap();
-        let remote = Remote::new(dir.path().to_owned());
         let path = fake(dir.path());
         let (listener, _) = crate::listen(0, false).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let addr = listener.local_addr().unwrap();
+        let remote = Remote::new(dir.path().to_owned(), addr, dir.path().to_owned());
+        assert_eq!(remote.snapshot().await.origin_url, format!("http://{addr}"));
         let request = || Start::Standard {
             domain: "moc.example.org".into(),
-            port,
             token: Some("fixture-secret".into()),
-            remember: true,
+            auto_start: true,
         };
-        let launch = || remote.launch(request(), Some(path.clone()), |_, _| std::future::pending());
-        assert_eq!(launch().await, Err(Error::Port));
-        drop(listener);
+        let launch = || remote.launch(request(), Some(path.clone()), |_| std::future::pending());
         let (first, second) = tokio::join!(launch(), launch());
         assert!(matches!(
             (&first, &second),
             (Ok(_), Err(Error::Busy)) | (Err(Error::Busy), Ok(_))
         ));
         let id = first.or(second).unwrap();
-        assert!(remote.pair(id, true).await.is_err());
+        assert!(remote.pair(id).await.is_err());
         remote.stop(id).await.unwrap();
         assert!(remote.store.load().unwrap().standard.is_some());
         let mut changes = remote.changes.subscribe();
         let next = remote
-            .launch(request(), Some(path), |_, _| async { Err(Error::Origin) })
+            .launch(request(), Some(path.clone()), |_| async {
+                Err(Error::Origin)
+            })
             .await
             .unwrap();
         assert_ne!(id, next);
@@ -289,9 +288,78 @@ exec sleep 10
         .await
         .unwrap();
         assert_eq!(remote.snapshot().await.error, Some(Error::Origin));
-        assert!(crate::listen(port, false).await.is_ok());
+        assert!(remote.store.load().unwrap().auto_start.is_none());
+        let quick = remote
+            .launch(Start::Quick, Some(path), |_| async { Ok(()) })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while remote.snapshot().await.url.is_none() {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(remote.pair(quick).await.is_ok());
+        remote.stop(quick).await.unwrap();
+        assert!(remote.snapshot().await.url.is_none());
+        assert_eq!(listener.local_addr().unwrap(), addr);
         remote.forget().await.unwrap();
         assert!(remote.store.load().unwrap().standard.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_connect_follows_the_selected_directory_and_explicit_stop_disables_it() {
+        use super::super::{Remote, Start};
+        let dir = tempfile::tempdir().unwrap();
+        let path = fake(dir.path());
+        let home = dir.path().to_owned();
+        let instance =
+            |port| Remote::new(home.clone(), ([127, 0, 0, 1], port).into(), home.clone());
+        let start = async |remote: &Remote, request| {
+            let mut changes = remote.changes.subscribe();
+            let id = remote
+                .launch(request, Some(path.clone()), |_| async { Ok(()) })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while remote.snapshot().await.url.is_none() {
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            id
+        };
+        let first = instance(8080);
+        start(
+            &first,
+            Start::Standard {
+                domain: "moc.example.org".into(),
+                token: Some("fixture-secret".into()),
+                auto_start: true,
+            },
+        )
+        .await;
+        let ticket = first.snapshot().await.ticket.unwrap();
+        assert_eq!(first.store.load().unwrap().auto_start, Some(home.clone()));
+        first.close().await;
+        let other = Remote::new(home.clone(), first.addr, home.join("other"));
+        other.resume().await;
+        assert!(other.snapshot().await.id.is_none());
+        assert!(other.snapshot().await.error.is_none());
+        let restarted = instance(8081);
+        let id = start(&restarted, Start::Resume).await;
+        assert_eq!(
+            restarted.snapshot().await.ticket.as_deref(),
+            Some(ticket.as_str())
+        );
+        restarted.stop(id).await.unwrap();
+        assert!(restarted.store.load().unwrap().auto_start.is_none());
+        let stopped = instance(8080);
+        stopped.resume().await;
+        assert!(stopped.snapshot().await.id.is_none());
     }
 
     #[cfg(unix)]
@@ -303,13 +371,22 @@ exec sleep 10
             let stop = CancellationToken::new();
             let connector = Connector {
                 path: path.clone(),
-                port: 7433,
+                origin_url: "http://127.0.0.1:38001".into(),
                 standard: token.map(|t| super::super::storage::Standard {
                     token: t.to_owned(),
                     domain: "test.example.org".into(),
-                    port: 7433,
                 }),
             };
+            let command = connector.command(dir.path());
+            let args = command.as_std().get_args().collect::<Vec<_>>();
+            assert_eq!(
+                args.contains(&std::ffi::OsStr::new("--url")),
+                token.is_none()
+            );
+            assert_eq!(
+                args.contains(&std::ffi::OsStr::new(&connector.origin_url)),
+                token.is_none()
+            );
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
                 connector.run(stop.clone(), async |domain| {

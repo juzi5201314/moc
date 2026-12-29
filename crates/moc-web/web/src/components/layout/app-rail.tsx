@@ -157,7 +157,10 @@ export function AppRail({
   const route = useRoute();
   const narrow = useNarrow();
   const collapsed = useLayout((state) => state.sidebarCollapsed);
-  const sharing = useRemote((state) => state.status?.phase === "running");
+  const sharing = useRemote(
+    (state) => state.status?.phase === "running" || state.status?.direct.enabled,
+  );
+  const waiting = useRemote((state) => state.connected && !!state.status?.direct.pending.length);
   const overlay = useLayout((state) => state.sidebarOverlay);
   const sidebarShown = narrow ? overlay : !collapsed;
   const { summary, backgroundSummary } = useGlobalSessionSummary();
@@ -254,6 +257,7 @@ export function AppRail({
             >
               <RadioTowerIcon data-icon="inline-start" className={cn(sharing && "text-brand")} />
               {t("remote.title")}
+              {waiting && <span className="text-xs text-warn">{t("direct.pending")}</span>}
             </Button>
           )}
           <button
@@ -318,7 +322,8 @@ export function AppRail({
         {!isRemote && (
           <RailButton
             label={t("remote.title")}
-            tooltip={sharing ? t("remote.running") : undefined}
+            badge={waiting ? "waiting" : null}
+            tooltip={waiting ? t("direct.verify") : sharing ? t("remote.running") : undefined}
             onClick={openRemote}
           >
             <RadioTowerIcon className={cn(sharing && "text-brand")} />

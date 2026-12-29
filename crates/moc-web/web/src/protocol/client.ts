@@ -1,8 +1,8 @@
 // 全应用唯一的 RPC 连接与访问令牌。
 //
-// 默认直接连接本机。显式启用 --token 时，同源页面共用已验证的令牌。
+// 本机用启动令牌，远端只用配对后签发的设备 Cookie。
 
-import { isRemote } from "@/lib/remote-entry";
+import { isDirect, isRemote } from "@/lib/remote-entry";
 import pkg from "../../package.json";
 import type { RpcError } from "./errors";
 import { type ConnectionStatus, RpcClient } from "./rpc";
@@ -10,24 +10,24 @@ import type { InitializeResult } from "./types";
 
 const TOKEN_KEY = "moc-token";
 
-// Vite 开发服务器自行提供 HTML，只有此时需要向后端询问登录模式。
-const tokenRequired = document.querySelector('meta[name="moc-token-required"]') !== null;
-
-const local = !isRemote && !tokenRequired && !import.meta.env.DEV;
 let pairing: string | null = null;
+
+export function hasLoginFragment() {
+  return isRemote && (location.hash.startsWith("#pair=") || location.hash.startsWith("#token="));
+}
 
 function takeToken(): string | null {
   const url = new URL(window.location.href);
   const fromUrl = url.searchParams.get("token");
-  if (isRemote && url.hash.startsWith("#pair=")) {
-    pairing = url.hash.slice(6);
+  if (hasLoginFragment()) {
+    pairing = url.hash.slice(url.hash.indexOf("=") + 1);
     url.hash = "";
   }
   if (fromUrl !== null || pairing !== null) {
     url.searchParams.delete("token");
     window.history.replaceState(history.state, "", url);
   }
-  if (isRemote || local) return null;
+  if (isRemote) return null;
   if (fromUrl) return fromUrl;
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -56,34 +56,33 @@ function updateToken(token: string | null, keep: boolean) {
 export type Access = "granted" | "required" | "invalid" | "unavailable";
 
 export async function initialAccess(): Promise<Access> {
-  if (isRemote && location.hash.startsWith("#pair=")) takeToken();
-  if (local) return "granted";
-  if (tokenRequired && !accessToken) return "required";
+  if (hasLoginFragment()) takeToken();
+  if (!isRemote && !accessToken) return "required";
   return signIn();
 }
 
 /** 仅保存服务端确认过的令牌；网络故障不清除已保存的凭据。 */
 export async function signIn(token = accessToken, signal?: AbortSignal): Promise<Access> {
   try {
+    const remoteToken = isDirect && token ? token : pairing;
     const response = await fetch("/auth", {
       method: "POST",
-      body: isRemote ? (pairing ?? "") : token,
+      body: isRemote ? (remoteToken ?? "") : token,
       signal: signal ?? AbortSignal.timeout(10_000),
       redirect: "error",
     });
     if (response.status === 401) {
       if (isRemote) {
-        const attempted = pairing !== null;
+        const attempted = remoteToken !== null;
         pairing = null;
         return attempted ? "invalid" : "required";
       }
       updateToken(token, false);
       return token ? "invalid" : "required";
     }
-    if (!response.ok) return "unavailable";
-    const required: boolean = await response.json();
+    if (!response.ok || (await response.json()) !== true) return "unavailable";
     if (isRemote) pairing = null;
-    else updateToken(token, required);
+    else updateToken(token, true);
     return "granted";
   } catch {
     return "unavailable";
@@ -116,7 +115,7 @@ export function renewWhileActive(onExpired: () => void) {
   }
   return () => controller.abort();
 }
-/** HTTP 与 WebSocket 共用参数编码；默认连接不附加空令牌。 */
+/** HTTP 与 WebSocket 共用参数编码；远端连接不附加本机令牌。 */
 export function authedUrl(path: string, params?: Record<string, string>): string {
   const query = new URLSearchParams(params);
   if (accessToken) query.set("token", accessToken);

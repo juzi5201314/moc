@@ -1,25 +1,25 @@
-//! 每个 Web 进程至多运行一个连接器。只把本机管理路由挂到原监听器。
+//! 每个 Web 进程至多运行一个连接器，回源到已经绑定的工作台地址。
 
 mod auth;
 mod connector;
-mod gateway;
+mod direct;
+pub(crate) mod gateway;
 mod management;
 mod probe;
 mod storage;
 
 use std::fs::File;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::AppState;
 use connector::Connector;
+pub(crate) use direct::Direct;
 use gateway::Gateway;
 pub(crate) use management::management;
 use storage::{Saved, Standard, Store};
@@ -32,7 +32,6 @@ enum Error {
     Missing,
     Domain,
     Token,
-    Port,
     Origin,
     Disconnected,
     Storage,
@@ -42,11 +41,11 @@ enum Error {
 
 enum Start {
     Quick,
+    Resume,
     Standard {
         domain: String,
-        port: u16,
         token: Option<String>,
-        remember: bool,
+        auto_start: bool,
     },
 }
 
@@ -65,24 +64,27 @@ struct Snapshot {
     installed: Option<bool>,
     phase: Phase,
     id: Option<u64>,
+    origin_url: String,
     url: Option<String>,
     standard: bool,
     profile: Option<Profile>,
     ticket: Option<String>,
     devices: Vec<auth::DeviceInfo>,
+    direct: direct::Status,
     error: Option<Error>,
 }
 
 #[derive(Serialize)]
 struct Profile {
     domain: String,
-    port: u16,
-    saved: bool,
+    auto_start: bool,
 }
 
 struct Active {
     id: u64,
     stop: CancellationToken,
+    /// 登记域名后可以响应探测；只有验证通过后才发布 url。
+    gateway: Option<Arc<Gateway>>,
     url: Option<String>,
     access: auth::Access,
     /// 固定域名运行期间独占配置，避免另一个进程覆盖已撤销的授权。
@@ -138,19 +140,32 @@ impl Inner {
 
 #[derive(Clone)]
 pub(crate) struct Remote {
+    addr: SocketAddr,
+    cwd: Arc<PathBuf>,
     store: Store,
     inner: Arc<Mutex<Inner>>,
+    direct: Arc<Mutex<Direct>>,
     changes: watch::Sender<()>,
     pub(crate) shutdown: CancellationToken,
 }
 
 impl Remote {
-    pub fn new(home: PathBuf) -> Self {
+    #[cfg(test)]
+    pub fn new(home: PathBuf, addr: SocketAddr, cwd: PathBuf) -> Self {
+        let direct = Direct::prepare(&home, &cwd);
+        Self::bound(home, addr, cwd, direct)
+    }
+
+    pub(crate) fn bound(home: PathBuf, addr: SocketAddr, cwd: PathBuf, mut direct: Direct) -> Self {
+        direct.bound(addr.port());
         Self {
+            addr,
+            cwd: Arc::new(cwd),
             store: Store::new(home),
             inner: Arc::default(),
-            changes: watch::channel(()).0,
-            shutdown: CancellationToken::new(),
+            changes: direct.changes.clone(),
+            shutdown: direct.shutdown.clone(),
+            direct: Arc::new(Mutex::new(direct)),
         }
     }
 
@@ -172,6 +187,7 @@ impl Remote {
     }
 
     async fn snapshot(&self) -> Snapshot {
+        let direct = self.direct.lock().await.status();
         let inner = self.inner.lock().await;
         let active = inner.active.as_ref();
         Snapshot {
@@ -179,30 +195,46 @@ impl Remote {
             installed: inner.installed,
             phase: active.map_or(Phase::Stopped, Active::phase),
             id: active.map(|a| a.id),
+            origin_url: self.origin_url(),
             url: active.and_then(|a| a.url.clone()),
             standard: active.is_some_and(Active::standard),
             profile: inner.profile().map(|profile| Profile {
                 domain: profile.domain.clone(),
-                port: profile.port,
-                saved: inner.saved.standard.is_some(),
+                auto_start: inner.saved.auto_start.as_ref() == Some(&*self.cwd),
             }),
-            ticket: active.and_then(|a| a.access.ticket_id()),
+            ticket: inner.link_id(),
             devices: inner.devices(),
+            direct,
             error: inner.error,
         }
     }
 
-    async fn start(&self, app: AppState, request: Start) -> Result<u64, Error> {
-        self.launch(request, connector::executable(), move |gate, listener| async move {
-            gate.remote.serve(gate.clone(), app, listener).await
-        }).await
+    pub(crate) async fn resume(&self) {
+        let result = match self.store.load() {
+            Ok(saved) if saved.auto_start.as_ref() == Some(&*self.cwd) => {
+                self.start(Start::Resume).await
+            }
+            Ok(_) => return,
+            Err(err) => Err(err),
+        };
+        if let Err(error) = result {
+            self.inner.lock().await.error = Some(error);
+            self.changed();
+        }
+    }
+
+    async fn start(&self, request: Start) -> Result<u64, Error> {
+        self.launch(request, connector::executable(), |gate| async move {
+            probe::verify(&gate.domain, &gate.challenge).await
+        })
+        .await
     }
 
     async fn launch<F>(
         &self,
         request: Start,
         path: Option<PathBuf>,
-        serve: impl FnOnce(Arc<Gateway>, TcpListener) -> F + Send + 'static,
+        verify: impl FnOnce(Arc<Gateway>) -> F + Send + 'static,
     ) -> Result<u64, Error>
     where
         F: Future<Output = Result<(), Error>> + Send + 'static,
@@ -214,51 +246,56 @@ impl Remote {
         inner.installed = Some(path.is_some());
         self.changed();
         let path = path.ok_or(Error::Missing)?;
-        let (settings, lock, remember) = match request {
+        let resume = matches!(request, Start::Resume);
+        let (settings, lock, auto_start) = match request {
             Start::Quick => (None, None, false),
+            Start::Resume => {
+                let lock = self.store.lock()?;
+                inner.reload(&self.store)?;
+                // 取锁后重新核对，避免恢复其他实例已停用或改过的配置。
+                if inner.saved.auto_start.as_ref() != Some(&*self.cwd) {
+                    return Err(Error::Busy);
+                }
+                let profile = inner.saved.standard.clone().ok_or(Error::Invalid)?;
+                if inner.saved.scope.as_deref() != Some(&profile.fingerprint()) {
+                    return Err(Error::Invalid);
+                }
+                (Some(profile), Some(lock), true)
+            }
             Start::Standard {
                 domain,
-                port,
                 token,
-                remember,
+                auto_start,
             } => {
                 let domain = probe::domain(&domain)?;
-                if port == 0 {
-                    return Err(Error::Port);
-                }
                 let lock = self.store.lock()?;
                 inner.reload(&self.store)?;
                 let token = token
                     .or_else(|| inner.profile().map(|s| s.token.clone()))
                     .ok_or(Error::Token)?;
-                if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                    return Err(Error::Token);
-                }
-                (
-                    Some(Standard {
-                        domain,
-                        port,
-                        token,
-                    }),
-                    Some(lock),
-                    remember,
-                )
+                (Some(Standard { domain, token }), Some(lock), auto_start)
             }
         };
-        let port = settings.as_ref().map_or(0, |s| s.port);
-        let (listener, _) = crate::listen(port, false).await.map_err(|_| Error::Port)?;
-        let port = listener.local_addr().map_err(|_| Error::Port)?.port();
         if let Some(profile) = &settings {
-            let saved = inner.saved.configure(profile, remember);
-            if saved != inner.saved {
-                self.store.save(&saved)?;
+            if probe::domain(&profile.domain)? != profile.domain {
+                return Err(Error::Domain);
             }
-            inner.saved = saved;
-            inner.memory = (!remember).then(|| profile.clone());
+            if profile.token.is_empty() || !profile.token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Error::Token);
+            }
+            if !resume {
+                let remember = auto_start || inner.saved.standard.as_ref() == Some(profile);
+                let saved = inner.saved.configure(profile, remember);
+                if saved != inner.saved {
+                    self.store.save(&saved)?;
+                }
+                inner.saved = saved;
+                inner.memory = (!remember).then(|| profile.clone());
+            }
         }
         let connector = Connector {
             path,
-            port,
+            origin_url: self.origin_url(),
             standard: settings,
         };
         inner.sequence += 1;
@@ -267,6 +304,7 @@ impl Remote {
         inner.active = Some(Active {
             id,
             stop: stop.clone(),
+            gateway: None,
             url: None,
             access: auth::Access::default(),
             standard_lock: lock,
@@ -277,8 +315,26 @@ impl Remote {
         moc_shared::task::spawn(async move {
             let result = connector
                 .run(stop.clone(), async |domain| {
-                    let gate = Gateway::new(remote.clone(), id, stop.clone(), domain);
-                    serve(gate, listener).await
+                    let gate = Gateway::new(domain);
+                    remote.inner.lock().await.current(id)?.gateway = Some(gate.clone());
+                    // 回源本身要进入同一监听器，等待时不能持有状态锁。
+                    verify(gate.clone()).await?;
+                    {
+                        let mut inner = remote.inner.lock().await;
+                        inner.current(id)?;
+                        if auto_start && !resume {
+                            let mut saved = inner.saved.clone();
+                            saved.auto_start = Some((*remote.cwd).clone());
+                            remote.store.save(&saved)?;
+                            inner.saved = saved;
+                        }
+                        inner.current(id)?.url = Some(format!("https://{}/", gate.domain));
+                        remote.changed();
+                    }
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        remote.expire(id).await;
+                    }
                 })
                 .await;
             stop.cancel();
@@ -292,29 +348,8 @@ impl Remote {
         Ok(id)
     }
 
-    async fn serve(
-        &self,
-        gate: Arc<Gateway>,
-        app: AppState,
-        listener: TcpListener,
-    ) -> Result<(), Error> {
-        let server = axum::serve(listener, gate.router(app));
-        tokio::select! {
-            _ = std::future::IntoFuture::into_future(server) => Err(Error::Disconnected),
-            result = async {
-                probe::verify(&gate.domain, &gate.challenge).await?;
-                {
-                    let mut inner = self.inner.lock().await;
-                    inner.current(gate.id)?.url = Some(format!("https://{}/", gate.domain));
-                    gate.ready.store(true, Ordering::Release);
-                    self.changed();
-                }
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    self.expire(gate.id).await;
-                }
-            } => result,
-        }
+    fn origin_url(&self) -> String {
+        format!("http://{}", self.addr)
     }
 
     async fn stop(&self, id: u64) -> Result<(), Error> {
@@ -328,6 +363,17 @@ impl Remote {
                 .ok_or(Error::Busy)?;
             active.stop.cancel();
             active.access.invalidate();
+            // 显式 Stop 取消下次启动；关闭进程或更新重启不改变用户的选择。
+            if active.standard()
+                && !self.shutdown.is_cancelled()
+                && inner.saved.auto_start.is_some()
+            {
+                inner.saved.auto_start = None;
+                if let Err(err) = self.store.save(&inner.saved) {
+                    self.changed();
+                    return Err(err);
+                }
+            }
             self.changed();
         }
         while self
