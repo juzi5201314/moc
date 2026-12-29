@@ -154,6 +154,7 @@ impl JobManager {
             group: Some(group),
             permit,
             attached,
+            foreground_only: ctx.boost_foreground(),
             announce: Announce {
                 events: Arc::clone(&ctx.op.events),
                 tool_display: ctx.op.tool_display.clone(),

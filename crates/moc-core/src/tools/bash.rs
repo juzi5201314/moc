@@ -320,7 +320,9 @@ impl Tool for BashTool {
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
             let shell = ctx.command_shell()?;
-            let job_available = ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
+            let job_available = !ctx.boost_foreground()
+                && ctx.config.tools.job.enabled
+                && ctx.catalog.scope_permits("job");
             if args.asynchronous && !job_available {
                 let message = if ctx.config.tools.job.enabled {
                     "job is unavailable in this role; cannot create a background task"

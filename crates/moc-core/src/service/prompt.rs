@@ -12,6 +12,7 @@ use moc_protocol::{RpcError, methods::PromptResult};
 use std::sync::Arc;
 
 mod attempt;
+pub(crate) mod boost;
 pub(crate) mod degradation;
 mod failure;
 pub(crate) mod guard;
@@ -43,6 +44,8 @@ mod warnings;
 pub(crate) enum PromptRun {
     /// 普通提示：解析并校验新输入，写入用户消息。
     Normal,
+    /// 仅显式的 boost/start 可创建根任务。
+    Boost,
     /// 前端显式 /swarm 任务；只有这个入口可以建立新群。
     Swarm,
     /// 群内唤醒投递，不允许被解析成用户斜杠命令；
@@ -110,6 +113,11 @@ pub(crate) async fn run_retry(
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
     let completed = {
         let state = record.state.lock().await;
+        if state.boost_ended {
+            return Err(super::invalid_params(
+                moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
+            ));
+        }
         if let Some(cp) = state.review.as_deref()
             && state.plans.last().is_some_and(|p| {
                 Some(&p.plan_id) == cp.summary.plan_id.as_ref()
@@ -127,6 +135,7 @@ pub(crate) async fn run_retry(
             }
         }
         (!state.session.is_subagent()
+            && state.boost.is_none()
             && !state
                 .review
                 .as_ref()
@@ -335,7 +344,7 @@ async fn flush_reminders(
             .collect();
         &filtered
     };
-    let (message, items, clm_mcp_state) = {
+    let (message, items, clm_updates) = {
         let mut state = record.state.lock().await;
         let selection = reminder::select(slice, &state.reminder_digests);
         if selection.emit.is_empty() {
@@ -348,19 +357,19 @@ async fn flush_reminders(
             }
             return Ok(());
         }
-        let clm_mcp_state = (engine == moc_protocol::SessionEngine::ClmExperimental)
-            .then(|| {
-                selection
-                    .emit
-                    .iter()
-                    .find(|item| item.key == reminder::key::MCP_STATE)
-                    .map(|item| reminder::wrap(&item.text))
+        let clm_updates = selection
+            .emit
+            .iter()
+            .filter(|item| {
+                engine == moc_protocol::SessionEngine::ClmExperimental
+                    && matches!(item.key, reminder::key::MCP_STATE | reminder::key::BOOST)
             })
-            .flatten();
+            .map(|item| reminder::wrap(&item.text))
+            .collect::<Vec<_>>();
         let (message, items) = reminder::render(&selection);
-        (message, items, clm_mcp_state)
+        (message, items, clm_updates)
     };
-    if let Some(text) = clm_mcp_state {
+    for text in clm_updates {
         crate::tools::clm::append_message(
             &inner.sessions,
             &record.state,

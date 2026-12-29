@@ -7,7 +7,9 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod boost;
 mod evidence;
+pub use boost::*;
 pub use evidence::{AskRecord, AskSource, ToolEvidence};
 mod recovery;
 pub use recovery::{FusionWait, ToolRecovery, ToolWait};
@@ -90,6 +92,9 @@ pub enum TurnCommit {
     Input {
         ask: bool,
         max_turns: Option<u32>,
+    },
+    Boost {
+        checkpoint: Box<BoostCheckpoint>,
     },
     /// 候选和继续执行的决定与同一条工具结果或正文提交。
     Candidate {
@@ -459,6 +464,12 @@ pub enum Entry {
         at_ms: u64,
         checkpoint: Box<ReviewCheckpoint>,
     },
+    Boost {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        change: BoostChange,
+    },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
         id: String,
@@ -527,6 +538,8 @@ pub enum Entry {
         id: String,
         parent_id: Option<String>,
         at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boost: Option<Box<BoostMedia>>,
     },
     /// 子代理 `yield` 交付结果持久化快照；跨重启仍可为父会话提供完整报告、结构化输出与文件变更。
     AgentYield {
@@ -757,6 +770,9 @@ pub enum EntryPayload {
     PlanReview {
         checkpoint: Box<ReviewCheckpoint>,
     },
+    Boost {
+        change: BoostChange,
+    },
     /// 用户提交的审阅批注；只更新计划投影，不进入模型 transcript。
     PlanFeedback {
         plan_id: String,
@@ -785,6 +801,7 @@ pub enum EntryPayload {
     ResetBoundary,
     ReasoningBoundary,
     MediaBoundary,
+    BoostMedia(BoostMedia),
     SwarmCommit {
         commit: Box<crate::swarm::Commit>,
     },
@@ -999,6 +1016,8 @@ pub struct AgentSessionMeta {
     pub workflow_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<crate::swarm::MemberRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<BoostOwner>,
 }
 
 impl AgentSessionMeta {
@@ -1100,6 +1119,20 @@ mod tagged_de;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::Boost {
+            change: BoostChange::Advance(cp),
+            ..
+        } = entry
+        {
+            ids.extend(
+                cp.summary
+                    .worker
+                    .iter()
+                    .chain(&cp.summary.improver)
+                    .cloned(),
+            );
+            continue;
+        }
         if let Entry::PlanReview { checkpoint, .. } = entry {
             ids.extend(checkpoint.child.iter().cloned());
             continue;

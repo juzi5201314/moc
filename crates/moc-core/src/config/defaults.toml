@@ -37,6 +37,8 @@ title = "inherit"
 title_fallback_to_main = false
 browser = "inherit"
 plan_reviewer = "inherit"
+boost_worker = "inherit"
+boost_improver = "inherit"
 image_gen = "none"
 
 [plan.review]
@@ -58,6 +60,9 @@ sources = ["models.dev", "litellm", "openrouter"]
 # 模型价格别名映射：将私有变体（如 "gateway/custom-model"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
 aliases = {}
 
+[boost]
+# 0 不限制轮数。每轮依次运行两名工作者，主代理独立验收。
+max_rounds = 0
 [swarm]
 max_members = 16
 # 新建蜂群前是否需要人工审批成员名单；关闭后直接进入运行态并按 add 立即开工，同时允许模型跨供应商切换成员模型。

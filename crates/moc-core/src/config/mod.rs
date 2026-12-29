@@ -140,6 +140,7 @@ pub struct ResolvedConfig {
     pub web_fetch: ResolvedWebFetch,
     pub agents: schema::AgentsConfig,
     pub swarm: schema::SwarmConfig,
+    pub boost: schema::BoostConfig,
     /// 用户界面语言（`auto`/`zh`/`en`）；`auto` 由前端按系统环境解析。
     pub language: String,
     /// 特性开关状态快照：`[features]` 覆盖与各段 `enabled` 合成，加载时定死。
@@ -561,6 +562,7 @@ impl ResolvedConfig {
             roles: document.models.roles,
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,
+            boost: document.boost,
             fusion: document.models.fusion,
             pricing: document.models.pricing,
             recent_limit: document.models.recent,

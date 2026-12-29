@@ -14,6 +14,7 @@ pub mod grep;
 pub mod image_gen;
 mod scope;
 pub(crate) use scope::{normalized, resolve_scan_root};
+pub(crate) mod boost;
 pub(crate) mod clm;
 pub mod job;
 pub(crate) mod job_log;
@@ -316,13 +317,18 @@ pub struct ToolCtx {
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
 impl ToolCtx {
+    pub(crate) fn boost_foreground(&self) -> bool {
+        self.catalog.scope.boost_root || self.catalog.scope.boost_worker
+    }
     pub(crate) fn read_only(&self) -> bool {
         self.mode.read_only() || self.catalog.scope.read_only_agent
     }
 
     /// 主会话的计划与问答模式只限制工具，不改变 Bash 的沙盒策略。
     pub(crate) fn read_only_sandbox(&self) -> bool {
-        self.subagent && self.read_only() && !self.permission.is_unsandboxed()
+        (self.subagent || self.catalog.scope.boost_root)
+            && self.read_only()
+            && !self.permission.is_unsandboxed()
     }
     pub(crate) fn started(&self) -> bool {
         self.execution_started
@@ -505,6 +511,8 @@ pub struct ToolScope {
     plan_reviewer: bool,
     evidence_reviewer: bool,
     read_only_agent: bool,
+    pub(crate) boost_root: bool,
+    pub(crate) boost_worker: bool,
     pub(crate) read_only_turn: bool,
     review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
@@ -531,6 +539,8 @@ impl ToolScope {
             plan_reviewer: false,
             evidence_reviewer: false,
             read_only_agent: false,
+            boost_root: false,
+            boost_worker: false,
             read_only_turn: false,
             review_revision: false,
             control_agents: true,
@@ -567,10 +577,13 @@ impl ToolScope {
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER),
             evidence_reviewer: state.evidence_reviewer,
-            read_only_agent: state.read_only_agent,
+            boost_root: state.boost_root,
+            boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
+            read_only_agent: state.read_only_agent || state.boost_root,
             read_only_turn: false,
             review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
+                && !state.boost_root
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
                     state.session.agent_preset.as_deref(),
@@ -578,6 +591,7 @@ impl ToolScope {
                 ),
             subagent: state.session.is_subagent(),
             fusion: state.swarm.is_none()
+                && !state.boost_root
                 && !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),
             policy: state.tool_policy.clone(),
@@ -595,6 +609,23 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "boost" {
+            return self.boost_root;
+        }
+        if self.boost_root
+            && (matches!(
+                name,
+                "plan"
+                    | "exit_plan"
+                    | "ask"
+                    | "job"
+                    | "list_agents"
+                    | "message_agent"
+                    | "image_gen"
+            ) || ToolRegistry::is_goal_tool(name))
+        {
+            return false;
+        }
         if self.read_only_agent && matches!(name, "write" | "edit") {
             return false;
         }
@@ -797,6 +828,7 @@ impl ToolRegistry {
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),
                 Arc::new(plan::PlanTool),
+                Arc::new(boost::BoostTool),
                 Arc::new(plan::ExitPlanTool),
                 Arc::new(clm::ClmContextTool),
                 Arc::new(crate::tools::ptc::ExecuteTool),

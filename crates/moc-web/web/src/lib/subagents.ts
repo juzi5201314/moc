@@ -37,9 +37,14 @@ export function isSubagentAutoRecovering(
   return agent?.status === "suspended" && Boolean(agent.auto_recovering);
 }
 
-/** 蜂群和计划审查统一调度，不能单独停止或重试其中的子会话。 */
+/** 受管角色只能观察，不能单独停止或重试。 */
 export function isManagedSubagent(agent?: Pick<AgentInfo, "preset"> | null): boolean {
-  return agent?.preset === "plan-reviewer" || Boolean(agent?.preset?.startsWith("swarm-"));
+  return (
+    agent?.preset === "plan-reviewer" ||
+    agent?.preset === "boost-worker" ||
+    agent?.preset === "boost-improver" ||
+    Boolean(agent?.preset?.startsWith("swarm-"))
+  );
 }
 
 /** 可手动发起 `agent/retry` 的状态：上游挂起、失败或已停止。 */

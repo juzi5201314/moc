@@ -584,6 +584,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
             output_schema: None,
             workflow_run: None,
             swarm: None,
+            boost: None,
         });
     }
     let mut browser_state =

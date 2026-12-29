@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
-import { AGENT_STATUS_STYLE, isSubagentActive } from "@/lib/subagents";
+import { AGENT_STATUS_STYLE, isManagedSubagent, isSubagentActive } from "@/lib/subagents";
 import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -53,6 +53,8 @@ export function SubagentComposer({
     blockedReason = t("sw.via_coordinator");
   } else if (agentInfo?.preset === "plan-reviewer") {
     blockedReason = t("pr.managed");
+  } else if (isManagedSubagent(agentInfo)) {
+    blockedReason = t("boost.managed");
   } else if (agentInfo?.status === "archived") {
     blockedReason = t("ag.msg_archived");
   } else if (parentReadOnly) {

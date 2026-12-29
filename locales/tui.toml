@@ -455,6 +455,12 @@ goal_note_fmt = { zh = "Goal: %{objective}\nStatus: %{phase}%{blocked}Rounds: %{
 goal_cmds = { zh = "\nCommands: /goal edit <objective> | /goal pause | /goal resume | /goal clear", en = "\nCommands: /goal edit <objective> | /goal pause | /goal resume | /goal clear" }
 goal_failed_fmt = { zh = "目标操作失败：%{err}", en = "Goal operation failed: %{err}" }
 ask_usage = { zh = "用法：/ask <question>", en = "Usage: /ask <question>" }
+boost_usage = { zh = "用法：/boost <任务>。每轮两名工作者分别计费，默认不限轮数。", en = "Usage: /boost <task>. Two billable workers per round, unlimited by default." }
+boost_paused = { zh = "%{label} 已挂起，输入 /boost 继续或放弃。", en = "%{label} suspended. Use /boost to resume or abandon." }
+boost_resume = { zh = "继续", en = "Resume" }
+boost_abandon = { zh = "放弃本次 Boost", en = "Abandon Boost" }
+boost_confirm = { zh = "确定要放弃本次 Boost？已完成的修改将保留，后续队列保持暂停。", en = "Abandon this Boost? Changes will remain and the queue will stay paused." }
+boost_cancel = { zh = "取消", en = "Cancel" }
 retry_busy = { zh = "任务运行中，暂时无法重试。", en = "Cannot retry while a task is running." }
 autonomy_usage = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
 autonomy_failed_fmt = { zh = "切换自主级别失败：%{err}", en = "Failed to switch autonomy: %{err}" }
@@ -793,6 +799,8 @@ permission.usage = { zh = "[<mode>|clear]", en = "[<mode>|clear]" }
 permission.desc = { zh = "切换权限模式，或清空当前会话的沙盒授权", en = "Switch permission mode, or clear this session's sandbox grants" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答模式处理", en = "Handle this message as a read-only Q&A" }
+boost.usage = { zh = "<任务>", en = "<task>" }
+boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
 retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the current context" }
 compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
 compact.usage = { zh = "[model]", en = "[model]" }

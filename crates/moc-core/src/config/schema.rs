@@ -34,7 +34,15 @@ pub(super) struct ConfigDocument {
     pub web_fetch: WebFetchConfig,
     pub agents: AgentsConfig,
     pub swarm: SwarmConfig,
+    pub boost: BoostConfig,
     pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoostConfig {
+    /// 包括第一轮；0 表示不限轮次。
+    pub max_rounds: u32,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

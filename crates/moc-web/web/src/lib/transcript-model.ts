@@ -9,6 +9,7 @@ import type {
   AgentInfo,
   AgentMessageOutcome,
   AgentResultMeta,
+  BoostSummary,
   ChatHistoryPreview,
   CompactionInfo,
   CompactStage,
@@ -428,6 +429,8 @@ export type SessionView = {
   /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
+  boost: BoostSummary | null;
+  boostDismissed: boolean;
   /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
   fusionPending: boolean;
   /** 附着会话时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
@@ -476,6 +479,8 @@ export function createView(info: SessionInfo): SessionView {
     planSubmitted: Boolean(info.pending_plans),
     grillDecisions: [],
     swarm: null,
+    boost: null,
+    boostDismissed: false,
     fusionPending: false,
     recoverable: null,
     swarmRecoveryDismissed: false,
@@ -3326,6 +3331,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "fusion_pending_changed":
       view.fusionPending = update.pending;
+      break;
+    case "boost_changed":
+      if (view.boost?.suspended && !update.boost) view.recoverable = null;
+      view.boost = update.boost ?? null;
+      view.boostDismissed = false;
       break;
     case "swarm_changed": {
       const prev = view.swarm;

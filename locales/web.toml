@@ -60,6 +60,10 @@ permission.param.mode.default = { zh = "查看当前生效的权限模式", en =
 permission.choice.clear.desc = { zh = "清空当前会话已记住的沙盒授权", en = "Clear remembered sandbox grants for this session" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答处理", en = "Read-only Q&A for this turn" }
+boost.usage = { zh = "<任务>", en = "<task>" }
+boost.param.task.desc = { zh = "每轮两名工作者分别计费，默认不限轮数。跨供应商时会传递任务、附件及交接报告。", en = "Two billable workers per round, unlimited by default. Tasks, attachments and reports may cross providers." }
+boost.param.task.placeholder = { zh = "描述要实现或调查的任务", en = "Describe what to implement or investigate" }
+boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
 ask.param.question.desc = { zh = "只读提问内容", en = "Read-only question" }
 ask.param.question.placeholder = { zh = "输入只读问题…", en = "Ask a read-only question..." }
 retry.desc = { zh = "基于当前上下文重新生成回复", en = "Regenerate from the current context" }

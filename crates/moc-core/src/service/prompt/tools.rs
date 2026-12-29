@@ -329,6 +329,13 @@ async fn commit_outcome_with_scope(
     {
         crate::agents::delivery::candidate(inner, &ctx.session_id, true, true).await?
     } else if !outcome.is_error
+        && recovery.is_none()
+        && status == ToolStatus::Completed
+        && ctx.catalog.scope_permits("boost")
+        && matches!(call.name.as_str(), "execute" | "boost")
+    {
+        crate::tools::boost::commit(ctx, call, &result.content).await
+    } else if !outcome.is_error
         && status == ToolStatus::Completed
         && matches!(call.name.as_str(), "plan" | "exit_plan")
     {
@@ -848,6 +855,21 @@ async fn checked_tool(
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
     let config = &ctx.config;
+    if ctx.catalog.scope_permits("boost") {
+        let phase = ctx
+            .state
+            .lock()
+            .await
+            .boost
+            .as_ref()
+            .map(|cp| cp.summary.phase);
+        if !phase.is_some_and(|phase| super::boost::permits(phase, name)) {
+            return Err(ToolOutcome::failure(
+                "E_BOOST_PHASE",
+                "Tool not available at this Boost stage.",
+            ));
+        }
+    }
     if !ctx.nested && name.starts_with("mcp__") {
         return Err(ToolOutcome::failure(
             "E_MODE",

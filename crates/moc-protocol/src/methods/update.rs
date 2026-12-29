@@ -462,6 +462,10 @@ pub enum SessionUpdate {
         /// 变更后的当前目标投影。
         goal: Option<super::session::GoalView>,
     },
+    /// 当前 Boost 的接力进度；结束或放弃时清空。
+    BoostChanged {
+        boost: Option<super::BoostSummary>,
+    },
     /// core 自动续跑的一轮 goal round 已写入会话（作为一条带来源标记的用户消息）。
     ///
     /// 前端把它渲染成带 `goal round N` 标记的消息块；轮次上限不存在，`round` 只作计数。
@@ -773,6 +777,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "model_changed" => ModelChanged { model: req },
         "fast_mode_changed" => FastModeChanged { enabled: req },
         "goal_changed" => GoalChanged { goal: opt },
+        "boost_changed" => BoostChanged { boost: opt },
         "goal_round_message" => GoalRoundMessage { meta: req, body: req },
         "todo_changed" => TodoChanged { phases: req },
         "todo_reminder" => TodoReminder { prompt_id: req, open_items: req },

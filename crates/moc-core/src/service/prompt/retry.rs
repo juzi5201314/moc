@@ -373,6 +373,8 @@ fn preserve_board(stored: &StoredEntry) -> bool {
     matches!(stored, StoredEntry::Other(entry) if matches!(
         **entry,
         Entry::SwarmCommit { .. }
+            | Entry::Boost { .. }
+            | Entry::MediaBoundary { .. }
             | Entry::ModelChange { .. }
             | Entry::PermissionChange { .. }
             | Entry::Usage { .. }
@@ -469,6 +471,15 @@ pub(super) async fn trim_failed_tail(
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
     let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent, revision) = {
         let state = record.state.lock().await;
+        if state.boost.as_ref().is_some_and(|cp| {
+            matches!(
+                cp.summary.phase,
+                moc_protocol::BoostPhase::Work | moc_protocol::BoostPhase::Improve
+            )
+        }) {
+            // 已提交决定之后，主会话没有待重放的工具；由该棒直接接续。
+            return Ok(RetryTrim::Nothing);
+        }
         (
             Arc::clone(&state.entries),
             state.model.clone(),

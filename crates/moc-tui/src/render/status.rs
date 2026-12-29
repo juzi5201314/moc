@@ -418,6 +418,12 @@ pub(super) fn activity(app: &App) -> Option<Activity> {
             color: app.theme.accent_warning,
         });
     }
+    if let Some(boost) = app.boost() {
+        return Some(Activity {
+            label: crate::event::boost::label(boost).into(),
+            color: app.theme.accent_running,
+        });
+    }
     if !app.mcp_connecting.is_empty() {
         return Some(Activity {
             label: t!(

@@ -295,6 +295,13 @@ export function runSlash(
 
   const invocation = resolveCommandInvocation(text, commands, ctx, features, { hasAttachments });
   if (!invocation) return false;
+  if (invocation.command.name === "boost" && !invocation.command.plugin && view?.boost?.suspended) {
+    useTranscript.getState().mutate(sessionId, (current) => {
+      current.boostDismissed = false;
+    });
+    toast(t("boost.suspended"));
+    return true;
+  }
   if (invocation.errorToast) {
     toast(invocation.errorToast);
     return true;
@@ -666,6 +673,15 @@ export function runSlash(
           .then(() => toast(t("slash.perm_set", { label: t(PERMISSION_LABEL[mode]) })))
           .catch((error) => toast.error(t("slash.perm_failed", { error: errorText(error) })));
       }
+      break;
+    }
+    case "boost": {
+      const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+      if (submitted) stashSubmittedDraft(sessionId, submitted);
+      void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        boost: true,
+        ...uploadOpts,
+      });
       break;
     }
     case "ask":

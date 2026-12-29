@@ -64,14 +64,13 @@ use crate::methods::{
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
-    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
-    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
-    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams,
-    WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult,
-    WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
+    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
+    WorkspaceWorktreeListResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -261,6 +260,21 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    fn boost_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn boost_abandon(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostAbandonParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
     fn swarm_start(
         &self,
         _ctx: RequestContext,

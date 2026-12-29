@@ -62,6 +62,7 @@
 | `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 重新打开当前待审计划 |
 | `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/ask <question>` | 仅本轮只读提问，结束后自动恢复原模式 |
+| `/boost <任务>` | [两棒接力](boost.md)，主代理验收。挂起后输入 `/boost` 继续或确认放弃 |
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（代答提问）、`unattended`（代答并自动压缩执行计划） |
 | `/permission` | 选择当前项目可用的 `full` 或 `workspace`；空格切换 YOLO 或限制外部读取（`workspace-only`）。仅 Linux 另有 `landlock`。`clear` 清空临时授权，详见[沙盒与路径权限](sandbox.md) |
 | `/btw [question]` | 打开或追问旁路问答面板（读取当前上下文快照，不调工具、不写入主历史或用量，内存中保留最近 20 轮，退出清空） |

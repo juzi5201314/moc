@@ -1037,6 +1037,9 @@ function evaluateCommandTopGate(
           : t("slash.needs_session", { name: command.name }),
     };
   }
+  if (!command.plugin && command.name === "boost" && ctx.readOnly) {
+    return { kind: "running", reason: t("hd.readonly"), toast: t("hd.readonly") };
+  }
   if (command.availableDuringTask === false && ctx.promptRunning) {
     return {
       kind: "running",
@@ -2203,7 +2206,7 @@ export function resolveCommandInvocation(
       !command.plugin &&
       command.usage?.startsWith("<") &&
       rawArgs === "" &&
-      !hasAttachments
+      (!hasAttachments || command.name === "boost")
     ) {
       missingRequiredParam = command.usage.slice(1, -1);
     } else if (!command.plugin && command.name === "swarm") {
@@ -2310,10 +2313,11 @@ export function resolveCommandInvocation(
     nestedCommand = findNestedCommand(trailingText, commands);
   }
 
-  // 判定附件兼容性：仅发提示分支（/ask、/plan、/grill [非off]、/swarm [非off]）支持图片/文件。
+  // Boost 可附带文件，但附件不能代替任务正文。
   const acceptsAttachments =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
       command.name === "plan" ||
       (command.name === "grill" && choicePath[0] !== "off") ||
       (command.name === "swarm" && choicePath[0] !== "off"));
@@ -2321,6 +2325,7 @@ export function resolveCommandInvocation(
   const promptText =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
       command.name === "plan" ||
       command.name === "grill" ||
       command.name === "swarm")

@@ -82,6 +82,7 @@ pub(super) fn run_prompt_locked<'a>(
         if !matches!(
             run,
             PromptRun::Normal
+                | PromptRun::Boost
                 | PromptRun::AgentUserWake
                 | PromptRun::Swarm
                 | PromptRun::SwarmWake(Some(_))
@@ -285,6 +286,7 @@ pub(super) fn run_prompt_locked<'a>(
         // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
         let fusion = model.fusion.as_ref().filter(|_| {
             !subagent
+                && !state_snapshot.boost_root
                 && state_snapshot.swarm.is_none()
                 && mode == crate::service::mode::Mode::Default
         });
@@ -327,6 +329,7 @@ pub(super) fn run_prompt_locked<'a>(
             }
         }
         let mut waiting_on_children = false;
+        let mut missing_decisions = 0;
         'turns: loop {
             if cancel.is_cancelled() {
                 final_reason = FinishReason::Cancelled;
@@ -340,6 +343,12 @@ pub(super) fn run_prompt_locked<'a>(
                 }
                 None => {
                     let mut parallel = false;
+                    if state_snapshot.boost_root && super::boost::drive(&inner, op, &record).await?
+                    {
+                        waiting_on_children = true;
+                        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                        break 'turns;
+                    }
                     if fusion.is_some() {
                         // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
                         let join = std::mem::take(&mut join_sidekick)
@@ -437,6 +446,31 @@ pub(super) fn run_prompt_locked<'a>(
                         first_turn,
                     })
                     .await?;
+                    let phase = if state_snapshot.boost_root {
+                        record
+                            .state
+                            .lock()
+                            .await
+                            .boost
+                            .as_ref()
+                            .map(|cp| cp.summary.phase)
+                    } else {
+                        None
+                    };
+                    let needs_decision = matches!(
+                        phase,
+                        Some(moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify)
+                    );
+                    let stage_tools = phase
+                        .filter(|phase| *phase != moc_protocol::BoostPhase::Verify)
+                        .map(|phase| {
+                            tools_available
+                                .iter()
+                                .filter(|tool| super::boost::permits(phase, &tool.name))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                    let tools_available = stage_tools.as_ref().unwrap_or(&tools_available);
                     let load_inputs = async || {
                         let state = record.state.lock().await;
                         turn_inputs(&state, &system.messages, &model, fixed_tokens)
@@ -445,7 +479,7 @@ pub(super) fn run_prompt_locked<'a>(
                     let skeleton = compact::sample::PromptSkeleton {
                         system: &system.messages,
                         static_prefix: &system.static_prefix,
-                        tools: &tools_available,
+                        tools: tools_available,
                     };
                     let sampler = compact::sample::Sampler::new(
                         &inner,
@@ -547,12 +581,16 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         crate::concurrency::RequestPriority::Subagent
                     };
-                    // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
+                    // 受管接力不能换供应商。主验收和工作者的上游中断都需从当前阶段恢复。
+                    let boost = state_snapshot.boost_root
+                        || crate::agents::boost::managed(
+                            state_snapshot.session.agent_preset.as_deref(),
+                        );
                     let suspend_member = |error: &moc_llm::LlmError| {
-                        subagent
-                            && !partner
+                        (boost || (subagent && !partner))
                             && (error.is_transient_upstream()
-                                || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
+                                || ((boost || state_snapshot.swarm.is_some())
+                                    && error.is_quota_or_auth()))
                     };
                     let make_suspend_meta = |error: &moc_llm::LlmError| {
                         let reason = if error.is_quota_or_auth() {
@@ -585,7 +623,7 @@ pub(super) fn run_prompt_locked<'a>(
                         plugin_context: &plugin_context,
                         responses_turn: &responses_turn,
                         codex,
-                        parallel,
+                        parallel: parallel || needs_decision,
                     };
                     let mut attempts = Attempts::default();
                     let mut recovery = Recovery::new(
@@ -849,8 +887,8 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         response.finish_reason.clone()
                     };
-                    let discard_answer =
-                        parallel && (interrupted || response.message.tool_calls().next().is_none());
+                    let discard_answer = (parallel || needs_decision)
+                        && (interrupted || response.message.tool_calls().next().is_none());
                     last_message = if discard_answer {
                         Message::default()
                     } else {
@@ -909,7 +947,7 @@ pub(super) fn run_prompt_locked<'a>(
                         } else {
                             None
                         };
-                        if parallel {
+                        if parallel || needs_decision {
                             super::stream::forward_deferred(
                                 op,
                                 &prompt_id,
@@ -1047,6 +1085,32 @@ pub(super) fn run_prompt_locked<'a>(
                         previews.resolve(op, &prompt_id, &[]);
                         if interrupted {
                             break 'turns;
+                        }
+                        if needs_decision {
+                            if missing_decisions >= 2 {
+                                return Err(crate::service::invalid_params(
+                                    moc_i18n::t!("core.boost.no_decision").into_owned(),
+                                )
+                                .into());
+                            }
+                            missing_decisions += 1;
+                            let correction = Message::custom(reminder::wrap(
+                                "Do not answer yet. Submit the required Boost decision in its own tool call.",
+                            ));
+                            if clm_active {
+                                crate::tools::clm::append_message(
+                                    &inner.sessions,
+                                    &record.state,
+                                    &params.session_id,
+                                    &correction,
+                                )
+                                .await?;
+                            }
+                            inner
+                                .sessions
+                                .append_message(&params.session_id, correction, None, None)
+                                .await?;
+                            continue 'turns;
                         }
                         join_sidekick = true;
                         continue 'turns;

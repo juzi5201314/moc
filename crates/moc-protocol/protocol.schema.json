@@ -882,6 +882,115 @@
       ],
       "type": "object"
     },
+    "BoostAbandonParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "task_id"
+      ],
+      "type": "object"
+    },
+    "BoostKind": {
+      "enum": [
+        "code",
+        "investigate"
+      ],
+      "type": "string"
+    },
+    "BoostPhase": {
+      "enum": [
+        "route",
+        "work",
+        "improve",
+        "verify",
+        "answer"
+      ],
+      "type": "string"
+    },
+    "BoostStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input"
+      ],
+      "type": "object"
+    },
+    "BoostSummary": {
+      "additionalProperties": false,
+      "description": "只展示当前轮次，报告和模型上下文不随每次更新重复发送。",
+      "properties": {
+        "improver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoostKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_rounds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "$ref": "#/$defs/BoostPhase"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suspended": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "worker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "task_id",
+        "phase",
+        "round",
+        "max_rounds"
+      ],
+      "type": "object"
+    },
     "BrowserActionHint": {
       "additionalProperties": false,
       "description": "浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。",
@@ -12696,6 +12805,16 @@
           },
           "type": "array"
         },
+        "boost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoostSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "btw_turns": {
           "items": {
             "$ref": "#/$defs/BtwTurnSnapshot"
@@ -14143,6 +14262,29 @@
             },
             "type": {
               "const": "goal_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "当前 Boost 的接力进度；结束或放弃时清空。",
+          "properties": {
+            "boost": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoostSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "boost_changed",
               "type": "string"
             }
           },
@@ -18971,6 +19113,24 @@
           "$ref": "#/$defs/AgentWaitResult"
         },
         "type": "AgentWait"
+      },
+      "boost/abandon": {
+        "params": {
+          "$ref": "#/$defs/BoostAbandonParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "BoostAbandon"
+      },
+      "boost/start": {
+        "params": {
+          "$ref": "#/$defs/BoostStartParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PromptResult"
+        },
+        "type": "BoostStart"
       },
       "browser/control": {
         "params": {

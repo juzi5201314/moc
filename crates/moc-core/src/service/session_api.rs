@@ -10,12 +10,15 @@ use super::plugin_events;
 use super::prompt;
 use crate::error::CoreError;
 use crate::paths::default_workspace;
-use crate::worktree::{gc,git_ops,lifecycle,registry::{RepoGuard,Registration}};
 use crate::service::invalid_params;
 use crate::service::to_rpc;
 use crate::session::TranscriptEntryId;
 use crate::session::entries::SessionOrigin;
 use crate::session::store::now_ms;
+use crate::worktree::{
+    gc, git_ops, lifecycle,
+    registry::{Registration, RepoGuard},
+};
 use moc_i18n::t;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
@@ -494,10 +497,23 @@ pub(super) async fn session_fork(
         .map_err(to_rpc)?;
     // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    let source=record.state.lock().await.session_info();
-    let _worktree=if let Some(wt)=source.worktree.as_ref().filter(|wt|wt.managed && matches!(wt.status,moc_protocol::SessionWorktreeStatus::Active|moc_protocol::SessionWorktreeStatus::PrepareFailed)) {
-        Some(lifecycle::lock_session(&core.inner,wt).await.map_err(to_rpc)?)
-    } else {None};
+    let source = record.state.lock().await.session_info();
+    let _worktree = if let Some(wt) = source.worktree.as_ref().filter(|wt| {
+        wt.managed
+            && matches!(
+                wt.status,
+                moc_protocol::SessionWorktreeStatus::Active
+                    | moc_protocol::SessionWorktreeStatus::PrepareFailed
+            )
+    }) {
+        Some(
+            lifecycle::lock_session(&core.inner, wt)
+                .await
+                .map_err(to_rpc)?,
+        )
+    } else {
+        None
+    };
     let cwd = source.cwd;
     let config = core.inner.project_config(Path::new(&cwd)).map_err(to_rpc)?;
     let (mut info, restored_user) = core
@@ -531,7 +547,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
     params: SessionAttachParams,
     inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
 ) -> Result<SessionAttachResult<T>, RpcError> {
-    let attached_id=params.session_id.clone();
+    let attached_id = params.session_id.clone();
     let (hub, subscription_id, epoch, seq, read_only, snapshot) =
         attach_snapshot(core, &ctx, params).await?;
     let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
@@ -646,6 +662,7 @@ async fn attach_snapshot(
         plan_reviews,
         grill_decisions,
         fusion_pending,
+        boost,
     ) = {
         let state = record.state.lock().await;
         let info = state.session_info();
@@ -675,12 +692,14 @@ async fn attach_snapshot(
             cold_swarm,
         );
         let has_prompt = state.prompt_sequence > 0;
-        let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
-            cp.summary.phase.running()
-                || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
-        }) || has_prompt
-            && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
-                || state.last_finish_reason.is_none());
+        let prompt_suspended = state.boost.is_some()
+            || state.review.as_ref().is_some_and(|cp| {
+                cp.summary.phase.running()
+                    || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
+            })
+            || has_prompt
+                && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
+                    || state.last_finish_reason.is_none());
         let goal_paused = state
             .goal
             .as_ref()
@@ -704,6 +723,7 @@ async fn attach_snapshot(
             std::sync::Arc::clone(&state.reviews),
             grill_decisions,
             fusion_pending,
+            state.boost.as_ref().map(|cp| cp.summary.clone()),
         )
     };
 
@@ -831,6 +851,12 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        boost: boost.map(|mut summary| {
+            if frozen_hub.active_operation.is_none() && summary.suspended.is_none() {
+                summary.suspended = Some("interrupted".into());
+            }
+            summary
+        }),
         main_operation_id: core
             .inner
             .operations

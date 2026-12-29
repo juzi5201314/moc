@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 66c44f44891613e6
+// schema sha256: 640c8c75816f6ca5
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -265,6 +265,16 @@ export type AssistantDelta =
  * via the `definition` "ToolStatus".
  */
 export type ToolStatus = "completed" | "error" | "denied" | "cancelled";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostKind".
+ */
+export type BoostKind = "code" | "investigate";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostPhase".
+ */
+export type BoostPhase = "route" | "work" | "improve" | "verify" | "answer";
 /**
  * 浏览器 AI 光标动画状态。
  *
@@ -1740,6 +1750,10 @@ export type SessionUpdate =
       type: "goal_changed";
     }
   | {
+      boost?: BoostSummary | null;
+      type: "boost_changed";
+    }
+  | {
       /**
        * 写入会话的正文。
        */
@@ -2718,6 +2732,38 @@ export interface BashResult {
   duration_ms: number;
   result: ToolResult;
   status: ToolStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostAbandonParams".
+ */
+export interface BoostAbandonParams {
+  session_id: string;
+  task_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostStartParams".
+ */
+export interface BoostStartParams {
+  input: InputPart[];
+  session_id: string;
+}
+/**
+ * 只展示当前轮次，报告和模型上下文不随每次更新重复发送。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostSummary".
+ */
+export interface BoostSummary {
+  improver?: string | null;
+  kind?: BoostKind | null;
+  max_rounds: number;
+  phase: BoostPhase;
+  round: number;
+  suspended?: string | null;
+  task_id: string;
+  worker?: string | null;
 }
 /**
  * 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
@@ -6801,6 +6847,7 @@ export interface SessionAttachResult {
 export interface SessionSnapshot {
   active_operation?: LiveOperationSnapshot | null;
   agents?: AgentInfo[];
+  boost?: BoostSummary | null;
   btw_turns?: BtwTurnSnapshot[];
   /**
    * 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
@@ -9406,6 +9453,10 @@ export interface SessionUpdateParams {
          */
         goal?: GoalView | null;
         type: "goal_changed";
+      }
+    | {
+        boost?: BoostSummary | null;
+        type: "boost_changed";
       }
     | {
         /**

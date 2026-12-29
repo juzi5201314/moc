@@ -60,6 +60,8 @@
 
 Explorer、[计划审查者和仲裁者](plan-review.md)、蜂群的 `explore` / `review` 和显式声明 `readOnly: true` 的插件角色保留各自允许的工具。只读角色禁用内置文件写入和 `image_gen.output_path`。
 
+[Boost](boost.md) 的调查工作者和主代理验收也采用此限制，编码工作者则沿用会话权限。
+
 在 `workspace`、`workspace-only` 和 `landlock` 下，只读角色和处于 `/ask` 的子代理可以用 Bash 运行校验。源码、Git 元数据、工具链和额外授权目录仍只读。
 
 - **临时文件**：日志和测试输出请写入 `$TMPDIR`。默认共享宿主临时目录；关闭 `share_host_tmp` 或临时目录与项目重叠时使用会话私有目录。

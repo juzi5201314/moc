@@ -18,7 +18,7 @@ use crate::session::{
 };
 
 pub(super) use dispatch::{finish, finish_shell};
-pub(super) use task::{append_input, approval, execution, failed, retry};
+pub(super) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 
 fn conflict() -> RpcError {
@@ -32,6 +32,26 @@ fn storage_error() -> RpcError {
     )
 }
 
+pub(super) async fn abandon_boost(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    sid: &str,
+    task_id: &str,
+) -> Result<(), RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    if gate
+        .disk
+        .waiting
+        .as_ref()
+        .is_some_and(|task| task.entry_id == task_id)
+    {
+        let mut next = gate.disk.clone();
+        next.waiting = None;
+        next.pause(moc_protocol::QueuePause::Interrupted);
+        publish(inner, sid, record, &mut gate, next, None).await?;
+    }
+    Ok(())
+}
 async fn publish(
     inner: &CoreInner,
     sid: &str,

@@ -423,8 +423,8 @@ enum RequestLane {
 
 fn classify_request_lane(method: &str) -> RequestLane {
     use crate::methods::{
-        AgentStop, AgentWait, JobKill, PluginRunCommand, SessionBash, SessionBtw,
-        SessionBtwCancel, SessionCancel, SessionCompact, SessionContinuationHold, SessionDetach,
+        AgentStop, AgentWait, JobKill, PluginRunCommand, SessionBash, SessionBtw, SessionBtwCancel,
+        SessionCancel, SessionCompact, SessionContinuationHold, SessionDetach,
         SessionInteractionReply, SessionPause, SessionPlanApprove, SessionPlanRevise,
         SessionPrompt, SessionReask, SessionRetry, SessionUnsteer, SkillsCancel, SkillsCompact,
         SwarmStart,
@@ -433,6 +433,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
         <Initialize as Method>::NAME
         | <Ping as Method>::NAME
         | <SessionCancel as Method>::NAME
+        | <crate::BoostAbandon as Method>::NAME
         | <SessionBtwCancel as Method>::NAME
         | <SessionPause as Method>::NAME
         | <SessionInteractionReply as Method>::NAME
@@ -449,6 +450,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
         | <SessionCompact as Method>::NAME
         | <crate::SessionShakeMedia as Method>::NAME
         | <SwarmStart as Method>::NAME
+        | <crate::BoostStart as Method>::NAME
         | <SessionPlanApprove as Method>::NAME
         | <SessionPlanRevise as Method>::NAME
         | <SessionReask as Method>::NAME

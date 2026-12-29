@@ -167,6 +167,7 @@ import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
 import { AskTray } from "./ask-panel";
+import { BoostAbandon, boostLabel } from "./boost-controls";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
 import {
@@ -521,7 +522,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
-  const canResume = Boolean(recoverable || swarmRecovery);
+  const boost = useTranscript((state) => state.bySession[sessionId]?.boost);
+  const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
+  const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
+  const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
   const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
@@ -1771,6 +1775,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
       if (
         !attached &&
+        !(invocation.command.name === "boost" && boost?.suspended) &&
         invocation.missingRequiredParam &&
         !invocation.gateFailure &&
         !invocation.invalidArgsMessage
@@ -2401,29 +2406,38 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               disabled={readOnly || blockedBySync || enteringPlan !== undefined}
             />
           )}
+          {!inline && !askExpanded && running && boost && (
+            <div className="truncate px-3 pb-1 text-xs text-muted-foreground" role="status">
+              {boostLabel(boost)}
+            </div>
+          )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">
                 <div className="flex items-center gap-2.5 rounded-xl bg-code px-3 py-2 text-xs ring-1 ring-inset ring-border-subtle">
                   <PauseIcon className="size-3.5 shrink-0 text-warn" />
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    <span className="font-medium text-foreground">{t("cb.recoverable_title")}</span>
-                    {(() => {
-                      const parts: string[] = [];
-                      const suspendedAgents = recoverable?.suspended_agents ?? 0;
-                      if (recoverable?.prompt_suspended) parts.push(t("cb.recoverable_turn"));
-                      if (suspendedAgents > 0) {
-                        parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
-                      }
-                      if (recoverable?.active_goal) parts.push(t("cb.recoverable_goal"));
-                      const interrupted = swarmRecovery?.pulse?.interrupted ?? 0;
-                      if (interrupted > 0) {
-                        parts.push(t("sb.status_swarm_interrupted", { n: interrupted }));
-                      } else if (swarmRecovery?.paused || recoverable?.swarm_paused) {
-                        parts.push(t("cb.recoverable_swarm"));
-                      }
-                      return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
-                    })()}
+                    <span className="font-medium text-foreground">
+                      {pausedBoost ? boostLabel(pausedBoost) : t("cb.recoverable_title")}
+                    </span>
+                    {pausedBoost
+                      ? null
+                      : (() => {
+                          const parts: string[] = [];
+                          const suspendedAgents = recoverable?.suspended_agents ?? 0;
+                          if (recoverable?.prompt_suspended) parts.push(t("cb.recoverable_turn"));
+                          if (suspendedAgents > 0) {
+                            parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
+                          }
+                          if (recoverable?.active_goal) parts.push(t("cb.recoverable_goal"));
+                          const interrupted = swarmRecovery?.pulse?.interrupted ?? 0;
+                          if (interrupted > 0) {
+                            parts.push(t("sb.status_swarm_interrupted", { n: interrupted }));
+                          } else if (swarmRecovery?.paused || recoverable?.swarm_paused) {
+                            parts.push(t("cb.recoverable_swarm"));
+                          }
+                          return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+                        })()}
                   </span>
                   <Button
                     size="xs"
@@ -2434,6 +2448,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     <PlayIcon className="size-3 fill-current" />
                     {t("cb.resume_work")}
                   </Button>
+                  {pausedBoost && (
+                    <BoostAbandon
+                      key={pausedBoost.task_id}
+                      sessionId={sessionId}
+                      taskId={pausedBoost.task_id}
+                      disabled={blockedBySync}
+                    />
+                  )}
                   <Button
                     size="icon-xs"
                     variant="ghost"
@@ -2442,6 +2464,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       useTranscript.getState().mutate(sessionId, (view) => {
                         view.recoverable = null;
                         view.swarmRecoveryDismissed = true;
+                        view.boostDismissed = true;
                       })
                     }
                     className="text-text-tertiary hover:text-foreground"

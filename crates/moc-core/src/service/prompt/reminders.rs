@@ -124,6 +124,16 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
+    let boost = record.state.lock().await.boost.clone();
+    if let Some(cp) = boost {
+        let text = super::boost::reminder(inner, record, &cp).await?;
+        candidates.push(Reminder::durable(reminder::key::BOOST, text));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::BOOST,
+            "Boost is over. Its role and handoffs no longer apply.",
+        ));
+    }
     let todo = &project_config.tools.todo;
     if todo.enabled
         && todo.reminders

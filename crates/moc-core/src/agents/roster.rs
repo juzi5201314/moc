@@ -68,9 +68,10 @@ async fn load_peers(
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
-    // 审查者只对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
+    // 受管工作者仅对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
     sessions.retain(|s| {
-        s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER)
+        (!super::boost::managed(s.info.agent_preset.as_deref())
+            && s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER))
             || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
     });
     let caller = sessions
@@ -448,6 +449,12 @@ pub(crate) async fn subagent_prompt(
     }
     if let Ok(record) = inner.sessions.get(session_id).await {
         let state = record.state.lock().await;
+        if let Some(meta) = state.agent.as_ref().filter(|m| m.boost.is_some()) {
+            return Some(SubagentPrompt {
+                block: meta.prompt.clone()?,
+                roster: String::new(),
+            });
+        }
         if let Some(identity) = state.swarm_member()
             && let Some(kind) = identity.kind
         {

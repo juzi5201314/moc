@@ -40,11 +40,15 @@ async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
+        SpawnProfile::Boost { model, owner } => (model, super::boost::metadata(owner)),
         SpawnProfile::PlanReviewer { model, contract } => (
             model.unwrap_or_else(|| config.roles.plan_reviewer.clone()),
             super::plan_review::metadata(contract),
         ),
         SpawnProfile::FixedRole(name) => {
+            if parent.boost.is_some() {
+                return Err(invalid("Boost owns this session"));
+            }
             if parent
                 .agent
                 .as_ref()

@@ -505,6 +505,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
+        SessionUpdate::BoostChanged { boost } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::boost::update(app, &session, boost);
+                super::boost::hint(app);
+            }
+        }
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
         SessionUpdate::WorktreePrepareProgress {
             phase,
@@ -514,7 +520,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         } => {
             let msg = error.or(detail).unwrap_or_default();
             app.set_notice(
-                t!("tui.worktree.status_preparing_fmt", stage = phase, msg = msg).into_owned(),
+                t!(
+                    "tui.worktree.status_preparing_fmt",
+                    stage = phase,
+                    msg = msg
+                )
+                .into_owned(),
             );
         }
         SessionUpdate::WorktreeChanged { worktree, cwd } => {
@@ -806,6 +817,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         } => {
             app.finish_prompt();
             notify_abnormal_finish(app, &finish_reason, &message);
+            super::boost::hint(app);
         }
         SessionUpdate::TitleChanged { title } => {
             if let Some(session) = app.session.as_mut() {

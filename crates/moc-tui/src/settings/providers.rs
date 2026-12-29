@@ -2,8 +2,8 @@
 //! 模型钻取编辑、按需添加请求参数、预设新建、连通性测试、模型发现与批量管理。
 
 use super::*;
-use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 use moc_protocol::ProviderTestResult;
+use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 
 #[cfg(test)]
 mod tests;
@@ -46,13 +46,21 @@ pub const APIS: [(&str, &str); 4] = [
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
-const MODEL_REF_PATHS: [(&str, &[&str]); 14] = [
+const MODEL_REF_PATHS: [(&str, &[&str]); 16] = [
     ("models.roles.explore", &["models", "roles", "explore"]),
     ("models.roles.title", &["models", "roles", "title"]),
     ("models.roles.browser", &["models", "roles", "browser"]),
     (
         "models.roles.plan_reviewer",
         &["models", "roles", "plan_reviewer"],
+    ),
+    (
+        "models.roles.boost_worker",
+        &["models", "roles", "boost_worker"],
+    ),
+    (
+        "models.roles.boost_improver",
+        &["models", "roles", "boost_improver"],
     ),
     ("models.roles.image_gen", &["models", "roles", "image_gen"]),
     ("models.fusion.lead", &["models", "fusion", "lead"]),
