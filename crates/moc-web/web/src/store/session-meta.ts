@@ -14,6 +14,11 @@ import type {
   WebSessionMetaPatchParams,
 } from "@/protocol/types";
 
+/** 会话归属的工作区分组键：受管工作树归并到所属主仓库，普通会话按 cwd 分组。 */
+export function workspaceKey(session: Pick<SessionInfo, "cwd" | "worktree">): string {
+  return session.worktree?.repo_root || session.cwd;
+}
+
 /** 旧版 localStorage 键：Core 尚未生成 `web-session-meta.json` 时一次性迁入，之后作废。 */
 export const SESSION_ORDER_KEY = "moc-web-session-order";
 export const SESSION_UNREAD_KEY = "moc-web-session-unread";
@@ -932,10 +937,11 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   trackSessions: (sessions) => {
     const { orderByCwd, recentWorkspaces } = get();
     const idsByCwd = new Map<string, string[]>();
-    for (const { cwd, id } of sessions) {
-      const ids = idsByCwd.get(cwd);
-      if (ids) ids.push(id);
-      else idsByCwd.set(cwd, [id]);
+    for (const session of sessions) {
+      const key = workspaceKey(session);
+      const ids = idsByCwd.get(key);
+      if (ids) ids.push(session.id);
+      else idsByCwd.set(key, [session.id]);
     }
     let nextOrder: OrderByCwd | undefined;
     const changedOrders: Record<string, string[]> = {};

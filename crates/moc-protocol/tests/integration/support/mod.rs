@@ -238,6 +238,7 @@ impl ScriptedService {
                         agent_preset: None,
                         delegation_depth: 0,
                         cwd: "/home/soeur/project/moc".to_owned(),
+                        worktree: None,
                         created_at_ms: 10,
                         updated_at_ms,
                         lock: None,
@@ -794,6 +795,7 @@ impl AgentService for ScriptedService {
             agent_preset: None,
             delegation_depth: 0,
             cwd: params.cwd.clone().unwrap_or_else(|| state.cwd.clone()),
+            worktree: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
             lock: None,
@@ -1362,6 +1364,8 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::InteractionRequested { .. } => "interaction_requested",
         SessionUpdate::InteractionResolved { .. } => "interaction_resolved",
         SessionUpdate::BtwEvent { .. } => "btw_event",
+        SessionUpdate::WorktreePrepareProgress { .. } => "worktree_prepare_progress",
+        SessionUpdate::WorktreeChanged { .. } => "worktree_changed",
         SessionUpdate::SessionUnloaded => "session_unloaded",
     }
 }

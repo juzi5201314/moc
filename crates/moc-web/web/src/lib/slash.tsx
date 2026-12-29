@@ -895,6 +895,12 @@ export function runSlash(
     case "monitor":
       useUi.getState().set({ monitor: true });
       break;
+    case "worktree": {
+      const info = useTranscript.getState().bySession[sessionId]?.info;
+      const cwd = info?.worktree?.repo_root || info?.cwd || undefined;
+      useUi.getState().set({ worktrees: { open: true, cwd } });
+      break;
+    }
   }
   return true;
 }

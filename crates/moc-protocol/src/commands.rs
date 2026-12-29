@@ -571,6 +571,7 @@ pub enum BuiltinCommandId {
     Swarm,
     Tools,
     Usage,
+    Worktree,
 }
 
 impl BuiltinCommandId {
@@ -616,6 +617,7 @@ impl BuiltinCommandId {
         Self::Swarm,
         Self::Tools,
         Self::Usage,
+        Self::Worktree,
     ];
 
     /// 命令规范主名（不含前导 `/`）。
@@ -661,6 +663,7 @@ impl BuiltinCommandId {
             Self::Swarm => "swarm",
             Self::Tools => "tools",
             Self::Usage => "usage",
+            Self::Worktree => "worktree",
         }
     }
 }
@@ -905,9 +908,33 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         args: ArgCompletion::None,
         flag: None,
         frontends: &[
-            FrontendCommandOverride::new(FrontendTarget::Tui, 3, "tui.commands.new.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Tui, 3, "tui.commands.new.desc")
+                .usage("[--worktree [base]]"),
             FrontendCommandOverride::new(FrontendTarget::Web, 3, "web.commands.new.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Cli, 3, "cli.commands.new.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 3, "cli.commands.new.desc")
+                .usage("[--worktree [base]]"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Worktree,
+        name: "worktree",
+        aliases: &["wt", "worktrees"],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 37, "tui.commands.worktree.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 36, "web.commands.worktree.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 28, "cli.commands.worktree.desc"),
         ],
     },
     BuiltinCommandEntry {
@@ -2721,7 +2748,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 40);
+        assert_eq!(BuiltinCommandId::ALL.len(), 41);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2755,9 +2782,9 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 36),
-            (FrontendTarget::Web, 35),
-            (FrontendTarget::Cli, 27),
+            (FrontendTarget::Tui, 37),
+            (FrontendTarget::Web, 36),
+            (FrontendTarget::Cli, 28),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS
                 .iter()
@@ -2787,6 +2814,7 @@ mod tests {
             assert!(!names.contains(&"pause"));
             assert!(names.contains(&"retry"));
             assert!(names.contains(&"shake"));
+            assert!(names.contains(&"worktree"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();

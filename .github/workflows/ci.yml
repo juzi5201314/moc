@@ -105,7 +105,22 @@ jobs:
           cache: pnpm
           cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
 
-      # Ubuntu 镜像已提供 clang，直接安装预编译工具，省去 apt 索引更新。
+      - name: 安装工作区沙盒启动器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04 默认限制非特权用户命名空间；只为系统安装的 bwrap 授权。
+          if ! /usr/bin/bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
+            sudo apparmor_parser -a <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            /usr/bin/bwrap --unshare-user --ro-bind / / -- /usr/bin/true
+          fi
+
       - name: 安装 mold 和 cargo-nextest
         uses: taiki-e/install-action@v2
         with:

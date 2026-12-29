@@ -379,6 +379,8 @@ pub struct App {
     pub cost_incomplete: bool,
     /// git 分支（异步刷新）。
     pub git_branch: Option<String>,
+    pub worktree_reminder: Option<String>,
+    pub worktree_report_ms: u64,
     /// 独立 tui.toml 的 statusline 模板。
     pub statusline_template: Option<String>,
     /// 最近一次绘制的转写区，用于鼠标选区的绝对坐标换算。
@@ -731,6 +733,8 @@ impl App {
             cost_usd: 0.0,
             cost_incomplete: false,
             git_branch: None,
+            worktree_reminder:None,
+            worktree_report_ms:0,
             statusline_template: None,
             scrollback_area: Rect::default(),
             jump_bottom_area: Rect::default(),

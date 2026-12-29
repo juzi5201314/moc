@@ -195,6 +195,7 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
             Modal::Jobs {
                 pointer, selected, ..
             } => (*pointer, Some(*selected)),
+            Modal::Worktrees { state } => (state.pointer, Some(state.selected)),
             _ => (None, None),
         };
         if let Some(position) = pointer
@@ -338,6 +339,13 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
             }
             scroll.max_offset = body.scroll_max;
             scroll.reveal_selection = false;
+        }
+        Some(Modal::Worktrees { state }) => {
+            if let Some(start) = body.applied_offset {
+                state.offset = start;
+            }
+            state.scroll.max_offset = body.scroll_max;
+            state.scroll.reveal_selection = false;
         }
         _ => {}
     }
@@ -816,6 +824,9 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     let actual = offset + index;
                     hits.push((actual, lines.len()));
                     let mut text = session.title.clone();
+                    if let Some(wt) = &session.worktree {
+                        text.push_str(&format!("  [wt:{}]", wt.branch));
+                    }
                     if let Some(source) = crate::modal::fork_source_label(sessions, session) {
                         text.push_str(&format!("  ← {source}"));
                     }
@@ -920,6 +931,202 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 lines,
                 overlay::footer(&[("esc", t!("tui.hint.close"))], width, theme),
             )
+        }
+        Modal::Worktrees { state } => {
+            use moc_protocol::methods::SessionWorktreeStatus;
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            let current_wt = app.session.as_ref().and_then(|s| s.worktree.as_ref());
+
+            // 顶栏摘要：数量、磁盘占用、CoW 探测状态。
+            let cow_label = match (state.cow_supported, state.fs_label.as_deref()) {
+                (Some(true), Some(fs)) => format!("{} ({fs})", t!("tui.worktree.cow_supported")),
+                (Some(true), None) => t!("tui.worktree.cow_supported").into_owned(),
+                (Some(false), Some(fs)) => format!("{} ({fs})", t!("tui.worktree.cow_fallback")),
+                (Some(false), None) => t!("tui.worktree.cow_fallback").into_owned(),
+                (None, _) => "—".to_owned(),
+            };
+            let summary = t!(
+                "tui.worktree.summary_fmt",
+                count = state.entries.len(),
+                size = crate::modal::format_worktree_bytes(state.total_disk_bytes()),
+                cow = cow_label
+            )
+            .into_owned();
+            lines.push(Line::from(Span::styled(
+                truncate(summary, width).into_owned(),
+                Style::new().fg(theme.gray),
+            )));
+
+            // 软告警条（数量/容量/孤儿超阈值）。
+            if let Some(warnings) = &state.warnings {
+                if warnings.repo_count_exceeded {
+                    lines.push(Line::from(Span::styled(
+                        truncate(
+                            t!(
+                                "tui.worktree.warn_count_fmt",
+                                n = warnings.repo_count,
+                                limit = warnings.repo_limit
+                            )
+                            .into_owned(),
+                            width,
+                        )
+                        .into_owned(),
+                        Style::new().fg(theme.accent_warning),
+                    )));
+                }
+                if warnings.disk_exceeded {
+                    lines.push(Line::from(Span::styled(
+                        truncate(
+                            t!(
+                                "tui.worktree.warn_disk_fmt",
+                                size = crate::modal::format_worktree_bytes(warnings.total_disk_bytes)
+                            )
+                            .into_owned(),
+                            width,
+                        )
+                        .into_owned(),
+                        Style::new().fg(theme.accent_warning),
+                    )));
+                }
+                if warnings.orphan_count > 0 {
+                    lines.push(Line::from(Span::styled(
+                        truncate(
+                            t!("tui.worktree.warn_orphans_fmt", n = warnings.orphan_count)
+                                .into_owned(),
+                            width,
+                        )
+                        .into_owned(),
+                        Style::new().fg(theme.accent_warning),
+                    )));
+                }
+            }
+
+            // 当前会话处于 PrepareFailed / Cleaned 时的快捷恢复条。
+            if let Some(wt) = current_wt {
+                match wt.status {
+                    SessionWorktreeStatus::PrepareFailed => {
+                        lines.extend(wrapped_lines(
+                            &t!(
+                                "tui.worktree.prepare_failed_banner_fmt",
+                                err = wt.prepare_error.as_deref().unwrap_or("")
+                            ),
+                            width,
+                            Style::new().fg(theme.accent_error),
+                        ));
+                    }
+                    SessionWorktreeStatus::Cleaned => {
+                        lines.extend(wrapped_lines(
+                            &t!("tui.worktree.cleaned_banner"),
+                            width,
+                            Style::new().fg(theme.accent_warning),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+
+            // 待确认强制移除条。
+            if let Some(idx) = state.pending_remove
+                && let Some(entry) = state.entries.get(idx)
+            {
+                lines.extend(wrapped_lines(
+                    &t!("tui.worktree.confirm_remove_fmt", branch = entry.branch.as_str()),
+                    width,
+                    Style::new().fg(theme.accent_error).add_modifier(Modifier::BOLD),
+                ));
+            }
+
+            if state.loading && state.entries.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    t!("tui.worktree.loading"),
+                    Style::new().fg(theme.accent_running),
+                )));
+            } else if let Some(error) = &state.error {
+                lines.extend(wrapped_lines(
+                    &t!("tui.err.fmt", err = error.as_str()),
+                    width,
+                    Style::new().fg(theme.accent_error),
+                ));
+            } else if state.entries.is_empty() {
+                lines.extend(wrapped_lines(
+                    &t!("tui.worktree.empty"),
+                    width,
+                    Style::new().fg(theme.gray),
+                ));
+            } else {
+                let visible = max_lines.saturating_sub(lines.len()).max(1);
+                scroll_max = state.entries.len().saturating_sub(visible);
+                let offset = if state.scroll.reveal_selection {
+                    window_offset(state.offset, state.selected, visible, state.entries.len())
+                } else {
+                    state.offset.min(state.scroll.max_offset)
+                };
+                applied_offset = Some(offset);
+                for (index, entry) in state.entries.iter().skip(offset).take(visible).enumerate() {
+                    let actual = offset + index;
+                    hits.push((actual, lines.len()));
+                    let dirty = crate::modal::dirty_file_count(&entry.status);
+                    let mut tags = Vec::new();
+                    if entry.locked {
+                        tags.push("active".to_owned());
+                    }
+                    if entry.orphan {
+                        tags.push("orphan".to_owned());
+                    }
+                    if entry.merged {
+                        tags.push("merged".to_owned());
+                    }
+                    if entry.kept {tags.push(t!("tui.worktree.kept").into_owned());}
+                    if let Some(err)=&entry.cleanup_error {tags.push(err.clone());} else if dirty>0 {
+                        tags.push(format!("{dirty} dirty"));
+                    } else {
+                        tags.push("clean".to_owned());
+                    }
+                    if entry.ahead > 0 {
+                        tags.push(format!("+{}", entry.ahead));
+                    }
+                    let size = crate::modal::format_worktree_bytes(entry.disk_bytes);
+                    let linked = entry
+                        .sessions
+                        .first()
+                        .map(|s| format!(" · {}", truncate(&s.title, 18)))
+                        .unwrap_or_default();
+                    let row = format!(
+                        "{} (← {}) [{}] {size}{linked}",
+                        entry.branch,
+                        entry.base_branch,
+                        tags.join(",")
+                    );
+                    lines.push(overlay::list_row(
+                        &row,
+                        actual == state.selected,
+                        width,
+                        theme,
+                    ));
+                }
+            }
+
+            let mut hints: Vec<(&str, Cow<'_, str>)> = vec![
+                ("↑↓", t!("tui.hint.move")),
+                ("tab", t!("tui.worktree.hint_scope")),
+                ("enter", t!("tui.worktree.hint_open")),
+                ("c", t!("tui.worktree.hint_clean")),
+                ("d", t!("tui.worktree.hint_remove")),
+                ("g", t!("tui.worktree.hint_gc")),
+            ("p", t!("tui.worktree.hint_keep")),
+            ("b", t!("tui.worktree.hint_release")),
+            ];
+            match current_wt.map(|wt| wt.status) {
+                Some(SessionWorktreeStatus::PrepareFailed) => {
+                    hints.push(("", t!("tui.worktree.hint_recover")));
+                }
+                Some(SessionWorktreeStatus::Cleaned) => {
+                    hints.push(("", t!("tui.worktree.hint_cleaned")));
+                }
+                _ => hints.push(("r", t!("tui.worktree.hint_refresh"))),
+            }
+            hints.push(("esc", t!("tui.hint.close")));
+            (lines, overlay::footer(&hints, width, theme))
         }
     };
     lines.truncate(max_lines.max(1));

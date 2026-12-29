@@ -460,6 +460,7 @@ async fn session_fusion_pair_applies_and_closes() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -580,6 +581,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -706,6 +708,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

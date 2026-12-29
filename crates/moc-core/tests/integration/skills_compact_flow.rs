@@ -3,7 +3,7 @@
 use crate::support::{self, Harness};
 use moc_protocol::{
     EmptyParams, InputPart, PromptParams, RpcErrorCode, SessionEngine, SessionList,
-    SessionListParams, SessionPrompt, SessionSteer, SkillsCancel, SkillsCompact,
+    SessionListParams, SessionPrompt, SessionSteer, SessionUpdate, SkillsCancel, SkillsCompact,
     SkillsCompactAction, SkillsCompactParams, SkillsCompactStatePhase, SkillsProgress, SteerParams,
 };
 use serde_json::Value;
@@ -405,7 +405,16 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     assert!(!cache_path(&harness).exists());
     let loaded = harness.load(&session).await;
     assert!(loaded.entries.is_empty());
-    assert!(harness.updates.lock().is_empty());
+    // 技能压缩独占主槽，但不得产生对话、工具或排队消息。
+    let updates = harness.updates.lock().clone();
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [SessionUpdate::MainSlotChanged { operation_id: Some(id) },
+             SessionUpdate::MainSlotChanged { operation_id: None }] if id.starts_with("skills_")
+        ),
+        "取消前后应只有占用、释放主槽两个通知：{updates:?}"
+    );
     let after = harness
         .client
         .call::<SkillsCompact>(params(SkillsCompactAction::Cleanup))

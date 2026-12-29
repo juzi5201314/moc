@@ -1,21 +1,39 @@
 import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createPaste, pasteToken } from "@/lib/pastes";
 import { createView } from "@/lib/transcript-model";
+import { rpc } from "@/protocol/client";
+import type { SessionQueueParams } from "@/protocol/types";
 import * as actions from "@/store/actions";
 import { useBtw } from "@/store/btw";
 import { useComposer } from "@/store/composer";
+import { initComposerPersistence } from "@/store/composer-persist";
 import { useConnection } from "@/store/connection";
 import { clearInputHistory, recordInputHistory } from "@/store/input-history";
 import { usePrefs } from "@/store/prefs";
-import * as queue from "@/store/queue";
+import { attachQueue, useQueue } from "@/store/queue";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { ComposerBar } from "./composer-bar";
 
+vi.mock("@/lib/draft-storage", async (load) => ({
+  ...(await load<typeof import("@/lib/draft-storage")>()),
+  createIndexedDbDraftBackend: () => ({
+    listLite: async () => [],
+    getLite: async () => undefined,
+    getAttachments: async () => [],
+    putLite: async () => {},
+    remove: async () => {},
+    markers: async () => [],
+    stage: async () => {},
+    settle: async () => "done",
+  }),
+}));
+
+afterAll(() => initComposerPersistence()?.dispose());
 const id = "history-session";
 const session = {
   id,
@@ -62,13 +80,6 @@ beforeEach(() => {
   });
   vi.spyOn(actions, "sendPrompt").mockResolvedValue();
   vi.spyOn(actions, "runBash").mockResolvedValue();
-  vi.spyOn(queue, "enqueue").mockImplementation(async (sid, _, prompt) => {
-    useComposer.getState().restore(sid, { text: "", images: [], files: [] });
-    useComposer
-      .getState()
-      .pushPending(sid, { key: "item-1", kind: "queue", ...queue.draftFromPrompt(prompt) });
-    return true;
-  });
 });
 
 afterEach(() => {
@@ -77,6 +88,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   useComposer.getState().dropSession(id);
+  useQueue.setState({}, true);
+  useConnection.setState({ status: "offline", server: null });
   useSessions.setState({ draftSession: null });
   useTranscript.setState({ bySession: {}, asks: {} });
 });
@@ -94,7 +107,31 @@ function mount() {
   return { view, key, text, select, set, editor };
 }
 
-it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文件，不把附件带进历史", () => {
+it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文件，不把附件带进历史", async () => {
+  useConnection.setState({
+    status: "online",
+    server: {
+      protocol_version: "2",
+      server: { name: "core", version: "1" },
+      capabilities: { session_queue: true },
+    },
+  });
+  attachQueue(id, { version: 0, items: [] });
+  const queue = { version: 1, items: [{ item_id: "q1", shell: false }] };
+  let preview = "";
+  vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method !== "session/queue") throw new Error(method);
+    const { command } = params as SessionQueueParams;
+    if (command.type === "list") return { queue, previews: [preview] };
+    if (command.type !== "write" || command.action.type !== "enqueue")
+      throw new Error("预期写入排队消息");
+    const [part] = command.action.prompt.input;
+    if (part.type === "text") preview = part.text;
+    return {
+      queue,
+      receipt: { request_id: command.request_id, item_id: "q1", change: "enqueue", version: 1 },
+    };
+  });
   const { key, text, select, set, editor } = mount();
   const draft = {
     text: `解释 #a.txt ${pasteToken("x")}`,
@@ -108,12 +145,20 @@ it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文�
   act(() =>
     useTranscript.getState().mutate(id, (view) => {
       view.running = true;
-      view.mainOperationId = "op-1";
+      view.mainOperationId = "op1";
     }),
   );
   set("排队");
   key("Enter", { ctrlKey: true });
-  expect(useComposer.getState().pending[id]?.[0]?.text).toBe("排队");
+  await waitFor(() => expect(useComposer.getState().pending[id]?.[0]?.text).toBe("排队"));
+  expect(rpc.call).toHaveBeenCalledWith("session/queue", {
+    session_id: id,
+    command: expect.objectContaining({
+      type: "write",
+      expected_version: 0,
+      action: expect.objectContaining({ type: "enqueue", target_operation_id: "op1" }),
+    }),
+  });
   act(() => useComposer.getState().restore(id, draft));
   select(1);
   key("ArrowUp");

@@ -186,6 +186,14 @@ pub(super) fn apply_update_and_refresh(
         .is_some_and(|session| session.id == session_id);
     match &update {
         SessionUpdate::MainSlotChanged { operation_id } => {
+            // Core 接手排队的 Bash 后不会再有本地 PromptReturned，主槽释放即为收尾。
+            if is_current
+                && operation_id.is_none()
+                && app.prompt_running
+                && !app.inflight_prompts.contains(&session_id)
+            {
+                app.finish_prompt();
+            }
             app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
             return;
         }
@@ -498,6 +506,24 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
+        SessionUpdate::WorktreePrepareProgress {
+            phase,
+            detail,
+            done: _,
+            error,
+        } => {
+            let msg = error.or(detail).unwrap_or_default();
+            app.set_notice(
+                t!("tui.worktree.status_preparing_fmt", stage = phase, msg = msg).into_owned(),
+            );
+        }
+        SessionUpdate::WorktreeChanged { worktree, cwd } => {
+            if let Some(session) = app.session.as_mut() {
+                session.worktree = worktree;
+                session.cwd = cwd.clone();
+            }
+            super::bootstrap::refresh_git_branch(app, &cwd);
+        }
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
         SessionUpdate::AgentMessage { meta, body } => {
