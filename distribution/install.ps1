@@ -83,6 +83,25 @@ function Compare-MocVersion($Left, $Right) {
 if ($Version -and $Channel -ne 'stable') {
     throw '-Version 不能与 -Channel beta / rc 同时使用'
 }
+# 仅回收一天前中断的安装。跳过重解析点、活跃进程以及目标程序缺失时的回滚副本。
+$cutoff = [DateTime]::UtcNow.AddDays(-1)
+foreach ($item in Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue) {
+    if ($item.LastWriteTimeUtc -ge $cutoff -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+    if ($item.PSIsContainer -and $item.Name -cmatch '^\.moc-install-(?:([1-9][0-9]{0,9})-)?[a-f0-9]{32}$') {
+        if ($Matches[1] -and (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) { continue }
+        try {
+            $parts = @(Get-ChildItem -LiteralPath $item.FullName -Force)
+            if ($parts | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Name -cnotin @('moc.exe', 'checksum') }) { continue }
+            foreach ($part in $parts) { [IO.File]::Delete($part.FullName) }
+            [IO.Directory]::Delete($item.FullName)
+        } catch { continue }
+    } elseif (!$item.PSIsContainer -and $item.Name -cmatch '^moc\.exe\.old-[a-f0-9]{32}$') {
+        $installed = Get-Item -LiteralPath $destination -ErrorAction SilentlyContinue
+        if ($installed -and !$installed.PSIsContainer -and !($installed.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 if (!$Version -and $Channel -eq 'stable' -and (Test-Path -LiteralPath $destination -PathType Leaf)) {
     & $destination update
     if ($LASTEXITCODE -ne 0) { throw "moc update 失败：$LASTEXITCODE" }
@@ -135,7 +154,7 @@ if (!$Version) {
 $tag = 'v' + ($Version -creplace '^v', '')
 if (!(Get-MocVersion $tag)) { throw "无效版本：$tag" }
 $asset = "moc-$tag-$platform.exe"
-$temp = Join-Path $InstallDir ('.moc-install-' + [Guid]::NewGuid().ToString('N'))
+$temp = Join-Path $InstallDir (".moc-install-$PID-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 $download = Join-Path $temp 'moc.exe'
 $backup = "$destination.old-$([Guid]::NewGuid().ToString('N'))"

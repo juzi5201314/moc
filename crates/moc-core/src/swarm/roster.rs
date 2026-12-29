@@ -1,6 +1,6 @@
 //! 分工、配模与启动都在同一根会话提交锁下完成。先整批校验，后创建子会话，最后发布简报。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use moc_protocol::methods::{
@@ -118,7 +118,35 @@ impl State {
             ahead: BTreeMap::new(),
             delivering: BTreeMap::new(),
             watch: Default::default(),
+            notified_failed_members: Default::default(),
+            notified_failed_models: Default::default(),
         }
+    }
+
+    /// 按「本群类型配置 → 全局/项目 `[swarm.models]` → 协调者主模型」推导成员默认模型，不含单人覆写。
+    pub fn derived_model(
+        &self,
+        config: &ResolvedConfig,
+        kind: SwarmKind,
+    ) -> Result<(String, String), CoreError> {
+        let coordinator = &self.member(COORDINATOR)?.model;
+        let (selector, source) = [
+            (self.view.models.get(kind.key()), "group"),
+            (config.swarm.models.get(&kind), "settings"),
+        ]
+        .into_iter()
+        .find_map(|(sel, src)| sel.filter(|s| *s != "inherit").map(|s| (s, src)))
+        .unwrap_or((coordinator, "coordinator"));
+        let model = match config.roles.swarm_role(selector)? {
+            Some(_) if selector == "role:title" => config
+                .resolve_title_model(coordinator)?
+                .map(|model| model.selector)
+                .ok_or_else(|| invalid(moc_i18n::t!("core.swarm.invalid_model")))?,
+            Some("inherit") => resolve(config, coordinator)?,
+            Some(target) => resolve(config, target)?,
+            None => resolve(config, selector)?,
+        };
+        Ok((model, source.into()))
     }
 
     pub fn selected(
@@ -138,24 +166,7 @@ impl State {
                 return Ok((resolve(config, sel)?, "member".into()));
             }
         }
-        let coordinator = &self.member(COORDINATOR)?.model;
-        let (selector, source) = [
-            (self.view.models.get(kind.key()), "group"),
-            (config.swarm.models.get(&kind), "settings"),
-        ]
-        .into_iter()
-        .find_map(|(sel, src)| sel.filter(|s| *s != "inherit").map(|s| (s, src)))
-        .unwrap_or((coordinator, "coordinator"));
-        let model = match config.roles.swarm_role(selector)? {
-            Some(_) if selector == "role:title" => config
-                .resolve_title_model(coordinator)?
-                .map(|model| model.selector)
-                .ok_or_else(|| invalid(moc_i18n::t!("core.swarm.invalid_model")))?,
-            Some("inherit") => resolve(config, coordinator)?,
-            Some(target) => resolve(config, target)?,
-            None => resolve(config, selector)?,
-        };
-        Ok((model, source.into()))
+        self.derived_model(config, kind)
     }
 
     pub fn set_kind_model(
@@ -204,12 +215,27 @@ impl State {
             .count()
     }
 
+    #[cfg(test)]
     pub fn add(
         &mut self,
         actor: &str,
         a: Assignment,
         config: &ResolvedConfig,
     ) -> Result<(), CoreError> {
+        self.add_with_user_models(actor, a, config, &HashSet::new())
+            .map(|_| ())
+    }
+
+    /// 新增成员并执行模型门禁：凡指定模型不等于配置推导值，且未在用户最近一条直接消息的 `model://...` 中明确出现，
+    /// 一律挂入 `proposed_model` 等待用户点击确认，绝不以未经授权的模型直接启动。
+    /// 返回挂起等待模型确认的新成员名列表。
+    pub fn add_with_user_models(
+        &mut self,
+        actor: &str,
+        a: Assignment,
+        config: &ResolvedConfig,
+        explicit_user_models: &HashSet<String>,
+    ) -> Result<Vec<String>, CoreError> {
         let name = a.name.to_lowercase();
         if !valid_name(&name)
             || matches!(name.as_str(), "coordinator" | "all")
@@ -247,17 +273,28 @@ impl State {
         {
             return Err(invalid("Fork an existing member or coordinator only."));
         }
-        let model_override = match a.model.as_deref() {
-            None => None,
+        let derived_selector = self.derived_model(config, a.kind)?.0;
+        let (model_override, proposed_model) = match a.model.as_deref() {
+            None => (None, None),
             Some(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     return Err(invalid("Model selector must not be empty."));
                 }
-                if trimmed == "inherit" || trimmed == COORDINATOR {
-                    Some(COORDINATOR.to_owned())
+                let (override_val, resolved_selector) =
+                    if trimmed == "inherit" || trimmed == COORDINATOR {
+                        let coord = resolve(config, &self.member(COORDINATOR)?.model)?;
+                        (COORDINATOR.to_owned(), coord)
+                    } else {
+                        let sel = resolve(config, trimmed)?;
+                        (sel.clone(), sel)
+                    };
+                if resolved_selector == derived_selector {
+                    (None, None)
+                } else if explicit_user_models.contains(&resolved_selector) {
+                    (Some(override_val), None)
                 } else {
-                    Some(resolve(config, trimmed)?)
+                    (None, Some(resolved_selector))
                 }
             }
         };
@@ -296,6 +333,7 @@ impl State {
             }
             ids.push((id, brief));
         }
+        let mut pending_confirm = Vec::new();
         for (i, (id, brief)) in ids.into_iter().enumerate() {
             let mut m = member(id.clone(), Some(a.kind), String::new());
             m.task_title = a
@@ -315,7 +353,10 @@ impl State {
             m.channels = channels.clone();
             m.fork = a.fork.clone();
             if let Some(sel) = &model_override {
-                self.overrides.insert(id, sel.clone());
+                self.overrides.insert(id.clone(), sel.clone());
+            } else if let Some(proposal) = &proposed_model {
+                m.proposed_model = Some(proposal.clone());
+                pending_confirm.push(id);
             }
             self.view.members.push(m);
         }
@@ -330,7 +371,8 @@ impl State {
                 .insert(group, line.chars().take(160).collect());
         }
         self.recompute_warnings();
-        self.refresh_draft(config)
+        self.refresh_draft(config)?;
+        Ok(pending_confirm)
     }
 
     /// 仅基于当前仍未完工或正在运行的成员重算写入范围重叠告警：
@@ -456,14 +498,30 @@ impl State {
         model: &str,
         user: bool,
     ) -> Result<(), CoreError> {
+        self.select_with_auth(config, name, model, user, &HashSet::new())
+            .map(|_| ())
+    }
+
+    /// 切换成员模型。非用户直接操作（`user == false`）时，无论是否跨供应商或是否开启审批：
+    /// 只要目标模型与当前模型不同，仅当目标模型等于配置推导值（且未改写用户已定模型）
+    /// 或在用户最近一条直接消息的 `model://...` 中明确出现时才放行，否则一律挂入 `proposed_model`。
+    /// 返回 `Ok(true)` 表示已挂入 `proposed_model` 等待用户确认。
+    pub fn select_with_auth(
+        &mut self,
+        config: &ResolvedConfig,
+        name: &str,
+        model: &str,
+        user: bool,
+        explicit_user_models: &HashSet<String>,
+    ) -> Result<bool, CoreError> {
         let m = self.member(name)?;
         let kind = m
             .kind
             .ok_or_else(|| invalid("Change the coordinator through the session model picker."))?;
         let previous = m.model.clone();
-        let selected = if model == "inherit" {
-            self.overrides.remove(name);
-            self.selected(config, name, kind)?
+        let (target_selector, override_value, source) = if model == "inherit" {
+            let derived = self.derived_model(config, kind)?;
+            (derived.0, None, derived.1)
         } else {
             let raw = if model == COORDINATOR {
                 self.member(COORDINATOR)?.model.clone()
@@ -471,35 +529,59 @@ impl State {
                 model.to_owned()
             };
             let selector = resolve(config, &raw)?;
-            if !user
-                && selector != self.selected(config, name, kind)?.0
-                && selector.split_once('/').map(|p| p.0) != previous.split_once('/').map(|p| p.0)
-            {
-                self.member_mut(name)?.proposed_model = Some(selector);
-                return Ok(());
-            }
             let override_value = if model == COORDINATOR {
                 COORDINATOR.to_owned()
             } else {
                 selector.clone()
             };
             let source = if model == COORDINATOR {
-                "coordinator"
+                "coordinator".into()
             } else {
-                "member"
+                "member".into()
             };
-            self.overrides.insert(name.into(), override_value);
-            (selector, source.into())
+            (selector, Some(override_value), source)
         };
+        if target_selector == previous {
+            if user {
+                match override_value {
+                    Some(ov) => {
+                        self.overrides.insert(name.into(), ov);
+                    }
+                    None => {
+                        self.overrides.remove(name);
+                    }
+                }
+                let m = self.member_mut(name)?;
+                m.source = source;
+                m.next_model = None;
+            }
+            self.member_mut(name)?.proposed_model = None;
+            return Ok(false);
+        }
+        let authorized = user || explicit_user_models.contains(&target_selector);
+        if !authorized {
+            self.member_mut(name)?.proposed_model = Some(target_selector);
+            return Ok(true);
+        }
+        match override_value {
+            Some(ov) => {
+                self.overrides.insert(name.into(), ov);
+            }
+            None => {
+                self.overrides.remove(name);
+            }
+        }
         let m = self.member_mut(name)?;
         m.proposed_model = None;
-        m.source = selected.1;
+        m.source = source;
         if m.session_id.is_some() {
-            m.next_model = (selected.0 != previous).then_some(selected.0);
+            m.next_model = Some(target_selector.clone());
         } else {
-            m.model = selected.0;
+            m.model = target_selector.clone();
         }
-        Ok(())
+        self.notified_failed_members.remove(name);
+        self.notified_failed_models.remove(&target_selector);
+        Ok(false)
     }
 
     /// 移除已校验的目标集合，返回待取消子会话 ID 与因招募者被移除而失去招募者、但仍存活的助手名单。
@@ -691,7 +773,11 @@ impl Tx {
             .filter(|m| active(m) && m.session_id.is_none())
         {
             if m.proposed_model.is_some() {
-                return Err(invalid("A provider change requires confirmation."));
+                if automatic.is_some() {
+                    return Err(invalid("A model change requires user confirmation."));
+                }
+                // 运行期增量启动时跳过待确认模型的成员，等待用户点击确认或拒绝后再拉起。
+                continue;
             }
             if m.kind == Some(SwarmKind::Browser) && !config.tools.browser.enabled {
                 return Err(invalid("Browser tools are disabled."));

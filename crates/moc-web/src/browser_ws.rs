@@ -29,7 +29,7 @@ use moc_browser::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -158,15 +158,16 @@ fn default_true() -> bool {
 pub async fn attach(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
-    headers: HeaderMap,
+    axum::Extension(cancel): axum::Extension<tokio_util::sync::CancellationToken>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let root_id = state.core.root_session_id(&session_id).await;
     let core = Arc::clone(&state.core);
-    ws.on_upgrade(move |socket| serve(socket, core, root_id))
+    ws.on_upgrade(move |socket| async move {
+        cancel
+            .run_until_cancelled(serve(socket, core, root_id))
+            .await;
+    })
 }
 
 /// 已完成浏览器下载产物安全回传端点（仅允许访问所属根会话 `browser/downloads/` 目录内文件）。
@@ -209,10 +210,7 @@ pub async fn download_file(
     if let Ok(val) = HeaderValue::from_str(&disposition) {
         headers.insert(header::CONTENT_DISPOSITION, val);
     }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (StatusCode::OK, headers, bytes).into_response()
 }
 
@@ -229,7 +227,7 @@ async fn send_state(
     state: moc_browser::BrowserStateSnapshot,
     headless: bool,
 ) -> bool {
-    let dto = moc_shared::browser_dto::map_state_snapshot(root_id.to_owned(), state, headless);
+    let dto = moc_web_host::browser_dto::map_state_snapshot(root_id.to_owned(), state, headless);
     send_json(tx, json!({ "type": "state", "state": dto })).await
 }
 
@@ -238,7 +236,7 @@ async fn send_hint(
     root_id: &str,
     hint: moc_browser::ActionHint,
 ) -> bool {
-    let dto = moc_shared::browser_dto::map_action_hint(root_id.to_owned(), hint);
+    let dto = moc_web_host::browser_dto::map_action_hint(root_id.to_owned(), hint);
     send_json(tx, json!({ "type": "action_hint", "hint": dto })).await
 }
 
@@ -327,7 +325,7 @@ async fn next_sub_event(sub: &mut Option<ScreencastSubscription>) -> Option<Scre
 }
 
 async fn effective_headless(
-    core: &dyn moc_shared::host::WebHost,
+    core: &dyn moc_web_host::WebHost,
     manager: &BrowserManager,
     root_id: &str,
 ) -> bool {
@@ -338,7 +336,7 @@ async fn effective_headless(
 }
 
 async fn ensure_download_dir_configured(
-    core: &dyn moc_shared::host::WebHost,
+    core: &dyn moc_web_host::WebHost,
     session: &moc_browser::BrowserSession,
     root_id: &str,
 ) {
@@ -347,11 +345,7 @@ async fn ensure_download_dir_configured(
     }
 }
 
-async fn serve(
-    socket: WebSocket,
-    core: Arc<dyn moc_shared::host::WebHost>,
-    root_id: String,
-) {
+async fn serve(socket: WebSocket, core: Arc<dyn moc_web_host::WebHost>, root_id: String) {
     let manager = core.browser_manager();
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut manager_rx = manager.subscribe_events();

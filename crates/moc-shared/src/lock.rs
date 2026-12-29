@@ -15,7 +15,7 @@ use moc_i18n::t;
 use moc_protocol::methods::SessionLockInfo;
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreError;
+use crate::error::SharedError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +49,7 @@ impl SessionLockGuard {
     ///
     /// 同一进程对同一文件再次 `open` 得到的是另一个 open file description，
     /// 因此也会按「被持有」失败——会话层必须自己保证每个会话只取一次租约。
-    pub fn acquire(path: impl AsRef<Path>, frontend: &str) -> Result<Self, CoreError> {
+    pub fn acquire(path: impl AsRef<Path>, frontend: &str) -> Result<Self, SharedError> {
         let path = path.as_ref().to_owned();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -66,7 +66,7 @@ impl SessionLockGuard {
                 let holder = read_record(&mut file);
                 return Err(conflict(holder));
             }
-            Err(fs4::TryLockError::Error(error)) => return Err(CoreError::Io(error)),
+            Err(fs4::TryLockError::Error(error)) => return Err(SharedError::Io(error)),
         }
         let acquired_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -128,20 +128,20 @@ fn read_record(file: &mut File) -> Option<SessionLockInfo> {
 }
 
 /// 覆盖写入持有者记录并同步到磁盘；锁已持有，截断期间不会有其它写者。
-fn write_record(file: &mut File, record: &LockRecord) -> Result<(), CoreError> {
+fn write_record(file: &mut File, record: &LockRecord) -> Result<(), SharedError> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
     serde_json::to_writer(&mut *file, record).map_err(|error| {
-        CoreError::Session(t!("core.err.session_lock_write", error = error).into_owned())
+        SharedError::Session(t!("core.err.session_lock_write", error = error).into_owned())
     })?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     Ok(())
 }
 
-fn conflict(holder: Option<SessionLockInfo>) -> CoreError {
+fn conflict(holder: Option<SessionLockInfo>) -> SharedError {
     match holder {
-        Some(info) => CoreError::Session(
+        Some(info) => SharedError::Session(
             t!(
                 "core.err.session_locked_pid",
                 pid = info.pid,
@@ -149,7 +149,7 @@ fn conflict(holder: Option<SessionLockInfo>) -> CoreError {
             )
             .into_owned(),
         ),
-        None => CoreError::Session(t!("core.err.session_locked").into_owned()),
+        None => SharedError::Session(t!("core.err.session_locked").into_owned()),
     }
 }
 

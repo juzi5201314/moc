@@ -62,7 +62,11 @@ pub(super) fn print_sessions(sessions: &[SessionInfo]) {
             session.id,
             state_label(session),
             moc_shared::model::conversation_label(&session.model),
-            session.permission.as_str(),
+            if moc_shared::sandbox::HOST_MODES.contains(&session.permission) {
+                session.permission.as_str()
+            } else {
+                "unavailable"
+            },
             session.title,
             session.cwd
         );
@@ -142,10 +146,7 @@ pub(super) fn print_usage(
     );
 }
 
-pub(super) fn print_pricing_status(
-    status: &moc_protocol::PricingCatalogStatus,
-    refreshed: bool,
-) {
+pub(super) fn print_pricing_status(status: &moc_protocol::PricingCatalogStatus, refreshed: bool) {
     let schedule = if status.refresh_interval_hours > 0 {
         format!("{}h", status.refresh_interval_hours)
     } else {

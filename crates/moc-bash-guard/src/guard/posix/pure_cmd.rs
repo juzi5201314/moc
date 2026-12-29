@@ -2213,7 +2213,7 @@ impl Walker<'_> {
 
     fn is_nonempty_var_test(&self, cmd: &ast::Command, vars: &[String]) -> bool {
         match cmd {
-            ast::Command::ExtendedTest(ext, redirects) => {
+            ast::Command::Compound(ast::CompoundCommand::ExtendedTest(ext), redirects) => {
                 if redirects.as_ref().is_some_and(|r| {
                     !r.0.iter()
                         .all(|item| self.is_allowed_pure_redirect(item, false))

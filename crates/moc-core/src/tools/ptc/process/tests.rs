@@ -28,18 +28,6 @@ done
 "#.into()],
     }, cancel_grace)
 }
-fn request(code: &str) -> StartRequest {
-    StartRequest {
-        code: code.into(),
-        setup: None,
-        memory_limit_bytes: 64 * 1024 * 1024,
-        max_output_bytes: 1024,
-        max_message_bytes: 8192,
-        max_pending_calls: 8,
-        max_total_calls: 1000,
-        timeout_ms: 10_000,
-    }
-}
 async fn step(guest: &mut Guest) -> Result<GuestStep, ToolError> {
     tokio::time::timeout(Duration::from_secs(4), guest.step(Vec::new()))
         .await
@@ -63,6 +51,29 @@ async fn pid(host: &PtcHost, config: &PtcConfig) -> u64 {
             value: Value::Number(pid),
         } => pid.as_u64().unwrap(),
         state => panic!("{state:?}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn kernel_launch_worker_ready_before_start_and_restart() {
+    let Some(support) = crate::sandbox::linux::kernel_test_support() else {
+        return;
+    };
+    if support.landlock_abi == 0 {
+        return;
+    }
+    assert_eq!(support.worker_abi, support.landlock_abi, "{support:?}");
+    let command = crate::PtcWorkerCommand::builtin(std::env::current_exe().unwrap());
+    for _ in 0..2 {
+        let host = PtcHost::new(command.clone());
+        let mut guest = host
+            .start(request("return 6 * 7;"), &PtcConfig::default())
+            .unwrap();
+        assert!(
+            matches!(step(&mut guest).await.unwrap().state, GuestState::Done { value } if value == 42)
+        );
+        host.shutdown().await;
     }
 }
 

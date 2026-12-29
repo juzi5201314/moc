@@ -100,7 +100,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
-export const BUILTIN_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const BUILTIN_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max", "off"] as const;
 
 export const EFFORT_MAP_KEYS = [
   "none",
@@ -127,8 +127,7 @@ export function secretRefKind(value: string): "env" | "cmd" | null {
 
 export function isValidCustomThinkingLevel(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 32 || trimmed === "off" || trimmed === "persistent")
-    return false;
+  if (!trimmed || trimmed.length > 32 || trimmed === "persistent") return false;
   return /^[a-z0-9._-]+$/.test(trimmed);
 }
 

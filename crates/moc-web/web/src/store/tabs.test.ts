@@ -7,6 +7,7 @@ async function openPage() {
 
 afterEach(() => {
   localStorage.clear();
+  vi.unstubAllGlobals();
 });
 
 it("升级只恢复旧记录中的当前会话，欢迎页不会变成历史首项", async () => {
@@ -37,4 +38,18 @@ it("首次连接采用启动期间的最新选择，重连和旧页后台操作�
   second.getState().add("background", false);
   second.getState().close("recent");
   expect((await openPage()).getState().active).toBe("newest");
+});
+
+it("更新刷新时只恢复本页的活动会话，普通新页面仍跟随上一次选择", async () => {
+  vi.stubGlobal("sessionStorage", localStorage);
+  const first = await openPage();
+  first.getState().add("first");
+  const { rememberUpdateSession } = await import("./tabs");
+  const second = await openPage();
+  second.getState().add("second");
+  rememberUpdateSession();
+  const reloaded = await openPage();
+  reloaded.getState().finishRestore();
+  expect(reloaded.getState().active).toBe("first");
+  expect((await openPage()).getState().active).toBe("second");
 });

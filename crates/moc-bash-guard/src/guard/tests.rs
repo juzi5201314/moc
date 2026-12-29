@@ -119,6 +119,28 @@ fn finding_keeps_original_whitespace_and_long_snippets_for_highlighting() {
 }
 
 #[test]
+fn posix_rm_uses_byte_spans_for_rules_and_char_spans_for_permissions() {
+    let prefix = "echo 前🦀; ";
+    let target = "/outside/旧目录";
+    let command = format!("{prefix}rm -rf {target}");
+    let root = Path::new("/work/proj");
+    let result = posix::inspect_posix_detailed(&command, root, root, None, 0);
+    assert_eq!(result.inspected_rm_spans, [(prefix.len(), command.len())]);
+    let GuardOutcome::Confirm(findings) = result.outcome else {
+        panic!("工作区外删除应触发确认");
+    };
+    let end = command.chars().count();
+    assert_eq!(
+        findings[0].snippet_span,
+        Some((prefix.chars().count(), end))
+    );
+    let DangerKind::DeletePath { path_span, .. } = &findings[0].kind else {
+        panic!("应识别静态删除目标");
+    };
+    assert_eq!(*path_span, Some((end - target.chars().count(), end)));
+}
+
+#[test]
 fn powershell_backslash_quote_truncation_is_hard_rejected() {
     let patterns = defaults();
     // 复现事故原命令：PowerShell 双引号内 `\"` 提前闭合字符串，传给 cmd /c 变成 `rd /s /q \`
@@ -266,6 +288,7 @@ fn windows_and_git_bash_root_variants_require_strict_confirmation() {
         "rm -rf /d/",
         "rm -rf D:/",
         "rm -rf /mnt/c",
+        "rm -rf /cygdrive/d",
         "rm -rf /",
         "rm -rf ~",
         "rm -rf $HOME",
@@ -283,6 +306,24 @@ fn windows_and_git_bash_root_variants_require_strict_confirmation() {
             matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
             "Git Bash/POSIX 盘根变体必须确认且禁止 allow_session: {cmd} -> {verdict:?}"
         );
+    }
+}
+
+#[test]
+fn cygwin_drive_roots_are_not_session_grantable() {
+    for root in ["/cygdrive", "/cygdrive/c", "/cygdrive/D"] {
+        let dir = paths::normalize_absolute_path(Path::new(root)).unwrap();
+        assert!(!dir.is_safe_grant_dir());
+        assert!(paths::is_within_dir_critical(&dir));
+        let ws = r"C:\work\project";
+        let verdict = eval_in(
+            &format!("rm -rf {root}"),
+            Some(ShellKind::Bash),
+            ws,
+            ws,
+            &defaults(),
+        );
+        assert!(matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session));
     }
 }
 
@@ -408,6 +449,7 @@ fn quoted_literals_remain_data_while_eval_contexts_trigger() {
         "git commit -m \"remove rm -rf / usage\"",
         "grep 'rm -rf /' README.md | sed 's/^/  /'",
         "echo x # rm -rf /",
+        "echo 中文🦀 'rm -rf /' | [[ -n yes ]] # rm -rf /",
         "echo '$(rm -rf /)'",
         "clang-format -i main.c",
         "cat > /tmp/cdp.mjs <<'EOF'\nconst res = await call(\"Page.captureScreenshot\", { format: \"png\", captureBeyondViewport: false });\nrm -rf /\n$(rm -rf /)\nEOF",
@@ -952,8 +994,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
     assert_eq!(evaluate(fig1, &ctx_allowed).unwrap(), GuardVerdict::Allow);
 
     // 正则目录规则绝不静默放行随机名未确定的 mktemp 子目录
-    let allowed_regex =
-        crate::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
+    let allowed_regex = crate::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
     let ctx_regex = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/home/soeur/project/moc"),
@@ -1925,6 +1966,8 @@ fn posix_hardening_functions_dirstack_trap_and_nested() {
         r#"p=/; p+=etc; rm -rf "$p""#,
         r#"d=/etc; echo hi | d=./dist; rm -rf "$d""#,
         r#"[[ $(rm -r /) ]]"#,
+        r#"[[ -n yes ]] >"$(rm -r /)""#,
+        r#"check() [[ -n $(rm -r /) ]]; check"#,
         r#"(( $(rm -r /) ))"#,
         r#"echo > $(rm -r /)"#,
         r#"d=./safe; case "$X" in a) d=/etc ;& b) rm -rf "$d" ;; esac"#,
@@ -2514,7 +2557,7 @@ rm -rf "$target""#;
         "函数内 local target=dist 返回后外层 target=/etc 仍须按 Critical 拦截"
     );
 
-    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数兜底不漏报；递归调用不死循环不漏报
+    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数扫描不漏报；递归调用不死循环不漏报
     for trap_fn in [
         r#"clean() { rm -rf "$1/"; }; clean """#,
         r#"clean() { rm -rf "$1/"; }; clean"#,
@@ -2678,7 +2721,6 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
         "rm -rf /tmp/unrelated",
         "chmod -R 777 /etc",
         "echo x > /etc/passwd",
-        "find / -delete",
     ] {
         assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow, "{cmd}");
         assert!(
@@ -2686,12 +2728,30 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
             "{cmd}"
         );
     }
-    for cmd in ["rm -rf /", "rm -rf ~"] {
-        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow);
+    for cmd in ["rm -rf /", "rm -rf ~", "find / -delete"] {
+        assert!(
+            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session),
+            "{cmd}"
+        );
         assert!(
             matches!(evaluate(cmd, &full).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session)
         );
     }
+    let roots = crate::rules::parse_allowed_dirs(&["/tmp".to_owned()]).unwrap();
+    let shared = GuardContext {
+        allowed_dirs: &roots,
+        ..ctx
+    };
+    for cmd in ["rm -rf /tmp/*", "find /tmp -delete"] {
+        assert!(
+            matches!(evaluate(cmd, &shared).unwrap(), GuardVerdict::Confirm(_)),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        evaluate("rm -rf /tmp/moc-dist", &shared).unwrap(),
+        GuardVerdict::Allow
+    );
     let trap = r#"rm -rf "$dir/""#;
     assert_eq!(evaluate(trap, &ctx).unwrap(), GuardVerdict::Allow);
     assert!(matches!(

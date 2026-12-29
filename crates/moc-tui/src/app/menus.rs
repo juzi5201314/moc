@@ -24,6 +24,8 @@ impl LegendItem for SessionPermission {
         match self {
             SessionPermission::Full if active => "full  YOLO [ ]",
             SessionPermission::Yolo => "full  YOLO [x]",
+            SessionPermission::Workspace => "workspace  strict [ ]",
+            SessionPermission::WorkspaceOnly => "workspace  strict [x]",
             mode => mode.as_str(),
         }
     }
@@ -34,13 +36,14 @@ impl LegendItem for SessionPermission {
             SessionPermission::Yolo => t!("tui.menu.perm_yolo"),
             SessionPermission::Workspace => t!("tui.menu.perm_workspace"),
             SessionPermission::WorkspaceOnly => t!("tui.menu.perm_workspace_only"),
+            SessionPermission::Landlock => t!("tui.menu.perm_landlock"),
         }
     }
 }
 
 impl LegendMenu<SessionPermission> {
     /// 空格切换高亮行，鼠标仅在开关文字范围内切换；普通选行不改变 YOLO。
-    pub fn yolo_toggle(
+    pub fn permission_toggle(
         &self,
         active: SessionPermission,
         click: Option<(u16, u16)>,
@@ -49,7 +52,12 @@ impl LegendMenu<SessionPermission> {
             Some((column, row)) => {
                 let x =
                     column.checked_sub(self.area.x + 1 + crate::render::overlay::CARD_PAD_X + 2)?;
-                if !("full  ".len()..active.label(true).len()).contains(&usize::from(x)) {
+                let offset = if active.is_unsandboxed() {
+                    "full  ".len()
+                } else {
+                    "workspace  ".len()
+                };
+                if !(offset..active.label(true).len()).contains(&usize::from(x)) {
                     return None;
                 }
                 self.entry_at(column, row)?
@@ -62,6 +70,8 @@ impl LegendMenu<SessionPermission> {
         match active {
             SessionPermission::Full => Some(SessionPermission::Yolo),
             SessionPermission::Yolo => Some(SessionPermission::Full),
+            SessionPermission::Workspace => Some(SessionPermission::WorkspaceOnly),
+            SessionPermission::WorkspaceOnly => Some(SessionPermission::Workspace),
             _ => None,
         }
     }
@@ -100,15 +110,10 @@ pub fn initial_fusion_draft(app: &App, current: &str) -> crate::modal::FusionDra
     }
 }
 
-/// 模型展示名：选择串即 `供应商/模型:等级`，思考关闭时省掉 `:off` 后缀；
-/// 规范 Fusion selector 展示为 `Fusion · lead + sidekick`。
+/// 保留显式等级，Fusion 组合按两侧分别展示。
 pub fn model_selector_label(selector: &str) -> String {
     if let Some((lead, sidekick)) = crate::modal::parse_fusion(selector) {
-        return format!(
-            "Fusion · {} + {}",
-            lead.strip_suffix(":off").unwrap_or(lead),
-            sidekick.strip_suffix(":off").unwrap_or(sidekick)
-        );
+        return format!("Fusion · {lead} + {sidekick}");
     }
-    selector.strip_suffix(":off").unwrap_or(selector).to_owned()
+    selector.to_owned()
 }

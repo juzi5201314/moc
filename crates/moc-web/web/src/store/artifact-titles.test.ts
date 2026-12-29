@@ -450,7 +450,7 @@ describe("transcript store 增量 artifact 标题索引", () => {
     view.blocks = blocks;
     useTranscript.setState({ bySession: { [SESSION_ID]: view } });
 
-    // 模拟改动前的未索引扫描型选择器（每次刷新对全部消费方重复扫描块并解析工具 JSON）
+    // 模拟未索引的全量扫描选择器（每次刷新对全部消费方重复扫描块并解析工具 JSON）
     const legacyScanWriteTitle = (allBlocks: readonly Block[] | undefined, uri: string) => {
       if (!allBlocks) return undefined;
       let found: string | undefined;
@@ -522,7 +522,7 @@ describe("transcript store 增量 artifact 标题索引", () => {
     const indexedParseCalls = parseSpy.mock.calls.length;
     unsubIndexed();
 
-    // 2. 测量改动前基线：同样 10 个消费方在 60 次流式刷新中同步执行扫描型选择器
+    // 2. 测量未索引扫描基线：同样 10 个消费方在 60 次流式刷新中同步执行扫描型选择器
     parseSpy.mockClear();
     let legacySelectorMs = 0;
     let legacyHits = 0;

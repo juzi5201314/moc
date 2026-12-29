@@ -91,6 +91,7 @@ pub struct BrowserConfig {
     pub enabled: bool,
     pub executable: String,
     pub cdp_url: String,
+    pub proxy: moc_network::Route,
     pub headless: bool,
     pub profile_mode: ProfileMode,
     pub viewport_width: u32,
@@ -107,6 +108,7 @@ impl Default for BrowserConfig {
             enabled: true,
             executable: "auto".into(),
             cdp_url: String::new(),
+            proxy: Default::default(),
             headless: true,
             profile_mode: ProfileMode::Persistent,
             viewport_width: 1280,
@@ -355,7 +357,7 @@ pub enum DownloadState {
     Blocked,
 }
 
-/// 浏览器下载进度与落盘信息。
+/// 浏览器下载进度与保存信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadEntry {
     pub id: String,

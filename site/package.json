@@ -1,0 +1,28 @@
+{
+  "name": "moc-site",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "prepare:content": "node scripts/prepare.mjs",
+    "dev": "node scripts/prepare.mjs && astro dev",
+    "build": "node scripts/prepare.mjs && astro build && node scripts/copy-distribution.mjs",
+    "preview": "astro preview",
+    "check": "node scripts/prepare.mjs && astro check"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.4",
+    "@astrojs/starlight-tailwind": "5.0.0",
+    "@tailwindcss/vite": "4.3.5",
+    "astro": "7.5.3",
+    "tailwindcss": "4.3.5"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.6",
+    "typescript": "^5.9.3"
+  }
+}

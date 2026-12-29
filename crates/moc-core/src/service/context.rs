@@ -239,7 +239,7 @@ pub(crate) async fn tools(
             crate::agents::roles::descriptions_for(
                 inner,
                 &config,
-                &plugins,
+                Some(&plugins),
                 state.session.agent_preset.as_deref(),
             ),
         ),
@@ -341,15 +341,7 @@ pub(crate) async fn usage(
     // 优先走 O(tail) 锚点增量快路径，不克隆 440K 历史消息也不构建 HashMap。
     let fast_result = {
         let state = prepared.record.state.lock().await;
-        let browser_compacted =
-            state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
-        compact::try_fast_anchored_measurement(
-            &state,
-            fixed_tokens,
-            Some(&prepared.model),
-            counter,
-            browser_compacted,
-        )
+        compact::projection::try_measure(&state, &prepared.model, fixed_tokens)
     };
     if let Some((measurement, history_tokens)) = fast_result {
         return Ok(fixed.build_usage(
@@ -368,15 +360,9 @@ pub(crate) async fn usage(
     let config = prepared.config;
     let engine = prepared.engine;
     moc_shared::task::spawn_blocking(move || {
-        let messages = compact::replay::model_messages(&state_snapshot, None, Some(&model));
-        let history_tokens = compact::cached_messages_tokens_with(&state_snapshot, &messages, counter);
-        let measurement = compact::context_measurement_from_local(
-            &state_snapshot,
-            history_tokens,
-            fixed_tokens,
-            Some(&model),
-            counter,
-        );
+        let view = compact::projection::ModelView::project(&state_snapshot, &model, &[], None);
+        let measurement = view.measure(fixed_tokens);
+        let history_tokens = measurement.local_total_tokens.saturating_sub(fixed_tokens);
         fixed.build_usage(&model, &config, engine, history_tokens, measurement)
     })
     .await
@@ -405,14 +391,21 @@ pub(crate) async fn content(
     let snapshot = snapshot(inner, &ctx, &params.session_id).await?;
     let session_id = params.session_id.clone();
     let client = inner.client.clone();
-    let view = moc_shared::task::spawn_blocking(move || build_view(snapshot, &session_id, &client))
+    let limits = inner
+        .runtime(&session_id)
         .await
-        .map_err(|error| {
-            RpcError::new(
-                moc_protocol::RpcErrorCode::InternalError.code(),
-                error.to_string(),
-            )
-        })??;
+        .image_limits
+        .get(&snapshot.model.llm);
+    let view = moc_shared::task::spawn_blocking(move || {
+        build_view(snapshot, &session_id, &client, limits)
+    })
+    .await
+    .map_err(|error| {
+        RpcError::new(
+            moc_protocol::RpcErrorCode::InternalError.code(),
+            error.to_string(),
+        )
+    })??;
     let result = view.page(params.cursor, params.limit)?;
     view::install(inner, &ctx, &params.session_id, view).await?;
     Ok(result)
@@ -422,9 +415,10 @@ fn build_view(
     mut snapshot: Snapshot,
     session_id: &str,
     client: &moc_llm::Client,
+    limits: moc_llm::ImageLimits,
 ) -> Result<view::View, RpcError> {
     let usage = snapshot.usage();
-    let request = super::prompt::request::build_request(
+    let mut request = super::prompt::request::build_request(
         &snapshot.model,
         &snapshot.config,
         std::mem::take(&mut snapshot.messages),
@@ -435,6 +429,7 @@ fn build_view(
             trailing_reminders: 0,
         },
     );
+    request.options.image_limits = limits;
     let inspection = client.inspect_request(&snapshot.model.llm, &request, true);
     let mut view = outline::build(snapshot, request, inspection, usage);
     view.bound_text(view::TEXT_CACHE_BYTES).map_err(|error| {
@@ -464,97 +459,82 @@ async fn prepare_context(
     session_id: &str,
 ) -> Result<PreparedContext, RpcError> {
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
-    let (cwd, model_id, engine, fast_mode) = {
+    let (mut state, mode) = {
         let state = record.state.lock().await;
-        (
-            PathBuf::from(&state.session.cwd),
-            state.model.clone(),
-            state.engine,
-            state.session.fast_mode,
-        )
+        (state.metadata(), state.transcript_mode())
     };
+    let cwd = PathBuf::from(&state.session.cwd);
+    let engine = state.engine;
+    let fallback =
+        inner.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+    let caps = inner
+        .effective_session_capabilities(session_id, &fallback)
+        .await;
     let project = inner
         .prompt_project(session_id, &cwd)
         .await
         .map_err(to_rpc)?;
     let config = Arc::clone(&project.config);
     let model = config
-        .resolve_model(&model_id)
+        .resolve_model(&state.model)
         .map_err(to_rpc)?
-        .with_fast_mode(fast_mode);
-    let mut state = record.state.lock().await.metadata();
-    state.swarm =
-        crate::swarm::inspect_role(inner, session_id, &ctx.client().frontend, state.swarm).await;
-    let mut flags = inner.builtin_skill_flags(ctx, state.session.is_subagent());
+        .with_fast_mode(state.session.fast_mode);
+    state.swarm = crate::swarm::inspect_role(inner, session_id, &caps.frontend, state.swarm).await;
+    let mut flags = inner.builtin_skill_flags_for_caps(&caps, state.session.is_subagent());
     flags.swarm = state.swarm;
     let skills = inner.prompt_skills(&project, flags).await.map_err(to_rpc)?;
     let context_files = Arc::clone(&project.context_files().await.map_err(to_rpc)?.files);
-    let mcp_summary = inner.mcp_summary(&project).await.map_err(to_rpc)?;
-    let subagent = crate::agents::subagent_prompt(inner, session_id).await;
-    let plugins = inner.refresh_project_plugins(&cwd).await.map_err(to_rpc)?;
-    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
-    if let Some(turn) = super::prompt::persistent::CodexTurn::new(&model) {
-        turn.register(&mut plugin_tools);
-    }
-    let mut plugin_context = {
-        let state = record.state.lock().await;
-        crate::service::plugin_context(&state, &model.selector)
-    };
-    plugin_context.writable = false;
-    let plugin_prompt = plugins.prompt_text(&plugin_context).await;
-    let (autonomy, tool_scope) = {
-        (
-            state.session.autonomy,
-            crate::tools::ToolScope::for_metadata(
-                &state,
-                &config,
-                crate::agents::roles::descriptions_for(
-                    inner,
-                    &config,
-                    &plugins,
-                    state.session.agent_preset.as_deref(),
-                ),
-            ),
-        )
-    };
-    let tool_declarations = inner
-        .tool_declarations(
+    let plugins = inner.cached_plugins(&config).await;
+    let plugin_prompt = if let Some(host) = plugins.as_ref() {
+        let context = super::plugin_events::context(
+            session_id,
+            &state.session.cwd,
             engine,
-            &project,
-            inner.ask_available(ctx.connection_id(), autonomy),
-            tool_scope.clone(),
-        )
-        .await
-        .map_err(to_rpc)?;
-    let (web_render, current_engine, current_autonomy) = {
-        let state = record.state.lock().await;
-        (
-            inner.web_render_options(ctx, state.session.is_subagent()),
-            state.engine,
-            state.session.autonomy,
-        )
+            mode,
+            state.permission,
+            &model.selector,
+            state.session.is_subagent(),
+        );
+        inner
+            .runtime(session_id)
+            .await
+            .plugin_prompt
+            .lock()
+            .as_ref()
+            .and_then(|snapshot| snapshot.matching(host, &context))
+    } else {
+        None
     };
-    let pieces = crate::system_prompt::pieces(
+    let prompt_tools = super::prompt::prefix::PromptTools::new(
+        inner,
+        &config,
+        &state,
+        plugins.as_deref(),
+        super::prompt::persistent::CodexTurn::new(&model),
+        inner.prompt_mcp(&project).await.map_err(to_rpc)?,
+        inner.ask_available_for_caps(&caps, state.session.autonomy),
+    )
+    .map_err(to_rpc)?
+    .for_turn(state.session.is_subagent(), mode);
+    let subagent = crate::agents::subagent_prompt(
+        inner,
+        session_id,
+        prompt_tools.surface.allows_in("yield", mode),
+    )
+    .await;
+    let pieces = prompt_tools.pieces(
+        inner,
         &config,
         &model,
-        &cwd,
+        &state,
+        &caps,
         &context_files,
         &skills,
-        &mcp_summary,
-        &tool_declarations,
-        &plugin_prompt,
+        plugin_prompt.as_deref().unwrap_or_default(),
         subagent.as_ref().map(|p| p.block.as_str()),
-        ctx.client().frontend.as_str(),
-        web_render,
     );
     let system = crate::system_prompt::compose(pieces.clone());
-    let tools = inner.tools.definitions(
-        current_engine,
-        inner.ask_available(ctx.connection_id(), current_autonomy),
-        &config,
-        tool_scope,
-        &plugin_tools,
-    );
+    let tools = prompt_tools.definitions;
     Ok(PreparedContext {
         record,
         model,
@@ -587,8 +567,7 @@ async fn snapshot(
     .await?;
     let fixed_tokens = fixed.fixed_tokens();
     let pieces = Arc::try_unwrap(pieces_arc).unwrap_or_else(|arc| (*arc).clone());
-    let system_messages =
-        Arc::try_unwrap(system_messages_arc).unwrap_or_else(|arc| (*arc).clone());
+    let system_messages = Arc::try_unwrap(system_messages_arc).unwrap_or_else(|arc| (*arc).clone());
     let tools = Arc::try_unwrap(tools_arc).unwrap_or_else(|arc| (*arc).clone());
     let system = SystemPrompt {
         messages: system_messages,
@@ -601,25 +580,14 @@ async fn snapshot(
     let context_files = prepared.context_files;
     moc_shared::task::spawn_blocking(move || {
         let mut sources = Vec::new();
-        let messages = compact::replay::model_messages_traced(
+        let view = compact::projection::ModelView::project(
             &state_snapshot,
-            Some(&system.messages),
-            Some(&model),
+            &model,
+            &system.messages,
             Some(&mut sources),
         );
-        let history_message_tokens = compact::cached_message_tokens_vec(
-            &state_snapshot,
-            &messages[system.messages.len()..],
-            counter,
-        );
-        let history_tokens: u64 = history_message_tokens.iter().copied().sum();
-        let measurement = compact::context_measurement_from_local(
-            &state_snapshot,
-            history_tokens,
-            fixed_tokens,
-            Some(&model),
-            counter,
-        );
+        let (history_message_tokens, history_tokens, measurement) = view.breakdown(fixed_tokens);
+        let messages = view.messages;
         Snapshot {
             history_message_tokens,
             history_tokens,

@@ -193,7 +193,7 @@ function PricingSourcesRow({
               return (
                 <div key={id} className="rounded-lg bg-surface-hover px-2.5 py-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <span className="w-4 shrink-0 text-right font-mono text-2xs tabular-nums text-text-tertiary">
                         {index + 1}
                       </span>
@@ -203,19 +203,11 @@ function PricingSourcesRow({
                       >
                         {id}
                       </span>
-                      <Badge variant={statusBadgeVariant(info?.status)}>
+                      <Badge variant={statusBadgeVariant(info?.status)} className="shrink-0">
                         {statusLabel(info?.status)}
                       </Badge>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {info && info.model_count > 0 && (
-                        <span className="mr-1 font-mono text-2xs tabular-nums text-text-tertiary">
-                          {t("ss.pricing_models_count", {
-                            n: info.model_count.toLocaleString(),
-                          })}
-                          {syncTs ? ` · ${relativeTime(syncTs)}` : ""}
-                        </span>
-                      )}
+                    <div className="flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
                         disabled={index === 0}
@@ -257,6 +249,14 @@ function PricingSourcesRow({
                       </button>
                     </div>
                   </div>
+                  {info && info.model_count > 0 && (
+                    <p className="mt-0.5 pl-6 font-mono text-2xs tabular-nums text-text-tertiary">
+                      {t("ss.pricing_models_count", {
+                        n: info.model_count.toLocaleString(),
+                      })}
+                      {syncTs ? ` · ${relativeTime(syncTs)}` : ""}
+                    </p>
+                  )}
                   {info?.error && (
                     <p className="mt-1 pl-6 break-words text-2xs text-destructive">{info.error}</p>
                   )}

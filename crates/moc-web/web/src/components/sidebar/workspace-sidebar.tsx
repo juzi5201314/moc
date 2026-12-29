@@ -7,6 +7,7 @@ import {
   CircleDotIcon,
   CopyIcon,
   FolderPlusIcon,
+  GitForkIcon,
   HexagonIcon,
   LockIcon,
   MoreHorizontalIcon,
@@ -18,10 +19,19 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { type DragEvent, Fragment, type ReactNode, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/common/motion";
+import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -38,9 +48,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t, useT } from "@/lib/i18n";
+import { useSessionStatusResolver } from "@/lib/session-alerts";
 import {
   type ResolvedSessionStatus,
   resolveSessionStatus,
+  type StatusBucketSummary,
   summarizeStatuses,
 } from "@/lib/session-status";
 import { useSessionSearch } from "@/lib/use-session-search";
@@ -54,6 +66,7 @@ import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
   createQuickSession,
+  forkSession,
   openSession,
   regenerateSessionTitle,
   renameSession,
@@ -67,9 +80,11 @@ import {
 } from "@/store/session-meta";
 import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
+import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
+import { SessionTime } from "./session-time";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
 const VISIBLE_SESSIONS = 6;
@@ -169,6 +184,88 @@ export function ConnectionBadge() {
   );
 }
 
+function UpdateLink() {
+  useT();
+  const status = useUpdates((s) => s.status);
+  const label = status && updateLabel(status);
+  if (!label) return null;
+  return (
+    <Button
+      size="xs"
+      variant="link"
+      className="min-w-0 shrink"
+      title={label}
+      aria-haspopup="dialog"
+      onClick={() => useUpdates.getState().setOpen(true)}
+    >
+      <span className="truncate">{label}</span>
+    </Button>
+  );
+}
+
+function isAttentionCategory(status: ResolvedSessionStatus): boolean {
+  return (
+    status.category === "waiting" || status.category === "error" || status.category === "warning"
+  );
+}
+
+function attentionSummaryText(bucket: StatusBucketSummary, translate: typeof t): string {
+  const parts: string[] = [];
+  if (bucket.waiting > 0) parts.push(translate("sb.summary_waiting", { n: bucket.waiting }));
+  if (bucket.failed > 0) parts.push(translate("sb.summary_failed", { n: bucket.failed }));
+  if (bucket.warning > 0) parts.push(translate("sb.summary_warning", { n: bucket.warning }));
+  return parts.join(" · ");
+}
+
+function AttentionFilterChip({
+  bucket,
+  active = false,
+  tooltip,
+  dataAttr,
+  className,
+  onClick,
+}: {
+  bucket: StatusBucketSummary;
+  active?: boolean;
+  tooltip: string;
+  dataAttr?: Record<string, string>;
+  className?: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const isError = bucket.waiting === 0 && bucket.failed > 0;
+  const count = bucket.waiting + bucket.failed + bucket.warning;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          {...dataAttr}
+          aria-pressed={active || undefined}
+          aria-label={tooltip}
+          onClick={onClick}
+          className={cn(
+            "inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium tabular-nums transition-colors",
+            isError
+              ? "bg-destructive/10 text-destructive hover:bg-destructive/15"
+              : "bg-warn/10 text-warn hover:bg-warn/15",
+            className,
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn("size-1.5 rounded-full", isError ? "bg-destructive" : "bg-warn")}
+          />
+          {count}
+          {active && <XIcon className="size-2.5" />}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="pointer-events-none">
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function WorkspaceSidebar() {
   const t = useT();
   const list = useSessions((state) => state.list);
@@ -181,9 +278,11 @@ export function WorkspaceSidebar() {
   const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
   const expandedWorkspaces = useLayout((state) => state.expandedWorkspaces);
   const active = useTabs((state) => state.active);
+  const resolveStatus = useSessionStatusResolver(active);
 
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const [extraShown, setExtraShown] = useState<Record<string, number>>({});
   const groupHeaders = useRef<Record<string, HTMLDivElement | null>>({});
@@ -265,7 +364,7 @@ export function WorkspaceSidebar() {
       recentWorkspaces,
     ],
   );
-  const groups = useMemo(
+  const allGroups = useMemo(
     () =>
       baseGroups.map((group) => {
         const sessions = pinTodoSessions(group.sessions, todos);
@@ -273,8 +372,43 @@ export function WorkspaceSidebar() {
       }),
     [baseGroups, todos],
   );
+  const resolvedById = useMemo(() => {
+    const map = new Map<string, ResolvedSessionStatus>();
+    for (const session of [...Object.values(extra), ...list]) {
+      if (session.parent_session_id) continue;
+      map.set(session.id, resolveStatus(session));
+    }
+    return map;
+  }, [list, extra, resolveStatus]);
+  const attentionBucket = useMemo(
+    () => summarizeStatuses([...resolvedById.values()], t),
+    [resolvedById, t],
+  );
+  const attentionCount = attentionBucket.waiting + attentionBucket.failed + attentionBucket.warning;
+  useEffect(() => {
+    if (attentionOnly && attentionCount === 0) setAttentionOnly(false);
+  }, [attentionOnly, attentionCount]);
+  const baseIdsByCwd = useMemo(
+    () =>
+      new Map(
+        baseGroups.map((group) => [group.cwd, group.sessions.map((item) => item.id)] as const),
+      ),
+    [baseGroups],
+  );
+  const groups = useMemo(() => {
+    if (!attentionOnly) return allGroups;
+    return allGroups
+      .map((group) => ({
+        ...group,
+        sessions: group.sessions.filter((session) => {
+          const status = resolvedById.get(session.id);
+          return status ? isAttentionCategory(status) : false;
+        }),
+      }))
+      .filter((group) => group.sessions.length > 0);
+  }, [allGroups, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
-  const canDragWorkspaces = !query.trim() && groups.length > 1;
+  const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
   const { hits: contentHits } = useSessionSearch(query, SEARCH_CONTENT_ITEMS);
@@ -315,7 +449,15 @@ export function WorkspaceSidebar() {
   };
 
   return (
-    <nav className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
+    <nav
+      className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && attentionOnly && !searching) {
+          event.preventDefault();
+          setAttentionOnly(false);
+        }
+      }}
+    >
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-5">
         <h2 className="truncate text-sm font-medium">{t("sb.sessions")}</h2>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -363,10 +505,26 @@ export function WorkspaceSidebar() {
             onClick={() => createQuickSession()}
           />
         </div>
-        <div className="mt-4 mb-0.5 flex h-8 items-center justify-between pl-2.5">
+        <div className="mt-4 mb-0.5 flex h-8 items-center justify-between gap-2 pl-2.5">
           <span className="text-xs text-text-tertiary">{t("sb.workspaces")}</span>
           <div className="flex shrink-0 items-center gap-0.5">
-            {workspaceOrder.length > 0 && !query.trim() && (
+            {(attentionCount > 0 || attentionOnly) && (
+              <AttentionFilterChip
+                bucket={attentionBucket}
+                active={attentionOnly}
+                dataAttr={{ "data-attention-filter": attentionOnly ? "active" : "idle" }}
+                tooltip={
+                  attentionOnly
+                    ? t("sb.filter_attention_active")
+                    : t("sb.filter_attention_tip", {
+                        summary: attentionSummaryText(attentionBucket, t),
+                      })
+                }
+                className="mr-1"
+                onClick={() => setAttentionOnly((value) => !value)}
+              />
+            )}
+            {workspaceOrder.length > 0 && !query.trim() && !attentionOnly && (
               <IconButton
                 label={t("sb.reset_ws_order")}
                 onClick={() => useSessionMeta.getState().resetWorkspaceOrder()}
@@ -408,23 +566,38 @@ export function WorkspaceSidebar() {
                 ))}
               </div>
             )}
-            {groups.map((group, groupIndex) => {
-              const isFolded = expandedWorkspaces[group.cwd] !== true;
+            {groups.map((group) => {
+              const isFolded = !attentionOnly && expandedWorkspaces[group.cwd] !== true;
               let todoCount = 0;
               for (const item of group.sessions) {
                 if (todos[item.id]) todoCount += 1;
                 else break;
               }
               const normalCount = group.sessions.length - todoCount;
-              const base = Math.max(
-                query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS,
-                todoCount,
-              );
-              const extraCount = extraShown[group.cwd] ?? 0;
+              const base = attentionOnly
+                ? group.sessions.length
+                : Math.max(query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS, todoCount);
+              const extraCount = attentionOnly ? 0 : (extraShown[group.cwd] ?? 0);
               const visible = group.sessions.slice(0, base + extraCount);
               const hidden = group.sessions.length - visible.length;
-              const canCollapse = !isFolded && extraCount > 0 && visible.length > base;
-              const baseIds = baseGroups[groupIndex].sessions.map((item) => item.id);
+              const canCollapse =
+                !attentionOnly && !isFolded && extraCount > 0 && visible.length > base;
+              const baseIds = baseIdsByCwd.get(group.cwd) ?? [];
+              const hiddenAttention =
+                !attentionOnly && !isFolded && hidden > 0
+                  ? summarizeStatuses(
+                      group.sessions
+                        .slice(visible.length)
+                        .map((session) => resolvedById.get(session.id))
+                        .filter((status): status is ResolvedSessionStatus => Boolean(status)),
+                      t,
+                    )
+                  : null;
+              const hasHiddenAttention =
+                hiddenAttention !== null &&
+                (hiddenAttention.waiting > 0 ||
+                  hiddenAttention.failed > 0 ||
+                  hiddenAttention.warning > 0);
               return (
                 /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅作为工作区拖动排序的原生落点 */
                 <div
@@ -527,8 +700,29 @@ export function WorkspaceSidebar() {
                       {isFolded && group.sessions.length > 0 && (
                         <WorkspaceFoldedBadge sessions={group.sessions} active={active} />
                       )}
+                      {hasHiddenAttention && hiddenAttention && (
+                        <AttentionFilterChip
+                          bucket={hiddenAttention}
+                          dataAttr={{
+                            "data-ws-hidden-attention":
+                              hiddenAttention.waiting > 0
+                                ? "waiting"
+                                : hiddenAttention.failed > 0
+                                  ? "error"
+                                  : "warning",
+                          }}
+                          tooltip={t("sb.hidden_attention_tip", {
+                            summary: attentionSummaryText(hiddenAttention, t),
+                          })}
+                          className="mr-0.5 group-hover/ws:hidden group-focus-within/ws:hidden"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setAttentionOnly(true);
+                          }}
+                        />
+                      )}
                       <div data-ws-actions className="flex shrink-0 items-center">
-                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
+                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100">
                           <IconButton
                             label={t("sb.new_here")}
                             size="xs"
@@ -582,7 +776,9 @@ export function WorkspaceSidebar() {
                     >
                       {visible.map((session) => {
                         const canDragRow =
-                          !query.trim() && (todos[session.id] ? todoCount > 1 : normalCount > 1);
+                          !query.trim() &&
+                          !attentionOnly &&
+                          (todos[session.id] ? todoCount > 1 : normalCount > 1);
                         return (
                           <SessionRow
                             key={session.id}
@@ -654,6 +850,25 @@ export function WorkspaceSidebar() {
                       <SessionPagingRow
                         hidden={hidden}
                         canCollapse={canCollapse}
+                        trailing={
+                          hasHiddenAttention && hiddenAttention ? (
+                            <AttentionFilterChip
+                              bucket={hiddenAttention}
+                              dataAttr={{
+                                "data-more-attention":
+                                  hiddenAttention.waiting > 0
+                                    ? "waiting"
+                                    : hiddenAttention.failed > 0
+                                      ? "error"
+                                      : "warning",
+                              }}
+                              tooltip={t("sb.hidden_attention_tip", {
+                                summary: attentionSummaryText(hiddenAttention, t),
+                              })}
+                              onClick={() => setAttentionOnly(true)}
+                            />
+                          ) : undefined
+                        }
                         onMore={(step) =>
                           setExtraShown((state) => ({
                             ...state,
@@ -677,8 +892,9 @@ export function WorkspaceSidebar() {
         )}
       </div>
 
-      <div className="flex h-12 shrink-0 items-center pr-2.5 pl-5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-5">
         <ConnectionBadge />
+        <UpdateLink />
       </div>
     </nav>
   );
@@ -759,73 +975,11 @@ export function WorkspaceFoldedBadge({
   active: string | null;
 }) {
   const translate = useT();
-  const statuses = useSessions((state) => state.statuses);
-  const unread = useSessionMeta((state) => state.unread);
-  const todos = useSessionMeta((state) => state.todos);
-  const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
-  const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
-  const activeMeta = useTranscript((state) => (active ? state.metaBySession[active] : undefined));
-  const activePerms = useTranscript((state) =>
-    active ? (state.permissions[active]?.length ?? 0) : 0,
+  const resolveStatus = useSessionStatusResolver(active);
+  const bucket = useMemo(
+    () => summarizeStatuses(sessions.map(resolveStatus), translate),
+    [sessions, resolveStatus, translate],
   );
-  const activeAsks = useTranscript((state) => (active ? (state.asks[active]?.length ?? 0) : 0));
-  const activeCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[active]) : false,
-  );
-  const activeBrowserWaiting = useBrowser((state) =>
-    active
-      ? Boolean(
-          state.bySession[active]?.state?.active &&
-            state.bySession[active]?.state?.control_mode === "waiting_for_user",
-        )
-      : false,
-  );
-  const activeSwarm = activeMeta?.swarm;
-
-  const bucket = useMemo(() => {
-    const activePendingPlans = activeMeta?.plans.filter(
-      (plan) => plan.status === "submitted",
-    ).length;
-    const resolved = sessions.map((session) => {
-      const isActive = session.id === active;
-      return resolveSessionStatus({
-        session,
-        summary: statuses[session.id],
-        active: isActive,
-        local: isActive
-          ? {
-              running: Boolean(activeActivity?.running),
-              compacting: activeCompacting,
-              pendingPermissions: activePerms,
-              pendingAsks: activeAsks,
-              pendingPlans: activePendingPlans,
-              browserWaiting: activeBrowserWaiting,
-              swarm: activeSwarm,
-            }
-          : undefined,
-        unread: Boolean(unread[session.id]),
-        todo: Boolean(todos[session.id]),
-        dismissedOutcome: dismissedOutcomes[session.id],
-        translate,
-      });
-    });
-    return summarizeStatuses(resolved, translate);
-  }, [
-    sessions,
-    active,
-    statuses,
-    unread,
-    todos,
-    dismissedOutcomes,
-    activeActivity?.running,
-    activeMeta?.plans,
-    activePerms,
-    activeAsks,
-    activeCompacting,
-    activeBrowserWaiting,
-    activeSwarm,
-    translate,
-  ]);
 
   if (!bucket.lead) return null;
 
@@ -842,7 +996,7 @@ export function WorkspaceFoldedBadge({
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                bucket.lead === "waiting"
+                bucket.lead === "waiting" || bucket.lead === "warning"
                   ? "bg-warn"
                   : bucket.lead === "error"
                     ? "bg-destructive"
@@ -852,12 +1006,13 @@ export function WorkspaceFoldedBadge({
           )}
           {(bucket.lead === "waiting" ||
             bucket.lead === "error" ||
+            bucket.lead === "warning" ||
             bucket.lead === "todo" ||
             bucket.leadCount > 1) && (
             <span
               className={cn(
                 "text-2xs font-medium tabular-nums",
-                bucket.lead === "waiting"
+                bucket.lead === "waiting" || bucket.lead === "warning"
                   ? "text-warn"
                   : bucket.lead === "error"
                     ? "text-destructive"
@@ -916,15 +1071,6 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
       />
     );
   }
-  if (status.kind === "swarm_idle") {
-    return (
-      <HexagonIcon
-        data-indicator={indicator}
-        data-status-kind={status.kind}
-        className="size-2.5 shrink-0 fill-current text-brand"
-      />
-    );
-  }
   if (status.kind === "retrying" || status.kind === "rate_limited" || status.kind === "queued") {
     return (
       <span
@@ -943,7 +1089,7 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
       />
     );
   }
-  if (status.isBlocking && status.kind !== "waiting_plan") {
+  if (status.isBlocking) {
     return (
       <span
         data-indicator={indicator}
@@ -1025,9 +1171,7 @@ function SessionRow({
     if (!meta) return undefined;
     return meta.plans.filter((plan) => plan.status === "submitted").length;
   });
-  const localCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[session.id]) : false,
-  );
+  const localCompacting = useSessionCompacting(active ? session.id : null);
   const localBrowserWaiting = useBrowser((state) =>
     useLocal
       ? Boolean(
@@ -1042,7 +1186,7 @@ function SessionRow({
 
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const todo = useSessionMeta((state) => Boolean(state.todos[session.id]));
-  const dismissedOutcome = useSessionMeta((state) => state.dismissedOutcomes[session.id]);
+  const dismissedAlerts = useSessionMeta((state) => state.dismissedAlerts[session.id]);
 
   const resolved = useMemo(
     () =>
@@ -1063,7 +1207,7 @@ function SessionRow({
           : undefined,
         unread,
         todo,
-        dismissedOutcome,
+        dismissedAlerts,
         translate,
       }),
     [
@@ -1080,14 +1224,16 @@ function SessionRow({
       localSwarm,
       unread,
       todo,
-      dismissedOutcome,
+      dismissedAlerts,
       translate,
     ],
   );
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
+  const [forking, setForking] = useState(false);
   const [markingDone, setMarkingDone] = useState(false);
+  const isRunning = runningInView || localCompacting || resolved.category === "running";
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
   const title = session.title || translate("hd.untitled");
@@ -1112,7 +1258,7 @@ function SessionRow({
       icon: <CircleDotIcon className="text-brand" />,
       label: translate("sb.mark_todo"),
       disabled: resolved.isTodo,
-      onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.outcomeKey),
+      onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.dismissible),
     },
     {
       key: "mark-done",
@@ -1120,7 +1266,7 @@ function SessionRow({
       label: translate("sb.mark_done"),
       disabled: markingDone || !resolved.canMarkDone,
       onSelect: () => {
-        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.outcomeKey);
+        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.dismissible);
         if (!resolved.canDismissPlans) {
           markDone();
           return;
@@ -1139,10 +1285,31 @@ function SessionRow({
       },
     },
     {
+      key: "fork",
+      icon: <GitForkIcon />,
+      label: translate("sb.fork"),
+      disabled: forking || isRunning,
+      separated: true,
+      onSelect: () => {
+        setForking(true);
+        forkSession(session.id)
+          .then(() => {
+            toast.success(translate("th.forked"));
+          })
+          .catch((error: unknown) =>
+            toast.error(
+              translate("th.fork_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          )
+          .finally(() => setForking(false));
+      },
+    },
+    {
       key: "rename",
       icon: <PencilIcon />,
       label: translate("hd.rename"),
-      separated: true,
       onSelect: () => {
         renamingFromMenu.current = true;
       },
@@ -1218,7 +1385,7 @@ function SessionRow({
 
   const buttonTitle = resolved.detail
     ? `${title}\n${resolved.label} — ${resolved.detail}`
-    : resolved.category !== "idle" && resolved.category !== "unread"
+    : resolved.label
       ? `${title}\n${resolved.label}`
       : title;
 
@@ -1264,7 +1431,7 @@ function SessionRow({
           >
             <SessionStatusIndicator status={resolved} />
           </span>
-          <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7">
+          <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7 max-md:pr-7">
             <span className="truncate text-ui text-sidebar-foreground">{title}</span>
             <span
               className={cn(
@@ -1281,12 +1448,12 @@ function SessionRow({
                         : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
               )}
             >
-              {resolved.label}
+              {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
             </span>
           </span>
           <div
             data-session-menu
-            className="pointer-events-none absolute top-0.5 right-1.5 opacity-0 transition-opacity group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-has-[[data-state=open]]/session:pointer-events-auto group-has-[[data-state=open]]/session:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100"
+            className="pointer-events-none absolute top-0.5 right-1.5 opacity-0 transition-opacity group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-has-[[data-state=open]]/session:pointer-events-auto group-has-[[data-state=open]]/session:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

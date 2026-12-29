@@ -1,6 +1,7 @@
 //! 会话表、追加式 transcript，以及每个会话的提示互斥。
 
 mod archive;
+pub(crate) mod delivery;
 pub mod entries;
 mod history_cache;
 pub use moc_shared::lock;
@@ -51,6 +52,7 @@ pub(super) struct RewindTail {
 pub(crate) enum SessionCommitEvent {
     Appended(Entry),
     Rewritten(Option<moc_protocol::methods::HistoryResetReason>),
+    QueueChanged(moc_protocol::QueueSnapshot),
 }
 
 /// 同步提交钩子：绝不可阻塞或回锁 `SessionRecord.state`。
@@ -93,8 +95,16 @@ impl RewindTail {
 pub struct SessionRecord {
     pub state: Arc<Mutex<SessionState>>,
     pub prompt_lock: Arc<Mutex<()>>,
+    /// 仅根会话和权限独立的审查角色提供执行策略，子代理不使用自己的历史权限。
+    permission: RwLock<Arc<PermissionEpoch>>,
+    /// 权限切换与截断历史、卸载互斥，不占用整轮提示锁。
+    pub(crate) permission_change: Mutex<()>,
     pub(crate) skills_compacting: AtomicBool,
     append_lock: Mutex<()>,
+    /// 父报告收件与分支改写共用，永远不在此锁内等待提示锁。
+    pub(crate) delivery_lock: Mutex<()>,
+    /// 冷加载或子交付中断后才需要扫描直属子摘要；每次模型请求不遍历目录。
+    pub(crate) delivery_pending: AtomicBool,
     title_generation: std::sync::atomic::AtomicU64,
     active: AtomicBool,
     /// 曾打开写模式的会话拥有运行态，不能作为只读缓存自动回收。
@@ -110,8 +120,8 @@ pub struct SessionRecord {
     /// 用同步锁包装：只在取/放租约的短临界区里访问，不跨 `await`。
     /// 结果事务共享租约句柄，卸载不能在在途写入完成前释放内核锁。
     lease: parking_lot::Mutex<Option<Arc<lock::SessionLockGuard>>>,
-    /// 串行化「检查 → 取租约 → 对齐磁盘」的整个流程，避免两个并发请求同时去抢内核锁。
-    lease_gate: Mutex<()>,
+    /// 生命周期门闩；只在持有写租约期间缓存清单和前置任务的运行态证明。
+    pub(crate) lease_gate: queue::LeaseGate,
     /// 回退截掉的尾部，栈式存放供 `redo` 前滚；每次回退压一层，栈顶是当前可接回的
     /// 那段。栈顶首条的 `parent_id` 接不上当前 tip 时整条废弃时间线作废（清空）。
     ///
@@ -130,7 +140,7 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    fn parent_id(&self) -> Option<&str> {
+    pub(crate) fn parent_id(&self) -> Option<&str> {
         let Entry::Header {
             parent_session_id, ..
         } = &self.header
@@ -161,7 +171,6 @@ impl SessionRecord {
         self.file.lock().await.is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()
     }
@@ -191,14 +200,19 @@ pub struct SessionTable {
 }
 
 mod configuration;
+mod fork;
 mod history;
 mod lease;
 mod lifecycle;
+mod permission;
+pub(crate) use permission::PermissionEpoch;
 pub(crate) mod persistence;
 mod plugin_state;
+pub(crate) mod queue;
 mod rewind;
 
 pub(crate) use history::{LoadPageOptions, build_load_page_result};
+pub(crate) use lifecycle::{root_swarm_status, root_swarm_status_for_sidecar};
 
 impl SessionTable {
     pub fn new(root: impl Into<PathBuf>, locking: bool) -> Self {

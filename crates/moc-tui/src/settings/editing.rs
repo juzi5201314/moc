@@ -137,6 +137,9 @@ impl SettingsPanel {
             }
             Control::Select(picks) => {
                 let mut select = SelectEditor::new(picks, &value);
+                if field.path.as_slice() == ["sandbox", "default_mode"] {
+                    select.workspace_switch(&value);
+                }
                 select.executable = if is_bash_shell(&field.path) {
                     Some(ExecutableKind::Shell)
                 } else if is_browser_executable(&field.path) {
@@ -278,6 +281,9 @@ impl SettingsPanel {
             return false;
         }
         let field = &self.fields[index];
+        if field.path.as_slice() == ["sandbox", "default_mode"] {
+            return false;
+        }
         // 尚未发现候选时，空格打开选择器，避免直接跳进自定义输入。
         if (is_bash_shell(&field.path) || is_browser_executable(&field.path)) && picks.len() == 2 {
             return false;
@@ -473,7 +479,15 @@ impl SettingsPanel {
 
     /// 单选列表选「自定义…」后填写自由文本；当前已是自定义值时带出原值。
     pub(super) fn begin_custom_value(&mut self, path: Vec<String>, label: &str) {
-        let (hint, current) = if is_bash_shell(&path) || is_browser_executable(&path) {
+        let (hint, current) = if path.first().is_some_and(|root| root == "network") {
+            let current = self
+                .value(&path)
+                .and_then(Value::as_str)
+                .filter(|value| value.contains("://"))
+                .unwrap_or_default()
+                .to_owned();
+            (t!("tui.form.proxy_hint").into_owned(), current)
+        } else if is_bash_shell(&path) || is_browser_executable(&path) {
             let presets: Vec<String> = self
                 .fields
                 .iter()
