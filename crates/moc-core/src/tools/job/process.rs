@@ -316,6 +316,7 @@ impl JobManager {
                     ctx.permission,
                     ctx.config.sandbox.on_denied,
                     ctx.config.sandbox.allow_unsandboxed,
+                    ctx.read_only_sandbox(),
                 );
                 exit.append_diagnostics(&mut diagnostics);
             }

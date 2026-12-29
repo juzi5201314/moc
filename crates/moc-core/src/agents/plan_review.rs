@@ -88,6 +88,7 @@ Use checks (not findings) for evidence. Keep IDs, claims and scope stable. For v
     let tools = if tracked { EVIDENCE_TOOLS } else { TOOLS };
     AgentSessionMeta {
         preset: Some(super::preset::PLAN_REVIEWER.into()),
+        read_only: true,
         prompt: Some(prompt),
         tool_policy: Some(super::ToolPolicy::Allow(
             tools.iter().map(|name| (*name).into()).collect(),

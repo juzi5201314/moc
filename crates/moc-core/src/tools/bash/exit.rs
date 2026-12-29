@@ -81,12 +81,21 @@ impl ProcessExit {
         permission: moc_protocol::SessionPermission,
         on_denied: crate::config::OnDenied,
         allow_full: bool,
+        read_only: bool,
     ) -> Option<crate::sandbox::Denial> {
         let denial = self.denial?;
         if self.killed || permission.is_unsandboxed() {
             return None;
         }
-        let hint = denial.hint(permission, on_denied, allow_full);
+        let hint = if read_only
+            && matches!(
+                denial,
+                crate::sandbox::Denial::Path | crate::sandbox::Denial::Unknown
+            ) {
+            "Possible access denial. Host files are read-only. Use the private temporary directory for scratch files."
+        } else {
+            denial.hint(permission, on_denied, allow_full)
+        };
         let _ = write!(output, "\n\n[sandbox · {}: {hint}]", permission.as_str());
         Some(denial)
     }
@@ -303,7 +312,7 @@ mod tests {
                 false,
             );
             let mut text = String::new();
-            exit.append_sandbox(&mut text, mode, denied, allow);
+            exit.append_sandbox(&mut text, mode, denied, allow, false);
             text
         };
         let path = "open /sensitive-file: permission denied";

@@ -188,6 +188,7 @@ pub(crate) struct SessionMetadata {
     pub prompt_sequence: u64,
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
+    pub read_only_agent: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
     pub review_revision: bool,
@@ -425,6 +426,9 @@ impl SessionState {
             ask.then_some(moc_protocol::PromptMode::Ask),
         )
     }
+    pub(crate) fn read_only_agent(&self) -> bool {
+        self.agent.as_ref().is_some_and(|meta| meta.is_read_only())
+    }
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -561,6 +565,7 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            read_only_agent: self.read_only_agent(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),
             tool_policy: self

@@ -511,7 +511,7 @@ async fn run_owned(
         )
         .await
     {
-        let context = crate::service::plugin_events::context(
+        let mut context = crate::service::plugin_events::context(
             &session_id,
             &plugin_state.session.cwd,
             plugin_state.engine,
@@ -520,6 +520,7 @@ async fn run_owned(
             &plugin_state.model,
             plugin_state.session.is_subagent(),
         );
+        context.writable &= !plugin_state.read_only_agent;
         let (prompt_id, finish_reason_opt, usage, error) = match &result {
             Ok(outcome) => (
                 outcome.prompt_id.clone(),

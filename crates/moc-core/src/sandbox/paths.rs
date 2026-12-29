@@ -153,7 +153,7 @@ impl SandboxPolicy {
             if self.denied(root.path, Read) {
                 return false;
             }
-            if self.denied(root.path, Write) {
+            if self.read_only || self.denied(root.path, Write) {
                 root.access = Read;
             }
             true
@@ -186,6 +186,9 @@ impl SandboxPolicy {
     }
 
     pub(crate) fn path_decision(&self, path: &Path, access: Access, shell: bool) -> Decision {
+        if self.read_only && access == Access::Write {
+            return Decision::Deny;
+        }
         if self.mode.is_unsandboxed() {
             return Decision::Allow;
         }

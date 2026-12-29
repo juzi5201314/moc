@@ -17,7 +17,7 @@ pub(crate) struct SandboxScratch {
     pub tmp: PathBuf,
     pub var_tmp: PathBuf,
     pub home: PathBuf,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     private: [super::Directory; 3],
     // overlay 两个字段只在 Linux（bwrap overlayfs）路径被读。
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -70,7 +70,7 @@ impl SandboxScratch {
         for name in ["Local", "Roaming"] {
             std::fs::create_dir_all(home.join("AppData").join(name))?;
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let private = {
             let bind = |path: &Path| {
                 super::Directory::capture(path)
@@ -88,7 +88,7 @@ impl SandboxScratch {
         }
         Ok(Self {
             _root: root,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             private,
             tmp,
             var_tmp,
@@ -119,7 +119,7 @@ impl SandboxScratch {
             .host
             .tmp
             .as_deref()
-            .filter(|p| !policy.denied(p, super::Access::Write))
+            .filter(|p| !policy.read_only && !policy.denied(p, super::Access::Write))
             .unwrap_or(private);
         let mut vars = vec![
             ("TMPDIR".into(), tmp.into()),
@@ -161,7 +161,7 @@ impl SandboxScratch {
         vars
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn active(&self) -> bool {
         self.private.iter().all(super::Directory::active)
     }

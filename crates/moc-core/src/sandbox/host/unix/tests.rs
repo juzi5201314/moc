@@ -47,6 +47,35 @@ fn fixture(scratch: &SandboxScratch) -> Host {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn read_only_agents_never_prepare_shared_caches() {
+    let outer = SandboxScratch::new().unwrap();
+    let host = fixture(&outer);
+    let session = Arc::new(SandboxScratch::new().unwrap());
+    for mode in [Mode::Workspace, Mode::WorkspaceOnly, Mode::Landlock] {
+        let mut p = policy(mode, &host, true, &session);
+        p.read_only = true;
+        p.prepare_paths().unwrap();
+        assert!(p.roots(true).iter().all(|root| root.access == Access::Read));
+        let vars: BTreeMap<_, _> = session.target_env(&p).into_iter().collect();
+        for key in [
+            "TMPDIR",
+            "TEMP",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "PNPM_CONFIG_STORE_DIR",
+        ] {
+            assert!(
+                Path::new(&vars[std::ffi::OsStr::new(key)]).starts_with(session.private_tmp(&p)),
+                "{mode:?} {key}"
+            );
+        }
+        assert!(!outer.root().join("user/.cargo/registry").exists());
+    }
+}
 #[test]
 fn shared_paths_follow_mode_and_identity_not_environment_overrides() {
     let outer = SandboxScratch::new().unwrap();

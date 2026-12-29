@@ -113,7 +113,7 @@ pub(super) async fn session_new(
         }))
     })?;
     core.inner
-        .check_session_policy("", &source_config, permission)
+        .check_session_policy(&source_config, permission)
         .map_err(to_rpc)?;
     if params.grill.is_active() {
         if !params.plan_active {

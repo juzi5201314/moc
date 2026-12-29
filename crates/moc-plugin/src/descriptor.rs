@@ -82,6 +82,7 @@ pub struct AgentPresetDecl {
     pub description: String,
     pub model: String,
     pub system_prompt: String,
+    pub read_only: bool,
     pub allow: Option<Vec<String>>,
     pub deny: Option<Vec<String>>,
 }

@@ -53,6 +53,7 @@ pub struct AgentPreset {
     pub model: String,
     /// 注入 `<subagent>` 块的系统提示片段（模型可见文本，用英文写）。
     pub system_prompt: String,
+    pub read_only: bool,
     pub tools: ToolPolicy,
 }
 
@@ -63,6 +64,11 @@ pub const MAX_PRESET_PROMPT_CHARS: usize = 4000;
 pub const SIDEKICK_PRESET: &str = "sidekick";
 pub const PLAN_REVIEWER: &str = "plan-reviewer";
 pub const EXPLORER_ROLE: &str = "explorer";
+
+pub(crate) fn read_only_member(kind: moc_protocol::methods::SwarmKind) -> bool {
+    use moc_protocol::methods::SwarmKind;
+    matches!(kind, SwarmKind::Explore | SwarmKind::Review)
+}
 pub const EXPLORER_DESCRIPTION: &str = "Read-only codebase exploration: locate code, trace behavior, and report evidence. No workspace writes.";
 pub const BROWSER_ROLE: &str = "browser";
 pub const BROWSER_DESCRIPTION: &str = "Autonomous browser automation: navigate web apps, inspect live DOM/ARIA, click/fill/verify UI, capture screenshots, and pause for human login/2FA/CAPTCHA.";
@@ -163,6 +169,7 @@ fn builtin_explore() -> AgentPreset {
         name: EXPLORER_ROLE.to_owned(),
         description: EXPLORER_DESCRIPTION.to_owned(),
         model: "inherit".to_owned(),
+        read_only: true,
         system_prompt: "\
 You are Explorer, a read-only codebase investigator. Do not perform any workspace writes. Report findings with path:line evidence and note uncertainties."
             .to_owned(),
@@ -199,6 +206,7 @@ fn builtin_sidekick() -> AgentPreset {
         name: SIDEKICK_PRESET.to_owned(),
         description: String::new(),
         model: "inherit".to_owned(),
+        read_only: false,
         system_prompt: "\
 Preset: sidekick — Fusion execution partner.
 - The lead owns the solution and user communication. Work only on the delegated task and respect its boundaries. You share a workspace, not a conversation. Check current files before editing; preserve concurrent changes.
@@ -233,6 +241,7 @@ fn builtin_browser() -> AgentPreset {
         name: BROWSER_ROLE.to_owned(),
         description: BROWSER_DESCRIPTION.to_owned(),
         model: "inherit".to_owned(),
+        read_only: false,
         system_prompt: "\
 Preset: browser — Autonomous web browser operator.
 - Your goal is to accomplish the parent's browser task (navigation, UI interaction, web research, or live localhost verification) and report concise, evidence-backed results via `yield`.
@@ -263,11 +272,33 @@ mod tests {
             name: name.to_owned(),
             description: "测试角色".to_owned(),
             model: "inherit".to_owned(),
+            read_only: false,
             system_prompt: "test prompt".to_owned(),
             tools: policy,
         }
     }
 
+    #[test]
+    fn legacy_read_only_identity_uses_reserved_roles_and_real_membership() {
+        use crate::session::entries::AgentSessionMeta;
+        let check = |value| {
+            serde_json::from_value::<AgentSessionMeta>(value)
+                .unwrap()
+                .is_read_only()
+        };
+        for name in [EXPLORER_ROLE, PLAN_REVIEWER] {
+            assert!(check(serde_json::json!({"preset":name})));
+        }
+        assert!(!check(
+            serde_json::json!({"preset":"swarm-review","prompt":"Read only"})
+        ));
+        for kind in ["review", "explore", "verify", "execute", "docs"] {
+            assert_eq!(
+                check(serde_json::json!({"swarm":{"swarm_id":"s","name":"a","kind":kind}})),
+                matches!(kind, "explore" | "review")
+            );
+        }
+    }
     #[test]
     fn registry_rejects_duplicates_and_bad_names() {
         let mut registry = PresetRegistry::with_builtins();

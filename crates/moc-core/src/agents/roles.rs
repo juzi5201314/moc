@@ -79,6 +79,7 @@ pub(crate) fn fixed_roles_for(
             description: declaration.description,
             model: declaration.model,
             system_prompt: declaration.system_prompt,
+            read_only: declaration.read_only,
             tools,
         });
         roles.insert(role.name.clone(), role);

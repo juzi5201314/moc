@@ -139,7 +139,7 @@ pub(super) async fn prepare(
         .map_err(to_rpc)?
         .mode;
     inner
-        .check_session_policy(&params.session_id, project_config, initial_mode)
+        .check_session_policy(project_config, initial_mode)
         .map_err(to_rpc)?;
     let model = project_config
         .resolve_model(&state_snapshot.model)
@@ -389,7 +389,7 @@ pub(super) async fn prepare(
         .await
         .map_err(to_rpc)?
         .mode;
-    let plugin_context = crate::service::plugin_events::context(
+    let mut plugin_context = crate::service::plugin_events::context(
         &params.session_id,
         &state_snapshot.session.cwd,
         engine,
@@ -398,6 +398,7 @@ pub(super) async fn prepare(
         &model.selector,
         state_snapshot.session.is_subagent(),
     );
+    plugin_context.writable &= !state_snapshot.read_only_agent;
     let agent_meta = params.agent_message.clone();
     let goal_meta = params.goal_round.clone();
     let source = if agent_meta.is_some() {

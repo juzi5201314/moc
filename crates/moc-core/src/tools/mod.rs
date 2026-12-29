@@ -316,6 +316,14 @@ pub struct ToolCtx {
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
 impl ToolCtx {
+    pub(crate) fn read_only(&self) -> bool {
+        self.mode.read_only() || self.catalog.scope.read_only_agent
+    }
+
+    /// 主会话的计划与问答模式只限制工具，不改变 Bash 的沙盒策略。
+    pub(crate) fn read_only_sandbox(&self) -> bool {
+        self.subagent && self.read_only() && !self.permission.is_unsandboxed()
+    }
     pub(crate) fn started(&self) -> bool {
         self.execution_started
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -369,7 +377,8 @@ impl ToolCtx {
             &self.call_grants,
             self.sandbox_scratch.clone(),
         );
-        policy.overlay_home &= self.sandbox_support.home_overlay;
+        policy.read_only = self.read_only_sandbox();
+        policy.overlay_home &= !policy.read_only && self.sandbox_support.home_overlay;
         if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
             policy.add_worktree_write(main.join(".git"));
             for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
@@ -441,7 +450,7 @@ impl ToolCtx {
             permission: self.permission.as_str().to_owned(),
             model: self.model.clone(),
             is_subagent: self.subagent,
-            writable: !self.mode.read_only(),
+            writable: !self.read_only(),
         }
     }
 }
@@ -491,6 +500,8 @@ pub trait Tool: Send + Sync {
 pub struct ToolScope {
     plan_reviewer: bool,
     evidence_reviewer: bool,
+    read_only_agent: bool,
+    pub(crate) read_only_turn: bool,
     review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
@@ -515,6 +526,8 @@ impl ToolScope {
         Self {
             plan_reviewer: false,
             evidence_reviewer: false,
+            read_only_agent: false,
+            read_only_turn: false,
             review_revision: false,
             control_agents: true,
             swarm: None,
@@ -550,6 +563,8 @@ impl ToolScope {
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER),
             evidence_reviewer: state.evidence_reviewer,
+            read_only_agent: state.read_only_agent,
+            read_only_turn: false,
             review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
@@ -576,6 +591,9 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if self.read_only_agent && matches!(name, "write" | "edit") {
+            return false;
+        }
         if self.review_revision && name == "ask" {
             return false;
         }
@@ -716,6 +734,16 @@ impl ToolScope {
                 }
             } else {
                 definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+                if self.read_only_agent || self.read_only_turn {
+                    bash::restrict_definition(&mut definition);
+                }
+            }
+        }
+        if (self.read_only_agent || self.read_only_turn) && tool.name() == "image_gen" {
+            definition.description =
+                Some("Generate or edit images in this session's artifact://images/ only.".into());
+            if let Some(properties) = definition.parameters["properties"].as_object_mut() {
+                properties.remove("output_path");
             }
         }
         if tool.name() == "yield"

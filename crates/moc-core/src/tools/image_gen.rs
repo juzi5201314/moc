@@ -246,7 +246,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
         .filter(|s| !s.is_empty());
 
     if let Some(target) = output_path {
-        if ctx.mode.read_only() {
+        if ctx.read_only() {
             return Err(ToolError::new(
                 "E_MODE",
                 "In read-only mode, image_gen cannot write to output_path; omit output_path to save under artifact://images/ instead.",
@@ -372,7 +372,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
         mode,
         &saved_entries,
         ctx.accepts_image,
-        output_path.is_some(),
+        output_path.is_some() || ctx.read_only(),
         transparent_ignored,
     );
     let structured = json!({
@@ -415,7 +415,7 @@ fn render_result_text(
     mode: &str,
     entries: &[SavedImageRecord],
     accepts_image: bool,
-    wrote_workspace: bool,
+    omit_workspace_hint: bool,
     transparent_ignored: bool,
 ) -> String {
     use std::fmt::Write;
@@ -458,7 +458,7 @@ fn render_result_text(
             "Note: current model does not support image input; generated images are saved above.\n",
         );
     }
-    if wrote_workspace {
+    if omit_workspace_hint {
         out.push_str(
             "The generated image is already displayed to the user; do not repeat it as a Markdown image unless embedding it in a document.",
         );

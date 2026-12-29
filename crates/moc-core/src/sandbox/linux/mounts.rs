@@ -305,7 +305,7 @@ impl Tree {
 }
 
 pub(super) fn overlay_home(policy: &SandboxPolicy) -> Option<PathBuf> {
-    if !policy.overlay_home || policy.mode != Mode::Workspace {
+    if policy.read_only || !policy.overlay_home || policy.mode != Mode::Workspace {
         return None;
     }
     let home = PathBuf::from(std::env::var_os("HOME")?)

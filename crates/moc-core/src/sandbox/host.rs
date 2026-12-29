@@ -195,9 +195,9 @@ impl SandboxPolicy {
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn tool_env(&self, private: &Path, vars: &mut Vec<(OsString, OsString)>) {
-        let strict = self.mode == Mode::WorkspaceOnly;
-        let shared = !strict && self.host.tools;
-        let pnpm = self.host.pnpm_ready(self);
+        let private_tools = self.read_only || self.mode == Mode::WorkspaceOnly;
+        let shared = !private_tools && self.host.tools;
+        let pnpm = !self.read_only && self.host.pnpm_ready(self);
         let mut env = if shared {
             self.host.env.clone()
         } else {
@@ -205,7 +205,11 @@ impl SandboxPolicy {
         };
         env.entry("XDG_CACHE_HOME")
             .or_insert_with(|| private.join("cache").into());
-        if strict {
+        if self.read_only {
+            // 强制环境最后合并，覆盖工作树、宿主和命令参数指定的共享构建目录。
+            env.insert("CARGO_TARGET_DIR", private.join("target").into());
+        }
+        if private_tools {
             if let Some(rustup) = self.host.env.get("RUSTUP_HOME") {
                 env.insert("RUSTUP_HOME", rustup.clone());
             }
@@ -283,6 +287,9 @@ impl SandboxPolicy {
     /// 不在权限菜单、/doctor、配置加载或文件访问检查中创建目录。
     pub(super) fn prepare_paths(&self) -> Result<(), crate::tools::ToolError> {
         let _guard = self.begin_launch()?;
+        if self.read_only {
+            return Ok(());
+        }
         #[cfg(windows)]
         windows::prepare(self)?;
         #[cfg(unix)]

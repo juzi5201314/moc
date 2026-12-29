@@ -597,6 +597,9 @@ pub(super) async fn authorize_bash(
     tool_call_id: &str,
     arguments: &Value,
 ) -> Result<Authorization, CoreError> {
+    if let Err(error) = crate::tools::bash::validate_scope(ctx, arguments) {
+        return Ok(Authorization::SandboxDenied(error.to_string()));
+    }
     let Some(command) = arguments.get("command").and_then(Value::as_str) else {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     };
@@ -816,6 +819,9 @@ pub(super) async fn ask_permission(
     dangerous: bool,
     options: Vec<moc_protocol::methods::PermissionOption>,
 ) -> Result<PermissionAnswer, CoreError> {
+    if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        return Ok(PermissionAnswer::Unavailable);
+    }
     let request_id = crate::ids::entry_id();
     // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
     let plugin_context = ctx.plugin_call_context();

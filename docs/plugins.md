@@ -185,6 +185,8 @@ commands: {
 
 仅在模块加载阶段可注册（运行期回调不可调用）；`explorer`、`browser`、`sidekick`、`plan-reviewer` 为保留名。角色定义在创建子代理时冻结，工具策略只能收窄、不能超出当前会话权限；独立计划审查不加载插件角色、工具或提示词。
 
+`readOnly` 为可选布尔值，默认 `false`。设为 `true` 时禁用 `write`、`edit` 和 `image_gen.output_path`。沙盒内 Bash 仅可写私有临时区；Full 和 YOLO 下仍靠提示词要求模型只读。MCP 服务独立于 Bash 沙盒。角色不会根据提示词或工具列表自动判为只读，嵌套委托受上级的只读限制。
+
 ```js
 import { agents } from "moc";
 
@@ -192,8 +194,9 @@ agents.registerPreset({
   name: "docs-reader",
   description: "只读检索项目文档并返回文件位置，不负责修改",
   model: "inherit", // 可指定模型，或设 "none" 禁用
+  readOnly: true,
   systemPrompt: "Read-only research; cite exact files and line numbers; refuse edits.",
-  tools: { allow: ["read", "grep", "find"] }, // allow 与 deny 互斥；自动保留 yield
+  tools: { allow: ["read", "grep", "find", "bash"] }, // allow 与 deny 互斥；自动保留 yield
 });
 
 export default {};

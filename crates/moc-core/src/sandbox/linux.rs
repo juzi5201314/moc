@@ -308,6 +308,33 @@ mod tests {
     }
 
     #[test]
+    fn read_only_agent_mounts_only_private_scratch_for_writes() {
+        let mut policy = policy(SessionPermission::Workspace);
+        policy.read_only = true;
+        policy.overlay_home = true;
+        let project = tempfile::tempdir().unwrap();
+        policy.workspace = project.path().canonicalize().unwrap();
+        let cache = policy.workspace.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        policy.extra_write.push(cache);
+        let wrap = |p: &SandboxPolicy| wrap_argv(vec!["true".into()], &p.workspace, p);
+        let wrapped = wrap(&policy).unwrap();
+        let scratch = policy.scratch().unwrap();
+        assert!(wrapped.overlay_work.is_none());
+        assert!(
+            wrapped
+                .args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && Path::new(&w[2]) == policy.workspace)
+        );
+        for bind in wrapped.args.windows(3).filter(|w| w[0] == "--bind") {
+            assert!(Path::new(&bind[1]).starts_with(scratch.root()));
+        }
+        policy.scratch = None;
+        assert!(wrap(&policy).is_err());
+    }
+
+    #[test]
     fn workspace_profile_is_readonly_root_and_writable_workspace() {
         let wrapped = wrap(
             crate::shell::detect().expect("shell"),

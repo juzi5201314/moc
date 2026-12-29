@@ -578,6 +578,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
     if let Entry::Header { agent, .. } = &mut browser_header {
         *agent = Some(AgentSessionMeta {
             preset: Some(crate::agents::preset::BROWSER_ROLE.into()),
+            read_only: false,
             tool_policy: None,
             prompt: None,
             output_schema: None,

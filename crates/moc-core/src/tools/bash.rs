@@ -46,6 +46,43 @@ enum BashLifecycle {
 
 mod directory;
 pub(crate) use directory::{has_directory_request, requested_directories};
+
+/// 在插件改写和危险命令确认之前检查声明，改写后及重放时再按相同规则检查。
+pub(crate) fn validate_scope(ctx: &ToolCtx, args: &Value) -> Result<(), ToolError> {
+    if ctx.read_only_sandbox()
+        && (args.get("sandbox_permissions").is_some()
+            || args
+                .get("additional_directory")
+                .is_some_and(|dir| dir["access"] != "read")
+            || args
+                .get("additional_directories")
+                .and_then(Value::as_array)
+                .is_some_and(|dirs| dirs.iter().any(|dir| dir["access"] != "read")))
+    {
+        return Err(ToolError::new(
+            "E_DENIED",
+            "Read-only agents cannot request a wider sandbox or writable directories.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn restrict_definition(def: &mut ToolDef) {
+    let Some(properties) = def.parameters["properties"].as_object_mut() else {
+        return;
+    };
+    properties.remove("sandbox_permissions");
+    if let Some(dir) = properties.get_mut("additional_directory") {
+        dir["properties"]["access"]["enum"] = serde_json::json!(["read"]);
+    }
+    if let Some(dirs) = properties.get_mut("additional_directories") {
+        dirs["description"] = Value::from(
+            "Request read access to existing directories relative to cwd, with justification.",
+        );
+        dirs["items"]["properties"]["access"]["enum"] = serde_json::json!(["read"]);
+    }
+}
+
 /// `description` 参数的模型可见说明。
 const DESCRIPTION_PARAM: &str =
     "Concise 5-10 word active-voice summary shown in the UI (e.g. \"Show working tree status\").";
@@ -260,6 +297,7 @@ impl Tool for BashTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
+            validate_scope(ctx, &args)?;
             let invocation = ctx.jobs.invocation(ctx, &args);
             let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
@@ -363,6 +401,7 @@ impl Tool for BashTool {
                         ctx.permission,
                         ctx.config.sandbox.on_denied,
                         ctx.config.sandbox.allow_unsandboxed,
+                        ctx.read_only_sandbox(),
                     );
                     if foreground.slots_full
                         && let ToolOutput::File { suffix, .. } = &mut outcome.content
@@ -509,6 +548,7 @@ pub(crate) async fn run_manual(
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         )),
         _ = cancel.cancelled() => {
             process.group.terminate_graceful()?;
@@ -532,10 +572,17 @@ fn exit_outcome(
     permission: moc_protocol::SessionPermission,
     on_denied: crate::config::OnDenied,
     allow_unsandboxed: bool,
+    read_only: bool,
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    result.append_sandbox(&mut suffix, permission, on_denied, allow_unsandboxed);
+    result.append_sandbox(
+        &mut suffix,
+        permission,
+        on_denied,
+        allow_unsandboxed,
+        read_only,
+    );
     result.append_diagnostics(&mut suffix);
     let mut outcome = ToolOutcome::success(ToolOutput::File {
         path: output_path,
@@ -775,6 +822,7 @@ mod tests {
                 moc_protocol::SessionPermission::Workspace,
                 crate::config::OnDenied::Ask,
                 true,
+                false,
             );
             let ToolOutput::File { suffix, .. } = outcome.content else {
                 unreachable!()
@@ -806,6 +854,7 @@ mod tests {
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         );
         assert_eq!(outcome.status, Some(moc_protocol::ToolStatus::Cancelled));
         assert!(outcome.is_error);
@@ -821,6 +870,7 @@ mod tests {
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         );
         assert_eq!(outcome.status, None);
         assert!(outcome.is_error);

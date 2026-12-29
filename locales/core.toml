@@ -229,7 +229,7 @@ desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承�
 
 [core.config.fields.plan_review_mode]
 label = { zh = "计划审查", en = "Plan review" }
-desc = { zh = "可手动启动或提交后自动审查，按实际模型用量计费。不可实现主张始终自动复核。新审查者和仲裁者使用 Full（非 YOLO），可联网、运行 Bash、使用已启用的 Fetch 和 MCP，能读写本机或远程数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. New reviewers and arbitrators use Full (not YOLO), with network access, Bash and enabled Fetch and MCP tools. They can read or modify local or remote data." }
+desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 仅可写私有临时区；Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to private scratch space. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
 
 [core.config.opt.plan_review]
 manual = { zh = "手动", en = "Manual" }

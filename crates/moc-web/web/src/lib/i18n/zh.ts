@@ -1723,7 +1723,7 @@ export const zh = {
   "pr.resume_review": "恢复原审查",
   "pr.restart_review": "重新审查（另计用量）",
   "pr.full_access":
-    "审查者和仲裁者使用 Full（非 YOLO），可联网、运行 Bash、使用已启用的 Fetch 和 MCP，能读写本机或远程数据。",
+    "审查与仲裁跟随根会话权限。沙盒内 Bash 仅可写私有临时区；Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。",
   "pr.accept_run": "接受风险并执行",
   "pr.confirm_risk": "确认按未核实的前提执行 v{version}？",
   "pr.risk_desc": "下列风险尚未排除。确认后将按所选方式执行，审查结论不会变为通过。",

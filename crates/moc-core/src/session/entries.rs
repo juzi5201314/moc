@@ -982,6 +982,9 @@ pub struct AgentSessionMeta {
     /// 固定角色名（含 Fusion sidekick）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// 角色和上级委托共同确定的只读上限，独立于会话当前的沙盒档位。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// preset 注入 `<subagent>` 块的系统提示片段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -999,6 +1002,20 @@ pub struct AgentSessionMeta {
 }
 
 impl AgentSessionMeta {
+    pub(crate) fn is_read_only(&self) -> bool {
+        use crate::agents::preset;
+        // 旧会话没有只读字段，只认保留角色和真实蜂群身份。
+        self.read_only
+            || matches!(
+                self.preset.as_deref(),
+                Some(preset::EXPLORER_ROLE | preset::PLAN_REVIEWER)
+            )
+            || self
+                .swarm
+                .as_ref()
+                .and_then(|member| member.kind)
+                .is_some_and(preset::read_only_member)
+    }
     pub fn retired_actor(&self) -> bool {
         self.workflow_run.is_some()
             || self
@@ -1009,6 +1026,7 @@ impl AgentSessionMeta {
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {
         self.preset.is_none()
+            && !self.read_only
             && self.prompt.is_none()
             && self.tool_policy.is_none()
             && self.output_schema.is_none()

@@ -206,12 +206,12 @@ pub(super) fn run_prompt_locked<'a>(
             &inner,
             &project_config,
             &state_snapshot,
+            mode,
             Some(&plugins),
             codex,
             Arc::clone(&mcp),
             ask_supported,
-        )?
-        .for_turn(subagent, mode);
+        )?;
         let catalog = Arc::clone(&prompt_tools.catalog);
         let skills = if reviewing {
             Arc::new(crate::skills::SkillIndex::empty())

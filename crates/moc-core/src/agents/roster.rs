@@ -542,6 +542,11 @@ Helpers:\n\
         block.push_str(prompt);
         block.push('\n');
     }
+    if meta.as_ref().is_some_and(|m| {
+        m.is_read_only() && m.preset.as_deref() != Some(super::preset::EXPLORER_ROLE)
+    }) {
+        block.push_str("Do not perform any workspace writes.\n");
+    }
     if can_yield && let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
         block.push_str("\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ");
         block.push_str(&schema.to_string());

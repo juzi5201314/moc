@@ -224,6 +224,8 @@ impl SandboxGrants {
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxPolicy {
     pub mode: SessionPermission,
+    /// 只收紧宿主写权限，不改变模式提供的读取和网络范围。
+    pub read_only: bool,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
     pub landlock_abi: u32,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
@@ -275,11 +277,12 @@ impl SandboxPolicy {
                     .ok_or_else(ToolError::permission_changed)
             })
             .transpose()?;
-        #[cfg(any(target_os = "macos", windows))]
-        if self
-            .scratch
-            .as_ref()
-            .is_some_and(|scratch| !scratch.active())
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if (self.read_only || !cfg!(target_os = "linux"))
+            && self
+                .scratch
+                .as_ref()
+                .is_some_and(|scratch| !scratch.active())
         {
             return Err(ToolError::permission_changed());
         }
@@ -301,6 +304,7 @@ impl SandboxPolicy {
             launch_policy: None,
             landlock_abi: 0,
             mode: SessionPermission::Full,
+            read_only: false,
             launch_epoch: None,
             cancel: None,
             workspace,
@@ -334,6 +338,7 @@ impl SandboxPolicy {
             launch_policy: None,
             landlock_abi: 0,
             mode: mode.sandbox_mode(),
+            read_only: false,
             launch_epoch: None,
             cancel: None,
             workspace: resolve_access_path(&workspace).unwrap_or(workspace),
@@ -678,6 +683,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn read_only_agent_caps_workspace_and_overlapping_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let work = root.join("work");
+        let git = root.join(".git");
+        let secret = work.join("secret");
+        for path in [&work, &git, &secret] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let mut cfg = config();
+        cfg.deny_read_paths.push(secret.clone());
+        cfg.extra_write_paths.push(root.clone());
+        let mut grants = SandboxGrants::default();
+        grants.grant_path(&root, Access::Write);
+        grants.grant_shell(ShellGrant {
+            directory: Directory::capture(&root).unwrap(),
+            access: Access::Write,
+        });
+        let mut policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            work.clone(),
+            &cfg,
+            &grants,
+            &Default::default(),
+            Some(scratch()),
+        );
+        policy.add_worktree_write(git.clone());
+        assert_eq!(policy.check(&work, Access::Write), Decision::Allow);
+        policy.read_only = true;
+        for shell in [true, false] {
+            assert!(
+                policy
+                    .roots(shell)
+                    .iter()
+                    .all(|root| root.access == Access::Read)
+            );
+            for path in [&work, &git, &root] {
+                assert_eq!(
+                    policy.path_decision(path, Access::Read, shell),
+                    Decision::Allow
+                );
+                assert_eq!(
+                    policy.path_decision(path, Access::Write, shell),
+                    Decision::Deny
+                );
+            }
+            assert_eq!(
+                policy.path_decision(&secret, Access::Read, shell),
+                Decision::Deny
+            );
+        }
+    }
     #[test]
     fn command_grants_match_exact_and_ast_argv_prefix_without_chain_bypass() {
         let mut grants = SandboxGrants::default();

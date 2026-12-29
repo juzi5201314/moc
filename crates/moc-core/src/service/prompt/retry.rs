@@ -46,7 +46,7 @@ pub(crate) async fn finish_reask(
         .await
         .map_err(to_rpc)?;
     inner
-        .check_session_policy(session_id, &project_config, epoch.mode)
+        .check_session_policy(&project_config, epoch.mode)
         .map_err(to_rpc)?;
     let grants = runtime.sandbox_grants(&epoch);
     let run_ctx = crate::tools::ask::AskRunContext {
