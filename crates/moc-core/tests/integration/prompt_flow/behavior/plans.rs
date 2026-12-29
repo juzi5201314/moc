@@ -1,5 +1,8 @@
 use super::*;
 
+mod evidence;
+mod restart;
+
 #[tokio::test]
 async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
     let upstream = MockServer::builder().start().await;
@@ -30,6 +33,7 @@ async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
         execution_model: None,
         // 即使客户端使用缺省自动执行，状态切换也不能发起模型调用。
         auto_execute: true,
+        accept_risk: None,
     };
 
     assert!(
@@ -157,6 +161,7 @@ async fn external_workspace_changes_do_not_interrupt_or_enter_prompt_context() {
                     }],
                     mode,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -223,7 +228,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "audit",
             "yield",
             json!({"report":"缺少验证","result":{
-                "summary":"需要修订","findings":[finding("open")],"limitations":[]
+                "summary":"需要修订","findings":[finding("open")],"checks":[]
             }}),
         )]),
         support::tool_stream(vec![
@@ -238,7 +243,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "verify",
             "yield",
             json!({"report":"已核实","result":{
-                "summary":"通过","findings":[finding("resolved")],"limitations":[]
+                "summary":"通过","findings":[finding("resolved")],"checks":[]
             }}),
         )]),
         support::tool_stream(vec![(
@@ -250,7 +255,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             "proof",
             "yield",
             json!({"report":"目标不可达","result":{
-                "summary":"无法实现","findings":[],"limitations":[],"impossible":proof("一是零的后继，后继不等于零")
+                "summary":"无法实现","findings":[],"checks":[],"impossible":proof("一是零的后继，后继不等于零")
             }}),
         )]),
     ];
@@ -326,7 +331,22 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
         .map(|v| v["function"]["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["find", "grep", "read", "yield"]);
+    assert_eq!(names, ["bash", "execute", "find", "grep", "read", "yield"]);
+    let instructions = first["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains("Use yield with result"));
+    assert!(instructions.contains("Independently investigate"));
+    assert!(instructions.contains("Use bash only when a shell is required"));
+    for absent in [
+        "edit for anchored changes",
+        "write for new",
+        "background jobs report completion",
+        "spawn_agent(",
+        "Use write to",
+        "job op=",
+        "workspace edits are permitted",
+    ] {
+        assert!(!instructions.contains(absent), "审查角色不应收到 {absent}");
+    }
     assert!(String::from_utf8_lossy(&requests[3].body).contains("缺少验证"));
     assert!(!String::from_utf8_lossy(&requests[5].body).contains("零和一不同"));
     h.close().await;
@@ -351,8 +371,12 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
                     ("save", "plan", json!({"title":"方案","markdown":"正文"})),
                     ("submit", "exit_plan", json!({})),
                 ])
+            } else if index == 1 {
+                // 模型已完成一次带用量的工具调用，下一次请求仍未返回，审查尚未交付。
+                support::tool_stream(vec![("lookup", "find", json!({"glob":["*.rs"]}))])
+                    .replace("data: [DONE]", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":6,\"total_tokens\":23}}\n\ndata: [DONE]")
             } else {
-                if index < 3 {
+                if index < 4 {
                     signal.notify_one();
                     response = response.set_delay(std::time::Duration::from_secs(3));
                 }
@@ -360,7 +384,7 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
                     "audit",
                     "yield",
                     json!({"report":"通过","result":{
-                        "summary":"符合要求","findings":[],"limitations":[]
+                        "summary":"符合要求","findings":[],"checks":[]
                     }}),
                 )])
             };
@@ -368,7 +392,12 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[providers.test.models.auditor]\ncontext_window=200000\nmax_output_tokens=4096",
+    )
+    .await;
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "写计划").await;
     let plan = h.load(&id).await.plans.pop().unwrap();
@@ -376,16 +405,31 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         session_id: id.clone(),
         plan_id: plan.plan_id.clone(),
         focus: Some("检查边界".into()),
+        model: Some("test/auditor:off".into()),
+        supplement: None,
     };
+    assert!(
+        h.client
+            .call::<SessionPlanReview>(SessionPlanReviewParams {
+                model: Some("unknown/reviewer".into()),
+                ..request.clone()
+            })
+            .await
+            .is_err()
+    );
     let mut events = h.events.subscribe();
     let first = h
         .client
         .call::<SessionPlanReview>(request.clone())
         .await
         .unwrap();
+    assert_eq!(first.model, "test/auditor:off");
     tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
         .await
         .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    let first_review_call: serde_json::Value = requests[1].body_json().unwrap();
+    assert_eq!(first_review_call["model"], "auditor");
     assert!(
         h.client
             .call::<SessionPlanReview>(request.clone())
@@ -399,7 +443,92 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         })
         .await
         .unwrap();
-    assert!(agents.agents.is_empty());
+    assert_eq!(agents.agents.len(), 1);
+    let reviewer = &agents.agents[0];
+    assert_eq!(reviewer.preset.as_deref(), Some("plan-reviewer"));
+    assert_eq!(reviewer.status, AgentStatus::Running);
+    assert!(agents.roles.iter().all(|role| role.name != "plan-reviewer"));
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::AgentStarted { agent } if agent.id == reviewer.id
+    )));
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::PlanReviewUpdated { review } if review.review_id == first.review_id
+            && review.phase.running() && review.tokens == 23 && review.round == 0
+    )));
+    let current = h
+        .client
+        .call::<SessionPlanReviews>(SessionPlanReviewsParams {
+            session_id: id.clone(),
+            plan_id: Some(plan.plan_id.clone()),
+        })
+        .await
+        .unwrap()
+        .reviews
+        .pop()
+        .unwrap();
+    assert_eq!(current.summary.tokens, 23);
+    assert_eq!(current.summary.agent_id.as_ref(), Some(&reviewer.id));
+    let reconnect = support::attach_control(&h.client, &id).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = reconnect.snapshot else {
+        panic!()
+    };
+    assert_eq!(snapshot.plan_reviews[0].tokens, 23);
+    assert_eq!(snapshot.agents[0].id, reviewer.id);
+    h.client
+        .call::<SessionDetach>(SessionDetachParams {
+            session_id: id.clone(),
+            subscription_id: reconnect.subscription_id,
+        })
+        .await
+        .unwrap();
+    assert!(
+        h.client
+            .call::<AgentMessage>(AgentMessageParams {
+                session_id: id.clone(),
+                target: reviewer.id.clone(),
+                message: "跳过核查".into(),
+                from_user: true,
+            })
+            .await
+            .is_err()
+    );
+    let observe = SessionAttachParams {
+        session_id: reviewer.id.clone(),
+        mode: SessionAttachMode::Observe,
+        include_history: true,
+        fallback_observe: false,
+        max_entries: None,
+        max_message_bytes: None,
+        redo_page: None,
+        plan_page: None,
+        full_messages: true,
+        chat_preview: false,
+        include_side_data: false,
+    };
+    assert!(
+        h.client
+            .call::<SessionAttach>(SessionAttachParams {
+                mode: SessionAttachMode::Control,
+                ..observe.clone()
+            })
+            .await
+            .is_err()
+    );
+    let attached = h.client.call::<SessionAttach>(observe).await.unwrap();
+    assert!(attached.read_only);
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!()
+    };
+    assert!(snapshot.active_operation.is_some());
+    assert_eq!(snapshot.session.model, "test/auditor:off");
+    assert_eq!(snapshot.session.permission, SessionPermission::Full);
+    h.client
+        .call::<SessionDetach>(SessionDetachParams {
+            session_id: reviewer.id.clone(),
+            subscription_id: attached.subscription_id,
+        })
+        .await
+        .unwrap();
     let cancel = SessionPlanReviewCancelParams {
         session_id: id.clone(),
         review_id: first.review_id,
@@ -416,6 +545,9 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     })
     .await
     .unwrap();
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::AgentStatusChanged { agent_id, status: AgentStatus::Stopped, .. } if agent_id == &reviewer.id
+    )));
     let second = h.client.call::<SessionPlanReview>(request).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
         .await
@@ -446,7 +578,10 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         .reviews;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].summary.phase, PlanReviewPhase::Cancelled);
+    assert_eq!(history[0].summary.tokens, 23);
     assert_eq!(history[1].summary.phase, PlanReviewPhase::Suspended);
+    let resumed_agent = history[1].summary.agent_id.clone();
+    assert_ne!(history[0].summary.agent_id, resumed_agent);
     h.client
         .call::<SessionRetry>(SessionRetryParams {
             session_id: id.clone(),
@@ -461,6 +596,21 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         .reviews;
     assert_eq!(history[1].summary.review_id, second.review_id);
     assert_eq!(history[1].summary.phase, PlanReviewPhase::Passed);
+    assert_eq!(history[1].summary.model, "test/auditor:off");
+    assert_eq!(history[1].summary.agent_id, resumed_agent);
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5, "只恢复尚未完成的原请求");
+    let retried: serde_json::Value = requests[4].body_json().unwrap();
+    assert_eq!(
+        retried["messages"]
+            .to_string()
+            .matches("Evidence follows as JSON")
+            .count(),
+        1,
+        "恢复同一轮不得重复追加审查任务"
+    );
+    assert_eq!(history[1].summary.round, 1);
+    assert_eq!(h.load(&id).await.session.model, "test/gpt-test:off");
     assert_eq!(h.load(&id).await.plans.len(), 1);
     h.close().await;
 }
@@ -473,7 +623,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
         support::tool_stream(vec![(
             id,
             "yield",
-            json!({"report":summary,"result":{"summary":summary,"findings":issues,"limitations":[]}}),
+            json!({"report":summary,"result":{"summary":summary,"findings":issues,"checks":[]}}),
         )])
     };
     let finding = |disposition, evidence| {
@@ -518,6 +668,12 @@ async fn plan_review_counterexample_and_independent_arbitration() {
                 vec![finding("dismissed", "已有接口已覆盖")],
             ),
             report("pass", "通过", vec![]),
+            report(
+                "arbitration_resume",
+                "已有检查",
+                vec![finding("dismissed", "已有接口已覆盖")],
+            ),
+            report("pass_resume", "通过", vec![]),
         ],
     )
     .await;
@@ -530,7 +686,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
     let reviews = h
         .client
         .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
-            session_id: id,
+            session_id: id.clone(),
             plan_id: Some(plans[0].plan_id.clone()),
         })
         .await
@@ -547,7 +703,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
     assert!(String::from_utf8_lossy(&requests[8].body).contains("materially different"));
     assert!(!String::from_utf8_lossy(&requests[9].body).contains("争议一"));
     assert!(String::from_utf8_lossy(&requests[10].body).contains("争议一"));
-    h.close().await;
+    restart::resume_arbitration(h, &upstream, &id).await;
 }
 
 #[tokio::test]
@@ -1058,6 +1214,14 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
         })
         .await
         .expect("进入 plan 叠加态");
+    for _ in 0..2 {
+        h.client
+            .call::<moc_protocol::SessionContext>(moc_protocol::SessionContextParams {
+                session_id: id.clone(),
+            })
+            .await
+            .expect("检查不投递或消费模式提醒");
+    }
     h.prompt(&id, "第二问").await;
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
@@ -1129,6 +1293,41 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
     assert!(
         last_reminder.contains("execution mode no longer applies"),
         "退出 plan 后必须更正旧的只读模式提醒：{last_reminder}"
+    );
+    h.client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "只读检查".into(),
+            }],
+            mode: Some(PromptMode::Ask),
+            enter_plan: false,
+            enter_goal: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    let first: serde_json::Value = requests[0].body_json().unwrap();
+    for request in &requests[1..] {
+        let current: serde_json::Value = request.body_json().unwrap();
+        assert_eq!(current["messages"][0], first["messages"][0]);
+        assert_eq!(
+            current["tools"], first["tools"],
+            "临时模式不改动工具定义或顺序"
+        );
+    }
+    let ask: serde_json::Value = requests[3].body_json().unwrap();
+    assert_eq!(
+        ask["messages"]
+            .to_string()
+            .matches("Ask mode applies")
+            .count(),
+        1
     );
     h.close().await;
 }

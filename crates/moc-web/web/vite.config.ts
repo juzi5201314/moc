@@ -62,6 +62,10 @@ const DOM_TESTS = [
   "src/components/ai-elements/svg-figure.test.ts",
 ];
 
+// 字符串形式的代理会改写 Host，导致工作台拒绝与开发页 Origin 不匹配的请求。
+const workbench = { target: "http://127.0.0.1:7432", changeOrigin: false };
+const workbenchWs = { ...workbench, ws: true };
+
 // 开发：一个终端 `moc web --token dev`，另一个 `pnpm dev`，
 // 打开 http://localhost:5173/?token=dev；/ws 代理到 moc web。
 export default defineConfig({
@@ -129,19 +133,21 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/ws": { target: "ws://127.0.0.1:7432", ws: true },
-      "/pty": { target: "ws://127.0.0.1:7432", ws: true },
-      "/browser/": { target: "ws://127.0.0.1:7432", ws: true },
-      "/auth": "http://127.0.0.1:7432",
-      "/commands.json": "http://127.0.0.1:7432",
-      "/features.json": "http://127.0.0.1:7432",
-      "/doctor.json": "http://127.0.0.1:7432",
-      "/reports.json": "http://127.0.0.1:7432",
-      "/procstats.json": "http://127.0.0.1:7432",
-      "/fs/raw": "http://127.0.0.1:7432",
-      "/uploads": "http://127.0.0.1:7432",
-      "/widget-host": "http://127.0.0.1:7432",
-      "/image-playground/api": "http://127.0.0.1:7432",
+      "/ws": workbenchWs,
+      "/pty": workbenchWs,
+      "/updates": workbenchWs,
+      "/remote": workbenchWs,
+      "/browser/": workbenchWs,
+      "/auth": workbench,
+      "/commands.json": workbench,
+      "/features.json": workbench,
+      "/doctor.json": workbench,
+      "/reports.json": workbench,
+      "/procstats.json": workbench,
+      "/fs/raw": workbench,
+      "/uploads": workbench,
+      "/widget-host": workbench,
+      "/image-playground/api": workbench,
     },
   },
   test: {

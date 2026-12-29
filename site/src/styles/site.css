@@ -1,0 +1,119 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@layer base {
+  html {
+    background-color: var(--moc-bg);
+    color: var(--moc-fg);
+    font-family: var(--moc-font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--moc-bg);
+    color: var(--moc-fg);
+    line-height: 1.6;
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background-color: var(--moc-selection);
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--moc-font-mono);
+  }
+
+  /* 静态几何原则：鼠标点击不留默认焦点框，键盘导航保留清晰品牌聚焦环 */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--moc-brand);
+    outline-offset: 2px;
+  }
+}
+
+/* 极克制的 Hero 背景细点阵，呼应品牌暗色视觉底纹且保持安静不抢内容 */
+.moc-hero-grid {
+  background-image: radial-gradient(circle, var(--moc-border-strong) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 76% 62% at 50% 28%, #000 18%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 76% 62% at 50% 28%, #000 18%, transparent 82%);
+}
+
+/* 隐藏粗重原生横向滚动条，保持移动端与窄容器命令条整洁 */
+.moc-code-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.moc-code-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 遵循 DESIGN.md：静态几何、发丝轮廓、悬停仅微调底色或文字色 */
+.moc-hairline {
+  box-shadow: inset 0 0 0 1px var(--moc-border);
+}
+
+.moc-hairline-subtle {
+  box-shadow: inset 0 0 0 1px var(--moc-border-subtle);
+}
+
+.moc-btn-primary {
+  background-color: var(--moc-primary);
+  color: var(--moc-primary-fg);
+  transition: opacity var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-primary:hover {
+  opacity: 0.88;
+}
+
+.moc-btn-secondary {
+  background-color: var(--moc-accent);
+  color: var(--moc-fg);
+  transition: background-color var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-secondary:hover {
+  background-color: var(--moc-border-strong);
+}
+
+.moc-btn-ghost {
+  color: var(--moc-muted-fg);
+  transition:
+    color var(--moc-motion-fast) var(--moc-ease-standard),
+    background-color var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-ghost:hover {
+  color: var(--moc-fg);
+  background-color: var(--moc-surface-hover);
+}
+
+/* 主题切换图标同步 */
+.moc-icon-sun {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-icon-moon {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-icon-sun {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

@@ -6,25 +6,21 @@ use super::MessageTarget;
 use super::PARENT_TARGET;
 use super::Peers;
 use super::PendingAgentMessage;
-use super::Wakeup;
 use super::Yielded;
-use super::info_from_session;
 use super::invalid;
-use super::lifecycle::activate;
+use super::lifecycle::{Turn, launch};
 use super::live;
 use super::preset;
 use super::roster::peers;
-use super::spawn::prepare_agent;
 use super::validate_text;
-use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use crate::service::prompt::PromptRun;
 use moc_llm::Message;
 use moc_protocol::methods::{
-    AgentMessageMeta, AgentMessageOutcome, AgentMessageReceipt, AgentMessageResult, AgentStatus,
-    InputPart, PromptParams, SessionUpdate,
+    AgentMessageMeta, AgentMessageOutcome, AgentMessageReceipt, AgentMessageResult, InputPart,
+    PromptParams, SessionUpdate,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -194,27 +190,15 @@ pub(super) async fn deliver_with_options(
         ..meta.clone()
     });
     match &target.session.parent_session_id {
-        Some(parent_id) => {
-            // 提示锁可能先于旧 finish 释放；等收尾结束后才能重建条目，
-            // 否则旧结果、终态和通知会落到新一轮上。
-            session_runtime.wait_agent_finish().await;
-            inner.supervisor.remove(&target.session.id);
-            let info = info_from_session(&target.session, AgentStatus::Queued, None);
-            let cancel = child_cancel(inner, parent_id).await;
-            prepare_agent(inner, &info, cancel.clone()).await;
-            if let Err(error) = activate(
-                Arc::clone(inner),
+        Some(_) => {
+            if let Err(error) = launch(
+                inner.clone(),
                 capabilities.clone(),
-                parent_id.clone(),
-                target.session.id.clone(),
-                text.to_owned(),
-                cancel,
-                Wakeup {
+                &target.session,
+                Some(prompt_lock),
+                Turn::Message {
+                    text: text.to_owned(),
                     agent: woken,
-                    swarm_wake: None,
-                    prompt_lock: Some(prompt_lock),
-                    retry: false,
-                    emit_user: from.is_none(),
                     awaited,
                     anchored,
                 },
@@ -260,6 +244,7 @@ pub(super) async fn deliver_with_options(
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: woken,
                     goal_round: None,
@@ -294,6 +279,7 @@ pub(super) fn push_inbox(
         );
     }
     inbox.messages.push_back(PendingAgentMessage {
+        id: crate::ids::entry_id(),
         meta: from.cloned(),
         message: Message::user_text(text),
     });
@@ -320,6 +306,9 @@ pub(crate) async fn drain_inbox(
         }
         std::mem::take(&mut inbox.messages)
     };
+    if pending.is_empty() {
+        return Ok(0);
+    }
     // 回退孤儿在标记生效前塞进收件箱的滞留消息属于死时间线：写入即成为新历史，
     // 会污染回退后的 transcript 并作废前滚尾部，直接丢弃。
     let orphans = inner.sessions.orphan_marks(session).await;
@@ -357,7 +346,7 @@ pub(crate) async fn drain_inbox(
             plugin_state.session.is_subagent(),
         )
     });
-    for PendingAgentMessage { meta, message } in pending {
+    for PendingAgentMessage { id, meta, message } in pending {
         let mut message = message;
         if let (Some(host), Some(context)) = (&plugin_host, &plugin_context) {
             let images = message
@@ -382,7 +371,7 @@ pub(crate) async fn drain_inbox(
             Some(meta) => {
                 inner
                     .sessions
-                    .append_agent_message(session, message.clone(), meta.clone())
+                    .append_injected(session, id, message.clone(), Some(meta.clone()))
                     .await?;
                 op.emit(SessionUpdate::AgentMessage {
                     meta,
@@ -392,11 +381,7 @@ pub(crate) async fn drain_inbox(
             None => {
                 let appended = inner
                     .sessions
-                    .append_user_input(
-                        session,
-                        message.clone(),
-                        crate::session::entries::UserInput::Manual,
-                    )
+                    .append_injected(session, id, message.clone(), None)
                     .await?;
                 op.emit(SessionUpdate::SteeringApplied {
                     id: 0,
@@ -462,6 +447,18 @@ pub(crate) async fn record_yield(
         (None, None) => None,
     };
     let report = validate_text(&report, "report")?;
+    if let Some(value) = &result {
+        let parent = {
+            let state = record.state.lock().await;
+            super::plan_review::tracked(state.agent.as_ref())
+                .then(|| state.session.parent_session_id.clone())
+                .flatten()
+        };
+        if let Some(parent) = parent {
+            crate::service::prompt::review::validate_yield(inner, &parent, session_id, value)
+                .await?;
+        }
+    }
     let mut registry = inner.agents.lock().await;
     let Some(runtime) = registry.items.get_mut(session_id) else {
         return Err(invalid(

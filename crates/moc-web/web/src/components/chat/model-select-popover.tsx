@@ -88,7 +88,7 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
           aria-label={t("mp.pick")}
         >
           <span className="min-w-0 max-w-[180px] truncate">{label}</span>
-          {!fusion && parsed.level && parsed.level !== "off" && (
+          {!fusion && parsed.level && (
             <span className="shrink-0 whitespace-nowrap text-text-tertiary">· {parsed.level}</span>
           )}
         </button>
@@ -170,7 +170,7 @@ export function ExecutionModelPicker({
 
 /**
  * 设置页模型角色与 Fusion 槽位的可搜索弹窗选择器：复用聊天栏 `PickerPanel`，
- * 支持角色专属特殊项与可选默认关闭思考。
+ * 支持角色专属选项与标题模型的默认等级。
  */
 export function RoleModelPicker({
   value,

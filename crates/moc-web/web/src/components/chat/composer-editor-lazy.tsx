@@ -2,6 +2,7 @@
 // 异步加载期间渲染等高、样式与无障碍属性一致的轻量 <textarea>，承接输入、IME 组字、焦点、
 // 光标位置与快捷键；chunk 就绪后无损交接给 ComposerEditorHandle，且后续草稿切换不再闪回回退态。
 
+import type { EditorView } from "@codemirror/view";
 import {
   type ComponentType,
   type MutableRefObject,
@@ -14,22 +15,38 @@ import {
   useState,
 } from "react";
 import { cn } from "@/lib/utils";
-import type { ComposerEditorHandle, ComposerEditorProps } from "./composer-editor";
+import type {
+  ComposerEditorHandle,
+  ComposerEditorProps,
+  handleInputHistory as ComposerHandleInputHistory,
+} from "./composer-editor";
 
 type EditorComponent = ComponentType<ComposerEditorProps>;
 type EditorLoader = () => Promise<{ default: EditorComponent }>;
 
 let cachedEditor: EditorComponent | null = null;
+let cachedHandleInputHistory: typeof ComposerHandleInputHistory | null = null;
 let defaultLoaderPromise: Promise<{ default: EditorComponent }> | null = null;
 
 function defaultLoadComposerEditor(): Promise<{ default: EditorComponent }> {
   if (!defaultLoaderPromise) {
     defaultLoaderPromise = import("./composer-editor").then((module) => {
       cachedEditor = module.ComposerEditor;
+      cachedHandleInputHistory = module.handleInputHistory;
       return { default: module.ComposerEditor };
     });
   }
   return defaultLoaderPromise;
+}
+
+/** 代理到已按需加载的 CodeMirror 历史翻阅逻辑，避免主包静态引入 composer-editor。 */
+export function handleInputHistory(
+  event: KeyboardEvent,
+  view: EditorView | null,
+  browse: (direction: "up" | "down", caret: number) => { text: string; caret: number } | undefined,
+): boolean {
+  if (!view || !cachedHandleInputHistory) return false;
+  return cachedHandleInputHistory(event, view, browse);
 }
 
 type HandoffState = {

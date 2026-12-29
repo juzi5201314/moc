@@ -14,6 +14,7 @@ use super::super::http::{HttpFetcher, WebFetchFailure};
 use super::{SiteEndpoints, markdown_result, status_error};
 
 const MAX_RUSTDOC_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_RUSTDOC_FILES: usize = 64;
 
 #[derive(Debug)]
 struct Target {
@@ -94,7 +95,7 @@ async fn fetch_and_render(
             })??;
         let parsed: RustdocCrate = serde_json::from_str(&json)
             .map_err(|error| WebFetchFailure::message(format!("docs.rs rustdoc JSON: {error}")))?;
-        write_cache(&cache, &json).await;
+        write_cache(cache, json).await;
         (parsed, vec!["docs.rs rustdoc JSON".to_owned()])
     };
 
@@ -836,15 +837,31 @@ fn sanitize(value: &str) -> String {
 }
 
 async fn read_cache(path: &Path) -> Option<RustdocCrate> {
+    if tokio::fs::metadata(path).await.ok()?.len() > MAX_RUSTDOC_BYTES {
+        return None;
+    }
     let text = tokio::fs::read_to_string(path).await.ok()?;
     serde_json::from_str(&text).ok()
 }
 
-async fn write_cache(path: &Path, json: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
+async fn write_cache(path: PathBuf, json: String) {
+    let bytes = json.len() as u64;
+    if bytes > MAX_RUSTDOC_BYTES {
+        return;
     }
-    let _ = tokio::fs::write(path, json).await;
+    // 会话级 rustdoc 副本可能很大。复用单份解压上限作为整个目录的预算。
+    let _ = moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
+        let directory = path.parent().expect("rustdoc 缓存有父目录");
+        let cache = crate::cache::CacheDir::lock(directory)?;
+        cache.retain_newest(MAX_RUSTDOC_FILES - 1, MAX_RUSTDOC_BYTES - bytes, |name| {
+            name.ends_with(".json")
+                && name.contains('-')
+                && !name.starts_with('.')
+                && path.file_name().is_none_or(|current| current != name)
+        })?;
+        cache.publish(&path, json.as_bytes())
+    })
+    .await;
 }
 
 #[cfg(test)]

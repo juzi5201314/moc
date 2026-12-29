@@ -26,8 +26,6 @@ pub fn handle_key(
     let close = forms::key(&mut panel, app, connection, modifiers, code);
     if !close {
         app.settings = Some(panel);
-    } else {
-        crate::queue::dispatch(app, connection);
     }
 }
 

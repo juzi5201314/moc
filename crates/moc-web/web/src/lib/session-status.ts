@@ -2,7 +2,6 @@
 // 侧栏会话行、折叠工作区组头、左侧 AppRail 徽标、浏览器标题/Favicon 与跨会话桌面通知
 // 共用同一套优先级与语义映射，避免多处各自拼接条件导致口径分裂。
 
-import { relativeTime } from "@/lib/format";
 import { t as defaultTranslate } from "@/lib/i18n";
 import {
   finishReasonKey,
@@ -55,14 +54,12 @@ export type SessionStatusCategory =
 
 export type SessionStatusTone = "warn" | "destructive" | "brand" | "muted" | "neutral";
 
+/** 空闲、未读的时间由侧栏时间标签计算，不在全量状态聚合时格式化。 */
 export type ResolvedSessionStatus = {
   kind: SessionDisplayKind;
-  category: SessionStatusCategory;
   tone: SessionStatusTone;
   /** 数值越大越优先（用于工作区聚合与全局最高状态裁决）。 */
   priority: number;
-  /** 侧栏次行短标签（空闲/未读时为相对时间）。 */
-  label: string;
   /** 悬停 Tooltip 补充信息（如报错首行、多待办数量、持锁进程等）。 */
   detail?: string;
   /** 当前终态指纹；已读或手动消隐只作用于当次异常。 */
@@ -85,7 +82,10 @@ export type ResolvedSessionStatus = {
   canMarkDone: boolean;
   /** 空闲待审计划可通过「标为已完成」转为不执行。 */
   canDismissPlans?: boolean;
-};
+} & (
+  | { category: "idle" | "unread"; label?: never }
+  | { category: Exclude<SessionStatusCategory, "idle" | "unread">; label: string }
+);
 
 /** 活跃会话的本地实时补充（与全局 `SessionStatusSummary` 互补，兼顾单测与低延迟切换）。 */
 export type ActiveSessionSignals = {
@@ -139,7 +139,7 @@ export function swarmAlertKeyOf(swarm?: SessionSwarmStatus | null): string | und
     return `swarm:pending:${pulse?.members ?? 0}`;
   }
   if (interrupted > 0) {
-    return `swarm:interrupted:${interrupted}${swarm.paused ? ":paused" : ""}`;
+    return `swarm:interrupted:${interrupted}`;
   }
   if (swarm.paused) {
     return "swarm:paused";
@@ -156,7 +156,7 @@ function isOutcomeDismissed(
 ): boolean {
   if (!dismissed?.outcome || !outcomeKey) return false;
   if (dismissed.outcome === outcomeKey) return true;
-  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，沿用已读态避免旧提醒复现。
+  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，保留已读态避免旧提醒复现。
   if (
     !outcome?.operation_id &&
     outcomeKind &&
@@ -370,18 +370,16 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     translate = defaultTranslate,
   } = input;
 
-  const isRunning = (active && Boolean(local?.running)) || summary?.state === "running";
+  const localRunning = active && Boolean(local?.running || local?.compacting);
+  const isRunning = localRunning || summary?.state === "running";
   const swarm = resolveActiveSwarm(summary, active, local);
   const plans = resolvePendingPlans(summary, session, active, local);
 
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
   const outcomeClassified =
     !isRunning && summary?.last_outcome ? classifyOutcome(summary.last_outcome, translate) : null;
-  const outcomeAtMs = Math.max(
-    summary?.last_outcome?.finished_at_ms ?? 0,
-    summary?.updated_at_ms ?? 0,
-    session.updated_at_ms ?? 0,
-  );
+  const outcomeAtMs =
+    summary?.last_outcome?.finished_at_ms ?? summary?.updated_at_ms ?? session.updated_at_ms ?? 0;
   const outcomeDismissed = isOutcomeDismissed(
     dismissedAlerts,
     summary?.last_outcome,
@@ -644,10 +642,11 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
+    // 已订阅的运行会话以实时阶段为准，避免较迟更新的全局摘要把标题改回压缩中。
     const isCompacting =
-      summary?.activity_kind === "compacting" ||
-      summary?.active_operation_kind === "compact" ||
-      (active && Boolean(local?.compacting));
+      localRunning && local?.compacting !== undefined
+        ? local.compacting
+        : summary?.activity_kind === "compacting" || summary?.active_operation_kind === "compact";
     if (isCompacting) {
       return {
         kind: "compacting",
@@ -865,7 +864,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       category: "unread",
       tone: "brand",
       priority: 20,
-      label: relativeTime(session.updated_at_ms),
       dismissible: activeDismissible,
       hasUndismissedAlert,
       isTodo: false,
@@ -883,7 +881,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     category: "idle",
     tone: "neutral",
     priority: 0,
-    label: relativeTime(session.updated_at_ms),
     dismissible: activeDismissible,
     hasUndismissedAlert,
     isTodo: false,

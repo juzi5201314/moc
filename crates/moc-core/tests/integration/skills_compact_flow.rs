@@ -370,6 +370,7 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -381,6 +382,7 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     let steer = harness
         .client
         .call::<SessionSteer>(SteerParams {
+            target_operation_id: "stale".into(),
             session_id: session.clone(),
             input: vec![InputPart::Text {
                 text: "must not queue".into(),

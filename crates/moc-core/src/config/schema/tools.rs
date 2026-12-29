@@ -282,6 +282,7 @@ pub struct GrepConfig {
     pub context_before: usize,
     pub context_after: usize,
     pub max_file_bytes: u64,
+    pub max_single_file_bytes: u64,
     pub timeout_ms: u64,
     pub max_candidate_files: usize,
 }
@@ -297,6 +298,7 @@ impl Default for GrepConfig {
             context_before: 0,
             context_after: 0,
             max_file_bytes: 4_194_304,
+            max_single_file_bytes: 64 * 1024 * 1024,
             timeout_ms: 30_000,
             max_candidate_files: 20_000,
         }
@@ -382,11 +384,16 @@ impl Default for BrowserToolConfig {
 
 impl BrowserToolConfig {
     /// 转换为 `moc-browser` 运行时配置，持久化 Profile 位于 `$MOC_HOME/browser-profile`。
-    pub fn to_runtime_config(&self, home: &std::path::Path) -> moc_browser::BrowserConfig {
+    pub fn to_runtime_config(
+        &self,
+        home: &std::path::Path,
+        proxy: &moc_network::Route,
+    ) -> moc_browser::BrowserConfig {
         moc_browser::BrowserConfig {
             enabled: self.enabled,
             executable: self.executable.clone(),
             cdp_url: self.cdp_url.clone(),
+            proxy: proxy.clone(),
             headless: self.headless,
             profile_mode: match self.profile_mode {
                 BrowserProfileMode::Persistent => moc_browser::ProfileMode::Persistent,

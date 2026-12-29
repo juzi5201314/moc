@@ -64,6 +64,9 @@ pub(super) enum StopOrigin {
 }
 
 struct Job {
+    invocation: Option<approval::Invocation>,
+    policy_version: Option<String>,
+    denial: Option<&'static str>,
     id: String,
     command: String,
     description: Option<String>,
@@ -121,6 +124,7 @@ impl Job {
 
 /// bash 交给任务表的一条新命令。
 pub(crate) struct JobSpec {
+    pub invocation: Option<approval::Invocation>,
     pub id: String,
     pub command: String,
     pub description: Option<String>,
@@ -130,6 +134,7 @@ pub(crate) struct JobSpec {
 
 #[derive(Default)]
 pub struct JobManager {
+    hasher: std::collections::hash_map::RandomState,
     jobs: Mutex<HashMap<String, Job>>,
     changed: Notify,
     workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -142,6 +147,7 @@ pub struct JobManager {
     wake_suppressed: AtomicBool,
 }
 
+mod approval;
 mod monitor;
 mod observation;
 mod process;
@@ -558,6 +564,9 @@ mod tests {
         let log = JobLog::create(directory.path().join("job.log"), 1024).unwrap();
         let manager = JobManager::new();
         let job = Job {
+            invocation: None,
+            policy_version: None,
+            denial: None,
             id: id.into(),
             command: "cargo build".into(),
             description: None,

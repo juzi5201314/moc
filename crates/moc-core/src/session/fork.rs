@@ -24,7 +24,6 @@ const SIDECAR_COPY_DIRS: &[&str] = &[
     "widgets",
     "sketches",
     "images",
-    "uploads",
     "outputs",
     "compaction",
     "browser",
@@ -89,6 +88,7 @@ fn resolve_fork_cut(
         message,
         bash,
         agent,
+        goal,
         reminder,
         ..
     } = &entries[target]
@@ -98,7 +98,12 @@ fn resolve_fork_cut(
         ));
     };
 
-    if message.role == Role::User && bash.is_none() && agent.is_none() && reminder.is_none() {
+    if message.role == Role::User
+        && bash.is_none()
+        && agent.is_none()
+        && goal.is_none()
+        && reminder.is_none()
+    {
         return Ok((target, Some(entries[target].clone())));
     }
 
@@ -121,7 +126,7 @@ fn resolve_fork_cut(
             }
             end += 1;
         }
-        // 紧随该轮工具结果或回复落盘的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
+        // 紧随该轮工具结果或回复写入的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
         while end < entries.len()
             && matches!(
                 &entries[end],
@@ -148,10 +153,13 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
             | Entry::AgentYield { .. }
+            | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::DegradationNotice { .. }
+            | Entry::DegradationDismiss { .. }
             | Entry::WorkflowActivated { .. }
     )
 }
@@ -174,38 +182,90 @@ fn upload_path_replacements(
     pairs
 }
 
-fn rewrite_message_uploads(message: &mut moc_llm::Message, replacements: &[(String, String)]) -> bool {
-    if replacements.is_empty() {
-        return false;
-    }
-    let needs_rewrite = message.content.with_parts(|parts| {
-        parts.iter().any(|part| match part {
-            ContentPart::Text(text) => replacements.iter().any(|(old, _)| text.contains(old)),
-            _ => false,
-        })
-    });
-    if !needs_rewrite {
-        return false;
-    }
-    let updated: Vec<ContentPart> = message.content.with_parts(|parts| {
-        parts
-            .iter()
-            .map(|part| match part {
-                ContentPart::Text(text) => {
-                    let mut rewritten = text.clone();
-                    for (old, new) in replacements {
-                        if rewritten.contains(old) {
-                            rewritten = rewritten.replace(old, new);
-                        }
+/// 只认附件标签中的完整 path；正文提及目录或一段路径不是复制授权。
+fn rewrite_message_uploads(
+    message: &mut moc_llm::Message,
+    replacements: &[(String, String)],
+    files: &mut BTreeSet<std::path::PathBuf>,
+) {
+    let mut paths = Vec::new();
+    message.content.with_parts(|parts| {
+        for part in parts {
+            let ContentPart::Text(text) = part else {
+                continue;
+            };
+            for tag in text.split(moc_shared::attach::ATTACHMENT_OPEN).skip(1) {
+                let Some((header, _)) = tag.split_once('>') else {
+                    continue;
+                };
+                let Some((_, rest)) = header.split_once(" path=\"") else {
+                    continue;
+                };
+                let Some((path, _)) = rest.split_once('"') else {
+                    continue;
+                };
+                for (old, new) in replacements {
+                    let Ok(relative) = Path::new(path).strip_prefix(old) else {
+                        continue;
+                    };
+                    let mut components = relative.components();
+                    let (
+                        Some(std::path::Component::Normal(hash)),
+                        Some(std::path::Component::Normal(_)),
+                        None,
+                    ) = (components.next(), components.next(), components.next())
+                    else {
+                        continue;
+                    };
+                    if hash.len() != 64
+                        || !hash.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
+                    {
+                        continue;
                     }
-                    ContentPart::Text(rewritten)
+                    files.insert(relative.to_owned());
+                    paths.push((path.to_owned(), path.replacen(old, new, 1)));
+                    break;
                 }
-                other => other.clone(),
-            })
-            .collect()
+            }
+        }
     });
+    if paths.is_empty() {
+        return;
+    }
+    let mut updated = message.content.with_parts(|parts| parts.to_vec());
+    for part in &mut updated {
+        if let ContentPart::Text(text) = part {
+            for (old, new) in &paths {
+                *text = text.replace(old, new);
+            }
+        }
+    }
     message.content = updated.into();
-    true
+}
+
+fn copy_uploads(
+    source: &Path,
+    target: &Path,
+    files: BTreeSet<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let uploads = source.join("uploads");
+    let root = uploads.canonicalize()?;
+    if root.parent() != Some(source.canonicalize()?.as_path()) || uploads.is_symlink() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    for relative in files {
+        let src = uploads.join(&relative);
+        if src.canonicalize()? != root.join(&relative) || !src.is_file() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let dst = target.join("uploads").join(relative);
+        std::fs::create_dir_all(dst.parent().expect("内容寻址目录"))?;
+        std::fs::copy(src, dst)?;
+    }
+    Ok(())
 }
 
 /// 递归复制静态目录（使用 `std::fs::copy` 保留写隔离并在 CoW 文件系统上零拷贝），跳过符号链接。
@@ -272,7 +332,7 @@ impl SessionTable {
         }
         let source_paths = source_record.paths.clone();
 
-        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新落盘状态。
+        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新持久化状态。
         let read_from_disk = if source_record.lease.lock().is_none() {
             let file_slot = source_record.file.lock().await;
             match file_slot.as_ref() {
@@ -368,6 +428,7 @@ impl SessionTable {
         }
 
         let mut has_message = false;
+        let mut uploads = BTreeSet::new();
         for mut entry in source_entries
             .into_iter()
             .skip(1)
@@ -378,33 +439,28 @@ impl SessionTable {
             }
             if let Entry::Message { message, .. } = &mut entry {
                 has_message = true;
-                rewrite_message_uploads(message, &upload_replacements);
+                rewrite_message_uploads(message, &upload_replacements, &mut uploads);
             }
             entry.set_parent_id(prev_id);
             prev_id = entry.id().to_owned();
             new_entries.push(entry);
         }
 
-        let mut restored_uses_uploads = false;
         if let Some(Entry::Message { message, .. }) = &mut restored_user_entry {
-            restored_uses_uploads = rewrite_message_uploads(message, &upload_replacements);
+            rewrite_message_uploads(message, &upload_replacements, &mut uploads);
         }
         let restored_user = restored_user_entry
             .as_ref()
             .and_then(Entry::transcript_entry);
 
-        let dirs_to_copy: &'static [&'static str] = if has_message {
-            SIDECAR_COPY_DIRS
-        } else if restored_uses_uploads {
-            &["uploads"]
-        } else {
-            &[]
-        };
+        let dirs_to_copy: &'static [&'static str] =
+            if has_message { SIDECAR_COPY_DIRS } else { &[] };
 
-        if !dirs_to_copy.is_empty() {
+        if !dirs_to_copy.is_empty() || !uploads.is_empty() {
             let src_sidecar = source_paths.sidecar.clone();
             let dst_sidecar = fork_paths.sidecar.clone();
             let copy_res = moc_shared::task::spawn_blocking(move || {
+                copy_uploads(&src_sidecar, &dst_sidecar, uploads)?;
                 copy_sidecar_dirs(&src_sidecar, &dst_sidecar, dirs_to_copy)
             })
             .await
@@ -438,15 +494,14 @@ impl SessionTable {
         };
 
         let file = if has_message {
-            let created = match SessionFile::create_with_header(&fork_paths.transcript, &new_header)
-                .await
-            {
-                Ok(file) => file,
-                Err(error) => {
-                    cleanup_partial_fork(&fork_paths).await;
-                    return Err(error);
-                }
-            };
+            let created =
+                match SessionFile::create_with_header(&fork_paths.transcript, &new_header).await {
+                    Ok(file) => file,
+                    Err(error) => {
+                        cleanup_partial_fork(&fork_paths).await;
+                        return Err(error);
+                    }
+                };
             if let Err(error) = created.rewrite(&new_entries).await {
                 cleanup_partial_fork(&fork_paths).await;
                 return Err(error);
@@ -458,11 +513,15 @@ impl SessionTable {
 
         let info = state.session_info();
         let fork_record = Arc::new(SessionRecord {
+            permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+            permission_change: Mutex::new(()),
             state: Arc::new(Mutex::new(state)),
             prompt_lock: Arc::new(Mutex::new(())),
             skills_compacting: AtomicBool::new(false),
             title_generation: Default::default(),
             append_lock: Mutex::new(()),
+            delivery_lock: Mutex::new(()),
+            delivery_pending: AtomicBool::new(true),
             active: AtomicBool::new(true),
             pinned: AtomicBool::new(true),
             accessed: AtomicU64::new(now_ms()),
@@ -471,7 +530,7 @@ impl SessionTable {
             header: new_header,
             paths: fork_paths,
             lease: parking_lot::Mutex::new(None),
-            lease_gate: Mutex::new(()),
+            lease_gate: Default::default(),
             rewind_stash: parking_lot::Mutex::new(Vec::new()),
             orphaned_agents: parking_lot::Mutex::new(BTreeSet::new()),
         });

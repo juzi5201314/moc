@@ -64,15 +64,14 @@ pub enum Tier {
 }
 
 /// 工具执行后提示是否继续：`Continue` 照常进入下一轮，`EndTurn` 结束本轮（如提交计划后），
-/// `SuspendTurn` 表示等待的活跃子代理均已上游挂起，按未完成暂停并等待父会话 `/retry` 重放。
+/// `SuspendTurn` 保存尚未派发的调用或可接续的等待，供 `/retry` 重新核验。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolControl {
     #[default]
     Continue,
     EndTurn,
     SuspendTurn {
-        /// 阻塞 `sidekick` 已投递后挂起时附带其 agent_id，供重放时直接接续等待。
-        sidekick_agent_id: Option<String>,
+        wait: Option<crate::session::entries::ToolWait>,
     },
 }
 
@@ -90,6 +89,8 @@ pub struct ToolOutcome {
     /// 文件变更的结构化 diff。只在 `edit`/`write` 成功时给出，经
     /// `SessionUpdate::ToolFinished` 原样交给前端渲染。
     pub diff: Option<moc_protocol::methods::ToolDiff>,
+    /// 只随对应结果落盘，不投影给插件、脚本或前端。
+    pub(crate) evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 }
 
 impl ToolOutcome {
@@ -103,6 +104,7 @@ impl ToolOutcome {
             control: ToolControl::Continue,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
@@ -116,6 +118,7 @@ impl ToolOutcome {
             control: ToolControl::Continue,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
@@ -129,37 +132,70 @@ impl ToolOutcome {
             control: ToolControl::EndTurn,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
-    pub fn suspend_wait(content: impl Into<ToolOutput>) -> Self {
+    pub fn suspend_wait(
+        wait: Option<crate::session::entries::ToolWait>,
+        content: impl Into<ToolOutput>,
+    ) -> Self {
         Self {
             content: content.into(),
             is_error: true,
             structured_content: None,
             error_code: Some("E_SUSPENDED".into()),
             images: Vec::new(),
-            control: ToolControl::SuspendTurn {
-                sidekick_agent_id: None,
-            },
+            control: ToolControl::SuspendTurn { wait },
             status: Some(moc_protocol::methods::ToolStatus::Cancelled),
             diff: None,
+            evidence: None,
         }
     }
 
-    pub fn suspend_sidekick(agent_id: String, content: impl Into<ToolOutput>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: true,
-            structured_content: None,
-            error_code: Some("E_SUSPENDED".into()),
-            images: Vec::new(),
-            control: ToolControl::SuspendTurn {
-                sidekick_agent_id: Some(agent_id),
-            },
-            status: Some(moc_protocol::methods::ToolStatus::Cancelled),
-            diff: None,
+    /// 只有调度入口能证明尚未派发。已知失败（含拒绝）和成功一样都是终态。
+    pub(crate) fn recovery(
+        &self,
+        started: bool,
+        previous: Option<&crate::session::entries::ToolWait>,
+    ) -> Option<crate::session::entries::ToolRecovery> {
+        use crate::session::entries::ToolRecovery;
+        if let ToolControl::SuspendTurn { wait } = &self.control {
+            return Some(wait.clone().map_or(ToolRecovery::NotDispatched, |wait| {
+                ToolRecovery::Suspended { wait }
+            }));
         }
+        let code = self.error_code.as_deref();
+        if code == Some("E_OUTCOME_UNKNOWN") {
+            return Some(ToolRecovery::OutcomeUnknown);
+        }
+        if self.status == Some(moc_protocol::ToolStatus::Cancelled) || code == Some("E_CANCELLED") {
+            if !started && let Some(wait) = previous {
+                return Some(ToolRecovery::Suspended { wait: wait.clone() });
+            }
+            return Some(if started {
+                ToolRecovery::OutcomeUnknown
+            } else {
+                ToolRecovery::NotDispatched
+            });
+        }
+        (started && code.is_some_and(Self::uncertain_after_dispatch))
+            .then_some(ToolRecovery::OutcomeUnknown)
+    }
+
+    /// 新结果和没有结构化执行事实的旧宿主日志共用同一组中断、交付失败码。
+    fn uncertain_after_dispatch(code: &str) -> bool {
+        matches!(
+            code,
+            "E_TIMEOUT"
+                | "E_KILLED"
+                | "E_TOOL_PANIC"
+                | "E_SANDBOX_START_UNKNOWN"
+                | "E_ARTIFACT"
+                | "E_STATE_WRITE"
+                | "E_RESULT_READ"
+                | "E_SERIALIZE"
+        )
     }
 }
 
@@ -170,6 +206,7 @@ pub struct ToolError {
     pub code: &'static str,
     pub message: String,
     hint: String,
+    evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 }
 
 impl ToolError {
@@ -178,7 +215,15 @@ impl ToolError {
             code,
             message: message.into(),
             hint: String::new(),
+            evidence: None,
         }
+    }
+
+    pub(crate) fn permission_changed() -> Self {
+        Self::new(
+            "E_PERMISSION_CHANGED",
+            "Session permissions changed before execution. The operation did not run; reassess it under the current permissions.",
+        )
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -196,6 +241,7 @@ impl ToolError {
             control: ToolControl::Continue,
             status: (self.code == "E_CANCELLED").then_some(moc_protocol::ToolStatus::Cancelled),
             diff: None,
+            evidence: self.evidence,
         }
     }
 }
@@ -219,6 +265,8 @@ pub struct ToolCtx {
     /// 当前提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
     pub mode: crate::service::mode::Mode,
     pub permission: SessionPermission,
+    /// 授权依据的根权限；`permission` 还可以包含本次调用获批的临时升级。
+    pub(crate) permission_epoch: Arc<crate::session::PermissionEpoch>,
     pub allow_agents: bool,
     /// 当前是否在子代理里；决定 `yield` 是否可用。
     pub subagent: bool,
@@ -228,9 +276,15 @@ pub struct ToolCtx {
     /// 本轮提示的 goal 续跑来源标记；非续跑轮为 `None`。
     pub goal_round: Option<moc_protocol::methods::GoalRoundMeta>,
     pub nested: bool,
+    /// 仅外层调用持有：原始结果用于钩子、循环和展示，投影单独交给模型。
+    pub(crate) delivery: Option<Arc<output::Delivery>>,
     pub cancel: CancellationToken,
     pub(crate) guard: Arc<crate::service::prompt::guard::PromptGuard>,
     pub jobs: Arc<job::JobManager>,
+    /// 本次调用是否已进入实际工具实现；取消后以此区分未派发与效果未知。
+    pub(crate) execution_started: Arc<std::sync::atomic::AtomicBool>,
+    /// PTC 宿主调用在实际分派前记录恢复证据；原生工具没有此日志。
+    pub(crate) replay_dispatch: Option<Arc<ptc::Dispatch>>,
     /// 该项目的 MCP 管理器（没有配置时是空管理器）。
     pub mcp: Arc<moc_mcp::McpManager>,
     /// 该项目的 skill 索引。
@@ -243,6 +297,10 @@ pub struct ToolCtx {
     pub accepts_image: bool,
     /// 当前正在执行的外层工具调用 ID；PTC 用它关联父子调用。
     pub tool_call_id: String,
+    /// 写入该调用的 assistant 条目；不使用上游可重复的调用 ID 反查归属。
+    pub(crate) tool_owner: Option<Arc<str>>,
+    /// 接续等待只走当前授权，不再执行原派发及其插件钩子。
+    pub(crate) resume_wait: Option<crate::session::entries::ToolWait>,
     /// 本会话已加载的 skill 名。
     pub loaded_skills: Arc<parking_lot::RwLock<crate::skills::LoadedSkills>>,
     /// 当前平台的沙盒能力。
@@ -251,10 +309,17 @@ pub struct ToolCtx {
     pub(crate) sandbox_grants: Arc<parking_lot::RwLock<SandboxGrants>>,
     /// 本次工具调用新获得的授权；父代理与子代理默认不继承。
     pub(crate) call_grants: SandboxGrants,
+    /// 一次调用独有，只有该调用批准的配置写入可以换发。
+    pub(crate) approval:
+        Option<Arc<parking_lot::RwLock<Arc<crate::service::permissions::LaunchPolicy>>>>,
     /// 会话级 scratch；创建失败时为 `None`，非 full 模式会报错。
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
 impl ToolCtx {
+    pub(crate) fn started(&self) -> bool {
+        self.execution_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub(crate) fn execution_engine(&self) -> SessionEngine {
         if self.nested {
             crate::service::mode::nested_engine(self.engine)
@@ -263,11 +328,33 @@ impl ToolCtx {
         }
     }
 
-    /// 读取当前项目最新的生效配置（热感知设置变更与持久化授权，缓存失效时回退到 prompt 启动快照）。
+    pub(crate) fn launch_policy(&self) -> Option<Arc<crate::service::permissions::LaunchPolicy>> {
+        self.approval.as_ref().map(|slot| slot.read().clone())
+    }
+
+    pub(crate) fn command_shell(&self) -> Result<crate::shell::ShellChoice, ToolError> {
+        #[cfg(windows)]
+        if !self.permission.is_unsandboxed() {
+            return match self.launch_policy() {
+                Some(policy) => policy.bound_shell(),
+                None => crate::sandbox::windows::resolve(&self.config.tools.bash.shell),
+            };
+        }
+        crate::shell::resolve_configured(&self.config.tools.bash.shell)
+            .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))
+    }
     pub(crate) fn live_config(&self) -> Arc<ResolvedConfig> {
-        self.core
-            .project_config(&self.cwd)
-            .unwrap_or_else(|_| Arc::clone(&self.config))
+        self.launch_policy()
+            .map_or_else(|| self.config.clone(), |ticket| ticket.config.clone())
+    }
+
+    pub(crate) fn checked(&self) -> Result<Self, ToolError> {
+        let ticket = crate::service::permissions::LaunchPolicy::capture(self)
+            .map_err(crate::service::permissions::unavailable)?;
+        let mut checked = self.clone();
+        checked.config = ticket.config.clone();
+        checked.approval = Some(Arc::new(parking_lot::RwLock::new(ticket)));
+        Ok(checked)
     }
 
     /// 用当前会话模式、最新配置、会话授权与本次调用授权构造沙盒策略。
@@ -283,6 +370,15 @@ impl ToolCtx {
             self.sandbox_scratch.clone(),
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
+        policy.launch_policy = self.launch_policy();
+        if self
+            .sandbox_support
+            .profile(self.permission, policy.network)
+            != Default::default()
+            || self.permission == moc_protocol::SessionPermission::Landlock
+        {
+            policy.landlock_abi = self.sandbox_support.landlock_abi;
+        }
         if self.paths.compressed() {
             policy.inherit_read_denials(
                 &self.paths.transcript,
@@ -386,6 +482,8 @@ pub trait Tool: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ToolScope {
     plan_reviewer: bool,
+    evidence_reviewer: bool,
+    review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
@@ -408,6 +506,8 @@ impl ToolScope {
     pub fn top() -> Self {
         Self {
             plan_reviewer: false,
+            evidence_reviewer: false,
+            review_revision: false,
             control_agents: true,
             swarm: None,
             subagent: false,
@@ -441,6 +541,8 @@ impl ToolScope {
             swarm: state.swarm,
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER),
+            evidence_reviewer: state.evidence_reviewer,
+            review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -458,8 +560,25 @@ impl ToolScope {
         }
     }
 
+    fn permits_tool(&self, tool: &dyn Tool) -> bool {
+        match tool.origin() {
+            ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
+            ToolOrigin::Plugin if self.plan_reviewer => false,
+            _ => self.permits(tool.name()),
+        }
+    }
     pub(crate) fn permits(&self, name: &str) -> bool {
-        if self.plan_reviewer && !crate::agents::plan_review::TOOLS.contains(&name) {
+        if self.review_revision && name == "ask" {
+            return false;
+        }
+        if self.plan_reviewer
+            && !(if self.evidence_reviewer {
+                crate::agents::plan_review::EVIDENCE_TOOLS
+            } else {
+                crate::agents::plan_review::TOOLS
+            })
+            .contains(&name)
+        {
             return false;
         }
         if let Some(role) = self.swarm {
@@ -502,15 +621,70 @@ impl ToolScope {
         documentation::deferred(name) && self.permits("read") && self.permits("execute")
     }
 
+    /// 只描述固定入口；具体调用仍须经过模式、参数和执行授权检查。
+    fn route(
+        &self,
+        tool: &dyn Tool,
+        engine: SessionEngine,
+        ask_supported: bool,
+        config: &ResolvedConfig,
+    ) -> Option<catalog::Route> {
+        use catalog::Route;
+        let name = tool.name();
+        if !self.permits_tool(tool)
+            || !crate::service::mode::tool_enabled(name, tool.origin(), ask_supported, config)
+        {
+            return None;
+        }
+        let deferred = tool.origin() == ToolOrigin::Mcp || self.defers(name);
+        if !deferred && tool.declared_in(engine) {
+            return Some(Route::Direct);
+        }
+        if name == "execute"
+            || !self.permits("execute")
+            || !tool.declared_in(crate::service::mode::nested_engine(engine))
+        {
+            return None;
+        }
+        Some(if deferred {
+            Route::Discover
+        } else {
+            Route::Hosted
+        })
+    }
+
     // 角色权限由会话快照决定，不随本轮执行模式变化。
     fn write_without_read(&self) -> bool {
         !self.permits("read") && self.permits("write")
     }
 
+    fn description<'a>(&self, tool: &'a dyn Tool) -> std::borrow::Cow<'a, str> {
+        if tool.name() == "read" && (!self.permits("edit") || !self.permits("execute")) {
+            let mut text = String::from(
+                "Read files, images or directories. Use query for JSON/JSONL; page large files.",
+            );
+            if self.evidence_reviewer {
+                text.push_str(" Read supplied local:// plans, tool:// documentation and this session's artifact://outputs/ snapshots.");
+            } else if self.plan_reviewer {
+                text.push_str(" Read only workspace evidence and supplied local:// plans.");
+            } else {
+                text.push_str(" Read internal resources by URI.");
+            }
+            if self.permits("edit") {
+                text.push_str(" Complete local lines include [path#TAG] and N│text for edit.");
+            }
+            return text.into();
+        }
+        if tool.name() == "grep" && !self.permits("edit") {
+            return "Search workspace content with one regex or multiple literals. Use structuredContent.reads for exact read ranges; skip pages files, offset resumes one file.".into();
+        }
+        tool.description().into()
+    }
+
     pub(crate) fn define(&self, tool: &dyn Tool) -> ToolDef {
         let mut definition = tool.def();
-        if definition.description.is_none() {
-            definition.description = Some(tool.description().to_owned());
+        if definition.description.is_none() || matches!(tool.name(), "read" | "grep") {
+            definition.description = Some(self.description(tool).into_owned());
         }
         if tool.name() == "swarm"
             && let Some(role) = self.swarm
@@ -518,7 +692,22 @@ impl ToolScope {
             role.define(&mut definition);
         }
         if tool.name() == "bash" {
-            definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+            if self.evidence_reviewer {
+                definition.description = Some("Run a foreground evidence probe. Do not change files or services; prefer native read tools. No background jobs or interactive approvals.".into());
+                if let Some(properties) = definition.parameters["properties"].as_object_mut() {
+                    for key in [
+                        "async",
+                        "lifecycle",
+                        "sandbox_permissions",
+                        "additional_directory",
+                        "justification",
+                    ] {
+                        properties.remove(key);
+                    }
+                }
+            } else {
+                definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+            }
         }
         if tool.name() == "yield"
             && let Some(schema) = &self.yield_schema
@@ -608,16 +797,9 @@ impl ToolRegistry {
         self.builtins
             .iter()
             .chain(extra.iter())
-            .filter(|tool| scope.permits(tool.name()))
             .filter(|tool| {
-                tool.declared_in(engine)
-                    && !scope.defers(tool.name())
-                    && crate::service::mode::tool_enabled(
-                        tool.name(),
-                        tool.origin(),
-                        ask_supported,
-                        config,
-                    )
+                scope.route(tool.as_ref(), engine, ask_supported, config)
+                    == Some(catalog::Route::Direct)
             })
             .map(|tool| scope.define(tool.as_ref()))
             .collect()

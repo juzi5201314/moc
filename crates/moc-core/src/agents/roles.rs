@@ -89,7 +89,7 @@ pub(crate) fn fixed_roles_for(
 pub(crate) fn descriptions_for(
     inner: &CoreInner,
     config: &ResolvedConfig,
-    plugins: &moc_plugin::PluginHost,
+    plugins: Option<&moc_plugin::PluginHost>,
     caller_preset: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut descriptions = BTreeMap::new();
@@ -108,9 +108,9 @@ pub(crate) fn descriptions_for(
             .expect("内置 Browser 已注册");
         descriptions.insert(browser.name.clone(), browser.description.clone());
     }
-    if sidekick {
+    let Some(plugins) = plugins.filter(|_| !sidekick) else {
         return descriptions;
-    }
+    };
     for role in plugins.agent_preset_declarations().into_values() {
         if role.model != "none"
             && !matches!(

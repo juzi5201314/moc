@@ -558,15 +558,17 @@ pub(crate) fn refresh_history_document(
         // 镜像只承载数据，不继承执行位；创建时就不得比源文件更可见。
         fs::Permissions::from_mode(permissions.mode() & 0o666)
     };
+    // 同一私有目录的发布、淘汰与关闭互斥，不能把不同代的正文和 stamp 拼在一起。
+    let mut cache = paths.history_cache().ensure()?;
     let before = snapshot_stamp(source)?;
     if mirror.exists()
         && let Ok(stamp) = fs::read_to_string(&stamp_path)
         && stamp == before
     {
         fs::set_permissions(mirror, permissions)?;
+        cache.touch(mirror, fs::metadata(mirror)?.len())?;
         return Ok(true);
     }
-    paths.ensure_history_cache()?;
     let temp = mirror.with_extension(format!("jsonl.{}.tmp", crate::ids::entry_id()));
     let result = (|| -> Result<(), CoreError> {
         let mut options = OpenOptions::new();
@@ -578,10 +580,13 @@ pub(crate) fn refresh_history_document(
         }
         let out = options.open(&temp)?;
         out.set_permissions(permissions)?;
-        let mut out = BufWriter::with_capacity(READ_BUFFER, out);
+        let limited = super::history_cache::view_writer(mirror, out);
+        let mut out = BufWriter::with_capacity(READ_BUFFER, limited);
         render(&mut out)?;
         out.flush()?;
-        out.get_ref().sync_all()?;
+        let file = &out.get_ref().inner;
+        file.sync_all()?;
+        cache.touch(mirror, file.metadata()?.len())?;
         drop(out);
         fs::rename(&temp, mirror)?;
         let after = snapshot_stamp(source)?;
@@ -807,6 +812,37 @@ mod tests {
         drop(second);
         assert!(!second_mirror.exists());
         assert!(source.exists(), "缓存清理不能删除压缩源");
+    }
+
+    #[test]
+    fn history_views_reap_crash_remnants_and_bound_filtered_projections() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = SessionPaths::new(root.path().join("a.jsonl.zst"), root.path().join("ses_a"));
+        fs::write(&paths.transcript, frame("{}\n")).unwrap();
+        let stale = paths
+            .sidecar
+            .join("history")
+            .join(format!("view-{}", uuid::Uuid::now_v7().simple()));
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join(".owner"), b"").unwrap();
+        fs::write(stale.join("transcript.jsonl"), b"abandoned").unwrap();
+        let other = paths.sidecar.join("history/view-other");
+        fs::create_dir_all(&other).unwrap();
+        refresh_history_view(&paths).unwrap();
+        assert!(!stale.exists());
+        assert!(other.exists());
+        let projection = |i| paths.history_cache_dir().join(format!("view-entry-{i}.md"));
+        for i in 0..=super::super::history_cache::MAX_FILTERS {
+            refresh_history_document(&paths, &projection(i), |out| {
+                out.write_all(b"view")?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(!projection(0).exists());
+        assert!(!projection(0).with_extension("stamp").exists());
+        assert!(projection(1).exists());
+        assert!(history_view_path(&paths).is_file());
     }
 
     #[test]

@@ -956,7 +956,8 @@ fn probe_version_sync(path: &Path, origin: BrowserOrigin) -> Option<String> {
         }
         return None;
     }
-    let mut child = std::process::Command::new(path)
+    let mut child = moc_env_types::ChildKind::Browser
+        .command(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

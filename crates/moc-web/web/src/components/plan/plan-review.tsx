@@ -3,16 +3,19 @@
 // 批注与整体意见暂存在 `usePlanReview` store 中，切换检查面板标签不丢进度；
 // 提交修订时一次交给 core（`session/plan_revise`），由模型据此产出下一版计划。
 
-import { Loader2Icon, MessageSquarePlusIcon } from "lucide-react";
+import { Loader2Icon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { FadePresence, useDelayedFlag, useFrozenValue } from "@/components/common/motion";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import { MarkdownReader, useReadingArea } from "@/components/common/markdown-reader";
+import { ReadingSelection } from "@/components/common/markdown-selection";
+import { useDelayedFlag } from "@/components/common/motion";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
 import {
   InlineAnnotationCard,
   InlineAnnotationEditor,
 } from "@/components/plan/plan-annotation-thread";
-import { PlanAudit, reviewRunning } from "@/components/plan/plan-audit";
+import { PlanAudit } from "@/components/plan/plan-audit";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import {
   InlineFeedback,
@@ -20,24 +23,23 @@ import {
   PlanReviewHeader,
   type PlanViewTab,
 } from "@/components/plan/plan-review-bars";
+import { reviewRunning } from "@/components/plan/plan-review-status";
 import { PlanSourceView } from "@/components/plan/plan-source";
-import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import {
-  formatLineRange,
   hasLeadingMatchingTitle,
   type PlanLineRange,
-  type PlanSelectionInfo,
   planVersionChain,
-  selectionDetails,
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
+import { randomId } from "@/lib/random-id";
 import { rpc } from "@/protocol/client";
 import type {
   PlanAction,
   PlanAnnotation,
   PlanInfo,
+  PlanReviewAction,
   SessionEngine,
   SessionPlanDiffResult,
   SessionPlanReviseResult,
@@ -47,6 +49,7 @@ import { sendPrompt } from "@/store/actions";
 import { openFile } from "@/store/files";
 import { selectPlanDraft, usePlanReview } from "@/store/plan-review";
 import { useTranscript } from "@/store/transcript";
+import { needsAttention, useReviewDetails } from "./review-evidence";
 
 type Props = {
   sessionId: string;
@@ -60,6 +63,7 @@ type Props = {
     action: PlanAction,
     executionEngine?: SessionEngine,
     executionModel?: string,
+    acceptRisk?: PlanReviewAction,
   ) => void;
   /** 切换到同会话版本链里的另一版计划。 */
   onSelectVersion?: (target: PlanInfo) => void;
@@ -116,7 +120,18 @@ export function PlanReview({
   const chain = useMemo(() => planVersionChain(plans, plan), [plans, plan]);
   const hasPrev = Boolean(plan.previous_plan_id);
 
-  const [tab, setTab] = useState<PlanViewTab>(() => (reviewing ? "review" : defaultViewTab(plan)));
+  const attention = needsAttention(latest);
+  const [tab, setTab] = useState<PlanViewTab>(() =>
+    reviewing || attention ? "review" : defaultViewTab(plan),
+  );
+  const details = useReviewDetails(
+    sessionId,
+    plan,
+    latest,
+    tab === "review" || !!attention,
+    actionError,
+  );
+  const risk = details.history.find((r) => r.action);
   const [comparison, setComparison] = useState("");
   const defaultBase =
     latest?.base_plan_id !== plan.plan_id && latest?.plan_id === plan.plan_id
@@ -129,7 +144,6 @@ export function PlanReview({
   const [diffError, setDiffError] = useState<string | null>(null);
   const showDiffSpinner = useDelayedFlag(diffLoading, 150);
 
-  const [selection, setSelection] = useState<PlanSelectionInfo | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -144,6 +158,8 @@ export function PlanReview({
 
   const scrollHostRef = useRef<HTMLDivElement | null>(null);
   const markdownHostRef = useRef<HTMLDivElement | null>(null);
+  const readingArea = useReadingArea(scrollHostRef);
+  const readingKey = `${sessionId}:${plan.plan_id}:${plan.version}`;
   const overallRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
 
@@ -159,15 +175,14 @@ export function PlanReview({
   useEffect(() => {
     if (lastPlanId.current === plan.plan_id) return;
     lastPlanId.current = plan.plan_id;
-    setTab(reviewing ? "review" : defaultViewTab(plan));
+    setTab(reviewing || attention ? "review" : defaultViewTab(plan));
     setComparison("");
-    setSelection(null);
     setEditorError(null);
     setSubmitError(null);
     setNotice(null);
     setNotesDrawerOpen(false);
     setShowSubmitted(plan.status !== "submitted" && (plan.annotations?.length ?? 0) > 0);
-  }, [plan, reviewing]);
+  }, [plan, reviewing, attention]);
 
   const jumpToLine = useCallback((targetLine: number) => {
     setTab("source");
@@ -181,10 +196,9 @@ export function PlanReview({
     if (line && lineNonce) jumpToLine(line);
   }, [line, lineNonce, jumpToLine]);
 
-  // 计划离开待审态后自动关掉未保存的草稿编辑器与选区浮条。
+  // 计划离开待审态后自动关掉未保存的草稿编辑器。
   useEffect(() => {
     if (annotatable) return;
-    setSelection(null);
     if (editor) usePlanReview.getState().closeEditor(sessionId, plan.plan_id);
   }, [annotatable, editor, sessionId, plan.plan_id]);
 
@@ -218,38 +232,6 @@ export function PlanReview({
     };
   }, [sessionId, plan.plan_id, plan.previous_plan_id, base?.plan_id]);
 
-  // 监听文档选区：在正文内拖选或键盘选区时浮出定位气泡；选区塌陷或移出容器时立刻清除。
-  useEffect(() => {
-    if (!annotatable || tab !== "plan") {
-      setSelection(null);
-      return;
-    }
-    const syncSelection = () => {
-      const details = selectionDetails(
-        window.getSelection(),
-        markdownHostRef.current,
-        scrollHostRef.current,
-      );
-      setSelection(details);
-    };
-    const onSelectionChange = () => {
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) setSelection(null);
-    };
-    document.addEventListener("selectionchange", onSelectionChange);
-    window.addEventListener("mouseup", syncSelection);
-    document.addEventListener("keyup", syncSelection);
-    return () => {
-      document.removeEventListener("selectionchange", onSelectionChange);
-      window.removeEventListener("mouseup", syncSelection);
-      document.removeEventListener("keyup", syncSelection);
-    };
-  }, [annotatable, tab]);
-
-  useEffect(() => {
-    if (tab !== "plan") setSelection(null);
-  }, [tab]);
-
   useEffect(
     () => () => {
       if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -266,7 +248,7 @@ export function PlanReview({
     const active = selectPlanDraft(usePlanReview.getState(), sessionId, plan.plan_id).editor;
     if (!active || active.body.trim().length === 0) return;
     const saved: PlanAnnotation = {
-      id: active.id ?? crypto.randomUUID(),
+      id: active.id ?? randomId(),
       start_line: active.startLine,
       end_line: active.endLine,
       quote: active.quote.slice(0, 4096),
@@ -288,7 +270,6 @@ export function PlanReview({
         body: "",
       });
       setEditorError(null);
-      setSelection(null);
       window.getSelection()?.removeAllRanges();
     },
     [annotatable, flushActiveEditorIfNonEmpty, lines, sessionId, plan.plan_id],
@@ -307,7 +288,6 @@ export function PlanReview({
         body: draft.body,
       });
       setEditorError(null);
-      setSelection(null);
     },
     [annotatable, flushActiveEditorIfNonEmpty, sessionId, plan.plan_id],
   );
@@ -321,7 +301,7 @@ export function PlanReview({
       return;
     }
     const annotation: PlanAnnotation = {
-      id: active.id ?? crypto.randomUUID(),
+      id: active.id ?? randomId(),
       start_line: active.startLine,
       end_line: active.endLine,
       quote: active.quote.slice(0, 4096),
@@ -361,23 +341,32 @@ export function PlanReview({
     setEditorUnmounted(Boolean(editor && !host.querySelector('[data-plan-inline-slot="editor"]')));
   }, [tab, plan.markdown, drafts, submitted, editor, showSubmitted]);
 
-  const jumpToAnnotation = useCallback((annotation: PlanAnnotation) => {
-    setTab("plan");
-    setNotesDrawerOpen(false);
-    setHighlightedId(annotation.id);
-    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = window.setTimeout(() => setHighlightedId(null), 1400);
-    requestAnimationFrame(() => {
-      const host = scrollHostRef.current;
-      if (!host) return;
-      const target =
-        host.querySelector<HTMLElement>(`[data-annotation-id="${CSS.escape(annotation.id)}"]`) ??
-        host.querySelector<HTMLElement>(`[data-line-start="${annotation.start_line}"]`);
-      if (target && typeof target.scrollIntoView === "function") {
-        target.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
-    });
-  }, []);
+  const jumpToAnnotation = useCallback(
+    (annotation: PlanAnnotation) => {
+      setTab("plan");
+      setNotesDrawerOpen(false);
+      setHighlightedId(annotation.id);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => setHighlightedId(null), 1400);
+      requestAnimationFrame(() => {
+        const host = scrollHostRef.current;
+        if (!host) return;
+        const target =
+          host.querySelector<HTMLElement>(`[data-annotation-id="${CSS.escape(annotation.id)}"]`) ??
+          host.querySelector<HTMLElement>(`[data-line-start="${annotation.start_line}"]`);
+        if (!target) return;
+        readingArea.reveal(target);
+        target.scrollIntoView?.({
+          block: "center",
+          behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+            ? "instant"
+            : "smooth",
+          container: "nearest",
+        } as ScrollIntoViewOptions);
+      });
+    },
+    [readingArea],
+  );
 
   const renderInlineForAnchor = useCallback(
     (matches: (endLine: number) => boolean) => {
@@ -499,7 +488,7 @@ export function PlanReview({
     const finalAnnotations: PlanAnnotation[] =
       editor && editor.body.trim().length > 0
         ? effectiveAnnotations.map((item) =>
-            item.id === "pending-editor" ? { ...item, id: crypto.randomUUID() } : item,
+            item.id === "pending-editor" ? { ...item, id: randomId() } : item,
           )
         : drafts;
 
@@ -546,20 +535,6 @@ export function PlanReview({
     ? submitted.filter((item) => unmountedIds.includes(item.id))
     : EMPTY_ANNOTATIONS;
 
-  // 选区浮动气泡位置（相对滚动容器内容坐标，零文档流占位，不引发正文跳动）。
-  const bubbleVisible = Boolean(selection && annotatable && tab === "plan");
-  const bubbleStyle = useMemo(() => {
-    if (!selection) return undefined;
-    const hostWidth = scrollHostRef.current?.clientWidth ?? 560;
-    const placeBelow = selection.rect.top < 44;
-    const top = placeBelow ? selection.rect.bottom + 8 : selection.rect.top - 38;
-    const center = selection.rect.left + selection.rect.width / 2;
-    const left = Math.max(12, Math.min(center - 72, Math.max(12, hostWidth - 168)));
-    return { top, left };
-  }, [selection]);
-  const frozenSelection = useFrozenValue(selection);
-  const frozenBubbleStyle = useFrozenValue(bubbleStyle);
-
   const showFooter =
     annotatable || plan.status === "rejected" || plan.status === "revised" || Boolean(actionError);
 
@@ -569,6 +544,7 @@ export function PlanReview({
         plan={plan}
         chain={chain}
         tab={tab}
+        outline={tab === "plan" && <MarkdownOutline key={readingKey} area={readingArea} />}
         hasPrev={hasPrev}
         diffStatsTotal={diffTotalStats}
         hasDiffHunks={diffFilesWithHunks.length > 0}
@@ -587,6 +563,7 @@ export function PlanReview({
             sessionId={sessionId}
             plan={plan}
             latest={latest}
+            details={details}
             disabled={running || busy || submitting}
             readOnly={readOnly}
             hasDrafts={pendingCount > 0 || Boolean(editor)}
@@ -681,14 +658,16 @@ export function PlanReview({
               <h1 className="mb-4 text-heading font-semibold text-foreground">{plan.title}</h1>
             )}
             <div ref={markdownHostRef}>
-              <PlanMarkdown
-                sessionId={sessionId}
-                markdown={plan.markdown}
-                draftAnnotations={drafts}
-                submittedAnnotations={showSubmitted ? submitted : EMPTY_ANNOTATIONS}
-                onAnnotate={annotatable ? (range) => openNewEditor(range) : undefined}
-                renderBlockFooter={renderBlockFooter}
-              />
+              <MarkdownReader key={readingKey} area={readingArea}>
+                <PlanMarkdown
+                  sessionId={sessionId}
+                  markdown={plan.markdown}
+                  draftAnnotations={drafts}
+                  submittedAnnotations={showSubmitted ? submitted : EMPTY_ANNOTATIONS}
+                  onAnnotate={annotatable ? (range) => openNewEditor(range) : undefined}
+                  renderBlockFooter={renderBlockFooter}
+                />
+              </MarkdownReader>
             </div>
 
             {/* 文末补渲染：落在空行/分隔线等无块宿主上的批注或编辑器 */}
@@ -736,38 +715,14 @@ export function PlanReview({
           </div>
         )}
 
-        {/* 绝对定位的选区浮动气泡：不占文档流，彻底消除选区出现/消失时的正文跳动。 */}
-        {frozenBubbleStyle && (
-          <div style={frozenBubbleStyle} className="pointer-events-none absolute z-20">
-            <FadePresence
-              show={bubbleVisible}
-              scale={0.96}
-              y={4}
-              duration={0.14}
-              exitDuration={0.11}
-            >
-              {frozenSelection && (
-                <div className="pointer-events-auto flex items-center gap-1 rounded-[10px] bg-popover/95 p-1 whitespace-nowrap shadow-[var(--elevation-popover)] backdrop-blur-md">
-                  <span className="px-1.5 font-mono text-2xs tabular-nums text-text-tertiary">
-                    {formatLineRange(
-                      frozenSelection.range.startLine,
-                      frozenSelection.range.endLine,
-                    )}
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    className="text-foreground"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => openNewEditor(frozenSelection.range, frozenSelection.quote)}
-                  >
-                    <MessageSquarePlusIcon />
-                    {t("pr.annotate")}
-                  </Button>
-                </div>
-              )}
-            </FadePresence>
-          </div>
+        {tab === "plan" && (
+          <ReadingSelection
+            key={readingKey}
+            area={readingArea}
+            sessionId={sessionId}
+            plan
+            onAnnotate={annotatable ? openNewEditor : undefined}
+          />
         )}
       </div>
 
@@ -775,6 +730,11 @@ export function PlanReview({
         <PlanReviewFooter
           plan={plan}
           annotatable={annotatable}
+          risk={risk}
+          riskLoading={Boolean(
+            attention &&
+              (details.loading || details.error || (latest?.phase === "needs_input" && !risk)),
+          )}
           drafts={drafts}
           submittedCount={submitted.length}
           pendingCount={pendingCount}
@@ -807,10 +767,12 @@ export function PlanReview({
             usePlanReview.getState().setOverallOpen(sessionId, plan.plan_id, open)
           }
           onSubmitRevision={() => void submitRevision()}
-          onAction={(action, engine, model) =>
-            engine !== undefined || model !== undefined
-              ? onAction(plan, action, engine, model)
-              : onAction(plan, action)
+          onAction={(action, engine, model, acceptRisk) =>
+            acceptRisk
+              ? onAction(plan, action, engine, model, acceptRisk)
+              : engine !== undefined || model !== undefined
+                ? onAction(plan, action, engine, model)
+                : onAction(plan, action)
           }
           onToggleSubmitted={() => setShowSubmitted((value) => !value)}
         />

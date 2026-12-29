@@ -147,18 +147,23 @@ describe("resolveSessionStatus", () => {
       },
     );
 
-    // 重启后冷扫描回放同类失败（无 operation_id、时间戳未超过已读时刻）不复现；新时间戳重新显现
+    // 重启后冷扫描回放同类失败（无 operation_id、时间戳未超过已读时刻）不复现，
+    // 即使后续标题/模型变更推进了 session.updated_at_ms 也不应误判为新失败；新终态时间戳才重新显现。
     expect(
       resolve(
         {
           state: "idle",
+          updated_at_ms: 9999,
           last_outcome: {
             phase: "failed",
             finish_reason: { Other: "error" },
             finished_at_ms: 120,
           },
         },
-        { dismissedAlerts: failedResolved.dismissible },
+        {
+          session: { updated_at_ms: 9999 },
+          dismissedAlerts: failedResolved.dismissible,
+        },
       ),
     ).toMatchObject({ kind: "idle", category: "idle" });
     expect(
@@ -426,13 +431,37 @@ describe("resolveSessionStatus", () => {
     expect(stacked.kind).toBe("waiting_plan");
     expect(stacked.dismissible).toMatchObject({
       plan: "plan:1",
-      swarm: "swarm:interrupted:1:paused",
+      swarm: "swarm:interrupted:1",
       outcomeKind: "suspended",
     });
     expect(resolve(stackedSummary, { dismissedAlerts: stacked.dismissible })).toMatchObject({
       kind: "idle",
       category: "idle",
     });
+
+    // 运行期已读 1 名中断工蜂（paused=false），重启后转为 paused=true 不得因指纹漂移复现
+    const liveInterrupted = resolve({
+      state: "idle",
+      swarm: {
+        phase: "running",
+        paused: false,
+        pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+      },
+    });
+    expect(liveInterrupted.dismissible?.swarm).toBe("swarm:interrupted:1");
+    expect(
+      resolve(
+        {
+          state: "idle",
+          swarm: {
+            phase: "running",
+            paused: true,
+            pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+          },
+        },
+        { dismissedAlerts: liveInterrupted.dismissible },
+      ),
+    ).toMatchObject({ kind: "idle", category: "idle" });
 
     // 已完成且无活动成员时回退为空闲
     expect(

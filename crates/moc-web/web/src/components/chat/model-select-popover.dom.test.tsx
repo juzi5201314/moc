@@ -90,6 +90,7 @@ afterEach(() => {
 
 it("最近使用置顶；详情卡是独立浮层，不在列表弹层里留下遮挡区", async () => {
   state.recent = ["provider/first:high"];
+  state.models[0].thinking_levels = ["low", "high"];
   const view = render(<ModelPicker sessionId="mobile-picker" />);
   expect((await view.findAllByRole("option"))[0].textContent).toContain("high");
   await waitFor(() => expect(view.getAllByRole("dialog", { hidden: true })).toHaveLength(2));
@@ -106,6 +107,7 @@ it("Fusion 对照两侧能力与单价，失效组合不能直接应用", async 
       id: "provider/first",
       display_name: "First",
       context_window: 128000,
+      thinking_levels: ["high", "off"],
       pricing: { input: 2, output: 10 },
       fast_mode: true,
     },
@@ -124,10 +126,18 @@ it("Fusion 对照两侧能力与单价，失效组合不能直接应用", async 
   expect(detail.getByText(/in \$0.2 · out \$1/)).toBeTruthy();
   expect(detail.getByRole("switch", { name: "Lead Fast Mode" })).toBeTruthy();
   expect(detail.getByRole("combobox", { name: "Sidekick" }).textContent).toContain("second:8b");
-  state.models = state.models.slice(0, 1);
+  const apply = detail.getByRole("button", { name: "Apply" });
+  // 将 Sidekick 改为 off，使草稿有别于当前组合，再校验 Lead 的可用等级。
+  fireEvent.keyDown(detail.getByRole("combobox", { name: "Sidekick Effort" }), { key: "Enter" });
+  fireEvent.click(await view.findByRole("option", { name: "off" }));
+  expect(apply.hasAttribute("disabled")).toBe(false);
+  state.models = [{ ...state.models[0], thinking_levels: ["high"] }, state.models[1]];
+  view.rerender(<ModelPicker sessionId="mobile-picker" />);
+  expect(apply.hasAttribute("disabled")).toBe(true);
+  state.models = [{ ...state.models[0], thinking_levels: ["high", "off"] }];
   view.rerender(<ModelPicker sessionId="mobile-picker" />);
   expect(detail.getByText(/思考等级不可用/)).toBeTruthy();
-  expect(detail.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
+  expect(apply.hasAttribute("disabled")).toBe(true);
 });
 it("空模型列表仍显示搜索和模型管理入口", () => {
   state.models = [];
@@ -170,9 +180,22 @@ it("RoleModelPicker 支持角色特殊项、隐藏 Fusion 且 preferOff 选中�
   const options = view.getAllByRole("option");
   expect(options[0].textContent).toContain("沿用主模型");
   expect(options[1].textContent).toContain("本地规则");
-  // 最近使用条目去掉了会话的 :high 后缀，点选后写回裸模型 ID（默认关闭思考）。
+  // 最近使用条目去掉会话的 :high 后缀，按标题模型的默认等级生成。
   fireEvent.click(options[2]);
   expect(onChange).toHaveBeenCalledWith("provider/first");
+});
+
+it("标题角色只在模型支持时默认选择 off", () => {
+  const props = { selector: "provider/first", preferOff: true, onPick: vi.fn(), onClose: vi.fn() };
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["high", "low"] },
+  ];
+  const view = render(<PickerPanel {...props} />);
+  const effort = () => view.getByRole("combobox", { name: "Effort" });
+  expect(effort().textContent).toBe("high");
+  state.models = [{ ...state.models[0], thinking_levels: ["high", "off"] }];
+  view.rerender(<PickerPanel {...props} />);
+  expect(effort().textContent).toBe("off");
 });
 
 it("RoleModelPicker 已配置 low 时在 Recent 中保留 low，点选不会覆盖回 off", () => {

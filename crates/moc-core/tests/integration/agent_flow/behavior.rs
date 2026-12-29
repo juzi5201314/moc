@@ -100,7 +100,9 @@ async fn rewind_stays_in_place_and_keeps_plain_session_shape() {
 async fn focused_child_session_keeps_subagent_contract_for_user_prompts() {
     let upstream = MockServer::builder().start().await;
     mount_router(&upstream, |body| {
-        if body.to_string().contains("CHILD_TASK") {
+        if body.to_string().contains("用户直接跟进") {
+            yield_call("followup", "SECOND_REPORT")
+        } else if body.to_string().contains("CHILD_TASK") {
             yield_call("call_yield", "CHILD_REPORT")
         } else {
             text_response("OK")
@@ -112,8 +114,39 @@ async fn focused_child_session_keeps_subagent_contract_for_user_prompts() {
     let child_id = spawn_child(&harness, &parent_id, "CHILD_TASK").await;
     wait_children(&harness, &parent_id, None, Some(5)).await;
 
+    let mut events = harness.events.subscribe();
     harness.prompt(&child_id, "用户直接跟进").await;
     let requests = upstream.received_requests().await.expect("上游请求");
+    let reports: Vec<_> = harness
+        .load(&parent_id)
+        .await
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .agent_result
+                .as_ref()
+                .is_some_and(|meta| meta.agent_id == child_id)
+        })
+        .map(|entry| entry.message.text())
+        .collect();
+    assert_eq!(
+        reports,
+        ["CHILD_REPORT", "SECOND_REPORT"],
+        "父会话每轮只收到最终交付"
+    );
+    assert_eq!(requests.len(), 2, "不能拒绝 yield 后重复请求或唤醒父模型");
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let moc_protocol::SessionUpdate::AgentStatusChanged {
+            agent_id, status, ..
+        } = event
+            && agent_id == child_id
+        {
+            statuses.push(status);
+        }
+    }
+    assert_eq!(statuses, [AgentStatus::Running, AgentStatus::Completed]);
     let body: Value =
         serde_json::from_slice(&requests.last().expect("最后一次请求").body).expect("请求 JSON");
     let system = body["messages"][0]["content"].as_str().expect("系统提示");
@@ -130,6 +163,62 @@ async fn focused_child_session_keeps_subagent_contract_for_user_prompts() {
     harness.close().await;
 }
 
+#[tokio::test]
+async fn focused_ask_delivers_text_without_yield_then_restores_default() {
+    let upstream = MockServer::builder().start().await;
+    mount_router(&upstream, |body| {
+        if body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Answer in plain text")
+        {
+            text_response("READ_ONLY_REPORT")
+        } else {
+            yield_call("normal", "NORMAL_REPORT")
+        }
+    })
+    .await;
+    let h = harness(&upstream).await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    let child = spawn_child(&h, &parent, "INITIAL").await;
+    wait_children(&h, &parent, None, Some(5)).await;
+    let answer = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: child.clone(),
+            mode: Some(moc_protocol::PromptMode::Ask),
+            input: vec![InputPart::Text {
+                text: "PRIVATE_QUESTION".into(),
+            }],
+            enter_plan: false,
+            enter_goal: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: Some(2),
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer.message.text(), "READ_ONLY_REPORT");
+    h.prompt(&child, "NEW_TASK").await;
+    let parent_entries = h.load(&parent).await.entries;
+    assert!(
+        parent_entries
+            .iter()
+            .all(|e| !e.message.text().contains("PRIVATE_QUESTION"))
+    );
+    let reports: Vec<_> = parent_entries
+        .iter()
+        .filter(|e| e.agent_result.is_some())
+        .map(|e| e.message.text())
+        .collect();
+    assert_eq!(
+        reports,
+        ["NORMAL_REPORT", "READ_ONLY_REPORT", "NORMAL_REPORT"]
+    );
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+    h.close().await;
+}
 /// 压缩摘要请求复用子代理的固定角色系统前缀，避免缓存前缀分叉。
 #[tokio::test]
 async fn subagent_compaction_reuses_the_subagent_system_prefix() {

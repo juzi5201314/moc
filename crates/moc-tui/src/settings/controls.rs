@@ -110,11 +110,6 @@ impl Entry {
                     "{}",
                     t!("llm.err.persistent_protocol")
                 );
-                anyhow::ensure!(
-                    level != moc_shared::ThinkingLevel::Off,
-                    "{}",
-                    t!("tui.ctrl.off_always")
-                );
                 Ok(level.as_str().to_owned())
             }
         }
@@ -142,15 +137,6 @@ pub struct RecordSpec {
     /// 填了任何一项时必须一起填写的键。
     pub required: &'static [&'static str],
 }
-
-/// 内置思考等级与说明；与 core 未配置 `thinking_levels` 时的默认集合一致。
-const LEVELS: [(&str, &str); 5] = [
-    ("low", "tui.level.low"),
-    ("medium", "tui.level.medium"),
-    ("high", "tui.level.high"),
-    ("xhigh", "tui.level.xhigh"),
-    ("max", "tui.level.max"),
-];
 
 /// `(值, 说明)` 表；说明列存 locale 键，构造时翻译。
 fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -191,17 +177,18 @@ pub fn control(field: &ConfigField) -> Control {
     let compat = path.iter().any(|part| part == "compat");
     let server = path.len() == 4 && path[0] == "mcp" && path[1] == "servers";
     match key {
-        "thinking_levels" if model => Control::List(ListSpec {
-            presets: pairs(&LEVELS),
-            custom: Some(Entry::Level),
-            ordered: true,
-            empty: Empty::Default(
-                LEVELS
+        "thinking_levels" if model => {
+            let levels = crate::modal::default_levels();
+            Control::List(ListSpec {
+                presets: levels
                     .iter()
-                    .map(|(level, _)| (*level).to_owned())
+                    .map(|level| (level.clone(), level.clone()))
                     .collect(),
-            ),
-        }),
+                custom: Some(Entry::Level),
+                ordered: true,
+                empty: Empty::Default(levels),
+            })
+        }
         "input" if model => Control::List(ListSpec {
             presets: pairs(&[
                 ("text", "tui.ctrl.input_text"),
@@ -350,6 +337,12 @@ pub fn control(field: &ConfigField) -> Control {
                             .iter()
                             .map(|option| Pick::set(json!(option.value), option.label.clone())),
                     )
+                    .chain(
+                        (path.first().is_some_and(|root| root == "network")).then(|| Pick {
+                            label: t!("core.config.opt.network.fixed").into_owned(),
+                            action: PickAction::Custom,
+                        }),
+                    )
                     .collect(),
             ),
             FieldKind::Strings => Control::List(ListSpec {
@@ -458,7 +451,9 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    if level != "persistent" && !spec.keys.iter().any(|(key, _)| key == level) {
+                    if !matches!(level, "persistent" | "off")
+                        && !spec.keys.iter().any(|(key, _)| key == level)
+                    {
                         spec.keys
                             .push((level.to_owned(), t!("tui.ctrl.custom_level").into_owned()));
                     }

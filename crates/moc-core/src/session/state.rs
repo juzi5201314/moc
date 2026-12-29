@@ -14,7 +14,7 @@ use super::entries::Entry;
 use super::entries::PtcStateChange;
 use super::entries::UserInput;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -189,6 +189,8 @@ pub(crate) struct SessionMetadata {
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub yield_schema: Option<Arc<serde_json::Value>>,
+    pub evidence_reviewer: bool,
+    pub review_revision: bool,
     pub swarm: Option<crate::swarm::Role>,
 }
 
@@ -236,6 +238,10 @@ pub struct SessionState {
     pub session: SessionInfo,
     /// 最新标题变更的日志条目 ID，从历史回放重建。
     pub(super) title_entry_id: Option<String>,
+    pub(crate) title_provisional: bool,
+    pub(crate) title_automatic: bool,
+    /// 只统计用户主动发起的请求，回放与回退时随日志重建。
+    pub(crate) manual_turns: usize,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
@@ -277,6 +283,11 @@ pub struct SessionState {
     plan_execution: Option<(usize, usize)>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
+    /// 与 child_calls 同下标：(所属 assistant 的 transcript 位置，子结果日志位置)。
+    /// 取消后接续可原位更新展示，但证据要指向实际提交的结果。
+    child_owners: Arc<Vec<(Option<usize>, usize)>>,
+    /// 仅索引当前 assistant 的取消回执。恢复时更新展示位置，原始审计日志仍逐条保留。
+    cancelled_children: HashMap<String, usize>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
     pub ptc_state_bytes: usize,
     pub summary: Option<(String, String)>,
@@ -297,6 +308,8 @@ pub struct SessionState {
     pub(crate) synthetic_rev: u64,
     pub(crate) reset_start: usize,
     pub(crate) reasoning_start: usize,
+    /// 此索引之前的图片和音视频不再进入模型上下文。
+    pub(crate) media_start: usize,
     pub(crate) compact_end: usize,
     /// 继承摘要的局部裁剪不能移动原始请求的查找终点，否则新用户消息会挤掉旧摘要的依据。
     pub(crate) summary_end: usize,
@@ -327,14 +340,21 @@ pub struct SessionState {
     pub goal_rounds_started: u32,
     /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新轮开始时清零。
     pub last_finish_reason: Option<FinishReason>,
+    /// 写入 `last_finish_reason` 对应日志条目的时间戳，避免后续元数据变更导致重启终态时间漂移。
+    pub last_finish_at_ms: Option<u64>,
     /// 最近一次已持久化的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
     pub last_yield: Option<PersistedYield>,
+    pub(crate) delivery: super::delivery::DeliveryState,
     /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
     pub pending_sidekick: Option<String>,
     /// 当前交接的持久状态与最新证据投影。模型切换不会丢弃它。
     pub(crate) fusion_handoff: Option<super::entries::FusionHandoffRecord>,
     /// 最近一次已持久化的挂起/休眠记录；新一轮输入或重置时清零。
     pub last_suspend: Option<PersistedSuspend>,
+    /// 已投影进 transcript 的疑似降智提醒波次（`wave_id` → transcript 下标），供同波原地更新与 Dismiss。
+    pub(crate) degradation_waves: HashMap<String, usize>,
+    /// 用户已点击 Dismiss 静音的降智波次集合（随会话持久化）。
+    pub(crate) dismissed_degradation_waves: HashSet<String>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
     pub(super) pending_agent_result_notices: Vec<SessionNotice>,
     /// 冷回放进行中：暂以字节长度估算历史 token，待 `finalize_replay` 仅对可见上下文执行一次精确分词。
@@ -342,12 +362,7 @@ pub struct SessionState {
     pub last_entry_id: String,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReviewTurn {
-    pub draft: Option<PlanInfo>,
-    pub response: Option<String>,
-    pub impossible: Option<moc_protocol::PlanImpossibility>,
-}
+use super::entries::ReviewTurn;
 
 impl SessionState {
     pub(crate) fn count_tool_call_for_todo(&mut self) {
@@ -383,6 +398,33 @@ impl SessionState {
         self.pending_agent_result_notices.retain(keep);
     }
 
+    /// 只有显式开启的子输入是授权边界，不能把追加到收件箱或引导队列的消息当作新授权。
+    pub(crate) fn child_turn(&self) -> Option<(&str, bool, Option<u32>)> {
+        let mut consumed = 0u32;
+        for entry in self.entries.iter().rev() {
+            if let Some(super::entries::TurnCommit::Input { ask, max_turns }) = entry.turn() {
+                return Some((
+                    entry.id(),
+                    *ask,
+                    max_turns.map(|limit| limit.saturating_sub(consumed)),
+                ));
+            }
+            if entry
+                .message_entry()
+                .is_some_and(|entry| entry.message.role == moc_llm::Role::Assistant)
+            {
+                consumed = consumed.saturating_add(1);
+            }
+        }
+        None
+    }
+    pub(crate) fn transcript_mode(&self) -> crate::service::mode::Mode {
+        let ask = self.session.is_subagent() && self.child_turn().is_some_and(|(_, ask, _)| ask);
+        crate::service::mode::Mode::effective(
+            self.plan_active,
+            ask.then_some(moc_protocol::PromptMode::Ask),
+        )
+    }
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -470,6 +512,10 @@ impl SessionState {
         }
     }
 
+    /// 同批工具结果可能按调用顺序展示；回查证据和比较先后时使用原始日志顺序。
+    pub(crate) fn log_index(&self, index: usize) -> usize {
+        self.transcript_log_indices[index]
+    }
     /// 当前可见历史在 `log_entries()` 中的最早下标；没有可见消息时返回 `None`。
     pub(crate) fn visible_log_start(&self) -> Option<usize> {
         let start = crate::compact::replay::visible_history_start(self);
@@ -496,6 +542,14 @@ impl SessionState {
             .map_or(0, |idx| idx + 1)
     }
 
+    pub(crate) fn review_revision(&self) -> bool {
+        self.review_turn.is_some()
+            && self.review.as_ref().is_some_and(|cp| {
+                cp.contract == super::entries::ReviewContract::Evidence
+                    && cp.step == moc_protocol::PlanReviewPhase::Revising
+                    && cp.handoff.is_some()
+            })
+    }
     pub(crate) fn metadata(&self) -> SessionMetadata {
         SessionMetadata {
             session: self.session.clone(),
@@ -507,6 +561,8 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
+            review_revision: self.review_revision(),
             tool_policy: self
                 .agent
                 .as_ref()
@@ -563,6 +619,9 @@ impl SessionState {
         let mut state = Self {
             session,
             title_entry_id: None,
+            title_provisional: false,
+            title_automatic: false,
+            manual_turns: 0,
             entries: Arc::new(Vec::new()),
             transcript: Arc::new(Vec::new()),
             has_fusion: crate::config::model::is_fusion_selector(model),
@@ -591,6 +650,8 @@ impl SessionState {
             plan_execution: None,
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
+            child_owners: Arc::default(),
+            cancelled_children: HashMap::new(),
             ptc_state: BTreeMap::new(),
             ptc_state_bytes: 0,
             prompt_sequence: 0,
@@ -610,6 +671,7 @@ impl SessionState {
             synthetic_rev: 0,
             reset_start: 0,
             reasoning_start: 0,
+            media_start: 0,
             compact_end: 0,
             summary_end: 0,
             has_reset: false,
@@ -619,10 +681,14 @@ impl SessionState {
             swarm: None,
             goal_rounds_started: 0,
             last_finish_reason: None,
+            last_finish_at_ms: None,
             last_yield: None,
+            delivery: Default::default(),
             pending_sidekick: None,
             fusion_handoff: None,
             last_suspend: None,
+            degradation_waves: HashMap::new(),
+            dismissed_degradation_waves: HashSet::new(),
             pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
             reminder_digests: BTreeMap::new(),
@@ -740,13 +806,16 @@ impl SessionState {
 
     /// 把已写入的 entry 应用到会话状态，并可选地为内存中的 `TranscriptEntry` 附着有界报错正文。
     pub(super) fn apply_entry_with_error(&mut self, entry: Entry, runtime_error: Option<String>) {
-        self.session.updated_at_ms = self.session.updated_at_ms.max(entry.at_ms());
-        let projected = entry.transcript_entry().map(|mut projected| {
+        let entry_at_ms = entry.at_ms();
+        self.session.updated_at_ms = self.session.updated_at_ms.max(entry_at_ms);
+        let mut projected = entry.transcript_entry().map(|mut projected| {
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
             }
             Arc::new(projected)
         });
+        use super::entries::TurnCommit;
+        self.delivery.apply(&entry, self.entries.len());
         match &entry {
             Entry::Header { .. } => {}
             Entry::Message {
@@ -761,8 +830,18 @@ impl SessionState {
                 job_notice,
                 swarm_wake,
                 user_input,
+                turn,
                 ..
             } => {
+                if message.role == Role::Assistant {
+                    self.cancelled_children.clear();
+                }
+                if matches!(
+                    user_input,
+                    Some(UserInput::Manual | UserInput::BeforeSkill(_))
+                ) {
+                    self.manual_turns += 1;
+                }
                 if matches!(
                     user_input,
                     Some(
@@ -784,27 +863,47 @@ impl SessionState {
                         self.session.engine_locked = true;
                     }
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                     self.last_yield = None;
                 } else if job_notice.is_some() {
                     // 后台任务唤醒写入 JobNotice 后代表新一轮待处理上下文，需清空先前终态以便崩溃恢复判定。
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                 } else if message.role == Role::Tool && *finish_reason != Some(FinishReason::Stop) {
                     // 工具执行进行中或刚结束但尚未形成本轮终态：清空先前遗留终态，便于崩溃恢复准确判定。
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                 }
                 if let Some(reason) = finish_reason {
                     if *reason == FinishReason::ToolCalls {
                         self.last_finish_reason = None;
+                        self.last_finish_at_ms = None;
                         self.last_suspend = None;
                     } else {
                         self.last_finish_reason = Some(reason.clone());
+                        self.last_finish_at_ms = Some(entry_at_ms);
                     }
                 }
-                if let Some(meta) = agent_result {
-                    if self.pending_sidekick.as_deref() != Some(&meta.agent_id)
+                if matches!(turn.as_deref(), Some(TurnCommit::Candidate { .. })) {
+                    self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
+                }
+                if matches!(
+                    turn.as_deref(),
+                    Some(TurnCommit::Notifications { .. } | TurnCommit::ReviewReminder { .. })
+                ) {
+                    if let Some(context) = self.clm_context.as_mut() {
+                        context.push('\n');
+                        context.push_str(
+                            &serde_json::to_string(message).expect("模型消息必须可序列化"),
+                        );
+                    }
+                } else if let Some(meta) = agent_result {
+                    if turn.is_none()
+                        && self.pending_sidekick.as_deref() != Some(&meta.agent_id)
                         && let Some(notice) = replay_agent_result_notice(meta, &message.text())
                     {
                         self.pending_agent_result_notices.push(notice);
@@ -934,6 +1033,7 @@ impl SessionState {
                 self.reset_start = self.transcript.len();
                 self.context_start = self.reset_start;
                 self.reasoning_start = self.reset_start;
+                self.media_start = self.reset_start;
                 self.summary_end = self.reset_start;
                 self.ptc_state.clear();
                 self.ptc_state_bytes = 0;
@@ -950,6 +1050,7 @@ impl SessionState {
                 // 历史被重置，旧提醒不再生效。
                 self.reminder_digests.clear();
                 self.last_finish_reason = None;
+                self.last_finish_at_ms = None;
                 self.last_suspend = None;
                 self.last_yield = None;
                 self.pending_sidekick = None;
@@ -961,6 +1062,11 @@ impl SessionState {
             Entry::ReasoningBoundary { .. } => {
                 self.reasoning_start = self.transcript.len();
                 // 剥离旧思考块会改变下一轮实际重放的历史负载，作废旧上游锚点。
+                self.anchor = None;
+            }
+            Entry::MediaBoundary { .. } => {
+                self.media_start = self.transcript.len();
+                self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
                 self.anchor = None;
             }
             Entry::ClmContext { content, .. } => {
@@ -1078,9 +1184,17 @@ impl SessionState {
                     }
                 }
             }
-            Entry::TitleChange { id, title, .. } => {
+            Entry::TitleChange {
+                id,
+                title,
+                provisional,
+                automatic,
+                ..
+            } => {
                 self.session.title.clone_from(title);
                 self.title_entry_id = Some(id.clone());
+                self.title_provisional = *provisional;
+                self.title_automatic = *automatic;
             }
             Entry::Todos { phases, .. } => {
                 if self.todos != *phases {
@@ -1180,11 +1294,39 @@ impl SessionState {
                     .count() as u32;
             }
             Entry::ChildTool { call, .. } => {
-                Arc::make_mut(&mut self.child_calls_by_parent)
-                    .entry(call.parent_tool_call_id.clone())
-                    .or_default()
-                    .push(self.child_calls.len());
-                Arc::make_mut(&mut self.child_calls).push(call.clone());
+                let owner = self
+                    .transcript
+                    .iter()
+                    .rposition(|entry| {
+                        matches!(entry.message.role, Role::Assistant | Role::User)
+                            && entry.agent.is_none()
+                            && entry.agent_result.is_none()
+                    })
+                    .filter(|&index| self.transcript[index].message.role == Role::Assistant);
+                debug_assert_eq!(self.child_owners.len(), self.child_calls.len());
+                let replaced = self.cancelled_children.remove(&call.id).filter(|&index| {
+                    let old = &self.child_calls[index];
+                    owner.is_some()
+                        && self.child_owners[index].0 == owner
+                        && old.parent_tool_call_id == call.parent_tool_call_id
+                        && old.name == call.name
+                        && old.arguments == call.arguments
+                });
+                let index = replaced.unwrap_or(self.child_calls.len());
+                if call.status == moc_protocol::ToolStatus::Cancelled {
+                    self.cancelled_children.insert(call.id.clone(), index);
+                }
+                if let Some(index) = replaced {
+                    Arc::make_mut(&mut self.child_calls)[index] = call.clone();
+                    Arc::make_mut(&mut self.child_owners)[index].1 = self.entries.len();
+                } else {
+                    Arc::make_mut(&mut self.child_owners).push((owner, self.entries.len()));
+                    Arc::make_mut(&mut self.child_calls_by_parent)
+                        .entry(call.parent_tool_call_id.clone())
+                        .or_default()
+                        .push(index);
+                    Arc::make_mut(&mut self.child_calls).push(call.clone());
+                }
             }
             Entry::PtcState { change, .. } => match change {
                 PtcStateChange::Put { key, value } => {
@@ -1207,7 +1349,8 @@ impl SessionState {
                 outcome,
                 ..
             } => {
-                let request = ModelUsage::from_entry(*usage, *active_ms, *ttft_ms, outcome.as_ref());
+                let request =
+                    ModelUsage::from_entry(*usage, *active_ms, *ttft_ms, outcome.as_ref());
                 self.model_usage
                     .entry(model.clone())
                     .or_default()
@@ -1271,13 +1414,29 @@ impl SessionState {
                 report,
                 result,
                 changes,
+                candidate,
+                at_ms,
                 ..
             } => {
+                if candidate.is_some() {
+                    self.last_finish_reason = Some(FinishReason::Stop);
+                    self.last_finish_at_ms = Some(*at_ms);
+                }
                 self.last_yield = Some(PersistedYield {
                     report: report.clone(),
                     result: result.clone(),
                     changes: changes.clone(),
                 });
+            }
+            Entry::AgentDelivery {
+                acknowledged,
+                at_ms,
+                ..
+            } => {
+                if !acknowledged {
+                    self.last_finish_reason = Some(FinishReason::Stop);
+                    self.last_finish_at_ms = Some(*at_ms);
+                }
             }
             Entry::FusionAnchor { lead_entry_id, .. } => {
                 Arc::make_mut(&mut self.fusion_anchors)
@@ -1337,6 +1496,51 @@ impl SessionState {
                     terminated_jobs: terminated_jobs.clone(),
                     at_ms: *at_ms,
                 });
+            }
+            Entry::DegradationNotice { notice, .. } => {
+                let dismissed =
+                    notice.dismissed || self.dismissed_degradation_waves.contains(&notice.wave_id);
+                if dismissed {
+                    self.dismissed_degradation_waves
+                        .insert(notice.wave_id.clone());
+                }
+                if let Some(&pos) = self.degradation_waves.get(&notice.wave_id) {
+                    // 同波升级证据时原地更新既有条目，避免在对话流里堆叠多行。
+                    if let Some(slot) = Arc::make_mut(&mut self.transcript).get_mut(pos) {
+                        let mut updated = (**slot).clone();
+                        let mut next = (**notice).clone();
+                        next.dismissed = dismissed
+                            || updated
+                                .degradation
+                                .as_ref()
+                                .is_some_and(|old| old.dismissed);
+                        updated.degradation = Some(next);
+                        *slot = Arc::new(updated);
+                    }
+                    projected = None;
+                } else {
+                    if dismissed && let Some(item) = projected.as_mut() {
+                        let mut updated = (**item).clone();
+                        if let Some(deg) = updated.degradation.as_mut() {
+                            deg.dismissed = true;
+                        }
+                        *item = Arc::new(updated);
+                    }
+                    self.degradation_waves
+                        .insert(notice.wave_id.clone(), self.transcript.len());
+                }
+            }
+            Entry::DegradationDismiss { wave_id, .. } => {
+                self.dismissed_degradation_waves.insert(wave_id.clone());
+                if let Some(&pos) = self.degradation_waves.get(wave_id)
+                    && let Some(slot) = Arc::make_mut(&mut self.transcript).get_mut(pos)
+                {
+                    let mut updated = (**slot).clone();
+                    if let Some(deg) = updated.degradation.as_mut() {
+                        deg.dismissed = true;
+                    }
+                    *slot = Arc::new(updated);
+                }
             }
         }
         let persisted_anchor = match &entry {
@@ -1428,10 +1632,11 @@ impl SessionState {
     fn order_tool_group(&mut self) {
         let end = self.transcript.len();
         let mut start = end - 1;
-        // 压缩展示条目不进入模型上下文，也不切断并行工具结果的配对组。
+        // 压缩与疑似降智展示条目不进入模型上下文，也不切断并行工具结果的配对组。
         while start > 0
             && (self.transcript[start - 1].message.role == Role::Tool
-                || self.transcript[start - 1].compaction.is_some())
+                || self.transcript[start - 1].compaction.is_some()
+                || self.transcript[start - 1].degradation.is_some())
         {
             start -= 1;
         }
@@ -1448,7 +1653,7 @@ impl SessionState {
         }
         let mut ranks = Vec::with_capacity(end - start);
         for entry in &self.transcript[start..end] {
-            if entry.compaction.is_some() {
+            if entry.compaction.is_some() || entry.degradation.is_some() {
                 ranks.push(None);
                 continue;
             }
@@ -1547,10 +1752,54 @@ impl SessionState {
     /// 读取指定 transcript 条目的模型视图消息：带包装文本且已缓存时 O(1) 复用，否则回退即时构造。
     pub(crate) fn context_message(&self, index: usize) -> Option<moc_llm::Message> {
         let entry = self.transcript.get(index)?;
-        sanitize_context_message(
+        let mut message = sanitize_context_message(
             entry,
             self.wrapped_context_messages.get(&index),
-            self.has_fusion,
+            self.suspended_wait_at(index),
+        )?;
+        if index < self.media_start {
+            crate::compact::images::omit_media(&mut message);
+        }
+        Some(message)
+    }
+
+    pub(crate) fn suspended_wait_at(&self, index: usize) -> bool {
+        use super::entries::ToolRecovery;
+        if !self.has_fusion {
+            return false;
+        }
+        let entry = &self.transcript[index];
+        let Some(tool) = entry
+            .tool
+            .as_ref()
+            .filter(|tool| tool.status == moc_protocol::ToolStatus::Cancelled)
+        else {
+            return false;
+        };
+        let log_index = self.transcript_log_indices[index];
+        let recovery = self.entries[log_index].recovery();
+        if matches!(
+            recovery,
+            Some(ToolRecovery::OutcomeUnknown | ToolRecovery::NotDispatched)
+        ) {
+            return false;
+        }
+        let Some(owner) = super::stored::StoredEntry::tool_owner(&self.entries[..log_index]) else {
+            return false;
+        };
+        let mut calls = owner
+            .message
+            .tool_calls()
+            .filter(|call| call.id == tool.tool_call_id);
+        let mut results = entry.message.tool_results();
+        let (Some(call), None, Some(result), None) =
+            (calls.next(), calls.next(), results.next(), results.next())
+        else {
+            return false;
+        };
+        matches!(
+            ToolRecovery::for_result(call, result, tool, recovery),
+            Some(ToolRecovery::Suspended { .. })
         )
     }
 
@@ -1569,15 +1818,17 @@ impl SessionState {
     /// 按父调用定位 execute 内的实际操作，保留日志中的先后顺序。
     pub(crate) fn children_of(
         &self,
+        owner: usize,
         parent: &str,
-    ) -> impl DoubleEndedIterator<Item = &moc_protocol::TranscriptChildCall> {
+    ) -> impl DoubleEndedIterator<Item = (usize, &moc_protocol::TranscriptChildCall)> {
         self.child_calls_by_parent
             .get(parent)
             .into_iter()
             .flatten()
+            .filter(move |&&index| self.child_owners[index].0 == Some(owner))
             .map(|&index| {
                 debug_assert!(index < self.child_calls.len());
-                &self.child_calls[index]
+                (self.child_owners[index].1, &self.child_calls[index])
             })
     }
     #[cfg(test)]
@@ -1617,17 +1868,12 @@ impl SessionState {
 pub(crate) fn sanitize_context_message(
     entry: &TranscriptEntry,
     wrapped: Option<&moc_llm::Message>,
-    has_fusion: bool,
+    suspended: bool,
 ) -> Option<moc_llm::Message> {
-    if has_fusion
-        && entry
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.status == moc_protocol::methods::ToolStatus::Cancelled)
-        && let Some(result) = entry.message.tool_results().next()
-        && (crate::service::prompt::tools::suspended_sidekick_id(&result.content).is_some()
-            || result.content == crate::service::prompt::tools::SUSPENDED_WAIT)
-    {
+    if suspended {
+        let Some(result) = entry.message.tool_results().next() else {
+            return entry.context_message();
+        };
         return Some(moc_llm::Message::tool_result(
             &result.tool_call_id,
             "Work paused before completion.",

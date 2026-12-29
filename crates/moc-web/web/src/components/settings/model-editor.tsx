@@ -25,7 +25,7 @@ import { nextCopyId } from "@/lib/provider-presets";
 import { getPath, setPath } from "@/lib/settings-doc";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
 import { FieldRow, fieldValues, SettingRow } from "./field";
-import { KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
+import { RequestParamsEditor } from "./provider-widgets";
 import {
   InlineEditableTitle,
   SegmentedControl,
@@ -130,7 +130,6 @@ export function ModelEditor({
     compatCount,
     paramFields,
     rawParamFields,
-    headersField,
   } = useMemo(() => {
     const byKey = new Map<string, ConfigField>();
     const knownGeneral = new Set([
@@ -141,7 +140,9 @@ export function ModelEditor({
       "thinking_levels",
       "input",
       "fast_mode",
+      "websocket",
       "pricing",
+      "detect_degradation",
     ]);
     const extra: ConfigField[] = [];
     const runtime: ConfigField[] = [];
@@ -150,7 +151,6 @@ export function ModelEditor({
     const reasoningCompat: ConfigField[] = [];
     const params: ConfigField[] = [];
     const rawParams: ConfigField[] = [];
-    let headers: ConfigField | undefined;
 
     for (const field of allFields) {
       const sub = field.path.slice(prefixLen);
@@ -158,10 +158,7 @@ export function ModelEditor({
       if (["max_concurrency", "timeout_secs", "cache", "retry"].includes(sub[0])) {
         runtime.push(field);
       } else if (sub[0] === "compat") {
-        if (sub.length === 2 && sub[1] === "headers") {
-          headers = field;
-          rawParams.push(field);
-        } else if (sub.length === 2 && sub[1] === "extra_body") {
+        if (sub.length === 2 && (sub[1] === "headers" || sub[1] === "extra_body")) {
           rawParams.push(field);
         } else if (sub.length > 2 && (sub[1] === "extra_body" || sub[1] === "headers")) {
           params.push(field);
@@ -197,7 +194,6 @@ export function ModelEditor({
       compatCount: requestCompat.length + toolCompat.length + reasoningCompat.length,
       paramFields: params,
       rawParamFields: rawParams,
-      headersField: headers,
     };
   }, [allFields, prefixLen, t]);
 
@@ -268,7 +264,9 @@ export function ModelEditor({
   const thinkingLevelsField = generalByKey.get("thinking_levels");
   const inputField = generalByKey.get("input");
   const fastModeField = generalByKey.get("fast_mode");
+  const websocketField = generalByKey.get("websocket");
   const pricingField = generalByKey.get("pricing");
+  const degradationField = generalByKey.get("detect_degradation");
 
   const imageGenFallback = imageGenField ? fieldValues(doc, imageGenField.path).fallback : false;
 
@@ -401,7 +399,8 @@ export function ModelEditor({
               inputField ||
               reasoningField ||
               thinkingLevelsField ||
-              fastModeField) && (
+              fastModeField ||
+              websocketField) && (
               <section className="space-y-1.5">
                 <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
                   {t("sp.group_capabilities")}
@@ -446,6 +445,7 @@ export function ModelEditor({
                     </FoldPanel>
                   )}
                   {!imageGen && fastModeField && <FieldRow field={fastModeField} doc={doc} />}
+                  {!imageGen && websocketField && <FieldRow field={websocketField} doc={doc} />}
                 </div>
               </section>
             )}
@@ -471,6 +471,18 @@ export function ModelEditor({
                 </h4>
                 <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
                   <FieldRow field={pricingField} doc={doc} />
+                </div>
+              </section>
+            )}
+
+            {/* 4. 高度实验性检测 */}
+            {!imageGen && degradationField && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                  {t("sp.group_experimental")}
+                </h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  <FieldRow field={degradationField} doc={doc} />
                 </div>
               </section>
             )}
@@ -519,26 +531,14 @@ export function ModelEditor({
         )}
 
         {activeTab === "params" && (
-          <div className="space-y-6">
-            {headersField && (
-              <section className="space-y-1.5">
-                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
-                <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
-                  <KeyValueEditor
-                    path={headersField.path}
-                    explicit={getPath(doc.document, headersField.path)}
-                    fallback={getPath(doc.inherited, headersField.path)}
-                  />
-                </div>
-              </section>
+          <RequestParamsEditor
+            fields={paramFields}
+            rawFields={rawParamFields}
+            doc={doc}
+            renderField={(field, paramDefault) => (
+              <FieldRow field={field} doc={doc} paramDefault={paramDefault} />
             )}
-            <RequestParamsEditor
-              fields={paramFields}
-              rawFields={rawParamFields}
-              doc={doc}
-              renderField={(field) => <FieldRow field={field} doc={doc} />}
-            />
-          </div>
+          />
         )}
       </div>
     </DrillView>

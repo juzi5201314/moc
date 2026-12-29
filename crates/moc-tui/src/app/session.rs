@@ -39,9 +39,13 @@ impl App {
     ///
     /// 前端同时只呈现一个会话：上一个会话的提示计时、取消标记、临时模式、用量与
     /// todo 都在此收尾，否则队列不再派发、状态栏与停止键都停留在上一会话。
-    /// 会话范围的在飞记账（`inflight_prompts`/`inflight_session_ops`/`interrupt_pending`）
+    /// 会话范围的在飞记账（`inflight_prompts`/`inflight_session_ops`/`queue_views`）
     /// 按会话保留：切回仍在运行的会话时，「运行中」的判定与排队派发才正确。
     pub fn switch_session(&mut self, info: SessionInfo, blocks: Vec<Entry>) {
+        self.pending_permission = None;
+        self.permission_options = None;
+        self.sandbox_modes.clear();
+        self.permission_menu = None;
         if let Some(previous) = &self.session
             && previous.id != info.id
         {
@@ -70,6 +74,7 @@ impl App {
         self.todos.clear();
         self.todo_hud.reset();
         self.goal = None;
+        self.plan_submitted = info.pending_plans > 0 && !self.prompt_running;
         self.grill_decisions.clear();
         self.grill_decisions_overlay = None;
         if !same_session {
@@ -88,10 +93,8 @@ impl App {
             self.set_notice(t!("tui.event.clm_notice").into_owned());
         }
         self.tool_indices.clear();
-        // 批次暂存只服务于当前视图的流：转写里已有批次归属的完整形态，
-        // 换会话后旧批次表中的调用无对应块可续，清空避免被补建逻辑误用。
-        self.tool_batches.clear();
         self.seen_user_entries.clear();
+        self.degradation_notes.clear();
         for (index, entry) in self.blocks.iter().enumerate() {
             if let Block::Tool(tool) = &entry.block {
                 self.tool_indices.insert(tool.id.clone(), index);
@@ -112,6 +115,7 @@ impl App {
     ///
     /// `prompt_running` 不在其中：提示收尾要清它，切会话则按会话级在飞记账重算。
     pub(super) fn reset_prompt_state(&mut self) {
+        self.entering_plan = None;
         self.resolve_tool_previews(Vec::new());
         // 提示收尾或切会话：在途的重试倒数先定稿，瞬态告警一并清除。
         self.finish_retry_wait();
@@ -122,6 +126,8 @@ impl App {
         self.thinking_started_at = None;
         self.thinking_has_block = false;
         self.generation_start = None;
+        self.replaying_tools = false;
+        self.tool_batches.clear();
         self.prompt_started_at = None;
         self.cancel_requested = false;
         self.ctrl_c_pending = None;

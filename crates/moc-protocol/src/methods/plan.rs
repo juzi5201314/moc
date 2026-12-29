@@ -181,6 +181,9 @@ pub struct SessionPlanApproveParams {
     /// 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_execute: bool,
+    /// 用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_risk: Option<super::plan_review::PlanReviewAction>,
 }
 
 /// 用户对计划的处理动作。
@@ -405,6 +408,7 @@ mod tests {
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
+            accept_risk: None,
         };
         assert_eq!(
             serde_json::to_value(params).expect("缺省执行模型可序列化"),
@@ -424,6 +428,7 @@ mod tests {
                 execution_engine: Some(SessionEngine::Ptc),
                 execution_model: Some("vendor/model:high".into()),
                 auto_execute: true,
+                accept_risk: None,
             })
             .expect("执行模型与引擎可序列化"),
             serde_json::json!({"session_id": "ses_1", "plan_id": "plan_1", "action": "execute_new_session", "execution_engine": "ptc", "execution_model": "vendor/model:high"})

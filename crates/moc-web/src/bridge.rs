@@ -10,13 +10,17 @@ use moc_protocol::ServerOptions;
 use moc_shared::host::CoreServerHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
+pub async fn serve(
+    socket: WebSocket,
+    server: CoreServerHandle,
+    cancel: tokio_util::sync::CancellationToken,
+) {
     let (frontend_side, connection) = server.connect(256 * 1024);
     let (mut sink, mut stream) = socket.split();
     let (mut reader, mut writer) = tokio::io::split(frontend_side);
 
     // 浏览器 → core：每条 WS 消息补一个换行，凑成一行 JSON。
-    let to_core = moc_shared::task::spawn(async move {
+    let to_core = async move {
         while let Some(Ok(message)) = stream.next().await {
             let slice: &[u8] = match &message {
                 Message::Text(text) => text.as_bytes(),
@@ -29,10 +33,10 @@ pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
             }
         }
         let _ = writer.shutdown().await;
-    });
+    };
 
     // core → 浏览器：NDJSON 一行一帧。
-    let to_ws = moc_shared::task::spawn(async move {
+    let to_ws = async move {
         let mut lines = BufReader::new(&mut reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.is_empty() {
@@ -42,9 +46,15 @@ pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
                 break;
             }
         }
-    });
+    };
 
-    let _ = tokio::join!(to_core, to_ws);
+    // 两个方向都归当前连接所有，撤销授权时一起释放，即使某一端正阻塞写入。
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        _ = to_core => {}
+        _ = to_ws => {}
+    }
     connection.close();
     connection.wait().await;
 }

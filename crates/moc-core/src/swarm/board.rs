@@ -179,7 +179,7 @@ pub(super) fn format_member_post(text: &str) -> String {
     truncate_clean(&compact, MEMBER_POST_MAX_CHARS)
 }
 
-/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回上一轮旧帖。
+/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回更早的帖子。
 pub(super) fn wake_summaries(
     posts: &[Post],
     members: &[SwarmMember],

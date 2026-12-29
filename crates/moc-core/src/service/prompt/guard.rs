@@ -26,6 +26,10 @@ pub(crate) struct PromptGuard {
     partner_failure: Mutex<Option<Box<super::failure::PromptError>>>,
     reads: Mutex<ReadUsage>,
     progress: AtomicU64,
+    /// 与本提示同寿命。跨提示观测不写入循环保护的计数、指纹或取消令牌。
+    pub(crate) goal_evidence: Mutex<crate::goal::progress::Round>,
+    /// 本轮起手（或 `enter_goal` 置位后）的 `GoalArmed` 代际快照，供收尾 CAS 摘位比对。
+    goal_armed_snapshot: AtomicU64,
     pub(crate) cancel: CancellationToken,
     /// 只在循环保护叫停时取消。用户主动取消不会触发它，已有后台任务照常运行。
     pub(crate) stopped: CancellationToken,
@@ -39,6 +43,8 @@ impl PromptGuard {
             partner_failure: Mutex::new(None),
             reads: Mutex::default(),
             progress: AtomicU64::new(0),
+            goal_evidence: Mutex::default(),
+            goal_armed_snapshot: AtomicU64::new(0),
             stopped: parent
                 .as_ref()
                 .map_or_else(CancellationToken::new, |parent| {
@@ -104,6 +110,14 @@ impl PromptGuard {
 
     pub(super) fn take_partner_failure(&self) -> Option<super::failure::PromptError> {
         self.partner_failure.lock().take().map(|error| *error)
+    }
+
+    pub(crate) fn set_goal_armed_snapshot(&self, snapshot: u64) {
+        self.goal_armed_snapshot.store(snapshot, Ordering::Release);
+    }
+
+    pub(crate) fn goal_armed_snapshot(&self) -> u64 {
+        self.goal_armed_snapshot.load(Ordering::Acquire)
     }
 
     pub(crate) fn violation(&self) -> Option<LoopViolation> {
@@ -213,12 +227,18 @@ fn hash_json(hash: &mut Xxh3, value: &serde_json::Value) {
     serde_json::to_writer(HashWriter(hash), value).expect("JSON Value 可序列化");
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ToolObservation {
+    pub cycle: (u128, bool, bool),
+    pub command_output: Option<u128>,
+}
+
 /// 在输出归档或截断之前对完整结果计算指纹，避免把每次都不同的 artifact ID 当成进展。
 pub(crate) async fn observe_tool(
     ctx: &ToolCtx,
     call: &ToolCall,
     outcome: &ToolOutcome,
-) -> std::io::Result<(u128, bool, bool)> {
+) -> std::io::Result<ToolObservation> {
     use tokio::io::AsyncReadExt;
     let mut arguments = serde_json::from_str::<serde_json::Value>(&call.arguments);
     if let Ok(serde_json::Value::Object(arguments)) = &mut arguments {
@@ -236,6 +256,13 @@ pub(crate) async fn observe_tool(
     if let Some(code) = &outcome.error_code {
         hash.update(code.as_bytes());
     }
+    // 两种观察共用同一次文件读取。Goal 的摘要不混入调用描述、文件名或退出说明。
+    let mut log = (ctx.goal_round.is_some()
+        && matches!(
+            outcome.evidence.as_deref(),
+            Some(crate::session::entries::ToolEvidence::BashExit(_))
+        ))
+    .then(Box::<crate::goal::progress::CommandLog>::default);
     match &outcome.content {
         // 脚本循环错误首行是稳定原因；后续恢复提示包含每次新生成的归档地址。
         ToolOutput::Text(text)
@@ -257,6 +284,9 @@ pub(crate) async fn observe_tool(
                     break;
                 }
                 hash.update(&buffer[..count]);
+                if let Some(log) = &mut log {
+                    log.push(&buffer[..count]);
+                }
             }
             if let ToolOutput::File { suffix, .. } = &outcome.content {
                 hash.update(suffix.as_bytes());
@@ -314,7 +344,10 @@ pub(crate) async fn observe_tool(
             hash.update(&duration.as_nanos().to_le_bytes());
         }
     }
-    Ok((hash.digest128(), outcome.diff.is_some(), waiting))
+    Ok(ToolObservation {
+        cycle: (hash.digest128(), outcome.diff.is_some(), waiting),
+        command_output: log.and_then(|log| log.finish()),
+    })
 }
 
 #[cfg(test)]

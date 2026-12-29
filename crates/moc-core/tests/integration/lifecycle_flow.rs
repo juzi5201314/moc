@@ -234,6 +234,7 @@ async fn disconnect_mid_stream_completes_and_persists_before_shutdown() {
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -335,6 +336,7 @@ async fn reattach_mid_stream_recovers_live_operation_and_cross_connection_cancel
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -466,6 +468,7 @@ async fn interaction_survives_disconnect_atomic_race_and_observe_rejected() {
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -696,6 +699,7 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -777,7 +781,10 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
         })
         .await
         .expect("重新 session/attach");
-    let SessionAttachSnapshotPayload::Inline { snapshot: recovered } = reattached.snapshot else {
+    let SessionAttachSnapshotPayload::Inline {
+        snapshot: recovered,
+    } = reattached.snapshot
+    else {
         panic!("不含历史的恢复快照应内联返回");
     };
     assert!(recovered.active_operation.is_none());
@@ -828,6 +835,8 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
     let sid = h
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -852,6 +861,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -882,6 +892,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
+            accept_risk: None,
         })
         .await
         .expect("批准并自动执行");
@@ -933,7 +944,12 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
         .mount(&upstream)
         .await;
 
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
     let client = connect_client(&h, "client-status", true, 64 * 1024, None).await;
     let sid = h.session(SessionEngine::Standard).await;
     let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
@@ -943,6 +959,7 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
         input: vec![InputPart::Text { text: text.into() }],
         mode: None,
         enter_plan: false,
+        enter_goal: false,
         grill: None,
         agent_message: None,
         goal_round: None,
@@ -1020,7 +1037,12 @@ async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
         )
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
     let client = connect_client(&h, "web-side-data", true, 64 * 1024, None).await;
     let sid = h.session(SessionEngine::Standard).await;
 
@@ -1035,14 +1057,17 @@ async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
     assert!(serialized.get("plugins").is_none());
     assert!(serialized.get("mcp_status").is_none());
 
-    // 发送一轮对话使会话落盘，便于后续重启测试辅态失败降级。
+    // 发送一轮对话使会话持久化，便于后续重启测试辅态失败降级。
     client
         .handle
         .call::<SessionPrompt>(PromptParams {
             session_id: sid.clone(),
-            input: vec![InputPart::Text { text: "你好".into() }],
+            input: vec![InputPart::Text {
+                text: "你好".into(),
+            }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

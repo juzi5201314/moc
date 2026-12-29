@@ -183,7 +183,24 @@ async fn tick(
     {
         return Ok(false);
     }
-    if !tx.store.running.is_empty() || tx.state.has_deliverable_mail() {
+    if !tx.store.running.is_empty()
+        || !tx.store.recovering.is_empty()
+        || tx.state.has_deliverable_mail()
+    {
+        return Ok(true);
+    }
+    let has_suspended_worker = tx.state.view.members.iter().any(|m| {
+        active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && m.suspended
+    });
+    let has_runnable_unfinished_worker = tx.state.view.members.iter().any(|m| {
+        active(m)
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && !m.done
+            && !m.suspended
+            && m.status != SwarmStatus::Stopped
+    });
+    // 剩余未完工工蜂已全部挂起等待人工介入时，不再触发停滞告警反复打扰协调者。
+    if has_suspended_worker && !has_runnable_unfinished_worker {
         return Ok(true);
     }
     let mut ids = Vec::new();

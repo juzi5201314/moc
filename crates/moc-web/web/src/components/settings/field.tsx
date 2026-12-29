@@ -46,11 +46,13 @@ import type {
   ConfigAction,
   ConfigField,
   ConfigReply,
+  ConfigScope,
   SettingsDocument,
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
 import { useUi } from "@/store/ui";
 import { useBrowserChoices, useShellChoices } from "./discovery";
+import { NetworkRouteEditor } from "./network-route-editor";
 import {
   ApiKeyInput,
   EndpointEditor,
@@ -558,6 +560,7 @@ export function SettingRow({
   onReset,
   wide,
   compactControl,
+  scope: targetScope,
   error,
   children,
 }: {
@@ -566,6 +569,7 @@ export function SettingRow({
   title?: string;
   overridden?: boolean;
   onReset?: () => void;
+  scope?: ConfigScope;
   /** 编辑器另起一行占满宽度（多行文本、JSON、列表、定价 4 格）。 */
   wide?: boolean;
   /** 开关、分段器、步进器等固有宽度控件：按内容自适应靠右对齐，给左侧留出充裕空间且永不折行。 */
@@ -574,7 +578,7 @@ export function SettingRow({
   children: ReactNode;
 }) {
   const t = useT();
-  const scope = useSettings((state) => state.scope);
+  const scope = useSettings((state) => targetScope ?? state.scope);
   return (
     <div className="group/row py-3">
       <div
@@ -753,24 +757,30 @@ export function FieldRow({
   doc,
   labelOverride,
   descriptionOverride,
+  paramDefault,
   browser,
 }: {
   field: ConfigField;
   doc: SettingsDocument;
   labelOverride?: ReactNode;
   descriptionOverride?: string;
+  paramDefault?: string | boolean;
   browser?: ReturnType<typeof useBrowserChoices.getState>;
 }) {
   const t = useT();
-  const scope = useSettings((state) => state.scope);
+  const network = field.path[0] === "network";
+  const scope = useSettings((state) => (network ? "global" : state.scope));
   const models = useConnection(selectModels);
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
-  const { explicit, fallback } = fieldValues(doc, field.path);
-  const overridden = isFieldOverridden(explicit, fallback, scope);
+  const { explicit, fallback = paramDefault } = fieldValues(doc, field.path);
+  const overridden =
+    paramDefault !== undefined
+      ? explicit !== undefined
+      : isFieldOverridden(explicit, fallback, scope);
   const reset = () => {
     setError(null);
-    void writeField(field.path, undefined);
+    void writeField(field.path, undefined, scope);
   };
   const kind = field.kind;
   const leaf = field.path.at(-1);
@@ -802,7 +812,19 @@ export function FieldRow({
     kind.type === "strings";
   let compactControl = false;
 
-  if (isBashShell) {
+  if (network && kind.type === "choice") {
+    const value = String(explicit ?? fallback);
+    editor = (
+      <NetworkRouteEditor
+        key={value}
+        field={field}
+        options={kind.options}
+        value={value}
+        fallback={fallback}
+        onError={setError}
+      />
+    );
+  } else if (isBashShell) {
     wide = false;
     editor = (
       <BashShellEditor field={field} explicit={explicit} fallback={fallback} onError={setError} />
@@ -931,7 +953,9 @@ export function FieldRow({
     );
   } else if (kind.type === "strings") {
     wide = true;
-    editor = <StringListEditor field={field} explicit={explicit} fallback={fallback} />;
+    editor = (
+      <StringListEditor field={field} explicit={explicit} fallback={fallback} scope={scope} />
+    );
   } else if (kind.type === "bool") {
     wide = false;
     compactControl = true;
@@ -966,24 +990,25 @@ export function FieldRow({
   } else if (kind.type === "optional_bool") {
     wide = false;
     compactControl = true;
-    const current = explicit === true ? "true" : explicit === false ? "false" : "auto";
-    const fallbackLabel =
-      fallback === true ? t("common.on") : fallback === false ? t("common.off") : null;
+    const current = paramDefault === undefined ? explicit : (explicit ?? fallback);
+    const options = [
+      { value: "true", label: t("common.on") },
+      { value: "false", label: t("common.off") },
+    ];
+    if (paramDefault === undefined) {
+      const auto = t("common.auto");
+      const inherited =
+        typeof fallback === "boolean" ? t(fallback ? "common.on" : "common.off") : null;
+      options.unshift({ value: "auto", label: inherited ? `${auto} (${inherited})` : auto });
+    }
     editor = (
       <SegmentedControl
-        value={current}
+        value={typeof current === "boolean" ? String(current) : "auto"}
         ariaLabel={field.label}
         onChange={(next) =>
           void writeField(field.path, next === "auto" ? undefined : next === "true")
         }
-        options={[
-          {
-            value: "auto",
-            label: fallbackLabel ? `${t("common.auto")} (${fallbackLabel})` : t("common.auto"),
-          },
-          { value: "true", label: t("common.on") },
-          { value: "false", label: t("common.off") },
-        ]}
+        options={options}
       />
     );
   } else if (kind.type === "choice") {
@@ -993,14 +1018,59 @@ export function FieldRow({
     const effectiveText = explicit !== undefined ? formatField(explicit, kind) : fallbackText;
     const isDefaultState = !overridden;
 
-    if (!browser && shouldUseSegmented(field, options)) {
+    if (field.path.join(".") === "sandbox.default_mode") {
+      compactControl = true;
+      const workspace = options.some((opt) => opt.value === "workspace");
+      const strict = options.some((opt) => opt.value === "workspace_only");
+      const inWorkspace = effectiveText === "workspace" || effectiveText === "workspace_only";
+      const writeMode = (mode: string) =>
+        void writeField(field.path, scope === "global" && mode === fallbackText ? undefined : mode);
+      const available = options.some((opt) => opt.value === effectiveText);
+      const selected = inWorkspace ? "workspace" : effectiveText;
+      const choices = options
+        .filter((opt) => opt.value !== "workspace_only" || !workspace)
+        .map((opt) => {
+          if (opt.value === "workspace_only") {
+            return { value: "workspace", label: t("perm.workspace"), title: opt.label };
+          }
+          return { value: opt.value, label: choiceLabel(opt) };
+        });
+      editor = (
+        <div className="flex min-w-0 flex-col items-start gap-2 md:items-end">
+          <SegmentedControl
+            className="flex-nowrap max-md:[&>button]:px-2"
+            ariaLabel={field.label}
+            value={available ? selected : ""}
+            options={choices}
+            onChange={(mode) =>
+              writeMode(mode === "workspace" && !workspace ? "workspace_only" : mode)
+            }
+          />
+          {available && inWorkspace && (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {t("perm.strict")}
+              <Switch
+                aria-label={t("perm.strict")}
+                size="sm"
+                checked={effectiveText === "workspace_only"}
+                disabled={!workspace || !strict}
+                onCheckedChange={(checked) => writeMode(checked ? "workspace_only" : "workspace")}
+              />
+              {(!workspace || !strict) && <span>{t("perm.locked")}</span>}
+            </div>
+          )}
+          {!available && <span className="text-xs text-warn">{t("perm.unavailable")}</span>}
+        </div>
+      );
+    } else if (!browser && shouldUseSegmented(field, options)) {
       compactControl = true;
       editor = (
         <SegmentedControl
           value={effectiveText}
           ariaLabel={field.label}
           onChange={(next) => {
-            const shouldClear = scope === "global" && next === fallbackText;
+            const shouldClear =
+              paramDefault === undefined && scope === "global" && next === fallbackText;
             void writeField(field.path, shouldClear ? undefined : next);
           }}
           options={options.map((opt) => ({
@@ -1083,6 +1153,7 @@ export function FieldRow({
       label={labelOverride ?? field.label}
       description={descriptionOverride ?? field.description}
       title={field.path.join(".")}
+      scope={scope}
       overridden={overridden}
       onReset={reset}
       wide={wide}

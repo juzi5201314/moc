@@ -112,6 +112,7 @@ async fn plan_and_goal_mutual_exclusion_and_atomic_enter_plan() {
             }],
             mode: Some(PromptMode::Ask),
             enter_plan: true,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -132,6 +133,7 @@ async fn plan_and_goal_mutual_exclusion_and_atomic_enter_plan() {
             input: vec![],
             mode: None,
             enter_plan: true,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -166,6 +168,7 @@ async fn plan_and_goal_mutual_exclusion_and_atomic_enter_plan() {
             }],
             mode: None,
             enter_plan: true,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -174,14 +177,19 @@ async fn plan_and_goal_mutual_exclusion_and_atomic_enter_plan() {
         .await
         .expect_err("活跃 Goal 下原子 enter_plan 应拒绝");
     let loaded = h.load(&id).await;
-    assert!(!loaded.session.plan_active, "冲突失败后不得遗留 plan_active");
+    assert!(
+        !loaded.session.plan_active,
+        "冲突失败后不得遗留 plan_active"
+    );
     assert!(
         loaded.entries.iter().all(|e| e.message.role != Role::User),
         "冲突失败后不得写入用户消息"
     );
 
     // 4. 暂停 Goal 后，原子 `/plan <prompt>` 一次性切入 Plan 并完成首轮提示。
-    call_goal(&h, &id, GoalAction::Pause).await.expect("暂停 Goal");
+    call_goal(&h, &id, GoalAction::Pause)
+        .await
+        .expect("暂停 Goal");
     set_hold(&h.client, &id, false).await.unwrap();
 
     let result = h
@@ -193,6 +201,7 @@ async fn plan_and_goal_mutual_exclusion_and_atomic_enter_plan() {
             }],
             mode: None,
             enter_plan: true,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -265,7 +274,9 @@ async fn paused_goal_reminder_suppressed_during_active_swarm() {
     )
     .await
     .expect("创建目标");
-    call_goal(&h, &id, GoalAction::Pause).await.expect("暂停目标");
+    call_goal(&h, &id, GoalAction::Pause)
+        .await
+        .expect("暂停目标");
     set_hold(&h.client, &id, false).await.unwrap();
 
     // 启动 Swarm：协调者规划请求不得包含 `<goal_context>` 提醒。
@@ -355,7 +366,9 @@ async fn non_prompt_bash_resumes_armed_goal_and_rewind_disarms() {
 
     // 2. 验证 `session/rewind` 会解除 `goal_armed`（保留回退点之前创建的 Goal，但不再自动续跑）。
     set_hold(&h.client, &id, true).await.unwrap();
-    call_goal(&h, &id, GoalAction::Resume).await.expect("重新激活并武装");
+    call_goal(&h, &id, GoalAction::Resume)
+        .await
+        .expect("重新激活并武装");
     h.prompt(&id, "回退目标锚点消息").await;
     let anchor = h
         .load(&id)
@@ -430,6 +443,7 @@ async fn continuation_hold_yields_to_queued_prompt_and_releases_on_disconnect() 
             }],
             mode: Some(PromptMode::Ask),
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -462,6 +476,8 @@ async fn continuation_hold_yields_to_queued_prompt_and_releases_on_disconnect() 
 
     let id2 = client2
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

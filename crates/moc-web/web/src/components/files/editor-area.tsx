@@ -15,7 +15,7 @@ import {
   SaveIcon,
   WrapTextIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
@@ -24,6 +24,14 @@ import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import {
+  MarkdownReader,
+  type ReadingArea,
+  useReadingArea,
+} from "@/components/common/markdown-reader";
+import { MarkdownFileContext } from "@/components/common/markdown-refs";
+import { ReadingSelection } from "@/components/common/markdown-selection";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
@@ -32,12 +40,13 @@ import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
-import type { PlanAction, PlanInfo, SessionEngine } from "@/protocol/types";
+import type { PlanAction, PlanInfo, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import {
   ensureFileLoaded,
   type FileRoot,
+  hasFileEdits,
   type OpenFile,
   reloadFromDisk,
   saveFile,
@@ -136,9 +145,11 @@ function FileView({
   const dark = useIsDark();
   const locale = useI18n((state) => state.locale);
   const key = targetKey(tab.target);
-  const dirty = tab.draft !== undefined && tab.draft !== tab.content;
+  const dirty = hasFileEdits(tab);
   const [wrap, setWrap] = useState(false);
-  const [markdownPreview, setMarkdownPreview] = useState(true);
+  const [markdownPreview, setMarkdownPreview] = useState(tab.line === undefined);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const readingArea = useReadingArea(scrollRef);
   const [widgetPreview, setWidgetPreview] = useState(true);
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
@@ -171,6 +182,11 @@ function FileView({
       ? state.artifactTitles[sessionId]?.[userArtifactUri]?.writeTitle
       : undefined,
   );
+
+  useLayoutEffect(() => {
+    if (tab.heading) setMarkdownPreview(true);
+    else if (tab.line !== undefined && tab.lineNonce > 0) setMarkdownPreview(false);
+  }, [tab.heading, tab.line, tab.lineNonce]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {
@@ -291,7 +307,7 @@ function FileView({
         ) : (
           <Breadcrumb path={breadcrumb} />
         )}
-        {dirty && !isResource && (
+        {dirty && (
           <Button size="xs" className="h-6" onClick={() => void saveFile(sessionId, key)}>
             <SaveIcon className="size-3.5" />
             {t("common.save")}
@@ -306,6 +322,9 @@ function FileView({
           <IconButton label={t("fe.download")} size="xs" onClick={download}>
             <DownloadIcon />
           </IconButton>
+        )}
+        {isMarkdown && markdownPreview && !tab.loading && !tab.error && !tab.truncated && (
+          <MarkdownOutline key={`${sessionId}:${key}`} area={readingArea} />
         )}
         {isMarkdown && (
           <IconButton
@@ -366,6 +385,7 @@ function FileView({
           )}
       </div>
 
+      {tab.error && dirty && <p className="px-4 py-2 text-xs text-destructive">{tab.error}</p>}
       {tab.diskConflict && (
         <div className="mx-3 mb-1 flex items-center gap-2 rounded-lg bg-warn/10 px-3 py-1.5 text-xs text-warn">
           <span className="min-w-0 flex-1">{t("fe.disk_changed")}</span>
@@ -386,7 +406,7 @@ function FileView({
         </div>
       )}
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
         {isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex min-h-0 flex-1 flex-col p-3">
@@ -418,6 +438,7 @@ function FileView({
             tab={tab}
             wrap={wrap}
             markdownPreview={isMarkdown && markdownPreview}
+            readingArea={readingArea}
             isResource={isResource}
             readOnly={readOnly}
           />
@@ -432,6 +453,7 @@ function ContentView({
   tab,
   wrap,
   markdownPreview,
+  readingArea,
   isResource,
   readOnly,
 }: {
@@ -439,6 +461,7 @@ function ContentView({
   tab: OpenFile;
   wrap: boolean;
   markdownPreview: boolean;
+  readingArea: ReadingArea;
   isResource: boolean;
   readOnly: boolean;
 }) {
@@ -446,7 +469,16 @@ function ContentView({
   const key = targetKey(tab.target);
   if (tab.loading)
     return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
-  if (tab.error) return <p className="px-4 py-6 text-xs text-destructive">{tab.error}</p>;
+  if (tab.error && !hasFileEdits(tab)) {
+    return (
+      <div className="flex flex-col items-start gap-2 px-4 py-6 text-xs">
+        <p className="break-all text-destructive">{tab.error}</p>
+        <Button size="xs" variant="secondary" onClick={() => void reloadFromDisk(sessionId, key)}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
 
   const target = tab.target;
   const name = tabTitle(tab).toLowerCase();
@@ -495,7 +527,7 @@ function ContentView({
     return <BinaryCard size={tab.size} />;
   }
 
-  const text = tab.content ?? "";
+  const text = hasFileEdits(tab) ? tab.draft : (tab.content ?? "");
 
   if (isJobLog) {
     return (
@@ -529,9 +561,25 @@ function ContentView({
   }
   if (markdownPreview) {
     return (
-      <div className="mx-auto w-full max-w-3xl px-6 py-5">
-        <MessageResponse sessionId={sessionId}>{text}</MessageResponse>
-      </div>
+      <>
+        <MarkdownReader
+          key={`${sessionId}:${key}`}
+          area={readingArea}
+          fragment={tab.heading}
+          className="mx-auto w-full max-w-3xl px-6 py-5"
+        >
+          <MarkdownFileContext.Provider value={target}>
+            <MessageResponse sessionId={sessionId} mode="static">
+              {text}
+            </MessageResponse>
+          </MarkdownFileContext.Provider>
+        </MarkdownReader>
+        <ReadingSelection
+          key={`selection:${sessionId}:${key}`}
+          area={readingArea}
+          sessionId={sessionId}
+        />
+      </>
     );
   }
   return (
@@ -540,7 +588,7 @@ function ContentView({
     >
       <CodeEditor
         fileName={tabTitle(tab)}
-        content={tab.draft ?? text}
+        content={text}
         editable={!isResource}
         wrap={wrap}
         line={tab.line}
@@ -596,11 +644,19 @@ function PlanPane({
     action: PlanAction,
     executionEngine?: SessionEngine,
     executionModel?: string,
+    acceptRisk?: PlanReviewAction,
   ) => {
     setBusy(true);
     setActionError(null);
     try {
-      await approvePlan(sessionId, plan.plan_id, action, executionEngine, executionModel);
+      await approvePlan(
+        sessionId,
+        plan.plan_id,
+        action,
+        executionEngine,
+        executionModel,
+        acceptRisk,
+      );
     } catch (error) {
       setActionError(errorText(error));
     } finally {
@@ -618,8 +674,8 @@ function PlanPane({
         lineNonce={lineNonce}
         busy={busy}
         actionError={actionError}
-        onAction={(_plan, action, executionEngine, executionModel) =>
-          void act(action, executionEngine, executionModel)
+        onAction={(_plan, action, executionEngine, executionModel, acceptRisk) =>
+          void act(action, executionEngine, executionModel, acceptRisk)
         }
         onSelectVersion={(target) =>
           switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })

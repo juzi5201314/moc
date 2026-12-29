@@ -34,7 +34,10 @@ pub(crate) fn persisted_status_with_reason(
     reason: Option<&moc_llm::FinishReason>,
     suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     has_message: bool,
-) -> (AgentStatus, Option<moc_protocol::methods::SuspendReasonKind>) {
+) -> (
+    AgentStatus,
+    Option<moc_protocol::methods::SuspendReasonKind>,
+) {
     match reason {
         Some(moc_llm::FinishReason::Other(kind)) if kind == "suspended" => {
             (AgentStatus::Suspended, suspend_reason)
@@ -65,7 +68,11 @@ async fn load_peers(
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
-    sessions.retain(|s| s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER));
+    // 审查者只对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
+    sessions.retain(|s| {
+        s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER)
+            || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
+    });
     let caller = sessions
         .iter()
         .find(|summary| summary.info.id == session_id)
@@ -77,9 +84,9 @@ async fn load_peers(
     // 回退或重做会改变子代理可见性。先读孤儿标记，避免持有全局注册表锁等待磁盘。
     let own_orphans = inner.sessions.orphan_marks(session_id).await;
     let parent_orphans = if let Some(id) = me.parent_session_id.as_deref()
-        && sessions.iter().any(|s| {
-            s.info.id != session_id && s.info.parent_session_id.as_deref() == Some(id)
-        })
+        && sessions
+            .iter()
+            .any(|s| s.info.id != session_id && s.info.parent_session_id.as_deref() == Some(id))
     {
         inner.sessions.orphan_marks(id).await
     } else {
@@ -277,7 +284,7 @@ pub(crate) async fn list(
         roles::descriptions_for(
             inner,
             &config,
-            &plugins,
+            Some(&plugins),
             state.session.agent_preset.as_deref(),
         ),
     );
@@ -308,7 +315,6 @@ pub(crate) async fn stop(
     if crate::swarm::is_member(&child.session) {
         return Err(invalid("Use swarm/control to manage this member."));
     }
-    inner.supervisor.remove(&agent_id);
     let status = {
         let mut registry = inner.agents.lock().await;
         if let Some(runtime) = registry.items.get_mut(&agent_id) {
@@ -334,8 +340,36 @@ pub(crate) async fn stop(
 
     // 持有提示锁跨过持久化与注册表更新，阻止 retry 与 stop 交错把新一轮改成 Stopped。
     let record = inner.sessions.get(&agent_id).await?;
-    let _prompt_lock = record.try_prompt_lock()?;
+    let _prompt_lock = match record.try_prompt_lock() {
+        Ok(lock) => lock,
+        Err(error) => {
+            let mut registry = inner.agents.lock().await;
+            if let Some(runtime) = registry.items.get_mut(&agent_id)
+                && live(runtime.info.status)
+            {
+                runtime.user_cancelled = true;
+                runtime.cancel.cancel();
+                return Ok(AgentStopResult {
+                    stopped: true,
+                    status: AgentStatus::Stopped,
+                });
+            }
+            return Err(error);
+        }
+    };
     inner.runtime(&agent_id).await.wait_agent_finish().await;
+    if let Some(current) = inner.agents.lock().await.items.get(&agent_id)
+        && current.info.status != AgentStatus::Suspended
+    {
+        return Ok(AgentStopResult {
+            stopped: false,
+            status: current.info.status,
+        });
+    }
+    inner
+        .sessions
+        .ensure_write_lease(&agent_id, &record, "moc-core")
+        .await?;
     mark_suspended_stopped(inner, &session_id, &agent_id).await?;
     Ok(AgentStopResult {
         stopped: true,
@@ -349,7 +383,6 @@ async fn mark_suspended_stopped(
     parent_id: &str,
     agent_id: &str,
 ) -> Result<(), CoreError> {
-    inner.supervisor.remove(agent_id);
     inner
         .sessions
         .append_message(
@@ -364,6 +397,7 @@ async fn mark_suspended_stopped(
         .await?;
     {
         let mut registry = inner.agents.lock().await;
+        inner.supervisor.remove(agent_id);
         if let Some(runtime) = registry.items.get_mut(agent_id) {
             runtime.user_cancelled = true;
             runtime.cancel.cancel();
@@ -392,10 +426,23 @@ async fn mark_suspended_stopped(
 }
 
 /// 子代理提示：固定角色契约与尾部通信名册。
-pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Option<SubagentPrompt> {
+pub(crate) async fn subagent_prompt(
+    inner: &CoreInner,
+    session_id: &str,
+    can_yield: bool,
+) -> Option<SubagentPrompt> {
     if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        let record = inner.sessions.get(session_id).await.ok()?;
+        let block = record
+            .state
+            .lock()
+            .await
+            .agent
+            .as_ref()
+            .and_then(|m| m.prompt.clone())
+            .unwrap_or_else(|| super::plan_review::INSTRUCTIONS.into());
         return Some(SubagentPrompt {
-            block: super::plan_review::INSTRUCTIONS.into(),
+            block,
             roster: String::new(),
         });
     }
@@ -427,7 +474,7 @@ Board tools:\n\
 - read_board reads visible posts oldest-first (seq, author, channel, timestamp). Pass your highest read seq as since (or omit to read from your cursor; use seq for one post, channel or all=true for history, members=true for the roster).\n\
 - post_message posts to the board tagged with your name (text, optional channel, optional screenshot from your own artifact://artifacts/... or artifact://browser/... URI).\n\
 - swarm_wait sleeps until a relevant post arrives (background job completions also wake you automatically) and ends your turn immediately. Sleeping costs nothing; never poll read_board in a loop. You have no turn limit, so there is never a reason to keep busy. Pass the highest seq you have actually read as since — never the board head if unread posts remain. mentions_only defaults to true (wakes on @{}, @group, @#channel, or @all — right while waiting on an answer); pass mentions_only=false when free and watching for same-role follow-ups or a predecessor's unaddressed post, and read unread updates before switching back to true.\n\
-- swarm(action=\"status\") shows the roster; you may also add, kill, or change models for helpers you added yourself.\n\n\
+- swarm(action=\"status\") shows the roster; you may also add or kill helpers you added yourself (always omit `model` so helpers follow configured preferences; never switch models on your own).\n\n\
 How to work with the board:\n\
 - Your initial brief is delivered in your first message (and recorded on the board). Start working on it right away; if nothing has been asked yet, wait for messages. Do not invent work for yourself.\n\
 - Whenever woken by a board update, or before claiming unassigned same-role work from the board, read unread posts with read_board so you know what is asked and what others are doing. Post what you are taking before starting only when claiming unassigned work that another worker could duplicate; otherwise go straight to work and post concrete results.\n\
@@ -442,7 +489,7 @@ Addressing:\n\
 Helpers:\n\
 - Add helpers rather than doing independent pieces in sequence yourself: call swarm(action=\"add\", name, kind, group, summary, task, ...) to parallelize separate files/targets/questions, add a verifier for independent checks, or chase an investigation in parallel while you keep working. Stay lean: don't spawn a helper for work you can finish faster yourself.\n\
 - Check swarm(action=\"status\") first to avoid duplicating someone already on the roster. Pass a crisp 4-10 word summary, put disjoint owned paths in writes (not as a task preamble), omit unused optional fields (dependencies/acceptance), and tell the helper to report back to @{} by name (not @coordinator).\n\
-- You stay responsible for integrating and verifying your helpers' output. You may kill or switch models only for helpers you added; kill finished helpers before wrapping up (killing you does not kill them), and never repurpose a finished helper for unrelated roles or kinds.\n\
+- You stay responsible for integrating and verifying your helpers' output. You may kill only helpers you added; kill finished helpers before wrapping up (killing you does not kill them), and never repurpose a finished helper for unrelated roles or kinds or switch models on your own.\n\
 </swarm-member>",
                     identity.name,
                     kind.key(),
@@ -472,16 +519,20 @@ Helpers:\n\
             .then_with(|| right.session.updated_at_ms.cmp(&left.session.updated_at_ms))
             .then_with(|| left.session.id.cmp(&right.session.id))
     });
-    let mut block = String::from(
-        "<subagent>\nYou are a subagent. Finish by calling `yield` with your complete report (sent verbatim to parent); never end with a plain message unless impossible.\n",
-    );
-    if meta
-        .as_ref()
-        .and_then(|meta| meta.tool_policy.as_ref())
-        .is_none_or(|policy| policy.permits("message_agent"))
+    let mut block = String::from("<subagent>\nYou are a subagent. ");
+    if can_yield {
+        block.push_str("Finish by calling `yield` with your complete report (sent verbatim to parent); never end with a plain message unless impossible.\n");
+    } else {
+        block.push_str("Answer in plain text. Your final answer is the report to your parent. Include any blockers in that answer.\n");
+    }
+    if can_yield
+        && meta
+            .as_ref()
+            .and_then(|meta| meta.tool_policy.as_ref())
+            .is_none_or(|policy| policy.permits("message_agent"))
     {
         block.push_str("Use `message_agent` (target: \"parent\", sibling id, or \"all\" for running siblings); incoming messages arrive as <agent-message from=\"...\" id=\"...\">. Message parent only for blockers/decisions; reports go via `yield`.\n");
-    } else {
+    } else if can_yield {
         block.push_str(
             "If blocked, include the blocker and any decision needed in your `yield` report.\n",
         );
@@ -491,11 +542,11 @@ Helpers:\n\
         block.push_str(prompt);
         block.push('\n');
     }
-    if let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
+    if can_yield && let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
         block.push_str("\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ");
         block.push_str(&schema.to_string());
         block.push('\n');
-    } else {
+    } else if can_yield {
         block.push_str("Call `yield` with only `report`.\n");
     }
     block.push_str("</subagent>");

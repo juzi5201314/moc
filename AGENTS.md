@@ -12,16 +12,20 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
   - 单 crate 迭代：`cargo test -p <crate>`
   - CI 等价命令（`.cargo/config.toml` 依赖 nightly 的 `profile-rustflags`）：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
 - **前端（`crates/moc-web/web/`）**：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）。
+- **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
 
 ## 运行与发布要点
 
-- **WebUI**：`moc web` 默认绑定 `127.0.0.1` 免登录；`--token` 随机生成令牌，`--token <值>` 使用指定令牌（见 `docs/web.md`）。
-- **执行权限**：`/permission yolo` 开启 Full access 下的 YOLO 开关，跳过 Bash 护栏与执行权限确认；`/permission full` 关闭。TUI 与 WebUI 各自记忆选择（见 `docs/sandbox.md`）。
+- **WebUI**：`moc web` 默认监听 `127.0.0.1:7432`，复用私有文件 `web-token` 中的本机令牌并自动登录；`--token` 临时生成，`--token <值>` 指定本机令牌（见 `docs/web.md`）。
+- **WebUI 远程访问**：本机 `Remote` 面板管理 Direct 与 Cloudflare，共用工作台端口，保留外部 Host。Direct 按启动目录恢复，默认走回环转发，显式选局域网并重启才监听 `0.0.0.0`。手机可在电脑确认或用 Direct Token 登录。Quick / Standard 使用 `cloudflared`（PATH 或 `CLOUDFLARED_PATH`），回源地址不带凭据。Quick 临时配对；Standard 使用私人链接，可按目录自动连接。
+- **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
+- **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
-- **计划审查（TUI / WebUI）**在计划审阅面板启动。专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
-- **休眠与恢复**：`/pause` 与 `Core::shutdown` 默认挂起保存当前工作树；重新打开会话后经 `SessionSnapshot.recoverable` 展示摘要，由用户通过 `/retry` 或 Web `Resume` 错峰恢复。
+- **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
+- **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
+- **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
 - **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。
 
@@ -34,8 +38,9 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 
 ## Workspace 结构
 
-- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
-- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind` 与主目录探测），供 `moc-bash-guard` 与 `moc-shared` 共用
+- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、跨平台权限策略与原生沙盒启动器（`src/sandbox/`）、循环保护
+- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind`、主目录探测与 `ChildKind` 辅助命令环境注入），供 Shell、浏览器探测与前端共用
+- `crates/moc-network` — 系统代理探测（含 WSL）、HTTP(S) 与 SOCKS5 路由、子进程代理环境和 Chromium 参数；全局 `[network]` 由 `moc-core` 解析（见 `docs/http-errors.md`）
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
 - `crates/moc-shared` — 前后端与内核共用轻量基础库与类型擦除宿主契约（版本、配置目录、预设、路径/Shell/附件/进程监控、`SharedError`、`TuiHost`/`AcpHost`），不依赖 `moc-bash-guard`、`moc-browser` 或 `moc-llm`
 - `crates/moc-web-host` — Web 前端专属宿主契约（`WebHost`/`WebImageModel`/`WebImageRequest`）与浏览器 DTO 映射，隔离 `moc-browser` 与生图重型依赖以免波及 TUI / ACP
@@ -50,13 +55,13 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
 - `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端通过 `moc-shared` 和 `moc-protocol` 接入内核，Web 另用 `moc-web-host`；生产构建时可与 `moc-core` 并行编译
-- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）与内嵌 PTC worker 入口
+- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）、各平台沙盒启动与内嵌 PTC Worker 的隐藏入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
-- `distribution/` / `deploy/` — 安装脚本与 Cloudflare 静态资源部署配置
+- `distribution/` / `deploy/` / `site/` — 安装脚本、Cloudflare Workers Static Assets 部署配置与基于 Astro + Starlight 的官网和 `/docs` 文档站（统一发布到 `moc.harnes.si`）
 - `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化、`pr-review-merge/` PR 审查修复与合并清理）
 
 ## 工作规则
@@ -74,6 +79,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
   2. 运行 `cd crates/moc-web/web && pnpm gen:protocol`（`schema.test.ts` 校验新鲜度）
   - 注意：`protocol.schema.json` 按键字典序排列；若单独跑 `-p moc-protocol` 导致键序整体变动，先按键排序（`indent=2`、不转义非 ASCII）再执行 `pnpm gen:protocol`。
 - `crates/moc-web/web/dist/` — 前端构建产物（已 gitignore）。
+- `site/dist/`、`site/src/content/docs/docs/`、`site/public/assets/` — 官网构建产物与从 `docs/`、`assets/` 自动同步的内容（均已 gitignore）。
 
 ## 边界
 

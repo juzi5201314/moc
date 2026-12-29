@@ -2,8 +2,10 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import * as format from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
+import { applyUpdate } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { ConfigGetResult, SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
@@ -26,8 +28,28 @@ import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 
+type VisibilityEntry = Pick<IntersectionObserverEntry, "target" | "isIntersecting">;
+const observedTimes = new Map<Element, (visible: boolean) => void>();
+
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe: (target: Element) => void;
+      constructor(notify: (entries: VisibilityEntry[]) => void) {
+        this.observe = (target) => {
+          observedTimes.set(target, (isIntersecting) => notify([{ target, isIntersecting }]));
+        };
+      }
+      unobserve(target: Element) {
+        observedTimes.delete(target);
+      }
+      disconnect() {
+        observedTimes.clear();
+      }
+    },
+  );
 });
 
 const initialSettings = useUi.getState().settings;
@@ -40,6 +62,7 @@ const initialPrefs = usePrefs.getState();
 const initialConnection = useConnection.getState();
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
   localStorage.removeItem(SESSION_TODO_KEY);
@@ -231,8 +254,8 @@ it("新建草稿会话不在左侧工作区列表占位，真正创建会话后�
   );
 });
 
-it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
-  const sessions: SessionInfo[] = Array.from({ length: 60 }, (_, index) => ({
+function sidebarSessions(count: number): SessionInfo[] {
+  return Array.from({ length: count }, (_, index) => ({
     id: `s-${index}`,
     title: `会话 ${index + 1}`,
     cwd: "/repo/moc",
@@ -246,6 +269,68 @@ it("超长会话列表按段增量展开，展开多次后可从吸顶头或底�
     created_at_ms: 1000 - index,
     updated_at_ms: 1000 - index,
   }));
+}
+
+it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对齐", () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(1000);
+  const formatted = vi.spyOn(format, "relativeTime");
+  try {
+    useSessions.setState({ list: sidebarSessions(300) });
+    useSessionMeta.getState().markUnread("s-1");
+    useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+    const sidebar = render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+    const [first, unread, below] = sidebar.getAllByText("just now");
+    const show = (label: Element, visible: boolean) =>
+      act(() => observedTimes.get(label)?.(visible));
+    const advance = (minutes: number) => {
+      act(() => {
+        vi.advanceTimersByTime(minutes * 60_000);
+      });
+    };
+    expect(observedTimes.size).toBe(6);
+    show(first, true);
+    show(unread, true);
+    expect(vi.getTimerCount()).toBe(1);
+    formatted.mockClear();
+    advance(1);
+    const refreshed = new Set(formatted.mock.calls.map(([atMs]) => atMs));
+    expect(refreshed).toEqual(new Set([1000, 999]));
+    expect(first.textContent).toBe("1m ago");
+    expect(unread.textContent).toBe("1m ago");
+    expect(below.textContent).toBe("just now");
+
+    show(first, false);
+    show(below, true);
+    expect(below.textContent).toBe("1m ago");
+    fireEvent(window, new Event("blur"));
+    expect(vi.getTimerCount()).toBe(0);
+    advance(4);
+    expect(unread.textContent).toBe("1m ago");
+    fireEvent(window, new Event("focus"));
+    expect(below.textContent).toBe("5m ago");
+    expect(first.textContent).toBe("1m ago");
+
+    show(unread, false);
+    show(below, false);
+    expect(vi.getTimerCount()).toBe(0);
+    show(first, true);
+    expect(first.textContent).toBe("5m ago");
+    sidebar.unmount();
+    expect(observedTimes.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    formatted.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
+  const sessions = sidebarSessions(60);
   useSessions.setState({ list: sessions, extra: {}, draftSession: null });
 
   const sidebar = render(
@@ -370,7 +455,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent(row1, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(row1);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 2"]);
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-3", "s-1", "s-2"],
   });
 
@@ -415,16 +500,13 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
       ]),
     );
   });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-1", "s-4"],
   });
   act(() => {
     useSessions.getState().remove("s-4");
   });
   expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
-    "/repo/moc": ["s-1"],
-  });
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
@@ -470,11 +552,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent(targetA, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(targetA);
   expect(names()).toEqual(["c", "a", "b"]);
-  expect(JSON.parse(localStorage.getItem(WORKSPACE_ORDER_KEY) ?? "[]")).toEqual([
-    "/repo/c",
-    "/repo/a",
-    "/repo/b",
-  ]);
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
 
   // 从操作按钮区起拖不触发工作区拖动。
   const plus = header("a").querySelector("[data-ws-actions] button");
@@ -484,12 +562,8 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   // 未记录的新工作区追加到末尾，已排序的工作区保持手动位置。
   act(() => usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c", "/repo/d"] }));
   expect(names()).toEqual(["c", "a", "b", "d"]);
-
-  // 刷新后从 localStorage 恢复。
-  vi.resetModules();
-  const { useSessionMeta: restored } = await import("@/store/session-meta");
-  expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
-  expect(restored.getState().recentWorkspaces).toEqual([
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
+  expect(useSessionMeta.getState().recentWorkspaces).toEqual([
     "/repo/a",
     "/repo/b",
     "/repo/c",
@@ -500,7 +574,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent.click(sidebar.getByRole("button", { name: "Reset workspace order" }));
   expect(sidebar.queryByRole("button", { name: "Reset workspace order" })).toBeNull();
   expect(names()).toEqual(["a", "b", "c", "d"]);
-  expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
+  expect(useSessionMeta.getState().workspaceOrder).toEqual([]);
 });
 
 it("会话卡按 running > attention > unread > idle 显示指示点，未读状态持久化并可随打开或清理清除", () => {
@@ -533,11 +607,11 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
       .parentElement?.querySelector("[data-indicator]");
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 
-  // 标为未读后显示蓝点并写入 localStorage。
+  // 标为未读后显示蓝点并更新未读集合。
   act(() => useSessionMeta.getState().markUnread("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
   expect(indicator()?.className).toContain("bg-brand");
-  expect(JSON.parse(localStorage.getItem(SESSION_UNREAD_KEY) ?? "[]")).toEqual(["s-bg"]);
+  expect(useSessionMeta.getState().unread).toEqual({ "s-bg": true });
 
   // 同时存在 attention 时优先橙点，attention 消除后恢复未读蓝点。
   act(() =>
@@ -561,10 +635,10 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   act(() => useTranscript.setState({ permissions: {} }));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
 
-  // 打开会话后清除未读并移除空 localStorage key。
+  // 打开会话后清除未读。
   act(() => useSessionMeta.getState().markRead("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
-  expect(localStorage.getItem(SESSION_UNREAD_KEY)).toBeNull();
+  expect(useSessionMeta.getState().unread).toEqual({});
 
   // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
   act(() => useSessions.getState().patchPendingPlans("s-bg", 1));
@@ -577,7 +651,7 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 });
 
-it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝点", () => {
+it("活动会话实时切换压缩状态，切走后收到后台完成状态时停止转圈并显示未读蓝点", () => {
   const session: SessionInfo = {
     id: "s-bg-done",
     title: "后台回复",
@@ -596,13 +670,13 @@ it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝�
   useTabs.setState({ open: [session.id, "other"], active: session.id });
   useTranscript.getState().ensureView(session);
   useTranscript.setState({ activity: { [session.id]: { running: true } } });
-  useSessions.getState().applyStatus({
+  const running = {
     session_id: session.id,
-    version: 1,
     state: "running",
     active_operation_id: "op_prompt",
     active_operation_kind: "prompt",
-  });
+  } as const;
+  useSessions.getState().applyStatus({ ...running, version: 1 });
 
   const sidebar = render(
     <TooltipProvider>
@@ -614,11 +688,35 @@ it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝�
   expect(sidebar.getByText("Working")).toBeTruthy();
   expect(row?.querySelector('[class~="motion-safe:animate-spin"]')).toBeTruthy();
 
+  // 主操作仍在运行，自动压缩的开始和结束不能依赖下一条全局状态摘要。
+  act(() =>
+    useTranscript.getState().mutate(session.id, (view) => {
+      applyUpdate(view, { type: "context_compaction_started" });
+    }),
+  );
+  expect(sidebar.getByText("Compacting")).toBeTruthy();
+  act(() => {
+    useSessions.getState().applyStatus({ ...running, version: 2, activity_kind: "compacting" });
+    useTranscript.getState().mutate(session.id, (view) => {
+      applyUpdate(view, {
+        type: "context_compacted",
+        method: "soft",
+        tokens_before: 100,
+        tokens_after: 50,
+        full: true,
+      });
+    });
+  });
+  expect(sidebar.getByText("Working")).toBeTruthy();
+
   // 切走后本地对话视图保留旧运行标记，完成时只收到全局状态摘要。
-  act(() => useTabs.setState({ active: "other" }));
+  act(() => {
+    useTabs.setState({ active: "other" });
+    useSessions.getState().applyStatus({ ...running, version: 3 });
+  });
   expect(sidebar.getByText("Working")).toBeTruthy();
   act(() =>
-    useSessions.getState().applyStatus({ session_id: session.id, version: 2, state: "idle" }),
+    useSessions.getState().applyStatus({ session_id: session.id, version: 4, state: "idle" }),
   );
 
   expect(sidebar.queryByText("Working")).toBeNull();
@@ -981,7 +1079,7 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
   ).toBeTruthy();
 
   // 蜂群中断已读后恢复普通空闲会话，不再显示提醒态
-  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1:paused" }));
+  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1" }));
   expect(sidebar.queryByText("Swarm · 1 interrupted")).toBeNull();
   expect(
     sidebar

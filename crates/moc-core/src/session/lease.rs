@@ -20,7 +20,8 @@ impl SessionTable {
         if record.retired_actor() {
             return Err(CoreError::ArchivedActor);
         }
-        self.ensure_storage_lease(session_id, record, frontend).await
+        self.ensure_storage_lease(session_id, record, frontend)
+            .await
     }
 
     /// 删除会话仍需持有磁盘租约，但不需要启用该会话的执行或编辑权限。
@@ -30,25 +31,42 @@ impl SessionTable {
         record: &Arc<SessionRecord>,
         frontend: &str,
     ) -> Result<(), CoreError> {
-        if !self.locking {
-            record.pinned.store(true, Ordering::Release);
-            return Ok(());
-        }
-        if record.lease.lock().is_some() {
-            return Ok(());
-        }
-        self.acquire_write_lease(session_id, record, frontend).await
+        let mut gate = record.lease_gate.lock().await;
+        self.acquire_locked(session_id, record, frontend, &mut gate)
+            .await
     }
 
-    // 已持有租约时只走上面的短路径，文件修复和外部写入重放共享同一实现。
-    #[inline(never)]
-    pub(super) async fn acquire_write_lease(
+    pub(crate) fn check_record(
+        &self,
+        session_id: &str,
+        record: &SessionRecord,
+    ) -> Result<(), CoreError> {
+        if !record.active.load(Ordering::Acquire)
+            || self
+                .records
+                .read()
+                .get(session_id)
+                .is_none_or(|r| !std::ptr::eq(r.as_ref(), record))
+        {
+            return Err(CoreError::Session(
+                "SESSION_NOT_FOUND: 会话已卸载或删除".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn acquire_locked(
         &self,
         session_id: &str,
         record: &Arc<SessionRecord>,
         frontend: &str,
+        gate: &mut super::queue::QueueState,
     ) -> Result<(), CoreError> {
-        let _gate = record.lease_gate.lock().await;
+        self.check_record(session_id, record)?;
+        if !self.locking {
+            record.pinned.store(true, Ordering::Release);
+            return Ok(());
+        }
         if record.lease.lock().is_some() {
             return Ok(());
         }
@@ -60,17 +78,29 @@ impl SessionTable {
         let _append = record.append_lock.lock().await;
         let file_slot = record.file.lock().await;
         if let Some(file) = file_slot.as_ref() {
+            // 其它进程可能在本记录只读打开后已删除会话。不可通过重开句柄复活它。
+            tokio::fs::metadata(&record.paths.transcript).await?;
             if file.changed_on_disk().await? {
                 let fresh = self.store.read_state(&record.paths).await?;
                 file.reopen().await?;
-                record.state.lock().await.replace_from_replay(fresh);
+                let mut state = record.state.lock().await;
+                state.replace_from_replay(fresh);
+                record.sync_permission(state.permission, false);
             }
             // 崩溃可能留下半条记录：拿到写租约后先截掉残尾，否则下一次追加会把它粘成坏行。
             // 只读打开绝不修改文件，所以修复只发生在这里。
             file.truncate_partial_tail().await?;
         }
+        drop(file_slot);
+        self.check_record(session_id, record)?;
+        let lease = Arc::new(lease);
+        if let Err(error) = gate.reload(record, Arc::clone(&lease)).await {
+            tracing::error!(%error, %session_id, "无法核对待发队列，暂停派发");
+            gate.fault = true;
+        }
+        self.check_record(session_id, record)?;
+        *record.lease.lock() = Some(lease);
         record.pinned.store(true, Ordering::Release);
-        *record.lease.lock() = Some(Arc::new(lease));
         Ok(())
     }
 
@@ -79,6 +109,18 @@ impl SessionTable {
     /// 不允许跨进程强夺：内核锁没有安全抢占方式，删掉别人正在用的锁文件只会让两个
     /// 进程同时写。需要写入就请持有者卸载会话或退出进程。
     pub fn release_lease(&self, record: &SessionRecord) -> bool {
+        let Ok(mut gate) = record.lease_gate.try_lock() else {
+            return false;
+        };
+        self.release_locked(record, &mut gate)
+    }
+
+    pub(crate) fn release_locked(
+        &self,
+        record: &SessionRecord,
+        gate: &mut super::queue::QueueState,
+    ) -> bool {
+        *gate = Default::default();
         record.lease.lock().take().is_some()
     }
 

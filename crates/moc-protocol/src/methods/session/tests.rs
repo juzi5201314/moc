@@ -138,6 +138,19 @@ fn load_and_lock_shapes() {
         "workspace_only"
     );
     assert_eq!(SessionPermission::WorkspaceOnly.as_str(), "workspace-only");
+    for mode in [
+        SessionPermission::Workspace,
+        SessionPermission::WorkspaceOnly,
+    ] {
+        assert!(!mode.can_widen_to(SessionPermission::Landlock));
+        assert!(!SessionPermission::Landlock.can_widen_to(mode));
+    }
+    assert!(SessionPermission::Landlock.can_widen_to(SessionPermission::Full));
+    assert!(!SessionPermission::Landlock.can_widen_to(SessionPermission::Yolo));
+    assert_eq!(
+        serde_json::to_string(&SessionPermission::Landlock).unwrap(),
+        r#""landlock""#
+    );
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Full));
     assert!(!SessionPermission::Full.can_widen_to(SessionPermission::Workspace));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Workspace));
@@ -270,6 +283,7 @@ fn swarm_wake_entry_wraps_context_as_custom_message() {
         swarm_wake: Some(wake),
         response: None,
         compaction: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

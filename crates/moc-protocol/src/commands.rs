@@ -113,7 +113,7 @@ pub enum ParamKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicSource {
-    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。
+    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。
     SandboxMode,
     /// 当前工作区的 MCP 服务列表。
     McpServer,
@@ -128,7 +128,7 @@ pub enum DynamicSource {
 pub enum CommandExecutionKind {
     /// 只读观测或纯界面切换（无会话写副作用，不抢主操作槽）。
     ReadOnly,
-    /// 会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。
+    /// 会话/进程生命周期控制或运行期干预阀门（如 `/cancel`、`/quit`、`/swarm off`、`/goal pause`）。
     RuntimeControl,
     /// 会话模式或策略配置变更（如 `/plan`、`/model`、`/engine`、`/autonomy`、`/permission`）。
     ConfigMutation,
@@ -540,6 +540,7 @@ pub enum BuiltinCommandId {
     ClmExperimental,
     Close,
     Compact,
+    Shake,
     CompactSkills,
     Config,
     ConfirmPlan,
@@ -558,7 +559,6 @@ pub enum BuiltinCommandId {
     Model,
     Monitor,
     New,
-    Pause,
     Permission,
     Plan,
     Plugins,
@@ -585,6 +585,7 @@ impl BuiltinCommandId {
         Self::ClmExperimental,
         Self::Close,
         Self::Compact,
+        Self::Shake,
         Self::CompactSkills,
         Self::Config,
         Self::ConfirmPlan,
@@ -603,7 +604,6 @@ impl BuiltinCommandId {
         Self::Model,
         Self::Monitor,
         Self::New,
-        Self::Pause,
         Self::Permission,
         Self::Plan,
         Self::Plugins,
@@ -630,6 +630,7 @@ impl BuiltinCommandId {
             Self::ClmExperimental => "clm-experimental",
             Self::Close => "close",
             Self::Compact => "compact",
+            Self::Shake => "shake",
             Self::CompactSkills => "compact-skills",
             Self::Config => "config",
             Self::ConfirmPlan => "confirm-plan",
@@ -648,7 +649,6 @@ impl BuiltinCommandId {
             Self::Model => "model",
             Self::Monitor => "monitor",
             Self::New => "new",
-            Self::Pause => "pause",
             Self::Permission => "permission",
             Self::Plan => "plan",
             Self::Plugins => "plugins",
@@ -672,7 +672,20 @@ pub const AUTONOMY_CHOICES: &[&str] = &["default", "dont_ask", "unattended"];
 const ENGINE_CHOICES: &[&str] = &["standard", "ptc", "clm"];
 
 /// CLI 权限命令的静态取值。
-const CLI_PERMISSION_CHOICES: &[&str] = &["full", "yolo", "workspace", "workspace-only", "clear"];
+const CLI_PERMISSION_USAGE: &str = if cfg!(target_os = "linux") {
+    "<full|yolo|workspace|workspace-only|landlock|clear>"
+} else {
+    "<full|yolo|workspace|workspace-only|clear>"
+};
+const CLI_PERMISSION_CHOICES: &[&str] = &[
+    "full",
+    "yolo",
+    "workspace",
+    "workspace-only",
+    #[cfg(target_os = "linux")]
+    "landlock",
+    "clear",
+];
 
 /// 内置命令目录投影目标前端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -938,29 +951,6 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         frontends: &[
             FrontendCommandOverride::new(FrontendTarget::Tui, 4, "tui.commands.resume.desc"),
             FrontendCommandOverride::new(FrontendTarget::Web, 4, "web.commands.resume.desc"),
-        ],
-    },
-    BuiltinCommandEntry {
-        id: BuiltinCommandId::Pause,
-        name: "pause",
-        aliases: &[],
-        usage: "",
-        group: CommandGroup::Session,
-        execution: CommandExecutionKind::RuntimeControl,
-        needs_session: true,
-        available_during_task: true,
-        available_in_side: false,
-        conflicts: &[SessionConflictTag::SwarmMember],
-        requires: &[SessionRequirementTag::ActiveWork],
-        reject_nested_command: false,
-        hidden: false,
-        args: ArgCompletion::None,
-        flag: None,
-        frontends: &[
-            FrontendCommandOverride::new(FrontendTarget::Tui, 5, "tui.commands.pause.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Web, 5, "web.commands.pause.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Cli, 5, "cli.commands.pause.desc")
-                .requires(&[]),
         ],
     },
     BuiltinCommandEntry {
@@ -1296,7 +1286,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
         needs_session: true,
-        available_during_task: false,
+        available_during_task: true,
         available_in_side: false,
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
@@ -1311,7 +1301,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .usage("web.commands.permission.usage")
                 .needs_session(false),
             FrontendCommandOverride::new(FrontendTarget::Cli, 11, "cli.commands.permission.desc")
-                .usage("<full|yolo|workspace|workspace-only|clear>")
+                .usage(CLI_PERMISSION_USAGE)
                 .args(ArgCompletion::Choices(CLI_PERMISSION_CHOICES)),
         ],
     },
@@ -1422,6 +1412,28 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .args(ArgCompletion::Dynamic(DynamicArg::Model)),
             FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc")
                 .usage("[model]"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Shake,
+        name: "shake",
+        aliases: &[],
+        usage: "media",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["media"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 36, "tui.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 35, "web.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 27, "cli.commands.shake.desc"),
         ],
     },
     BuiltinCommandEntry {
@@ -2018,10 +2030,7 @@ pub fn match_description_text(description: &str, query: &str) -> Option<TextMatc
 
     if all_ascii && m == 2 {
         for pos in 0..=n - m {
-            if d[pos..pos + m] == q[..]
-                && is_word_boundary(&d, pos)
-                && is_word_end(&d, pos + m)
-            {
+            if d[pos..pos + m] == q[..] && is_word_boundary(&d, pos) && is_word_end(&d, pos + m) {
                 return Some(TextMatch {
                     tier: 2,
                     secondary: u32::try_from(pos).unwrap_or(u32::MAX),
@@ -2207,7 +2216,11 @@ impl<I: 'static> CommandRegistry<I> {
         let mut ranked: Vec<((u8, u8, u8, u32, usize), CommandCandidate)> = Vec::new();
         let mut order = 0usize;
 
-        for spec in self.builtins.iter().filter(|spec| !spec.hidden && visible(spec)) {
+        for spec in self
+            .builtins
+            .iter()
+            .filter(|spec| !spec.hidden && visible(spec))
+        {
             let description = description_text(spec.description).into_owned();
             let desc_match = match_description_text(&description, query);
 
@@ -2222,12 +2235,12 @@ impl<I: 'static> CommandRegistry<I> {
             for &alias in spec.aliases {
                 if let Some(m) = match_command_text(alias, query) {
                     let key = (m.tier, 1u8, m.secondary);
-                    if best_name.as_ref().is_none_or(|(best_key, _, _)| key < *best_key) {
-                        best_name = Some((
-                            key,
-                            alias,
-                            m.indices.into_iter().map(|i| i + 1).collect(),
-                        ));
+                    if best_name
+                        .as_ref()
+                        .is_none_or(|(best_key, _, _)| key < *best_key)
+                    {
+                        best_name =
+                            Some((key, alias, m.indices.into_iter().map(|i| i + 1).collect()));
                     }
                 }
             }
@@ -2771,6 +2784,9 @@ mod tests {
                 .iter()
                 .flat_map(|spec| std::iter::once(spec.name).chain(spec.aliases.iter().copied()))
                 .collect();
+            assert!(!names.contains(&"pause"));
+            assert!(names.contains(&"retry"));
+            assert!(names.contains(&"shake"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();
@@ -2801,17 +2817,6 @@ mod tests {
             &[SessionRequirementTag::PlanPresent]
         );
 
-        // pause：TUI/Web 要求 ActiveWork，CLI 不设 requires。
-        assert_eq!(
-            find(FrontendTarget::Tui, BuiltinCommandId::Pause).requires,
-            &[SessionRequirementTag::ActiveWork]
-        );
-        assert_eq!(
-            find(FrontendTarget::Web, BuiltinCommandId::Pause).requires,
-            &[SessionRequirementTag::ActiveWork]
-        );
-        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Pause).requires.is_empty());
-
         // goal：TUI/Web 声明 SwarmMember 冲突，CLI 为空。
         assert_eq!(
             find(FrontendTarget::Tui, BuiltinCommandId::Goal).conflicts,
@@ -2821,8 +2826,17 @@ mod tests {
             find(FrontendTarget::Web, BuiltinCommandId::Goal).conflicts,
             &[SessionConflictTag::SwarmMember]
         );
-        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
+        assert!(
+            find(FrontendTarget::Cli, BuiltinCommandId::Goal)
+                .conflicts
+                .is_empty()
+        );
 
+        for target in [FrontendTarget::Tui, FrontendTarget::Web] {
+            let permission = find(target, BuiltinCommandId::Permission);
+            assert!(permission.available_during_task);
+            assert!(!permission.available_in_side);
+        }
         // Web 草稿会话允许的命令 needs_session = false。
         for id in [
             BuiltinCommandId::Plan,
@@ -2857,10 +2871,25 @@ mod tests {
 
         // CLI 专属 ArgCompletion::Choices 与 usage。
         let cli_perm = find(FrontendTarget::Cli, BuiltinCommandId::Permission);
-        assert_eq!(cli_perm.usage, "<full|yolo|workspace|workspace-only|clear>");
+        assert_eq!(
+            cli_perm.usage,
+            if cfg!(target_os = "linux") {
+                "<full|yolo|workspace|workspace-only|landlock|clear>"
+            } else {
+                "<full|yolo|workspace|workspace-only|clear>"
+            }
+        );
         assert_eq!(
             cli_perm.args,
-            ArgCompletion::Choices(&["full", "yolo", "workspace", "workspace-only", "clear"])
+            ArgCompletion::Choices(&[
+                "full",
+                "yolo",
+                "workspace",
+                "workspace-only",
+                #[cfg(target_os = "linux")]
+                "landlock",
+                "clear"
+            ])
         );
         let cli_engine = find(FrontendTarget::Cli, BuiltinCommandId::Engine);
         assert_eq!(cli_engine.usage, "<standard|ptc|clm>");
