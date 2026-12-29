@@ -534,12 +534,12 @@ pub struct GitConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CargoTargetStrategy {
-    /// 注入 `CARGO_TARGET_DIR` 指向主仓库 `target/`（0ms、零增量空间、并发由 Cargo 锁串行）。
+    /// 共享主仓库的 `target/`，由 Cargo 的文件锁协调并发构建。
     #[default]
     SharedMain,
-    /// 支持 CoW 的文件系统克隆主仓库 `target/`，不支持时自动降级为 `SharedMain`。
+    /// 尝试以写时复制方式克隆主仓库的 `target/`，未能克隆时共享该目录。
     CowOrShared,
-    /// 注入 `CARGO_TARGET_DIR` 指向 `~/.moc/worktrees/<repo>/.shared-target` 独立公共池。
+    /// 同一仓库的工作树共享 `<worktree_dir>/<repo-key>/.shared-target`。
     SharedPool,
     /// 不共享，每个工作树使用独立 `target/`。
     Isolated,
@@ -555,25 +555,25 @@ pub struct WorktreeConfig {
     pub branch_prefix: String,
     /// Rust Cargo `target/` 复用策略。
     pub cargo_target: CargoTargetStrategy,
-    /// 支持 CoW Reflink 时优先写时复制克隆常见大依赖目录（`node_modules`/`.venv`/`vendor` 等）。
+    /// 尝试用写时复制克隆 `node_modules`、`.venv` 等依赖目录。
     pub cow_clone_deps: bool,
-    /// 不支持 CoW 时按锁文件自动执行离线快速装配（`pnpm`/`uv`/`bun`）。
+    /// 依赖目录未能克隆时，按锁文件用 `pnpm`、`bun` 或 `uv` 离线安装。
     pub offline_install_fallback: bool,
-    /// 默认复制（优先 CoW）到新工作树的本地忽略文件/glob。
+    /// 从主仓库复制到新工作树的文件名或 glob。
     pub copy_ignored: Vec<String>,
-    /// 显式建立符号链接/目录联接到主仓库的相对路径列表。
+    /// 链接到主仓库的相对路径。
     pub symlink: Vec<String>,
-    /// 注入到工作树会话（Agent Bash、`!cmd`、WebUI 终端）的额外环境变量。
+    /// 工作树内的 Bash 工具、手动命令和 WebUI 终端共用的环境变量。
     pub env: BTreeMap<String, String>,
-    /// 可选高级项：创建工作树后按序执行的自定义初始化命令。
+    /// 依赖准备好后依次执行的命令。
     pub setup: Vec<String>,
-    /// 零风险自动回收开关（仅已合并或零提交 + 工作区干净 + 无活跃锁）。
+    /// 自动清理空闲、无本地改动、已合并或没有新提交的工作树，保留会话历史。
     pub auto_gc_enabled: bool,
-    /// 零风险自动回收宽限小时数。
+    /// 没有新提交的工作树和闲置共享缓存的回收宽限期（小时）。
     pub auto_gc_grace_hours: u64,
-    /// 单仓库活跃受管工作树数量提醒阈值（0 表示关闭）。
+    /// 单个仓库的工作树数量提醒阈值（0 表示关闭）。
     pub warn_max_per_repo: u32,
-    /// 全局受管工作树磁盘占用提醒阈值（MiB，0 表示关闭）。
+    /// 工作树占用提醒和闲置共享缓存的清理阈值（MiB，0 表示关闭容量检查）。
     pub warn_max_disk_mib: u64,
 }
 

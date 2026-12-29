@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c152f7923b3497a3
+// schema sha256: 66c44f44891613e6
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2171,7 +2171,7 @@ export type WorkspaceGitSwitchResult =
       reason: GitSwitchBlockReason;
     };
 /**
- * 依赖复原或 setup 失败后的用户处置决策。
+ * 工作树准备失败后的处理方式。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorktreePrepareDecision".
@@ -7021,7 +7021,7 @@ export interface SessionWorktreeMeta {
    */
   branch: string;
   /**
-   * 受管 worktree 唯一标识（如 `wt_7f3a9c`）。
+   * 受管工作树标识（如 `wt_7f3a9c`）。
    */
   id: string;
   /**
@@ -10577,7 +10577,7 @@ export interface WorkspaceWorktreeGcParams {
    */
   dry_run?: boolean;
   /**
-   * 为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。
+   * 为 `true` 时也包括未过宽限期的空工作树，其他回收条件不变。
    */
   include_unexpired_clean?: boolean;
 }
@@ -10623,7 +10623,7 @@ export interface WorkspaceWorktreeListResult {
   worktrees?: WorktreeEntry[];
 }
 /**
- * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ * 工作树数量、磁盘占用和可回收空间。
  */
 export interface WorktreeWarnings {
   attention_count?: number;
@@ -10652,7 +10652,7 @@ export interface WorktreeEntry {
    */
   ahead: number;
   /**
-   * 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
+   * 工作树干净、空闲、未标记保留，且已合并或没有领先基线的提交。此项不检查宽限期。
    */
   auto_clean_eligible: boolean;
   auto_gc?: boolean;
@@ -10680,15 +10680,15 @@ export interface WorktreeEntry {
   kept?: boolean;
   last_active_ms: number;
   /**
-   * 是否存在会话正持有写租约或运行任务。
+   * 是否有会话或其他进程占用工作树。
    */
   locked: boolean;
   /**
-   * 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
+   * 创建后有新提交，且已确认合入基线。
    */
   merged: boolean;
   /**
-   * 是否为孤儿工作树（没有任何活跃或历史会话引用）。
+   * 是否没有关联会话。
    */
   orphan: boolean;
   path: string;
@@ -10795,7 +10795,7 @@ export interface WorkspaceWorktreeRemoveResult {
   removed_dir: boolean;
 }
 /**
- * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ * 工作树数量、磁盘占用和可回收空间。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorktreeWarnings".

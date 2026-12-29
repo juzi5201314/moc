@@ -768,7 +768,7 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
-    /// 执行一次零风险工作树垃圾回收（支持预览与一键清理已合并干净树）。
+    /// 预览或清理符合回收条件的工作树。
     fn workspace_worktree_gc(
         &self,
         _ctx: RequestContext,

@@ -15113,7 +15113,7 @@
           "type": "string"
         },
         "id": {
-          "description": "受管 worktree 唯一标识（如 `wt_7f3a9c`）。",
+          "description": "受管工作树标识（如 `wt_7f3a9c`）。",
           "type": "string"
         },
         "managed": {
@@ -15161,22 +15161,22 @@
         },
         {
           "const": "preparing",
-          "description": "正在创建工作树、复原依赖或执行初始化命令。",
+          "description": "正在创建工作树、准备依赖或执行初始化命令。",
           "type": "string"
         },
         {
           "const": "prepare_failed",
-          "description": "工作树已拉出但依赖复原或 setup 失败，等待用户选择忽略继续、重试或回滚删树。",
+          "description": "工作树已创建，准备失败。用户可重试、忽略错误或回滚。",
           "type": "string"
         },
         {
           "const": "cleaned",
-          "description": "工作树已回收释放磁盘空间，会话保留为只读历史（可一键重建或切回主仓库继续）。",
+          "description": "会话已与工作树解除关联，历史只读。可重建工作树或切回主仓库。",
           "type": "string"
         },
         {
           "const": "detached_main",
-          "description": "已从回收态切换回主仓库目录继续。",
+          "description": "会话已切回主仓库。",
           "type": "string"
         }
       ]
@@ -18406,7 +18406,7 @@
         },
         "include_unexpired_clean": {
           "default": false,
-          "description": "为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。",
+          "description": "为 `true` 时也包括未过宽限期的空工作树，其他回收条件不变。",
           "type": "boolean"
         }
       },
@@ -18673,7 +18673,7 @@
           "type": "integer"
         },
         "auto_clean_eligible": {
-          "description": "是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。",
+          "description": "工作树干净、空闲、未标记保留，且已合并或没有领先基线的提交。此项不检查宽限期。",
           "type": "boolean"
         },
         "auto_gc": {
@@ -18731,15 +18731,15 @@
           "type": "integer"
         },
         "locked": {
-          "description": "是否存在会话正持有写租约或运行任务。",
+          "description": "是否有会话或其他进程占用工作树。",
           "type": "boolean"
         },
         "merged": {
-          "description": "相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。",
+          "description": "创建后有新提交，且已确认合入基线。",
           "type": "boolean"
         },
         "orphan": {
-          "description": "是否为孤儿工作树（没有任何活跃或历史会话引用）。",
+          "description": "是否没有关联会话。",
           "type": "boolean"
         },
         "path": {
@@ -18757,7 +18757,7 @@
         },
         "status": {
           "$ref": "#/$defs/GitWorktreeStatus",
-          "description": "工作树脏文件计数。"
+          "description": "按 Git 状态统计的文件改动数。"
         }
       },
       "required": [
@@ -18781,11 +18781,11 @@
       "type": "object"
     },
     "WorktreePrepareDecision": {
-      "description": "依赖复原或 setup 失败后的用户处置决策。",
+      "description": "工作树准备失败后的处理方式。",
       "oneOf": [
         {
           "const": "retry",
-          "description": "重新执行依赖复原与 setup 命令。",
+          "description": "重新准备依赖并执行 `setup` 命令。",
           "type": "string"
         },
         {
@@ -18833,7 +18833,7 @@
     },
     "WorktreeWarnings": {
       "additionalProperties": false,
-      "description": "受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。",
+      "description": "工作树数量、磁盘占用和可回收空间。",
       "properties": {
         "attention_count": {
           "default": 0,

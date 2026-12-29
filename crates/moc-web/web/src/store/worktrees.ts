@@ -1,5 +1,3 @@
-// 受管 Git Worktree 全局状态：列表、磁盘占用、CoW 探测、轻提醒与清理/重建/GC 动作。
-
 import { create } from "zustand";
 import { rpc } from "@/protocol/client";
 import type {
