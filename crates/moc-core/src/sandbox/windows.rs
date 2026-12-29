@@ -24,7 +24,7 @@ pub(crate) use path::{identity, landing};
 pub(super) use policy::{Rules, compile, runtime_read, validate};
 pub(super) use private::{PrivateDir, create_dir};
 pub(crate) use shell::{Bound, resolve, system_cmd};
-pub(super) use shell::{private_environment, wrap};
+pub(super) use shell::{local_app_data, private_environment, wrap};
 
 pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
     let support = v1::platform_support();

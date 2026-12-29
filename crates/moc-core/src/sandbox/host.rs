@@ -152,6 +152,47 @@ impl HostPaths {
 }
 
 impl SandboxPolicy {
+    /// 预览不创建缓存，不把尚未校验身份的候选路径标成已就绪。
+    pub(crate) fn cache_diagnostics(&self) -> String {
+        use moc_i18n::t;
+        if self.mode == Mode::WorkspaceOnly || !self.host.tools {
+            return t!("core.sandbox.cache_private").into_owned();
+        }
+        let (mut ready, mut pending, mut blocked) = (0, 0, 0);
+        let mut pnpm_pending = false;
+        for item in &self.host.items {
+            if item.source != Source::Cache && item.source != Source::PnpmStore {
+                continue;
+            }
+            if self.denied(&item.path, Access::Write) {
+                blocked += 1;
+            } else if item.id.get().is_none() {
+                pending += 1;
+                pnpm_pending |= item.source == Source::PnpmStore;
+            } else if item.active()
+                && (item.source != Source::PnpmStore || self.host.pnpm_ready(self))
+            {
+                ready += 1;
+            } else {
+                blocked += 1;
+            }
+        }
+        let store = if self.host.pnpm_ready(self) {
+            t!("core.sandbox.shared")
+        } else if pnpm_pending {
+            t!("core.sandbox.pending")
+        } else {
+            t!("core.sandbox.private")
+        };
+        t!(
+            "core.sandbox.cache",
+            ready = ready,
+            pending = pending,
+            blocked = blocked,
+            store = store
+        )
+        .into_owned()
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn tool_env(&self, private: &Path, vars: &mut Vec<(OsString, OsString)>) {
         let strict = self.mode == Mode::WorkspaceOnly;

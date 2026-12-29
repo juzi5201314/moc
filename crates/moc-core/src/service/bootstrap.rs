@@ -330,12 +330,31 @@ impl Core {
         if let Ok((sandbox, _, _)) = config.preview_policy(&config.cwd) {
             support.policy_notes.push(
                 moc_i18n::t!(
+                    "core.sandbox.policy",
+                    mode = sandbox.default_mode.as_str(),
+                    network = sandbox.shell_network().label()
+                )
+                .into_owned(),
+            );
+            support.policy_notes.push(
+                moc_i18n::t!(
                     "core.sandbox.sharing",
                     tmp = sandbox.host.tmp.is_some(),
                     tools = sandbox.host.tools
                 )
                 .into_owned(),
             );
+            if !sandbox.default_mode.is_unsandboxed() {
+                let policy = crate::sandbox::SandboxPolicy::new(
+                    sandbox.default_mode,
+                    config.cwd.clone(),
+                    &sandbox,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                );
+                support.policy_notes.push(policy.cache_diagnostics());
+            }
             for dir in sandbox.allowed_read_dirs.iter().filter(|dir| !dir.active()) {
                 support.policy_notes.push(
                     moc_i18n::t!(

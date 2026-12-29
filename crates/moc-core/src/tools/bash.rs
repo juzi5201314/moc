@@ -31,7 +31,7 @@ pub(crate) use guard::{
 mod process;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use process::attach_pty;
 pub(crate) mod urlfs;
 

@@ -451,6 +451,15 @@ mod tests {
         let mode = SessionPermission::Workspace;
         let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
         assert!(support.supports(mode), "{support:?}");
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_none() {
+            assert_eq!(support.nested_workspace, Some(Ok(())), "{support:?}");
+            assert!(
+                support
+                    .pty_modes
+                    .contains(&(mode, crate::sandbox::ShellNetwork::Open)),
+                "{support:?}"
+            );
+        }
         let mut run = policy(mode);
         if support.profile(mode, true) != Default::default() {
             run.landlock_abi = support.landlock_abi;

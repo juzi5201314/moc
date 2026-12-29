@@ -28,7 +28,7 @@ static EXECUTABLE: OnceLock<File> = OnceLock::new();
 static BWRAP: OnceLock<Result<Bwrap, String>> = OnceLock::new();
 
 pub(super) struct Bwrap {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     file: File,
     pub bind_fd: bool,
 }

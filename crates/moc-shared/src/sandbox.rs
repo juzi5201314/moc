@@ -27,7 +27,17 @@ impl ShellNetwork {
     pub fn external(self) -> bool {
         self == Self::Open
     }
+
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
+        use moc_i18n::t;
+        match self {
+            Self::Open => t!("core.sandbox.net_open"),
+            Self::Loopback => t!("core.sandbox.net_loopback"),
+            Self::Off => t!("core.sandbox.net_off"),
+        }
+    }
 }
+
 /// 旧会话可保留其他平台的权限值，但它们不是本机候选。
 pub const HOST_MODES: &[SessionPermission] = &[
     SessionPermission::Full,
@@ -83,6 +93,8 @@ pub struct SandboxSupport {
     pub worker_abi: u32,
     pub worker: WorkerIsolation,
     pub pty_modes: Vec<(SessionPermission, ShellNetwork)>,
+    /// 普通工作区内实际启动另一层隔离。失败仅用于诊断，不影响外层命令。
+    pub nested_workspace: Option<Result<(), String>>,
     pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
@@ -116,6 +128,7 @@ impl SandboxSupport {
             worker_abi: 0,
             worker: WorkerIsolation::Unchecked,
             pty_modes: Vec::new(),
+            nested_workspace: None,
             failures: Vec::new(),
             modes: vec![SessionPermission::Full],
             home_overlay: false,
@@ -151,12 +164,29 @@ impl SandboxSupport {
             details.push(
                 t!(
                     "core.sandbox.workspace",
-                    offline = list(&self.offline_modes)
+                    offline = list(&self.offline_modes),
+                    loopback = list(&self.loopback_modes)
                 )
                 .into_owned(),
             );
             #[cfg(target_os = "linux")]
             details.push(t!("core.sandbox.overlay", overlay = self.home_overlay).into_owned());
+        }
+        let nested = match &self.nested_workspace {
+            None => t!("core.sandbox.unchecked"),
+            Some(Ok(())) => t!("core.sandbox.verified"),
+            Some(Err(reason)) => t!("core.sandbox.failed", reason = reason),
+        };
+        details.push(t!("core.sandbox.nested", status = nested).into_owned());
+        let pty = self
+            .pty_modes
+            .iter()
+            .map(|(mode, network)| format!("{} ({})", mode.as_str(), network.label()))
+            .collect::<Vec<_>>();
+        if !pty.is_empty() {
+            details.push(t!("core.sandbox.terminal", modes = pty.join(", ")).into_owned());
+        } else if self.failure("pty").is_none() {
+            details.push(t!("core.sandbox.terminal_unchecked").into_owned());
         }
         details.extend(self.policy_notes.iter().cloned());
         match self.worker {

@@ -20,8 +20,8 @@
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
 | `full` | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
-| `workspace`（默认） | 工作区、已共享的临时目录和开发缓存可写；外部文件通常只读，卷和工具链限制见下文 | 由 `[sandbox].network` 控制 | 共享同一宿主写入范围，遵守拒绝列表 |
-| `workspace-only` | 工作区和宿主临时目录可写；合成 HOME 与会话私有缓存；系统运行文件和已识别工具只读 | 由 `[sandbox].network` 控制 | 仅开放这些宿主路径和显式授权，不把合成 HOME 当成宿主授权 |
+| `workspace`（默认） | 工作区、已共享的临时目录和开发缓存可写；外部文件通常只读，卷和工具链限制见下文 | 由 `network` 和 `external_network` 控制 | 共享同一宿主写入范围，遵守拒绝列表 |
+| `workspace-only` | 工作区和宿主临时目录可写；合成 HOME 与会话私有缓存；系统运行文件和已识别工具只读 | 由 `network` 和 `external_network` 控制 | 仅开放这些宿主路径和显式授权，不把合成 HOME 当成宿主授权 |
 | `landlock`（Linux） | 默认写入范围与普通工作区一致，宿主文件可读，无挂载隔离 | 与宿主机相同 | 按普通工作区规则审批 |
 
 **严格模式默认也共享宿主临时目录**（Unix 的 `/tmp` 和有效的 `$TMPDIR`，Windows 用户目录内经核实的临时目录）。这些文件可跨会话读写，不会随会话清理。普通工作区和 Landlock 还允许包脚本修改后续任务会用到的缓存。工作区包含 `.git`，不会因位于临时目录而收紧。可分别关闭下面两个共享选项。
@@ -41,6 +41,12 @@
 **轻量写保护不适合运行不可信代码。** 从严格工作区切到 Landlock 后，宿主文件和真实 HOME 重新可读。没有私有挂载、PID 或网络命名空间，不能阻止所有元数据更改（如 `chmod`）、隔绝 Docker 等宿主服务，或收回已经打开的描述符。关闭临时共享时，Landlock 把 `TMPDIR` 指向私有目录，不替换 `/tmp`。它没有 HOME 写时复制。
 
 `/doctor` 显示平台探测结果，权限菜单再按当前项目配置筛选。已选模式不能执行时会阻止启动，不自动改用其他模式。可查看历史、调整配置或手动切换。外部编辑配置后若提示策略已变，请在设置页重新保存或重启；旧版 Web 页面请刷新后再建会话。
+
+### 查看兼容性
+
+`/doctor` 的沙盒部分列出当前项目默认模式、受限 Shell 网络策略，以及通过启动检查的终端和回环组合。Linux 的终端检查针对联网的普通工作区；原生 macOS、Windows 分别检查不同网络模式。普通工作区内的嵌套检查独立运行，失败不会把外层工作区判为不可用。平台没有可用的外层工作区时，嵌套状态显示为「未检查」。
+
+共享缓存按已就绪、待启动确认和不可用分别计数，并标出 pnpm 存储是否共享。打开诊断不会创建缓存。实际启动会复核路径与目录身份。
 
 ## Full access 与 YOLO 模式
 
@@ -63,7 +69,9 @@
 
 **「允许在 full 模式下运行命令」表示模型请求扩大执行权限，不代表命令位于仓库外。** 弹窗中的理由由模型提供。`SIGKILL`、退出码 137 或超时本身不能证明文件访问被拒；切换到 `full` 也不会解除 Bash 资源上限。
 
-如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和已识别的拒绝短语。不会根据输出自动授权或重试。
+如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和可能的拒绝类别。
+
+前后台命令根据输出区分文件权限、网络、系统隔离和原因不明的拒绝。提示只是线索，不会自动授权或重试。网络不可达或无法创建嵌套沙盒时，扩大目录权限无效。即使关闭 `allow_unsandboxed`，只要 `on_denied = "ask"`，仍可申请指定目录。
 
 多个目录可用 `additional_directories: [{"path":"../sdk","access":"read"},{"path":"../build","access":"write"}]` 合并申请，限 1–8 个不同的现有目录。只能选择一种目录参数。已获授权的项目不重复询问，其余逐行显示权限，一次批准本次或本会话使用，不提供批量永久授权。任一目录被策略拒绝或审批时发生替换，整批不生效。
 
@@ -133,6 +141,7 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 # Linux，宿主须允许嵌套用户命名空间
 cargo build --locked -p moc-cli --no-default-features
 MOC_TEST_BIN="$PWD/target/debug/moc" cargo test --locked -p moc-core --lib kernel_launch_nested_workspace -- --ignored
+MOC_TEST_BIN="$PWD/target/debug/moc" cargo test --locked -p moc-core --lib kernel_loopback_is_private -- --ignored
 ```
 
 ```sh

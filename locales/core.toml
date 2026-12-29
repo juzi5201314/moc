@@ -108,7 +108,22 @@ denial_path = { zh = "可能是文件权限问题", en = "Possible file access d
 denial_network = { zh = "可能是网络限制", en = "Possible network restriction" }
 denial_isolation = { zh = "可能是系统隔离限制", en = "Possible OS isolation restriction" }
 denial_unknown = { zh = "疑似权限不足，原因未明", en = "Possible access denial, cause unknown" }
-workspace = { zh = "工作区写保护 · 支持禁网：%{offline}", en = "Workspace write protection · network isolation: %{offline}" }
+workspace = { zh = "工作区写保护 · 支持禁网：%{offline} · 仅回环：%{loopback}", en = "Workspace write protection · offline: %{offline} · loopback only: %{loopback}" }
+verified = { zh = "已验证", en = "verified" }
+unchecked = { zh = "未检查", en = "not checked" }
+failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
+nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
+terminal = { zh = "已验证的终端：%{modes}", en = "Verified PTY: %{modes}" }
+terminal_unchecked = { zh = "终端：未检查", en = "PTY: not checked" }
+net_open = { zh = "联网", en = "online" }
+net_loopback = { zh = "仅回环", en = "loopback only" }
+net_off = { zh = "禁网", en = "offline" }
+policy = { zh = "项目默认：%{mode} · 受限 Shell 网络：%{network}", en = "Project default: %{mode} · sandboxed Shell network: %{network}" }
+cache = { zh = "共享缓存目录：已就绪 %{ready} · 待启动确认 %{pending} · 不可用 %{blocked} · pnpm 存储：%{store}", en = "Shared cache directories: %{ready} ready · %{pending} pending launch · %{blocked} unavailable · pnpm store: %{store}" }
+cache_private = { zh = "缓存：会话私有，不共享宿主工具缓存", en = "Session-private caches; no shared host tool cache" }
+private = { zh = "会话私有", en = "session-private" }
+shared = { zh = "共享", en = "shared" }
+pending = { zh = "待启动确认", en = "pending launch" }
 overlay = { zh = "HOME 写时复制：%{overlay}", en = "HOME overlay: %{overlay}" }
 worker_legacy = { zh = "系统缺少进程隔离，内置 Worker 仅使用 QuickJS 限制", en = "Process isolation unavailable on this system; built-in Worker uses QuickJS restrictions only" }
 worker_isolated = { zh = "内置 Worker：隔离文件、网络和子进程", en = "Built-in Worker: file, network and subprocess isolation" }

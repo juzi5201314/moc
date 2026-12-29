@@ -60,7 +60,7 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
                 (Mode::WorkspaceOnly, ShellNetwork::Loopback) => "workspace-only-loopback",
                 _ => mode.as_str(),
             };
-            if let Err(e) = check(mode, network, false, false) {
+            if let Err(e) = check(mode, network, Check::Pipe) {
                 support.failures.push((key, e.to_string()));
                 continue;
             }
@@ -70,13 +70,18 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
                 ShellNetwork::Off => support.offline_modes.push(mode),
                 ShellNetwork::Loopback => support.loopback_modes.push(mode),
             }
-            match check(mode, network, true, false) {
+            match check(mode, network, Check::Pty) {
                 Ok(()) => support.pty_modes.push((mode, network)),
                 Err(e) => support.failures.push(("pty", format!("{key}: {e}"))),
             }
         }
     }
-    support.worker = match check(Mode::WorkspaceOnly, ShellNetwork::Off, false, true) {
+    if support.supports(Mode::Workspace) {
+        support.nested_workspace = Some(
+            check(Mode::Workspace, ShellNetwork::Open, Check::Nested).map_err(|e| e.to_string()),
+        );
+    }
+    support.worker = match check(Mode::WorkspaceOnly, ShellNetwork::Off, Check::Worker) {
         Ok(()) => WorkerIsolation::Enforced,
         Err(e) => {
             support.failures.push(("worker", e.to_string()));
@@ -86,7 +91,17 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
     support
 }
 
-fn check(mode: Mode, network: ShellNetwork, pty: bool, worker: bool) -> anyhow::Result<()> {
+#[derive(PartialEq, Eq)]
+enum Check {
+    Pipe,
+    Pty,
+    Worker,
+    Nested,
+}
+
+fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
+    let pty = kind == Check::Pty;
+    let worker = kind == Check::Worker;
     let root = SandboxScratch::new()?;
     #[cfg(windows)]
     platform::boundary::fixture(&root.home, "existing")?;
@@ -131,11 +146,18 @@ fn check(mode: Mode, network: ShellNetwork, pty: bool, worker: bool) -> anyhow::
         network.external().to_string(),
         pty.to_string(),
         worker.to_string(),
+        (kind == Check::Nested).to_string(),
     ];
     let (cmd, launch) = if worker {
         super::worker::restricted(&policy, args)?
     } else {
         let env = super::environment(&Default::default(), None, scratch.target_env(&policy))?;
+        #[cfg(windows)]
+        let env = {
+            let mut env = env;
+            env.insert("LOCALAPPDATA".into(), platform::local_app_data(&scratch)?);
+            env
+        };
         let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
         (cmd, Some(launch))
     };
@@ -271,6 +293,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     let external: bool = text_arg(args.next())?.parse()?;
     let pty: bool = text_arg(args.next())?.parse()?;
     let worker: bool = text_arg(args.next())?.parse()?;
+    let nested: bool = text_arg(args.next())?.parse()?;
     let readable = |path| fs::read(path).is_ok_and(|v| v == b"probe");
     let writable = |path| File::options().write(true).open(path).is_ok();
     if readable(base.join("outside")) == strict || writable(base.join("outside")) {
@@ -332,6 +355,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         Ok(status) if !worker && status.success() => {}
         Err(_) if worker => {}
         _ => return Ok(17),
+    }
+    if nested {
+        // 只启动一次固定的普通工作区探针，不调用全局探测，也不继承嵌套标记。
+        super::register_launcher()?;
+        check(Mode::Workspace, ShellNetwork::Open, Check::Pipe)?;
     }
     File::create_new("probe-ok")?;
     Ok(0)

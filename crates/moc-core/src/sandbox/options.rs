@@ -190,6 +190,13 @@ mod tests {
                 .iter()
                 .any(|s| s == "loopback_only")
         );
+        let loopback = crate::sandbox::ShellNetwork::Loopback;
+        support.pty_modes.push((Mode::Workspace, loopback));
+        support.nested_workspace = Some(Err("nested probe failed".into()));
+        let report = support.diagnostics().join("\n");
+        assert!(report.contains("nested probe failed"));
+        assert!(report.contains(&format!("workspace ({})", loopback.label())));
+        assert!(check(&support, &cfg).available);
         cfg.network = false;
         assert!(!check(&support, &cfg).available);
     }
