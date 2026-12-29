@@ -70,6 +70,7 @@ import { draftPermission, permissionOptions, usePermissionOptions } from "@/stor
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings } from "@/store/ui";
+import { OPTION_CHIP } from "./composer-layout";
 import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
@@ -94,14 +95,6 @@ export function ShellModeNotice({
     </FoldPanel>
   );
 }
-
-export const CHIP =
-  "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors outline-none focus-visible:outline-none hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground";
-
-const OPTION_CHIP = cn(
-  CHIP,
-  "@max-lg/composer:w-8 @max-lg/composer:justify-center @max-lg/composer:px-0 @max-lg/composer:[&>span]:sr-only",
-);
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -297,7 +290,14 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               ) : (
                 <ListChecksIcon className="size-3.5 shrink-0" />
               )}
-              <span className="shrink-0 font-medium text-foreground">{t("cp.tasks")}</span>
+              <span
+                className={cn(
+                  "truncate font-medium text-foreground",
+                  changes.files > 0 && "@max-[21em]/status:sr-only",
+                )}
+              >
+                {t("cp.tasks")}
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {done}/{todos.length}
               </span>
@@ -399,7 +399,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               <DiffStat
                 added={changes.added}
                 removed={changes.removed}
-                className="font-sans text-ui"
+                className="font-sans text-ui @max-[26em]/status:sr-only"
               />
             </button>
           )}

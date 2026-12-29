@@ -44,6 +44,7 @@
   --moc-font-scale: 1;
   --moc-code-font-size: 13px;
   --moc-chat-max-width: 768px;
+  --moc-viewport-height: 100dvh;
   /* 加粗与标题字距补偿：中文字体在 600/700 字重下字面较满，无补偿或负字距易致相邻汉字粘连；
      低像素密度屏（100%–125% 缩放）在下方媒体查询中抬升，保证约 0.5px 物理呼吸缝。 */
   --moc-strong-tracking: 0.02em;
@@ -372,6 +373,13 @@
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {
     background: transparent;
+  }
+}
+
+/* iOS 聚焦小字号编辑器时会自动放大页面，改变可视视口的缩放比例。 */
+@supports (-webkit-touch-callout: none) {
+  .moc-composer-input {
+    font-size: max(1rem, var(--moc-font-size));
   }
 }
 

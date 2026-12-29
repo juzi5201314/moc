@@ -174,6 +174,7 @@ import {
   type EditorChip,
   handleInputHistory,
 } from "./composer-editor";
+import { COMPOSER_ACTIONS, COMPOSER_TOOLBAR, ComposerDock } from "./composer-layout";
 import {
   ComposerStatus,
   ContextRing,
@@ -2686,10 +2687,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
                 <div
                   className={cn(
-                    "flex items-center gap-1 px-2.5 sm:px-3",
-                    askExpanded
-                      ? "min-h-11 flex-wrap pb-1.5"
-                      : "min-h-12 pb-2 @max-xs/composer:gap-0 @max-xs/composer:px-1.5",
+                    COMPOSER_TOOLBAR,
+                    askExpanded ? "min-h-11 pb-1.5" : "min-h-12 pb-2",
                   )}
                 >
                   <input
@@ -2724,12 +2723,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     </>
                   )}
 
-                  <div
-                    className={cn(
-                      "flex min-w-0 items-center justify-end gap-1",
-                      askExpanded ? "ml-auto max-w-full" : "flex-1 @max-xs/composer:gap-0",
-                    )}
-                  >
+                  <div className={COMPOSER_ACTIONS}>
                     {askExpanded && activeAsk ? (
                       <>
                         {activeAsk.questions.length > 1 && (
@@ -2787,7 +2781,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 disabled={!askCanSubmit}
                                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
                               >
-                                <span>{t("req.submit")}</span>
+                                <span className="@max-[17em]/composer:sr-only">
+                                  {t("req.submit")}
+                                </span>
                                 <ArrowUpIcon className="size-3.5" strokeWidth={2.2} />
                               </button>
                             </TooltipTrigger>
@@ -2817,7 +2813,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 : "bg-secondary text-foreground hover:bg-accent",
                             )}
                           >
-                            <span>{t("req.next")}</span>
+                            <span className="@max-[17em]/composer:sr-only">{t("req.next")}</span>
                             <ArrowRightIcon className="size-3.5" strokeWidth={2} />
                           </button>
                         )}
@@ -3002,18 +2998,5 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         </div>
       </div>
     </ComposerDock>
-  );
-}
-
-function ComposerDock({ inline, children }: { inline: boolean; children: React.ReactNode }) {
-  if (inline) return <div className="w-full">{children}</div>;
-  return (
-    <div className="moc-chat-pane relative shrink-0 bg-background">
-      {/* 渐隐遮罩：转写滚到输入框下方时不硬切 */}
-      <div className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent" />
-      <div className="moc-chat-column pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5">
-        {children}
-      </div>
-    </div>
   );
 }
