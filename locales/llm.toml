@@ -330,7 +330,11 @@ hint = { zh = "请检查代理转译配置和供应商文档。", en = "Check pr
 
 [llm.request]
 inference = { zh = "模型推理", en = "Model inference" }
+websocket = { zh = "Responses WebSocket", en = "Responses WebSocket" }
 video_upload = { zh = "视频上传", en = "Video upload" }
+video_read = { zh = "视频分析", en = "Video analysis" }
+video_read_empty = { zh = "视频分析没有返回可用的文本，请确认上游支持非流式 video_read。", en = "Video analysis returned no usable text. Check that the provider supports non-streaming video_read." }
+video_read_limit = { zh = "视频分析请求体超限，未发送（%{diagnostics}）。", en = "Video analysis request not sent: body size exceeds the limit (%{diagnostics})." }
 audio_upload = { zh = "音频上传", en = "Audio upload" }
 start_upload = { zh = "初始化媒体上传", en = "Start media upload" }
 finish_upload = { zh = "上传媒体内容", en = "Upload media content" }
@@ -401,6 +405,10 @@ persistent_unconfirmed = { zh = "上游未确认持续推理已开启，已停�
 persistent_expired = { zh = "持续推理已到截止时间，请开始新一轮任务。", en = "Persistent reasoning deadline elapsed; start a new turn." }
 persistent_rewritten = { zh = "上游将持续推理强度从 disabled 改写为 %{effort}，已停止请求；请检查中转思考等级映射。", en = "Upstream rewrote persistent reasoning effort from disabled to %{effort}; request stopped. Check gateway effort mapping." }
 resp_stream_json = { zh = "Responses 流数据不是合法 JSON：%{err}", en = "Responses stream data is not valid JSON: %{err}" }
+ws_upgrade = { zh = "上游未完成有效的 WebSocket 握手（HTTP %{status}）", en = "Invalid WebSocket handshake (HTTP %{status})" }
+ws_frame = { zh = "Responses WebSocket 只接受 JSON 文本帧", en = "Responses WebSocket expects JSON text frames" }
+ws_idle = { zh = "等待 WebSocket 事件超过 %{secs} 秒", en = "No WebSocket event for %{secs}s" }
+ws_limit = { zh = "WebSocket 请求体为 %{bytes} 字节，超过 %{max} 字节上限，未发送。", en = "WebSocket request not sent: %{bytes} bytes exceeds the %{max}-byte limit." }
 chat_cache_ttl = { zh = "Chat 协议的显式缓存只支持 30m，收到 %{value}", en = "The Chat protocol's explicit cache only supports 30m; got %{value}" }
 chat_index_missing = { zh = "Chat 工具调用增量缺少 index", en = "Chat tool-call delta is missing its index" }
 chat_index_range = { zh = "Chat 工具调用 index 超出范围：%{raw_index}", en = "Chat tool-call index out of range: %{raw_index}" }
@@ -448,6 +456,7 @@ gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en
 
 [llm.img]
 diag_body = { zh = "请求体 %{body}（上限 %{limit}）", en = "body %{body} (limit %{limit})" }
+limit_hint = { zh = "请减少图片或缩小尺寸。也可用 /shake media 从上下文移除已有媒体，再用 /retry 继续。", en = "Send fewer or smaller images, or run /shake media to remove existing media from context, then /retry." }
 diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
 diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
 diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }

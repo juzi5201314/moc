@@ -1,0 +1,31 @@
+---
+/** moc 几何字标（与 crates/moc-web/web/src/components/common/moc-logo.tsx 同源几何路径）。 */
+interface Props {
+  class?: string;
+  label?: string;
+}
+
+const { class: className = 'h-5 w-auto', label } = Astro.props;
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 88 32"
+  role={label ? 'img' : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : 'true'}
+  class:list={['shrink-0', className]}
+>
+  {label && <title>{label}</title>}
+  <g
+    fill="none"
+    stroke="currentColor"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <path d="M4 23.6V15.6a7.2 7.2 0 0 1 14.4 0v8M18.4 15.6a7.2 7.2 0 0 1 14.4 0v8" />
+    <circle cx="52" cy="16" r="8" />
+    <path d="M82.25 21.56A8 8 0 1 1 82.25 10.44" />
+  </g>
+</svg>

@@ -6,7 +6,7 @@ pub(crate) struct ProcessExit {
     status: Status,
     pub timed_out: bool,
     pub killed: bool,
-    pub sandbox_denied: bool,
+    pub(crate) denial: Option<&'static str>,
     /// scope 创建失败，载荷没有执行。
     limits_failed: bool,
     memory_limited: bool,
@@ -41,7 +41,7 @@ impl ProcessExit {
             status,
             timed_out,
             killed: false,
-            sandbox_denied: crate::sandbox::denial_in(tail),
+            denial: crate::sandbox::denial_marker(tail),
             limits_failed: crate::limits::failure_in(tail),
             memory_limited,
         }

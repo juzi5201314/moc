@@ -1,0 +1,286 @@
+//! 一次性验证实际命令链；探针不向核心线程施加 Landlock。
+use super::{
+    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, SessionPermission as Mode,
+    launch::{self, Launch},
+    probe_config, rules, wrap,
+};
+use crate::limits::BashLimits;
+use std::{
+    io::{self, Read, Seek},
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(crate) fn support() -> SandboxSupport {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("MOC_TEST_BIN") {
+        launch::register_test_launcher(std::path::Path::new(&path));
+    }
+    let mut support = SandboxSupport::full_only();
+    let abi = match rules::abi() {
+        Ok(version) => version,
+        Err(error) => {
+            let reason = match error.raw_os_error() {
+                Some(libc::ENOSYS) => "Landlock unavailable in kernel",
+                Some(libc::EOPNOTSUPP) => "Landlock disabled",
+                _ => "Landlock blocked by runtime",
+            };
+            support
+                .failures
+                .push(("landlock", format!("{reason}: {error}")));
+            0
+        }
+    };
+    support.landlock_abi = abi;
+    if abi > 0 {
+        match worker(abi) {
+            Ok(()) => support.worker_abi = abi,
+            Err(error) => support.failures.push(("worker", error)),
+        }
+        let standalone = if abi >= 3 {
+            probe(Mode::Landlock, true, false, abi, None)
+        } else {
+            Err("Landlock ABI < 3".into())
+        };
+        match standalone {
+            Ok(()) => {
+                support.modes.push(Mode::Landlock);
+                support.record(Mode::Landlock, true, abi);
+            }
+            Err(reason) => support.failures.push(("landlock", reason)),
+        }
+    }
+    let runner = launch::bwrap();
+    for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+        let runner = match &runner {
+            Ok(runner) => runner,
+            Err(error) => {
+                support.failures.push((mode.as_str(), error.to_string()));
+                continue;
+            }
+        };
+        if let Err(reason) = probe(mode, true, false, 0, None) {
+            support.failures.push((mode.as_str(), reason));
+            continue;
+        }
+        let harden = abi >= 3 && runner.bind_fd && launch::executable().is_ok();
+        if harden {
+            if let Err(reason) = probe(mode, true, false, abi, None) {
+                support.failures.push((mode.as_str(), reason));
+                continue;
+            }
+            support.record(mode, true, abi);
+        } else if abi >= 3 && support.failure("hardening").is_none() {
+            support.failures.push((
+                "hardening",
+                "additional workspace restrictions unavailable".into(),
+            ));
+        }
+        let applied = if harden { abi } else { 0 };
+        support.workspace_runner = Some(SandboxRunner::Bubblewrap);
+        support.modes.push(mode);
+        match probe(mode, false, false, applied, None) {
+            Ok(()) => {
+                support.offline_modes.push(mode);
+                support.record(mode, false, applied);
+            }
+            Err(reason) => support.failures.push((
+                if mode == Mode::Workspace {
+                    "workspace-offline"
+                } else {
+                    "workspace-only-offline"
+                },
+                reason,
+            )),
+        }
+        if mode == Mode::Workspace {
+            match probe(mode, true, true, applied, None) {
+                Ok(()) => support.home_overlay = true,
+                Err(reason) => support.failures.push(("home_overlay", reason)),
+            }
+        }
+    }
+    if crate::limits::support().available {
+        let limits = crate::limits::BashLimitsConfig {
+            enabled: true,
+            ..Default::default()
+        }
+        .resolve();
+        for &mode in support.modes.iter().filter(|mode| !mode.is_unsandboxed()) {
+            let applied = if support.profile(mode, true) != Default::default() {
+                abi
+            } else {
+                0
+            };
+            if let Err(reason) = probe(mode, true, false, applied, limits) {
+                support
+                    .failures
+                    .push((super::limits_key(mode), format!("systemd-run: {reason}")));
+            }
+        }
+    }
+    support
+}
+
+fn probe(
+    mode: Mode,
+    network: bool,
+    overlay: bool,
+    abi: u32,
+    limits: Option<BashLimits>,
+) -> Result<(), String> {
+    let scratch = SandboxScratch::new().map_err(|e| e.to_string())?;
+    let workspace = tempfile::tempdir_in(scratch.root()).map_err(|e| e.to_string())?;
+    let shell = crate::shell::detect().ok_or("no shell")?;
+    let mut config = probe_config(mode);
+    config.network = network;
+    config.overlay_home = overlay;
+    config.host = Arc::new(crate::sandbox::HostPaths::discover(true, false));
+    let mut policy = SandboxPolicy::new(
+        mode,
+        workspace.path().to_path_buf(),
+        &config,
+        &Default::default(),
+        &Default::default(),
+        Some(Arc::new(scratch)),
+    );
+    policy.landlock_abi = abi;
+    if overlay && super::mounts::overlay_home(&policy).is_none() {
+        return Err("HOME unavailable".into());
+    }
+    // 在独立子进程中验证写打开，不能仅凭 ABI 查询或创建规则成功就宣称可用。
+    let script = if mode == Mode::Landlock {
+        "test -r ../deny-probe && ! ( : >> ../deny-probe ) && : > ./allow-probe"
+    } else {
+        ": > ./allow-probe"
+    };
+    let base = workspace.path().join("project");
+    std::fs::create_dir(&base).map_err(|e| e.to_string())?;
+    if mode == Mode::Landlock {
+        std::fs::File::create(workspace.path().join("deny-probe")).map_err(|e| e.to_string())?;
+    }
+    policy.workspace.clone_from(&base);
+    let wrapped = wrap(shell, script, &base, &policy).map_err(|e| e.to_string())?;
+    let (command, launch) =
+        Launch::prepare(wrapped, &base, &policy, limits, &Default::default(), None)
+            .map_err(|e| e.to_string())?;
+    output(command, Some((launch, &policy)))?;
+    if !base.join("allow-probe").is_file() {
+        return Err("workspace write probe failed".into());
+    }
+    Ok(())
+}
+
+fn worker(abi: u32) -> Result<(), String> {
+    let (command, ready) = super::worker_with_abi(abi).map_err(|e| e.to_string())?;
+    let response = output(command, None)?;
+    if ready
+        .as_ref()
+        .is_none_or(|bytes| bytes.as_slice() != response)
+    {
+        return Err("invalid Worker readiness response".into());
+    }
+    Ok(())
+}
+
+/// 探测输出与控制帧分离；避免堵在满管道、继承管道的子进程或异常的宿主程序上。
+pub(super) fn output(
+    mut command: Command,
+    mut launch: Option<(Launch, &SandboxPolicy)>,
+) -> Result<Vec<u8>, String> {
+    let err = |e: io::Error| e.to_string();
+    let mut stdout = tempfile::tempfile().map_err(err)?;
+    let mut stderr = tempfile::tempfile().map_err(err)?;
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone().map_err(err)?)
+        .stderr(stderr.try_clone().map_err(err)?)
+        .spawn()
+        .map_err(err)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let result = (|| {
+        if let Some((setup, policy)) = &mut launch {
+            setup
+                .confirm(policy, &Default::default())
+                .map_err(|e| e.to_string())?;
+        }
+        loop {
+            if let Some(status) = child.try_wait().map_err(err)? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err("sandbox probe timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })();
+    let status = result.inspect_err(|_| {
+        // 探针使用独立进程组；失败时不保留命名空间或 Worker。
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.wait();
+    })?;
+    if !status.success() {
+        // 只返回可操作的原因，避免把底层程序名和宿主路径带进权限菜单。
+        let mut detail = Vec::new();
+        stderr.rewind().map_err(err)?;
+        stderr.take(1024).read_to_end(&mut detail).map_err(err)?;
+        let detail = String::from_utf8_lossy(&detail);
+        let reason = if detail.contains("ENOSPC") && detail.contains("namespace") {
+            "system namespace limit reached"
+        } else if detail.contains("Operation not permitted") || detail.contains("Permission denied")
+        {
+            "system denied isolation setup"
+        } else {
+            "sandbox probe failed"
+        };
+        return Err(format!("{reason} ({status})"));
+    }
+    let mut data = Vec::new();
+    stdout.rewind().map_err(err)?;
+    stdout.take(65536).read_to_end(&mut data).map_err(err)?;
+    Ok(data)
+}
+
+#[cfg(test)]
+#[test]
+fn kernel_launch_after_executable_replacement() {
+    use std::fs;
+
+    let Some(bin) = std::env::var_os("MOC_TEST_BIN") else {
+        return;
+    };
+    let Ok(abi @ 3..) = rules::abi() else { return };
+    // 启动器在进程内只登记一次，替换测试不能与其他测试共用这份句柄。
+    if std::env::var_os("MOC_TEST_REPLACE_LAUNCHER").is_none() {
+        // 只用基础隔离判断平台能力，不能把启动器本身的失败当作不支持。
+        if !launch::bwrap().is_ok_and(|runner| runner.bind_fd)
+            || probe(Mode::Workspace, true, false, 0, None).is_err()
+        {
+            return;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .arg("kernel_launch_after_executable_replacement")
+            .env("MOC_TEST_REPLACE_LAUNCHER", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    // 只替换临时目录里的硬链接，不复制或改写构建产物。
+    let bin = fs::canonicalize(bin).unwrap();
+    let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
+    let installed = dir.path().join("moc");
+    fs::hard_link(bin, &installed).unwrap();
+    launch::register_test_launcher(&installed);
+    probe(Mode::Workspace, true, false, abi, None).expect("替换前启动");
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, b"").unwrap();
+    fs::rename(replacement, installed).unwrap();
+    probe(Mode::Workspace, true, false, abi, None).expect("替换后仍能启动原版本");
+}

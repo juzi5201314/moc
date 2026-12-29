@@ -8,7 +8,8 @@ use crate::{
 use moc_i18n::t;
 use moc_protocol::{
     ConfigAction, ConfigReply, ConfigScope, ProtocolError, RequestContext, SteerParams,
-    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebStateDocument, WebStateSaveParams,
+    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebSessionMetaDocument,
+    WebSessionMetaPatchParams, WebSessionMetaUpdated, WebStateDocument, WebStateSaveParams,
     WebStateUpdated,
 };
 use std::{
@@ -17,10 +18,21 @@ use std::{
     sync::Arc,
 };
 
+impl CoreInner {
+    fn settings_source(&self) -> editor::Source<'_> {
+        editor::Source {
+            boot: &self.boot,
+            injected: self.injected_settings.as_ref(),
+        }
+    }
+}
+
 /// 一条已接受、但还没在安全边界写入会话的补充消息。
 pub(crate) struct PendingSteering {
+    pub entry_id: String,
     /// 当前提示内单调递增的 ID；前端用它撤回。
     pub id: u64,
+    pub operation_id: String,
     pub message: moc_llm::Message,
 }
 
@@ -33,7 +45,7 @@ pub(crate) struct AppliedSteering {
 
 #[derive(Default)]
 pub(crate) struct Steering {
-    pub accepting: bool,
+    pub accepting: Option<String>,
     pub next_id: u64,
     pub messages: VecDeque<PendingSteering>,
     /// 补充消息入队时唤醒 `wait_agent`，让它立刻返回。
@@ -57,6 +69,12 @@ pub(super) async fn steer(
     let config = inner.project_config(Path::new(&snapshot.session.cwd))?;
     let model = config.resolve_model(&snapshot.model)?;
     let runtime = inner.runtime(&params.session_id).await;
+    if runtime.steering.lock().await.accepting.as_deref() != Some(&params.target_operation_id) {
+        return Ok(SteerResult {
+            accepted: false,
+            id: None,
+        });
+    }
     let message = super::prompt::request::project_input(
         params.input,
         model.capabilities,
@@ -70,13 +88,6 @@ pub(super) async fn steer(
     }
     super::prompt::request::validate_message_images(&inner.client, &message).await?;
     let epoch = inner.sessions.permission(&params.session_id).await?;
-    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
-    if !runtime.steering.lock().await.accepting {
-        return Ok(SteerResult {
-            accepted: false,
-            id: None,
-        });
-    }
     // 补充消息也走 `messageReceived`：与普通输入共享同一套改写语义。
     let mut message = message;
     if let Some(host) =
@@ -113,7 +124,7 @@ pub(super) async fn steer(
         }
     }
     let mut steering = runtime.steering.lock().await;
-    if !steering.accepting {
+    if steering.accepting.as_deref() != Some(&params.target_operation_id) {
         return Ok(SteerResult {
             accepted: false,
             id: None,
@@ -121,7 +132,12 @@ pub(super) async fn steer(
     }
     steering.next_id += 1;
     let id = steering.next_id;
-    steering.messages.push_back(PendingSteering { id, message });
+    steering.messages.push_back(PendingSteering {
+        entry_id: crate::ids::entry_id(),
+        id,
+        message,
+        operation_id: params.target_operation_id,
+    });
     steering.notify.notify_waiters();
     Ok(SteerResult {
         accepted: true,
@@ -136,11 +152,9 @@ pub(super) async fn unsteer(
 ) -> Result<UnsteerResult, CoreError> {
     let runtime = inner.runtime(&params.session_id).await;
     let mut steering = runtime.steering.lock().await;
-    let Some(index) = steering
-        .messages
-        .iter()
-        .position(|entry| entry.id == params.id)
-    else {
+    let Some(index) = steering.messages.iter().position(|entry| {
+        entry.id == params.id && entry.operation_id == params.target_operation_id
+    }) else {
         return Ok(UnsteerResult { removed: false });
     };
     steering.messages.remove(index);
@@ -152,27 +166,51 @@ pub(super) async fn unsteer(
 pub(super) async fn drain_steering(
     inner: &CoreInner,
     session: &str,
+    operation_id: &str,
     closing: bool,
 ) -> Result<Vec<AppliedSteering>, CoreError> {
     let runtime = inner.runtime(session).await;
     let pending = {
         let mut steering = runtime.steering.lock().await;
-        if closing {
-            steering.accepting = false;
+        if closing && steering.accepting.as_deref() == Some(operation_id) {
+            steering.accepting = None;
         }
-        std::mem::take(&mut steering.messages)
+        let mut pending = Vec::new();
+        for entry in std::mem::take(&mut steering.messages) {
+            if entry.operation_id == operation_id {
+                pending.push(entry);
+            } else {
+                steering.messages.push_back(entry);
+            }
+        }
+        pending
     };
     let mut applied = Vec::with_capacity(pending.len());
     for entry in pending {
         let text = entry.message.text();
         let appended = inner
             .sessions
-            .append_user_input(
+            .append_queued_input(
                 session,
-                entry.message,
+                entry.message.clone(),
                 crate::session::entries::UserInput::Manual,
+                entry.entry_id,
             )
             .await?;
+        if let Some(queue) =
+            super::queue::checkpoint(&inner.sessions, session, operation_id, |task| {
+                task.last_steer = Some(appended.id().to_owned())
+            })
+            .await?
+            && let Some(hub) = inner.session_hub_if_present(session)
+        {
+            hub.publish(None, moc_protocol::SessionUpdate::QueueChanged { queue });
+        }
+        let epoch = inner.sessions.permission(session).await?;
+        super::prompt::request::grant_referenced_files(
+            &entry.message,
+            &runtime.sandbox_grants(&epoch),
+        );
         applied.push(AppliedSteering {
             id: entry.id,
             text,
@@ -207,9 +245,10 @@ pub(super) async fn web_state_save(
     params: WebStateSaveParams,
 ) -> Result<WebStateDocument, CoreError> {
     let home = inner.config().home.clone();
-    let document = moc_shared::task::spawn_blocking(move || crate::config::web::save(&home, params))
-        .await
-        .map_err(|error| CoreError::Config(error.to_string()))??;
+    let document =
+        moc_shared::task::spawn_blocking(move || crate::config::web::save(&home, params))
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))??;
     broadcast_web_state(inner, ctx.connection_id(), &document);
     Ok(document)
 }
@@ -243,6 +282,110 @@ fn broadcast_web_state(inner: &Arc<CoreInner>, origin: u64, document: &WebStateD
     });
 }
 
+/// `web/session_meta`：读取 `config_home()/web-session-meta.json` 侧栏会话元数据文档。
+///
+/// 顺手把这条连接登记进 `web/session_meta_updated` 扇出表。
+pub(super) async fn web_session_meta(
+    inner: &CoreInner,
+    ctx: &RequestContext,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    inner
+        .web_session_meta_sinks
+        .lock()
+        .insert(ctx.connection_id(), ctx.updates());
+    let home = inner.config().home.clone();
+    moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::load(&home))
+        .await
+        .map_err(|error| CoreError::Config(error.to_string()))?
+}
+
+/// `web/session_meta_patch`：按增量补丁原子合并写回，仅在状态实际变化时向其余连接扇出。
+pub(super) async fn web_session_meta_patch(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    params: WebSessionMetaPatchParams,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    let home = inner.config().home.clone();
+    let (document, changed) = moc_shared::task::spawn_blocking(move || {
+        crate::config::web_session_meta::patch(&home, params)
+    })
+    .await
+    .map_err(|error| CoreError::Config(error.to_string()))??;
+    if changed {
+        broadcast_web_session_meta(inner, Some(ctx.connection_id()), &document);
+    }
+    Ok(document)
+}
+
+/// 会话删除后在 Core 侧立即清理其侧栏元数据；文件未变更时零写入零广播。
+pub(super) async fn prune_deleted_session_meta(inner: &Arc<CoreInner>, session_id: &str) {
+    let home = inner.config().home.clone();
+    let id = session_id.to_owned();
+    let updated = moc_shared::task::spawn_blocking(move || {
+        crate::config::web_session_meta::remove_session(&home, &id)
+    })
+    .await;
+    match updated {
+        Ok(Ok(Some(document))) => broadcast_web_session_meta(inner, None, &document),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 失败")
+        }
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 任务异常")
+        }
+    }
+}
+
+fn broadcast_web_session_meta(
+    inner: &Arc<CoreInner>,
+    origin: Option<u64>,
+    document: &WebSessionMetaDocument,
+) {
+    let targets: Vec<(u64, UpdateSink)> = inner
+        .web_session_meta_sinks
+        .lock()
+        .iter()
+        .filter(|(id, _)| origin.is_none_or(|o| **id != o))
+        .map(|(id, sink)| (*id, sink.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let document = document.clone();
+    moc_shared::task::spawn(async move {
+        for (id, sink) in targets {
+            if matches!(
+                sink.notify::<WebSessionMetaUpdated>(document.clone()).await,
+                Err(ProtocolError::ConnectionClosed)
+            ) {
+                inner.web_session_meta_sinks.lock().remove(&id);
+            }
+        }
+    });
+}
+
+/// 父提示持读锁等待子提示；排队的写锁会阻止子提示取得自己的读锁。
+async fn maintenance_epoch<'a>(
+    epoch: &'a tokio::sync::RwLock<()>,
+    cancel: &tokio_util::sync::CancellationToken,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<tokio::sync::RwLockWriteGuard<'a, ()>, CoreError> {
+    loop {
+        if cancel.is_cancelled() || shutdown.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if let Ok(guard) = epoch.try_write() {
+            return Ok(guard);
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            _ = shutdown.cancelled() => return Err(CoreError::Cancelled),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+    }
+}
 pub(super) async fn manage(
     inner: &Arc<CoreInner>,
     ctx: RequestContext,
@@ -252,10 +395,10 @@ pub(super) async fn manage(
         ConfigAction::Read { scope, cwd } => {
             // 插件 activate 可能调用 config.set；先完成首次加载，再读取 revision 快照。
             let _ = inner.project_plugins(Path::new(&cwd)).await;
-            let boot = inner.boot.clone();
+            let source = Arc::clone(inner);
             let path = cwd.clone();
             let view = moc_shared::task::spawn_blocking(move || {
-                editor::inspect(&boot, scope, Path::new(&path))
+                editor::inspect(source.settings_source(), scope, Path::new(&path))
             })
             .await
             .map_err(|error| CoreError::Config(error.to_string()))??;
@@ -272,12 +415,12 @@ pub(super) async fn manage(
             let _write = inner.config_write.lock().await;
             // 仅当本次保存触及 `[plugins]` 段时才预加载插件宿主并校验；无关设置零插件开销。
             let maybe_plugins_changed = {
-                let boot = inner.boot.clone();
+                let source = Arc::clone(inner);
                 let path = cwd.clone();
                 let mut candidate = document.clone();
                 editor::remove_nulls(&mut candidate);
                 moc_shared::task::spawn_blocking(move || {
-                    editor::read_document(&boot, scope, Path::new(&path))
+                    editor::read_document(source.settings_source(), scope, Path::new(&path))
                         .map(|prev| prev.get("plugins") != candidate.get("plugins"))
                         .unwrap_or(true)
                 })
@@ -289,11 +432,11 @@ pub(super) async fn manage(
             } else {
                 None
             };
-            let boot = inner.boot.clone();
+            let source = Arc::clone(inner);
             let path = cwd.clone();
             let outcome = moc_shared::task::spawn_blocking(move || {
                 editor::save_with_view(
-                    &boot,
+                    source.settings_source(),
                     scope,
                     Path::new(&path),
                     document,
@@ -314,16 +457,19 @@ pub(super) async fn manage(
             // 按变更域差分决定哪些子系统需要热更新，避免改一个开关触发全量冷重启。
             let plugins_changed =
                 outcome.previous_document.get("plugins") != outcome.saved_document.get("plugins");
-            let mcp_changed =
-                outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
-            let browser_changed = outcome
-                .previous_document
-                .get("tools")
-                .and_then(|value| value.get("browser"))
-                != outcome
-                    .saved_document
+            let previous_network = Arc::clone(&inner.config().network);
+            let mcp_route_changed = previous_network.mcp != outcome.resolved.network.mcp;
+            let mcp_changed = mcp_route_changed
+                || outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
+            let browser_changed = previous_network.browser != outcome.resolved.network.browser
+                || outcome
+                    .previous_document
                     .get("tools")
-                    .and_then(|value| value.get("browser"));
+                    .and_then(|value| value.get("browser"))
+                    != outcome
+                        .saved_document
+                        .get("tools")
+                        .and_then(|value| value.get("browser"));
             let skills_changed =
                 outcome.previous_document.get("skills") != outcome.saved_document.get("skills");
             let context_files_changed = outcome.previous_document.get("context_files")
@@ -364,9 +510,7 @@ pub(super) async fn manage(
 
             if browser_changed {
                 let latest = inner.config();
-                inner
-                    .browser
-                    .set_default_config(latest.tools.browser.to_runtime_config(&latest.home));
+                inner.browser.set_default_config(latest.browser_config());
                 // 同步热更新活跃根会话的动态策略（deny_domains / idle_timeout_secs），
                 // 空闲 Chromium 进程回收放到后台，避免被浏览器启动锁拖慢配置保存。
                 let active_ids = inner.browser.active_session_ids().await;
@@ -381,10 +525,7 @@ pub(super) async fn manage(
                     };
                     inner
                         .browser
-                        .update_session_config(
-                            &sid,
-                            effective.tools.browser.to_runtime_config(&effective.home),
-                        )
+                        .update_session_config(&sid, effective.browser_config())
                         .await;
                 }
                 let browser = Arc::clone(&inner.browser);
@@ -399,6 +540,11 @@ pub(super) async fn manage(
                 && let Err(error) = effective.prune_removed_models(&previous)
             {
                 tracing::warn!(%error, "清理已删除的模型记忆失败");
+            }
+
+            if models_changed {
+                // 模型级实验开关变更即时生效：立刻按新配置复检当前已加载会话。
+                super::prompt::degradation::check_loaded_sessions(inner).await;
             }
 
             if skills_changed {
@@ -460,7 +606,7 @@ pub(super) async fn manage(
                         let had_error = errors.contains_key(&key);
                         let unchanged = match (&next, managers.get(&key)) {
                             (Ok(servers), Some(existing)) if !had_error => {
-                                existing.matches_configs(servers)
+                                !mcp_route_changed && existing.matches_configs(servers)
                             }
                             (Ok(servers), None) if !had_error => servers.is_empty(),
                             _ => false,
@@ -514,11 +660,13 @@ pub(super) async fn manage(
             }
 
             let view = if plugins_changed || language_changed {
-                let boot = inner.boot.clone();
+                let source = Arc::clone(inner);
                 let path = cwd.clone();
-                moc_shared::task::spawn_blocking(move || editor::inspect(&boot, scope, Path::new(&path)))
-                    .await
-                    .map_err(|error| CoreError::Config(error.to_string()))??
+                moc_shared::task::spawn_blocking(move || {
+                    editor::inspect(source.settings_source(), scope, Path::new(&path))
+                })
+                .await
+                .map_err(|error| CoreError::Config(error.to_string()))??
             } else {
                 outcome.view
             };
@@ -529,17 +677,19 @@ pub(super) async fn manage(
         ConfigAction::Models { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                models = discovery::models(&id, provider) => models.map(ConfigReply::Models),
+                models = discovery::models(&id, provider, &config.network.models) => models.map(ConfigReply::Models),
             }
         }
         ConfigAction::TestProvider { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                result = discovery::test_provider(&id, provider) => result.map(ConfigReply::ProviderTest),
+                result = discovery::test_provider(&id, provider, &config.network.models) => result.map(ConfigReply::ProviderTest),
             }
         }
         ConfigAction::ExecutableChoices { kind, refresh } => {
@@ -629,11 +779,8 @@ pub(super) async fn manage(
             Ok(ConfigReply::PricingStatus(status))
         }
         ConfigAction::Maintenance { apply } => {
-            let cancel = ctx.cancel();
-            let _epoch = tokio::select! {
-                _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-                epoch = inner.config_epoch.write() => epoch,
-            };
+            let _epoch =
+                maintenance_epoch(&inner.config_epoch, &ctx.cancel(), &inner.shutdown).await?;
             inner
                 .sessions
                 .maintenance(&inner.config().session.retention, apply)
@@ -652,40 +799,64 @@ pub(crate) async fn persist_sandbox_rule(
     scope: ConfigScope,
     cwd: &Path,
     field: &'static str,
-    rule: &str,
+    rule: impl Into<crate::config::policy::Approval>,
 ) -> Result<(), CoreError> {
     let _write = inner.config_write.lock().await;
-    let boot = inner.boot.clone();
+    let source = Arc::clone(inner);
     let cwd_buf = cwd.to_path_buf();
-    let rule = rule.to_owned();
+    let rule = rule.into();
     let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
-            let view = editor::inspect(&boot, scope, &cwd_buf)?;
+            if scope == ConfigScope::Project
+                && crate::config::policy::same_config(&source.config().home, &cwd_buf)
+            {
+                return Err(CoreError::Config(
+                    t!("core.err.sandbox_scope_alias").into_owned(),
+                ));
+            }
+            let view = editor::inspect(source.settings_source(), scope, &cwd_buf)?;
             let mut doc = if view.document.is_object() {
                 view.document
             } else {
                 serde_json::json!({})
             };
-            let existing: Vec<String> = doc
+            let existing = doc
                 .get("sandbox")
                 .and_then(|s| s.get(field))
                 .and_then(|v| v.as_array())
                 .or_else(|| {
+                    if scope != ConfigScope::Project {
+                        return None;
+                    }
                     view.effective
                         .get("sandbox")
                         .and_then(|s| s.get(field))
                         .and_then(|v| v.as_array())
                 })
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
             let mut next = existing;
-            if !next.iter().any(|item| item == &rule) {
-                next.push(rule);
+            match rule {
+                crate::config::policy::Approval::Read(dir) => {
+                    if field != "allowed_read_dirs" || !dir.active() {
+                        return Err(crate::config::policy::changed());
+                    }
+                    next.retain(|value| {
+                        value.get("path").and_then(serde_json::Value::as_str) != dir.path.to_str()
+                    });
+                    next.push(
+                        serde_json::to_value(dir).map_err(|e| CoreError::Config(e.to_string()))?,
+                    );
+                }
+                crate::config::policy::Approval::Text(text) => {
+                    if !matches!(field, "allowed_dirs" | "allowed_commands") {
+                        return Err(crate::config::policy::changed());
+                    }
+                    let value = serde_json::Value::String(text);
+                    if !next.contains(&value) {
+                        next.push(value);
+                    }
+                }
             }
             let root = doc.as_object_mut().expect("doc 为 JSON 对象");
             let sandbox = root
@@ -697,13 +868,14 @@ pub(crate) async fn persist_sandbox_rule(
             sandbox
                 .as_object_mut()
                 .expect("sandbox 为 JSON 对象")
-                .insert(
-                    field.to_owned(),
-                    serde_json::Value::Array(
-                        next.into_iter().map(serde_json::Value::String).collect(),
-                    ),
-                );
-            editor::save(&boot, scope, &cwd_buf, doc, &view.revision)
+                .insert(field.to_owned(), serde_json::Value::Array(next));
+            editor::save(
+                source.settings_source(),
+                scope,
+                &cwd_buf,
+                doc,
+                &view.revision,
+            )
         },
     )
     .await
@@ -720,11 +892,11 @@ async fn persist_pricing_alias(
     target: Option<String>,
 ) -> Result<Arc<crate::config::ResolvedConfig>, CoreError> {
     let _write = inner.config_write.lock().await;
-    let boot = inner.boot.clone();
+    let source = Arc::clone(inner);
     let cwd_buf = cwd.to_path_buf();
     let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
-            let view = editor::inspect(&boot, ConfigScope::Global, &cwd_buf)?;
+            let view = editor::inspect(source.settings_source(), ConfigScope::Global, &cwd_buf)?;
             let mut doc = if view.document.is_object() {
                 view.document
             } else {
@@ -771,7 +943,13 @@ async fn persist_pricing_alias(
                     }
                 }
             }
-            editor::save(&boot, ConfigScope::Global, &cwd_buf, doc, &view.revision)
+            editor::save(
+                source.settings_source(),
+                ConfigScope::Global,
+                &cwd_buf,
+                doc,
+                &view.revision,
+            )
         },
     )
     .await
@@ -788,6 +966,25 @@ mod tests {
     use moc_protocol::{ClientBuilder, ClientInfo, ConfigManage, Server, transport};
     use std::time::Duration;
 
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_wait_does_not_queue_a_writer_between_parent_and_child() {
+        let epoch = tokio::sync::RwLock::new(());
+        let parent = epoch.read().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let mut waiting = Box::pin(maintenance_epoch(&epoch, &cancel, &shutdown));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        let child = epoch.try_read().expect("等待维护不能挡住子提示");
+        cancel.cancel();
+        assert!(matches!(waiting.await, Err(CoreError::Cancelled)));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut waiting = Box::pin(maintenance_epoch(&epoch, &cancel, &shutdown));
+        drop(child);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        drop(parent);
+        let _exclusive = waiting.await.unwrap();
+        assert!(epoch.try_read().is_err());
+    }
     #[tokio::test]
     async fn config_save_does_not_block_on_active_prompt_and_defers_mcp_shutdown() {
         let root = tempfile::tempdir().unwrap();
@@ -994,12 +1191,191 @@ mod tests {
             "修改 MCP 配置后旧管理器必须关闭"
         );
 
+        // 只改全局出口也要替换继承它的 MCP 和 WebFetch，已保存的项目快照不得继续复用。
+        let previous = core.inner.project_config(&boot.cwd).unwrap();
+        let pool = Arc::clone(&core.inner.config().fetch_pool);
+        let mut view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+        view.document["network"] = serde_json::json!({"default": "direct", "bash": "system"});
+        client
+            .call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: boot.cwd.to_string_lossy().into_owned(),
+                document: view.document,
+                revision: view.revision,
+            })
+            .await
+            .unwrap();
+        let current = core.inner.project_config(&boot.cwd).unwrap();
+        assert_eq!(previous.network.default, moc_network::Route::default());
+        assert_eq!(current.network.web_fetch, moc_network::Route::direct());
+        assert_eq!(current.network.bash, previous.network.bash);
+        assert!(!Arc::ptr_eq(&pool, &core.inner.config().fetch_pool));
+        assert!(after_mcp_change.shutdown_token().is_cancelled());
+        assert!(!Arc::ptr_eq(
+            &after_mcp_change,
+            &core.inner.project_mcp(&boot.cwd).await.unwrap()
+        ));
+
         client.close().await;
         connection.close();
         connection.wait().await;
         core.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn persist_sandbox_rule_keeps_injected_policy_and_never_upgrades_the_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = CoreConfig {
+            home: root.path().join(".moc"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().to_owned()),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).unwrap();
+        std::fs::create_dir_all(&boot.cwd).unwrap();
+        let file = boot.home.join("config.toml");
+        std::fs::write(&file, "[unreadable").unwrap();
+        let core = Core::new_with_settings(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+            Some(toml::from_str("[sandbox]\nnetwork=false").unwrap()),
+        )
+        .unwrap();
+        let before = core.inner.project_config(&boot.cwd).unwrap();
+        core.inner.permission_options(&boot.cwd, None).unwrap();
+        persist_sandbox_rule(
+            &core.inner,
+            ConfigScope::Project,
+            &boot.cwd,
+            "allowed_commands",
+            "cargo test",
+        )
+        .await
+        .unwrap();
+        let after = core.inner.project_config(&boot.cwd).unwrap();
+        assert!(!after.sandbox.network);
+        assert!(before.policy.approved_change(
+            &after.policy,
+            ConfigScope::Project,
+            "allowed_commands",
+            "cargo test"
+        ));
+        core.inner.permission_options(&boot.cwd, None).unwrap();
+        for scope in [ConfigScope::Project, ConfigScope::Global] {
+            assert!(
+                persist_sandbox_rule(
+                    &core.inner,
+                    scope,
+                    root.path(),
+                    "allowed_commands",
+                    "cargo check"
+                )
+                .await
+                .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "[unreadable");
+        core.shutdown().await;
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remembered_read_directories_expire_without_blocking_config() {
+        use crate::sandbox::{Access, Decision, Directory, SandboxPolicy};
+        for scope in [ConfigScope::Project, ConfigScope::Global] {
+            let root = tempfile::tempdir().unwrap();
+            let boot = CoreConfig {
+                home: root.path().join("home"),
+                cwd: root.path().join("work"),
+                session_dir: Some(root.path().join("sessions")),
+                ..Default::default()
+            };
+            let dir = root.path().join("external");
+            let moved = root.path().join("saved");
+            let other = root.path().join("other");
+            for path in [&boot.home, &boot.cwd, &dir, &other] {
+                std::fs::create_dir_all(path).unwrap();
+            }
+            std::fs::write(
+                boot.home.join("config.toml"),
+                "[sandbox]\nshare_host_tmp=false\nshare_tool_paths=false",
+            )
+            .unwrap();
+            let open = || {
+                Core::new_with_sandbox_support(
+                    boot.clone(),
+                    crate::sandbox::SandboxSupport::full_only(),
+                )
+                .unwrap()
+            };
+            let core = open();
+            let before = core.inner.project_config(&boot.cwd).unwrap();
+            let record = Directory::capture(&dir).unwrap();
+            let rule = crate::config::policy::Approval::Read(record.clone());
+            persist_sandbox_rule(
+                &core.inner,
+                scope,
+                &boot.cwd,
+                "allowed_read_dirs",
+                rule.clone(),
+            )
+            .await
+            .unwrap();
+            let after = core.inner.project_config(&boot.cwd).unwrap();
+            assert!(
+                before
+                    .policy
+                    .approved_change(&after.policy, scope, "allowed_read_dirs", rule)
+            );
+            let check = |config: &crate::config::ResolvedSandboxConfig, expected| {
+                let policy = SandboxPolicy::new(
+                    moc_protocol::SessionPermission::WorkspaceOnly,
+                    boot.cwd.clone(),
+                    config,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                );
+                for shell in [false, true] {
+                    assert_eq!(policy.path_decision(&dir, Access::Read, shell), expected);
+                    assert_eq!(
+                        policy.path_decision(&dir, Access::Write, shell),
+                        Decision::Ask
+                    );
+                }
+            };
+            check(&after.sandbox, Decision::Allow);
+            assert_eq!(
+                core.inner
+                    .project_config(&other)
+                    .unwrap()
+                    .sandbox
+                    .allowed_read_dirs
+                    .contains(&record),
+                scope == ConfigScope::Global
+            );
+            core.shutdown().await;
+            std::fs::rename(&dir, &moved).unwrap();
+            let restarted = open();
+            let missing = restarted.inner.project_config(&boot.cwd).unwrap();
+            assert_ne!(missing.policy, after.policy);
+            check(&missing.sandbox, Decision::Ask);
+            restarted
+                .inner
+                .permission_options(&other, Some(moc_protocol::SessionPermission::Full))
+                .unwrap();
+            std::os::unix::fs::symlink(&other, &dir).unwrap();
+            check(&missing.sandbox, Decision::Ask);
+            std::fs::remove_file(&dir).unwrap();
+            std::fs::rename(&moved, &dir).unwrap();
+            let (restored, ticket, _) = restarted
+                .config_snapshot()
+                .preview_policy(&boot.cwd)
+                .unwrap();
+            assert_ne!(missing.policy, ticket);
+            check(&restored, Decision::Allow);
+            restarted.shutdown().await;
+        }
+    }
     #[tokio::test]
     async fn persist_sandbox_rule_inherits_global_on_project_write_and_hot_reloads() {
         let root = tempfile::tempdir().unwrap();

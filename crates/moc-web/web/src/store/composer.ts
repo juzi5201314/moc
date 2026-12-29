@@ -6,12 +6,19 @@ import type { SketchDocument } from "@/components/sketch/types";
 import type { ImageComment } from "@/lib/image-attachments";
 import { createPaste, pasteToken, type TextPaste } from "@/lib/pastes";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
-import type { ImageSource, InputPart, PromptMode } from "@/protocol/types";
+import type {
+  GrillIntensity,
+  ImageDetail,
+  ImageSource,
+  InputPart,
+  PromptMode,
+} from "@/protocol/types";
 
 export type Attachment = {
   id: string;
   name: string;
   source: ImageSource;
+  detail?: ImageDetail;
   /** 选区裁图和批注一起排队、编辑或删除，发送时再按最终图片顺序编号。 */
   comment?: ImageComment;
   /** 草图矢量源数据：仅在前端内存保留，用于发送前无损二次编辑，不发给后端。 */
@@ -34,11 +41,16 @@ export type ComposerFile = {
 };
 
 export type PendingItem = {
-  /** 前端本地 key。 */
+  /** 队列使用 Core 项 ID，Steer 和待核对副本使用本地 ID。 */
   key: string;
   kind: "steer" | "queue";
   /** steer 被 core 接受后的 ID。 */
   steerId?: number;
+  targetOperationId?: string;
+  locked?: boolean;
+  shell?: boolean;
+  local?: "unknown" | "draft";
+  recovered?: Draft;
   text: string;
   images: Attachment[];
   files: ComposerFile[];
@@ -51,6 +63,10 @@ export type Draft = {
   images: Attachment[];
   files: ComposerFile[];
   pastes?: TextPaste[];
+  /** 仅随尚未提交的 `/plan` 胶囊生效，不提前切换会话模式。 */
+  planGrill?: GrillIntensity;
+  /** 从队列取回的提示按原模式重发，不再解析斜杠或 Shell。 */
+  prompt?: { mode?: PromptMode; order: Array<string | number> };
 };
 
 export type ComposerState = {
@@ -76,8 +92,6 @@ export type ComposerState = {
   pushPending: (sessionId: string, item: PendingItem, front?: boolean) => void;
   updatePending: (sessionId: string, key: string, patch: Partial<PendingItem>) => void;
   removePending: (sessionId: string, key: string) => void;
-  /** 把待发项移到目标下标（删除后再插入的语义）。 */
-  movePending: (sessionId: string, key: string, toIndex: number) => void;
   dropSession: (sessionId: string) => void;
 };
 
@@ -100,9 +114,11 @@ export const useComposer = create<ComposerState>()((set) => ({
   drafts: {},
   pending: {},
   setText: (sessionId, text) =>
-    set((state) => ({
-      drafts: { ...state.drafts, [sessionId]: { ...(state.drafts[sessionId] ?? EMPTY), text } },
-    })),
+    set((state) => {
+      const draft = { ...(state.drafts[sessionId] ?? EMPTY), text };
+      if (draft.planGrill && !/^[ \t]*\/plan(?:\s|$)/.test(text)) delete draft.planGrill;
+      return { drafts: { ...state.drafts, [sessionId]: draft } };
+    }),
   addPaste: (sessionId, paste) =>
     set((state) => {
       const draft = state.drafts[sessionId] ?? EMPTY;
@@ -254,15 +270,6 @@ export const useComposer = create<ComposerState>()((set) => ({
         [sessionId]: (state.pending[sessionId] ?? []).filter((item) => item.key !== key),
       },
     })),
-  movePending: (sessionId, key, toIndex) =>
-    set((state) => {
-      const list = [...(state.pending[sessionId] ?? [])];
-      const from = list.findIndex((item) => item.key === key);
-      if (from < 0) return {};
-      const [item] = list.splice(from, 1);
-      list.splice(Math.max(0, Math.min(toIndex, list.length)), 0, item);
-      return { pending: { ...state.pending, [sessionId]: list } };
-    }),
   dropSession: (sessionId) =>
     set((state) => {
       submittedDrafts.delete(sessionId);
@@ -319,7 +326,12 @@ export function retainDraftImages(sessionId: string, images: Attachment[]): void
 /** 打包图片与已上传的按路径引用文件；Ask 补充附件与普通消息共用同一协议片段。 */
 export function toAttachments(images: Attachment[], files: ComposerFile[]): InputPart[] {
   const parts: InputPart[] = [];
-  for (const image of images) parts.push({ type: "image", source: image.source });
+  for (const image of images)
+    parts.push({
+      type: "image",
+      source: image.source,
+      ...(image.detail ? { detail: image.detail } : {}),
+    });
   for (const file of files)
     if (file.path) parts.push({ type: "file", path: file.path, name: file.name });
   return parts;

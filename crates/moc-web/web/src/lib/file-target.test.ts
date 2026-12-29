@@ -6,6 +6,7 @@ import {
   labelMentionsLine,
   matchSingleInternalUri,
   parseLinkTarget,
+  resolveAnchorTarget,
   resolvePath,
   scanInternalUris,
   splitLineRef,
@@ -94,6 +95,34 @@ describe("isResourceUri / parseLinkTarget", () => {
       isDir: true,
     });
   });
+});
+
+it("Markdown 标题与路径分别解码，保留行号、文件名中的井号和外链语义", () => {
+  const heading = "上游拒收图片时如何继续";
+  const target = { kind: "fs", path: "/repo/docs/images.md" } as const;
+  for (const href of [
+    `docs/images.md#${heading}`,
+    `#moc-fs:docs/images.md#${encodeURIComponent(heading)}`,
+    `file:///repo/docs/images.md#${heading}`,
+  ]) {
+    expect(resolveAnchorTarget(href, "/repo")).toEqual({ target, heading });
+  }
+  expect(formatTargetDetail({ target, heading }, "/repo")).toBe(`docs/images.md#${heading}`);
+  expect(resolveAnchorTarget("docs/images.md#L17-L20", "/repo")).toEqual({
+    target,
+    line: 17,
+    endLine: 20,
+  });
+  expect(resolveAnchorTarget("docs/images.md%23copy.md#intro", "/repo")).toEqual({
+    target: { kind: "fs", path: "/repo/docs/images.md#copy.md" },
+    heading: "intro",
+  });
+  expect(resolveAnchorTarget("#moc-res:artifact://artifacts/guide.md#intro", "/repo")).toEqual({
+    target: { kind: "resource", uri: "artifact://artifacts/guide.md" },
+    heading: "intro",
+  });
+  expect(resolveAnchorTarget("#intro", "/repo")).toBeNull();
+  expect(resolveAnchorTarget("https://example.com/images.md#intro", "/repo")).toBeNull();
 });
 
 describe("scanInternalUris / matchSingleInternalUri / 展示辅助", () => {

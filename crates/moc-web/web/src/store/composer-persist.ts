@@ -1,6 +1,6 @@
 // 输入框草稿的持久化协调器：将 useComposer.drafts 与本地 IndexedDB、页面生命周期及跨标签页广播连接。
 // 启动时仅加载轻量目录并按活跃会话/展开态 Ask 懒加载单条草稿，避免后台闲置附件占用首屏 I/O 与堆内存。
-// 不持久化 pending（待发队列），避免刷新或重启后在用户不知情的情况下自动重发旧消息。
+// 待发队列由 Core 管理，本地只保存不可自动派发的请求核对副本。
 
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
@@ -8,11 +8,14 @@ import {
   createIndexedDbDraftBackend,
   DRAFT_SESSION_KEY,
   DraftStorage,
+  draftRevision,
   isDraftLikelyEmpty,
+  sanitizeDraftForStorage,
 } from "@/lib/draft-storage";
 import { t } from "@/lib/i18n";
 import { useAsk } from "./ask";
 import { askDraftKey, type Draft, useComposer } from "./composer";
+import { draftBeforePreview } from "./input-history";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -29,6 +32,7 @@ export type DraftWarnKind = "files" | "attachments" | "quota";
 
 type BroadcastMessage =
   | { type: "deleted"; keys: string[]; senderId: string }
+  | { type: "staged"; key: string; revisions: string[]; senderId: string }
   | { type: "updated"; key: string; updatedAt: number; senderId: string };
 
 type ChannelLike = {
@@ -65,6 +69,12 @@ export type ComposerPersistenceController = {
   ready: Promise<void>;
   hydrateKey: (key: string) => Promise<void>;
   flush: () => Promise<void>;
+  stage: (
+    key: string,
+    source: Draft | undefined,
+    write: (previousRevision?: string) => Promise<void>,
+  ) => Promise<void>;
+  replaceLocal: (key: string, draft: Draft) => void;
   sweepExpired: () => Promise<string[]>;
   pruneSessions: (liveSessionIds: ReadonlySet<string>) => Promise<string[]>;
   dispose: () => void;
@@ -98,9 +108,19 @@ function defaultProtectedKeys(): ReadonlySet<string> {
 
 function isTextOnlyEdit(prev: Draft | undefined, next: Draft): boolean {
   if (!prev) {
-    return next.images.length === 0 && next.files.length === 0 && (next.pastes?.length ?? 0) === 0;
+    return (
+      next.images.length === 0 &&
+      next.files.length === 0 &&
+      (next.pastes?.length ?? 0) === 0 &&
+      !next.prompt
+    );
   }
-  return prev.images === next.images && prev.files === next.files && prev.pastes === next.pastes;
+  return (
+    prev.images === next.images &&
+    prev.files === next.files &&
+    prev.pastes === next.pastes &&
+    prev.prompt === next.prompt
+  );
 }
 
 /** 创建可独立管理与测试的输入框草稿持久化控制器。 */
@@ -124,6 +144,7 @@ export function createComposerPersistence(
 
   const senderId = nanoid();
   const pendingWrites = new Map<string, PendingWrite>();
+  const persisted = new Map<string, string>();
   const lastWarningByKey = new Map<string, DraftWarnKind>();
   /** 已尝试或完成按需恢复（或本地已编辑）的草稿键集合。 */
   const loadedKeys = new Set<string>();
@@ -185,6 +206,8 @@ export function createComposerPersistence(
     return track(
       storage.save(key, draft, { textOnly }).then((result) => {
         if (disposed) return;
+        if (result.status === "saved" || result.status === "degraded")
+          persisted.set(key, draftRevision(draft));
         if (result.status === "saved") {
           lastWarningByKey.delete(key);
           broadcast({ type: "updated", key, updatedAt: result.updatedAt, senderId });
@@ -270,7 +293,8 @@ export function createComposerPersistence(
           loadedKeys.add(key);
           if (!record) return;
           applyExternalDraftPatch((current) => {
-            if (!isDraftLikelyEmpty(current[key])) return null;
+            if (!isDraftLikelyEmpty(draftBeforePreview(current[key]))) return null;
+            persisted.set(key, draftRevision(record.draft));
             return { ...current, [key]: record.draft };
           });
         })
@@ -296,14 +320,16 @@ export function createComposerPersistence(
     const deletedKeys: string[] = [];
 
     for (const key in state.drafts) {
-      const nextDraft = state.drafts[key];
-      const prevDraft = prev.drafts[key];
+      if (state.drafts[key] === prev.drafts[key]) continue;
+      // 仅翻阅历史不覆盖 IndexedDB 中的原草稿，也不向其他标签页广播。
+      const nextDraft = draftBeforePreview(state.drafts[key]);
+      const prevDraft = draftBeforePreview(prev.drafts[key]);
       if (nextDraft === prevDraft) continue;
 
       touchedVersions.set(key, (touchedVersions.get(key) ?? 0) + 1);
       loadedKeys.add(key);
 
-      if (isDraftLikelyEmpty(nextDraft)) {
+      if (!nextDraft || isDraftLikelyEmpty(nextDraft)) {
         // 清空或删除草稿零防抖立刻删库，避免刚发送就刷新导致幽灵草稿复活。
         cancelPending(key);
         lastWarningByKey.delete(key);
@@ -317,6 +343,7 @@ export function createComposerPersistence(
 
     for (const key in prev.drafts) {
       if (key in state.drafts) continue;
+      if (draftBeforePreview(prev.drafts[key]) === undefined) continue;
       touchedVersions.set(key, (touchedVersions.get(key) ?? 0) + 1);
       loadedKeys.add(key);
       cancelPending(key);
@@ -405,6 +432,20 @@ export function createComposerPersistence(
     const msg = event.data as Partial<BroadcastMessage> | null;
     if (!msg || typeof msg !== "object" || msg.senderId === senderId) return;
 
+    if (msg.type === "staged" && msg.key && Array.isArray(msg.revisions)) {
+      const key = msg.key;
+      const current = useComposer.getState().drafts[key];
+      if (current && msg.revisions.includes(draftRevision(current))) {
+        cancelPending(key);
+        persisted.delete(key);
+        applyExternalDraftPatch((drafts) => {
+          const next = { ...drafts };
+          delete next[key];
+          return next;
+        });
+      }
+      return;
+    }
     if (msg.type === "deleted" && Array.isArray(msg.keys)) {
       const keys = msg.keys.filter(
         (key): key is string => typeof key === "string" && !pendingWrites.has(key),
@@ -450,6 +491,7 @@ export function createComposerPersistence(
           ) {
             return;
           }
+          persisted.set(targetKey, draftRevision(record.draft));
           applyExternalDraftPatch((current) => ({
             ...current,
             [targetKey]: record.draft,
@@ -515,7 +557,44 @@ export function createComposerPersistence(
     }
   };
 
-  return { ready, hydrateKey, flush, sweepExpired, pruneSessions, dispose };
+  const stage: ComposerPersistenceController["stage"] = async (key, source, write) => {
+    await ready;
+    if (source && pendingWrites.get(key)?.draft === source) cancelPending(key);
+    await Promise.all([...inflightOps]);
+    const previous =
+      source && useComposer.getState().drafts[key] === source ? persisted.get(key) : undefined;
+    try {
+      await write(previous);
+      if (source) {
+        if (previous === persisted.get(key)) persisted.delete(key);
+        broadcast({
+          type: "staged",
+          key,
+          revisions: previous ? [draftRevision(source), previous] : [draftRevision(source)],
+          senderId,
+        });
+      }
+    } catch (error) {
+      if (source && useComposer.getState().drafts[key] === source) scheduleSave(key, source, true);
+      throw error;
+    }
+    storage.forgetFromIndex([key]);
+  };
+
+  const replaceLocal = (key: string, draft: Draft) => {
+    applyingExternal = true;
+    touchedVersions.set(key, (touchedVersions.get(key) ?? 0) + 1);
+    loadedKeys.add(key);
+    if (sanitizeDraftForStorage(key, draft)) persisted.set(key, draftRevision(draft));
+    else persisted.delete(key);
+    try {
+      useComposer.getState().restore(key, draft);
+    } finally {
+      applyingExternal = false;
+    }
+  };
+
+  return { ready, hydrateKey, flush, stage, replaceLocal, sweepExpired, pruneSessions, dispose };
 }
 
 let activeController: ComposerPersistenceController | null = null;

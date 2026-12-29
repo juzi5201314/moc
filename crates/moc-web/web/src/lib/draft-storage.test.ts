@@ -17,6 +17,7 @@ import {
   fitDraftToBudget,
   IndexedDbDraftBackend,
   isQuotaExceededError,
+  REQUESTS_STORE_NAME,
   type StoredAttachmentRecord,
   type StoredDraftLiteRecord,
   type StoredDraftRecord,
@@ -165,6 +166,7 @@ function createFakeIndexedDb(initial?: {
 }) {
   const draftsData = initial?.drafts ?? new Map<string, unknown>();
   const attachmentsData = initial?.attachments ?? new Map<string, StoredAttachmentRecord>();
+  const requestsData = new Map<string, unknown>();
   let dbVersion = initial?.version ?? 0;
   let openCalls = 0;
   let failNextTxWithClosing = false;
@@ -174,7 +176,8 @@ function createFakeIndexedDb(initial?: {
   const createFakeDb = () => {
     const storeNames = new Set<string>();
     if (dbVersion >= 1) storeNames.add(DRAFTS_STORE_NAME);
-    if (dbVersion >= 2) storeNames.add(ATTACHMENTS_STORE_NAME);
+    if (dbVersion >= 2) storeNames.add(REQUESTS_STORE_NAME);
+    if (dbVersion >= 3) storeNames.add(ATTACHMENTS_STORE_NAME);
 
     const makeObjectStore = (
       storeName: string,
@@ -273,6 +276,47 @@ function createFakeIndexedDb(initial?: {
             };
             emitNext();
             return req;
+          },
+        };
+      }
+
+      if (storeName === REQUESTS_STORE_NAME) {
+        return {
+          get: (key: string) => {
+            const req = {
+              result: requestsData.get(key),
+              error: null,
+              onsuccess: null as null | (() => void),
+              onerror: null as null | (() => void),
+            };
+            queueMicrotask(() => {
+              req.onsuccess?.();
+            });
+            return req;
+          },
+          getKey: (key: string) => {
+            const req = {
+              result: requestsData.has(key) ? key : undefined,
+              error: null,
+              onsuccess: null as null | (() => void),
+              onerror: null as null | (() => void),
+            };
+            queueMicrotask(() => {
+              req.onsuccess?.();
+            });
+            return req;
+          },
+          add: (record: { requestId: string }) => {
+            requestsData.set(record.requestId, record);
+            return {};
+          },
+          put: (record: { requestId: string }) => {
+            requestsData.set(record.requestId, record);
+            return {};
+          },
+          delete: (key: string) => {
+            requestsData.delete(key);
+            return {};
           },
         };
       }
@@ -773,10 +817,10 @@ describe("DraftStorage 过期、滚动淘汰、级联清理与配额自愈", () 
     expect(loaded?.draft.text).toBe("hello idb");
     expect(loaded?.draft.images).toHaveLength(1);
 
-    // 纯文本更新仅打开 drafts 单库事务，不锁 draft_attachments。
+    // 纯文本更新仅打开 drafts 与 queue-requests 事务，不锁 draft_attachments。
     fake.txScopes.length = 0;
     await storage.save("s1", makeDraft("hello idb v2", { images: [img] }), { textOnly: true });
-    expect(fake.txScopes).toEqual([[DRAFTS_STORE_NAME]]);
+    expect(fake.txScopes).toEqual([[DRAFTS_STORE_NAME, REQUESTS_STORE_NAME]]);
 
     // 连接关闭异常自动重连重试一次。
     fake.setFailNextTxWithClosing(true);
@@ -837,7 +881,7 @@ describe("DraftStorage 过期、滚动淘汰、级联清理与配额自愈", () 
       ]),
     });
 
-    expect(DB_VERSION).toBe(2);
+    expect(DB_VERSION).toBe(3);
     const backend = new IndexedDbDraftBackend(fake.factory);
     const storage = new DraftStorage(backend, { now: () => 60_000 });
 

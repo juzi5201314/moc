@@ -16,6 +16,7 @@ import {
   createComposerPersistence,
   type DraftWarnKind,
 } from "./composer-persist";
+import { browseInputHistory, clearInputHistory, recordInputHistory } from "./input-history";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -189,6 +190,25 @@ afterEach(() => {
 });
 
 describe("composer-persist 与 useComposer 集成", () => {
+  it("翻阅不覆盖原草稿，真正编辑历史文本后才替换持久化内容", async () => {
+    const backend = new FakeBackend();
+    const controller = trackController(
+      createComposerPersistence({ storage: new DraftStorage(backend), attachWindowEvents: false }),
+    );
+    await controller.ready;
+    const composer = useComposer.getState();
+    composer.setText("ses-1", "未发送");
+    recordInputHistory("workspace", "/a", "历史");
+    browseInputHistory("ses-1", "workspace", "/a", "up", 2);
+    await controller.flush();
+    expect(backend.drafts.get("ses-1")?.text).toBe("未发送");
+    composer.setText("ses-1", "历史编辑后");
+    expect(browseInputHistory("ses-1", "workspace", "/a", "down", 0)).toBeUndefined();
+    await controller.flush();
+    expect(backend.drafts.get("ses-1")?.text).toBe("历史编辑后");
+    clearInputHistory();
+  });
+
   it("刷新或重启后按活跃会话懒加载恢复草稿；清空/发送时零防抖立刻删库防止幽灵草稿", async () => {
     const now = 1_700_000_000_000;
     const backend = new FakeBackend();

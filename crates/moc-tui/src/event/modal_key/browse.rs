@@ -145,6 +145,7 @@ pub(super) fn handle(
                 }
                 (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
                     if let Some(agent) = filtered.get(picker.selected)
+                        && agent.preset.as_deref() != Some("plan-reviewer")
                         && matches!(
                             agent.status,
                             moc_protocol::methods::AgentStatus::Running

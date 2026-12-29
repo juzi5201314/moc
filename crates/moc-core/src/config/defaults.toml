@@ -3,6 +3,20 @@
 # 用户界面语言：auto 跟随系统环境（LC_ALL/LANG），可显式 zh/en
 language = "auto"
 
+# 仅全局配置或 --config：system、direct 或 HTTP(S)/SOCKS5 URL。各组件默认继承。
+[network]
+default = "system"
+models = "inherit"
+web_fetch = "inherit"
+mcp = "inherit"
+bash = "inherit"
+terminal = "inherit"
+browser = "inherit"
+git = "inherit"
+pricing = "inherit"
+update = "inherit"
+no_proxy = []
+
 # 特性开关覆盖：只接受注册表自有键（clm、ptc）。plugins/mcp/skills/
 # web_fetch/browser/report 等特性由各自配置段的 enabled 控制（见 /features 一览），
 # 误写进本段会被校验拒绝并提示正确路径。
@@ -19,6 +33,8 @@ recent = 5
 [models.roles]
 explore = "inherit"
 title = "inherit"
+# 标题模型重试后仍失败时，改用当前会话的主模型生成标题
+title_fallback_to_main = false
 browser = "inherit"
 plan_reviewer = "inherit"
 image_gen = "none"
@@ -62,16 +78,22 @@ monitor = "inherit"
 # 的模型模板为准。
 
 [sandbox]
-# 新会话默认模式：full（不隔离）、workspace（工作区可写、外部只读）、workspace_only（外部不可读写）
-default_mode = "full"
+# 新会话：full（不隔离）、workspace、workspace-only（限制外部读取）、landlock（Linux 写保护）
+default_mode = "workspace"
 # 仅约束沙盒内 bash；web_fetch/MCP 不受影响
 network = true
 # ask：越界时向用户申请；deny：直接拒绝
 on_denied = "ask"
 # 是否允许模型申请 full（沙盒外）执行一次
 allow_unsandboxed = true
-# Linux：把 $HOME 挂成会话级 copy-on-write 层，包管理器缓存可写且不改动宿主机 $HOME
-overlay_home = true
+# Linux 普通工作区可选 HOME 写时复制；共享路径仍写回宿主
+overlay_home = false
+# 所有受限模式共享宿主 /tmp 和有效的 TMPDIR
+share_host_tmp = true
+# 普通工作区和 Landlock 复用缓存和工具链；限制外部读取时只挂载运行所需文件
+share_tool_paths = true
+# 永久只读目录批准，目录缺失或被替换时自动停用
+allowed_read_dirs = []
 # 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 ~ 与 re: 正则
 allowed_dirs = []
 # 默认免确认放行的单段命令前缀或 re: 正则（永不绕过 Critical 毁灭命令与语法硬拒）
@@ -195,7 +217,10 @@ line_max_chars = 200
 output_bytes = 131072
 context_before = 0
 context_after = 0
+# 目录扫描中的每个文件及内部资源。
 max_file_bytes = 4194304
+# 显式指定本地单文件时的搜索上限，仍受 tools.output.max_file_bytes 限制。超过 4 MiB 只读。
+max_single_file_bytes = 67108864
 timeout_ms = 30000
 max_candidate_files = 20000
 

@@ -1,9 +1,10 @@
 // 输入框草稿的本地 IndexedDB 持久化：
-// v2 将轻量草稿文本/元数据（drafts）与大体积附件载荷（draft_attachments）拆分为双对象库，
-// 支持 v1->v2 无损原地迁移、按活跃会话懒加载、纯文本零附件写放大、TTL 过期清理、
+// v3 将轻量草稿文本/元数据（drafts）、大体积附件载荷（draft_attachments）与队列核对副本（queue-requests）分库存储，
+// 支持 v1/v2->v3 无损原地迁移、按活跃会话懒加载、纯文本零附件写放大、TTL 过期清理、
 // 按条数与总字节数的 LRU 滚动淘汰、单条超大附件分级降级（优先保正文）
 // 以及真实浏览器 QuotaExceededError 下的自动腾挪自愈。
 
+import { nanoid } from "nanoid";
 import type { SketchDocument } from "@/components/sketch/types";
 import type { ImageComment } from "@/lib/image-attachments";
 import type { TextPaste } from "@/lib/pastes";
@@ -11,7 +12,8 @@ import type { ImageSource } from "@/protocol/types";
 import type { Attachment, ComposerFile, Draft } from "@/store/composer";
 
 const DB_NAME = "moc-web-drafts";
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
+export const REQUESTS_STORE_NAME = "queue-requests";
 export const DRAFTS_STORE_NAME = "drafts";
 export const ATTACHMENTS_STORE_NAME = "draft_attachments";
 const UPDATED_AT_INDEX = "by_updated_at";
@@ -33,10 +35,30 @@ export const MAX_SINGLE_DRAFT_BYTES = 32 * 1024 * 1024;
 /** 完整拼装后的草稿记录（供启动/切换会话恢复与测试使用）。 */
 export type StoredDraftRecord = {
   key: string;
+  revision?: string;
   draft: Draft;
   bytes: number;
   updatedAt: number;
   expiresAt: number;
+};
+
+// 草稿对象不可变。跨刷新用修订 ID，不能靠正文相同猜测是否是同一次提交。
+const revisions = new WeakMap<Draft, string>();
+export function draftRevision(draft: Draft): string {
+  const revision = revisions.get(draft) ?? nanoid();
+  revisions.set(draft, revision);
+  return revision;
+}
+
+export type QueueMarker = {
+  requestId: string;
+  sessionId: string;
+  scope: string;
+  action: string;
+  revision?: string;
+  previousRevision?: string;
+  draft?: Draft;
+  recovered?: boolean;
 };
 
 /** 轻量图片附件清单：仅存元数据与外键引用，大体积 Base64 与矢量草图存放在 draft_attachments。 */
@@ -68,8 +90,10 @@ export type StoredFileManifest = {
 /** 存放在轻量 `drafts` 对象库中的记录结构（不含任何多 MB 附件载荷）。 */
 export type StoredDraftLiteRecord = {
   key: string;
+  revision?: string;
   text: string;
   pastes?: TextPaste[];
+  prompt?: Draft["prompt"];
   images: StoredImageManifest[];
   files: StoredFileManifest[];
   bytes: number;
@@ -243,7 +267,13 @@ export function sanitizeDraftForStorage(key: string, draft: Draft | undefined): 
   }
   const pastes = activePastesForText(text, draft.pastes);
   if (text.length === 0 && images.length === 0 && files.length === 0) return null;
-  return pastes ? { text, images, files, pastes } : { text, images, files };
+  return {
+    text,
+    images,
+    files,
+    ...(pastes ? { pastes } : {}),
+    ...(draft.prompt ? { prompt: draft.prompt } : {}),
+  };
 }
 
 function normalizeStoredBlob(blob: unknown, name: string): File | undefined {
@@ -300,7 +330,17 @@ export function restoreDraftFromStorage(raw: unknown): Draft | null {
   }
   const activePastes = normalizePastes(raw.pastes, text);
   if (text.length === 0 && images.length === 0 && files.length === 0) return null;
-  return activePastes ? { text, images, files, pastes: activePastes } : { text, images, files };
+  const prompt =
+    isObjectRecord(raw.prompt) && Array.isArray(raw.prompt.order)
+      ? { order: raw.prompt.order, mode: raw.prompt.mode === "ask" ? ("ask" as const) : undefined }
+      : undefined;
+  return {
+    text,
+    images,
+    files,
+    ...(activePastes ? { pastes: activePastes } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
 /** 将 v2 轻量草稿记录与附件载荷拼装回内存 Draft 结构。 */
@@ -385,7 +425,20 @@ export function restoreDraftFromLite(
 
   const activePastes = normalizePastes(lite.pastes, text);
   if (text.length === 0 && images.length === 0 && files.length === 0) return null;
-  return activePastes ? { text, images, files, pastes: activePastes } : { text, images, files };
+  const prompt =
+    isObjectRecord(lite.prompt) && Array.isArray(lite.prompt.order)
+      ? {
+          order: lite.prompt.order,
+          mode: lite.prompt.mode === "ask" ? ("ask" as const) : undefined,
+        }
+      : undefined;
+  return {
+    text,
+    images,
+    files,
+    ...(activePastes ? { pastes: activePastes } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
 function estimateSketchBytes(sketch: SketchDocument): number {
@@ -468,6 +521,7 @@ export function splitDraftToLiteAndAttachments(
   bytes: number,
   updatedAt: number,
   expiresAt: number,
+  revision?: string,
 ): {
   lite: StoredDraftLiteRecord;
   attachments: StoredAttachmentRecord[];
@@ -551,8 +605,10 @@ export function splitDraftToLiteAndAttachments(
 
   const lite: StoredDraftLiteRecord = {
     key,
+    ...(revision ? { revision } : {}),
     text: draft.text,
     ...(draft.pastes && draft.pastes.length > 0 ? { pastes: draft.pastes } : {}),
+    ...(draft.prompt ? { prompt: draft.prompt } : {}),
     images,
     files,
     bytes,
@@ -572,7 +628,7 @@ function isLegacyV1Record(raw: unknown): raw is StoredDraftRecord {
   );
 }
 
-/** 将 v1 单表记录无损转换为 v2 轻量记录 + 附件载荷集合；损坏/空记录返回 null。 */
+/** 将 v1/旧版单表记录无损转换为轻量记录 + 附件载荷集合；损坏/空记录返回 null。 */
 export function splitLegacyV1Record(raw: unknown): {
   lite: StoredDraftLiteRecord;
   attachments: StoredAttachmentRecord[];
@@ -586,12 +642,14 @@ export function splitLegacyV1Record(raw: unknown): {
     typeof raw.bytes === "number" && Number.isFinite(raw.bytes) && raw.bytes > 0
       ? raw.bytes
       : estimateDraftBytes(restored);
+  const revision = typeof raw.revision === "string" ? raw.revision : undefined;
   const { lite, attachments } = splitDraftToLiteAndAttachments(
     raw.key,
     restored,
     bytes,
     updatedAt,
     expiresAt,
+    revision,
   );
   return { lite, attachments };
 }
@@ -857,6 +915,10 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
         const db = request.result;
         const oldVersion = typeof event?.oldVersion === "number" ? event.oldVersion : 0;
 
+        if (!db.objectStoreNames.contains(REQUESTS_STORE_NAME)) {
+          const marks = db.createObjectStore(REQUESTS_STORE_NAME, { keyPath: "requestId" });
+          marks.createIndex("session", ["scope", "sessionId"]);
+        }
         if (!db.objectStoreNames.contains(DRAFTS_STORE_NAME)) {
           const store = db.createObjectStore(DRAFTS_STORE_NAME, { keyPath: "key" });
           store.createIndex(UPDATED_AT_INDEX, "updatedAt", { unique: false });
@@ -868,9 +930,9 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
           attachmentsStore.createIndex(DRAFT_KEY_INDEX, "draftKey", { unique: false });
         }
 
-        // v1 -> v2 原地无损迁移：逐条将单表草稿的大体积附件迁入 draft_attachments，保留 #1..#k 顺序。
+        // v1/v2 -> v3 原地无损迁移：逐条将单表草稿的大体积附件迁入 draft_attachments，保留 #1..#k 顺序。
         const tx = request.transaction;
-        if (oldVersion > 0 && oldVersion < 2 && tx) {
+        if (oldVersion > 0 && oldVersion < DB_VERSION && tx) {
           const draftsStore = tx.objectStore(DRAFTS_STORE_NAME);
           const attachmentsStore = tx.objectStore(ATTACHMENTS_STORE_NAME);
           const cursorReq = draftsStore.openCursor();
@@ -991,6 +1053,85 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
     });
   }
 
+  markers(scope: string, sessionId: string): Promise<QueueMarker[]> {
+    return this.run([REQUESTS_STORE_NAME], "readonly", (tx) =>
+      requestToPromise(
+        tx.objectStore(REQUESTS_STORE_NAME).index("session").getAll([scope, sessionId]),
+      ),
+    );
+  }
+
+  /** 待核对副本不参加普通草稿的 TTL、降级或淘汰。仅移走正在提交的那一版。 */
+  stage(marker: QueueMarker): Promise<void> {
+    return this.run(
+      [DRAFTS_STORE_NAME, ATTACHMENTS_STORE_NAME, REQUESTS_STORE_NAME],
+      "readwrite",
+      async (tx) => {
+        const draftsStore = tx.objectStore(DRAFTS_STORE_NAME);
+        const attachmentsStore = tx.objectStore(ATTACHMENTS_STORE_NAME);
+        const marks = tx.objectStore(REQUESTS_STORE_NAME);
+        marks.add(marker);
+        if (!marker.revision) return;
+        const current: StoredDraftLiteRecord | undefined = await requestToPromise(
+          draftsStore.get(marker.sessionId),
+        );
+        // 即使另一标签页的防抖写入晚于回执，也不能复活已提交的修订。
+        // 仅保留最近 256 个修订号；不写正文，也不加入待核对索引。
+        const requestId = `retired:${marker.sessionId}`;
+        const retired: { revisions: string[] } | undefined = await requestToPromise(
+          marks.get(requestId),
+        );
+        const retiredRevisions = [...(retired?.revisions ?? []), marker.revision];
+        if (marker.previousRevision) retiredRevisions.push(marker.previousRevision);
+        marks.put({ requestId, revisions: retiredRevisions.slice(-256) });
+        if (current?.revision && retiredRevisions.includes(current.revision)) {
+          draftsStore.delete(marker.sessionId);
+          await deleteAttachmentsForDraft(attachmentsStore, marker.sessionId);
+        }
+      },
+    );
+  }
+
+  /** 撤回/拒绝的副本与回执一起结算。有新输入时保留为独立取回稿。 */
+  settle(
+    marker: QueueMarker,
+    recover: boolean,
+    editorEmpty: boolean,
+  ): Promise<"done" | "installed" | "separate"> {
+    return this.run(
+      [DRAFTS_STORE_NAME, ATTACHMENTS_STORE_NAME, REQUESTS_STORE_NAME],
+      "readwrite",
+      async (tx) => {
+        const draftsStore = tx.objectStore(DRAFTS_STORE_NAME);
+        const attachmentsStore = tx.objectStore(ATTACHMENTS_STORE_NAME);
+        const marks = tx.objectStore(REQUESTS_STORE_NAME);
+        if (!(await requestToPromise(marks.getKey(marker.requestId)))) return "done";
+        const draft = marker.draft;
+        if (recover && draft) {
+          if (!editorEmpty || (await requestToPromise(draftsStore.getKey(marker.sessionId)))) {
+            marks.put({ ...marker, recovered: true });
+            return "separate";
+          }
+          const now = Date.now();
+          const { lite, attachments } = splitDraftToLiteAndAttachments(
+            marker.sessionId,
+            draft,
+            estimateDraftBytes(draft),
+            now,
+            now + DRAFT_TTL_MS,
+            draftRevision(draft),
+          );
+          for (const att of attachments) {
+            attachmentsStore.put(att);
+          }
+          draftsStore.put(lite);
+        }
+        marks.delete(marker.requestId);
+        return recover && draft ? "installed" : "done";
+      },
+    );
+  }
+
   listLite(): Promise<StoredDraftLiteRecord[]> {
     return this.run([DRAFTS_STORE_NAME], "readonly", (tx) => {
       const store = tx.objectStore(DRAFTS_STORE_NAME);
@@ -1019,27 +1160,33 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
     const deleteDraftKeys = options?.deleteDraftKeys ?? [];
     const needsAttachmentsStore =
       putAttachments.length > 0 || deleteAttachmentKeys.length > 0 || deleteDraftKeys.length > 0;
+    const checkRetired = Boolean(record.revision);
 
-    if (!needsAttachmentsStore) {
-      return this.run([DRAFTS_STORE_NAME], "readwrite", async (tx) => {
-        const draftsStore = tx.objectStore(DRAFTS_STORE_NAME);
-        await requestToPromise(draftsStore.put(record));
-      });
-    }
+    const stores: string[] = [DRAFTS_STORE_NAME];
+    if (needsAttachmentsStore) stores.push(ATTACHMENTS_STORE_NAME);
+    if (checkRetired) stores.push(REQUESTS_STORE_NAME);
 
-    return this.run([DRAFTS_STORE_NAME, ATTACHMENTS_STORE_NAME], "readwrite", async (tx) => {
+    return this.run(stores, "readwrite", async (tx) => {
+      if (record.revision) {
+        const retired: { revisions?: string[] } | undefined = await requestToPromise(
+          tx.objectStore(REQUESTS_STORE_NAME).get(`retired:${record.key}`),
+        );
+        if (retired?.revisions?.includes(record.revision)) return;
+      }
+
       const draftsStore = tx.objectStore(DRAFTS_STORE_NAME);
-      const attachmentsStore = tx.objectStore(ATTACHMENTS_STORE_NAME);
-
-      for (const delKey of deleteDraftKeys) {
-        draftsStore.delete(delKey);
-        await deleteAttachmentsForDraft(attachmentsStore, delKey);
-      }
-      for (const attKey of deleteAttachmentKeys) {
-        attachmentsStore.delete(attKey);
-      }
-      for (const att of putAttachments) {
-        attachmentsStore.put(att);
+      if (needsAttachmentsStore) {
+        const attachmentsStore = tx.objectStore(ATTACHMENTS_STORE_NAME);
+        for (const delKey of deleteDraftKeys) {
+          draftsStore.delete(delKey);
+          await deleteAttachmentsForDraft(attachmentsStore, delKey);
+        }
+        for (const attKey of deleteAttachmentKeys) {
+          attachmentsStore.delete(attKey);
+        }
+        for (const att of putAttachments) {
+          attachmentsStore.put(att);
+        }
       }
       await requestToPromise(draftsStore.put(record));
     });
@@ -1066,7 +1213,7 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 /** 检测并创建默认浏览器 IndexedDB 后端；环境不可用时返回 null（优雅退化回纯内存）。 */
-export function createIndexedDbDraftBackend(dbName = DB_NAME): DraftKvBackend | null {
+export function createIndexedDbDraftBackend(dbName = DB_NAME): IndexedDbDraftBackend | null {
   try {
     if (typeof indexedDB === "undefined" || !indexedDB) return null;
     return new IndexedDbDraftBackend(indexedDB, dbName);
@@ -1094,7 +1241,7 @@ export class DraftStorage {
   /** 内存轻量目录镜像：记录已知持久化草稿的元数据与附件清单，用于 O(N log N) 淘汰与差异写。 */
   private readonly index = new Map<string, IndexMeta>();
   private indexLoaded = false;
-  /** 每个 key 的单调写代际：跳过已被更新操作覆盖的旧排队任务，杜绝乱序复活。 */
+  /** 只记录尚未出队的最新写操作。串行队列取到它时，旧任务已全部结束。 */
   private readonly keyVersions = new Map<string, number>();
   private queue: Promise<void> = Promise.resolve();
 
@@ -1283,9 +1430,17 @@ export class DraftStorage {
           typeof lite.bytes === "number" && lite.bytes > 0
             ? lite.bytes
             : estimateDraftBytes(restored);
+        if (lite.revision) revisions.set(restored, lite.revision);
         valid.push({
           lite,
-          record: { key: lite.key, draft: restored, bytes, updatedAt, expiresAt },
+          record: {
+            key: lite.key,
+            ...(lite.revision ? { revision: lite.revision } : {}),
+            draft: restored,
+            bytes,
+            updatedAt,
+            expiresAt,
+          },
         });
       }
 
@@ -1342,8 +1497,10 @@ export class DraftStorage {
           typeof lite.bytes === "number" && lite.bytes > 0
             ? lite.bytes
             : estimateDraftBytes(restored);
+        if (lite.revision) revisions.set(restored, lite.revision);
         const normalized: StoredDraftRecord = {
           key: lite.key,
+          ...(lite.revision ? { revision: lite.revision } : {}),
           draft: restored,
           bytes,
           updatedAt: lite.updatedAt,
@@ -1393,6 +1550,7 @@ export class DraftStorage {
       if (this.keyVersions.get(key) !== version) {
         return { status: "superseded" };
       }
+      this.keyVersions.delete(key);
 
       try {
         await this.ensureIndexLoaded();
@@ -1402,6 +1560,7 @@ export class DraftStorage {
 
       const updatedAt = this.now();
       const expiresAt = updatedAt + this.ttlForKey(key);
+      const revision = draft ? draftRevision(draft) : undefined;
       const existingMeta = this.index.get(key);
 
       // 纯文本轻量快路径：仅更新 drafts 轻量记录，完全跳过 draft_attachments 序列化与写入。
@@ -1415,11 +1574,13 @@ export class DraftStorage {
         const attachmentBytes = existingMeta?.attachmentBytes ?? 0;
         const totalBytes =
           estimateTextAndPastesBytes(cleaned.text, cleaned.pastes) + attachmentBytes;
-        if (totalBytes <= this.maxSingleBytes) {
+        if (totalBytes <= this.maxSingleBytes || cleaned.prompt) {
           const lite: StoredDraftLiteRecord = {
             key,
+            ...(revision ? { revision } : {}),
             text: cleaned.text,
             ...(cleaned.pastes && cleaned.pastes.length > 0 ? { pastes: cleaned.pastes } : {}),
+            ...(cleaned.prompt ? { prompt: cleaned.prompt } : {}),
             images: existingMeta?.images ?? [],
             files: existingMeta?.files ?? [],
             bytes: totalBytes,
@@ -1447,13 +1608,17 @@ export class DraftStorage {
               expiresAt,
               "none",
               true,
+              revision,
             );
           }
         }
       }
 
       // 完整路径（离散附件变更 / 首次含附件保存 / 超单条预算降级）：按附件 ID 与载荷引用做差异写入。
-      const fitted = fitDraftToBudget(cleaned, this.maxSingleBytes);
+      // 撤回的结构化提示必须整条可重发，不能退化为可能执行的命令或纯文字。
+      const fitted = cleaned.prompt
+        ? { draft: cleaned, bytes: estimateDraftBytes(cleaned), degraded: "none" as const }
+        : fitDraftToBudget(cleaned, this.maxSingleBytes);
       if (!fitted) {
         await this.backend.remove([key]).catch(() => undefined);
         this.index.delete(key);
@@ -1466,6 +1631,7 @@ export class DraftStorage {
         fitted.bytes,
         updatedAt,
         expiresAt,
+        revision,
       );
 
       const mutation = this.diffAttachments(existingMeta, attachments);
@@ -1497,6 +1663,7 @@ export class DraftStorage {
           expiresAt,
           fitted.degraded,
           false,
+          revision,
         );
       }
     });
@@ -1545,6 +1712,7 @@ export class DraftStorage {
     expiresAt: number,
     initialDegraded: DraftDegradeReason,
     textOnly: boolean,
+    revision?: string,
   ): Promise<DraftSaveResult> {
     let allLite: StoredDraftLiteRecord[];
     try {
@@ -1554,7 +1722,7 @@ export class DraftStorage {
       return { status: "failed", reason: "unavailable" };
     }
 
-    const split = splitDraftToLiteAndAttachments(key, draft, bytes, updatedAt, expiresAt);
+    const split = splitDraftToLiteAndAttachments(key, draft, bytes, updatedAt, expiresAt, revision);
     const existingMeta = this.index.get(key);
     const initialMutation = textOnly
       ? undefined
@@ -1631,6 +1799,7 @@ export class DraftStorage {
     }
 
     // 其他草稿全清空仍报配额不足：当前草稿自身超配额，逐级裁剪并保底保存正文。
+    if (draft.prompt) return { status: "failed", reason: "quota" };
     for (const candidate of buildQuotaFallbackCandidates(draft)) {
       const candidateBytes = estimateDraftBytes(candidate.draft);
       const shrunk = splitDraftToLiteAndAttachments(
@@ -1639,6 +1808,7 @@ export class DraftStorage {
         candidateBytes,
         updatedAt,
         expiresAt,
+        revision,
       );
       try {
         await this.backend.putLite(
@@ -1699,7 +1869,10 @@ export class DraftStorage {
         .filter(([key, version]) => this.keyVersions.get(key) === version)
         .map(([key]) => key);
       if (activeKeys.length === 0) return;
-      for (const key of activeKeys) this.index.delete(key);
+      for (const key of activeKeys) {
+        this.keyVersions.delete(key);
+        this.index.delete(key);
+      }
       await this.backend.remove(activeKeys).catch(() => undefined);
     });
   }

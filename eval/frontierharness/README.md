@@ -16,7 +16,7 @@ eval/frontierharness/
 - `install()`：把宿主机预编译的 Linux `moc` 二进制上传到任务环境
   `/installed-agent/moc/moc` 并软链到 `/usr/local/bin/moc`。
 - `configure()`：在环境内生成 `/installed-agent/moc/config.toml`，配置名为
-  `eval` 的 provider（协议由 `api_format` 决定，默认 `openai_chat`），
+  `eval` 的 provider（协议由 `--ak api_format=` 决定，默认 `openai_chat`），
   `api_key = "env:MOC_API_KEY"`（变量名可用 `--ak api_key_env=` 修改），
   `base_url` 与模型 id 由 `--ak`/`-m` 决定，并固定写入 `session.compress = false`
   与放宽的重试策略。**密钥不写入配置文件**，仅保留环境变量引用。
@@ -27,8 +27,8 @@ eval/frontierharness/
 - `populate_context_post_run()`：聚合会话 JSONL 里全部 `{"type":"usage"}`
   记录回填 `AgentContext` 的 input/cache/output token；另在 `metadata` 中记录
   首轮缓存读取（`first_turn_cached_tokens`，供 first-cold 重定价用）与全轮累计
-  缓存写入（`cache_creation_input_tokens`）。适配器不填 `cost_usd`，成本由 Harbor
-  侧模型价目或评测脚本统一折算。
+  缓存写入（`cache_creation_input_tokens`）。**不填 `cost_usd`**：成本由 Harbor
+  侧按模型价目或评测脚本统一折算。
 
 ## 前置条件
 
@@ -119,8 +119,8 @@ harbor 的 `-a/--agent` 直接接受 `module.path:ClassName`。
 
 ## 注意事项
 
-- **任务环境隔离**：moc 默认 `permission = full`，工具不做沙盒；隔离靠
-  Runta runtime 边界，评测任务本就如此设计。
+- **任务环境隔离**：moc 默认使用 `workspace`。若任务只使用 Runta runtime 隔离，
+  请在 `config` 覆盖层的 `[sandbox]` 下显式设置 `default_mode = "full"`。
 - **联网**：任务 `network_mode` 由 Runta egress 策略执行；no-network 任务里
   moc 的 LLM 请求走不通属于预期。v1.1 的 62 个任务均为 Terminal-Bench
   系，按数据集声明放行对应出口即可。

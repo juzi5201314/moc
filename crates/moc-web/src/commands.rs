@@ -262,7 +262,7 @@ const GOAL_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
         SessionConflictTag::GoalUnfinished,
     ],
     text_requires: &[],
-    text_available_during_task: None,
+    text_available_during_task: Some(false),
 }];
 
 const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
@@ -620,6 +620,31 @@ const USAGE_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: None,
 }];
 
+const SHAKE_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "action",
+    kind: ParamKind::Choice,
+    required: true,
+    accepts_text: false,
+    description: "web.commands.shake.desc",
+    placeholder: "",
+    default_behavior: "",
+    default_conflicts: &[],
+    default_requires: &[],
+    default_available_during_task: None,
+    choices: &[ParamChoiceSpec {
+        value: "media",
+        label: "",
+        description: "web.commands.shake.desc",
+        params: &[],
+        conflicts: &[],
+        requires: &[],
+        available_during_task: None,
+    }],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: None,
+}];
 fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
     match id {
         CommandId::Export => EXPORT_PARAMS,
@@ -633,6 +658,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::Ask => ASK_PARAMS,
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
+        CommandId::Shake => SHAKE_PARAMS,
         CommandId::Btw => BTW_PARAMS,
         CommandId::Usage => USAGE_PARAMS,
         CommandId::Mcp => MCP_PARAMS,

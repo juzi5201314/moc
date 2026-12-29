@@ -34,7 +34,7 @@ pub struct TuiConfig {
     pub yolo: bool,
     /// 运行中互换 send 与 queue 键位的含义：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
     pub queue_on_enter: bool,
-    /// ↑/↓ 召回输入历史的范围：全局共享，或只看当前项目目录。
+    /// ↑/↓ 输入历史：关闭、全局共享或只看当前项目目录。
     pub history_scope: HistoryScope,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statusline: Option<String>,
@@ -380,6 +380,7 @@ pub fn fields() -> Vec<ConfigField> {
             t!("tui.settings.history_scope"),
             t!("tui.settings.history_scope_desc"),
             FieldKind::Choice(vec![
+                ChoiceOption::new("off", &t!("tui.settings.opt_off")),
                 ChoiceOption::new("global", &t!("tui.settings.opt_global")),
                 ChoiceOption::new("project", &t!("tui.settings.opt_project")),
             ]),

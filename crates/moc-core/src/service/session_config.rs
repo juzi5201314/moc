@@ -11,6 +11,8 @@ use moc_i18n::t;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::features::flag_for_engine;
+use moc_protocol::methods::SessionDismissDegradationParams;
+use moc_protocol::methods::SessionDismissDegradationResult;
 use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
@@ -26,22 +28,9 @@ pub(super) async fn session_set_permission(
     ctx: RequestContext,
     params: SessionSetPermissionParams,
 ) -> Result<SessionInfo, RpcError> {
-    if !core.inner.sandbox_support.supports(params.permission) {
-        let available = core
-            .inner
-            .sandbox_support
-            .modes
-            .iter()
-            .map(|mode| mode.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if ctx.client().frontend == "webui" && params.policy_version.is_none() {
         return Err(invalid_params(
-            t!(
-                "core.err.permission_unsupported",
-                mode = params.permission.as_str(),
-                available = available
-            )
-            .into_owned(),
+            t!("core.err.sandbox_refresh_web").into_owned(),
         ));
     }
     let record = core
@@ -71,6 +60,12 @@ pub(super) async fn session_set_permission(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let cwd = record.state.lock().await.session.cwd.clone();
+    core.inner.select_permission(
+        std::path::Path::new(&cwd),
+        Some(params.permission),
+        params.policy_version.as_deref(),
+    )?;
     let old_permission = record.state.lock().await.permission;
     if !params.clear_grants && old_permission == params.permission {
         return Ok(record.state.lock().await.session_info());
@@ -250,6 +245,44 @@ pub(super) async fn session_set_fast_mode(
         },
     );
     Ok(info)
+}
+
+pub(super) async fn session_dismiss_degradation(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDismissDegradationParams,
+) -> Result<SessionDismissDegradationResult, RpcError> {
+    let wave_id = params.wave_id.trim();
+    if wave_id.is_empty() {
+        return Err(invalid_params("wave_id must not be empty"));
+    }
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let dismissed = core
+        .inner
+        .sessions
+        .dismiss_degradation(&params.session_id, wave_id)
+        .await
+        .map_err(to_rpc)?;
+    if dismissed {
+        core.inner.publish_session_update(
+            &params.session_id,
+            None,
+            SessionUpdate::DegradationDismissed {
+                wave_id: wave_id.to_owned(),
+            },
+        );
+    }
+    Ok(SessionDismissDegradationResult { dismissed })
 }
 
 pub(super) async fn session_set_grill(

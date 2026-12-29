@@ -49,7 +49,7 @@ const WARNING_TTL: std::time::Duration = std::time::Duration::from_secs(8);
 pub enum CtrlCPending {
     /// 输入框非空时首次按 Ctrl+C，再次按下清空输入框。
     ClearPrompt,
-    /// 输入框为空（或中止 Prompt 后）首次按 Ctrl+C，再次按下退出应用。
+    /// 运行中或输入框为空时首次按 Ctrl+C，再次按下退出应用。
     Quit,
 }
 
@@ -176,6 +176,10 @@ pub struct App {
     pub read_only: bool,
     /// 当前平台可用的沙盒模式；`/permission` 与设置页据此过滤。
     pub sandbox_modes: Vec<SessionPermission>,
+    pub sandbox_diagnostics: Vec<String>,
+    pub permission_options: Option<moc_protocol::SessionPermissionOptionsResult>,
+    pub permission_generation: u64,
+    pub pending_permission: Option<moc_protocol::SessionNewParams>,
     /// 可选模型集合（`config/get` 拉取，/model 菜单与 statusline 用）。
     pub models: Vec<ModelInfo>,
     pub recent_models: crate::model_history::RecentModels,
@@ -199,6 +203,10 @@ pub struct App {
     pub todos: Vec<TodoPhase>,
     /// 当前会话目标（`GoalChanged` 最新快照）；无目标为 `None`。
     pub goal: Option<moc_protocol::methods::GoalView>,
+    /// `/plan` 已发送，等待内核确认模式切换。
+    pub entering_plan: Option<moc_protocol::GrillIntensity>,
+    /// `exit_plan` 已结束本轮访谈，审阅期间仍可处于 Plan 模式。
+    pub plan_submitted: bool,
     /// Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。
     pub grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
     /// 决策总览只读浮层的滚动偏移；`Some` 时覆盖显示而不破坏底层 Ask 草稿。
@@ -267,7 +275,7 @@ pub struct App {
     /// 本帧画出的可点击键位（提示条、回退 dock 等）：点中等价于按下该键。
     /// 模态绘制时整表重建，底层界面的键位不会漏到模态上。
     pub key_hits: Vec<crate::render::labels::KeyHit>,
-    /// 输入框下边框左端提示（空闲「快捷键」、运行中「停止」）的命中区。
+    /// 输入框下边框左端「快捷键」或「排队」的命中区。
     pub legend_tip_area: Rect,
     /// 聚焦子代理时头部「Esc 返回」的命中区。
     pub header_back_area: Rect,
@@ -452,6 +460,8 @@ pub struct App {
     /// 启动时新会话是否直接进 plan 叠加态（`--plan`）。
     pub startup_plan: bool,
     pub startup_pending: Option<String>,
+    /// 仅在首条消息前显示，不进入会话转写。
+    pub startup_tip: Option<moc_protocol::StartupTip>,
     /// 命令注册表：内置命令元数据 + 本工作区插件命令的动态来源。
     pub commands: crate::commands::Registry,
     /// `config/get` 下发的特性开关快照；命令门控与引擎清单共用。
@@ -480,23 +490,16 @@ pub struct App {
     pub queues: HashMap<String, std::collections::VecDeque<crate::queue::QueuedPrompt>>,
     /// 已提交给 core、但还没在安全边界写入会话的补充消息，按会话隔离。
     pub steers: HashMap<String, std::collections::VecDeque<crate::queue::PendingSteer>>,
-    /// 已收到 `SteeringApplied` 的 core ID；用于处理事件先于 RPC 响应的竞态。
-    pub resolved_steers: HashMap<String, std::collections::HashSet<u64>>,
+    /// 订阅事件可能先于补充请求的回执；操作和补充 ID 必须同时匹配。
+    pub resolved_steers: HashMap<String, std::collections::HashSet<(String, u64)>>,
     pub inflight_prompts: std::collections::HashSet<String>,
-    /// 本前端正在发出的队列项（用于保持 `session/continuation_hold` 直至该轮返回且队列清空，避免并发 RPC 乱序）。
-    pub inflight_queued: std::collections::HashSet<String>,
-    /// 已向 core 声明自动续跑让位（`session/continuation_hold`）的会话。
-    pub continuation_held: std::collections::HashSet<String>,
+    pub queue_views: HashMap<String, crate::queue::View>,
     /// 本前端发起、会占住会话提示锁的操作（模型切换、手动压缩）在飞的会话。
-    ///
-    /// 期间队列不派发：core 用提示锁拒绝并发提示，抢跑只会把用户刚发出的消息变成
-    /// `SessionBusy` 报错；等操作收尾的事件到达再继续派发。
     pub inflight_session_ops: std::collections::HashSet<String>,
     pub next_queue_id: u64,
     pub queue_hits: Vec<(u64, Rect, Rect)>,
     pub queue_area: Rect,
     pub queue_offset: usize,
-    pub interrupt_pending: std::collections::HashSet<String>,
     pub prompt_stash: Option<PromptState>,
 
     /// 工具调用 ID 到批次 ID 的暂存映射，批次开始事件先于各个工具开始事件。
@@ -504,6 +507,8 @@ pub struct App {
     /// 工具调用 ID 到转写块下标的索引，工具起止更新走热路径。
     tool_indices: HashMap<String, usize>,
     generation_start: Option<usize>,
+    /// 只有工具回退到下一次生成之间的开始事件能重新打开取消回执。
+    replaying_tools: bool,
     /// 已通过 `session/attach` 订阅的会话：`session_id -> subscription_id`。
     pub attached_sessions: HashMap<String, String>,
     /// `session/attach` 附带的最近一次操作终态，供紧随其后的 `Loaded` 补全缺失的报错便签。
@@ -515,6 +520,8 @@ pub struct App {
     pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
+    /// 当前会话已展示的疑似降智提醒（`wave_id -> 便签原文`），用于同波原地升级与静音同步。
+    pub degradation_notes: HashMap<String, String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
     pub active_interactions: HashMap<String, (String, tokio_util::sync::CancellationToken)>,
 }
@@ -622,11 +629,16 @@ impl App {
             fusion_defaults: None,
             read_only: false,
             sandbox_modes: vec![SessionPermission::Full],
+            sandbox_diagnostics: Vec::new(),
+            permission_options: None,
+            permission_generation: 0,
+            pending_permission: None,
             models: Vec::new(),
             recent_models: crate::model_history::RecentModels::default(),
             model_levels: std::collections::BTreeMap::new(),
             blocks: Vec::new(),
             generation_start: None,
+            replaying_tools: false,
             history_has_more: false,
             history_before_entry_id: None,
             history_loading: false,
@@ -634,6 +646,8 @@ impl App {
             scroll_max_offset: 0,
             todos: Vec::new(),
             goal: None,
+            entering_plan: None,
+            plan_submitted: false,
             grill_decisions: Vec::new(),
             grill_decisions_overlay: None,
             fusion_pending: false,
@@ -763,6 +777,7 @@ impl App {
             startup_engine: SessionEngine::Standard,
             startup_plan: false,
             startup_pending: None,
+            startup_tip: None,
             commands: crate::commands::registry(),
             features: moc_protocol::features::FeatureStates::defaults(),
             plugins: Vec::new(),
@@ -782,14 +797,12 @@ impl App {
             steers: HashMap::new(),
             resolved_steers: HashMap::new(),
             inflight_prompts: std::collections::HashSet::new(),
-            inflight_queued: std::collections::HashSet::new(),
-            continuation_held: std::collections::HashSet::new(),
+            queue_views: HashMap::new(),
             inflight_session_ops: std::collections::HashSet::new(),
             next_queue_id: 0,
             queue_hits: Vec::new(),
             queue_area: Rect::default(),
             queue_offset: 0,
-            interrupt_pending: std::collections::HashSet::new(),
             prompt_stash: None,
             tool_batches: HashMap::new(),
             tool_indices: HashMap::new(),
@@ -799,6 +812,7 @@ impl App {
             attached_reviews: HashMap::new(),
             attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
+            degradation_notes: HashMap::new(),
             active_interactions: HashMap::new(),
         }
     }
@@ -1228,7 +1242,10 @@ pub type PermissionMenu = LegendMenu<SessionPermission>;
 fn trimmable_tail_block(block: &Block, keep_reply: bool) -> bool {
     match block {
         Block::Note { .. } => true,
-        Block::Tool(tool) => tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled),
+        Block::Tool(tool) => {
+            tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled)
+                && tool.result.as_ref().is_none_or(String::is_empty)
+        }
         Block::Assistant { .. } | Block::Thinking { .. } => !keep_reply,
         _ => false,
     }

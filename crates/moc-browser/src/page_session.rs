@@ -44,7 +44,7 @@ mod snapshot;
 use extras::{
     ActiveDialog, ActiveFileChooser, DIALOG_FAILSAFE_TIMEOUT, HostFactsTracker,
     RECENT_EVENT_CAPACITY, ScriptEventQueues, is_screencast_frame_stale, parse_jpeg_dimensions,
-    stage_virtual_upload_files,
+    virtual_upload_files,
 };
 use input::{map_key_spec, shortcut_edit_command};
 
@@ -291,8 +291,7 @@ pub struct BrowserSession {
     pending_dialog: Mutex<Option<ActiveDialog>>,
     pending_file_chooser: Mutex<Option<ActiveFileChooser>>,
     next_dialog_seq: AtomicU64,
-    download_dir: RwLock<Option<std::path::PathBuf>>,
-    downloads: Mutex<VecDeque<DownloadEntry>>,
+    downloads: Mutex<extras::Downloads>,
     recent_events: Mutex<VecDeque<RecentBrowserEvent>>,
     host_facts: Mutex<HostFactsTracker>,
     script_event_queues: Mutex<ScriptEventQueues>,
@@ -441,8 +440,7 @@ impl BrowserSession {
             pending_dialog: Mutex::new(None),
             pending_file_chooser: Mutex::new(None),
             next_dialog_seq: AtomicU64::new(1),
-            download_dir: RwLock::new(None),
-            downloads: Mutex::new(VecDeque::with_capacity(extras::DOWNLOAD_RING_CAPACITY)),
+            downloads: Mutex::default(),
             recent_events: Mutex::new(VecDeque::with_capacity(RECENT_EVENT_CAPACITY)),
             host_facts: Mutex::new(HostFactsTracker::default()),
             script_event_queues: Mutex::new(ScriptEventQueues::default()),
@@ -712,7 +710,7 @@ impl BrowserSession {
 
     fn start_event_loop(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        // 使用可靠无界订阅接收所有控制类 CDP 事件，绝不因广播队列溢出而退出或丢失 Fetch.requestPaused。
+        // 控制事件使用可靠订阅，处理器不在事件泵内等待 CDP 往返。
         let mut rx = self.cdp.subscribe_reliable();
         let task = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
@@ -4575,10 +4573,10 @@ impl BrowserSession {
                 let raw_items = params
                     .get("files")
                     .and_then(Value::as_array)
-                    .cloned()
+                    .map(Vec::as_slice)
                     .unwrap_or_default();
                 let mut raw_paths: Vec<String> = Vec::new();
-                let mut virtual_items: Vec<Value> = Vec::new();
+                let mut virtual_items = Vec::new();
                 for item in raw_items {
                     if let Some(s) = item.as_str() {
                         raw_paths.push(s.to_owned());
@@ -4586,17 +4584,9 @@ impl BrowserSession {
                         virtual_items.push(item);
                     }
                 }
-                let mut all_paths = upload_guard.validate(&raw_paths)?;
-                if !virtual_items.is_empty() {
-                    let stage_dir = self
-                        .download_dir
-                        .read()
-                        .clone()
-                        .unwrap_or_else(|| std::env::temp_dir().join("moc-browser-uploads"))
-                        .join(".staged_uploads");
-                    let staged = stage_virtual_upload_files(&stage_dir, &virtual_items)?;
-                    all_paths.extend(staged);
-                }
+                let all_paths = upload_guard.validate(&raw_paths)?;
+                let files = virtual_upload_files(&virtual_items)?;
+                let uploaded = all_paths.len() + files.len();
                 let browser_paths: Vec<String> = all_paths
                     .iter()
                     .map(|p| {
@@ -4631,10 +4621,23 @@ impl BrowserSession {
                 let frame = self
                     .route_agent_args(&tab.target_id, "readValue", &mut args)
                     .await?;
-                let remote = self.cdp.call_session(&frame.sid, "Runtime.evaluate", json!({
-                    "expression": format!("globalThis.__mocPageAgent.elementForRef({})", args[0]),
-                    "contextId": frame.context_id, "returnByValue": false,
-                })).await?;
+                let expression = if !files.is_empty() && !browser_paths.is_empty() {
+                    "Object.assign(document.createElement('input'), {type:'file', multiple:true})"
+                        .to_owned()
+                } else {
+                    format!("globalThis.__mocPageAgent.elementForRef({})", args[0])
+                };
+                let remote = self
+                    .cdp
+                    .call_session(
+                        &frame.sid,
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": expression,
+                            "contextId": frame.context_id, "returnByValue": false,
+                        }),
+                    )
+                    .await?;
                 let object_id = remote
                     .pointer("/result/objectId")
                     .and_then(Value::as_str)
@@ -4643,14 +4646,7 @@ impl BrowserSession {
                         message: "File input is detached".into(),
                     })?;
                 let upload = self
-                    .cdp
-                    .call_session(
-                        &frame.sid,
-                        "DOM.setFileInputFiles",
-                        json!({
-                            "objectId": object_id, "files": browser_paths,
-                        }),
-                    )
+                    .set_input_files(&frame.sid, object_id, &args[0], &browser_paths, files)
                     .await;
                 let _ = self
                     .cdp
@@ -4661,7 +4657,7 @@ impl BrowserSession {
                     )
                     .await;
                 upload?;
-                Ok(json!({"uploaded": browser_paths.len()}))
+                Ok(json!({"uploaded": uploaded}))
             }
             "handleScriptFileChooser" => {
                 let id = params.get("chooserId").and_then(Value::as_str);
@@ -5771,6 +5767,77 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     #[tokio::test]
+    async fn automatic_downloads_keep_their_origin_and_stop_when_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let (io, _peer) = tokio::io::duplex(1024);
+        let (rx, tx) = tokio::io::split(io);
+        let cdp = CdpClient::new(crate::transport::CdpTransport::from_nul_pipe(rx, tx));
+        let session = BrowserSession::new_unopened(
+            "download".into(),
+            cdp,
+            None,
+            Arc::new(RwLock::new(UrlGuard::default())),
+            false,
+            true,
+            1280,
+            800,
+            broadcast::channel(16).0,
+            None,
+        );
+        // 之前的代理下载只留下 12 字节的额度；人工下载即使更大也不计入。
+        for (name, size) in [
+            ("agent-ca72dc18-a40b-4b2a-b9c8-f98d3325d168_a", 536870912),
+            ("agent-ca72dc18-a40b-4b2a-b9c8-f98d3325d169_b", 536870900),
+            ("ca72dc18_manual", 4096),
+        ] {
+            std::fs::File::create(dir.path().join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        *session.downloads.lock() = extras::Downloads::open(dir.path().to_owned()).unwrap();
+        let first = "ca72dc18-a40b-4b2a-b9c8-f98d3325d170";
+        let second = "ca72dc18-a40b-4b2a-b9c8-f98d3325d171";
+        let third = "ca72dc18-a40b-4b2a-b9c8-f98d3325d172";
+        let start = |guid| {
+            session
+                .handle_download_will_begin(&json!({"guid":guid,"suggestedFilename":"report.txt"}))
+        };
+        {
+            let _agent = session.begin_agent_operation();
+            start(first);
+            start(second);
+        }
+        start(third);
+        std::fs::write(dir.path().join(first), b"report").unwrap();
+        session.handle_download_progress(
+            &json!({"guid": first, "state":"completed", "receivedBytes": 6}),
+        );
+        assert!(
+            dir.path()
+                .join(format!("agent-{first}_report.txt"))
+                .is_file()
+        );
+        for guid in [second, third] {
+            session.handle_download_progress(&json!({"guid":guid,"receivedBytes": 536870913}));
+        }
+        let downloads = session.recent_downloads();
+        assert_eq!(downloads[1].state, crate::DownloadState::Blocked);
+        assert_eq!(downloads[2].state, crate::DownloadState::InProgress);
+        let fourth = "ca72dc18-a40b-4b2a-b9c8-f98d3325d173";
+        let fifth = "ca72dc18-a40b-4b2a-b9c8-f98d3325d174";
+        let _agent = session.begin_agent_operation();
+        start(fourth);
+        session.handle_download_progress(&json!({"guid": fourth, "totalBytes": 5}));
+        start(fifth);
+        session.handle_download_progress(&json!({"guid": fifth, "receivedBytes": 2}));
+        let downloads = session.recent_downloads();
+        assert_eq!(downloads[3].state, crate::DownloadState::InProgress);
+        assert_eq!(downloads[4].state, crate::DownloadState::Blocked);
+        assert!(dir.path().join("ca72dc18_manual").is_file());
+    }
+
+    #[tokio::test]
     async fn request_guard_checks_redirects_and_subresources_before_continuing() {
         use crate::transport::CdpTransport;
 
@@ -5797,7 +5864,7 @@ mod tests {
                     };
                     server
                         .tx
-                        .send(json!({"id": req["id"], "result": result}).to_string())
+                        .try_send(json!({"id": req["id"], "result": result}).to_string())
                         .unwrap();
                 }
             });
@@ -5831,6 +5898,7 @@ mod tests {
                         })
                         .to_string(),
                     )
+                    .await
                     .unwrap();
             }
 
@@ -5873,6 +5941,7 @@ mod tests {
                         })
                         .to_string(),
                     )
+                    .await
                     .unwrap();
                 let decision = observed.recv().await.unwrap();
                 assert_eq!(decision["method"], expected, "{url}");
@@ -5924,7 +5993,7 @@ mod tests {
                     };
                     server
                         .tx
-                        .send(json!({"id": req["id"], "result": result}).to_string())
+                        .try_send(json!({"id": req["id"], "result": result}).to_string())
                         .unwrap();
                 }
             });
@@ -5946,7 +6015,7 @@ mod tests {
 
             // 模拟受管 tab 弹出初始为 about:blank 且被暂停的 popup
             events
-                .send(
+                .try_send(
                     json!({
                         "method": "Target.attachedToTarget",
                         "sessionId": "cdp-1",
@@ -5973,7 +6042,7 @@ mod tests {
 
             // 随后 popup 导航到被禁域名时必须被拦截
             events
-                .send(
+                .try_send(
                     json!({
                         "method": "Fetch.requestPaused",
                         "sessionId": "cdp-popup",
@@ -6038,7 +6107,7 @@ mod tests {
                     {
                         server
                             .tx
-                            .send(
+                            .try_send(
                                 json!({
                                     "id": id,
                                     "error": {
@@ -6086,7 +6155,7 @@ mod tests {
                     };
                     server
                         .tx
-                        .send(json!({"id": id, "result": result}).to_string())
+                        .try_send(json!({"id": id, "result": result}).to_string())
                         .unwrap();
                 }
             });
@@ -6270,7 +6339,7 @@ mod tests {
                     };
                     server
                         .tx
-                        .send(json!({"id": id, "result": result}).to_string())
+                        .try_send(json!({"id": id, "result": result}).to_string())
                         .unwrap();
                 }
             });
@@ -6376,7 +6445,7 @@ mod tests {
                 };
                 let _ = server
                     .tx
-                    .send(json!({"id": req["id"], "result": result}).to_string());
+                    .try_send(json!({"id": req["id"], "result": result}).to_string());
             }
         });
 
@@ -6403,7 +6472,7 @@ mod tests {
 
         let push_frame = |frame_sid: i64| {
             events
-                .send(
+                .try_send(
                     json!({
                         "method": "Page.screencastFrame",
                         "sessionId": "cdp-1",

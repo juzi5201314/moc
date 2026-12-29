@@ -58,8 +58,9 @@ pub(crate) struct ImageGenArgs {
 }
 
 pub(crate) fn parse_args(args: Value) -> Result<ImageGenArgs, ToolError> {
-    serde_json::from_value(args)
-        .map_err(|error| ToolError::new("E_BAD_PAYLOAD", format!("invalid image_gen args: {error}")))
+    serde_json::from_value(args).map_err(|error| {
+        ToolError::new("E_BAD_PAYLOAD", format!("invalid image_gen args: {error}"))
+    })
 }
 
 /// Ask / Plan 只读模式下，仅放行未指定 `output_path`（仅写入会话私有 `artifact://images/`）的调用。
@@ -652,7 +653,10 @@ async fn load_reference_images(
             } else if ctx.sandbox_policy().denies_read(&path) {
                 return Err(ToolError::new(
                     "E_SANDBOX_DENIED",
-                    format!("read access to {} is denied by sandbox policy", path.display()),
+                    format!(
+                        "read access to {} is denied by sandbox policy",
+                        path.display()
+                    ),
                 ));
             }
             loaded.push(read_image_file(&path, idx + 1).await?);
@@ -679,7 +683,10 @@ fn parse_recent_image_index(token: &str) -> Option<usize> {
     (1..=MAX_RECENT_IMAGE_INDEX).contains(&idx).then_some(idx)
 }
 
-async fn load_user_history_image(ctx: &ToolCtx, one_based: usize) -> Result<ImageInputFile, ToolError> {
+async fn load_user_history_image(
+    ctx: &ToolCtx,
+    one_based: usize,
+) -> Result<ImageInputFile, ToolError> {
     let source = {
         let state = ctx.state.lock().await;
         let messages = crate::compact::replay::model_messages(&state, None, None);
@@ -703,13 +710,18 @@ async fn load_user_history_image(ctx: &ToolCtx, one_based: usize) -> Result<Imag
     let Some(source) = source else {
         return Err(ToolError::new(
             "E_NOT_FOUND",
-            format!("conversation image `#{one_based}` was not found in the latest user message with images"),
+            format!(
+                "conversation image `#{one_based}` was not found in the latest user message with images"
+            ),
         ));
     };
     image_source_to_input(&source, &format!("user-image-{one_based}"))
 }
 
-async fn load_recent_history_image(ctx: &ToolCtx, one_based: usize) -> Result<ImageInputFile, ToolError> {
+async fn load_recent_history_image(
+    ctx: &ToolCtx,
+    one_based: usize,
+) -> Result<ImageInputFile, ToolError> {
     let source = {
         let state = ctx.state.lock().await;
         let messages = crate::compact::replay::model_messages(&state, None, None);
@@ -756,7 +768,10 @@ fn image_source_to_input(source: &ImageSource, stem: &str) -> Result<ImageInputF
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(compact.as_bytes())
                 .map_err(|error| {
-                    ToolError::new("E_BAD_PAYLOAD", format!("invalid inline image base64: {error}"))
+                    ToolError::new(
+                        "E_BAD_PAYLOAD",
+                        format!("invalid inline image base64: {error}"),
+                    )
                 })?;
             let info = inspect_image_bytes(&bytes, Some(media_type));
             Ok(ImageInputFile {
@@ -797,7 +812,10 @@ async fn read_image_file(path: &Path, idx: usize) -> Result<ImageInputFile, Tool
     let file = tokio::fs::File::open(path).await.map_err(|error| {
         ToolError::new(
             "E_IO",
-            format!("failed to open reference image `{}`: {error}", path.display()),
+            format!(
+                "failed to open reference image `{}`: {error}",
+                path.display()
+            ),
         )
     })?;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
@@ -807,7 +825,10 @@ async fn read_image_file(path: &Path, idx: usize) -> Result<ImageInputFile, Tool
         .map_err(|error| {
             ToolError::new(
                 "E_IO",
-                format!("failed to read reference image `{}`: {error}", path.display()),
+                format!(
+                    "failed to read reference image `{}`: {error}",
+                    path.display()
+                ),
             )
         })?;
     if bytes.len() as u64 > MAX_REF_IMAGE_BYTES {
@@ -822,7 +843,10 @@ async fn read_image_file(path: &Path, idx: usize) -> Result<ImageInputFile, Tool
     validate_image_bytes(&bytes).map_err(|error| {
         ToolError::new(
             "E_BAD_PAYLOAD",
-            format!("reference image `{}` is not a valid image: {error}", path.display()),
+            format!(
+                "reference image `{}` is not a valid image: {error}",
+                path.display()
+            ),
         )
     })?;
     let info = inspect_image_bytes(&bytes, None);
@@ -977,27 +1001,34 @@ fn prompt_slug(prompt: &str) -> String {
 fn map_image_gen_error(error: ImageGenError) -> ToolError {
     match error {
         ImageGenError::Upstream(api) => {
-            let status = api.status.map_or_else(String::new, |s| format!("HTTP {s}: "));
+            let status = api
+                .status
+                .map_or_else(String::new, |s| format!("HTTP {s}: "));
             let detail = api.message.trim();
-            ToolError::new("E_IMAGE_GEN", format!("image generation failed ({status}{detail})"))
+            ToolError::new(
+                "E_IMAGE_GEN",
+                format!("image generation failed ({status}{detail})"),
+            )
         }
-        ImageGenError::Transport(msg) => {
-            ToolError::new("E_IMAGE_GEN", format!("image generation transport error: {msg}"))
-        }
-        ImageGenError::Decode(msg) => {
-            ToolError::new("E_IMAGE_GEN", format!("image generation decode error: {msg}"))
-        }
+        ImageGenError::Transport(msg) => ToolError::new(
+            "E_IMAGE_GEN",
+            format!("image generation transport error: {msg}"),
+        ),
+        ImageGenError::Decode(msg) => ToolError::new(
+            "E_IMAGE_GEN",
+            format!("image generation decode error: {msg}"),
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::config::ResolvedConfig;
     use crate::service::mode::Mode;
     use crate::tools::{ToolRegistry, ToolScope};
     use moc_protocol::{SessionEngine, SessionPermission};
+    use std::sync::Arc;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1046,7 +1077,12 @@ image_gen = true
         let manager =
             moc_mcp::McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new());
         let catalog = registry
-            .catalog(&manager.snapshot_now(), Arc::clone(&manager), vec![], ToolScope::top())
+            .catalog(
+                &manager.snapshot_now(),
+                Arc::clone(&manager),
+                vec![],
+                ToolScope::top(),
+            )
             .unwrap();
         assert!(
             !catalog
@@ -1062,7 +1098,11 @@ image_gen = true
             .inner
             .session_skills(&cfg_none.cwd, flags)
             .unwrap();
-        assert!(skills_none.get(crate::skills::builtin::IMAGE_GEN_NAME).is_none());
+        assert!(
+            skills_none
+                .get(crate::skills::builtin::IMAGE_GEN_NAME)
+                .is_none()
+        );
 
         // 2. 指向普通对话模型：配置校验必须拒绝。
         let boot_bad = make_boot(
@@ -1094,14 +1134,13 @@ image_gen = true
             mode: Mode::Default,
             ask_supported: true,
         };
-        let doc_text = doc.read("tool://image_gen").expect("应返回 tool://image_gen 文档");
+        let doc_text = doc
+            .read("tool://image_gen")
+            .expect("应返回 tool://image_gen 文档");
         assert!(doc_text.contains("p/img"));
         assert!(doc_text.contains("OpenAI-compatible Images protocol"));
         let core_ok = crate::Core::new(boot_ok).unwrap();
-        let skills_ok = core_ok
-            .inner
-            .session_skills(&cfg_ok.cwd, flags)
-            .unwrap();
+        let skills_ok = core_ok.inner.session_skills(&cfg_ok.cwd, flags).unwrap();
         let meta = skills_ok
             .get(crate::skills::builtin::IMAGE_GEN_NAME)
             .expect("应注入内置 image-gen skill");
@@ -1175,7 +1214,12 @@ image_gen = true
         let manager =
             moc_mcp::McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new());
         let catalog = registry
-            .catalog(&manager.snapshot_now(), Arc::clone(&manager), vec![], ToolScope::top())
+            .catalog(
+                &manager.snapshot_now(),
+                Arc::clone(&manager),
+                vec![],
+                ToolScope::top(),
+            )
             .unwrap();
         let doc = crate::tools::documentation::ToolDocumentation {
             catalog: Arc::new(catalog),
@@ -1200,7 +1244,8 @@ image_gen = true
             bytes: 4096,
             revised_prompt: None,
         };
-        let with_note = render_result_text("gem/nano-banana", "generate", &[record], true, false, true);
+        let with_note =
+            render_result_text("gem/nano-banana", "generate", &[record], true, false, true);
         assert!(with_note.contains("Gemini protocol ignores background=\"transparent\""));
     }
 
@@ -1352,20 +1397,26 @@ image_gen = true
             user_initiated: true,
             goal_round: None,
             nested: false,
+            delivery: None,
             cancel: cancel.clone(),
             guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
             jobs: Arc::clone(&runtime.jobs),
+            execution_started: Arc::default(),
+            replay_dispatch: None,
             mcp: manager,
             skills: Arc::new(crate::skills::SkillIndex::default()),
             plugins,
             model: "oa/chat".into(),
             accepts_image: true,
             tool_call_id: "call_1".into(),
+            tool_owner: None,
+            resume_wait: None,
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
             sandbox_grants: runtime.sandbox_grants(&epoch),
             permission_epoch: epoch,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            approval: None,
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
 
@@ -1421,7 +1472,11 @@ image_gen = true
         assert!(config.cwd.join("assets/mug-v2.png").is_file());
         let edit_json = edit_outcome.structured_content.unwrap();
         assert_eq!(edit_json["mode"], "edit");
-        assert_eq!(edit_json["images"].as_array().unwrap().len(), 1, "应忽略 thought_images 草图");
+        assert_eq!(
+            edit_json["images"].as_array().unwrap().len(),
+            1,
+            "应忽略 thought_images 草图"
+        );
         assert_eq!(edit_json["images"][0]["target"], "assets/mug-v2.png");
 
         // 4. WorkspaceOnly 下拒绝写入工作区外路径。

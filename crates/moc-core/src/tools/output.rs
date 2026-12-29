@@ -1,5 +1,8 @@
 //! 工具输出：模型可见文本的大小预算、完整输出归档，以及已有文件的限长预览。
 
+mod delivery;
+pub(crate) use delivery::{CallBudget, Delivery, Page, PageGrant};
+mod projection;
 use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -19,7 +22,7 @@ pub enum OutputError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutput {
     Text(String),
-    /// 已按工具自身预算截好的文本（read 的分页）：跳过共享输出预算的归档预览，原样交付模型。
+    /// 工具已按自身硬限制分页；跳过共享字节预览，仍可按本批余量交付完整语义单元。
     Verbatim(String),
     /// 命令写入文件的终端输出：模型看剥离控制序列后的文本，界面另得保留着色的原文；
     /// `suffix` 是附在后面、不属于原始日志的说明，例如退出状态。
@@ -46,12 +49,53 @@ impl From<&str> for ToolOutput {
     }
 }
 
-/// 整理后的模型可见文本及是否发生过输出预算截断。
+/// 硬预览与软预览都显式记录省略区，不能靠重新套用字节上限猜测最终送达的片段。
+struct Preview {
+    gap: std::ops::Range<usize>,
+    uri: String,
+}
+
 pub(crate) struct PreparedOutput {
     pub content: String,
-    pub truncated: bool,
-    /// 界面展示用的原文；只有终端输出清理掉了控制序列时才有值。
     pub display: Option<String>,
+    preview: Option<Preview>,
+}
+
+impl PreparedOutput {
+    fn full(content: String) -> Self {
+        Self {
+            content,
+            display: None,
+            preview: None,
+        }
+    }
+
+    fn clipped(head: &str, tail: &str, omitted: impl std::fmt::Display, uri: &str) -> Self {
+        let content = render_preview(head, tail, omitted, uri);
+        let gap = head.len()..content.len() - tail.len();
+        Self {
+            content,
+            display: None,
+            preview: Some(Preview {
+                gap,
+                uri: uri.into(),
+            }),
+        }
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    pub fn visible_parts(&self) -> [&str; 2] {
+        match &self.preview {
+            Some(preview) => [
+                &self.content[..preview.gap.start],
+                &self.content[preview.gap.end..],
+            ],
+            None => [&self.content, ""],
+        }
+    }
 }
 
 /// 只在交给模型展示时格式化结构化数据；工具执行和 JS 读到的仍是原始值。
@@ -62,11 +106,7 @@ pub(crate) async fn prepare_outcome_with_meta(
     artifacts: &ArtifactStore,
 ) -> Result<PreparedOutput, OutputError> {
     if let ToolOutput::Verbatim(text) = &outcome.content {
-        return Ok(PreparedOutput {
-            content: text.clone(),
-            truncated: false,
-            display: None,
-        });
+        return Ok(PreparedOutput::full(text.clone()));
     }
     if matches!(outcome.content, ToolOutput::Excerpt { .. }) {
         // 工具已挑选展示片段；结构化值只供程序读取，不能再拼回大段元数据。
@@ -86,15 +126,15 @@ pub(crate) async fn prepare_outcome_with_meta(
         }
     }
     let json = serde_json::to_string_pretty(structured).expect("JSON Value 可序列化");
-    let (mut text, file_truncated) = match &outcome.content {
-        ToolOutput::Text(text) | ToolOutput::Verbatim(text) => (text.clone(), false),
+    let (mut text, file_preview) = match &outcome.content {
+        ToolOutput::Text(text) | ToolOutput::Verbatim(text) => (text.clone(), None),
         ToolOutput::File { path, suffix } => {
             let uri = artifacts.uri_for_path(path)?;
             let mut prepared = preview_file(path, config, &uri).await?;
             prepared.content.push_str(suffix);
-            (prepared.content, prepared.truncated)
+            (prepared.content, prepared.preview)
         }
-        ToolOutput::Excerpt { text, .. } => (text.clone(), false),
+        ToolOutput::Excerpt { text, .. } => (text.clone(), None),
     };
     if !text.is_empty() {
         text.push('\n');
@@ -103,7 +143,7 @@ pub(crate) async fn prepare_outcome_with_meta(
     text.push_str(&json);
     text.push_str("\n```");
     let mut prepared = prepare_with_meta(ToolOutput::Text(text), config, artifacts).await?;
-    prepared.truncated |= file_truncated;
+    prepared.preview = prepared.preview.or(file_preview);
     Ok(prepared)
 }
 
@@ -116,24 +156,12 @@ pub(crate) async fn prepare_with_meta(
     match output {
         ToolOutput::Text(text) => {
             if text.len() <= budget(config) {
-                return Ok(PreparedOutput {
-                    content: text,
-                    truncated: false,
-                    display: None,
-                });
+                return Ok(PreparedOutput::full(text));
             }
             let uri = artifacts.archive_text(&text).await?;
-            Ok(PreparedOutput {
-                content: preview(&text, config, &uri),
-                truncated: true,
-                display: None,
-            })
+            Ok(preview(&text, config, &uri))
         }
-        ToolOutput::Verbatim(text) => Ok(PreparedOutput {
-            content: text,
-            truncated: false,
-            display: None,
-        }),
+        ToolOutput::Verbatim(text) => Ok(PreparedOutput::full(text)),
         ToolOutput::File { path, suffix } => {
             let uri = artifacts.uri_for_path(&path)?;
             let mut prepared = preview_file(&path, config, &uri).await?;
@@ -149,18 +177,10 @@ pub(crate) async fn prepare_with_meta(
         }
         ToolOutput::Excerpt { text, path } => {
             if text.len() <= budget(config) {
-                Ok(PreparedOutput {
-                    content: text,
-                    truncated: false,
-                    display: None,
-                })
+                Ok(PreparedOutput::full(text))
             } else {
                 let uri = artifacts.uri_for_path(&path)?;
-                Ok(PreparedOutput {
-                    content: preview(&text, config, &uri),
-                    truncated: true,
-                    display: None,
-                })
+                Ok(preview(&text, config, &uri))
             }
         }
     }
@@ -171,7 +191,7 @@ pub(crate) fn budget(config: &OutputConfig) -> usize {
     config.head_bytes.saturating_add(config.tail_bytes)
 }
 
-pub(crate) fn preview_parts<'a>(text: &'a str, config: &OutputConfig) -> (&'a str, &'a str) {
+fn preview_parts<'a>(text: &'a str, config: &OutputConfig) -> (&'a str, &'a str) {
     let mut head_end = config.head_bytes.min(text.len());
     while !text.is_char_boundary(head_end) {
         head_end -= 1;
@@ -183,9 +203,9 @@ pub(crate) fn preview_parts<'a>(text: &'a str, config: &OutputConfig) -> (&'a st
     (&text[..head_end], &text[tail_start..])
 }
 
-fn preview(text: &str, config: &OutputConfig, uri: &str) -> String {
+fn preview(text: &str, config: &OutputConfig, uri: &str) -> PreparedOutput {
     let (head, tail) = preview_parts(text, config);
-    render_preview(head, tail, text.len() - head.len() - tail.len(), uri)
+    PreparedOutput::clipped(head, tail, text.len() - head.len() - tail.len(), uri)
 }
 
 /// 整份读入、先清理再截断的终端日志上限（共享预算的倍数）：控制序列常占终端输出一半以上，
@@ -233,29 +253,27 @@ async fn preview_file(
     );
     let display = (*clean_head != *head || *clean_tail != *tail)
         .then(|| render_preview(&head, &tail, omitted, uri));
-    Ok(PreparedOutput {
-        content: render_preview(&clean_head, &clean_tail, omitted, uri),
-        truncated: true,
-        display,
-    })
+    let mut prepared = PreparedOutput::clipped(&clean_head, &clean_tail, omitted, uri);
+    prepared.display = display;
+    Ok(prepared)
 }
 
 /// 终端输出的两种视图：模型拿清理后的文本（超预算再截断），界面拿同一范围的原文。
 fn terminal_preview(raw: &str, config: &OutputConfig, uri: &str) -> PreparedOutput {
     let clean = crate::tools::terminal::model_text(raw);
-    let truncated = clean.len() > budget(config);
-    let view = |text: &str| {
-        if truncated {
-            preview(text, config, uri)
-        } else {
-            text.to_owned()
-        }
+    let mut prepared = if clean.len() > budget(config) {
+        preview(&clean, config, uri)
+    } else {
+        PreparedOutput::full(clean.to_string())
     };
-    PreparedOutput {
-        content: view(&clean),
-        truncated,
-        display: (*clean != *raw).then(|| view(raw)),
+    if *clean != *raw {
+        prepared.display = Some(if prepared.truncated() {
+            preview(raw, config, uri).content
+        } else {
+            raw.to_owned()
+        });
     }
+    prepared
 }
 
 fn render_preview(head: &str, tail: &str, omitted: impl std::fmt::Display, uri: &str) -> String {
@@ -402,10 +420,61 @@ mod tests {
         .await
         .expect("日志交付");
         assert_eq!(prepared.content, "✓ ok\nFAIL\n\n(exit 1)");
-        assert!(!prepared.truncated);
+        assert!(!prepared.truncated());
         assert_eq!(
             prepared.display.as_deref(),
             Some(format!("{raw}\n(exit 1)").as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn tool_output_budget_preserves_failure_receipts_display_and_archive() {
+        use crate::tools::ToolOutcome;
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        let store = ArtifactStore::new(paths.clone());
+        tokio::fs::create_dir_all(paths.jobs()).await.unwrap();
+        let path = paths.jobs().join("job.log");
+        let raw = format!(
+            "\x1b[32mstart\x1b[0m\n{}fatal: missing input",
+            "编译🦀\n".repeat(500)
+        );
+        tokio::fs::write(&path, &raw).await.unwrap();
+        let mut outcome = ToolOutcome::success(ToolOutput::File {
+            path: path.clone(),
+            suffix: "\n(exit 7)".into(),
+        });
+        outcome.is_error = true;
+        let delivery = Delivery::new(CallBudget {
+            counter: Default::default(),
+            tokens: 128,
+        });
+        for bytes in [1024, 8192] {
+            let config = OutputConfig {
+                head_bytes: bytes,
+                tail_bytes: bytes,
+                ..Default::default()
+            };
+            let mut prepared = prepare_outcome_with_meta(&outcome, &config, &store)
+                .await
+                .unwrap();
+            let display = prepared.display.clone().unwrap();
+            assert!(
+                prepared
+                    .project(&delivery, "bash", &outcome, &store)
+                    .await
+                    .0
+            );
+            assert_eq!(prepared.display.unwrap(), display);
+            assert!(prepared.content.ends_with("fatal: missing input\n(exit 7)"));
+            assert_eq!(
+                prepared.content.matches("artifact://jobs/job.log").count(),
+                1
+            );
+            assert!(!prepared.content.contains('\x1b'));
+            assert!(delivery.budget.fits(&prepared.content));
+        }
+        assert!(!paths.outputs().exists());
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
     }
 }

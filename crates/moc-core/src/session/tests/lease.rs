@@ -1,6 +1,93 @@
 use super::*;
 
 #[tokio::test]
+async fn queue_claim_reconciles_by_reserved_entry_across_lease_changes() {
+    use crate::session::queue::Claim;
+    use moc_protocol::{InputPart, PromptMode, QueuePause, QueuePrompt};
+    let directory = tempfile::tempdir().unwrap();
+    let first = SessionTable::new(directory.path(), true);
+    let second = SessionTable::new(directory.path(), true);
+    let info = first
+        .create(
+            "/tmp/project",
+            "p/model",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap();
+    let sid = &info.id;
+    first
+        .append_message(sid, Message::user_text("相同正文"), None, None)
+        .await
+        .unwrap();
+    let a = first.get(sid).await.unwrap();
+    first.ensure_write_lease(sid, &a, "webui").await.unwrap();
+    let b = second.get(sid).await.unwrap();
+    let prompt = QueuePrompt {
+        input: vec![InputPart::Text {
+            text: "相同正文".into(),
+        }],
+        mode: Some(PromptMode::Ask),
+    };
+    let mut gate = a.lease_gate.lock().await;
+    let mut disk = gate.disk.clone();
+    let (id, bytes) = disk.add(Some(&prompt)).unwrap();
+    let claim = Claim {
+        item_id: id.clone(),
+        entry_id: Some(crate::ids::entry_id()),
+        operation_id: "op_b".into(),
+    };
+    disk.claim = Some(claim.clone());
+    assert!(!first.release_lease(&a), "发布过程中不能释放租约");
+    assert!(second.ensure_write_lease(sid, &b, "tui").await.is_err());
+    gate.publish(&a, disk, Some((id.clone(), bytes.unwrap())))
+        .await
+        .unwrap();
+    drop(gate);
+    assert!(first.release_lease(&a));
+    // 仅清单变化，不能靠转写时间判断是否需要重读。预留 ID 不存在不能认领同文条目。
+    second.ensure_write_lease(sid, &b, "tui").await.unwrap();
+    let mut gate = b.lease_gate.lock().await;
+    assert_eq!(gate.disk.paused, Some(QueuePause::Interrupted));
+    assert!(gate.disk.claim.is_none());
+    assert_eq!(gate.disk.prompt(&b, &id).await.unwrap(), prompt);
+    let mut disk = gate.disk.clone();
+    disk.paused = None;
+    disk.claim = Some(claim.clone());
+    gate.publish(&b, disk, None).await.unwrap();
+    drop(gate);
+    let reserved = claim.entry_id.unwrap();
+    second
+        .append_queued_input(
+            sid,
+            Message::user_text("相同正文"),
+            entries::UserInput::Manual,
+            reserved.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(second.release_lease(&b));
+    // 用户消息已同步到磁盘，但消费清单还未来得及写入。
+    first.ensure_write_lease(sid, &a, "webui").await.unwrap();
+    let gate = a.lease_gate.lock().await;
+    assert!(gate.disk.items.is_empty());
+    assert!(gate.disk.claim.is_none());
+    let waiting = gate.disk.waiting.as_ref().unwrap();
+    assert_eq!(waiting.entry_id, reserved);
+    assert_eq!(waiting.mode, Some(PromptMode::Ask));
+    assert!(gate.completed.is_none());
+    drop(gate);
+    first.delete(sid).await.unwrap();
+    assert!(first.ensure_write_lease(sid, &a, "webui").await.is_err());
+    assert!(second.ensure_write_lease(sid, &b, "tui").await.is_err());
+    assert!(!a.paths.transcript.exists() && !a.paths.sidecar.join("queue").exists());
+}
+
+#[tokio::test]
 async fn write_lease_replays_external_history_before_repairing_torn_tail() {
     use tokio::io::AsyncWriteExt;
 

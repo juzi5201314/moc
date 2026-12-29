@@ -121,15 +121,15 @@ fn finishing_error() -> CoreError {
 }
 
 /// 创建 sidekick 会话：sidekick preset + 内置报告 schema + 指定的执行侧模型。
-async fn spawn_sidekick(
+fn spawn_sidekick(
     inner: &Arc<CoreInner>,
     capabilities: &ClientCapabilitySnapshot,
     session_id: &str,
     task: &str,
     model: &str,
     block: bool,
-) -> Result<AgentSpawnResult, CoreError> {
-    super::spawn::spawn_with_awaited(
+) -> futures_util::future::BoxFuture<'static, Result<AgentSpawnResult, CoreError>> {
+    Box::pin(super::spawn::spawn_with_awaited(
         Arc::clone(inner),
         capabilities.clone(),
         session_id.to_owned(),
@@ -141,46 +141,47 @@ async fn spawn_sidekick(
             },
         },
         block,
-    )
-    .await
+    ))
 }
 
 /// 提示锁已在手时把 sidekick 会话模型同步到配置 selector。
 ///
 /// 切换本身的错误直接上抛；切换过程里的压缩失败不挡住 handoff，折成
 /// note 交给结果 JSON（切换已生效，问题在压缩）。
-async fn switch_to_desired(
-    inner: &CoreInner,
-    capabilities: &ClientCapabilitySnapshot,
-    cancel: &CancellationToken,
-    record: &Arc<crate::session::SessionRecord>,
-    child: &SessionInfo,
-    sidekick: &crate::ResolvedModel,
-) -> Result<(SessionInfo, Option<String>), CoreError> {
-    if child.model == sidekick.selector {
-        return Ok((child.clone(), None));
-    }
-    inner
-        .sessions
-        .ensure_write_lease(&child.id, record, &capabilities.frontend)
-        .await?;
-    let outcome = crate::service::model::switch(
-        inner,
-        capabilities,
-        cancel,
-        &child.id,
-        sidekick,
-        SessionModelOverflowAction::Compact,
-        false,
-    )
-    .await?;
-    let note = outcome.compaction_error.map(|error| {
-        format!(
-            "The sidekick switched to {} but compaction failed: {error}",
-            sidekick.selector
+fn switch_to_desired<'a>(
+    inner: &'a CoreInner,
+    capabilities: &'a ClientCapabilitySnapshot,
+    cancel: &'a CancellationToken,
+    record: &'a Arc<crate::session::SessionRecord>,
+    child: &'a SessionInfo,
+    sidekick: &'a crate::ResolvedModel,
+) -> futures_util::future::BoxFuture<'a, Result<(SessionInfo, Option<String>), CoreError>> {
+    Box::pin(async move {
+        if child.model == sidekick.selector {
+            return Ok((child.clone(), None));
+        }
+        inner
+            .sessions
+            .ensure_write_lease(&child.id, record, &capabilities.frontend)
+            .await?;
+        let outcome = crate::service::model::switch(
+            inner,
+            capabilities,
+            cancel,
+            &child.id,
+            sidekick,
+            SessionModelOverflowAction::Compact,
+            false,
         )
-    });
-    Ok((outcome.session, note))
+        .await?;
+        let note = outcome.compaction_error.map(|error| {
+            format!(
+                "The sidekick switched to {} but compaction failed: {error}",
+                sidekick.selector
+            )
+        });
+        Ok((outcome.session, note))
+    })
 }
 
 /// keep/compact 共用的投递：运行中注入、空闲唤醒；「正在收尾」窗口等落定后
@@ -371,6 +372,7 @@ pub(crate) async fn handoff(
                 &target,
                 prompt_lock,
                 block,
+                crate::service::operation::Recovery::Internal,
             )
             .await?;
             (child.id, "retried")
@@ -410,14 +412,14 @@ pub(crate) async fn handoff(
                     inner.session_hub(&child.id),
                 );
                 // 压缩失败（如 compaction 被禁用）直接作为工具错误返回。
-                crate::compact::manual(
+                Box::pin(crate::compact::manual(
                     inner,
                     &compact_op,
                     &child.id,
                     Some(&instructions),
                     None,
                     None,
-                )
+                ))
                 .await?;
                 drop(prompt_lock);
                 match deliver_handoff(
@@ -581,8 +583,9 @@ async fn await_handoff(
     {
         runtime.awaited = false;
     }
-    let super::WaitOutcome::Ready(result) = result? else {
-        return Ok(Handoff::Suspended { agent_id });
+    let result = match result? {
+        super::WaitOutcome::AllSuspended(_) => return Ok(Handoff::Suspended { agent_id }),
+        super::WaitOutcome::Ready(result) | super::WaitOutcome::Cancelled(result) => result,
     };
     if result.settled {
         collection::acknowledge(inner, session_id, &result).await?;
@@ -686,19 +689,15 @@ pub(crate) async fn prepare_resume(
     if live(status_of(inner, agent_id).await) {
         return Ok(None);
     }
-    // 恢复前只解除搭档目标模型所在限流范围的熔断与冷却，确保预切换压缩可直接探活。
-    inner
-        .provider_gate(&desired.provider_id)
-        .clear_recovery_block(&desired.rate_scope);
     let lock = record.try_prompt_lock()?;
-    let (target, _) = Box::pin(switch_to_desired(
+    let (target, _) = switch_to_desired(
         inner,
         &op.capabilities,
         &op.cancel,
         &record,
         &child,
         desired,
-    ))
+    )
     .await?;
     collection::clear_context(inner, &op.session_id).await?;
     Ok(Some(PreparedResume { target, lock }))
@@ -716,6 +715,7 @@ pub(crate) async fn launch_resume(
         &prepared.target,
         prepared.lock,
         false,
+        op.recovery.for_children(false),
     )
     .await
 }

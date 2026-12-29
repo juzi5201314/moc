@@ -1,4 +1,4 @@
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clockTime } from "@/lib/format";
 import {
@@ -93,22 +93,43 @@ describe("TurnRail component", () => {
     },
   ];
 
-  function setupDom(gutterPx: number) {
+  function setupDom(gutterPx: number, overflowPx = 0) {
     const scroller = document.createElement("div");
     const content = document.createElement("div");
     scroller.appendChild(content);
+    let currentOverflow = overflowPx;
     vi.spyOn(scroller, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(scroller, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(scroller, "scrollHeight", "get").mockImplementation(() => 600 + currentOverflow);
     vi.spyOn(content, "clientWidth", "get").mockReturnValue(800 - gutterPx * 2);
     vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
     vi.spyOn(content, "getBoundingClientRect").mockReturnValue(
       new DOMRect(gutterPx, 0, 800 - gutterPx * 2, 600),
     );
-    return { scroller, content };
+    return {
+      scroller,
+      content,
+      setOverflow(next: number) {
+        currentOverflow = next;
+      },
+    };
   }
 
-  it("仅一条用户消息时不渲染刻度轨", () => {
-    const { scroller, content } = setupDom(80);
-    const { container } = render(
+  it("空列表或仅一条用户消息且未超出一屏时不渲染刻度轨", () => {
+    const { scroller, content } = setupDom(80, 0);
+    const { container, rerender } = render(
+      <TurnRail
+        items={[]}
+        scrollElement={() => scroller}
+        contentElement={() => content}
+        historyPaddingStart={32}
+        historyMemory={() => undefined}
+        onJump={vi.fn()}
+      />,
+    );
+    expect(container.querySelector("[data-turn-rail]")).toBeNull();
+
+    rerender(
       <TurnRail
         items={[sampleItems[0]]}
         scrollElement={() => scroller}
@@ -119,6 +140,74 @@ describe("TurnRail component", () => {
       />,
     );
     expect(container.querySelector("[data-turn-rail]")).toBeNull();
+  });
+
+  it("仅一条用户消息且内容超出一屏时显示刻度轨并支持回到开头，缩回一屏后自动隐藏", () => {
+    const callbacks = new Set<ResizeObserverCallback>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private cb: ResizeObserverCallback;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          callbacks.add(cb);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {
+          callbacks.delete(this.cb);
+        }
+      },
+    );
+    try {
+      const { scroller, content, setOverflow } = setupDom(80, 0);
+      const onJump = vi.fn();
+      const { container } = render(
+        <TurnRail
+          items={[sampleItems[0]]}
+          scrollElement={() => scroller}
+          contentElement={() => content}
+          historyPaddingStart={32}
+          historyMemory={() => undefined}
+          onJump={onJump}
+        />,
+      );
+      expect(container.querySelector("[data-turn-rail]")).toBeNull();
+
+      // 内容流式增高超出一屏后，经 ResizeObserver 自动显现单条刻度。
+      setOverflow(320);
+      act(() => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+
+      const tick = container.querySelector<HTMLButtonElement>('[data-rail-index="0"]');
+      expect(tick).not.toBeNull();
+      if (!tick) return;
+
+      fireEvent.mouseEnter(tick);
+      const card = container.querySelector<HTMLButtonElement>("[data-turn-rail-card]");
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain("1 / 1");
+
+      fireEvent.click(tick);
+      expect(onJump).toHaveBeenCalledWith(sampleItems[0]);
+
+      // 折叠回一屏内后收起刻度轨并清除悬停态，再次超出时不残留旧预览卡。
+      setOverflow(0);
+      act(() => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+      expect(container.querySelector("[data-turn-rail]")).toBeNull();
+
+      setOverflow(320);
+      act(() => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+      expect(container.querySelector("[data-turn-rail]")).not.toBeNull();
+      expect(container.querySelector("[data-turn-rail-card]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("左留白充足时常驻扁横线，悬停展示单条跟手预览卡并点击触发跳转", () => {

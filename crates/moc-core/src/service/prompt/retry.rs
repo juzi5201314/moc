@@ -1,13 +1,11 @@
 use super::ReplayCall;
 use super::RetryTrim;
-use super::tools::NOT_EXECUTED;
-use super::tools::SUSPENDED_WAIT;
 use super::tools::persist_tool_result_with_images;
-use super::tools::suspended_sidekick_id;
 use crate::service::CoreInner;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use crate::session::entries::Entry;
+use crate::session::entries::ToolRecovery;
 use crate::session::stored::StoredEntry;
 use crate::tools::ToolOutput;
 use moc_llm::FinishReason;
@@ -46,6 +44,9 @@ pub(crate) async fn finish_reask(
         .sessions
         .permission(session_id)
         .await
+        .map_err(to_rpc)?;
+    inner
+        .check_session_policy(session_id, &project_config, epoch.mode)
         .map_err(to_rpc)?;
     let grants = runtime.sandbox_grants(&epoch);
     let run_ctx = crate::tools::ask::AskRunContext {
@@ -87,8 +88,11 @@ pub(crate) async fn finish_reask(
             ToolStatus::Completed
         }),
         started.elapsed().as_millis() as u64,
+        None,
+        outcome.evidence,
     )
     .await
+    .map(|_| ())
     .map_err(to_rpc)
 }
 
@@ -105,19 +109,43 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
         Entry::Message {
             message,
             finish_reason,
+            agent_result: None,
+            turn,
             ..
-        } => Some((message, finish_reason.as_ref())),
+        } => Some((
+            message,
+            completed_reason(finish_reason.as_ref(), turn.as_deref()),
+        )),
         _ => None,
     }))
 }
 
-pub(super) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
+pub(crate) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
     completed_tail(entries.iter().rev().filter_map(|stored| {
         let entry = stored.message_entry()?;
-        Some((&entry.message, entry.finish_reason.as_ref()))
+        if entry.agent_result.is_some() {
+            return None;
+        }
+        Some((
+            &entry.message,
+            completed_reason(entry.finish_reason.as_ref(), stored.turn()),
+        ))
     }))
 }
 
+fn completed_reason<'a>(
+    reason: Option<&'a FinishReason>,
+    commit: Option<&crate::session::entries::TurnCommit>,
+) -> Option<&'a FinishReason> {
+    if matches!(
+        commit,
+        Some(crate::session::entries::TurnCommit::Candidate { route: None, .. })
+    ) {
+        None
+    } else {
+        reason
+    }
+}
 fn completed_tail<'a>(
     mut messages: impl Iterator<Item = (&'a moc_llm::Message, Option<&'a FinishReason>)>,
 ) -> bool {
@@ -153,27 +181,191 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
             | Entry::ChildTool { .. }
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::DegradationNotice { .. }
+            | Entry::DegradationDismiss { .. }
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
             | Entry::SwarmCommit { .. }
             | Entry::AgentYield { .. }
+            | Entry::AgentDelivery { .. }
     )
 }
 
-/// 仅在需要重写时还原日志，只重连裁剪点之后的父链。
-fn trimmed_entries(
+/// 只在同一 assistant 的原始结果段内配对。上游可以跨轮复用调用 ID，
+/// 同一轮的重复 ID、结果缺失或执行记录与结果不匹配则没有可重放的证据。
+fn replay_calls(
+    assistant: &moc_protocol::TranscriptEntry,
     entries: &[StoredEntry],
-    start: usize,
-    keep: impl Fn(&StoredEntry) -> bool,
-) -> Vec<Entry> {
-    let mut kept = Vec::with_capacity(entries.len());
-    kept.extend(entries[..start].iter().map(StoredEntry::to_entry));
-    for stored in entries[start..].iter().filter(|entry| keep(entry)) {
-        let mut entry = stored.to_entry();
-        entry.set_parent_id(kept.last().expect("保留会话头").id().to_owned());
-        kept.push(entry);
+    tail_start: usize,
+) -> Vec<ReplayCall> {
+    use std::collections::{HashMap, HashSet};
+    let mut results = HashMap::new();
+    for (index, stored) in entries.iter().enumerate().skip(tail_start) {
+        let Some(entry) = stored
+            .message_entry()
+            .filter(|entry| entry.message.role == Role::Tool)
+        else {
+            continue;
+        };
+        let mut items = entry.message.tool_results();
+        let first = items.next();
+        match (first, items.next(), entry.tool.as_ref()) {
+            (Some(result), None, Some(tool)) if result.tool_call_id == tool.tool_call_id => {
+                results
+                    .entry(result.tool_call_id.as_str())
+                    .and_modify(|item| *item = None)
+                    .or_insert(Some((result, tool, stored.recovery(), index)));
+            }
+            _ => {
+                for id in entry.message.content.tool_result_ids() {
+                    results.insert(id, None);
+                }
+                if let Some(tool) = &entry.tool {
+                    results.insert(&tool.tool_call_id, None);
+                }
+            }
+        }
     }
-    kept
+    let mut unique = HashSet::new();
+    for id in assistant.message.content.tool_call_ids() {
+        if !unique.insert(id) {
+            results.remove(id);
+        }
+    }
+    let owner: Arc<str> = assistant.id.as_str().into();
+    assistant
+        .message
+        .tool_calls()
+        .filter_map(|call| {
+            let (result, tool, recovery, index) = results.remove(call.id.as_str())??;
+            let wait = match ToolRecovery::for_result(call, result, tool, recovery)? {
+                ToolRecovery::OutcomeUnknown => return None,
+                ToolRecovery::NotDispatched => None,
+                ToolRecovery::Suspended { mut wait } => {
+                    if recovery.is_none() {
+                        wait.bind_legacy_handoff(&owner, &entries[..index]);
+                    }
+                    Some(wait)
+                }
+            };
+            Some(ReplayCall {
+                owner: Arc::clone(&owner),
+                call: call.clone(),
+                wait,
+            })
+        })
+        .collect()
+}
+
+/// 判定后仍可能追加权限变更或代理回执。持追加锁核对原末条，只裁剪已检查的区间。
+pub(super) struct RetryTail {
+    range: std::ops::Range<usize>,
+    tip: String,
+    calls: Vec<ReplayCall>,
+}
+
+impl RetryTail {
+    fn new(entries: &[StoredEntry], start: usize, calls: Vec<ReplayCall>) -> Self {
+        Self {
+            range: start..entries.len(),
+            tip: entries.last().expect("保留会话头").id().to_owned(),
+            calls,
+        }
+    }
+
+    pub(super) async fn commit(
+        self,
+        inner: &CoreInner,
+        session_id: &str,
+    ) -> Result<Vec<ReplayCall>, crate::CoreError> {
+        inner
+            .sessions
+            .rewrite_current(session_id, move |state| async move {
+                if state.entries.get(self.range.end - 1).map(StoredEntry::id)
+                    != Some(self.tip.as_str())
+                {
+                    return Err(crate::CoreError::Session("重试期间原会话历史已改变".into()));
+                }
+                let kept = self.trimmed_entries(&state.entries);
+                Ok((kept, self.calls))
+            })
+            .await
+    }
+
+    fn trimmed_entries(&self, entries: &[StoredEntry]) -> Vec<Entry> {
+        let ids: std::collections::HashSet<_> = self
+            .calls
+            .iter()
+            .map(|item| item.call.id.as_str())
+            .collect();
+        let replayed = |message: &moc_llm::Message| {
+            message.role == Role::Tool
+                && message.content.tool_result_ids().any(|id| ids.contains(id))
+        };
+        let keep = |stored: &StoredEntry| {
+            if ids.is_empty() {
+                return preserve_board(stored);
+            }
+            stored.message_entry().is_none_or(|entry| {
+                !(entry.message.role == Role::Custom && entry.finish_reason.is_some())
+                    && !replayed(&entry.message)
+            })
+        };
+        let mut kept = Vec::with_capacity(entries.len());
+        kept.extend(
+            entries[..self.range.start]
+                .iter()
+                .map(StoredEntry::to_entry),
+        );
+        let mut context = entries[..self.range.start]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, stored)| Some((clm_snapshot(stored)?, i)));
+        for (index, stored) in entries.iter().enumerate().skip(self.range.start) {
+            if index < self.range.end && !keep(stored) {
+                continue;
+            }
+            let mut entry = stored.to_entry();
+            // CLM 快照逐条累加。只认本批追加的整条工具消息，不按文案删行，也不覆盖显式替换。
+            if let Some(raw) = clm_snapshot(stored) {
+                if let Some((previous, clean)) = context
+                    && let Some(delta) = raw.strip_prefix(previous)
+                {
+                    if index < self.range.end
+                        && let Some(line) = delta.strip_prefix('\n')
+                        && let Ok(message) = serde_json::from_str(line)
+                        && replayed(&message)
+                    {
+                        context = Some((raw, clean));
+                        continue;
+                    }
+                    if let Entry::ClmContext {
+                        content: prefix, ..
+                    } = &kept[clean]
+                        && prefix != previous
+                        && let Entry::ClmContext { content, .. } = &mut entry
+                    {
+                        content.replace_range(..previous.len(), prefix);
+                    }
+                }
+                context = Some((raw, kept.len()));
+            }
+            entry.set_parent_id(kept.last().expect("保留会话头").id().to_owned());
+            kept.push(entry);
+        }
+        kept
+    }
+}
+
+fn clm_snapshot(stored: &StoredEntry) -> Option<&str> {
+    if let StoredEntry::Other(entry) = stored
+        && let Entry::ClmContext { content, .. } = entry.as_ref()
+    {
+        Some(content)
+    } else {
+        None
+    }
 }
 
 /// 普通重试保留已计费用量、模型和权限选择、Fusion 交接状态和成员提交的新进展。
@@ -258,9 +450,8 @@ async fn is_sidekick_only_wait(
 
 /// 裁剪未完成的尾部，供 `/retry` 重试。
 ///
-/// 若 [`turn_completed`] 为真则直接拒绝（存在挂起的 Fusion 搭档时除外）。对挂起等待占位，仅移除占位并重放对应调用；
-/// 对 [`failed_turn_reason`] 结束的半截正文则整条移除；对全部停在未执行占位的工具批次，
-/// 移除占位并重放调用；批次已有真实结果时保持不变，避免重复执行副作用。
+/// 已完成轮拒绝重试（挂起的 Fusion 搭档除外）。只剪掉能接续的工具结果和提示级终态，
+/// 保留同批已提交结果、未知结果和异步代理消息。普通失败回复仍按原规则裁剪。
 pub(super) async fn trim_failed_tail(
     inner: &Arc<CoreInner>,
     session_id: &str,
@@ -276,7 +467,7 @@ pub(super) async fn trim_failed_tail(
     };
     let _permission = record.permission_change.lock().await;
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
-    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent) = {
+    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent, revision) = {
         let state = record.state.lock().await;
         (
             Arc::clone(&state.entries),
@@ -288,9 +479,25 @@ pub(super) async fn trim_failed_tail(
                 .fusion_handoff
                 .as_ref()
                 .map(|handoff| handoff.agent_id.clone()),
+            state.review_turn.as_ref().and_then(|_| {
+                state
+                    .review
+                    .as_ref()?
+                    .handoff
+                    .as_ref()
+                    .map(|h| h.id.clone())
+            }),
         )
     };
-    if stored_turn_completed(&entries) {
+    let floor = if let Some(handoff) = revision {
+        // 父计划的前一个 exit_plan 已经完成，但不能阻断修订提醒后的无输入续跑。
+        entries.iter().rposition(|e| matches!(e.turn(), Some(crate::session::entries::TurnCommit::ReviewReminder { handoff: id }) if *id == handoff)
+            || e.message_entry().is_some_and(|m| m.reminder.as_ref().is_some_and(|r| r.items.iter().any(|i| i.key == crate::system_prompt::reminder::key::PLAN_REVIEW))))
+            .ok_or_else(|| crate::service::invalid_params(moc_i18n::t!("core.err.review_evidence_input").into_owned()))? + 1
+    } else {
+        0
+    };
+    if stored_turn_completed(&entries[floor..]) {
         let sidekick_suspended = if !plan_active {
             match pending_sidekick.as_deref() {
                 Some(id) => crate::agents::sidekick::is_suspended(inner, id).await,
@@ -307,137 +514,113 @@ pub(super) async fn trim_failed_tail(
             moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
         ));
     }
-    // 尾部先剥掉不属于模型上下文、但同属这一轮的东西：取消/挂起路径给未完成工具补的
-    // 占位结果，以及用量、PTC 子结果这类记账条目。整段一起剪掉，留下的前缀 parent 链才连续。
-    let mut placeholders = Vec::new();
-    let mut has_async_messages = false;
+    // 收集当前工具调用后的终态、挂起与记账消息，逐项核对调用 ID 和持久化恢复证据。
+    let mut has_tools = false;
+    let mut preserve_tail = false;
     let mut tail_start = entries.len();
-    while tail_start > 0 {
-        match &entries[tail_start - 1] {
+    while tail_start > floor {
+        let index = tail_start - 1;
+        match &entries[index] {
             StoredEntry::Other(entry) if retry_bookkeeping(entry) => {}
+            // 工具可以先提交待办、计划或 CLM 上下文，再提交结果。保留这些变更，
+            // 它们不切断当前批次的归属，也不能随普通失败回复一起删除。
+            StoredEntry::Other(entry)
+                if !matches!(
+                    **entry,
+                    Entry::Header { .. } | Entry::ResetBoundary { .. } | Entry::Compaction { .. }
+                ) =>
+            {
+                preserve_tail = true
+            }
             StoredEntry::Message { entry, .. }
                 if entry.agent_result.is_some() || entry.agent.is_some() =>
             {
-                has_async_messages = true;
+                preserve_tail = true;
             }
-            // 提示级终态只供展示，不能挡住失败响应裁剪。
             StoredEntry::Message { entry, .. }
                 if entry.message.role == Role::Custom && entry.finish_reason.is_some() => {}
-            StoredEntry::Message { entry, .. }
-                if entry
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| tool.status == ToolStatus::Cancelled) =>
-            {
-                placeholders.extend(entry.message.tool_results());
+            StoredEntry::Message { entry, .. } if entry.message.role == Role::Tool => {
+                has_tools = true
             }
             _ => break,
         }
         tail_start -= 1;
     }
-    // 分支 A：等待中的子代理全部上游挂起导致的暂停占位（支持同批前面已有真实完成的工具）。
-    // 只剪掉尾部的挂起占位，按原调用顺序原地重放被暂停的调用；已完成的真实工具结果保留不动。
-    if !placeholders.is_empty()
-        && placeholders.iter().all(|result| {
-            result.content == SUSPENDED_WAIT || suspended_sidekick_id(&result.content).is_some()
-        })
+    let assistant = entries[floor..tail_start]
+        .last()
+        .and_then(StoredEntry::message_entry);
+    if let Some(entry) = assistant
+        && entry.message.role == Role::Assistant
+        && entry.message.tool_calls().next().is_some()
     {
-        let assistant = entries[..tail_start]
-            .iter()
-            .rev()
-            .find(|stored| match stored {
-                StoredEntry::Other(entry) => !retry_bookkeeping(entry),
-                StoredEntry::Message { entry, .. } => entry.message.role != Role::Tool,
-            });
-        if let Some(StoredEntry::Message { entry, .. }) = assistant
-            && entry.message.role == Role::Assistant
-        {
-            let suspended_map: std::collections::HashMap<&str, Option<&str>> = placeholders
+        if !has_tools
+            || entries[..tail_start - 1]
                 .iter()
-                .map(|result| {
-                    (
-                        result.tool_call_id.as_str(),
-                        suspended_sidekick_id(&result.content),
-                    )
-                })
-                .collect();
-            let replay: Vec<ReplayCall> = entry
-                .message
-                .tool_calls()
-                .filter_map(|call| {
-                    suspended_map
-                        .get(call.id.as_str())
-                        .map(|sidekick| ReplayCall {
-                            call: call.clone(),
-                            resume_sidekick: sidekick.map(str::to_owned),
-                        })
-                })
-                .collect();
-            if replay.len() == suspended_map.len() {
-                if has_fusion && !crate::config::model::is_fusion_selector(&model) {
-                    let mut skip_batch = false;
-                    for item in &replay {
-                        if item.resume_sidekick.is_some() || item.call.name == "sidekick" {
-                            skip_batch = true;
-                        } else if item.call.name == "execute"
-                            && crate::tools::ptc::has_suspended_sidekick(
-                                &record.paths.sidecar,
-                                &entry.id,
-                                &item.call.id,
-                            )
-                            .await
-                        {
-                            abandoned_ptc_journals.push(crate::tools::ptc::journal_dir(
-                                &record.paths.sidecar,
-                                &entry.id,
-                                &item.call.id,
-                            ));
-                            skip_batch = true;
-                        } else if item.call.name == "wait_agent"
-                            && is_sidekick_only_wait(
-                                inner,
-                                session_id,
-                                pending_sidekick.as_deref(),
-                                handoff_agent.as_deref(),
-                                &item.call.arguments,
-                            )
-                            .await
-                        {
-                            skip_batch = true;
-                        }
-                    }
-                    if skip_batch {
-                        // 保留占位，由 sanitize_context_message 投影为 "Work paused before completion."。
-                        return Ok(RetryTrim::Nothing);
-                    }
-                }
-                // 仅撤销挂起占位和提示终态，保留已提交子工具、命名状态与异步代理结果。
-                let kept = trimmed_entries(&entries, tail_start, |stored| {
-                    let Some(entry) = stored.message_entry() else {
-                        return true;
-                    };
-                    if let Some(tool) = &entry.tool {
-                        return !suspended_map.contains_key(tool.tool_call_id.as_str());
-                    }
-                    entry.message.role != Role::Custom || entry.finish_reason.is_none()
-                });
-                inner
-                    .sessions
-                    .rewrite(session_id, kept)
-                    .await
-                    .map_err(to_rpc)?;
-                return Ok(RetryTrim::Replay(replay));
-            }
+                .chain(&entries[tail_start..])
+                .any(|stored| stored.id() == entry.id)
+        {
+            return Ok(RetryTrim::Nothing);
         }
+        let mut replay = replay_calls(entry, &entries, tail_start);
+        if replay.is_empty() {
+            return Ok(RetryTrim::Nothing);
+        }
+        if has_fusion && !crate::config::model::is_fusion_selector(&model) {
+            let mut ready = Vec::with_capacity(replay.len());
+            for item in replay {
+                let preserve_for_fusion = if item.call.name == "sidekick" {
+                    true
+                } else if item.call.name == "execute"
+                    && crate::tools::ptc::has_suspended_sidekick(
+                        &record.paths.sidecar,
+                        &entry.id,
+                        &item.call.id,
+                    )
+                    .await
+                {
+                    abandoned_ptc_journals.push(crate::tools::ptc::journal_dir(
+                        &record.paths.sidecar,
+                        &entry.id,
+                        &item.call.id,
+                    ));
+                    true
+                } else if item.call.name == "wait_agent"
+                    && (matches!(
+                        &item.wait,
+                        Some(crate::session::entries::ToolWait::Agents {
+                            fusion: Some(_),
+                            ..
+                        })
+                    ) || is_sidekick_only_wait(
+                        inner,
+                        session_id,
+                        pending_sidekick.as_deref(),
+                        handoff_agent.as_deref(),
+                        &item.call.arguments,
+                    )
+                    .await)
+                {
+                    true
+                } else {
+                    false
+                };
+                if !preserve_for_fusion {
+                    ready.push(item);
+                }
+            }
+            replay = ready;
+        }
+        if replay.is_empty() {
+            return Ok(RetryTrim::Nothing);
+        }
+        return Ok(RetryTrim::Replay(RetryTail::new(
+            &entries, tail_start, replay,
+        )));
     }
-    // 普通失败裁剪不能越过新到的代理消息；挂起分支已显式保留它们并重连父链。
-    if has_async_messages {
+    if has_tools || preserve_tail {
         return Ok(RetryTrim::Nothing);
     }
-    let Some(entry) = entries[..tail_start]
-        .last()
-        .and_then(StoredEntry::message_entry)
-    else {
+    let Some(entry) = assistant else {
         return Ok(RetryTrim::Nothing);
     };
     // 兼容历史会话中已记录的空 assistant 回复：允许 `/retry` 剪掉重跑。
@@ -449,38 +632,14 @@ pub(super) async fn trim_failed_tail(
     if !entry.finish_reason.as_ref().is_some_and(failed_turn_reason) && !empty_assistant {
         return Ok(RetryTrim::Nothing);
     }
-    let calls: Vec<moc_llm::ToolCall> = message.tool_calls().cloned().collect();
-    if calls.is_empty() {
-        let entries = trimmed_entries(&entries, tail_start - 1, preserve_board);
-        inner
-            .sessions
-            .rewrite(session_id, entries)
-            .await
-            .map_err(to_rpc)?;
-        return Ok(RetryTrim::Dropped);
-    }
-    if placeholders.len() != calls.len()
-        || placeholders
-            .iter()
-            .any(|result| result.content != NOT_EXECUTED)
-    {
+    if message.tool_calls().next().is_some() {
         return Ok(RetryTrim::Nothing);
     }
-    let entries = trimmed_entries(&entries, tail_start, preserve_board);
-    inner
-        .sessions
-        .rewrite(session_id, entries)
+    RetryTail::new(&entries, tail_start - 1, Vec::new())
+        .commit(inner, session_id)
         .await
         .map_err(to_rpc)?;
-    Ok(RetryTrim::Replay(
-        calls
-            .into_iter()
-            .map(|call| ReplayCall {
-                call,
-                resume_sidekick: None,
-            })
-            .collect(),
-    ))
+    Ok(RetryTrim::Dropped)
 }
 
 /// 这个结束原因是否代表「这一轮没跑完、可以整轮重来」。
@@ -546,5 +705,51 @@ mod tests {
         )));
         assert!(preserve_board(&handoff));
         assert!(preserve_board(&pending));
+    }
+
+    #[test]
+    fn recovery_matches_tool_identity_and_never_parses_new_display_text() {
+        use crate::session::entries::{FusionWait, NOT_EXECUTED, ToolWait};
+        let call = moc_llm::ToolCall::new("call-1", "sidekick", "{}");
+        let mut result = moc_llm::ToolResult {
+            tool_call_id: call.id.clone(),
+            content: NOT_EXECUTED.into(),
+            is_error: true,
+            images: Vec::new(),
+        };
+        let mut tool = moc_protocol::ToolExecution {
+            tool_call_id: call.id.clone(),
+            status: ToolStatus::Cancelled,
+            duration_ms: None,
+            diff: None,
+            display: None,
+        };
+        assert_eq!(
+            ToolRecovery::for_result(&call, &result, &tool, None),
+            Some(ToolRecovery::NotDispatched)
+        );
+        let unknown = ToolRecovery::OutcomeUnknown;
+        assert_eq!(
+            ToolRecovery::for_result(&call, &result, &tool, Some(&unknown)),
+            Some(unknown)
+        );
+        result.content = "别的展示文案".into();
+        let handoff = ToolRecovery::Suspended {
+            wait: ToolWait::Sidekick(FusionWait {
+                agent_id: "agent-1".into(),
+                handoff_id: Some("handoff-1".into()),
+            }),
+        };
+        assert_eq!(
+            ToolRecovery::for_result(&call, &result, &tool, Some(&handoff)),
+            Some(handoff.clone())
+        );
+        let execute = moc_llm::ToolCall::new("call-1", "execute", "{}");
+        assert!(ToolRecovery::for_result(&execute, &result, &tool, Some(&handoff)).is_none());
+        tool.status = ToolStatus::Completed;
+        assert!(ToolRecovery::for_result(&call, &result, &tool, Some(&handoff)).is_none());
+        tool.status = ToolStatus::Cancelled;
+        tool.tool_call_id = "call-2".into();
+        assert!(ToolRecovery::for_result(&call, &result, &tool, Some(&handoff)).is_none());
     }
 }

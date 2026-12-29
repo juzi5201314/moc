@@ -1,27 +1,24 @@
 use super::AgentProgressState;
 use super::AgentToolActivity;
-use super::Wakeup;
-use super::info_from_session;
+mod launch;
 use super::parent_snapshot;
 use super::preview_text;
 use super::prune_terminal_agents;
 use super::result::{prepare_result, recorded_changes};
 use super::roster::current_info;
-use super::spawn::prepare_agent;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::SessionRuntime;
 use crate::service::export::redact;
-use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
-use crate::service::prompt::PromptRun;
+use crate::service::operation::ClientCapabilitySnapshot;
 use crate::session::SessionRecord;
 use crate::session::store::now_ms;
+pub(crate) use launch::{ChildPrompt, before_reask, run_direct};
+pub(super) use launch::{Turn, launch};
 use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_protocol::RpcError;
-use moc_protocol::methods::{
-    AgentProgressEvent, AgentStatus, InputPart, PromptParams, SessionInfo, SessionUpdate,
-};
+use moc_protocol::methods::{AgentProgressEvent, AgentStatus, SessionInfo, SessionUpdate};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -145,8 +142,7 @@ pub(crate) async fn child_cancel(inner: &CoreInner, parent_id: &str) -> Cancella
     }
 }
 
-/// 启动一次子代理提示。
-///
+/// 在搭档启动前写入本次委派的回退锚点。
 pub(super) async fn record_fusion_anchor(
     inner: &CoreInner,
     parent_id: &str,
@@ -175,175 +171,16 @@ pub(super) async fn record_fusion_anchor(
     Ok(())
 }
 
-/// `wakeup` 只对「代理消息唤醒」给出。
-/// 返回显式 `+ Send` 的 `BoxFuture`，切断 `activate -> run_prompt_with_lock -> retry_wakeup -> activate`
-/// 之间的异步自递归 `Send` 推断环（与 `spawn_detached_prompt` 同理）。
-pub(super) fn activate(
-    inner: Arc<CoreInner>,
-    capabilities: ClientCapabilitySnapshot,
-    parent_id: String,
-    agent_id: String,
-    task: String,
-    cancel: CancellationToken,
-    wakeup: Wakeup,
-) -> futures_util::future::BoxFuture<'static, Result<(), CoreError>> {
-    Box::pin(async move {
-        let Wakeup {
-            agent,
-            swarm_wake,
-            prompt_lock,
-            retry,
-            emit_user,
-            awaited,
-            anchored,
-        } = wakeup;
-        let record = inner.sessions.get(&agent_id).await?;
-        let op_guard = inner
-            .operations
-            .try_admit_main_with_cancel(agent_id.clone(), cancel.clone(), &inner.shutdown)
-            .map_err(|_| CoreError::Session(moc_i18n::t!("core.err.session_busy").into_owned()))?;
-        // 锁被占说明该会话还有提示没结束，唤醒只能放弃（调用方据此改走收件箱）。
-        let prompt_lock = match prompt_lock {
-            Some(lock) => lock,
-            None => record.try_prompt_lock()?,
-        };
-        let swarm = record.state.lock().await.swarm_member().is_some();
-        let partner =
-            super::roles::is_sidekick(record.state.lock().await.session.agent_preset.as_deref());
-        let tool_display = if partner {
-            let hub = inner.session_hub(&parent_id);
-            hub.register_partner(&agent_id);
-            // 先写回退锚点再起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
-            if !retry && !anchored {
-                record_fusion_anchor(&inner, &parent_id, &agent_id).await?;
-            }
-            Some(hub)
-        } else {
-            None
-        };
-        if partner {
-            if !inner.agents.lock().await.items.contains_key(&agent_id) {
-                return Err(CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")));
-            }
-            // 在任务启动前登记交接，避免快速失败或快速完成绕过屏障/丢失挂起状态。
-            super::sidekick::collection::register(&inner, &parent_id, &agent_id).await?;
-        }
-        {
-            let mut registry = inner.agents.lock().await;
-            let runtime = registry
-                .items
-                .get_mut(&agent_id)
-                .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))?;
-            runtime.info.status = AgentStatus::Running;
-            runtime.info.suspend_reason = None;
-            runtime.info.auto_recovering = false;
-            runtime.info.retry_at_ms = None;
-            runtime.info.updated_at_ms = now_ms();
-            if awaited {
-                runtime.awaited = true;
-            }
-            // 通知正在等待状态切换的监听者。
-            runtime.notify.notify_waiters();
-        }
-        inner.publish_session_update(
-            &parent_id,
-            None,
-            SessionUpdate::AgentStatusChanged {
-                agent_id: agent_id.clone(),
-                status: AgentStatus::Running,
-                last_message: None,
-                suspend_reason: None,
-                auto_recovering: false,
-                retry_at_ms: None,
-            },
-        );
-        let child_hub = inner.session_hub(&agent_id);
-        let mut child_op = OperationContext::new(
-            op_guard.operation_id.clone(),
-            agent_id.clone(),
-            cancel.clone(),
-            capabilities.clone(),
-            child_hub,
-        );
-        child_op.tool_display = tool_display;
-        let task_inner = Arc::clone(&inner);
-        let mut tasks = inner.agent_tasks.lock().await;
-        // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
-        while let Some(result) = tasks.try_join_next() {
-            if let Err(error) = result {
-                tracing::error!(%error, "子代理任务失败");
-            }
-        }
-        tasks.spawn(async move {
-            let runtime = task_inner.runtime(&agent_id).await;
-            runtime.agent_finishing.store(true, Ordering::Release);
-            let finishing = AgentFinishGuard(runtime);
-            let result = crate::service::prompt::run_prompt_with_lock(
-                Arc::clone(&task_inner),
-                child_op,
-                op_guard,
-                PromptParams {
-                    session_id: agent_id.clone(),
-                    // retry 与无新输入的蜂群后台唤醒不带输入；剪尾重放或 JobNotice 由提示管线负责。
-                    input: if retry || task.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![InputPart::Text { text: task }]
-                    },
-                    mode: None,
-                    enter_plan: false,
-                    grill: None,
-                    agent_message: agent,
-                    goal_round: None,
-                    max_turns: None,
-                },
-                Arc::clone(&record),
-                prompt_lock,
-                if retry {
-                    PromptRun::Retry
-                } else if swarm {
-                    PromptRun::SwarmWake(swarm_wake)
-                } else if emit_user {
-                    PromptRun::AgentUserWake
-                } else {
-                    PromptRun::Normal
-                },
-            )
-            .await;
-            let terminal = finish(
-                Arc::clone(&task_inner),
-                capabilities,
-                parent_id.clone(),
-                agent_id.clone(),
-                record.clone(),
-                cancel,
-                result,
-            )
-            .await;
-            drop(finishing);
-            if swarm
-                && let Err(error) =
-                    crate::swarm::after_child(&task_inner, &parent_id, &agent_id, &record).await
-            {
-                tracing::warn!(%agent_id, %error, "蜂群成员收尾失败");
-            }
-            if terminal {
-                task_inner.evict_excess_terminal_subagents(&agent_id).await;
-            }
-        });
-        Ok(())
-    })
-}
-
 async fn finish(
     inner: Arc<CoreInner>,
-    capabilities: ClientCapabilitySnapshot,
+    op: &crate::service::operation::OperationContext,
     parent_id: String,
-    agent_id: String,
     record: Arc<SessionRecord>,
-    cancel: CancellationToken,
     result: Result<moc_protocol::methods::PromptResult, RpcError>,
 ) -> bool {
+    let agent_id = op.session_id.clone();
+    let operation_id = op.operation_id.as_str();
+    let cancel = &op.cancel;
     // 测试在提示锁已释放、注册表尚未写入时暂停，确定性复现旧收尾与消息唤醒的交错。
     #[cfg(test)]
     if let Some(gate) = inner
@@ -357,7 +194,18 @@ async fn finish(
         gate.wait().await;
         gate.wait().await;
     }
+    if inner
+        .agents
+        .lock()
+        .await
+        .items
+        .get(&agent_id)
+        .is_none_or(|r| r.operation_id != operation_id)
+    {
+        return false;
+    }
     let suspend_meta = inner.runtime(&agent_id).await.pending_suspend.lock().take();
+    let reviewing = agent_id.starts_with(crate::ids::REVIEW_PREFIX);
     let swarm = record.state.lock().await.swarm_member().is_some();
     let user_cancelled = {
         let registry = inner.agents.lock().await;
@@ -437,9 +285,13 @@ async fn finish(
                 .or_else(|| suspend_meta.as_ref().map(|meta| meta.reason));
             let mut auto_recovering = false;
             let mut retry_at_ms = None;
+            // 审查的恢复单位是父计划检查点，不能由子代理监督器单独续跑。
+            if reviewing {
+                *inner.runtime(&parent_id).await.pending_suspend.lock() = suspend_meta.clone();
+            }
 
-            if !hibernating
-                && !swarm
+            if !reviewing
+                && !hibernating
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
                 && matches!(
@@ -453,10 +305,11 @@ async fn finish(
                 let enqueued = inner.supervisor.maybe_enqueue(
                     &inner,
                     super::supervisor::EnqueueRecovery {
+                        operation_id: operation_id.to_owned(),
                         agent_id: agent_id.clone(),
                         parent_id: parent_id.clone(),
                         rate_key: meta.rate_key.clone(),
-                        capabilities: capabilities.clone(),
+                        capabilities: op.capabilities.clone(),
                         suspend_reason: meta.reason,
                         detail: meta.detail.clone(),
                         retry_after: meta.retry_after,
@@ -491,6 +344,9 @@ async fn finish(
                 let Some(runtime) = registry.items.get_mut(&agent_id) else {
                     return false;
                 };
+                if runtime.operation_id != operation_id {
+                    return false;
+                }
                 if runtime.user_cancelled {
                     None
                 } else {
@@ -507,6 +363,9 @@ async fn finish(
                 }
             };
             if let Some(notify) = notify {
+                if !auto_recovering {
+                    inner.supervisor.remove(&agent_id);
+                }
                 // `wait_agent` 在 `auto_recovering == true` 时映射为 `Queued`，继续等待。
                 notify.notify_waiters();
                 inner.publish_session_update(
@@ -546,21 +405,35 @@ async fn finish(
     }
     inner.supervisor.clear_episode(&agent_id);
     let finish_for_event = finish_reason.clone();
-    let changes = recorded_changes(&record).await;
-    let (message, last_message, meta, notify, notice, persisted_yield) = {
+    let sealed_changes = if status == AgentStatus::Completed {
+        record
+            .state
+            .lock()
+            .await
+            .last_yield
+            .as_ref()
+            .map(|y| super::result::change_summary(&y.changes))
+    } else {
+        None
+    };
+    let changes = match sealed_changes {
+        Some(changes) => changes,
+        None => recorded_changes(&record).await,
+    };
+    let (message, last_message, meta, notify, notice) = {
         let mut registry = inner.agents.lock().await;
         let Some(runtime) = registry.items.get_mut(&agent_id) else {
             return false;
         };
         // `yield` 报告是子代理自己交付的最终结果，会覆盖模型最后一条正文；
         // 结构化结果留在 runtime 里给 wait 查询，并同步持久化至子会话日志以跨重启保真。
-        let yielded = runtime.yielded.take();
+        let yielded = runtime
+            .yielded
+            .take()
+            .filter(|_| status == AgentStatus::Completed);
         if let Some(yielded) = &yielded {
             runtime.structured = yielded.result.clone();
         }
-        let persisted_yield = yielded
-            .as_ref()
-            .map(|y| (y.report.clone(), y.result.clone()));
         let mut message = yielded
             .map(|yielded| Message::assistant_text(yielded.report))
             .or(message);
@@ -581,25 +454,17 @@ async fn finish(
                 .map(str::to_owned),
         };
         let notify = Arc::clone(&runtime.notify);
-        (message, last_message, meta, notify, notice, persisted_yield)
+        (message, last_message, meta, notify, notice)
     };
-    if let Some((report, structured)) = persisted_yield
-        && let Err(error) = inner
-            .sessions
-            .append(
-                &agent_id,
-                crate::session::entries::EntryPayload::AgentYield {
-                    report,
-                    result: structured,
-                    changes: changes.lines().skip(1).map(str::to_owned).collect(),
-                },
-            )
-            .await
-    {
-        tracing::warn!(%agent_id, %error, "持久化子代理 yield 交付物失败");
-    }
-    // 阻塞中的 `sidekick` 调用已把报告放在工具结果里，完成通知不再重复投递。
-    if !swarm
+    // 正常交付已随提示写入子日志。父暂不可写时保留待投递标记，不重跑子提示。
+    if status == AgentStatus::Completed {
+        if let Err(error) = super::delivery::deliver(&inner, &parent_id, &record).await {
+            tracing::warn!(%agent_id, %error, "子报告保留，等待父会话恢复可写");
+            if let Ok(parent) = inner.sessions.get(&parent_id).await {
+                parent.delivery_pending.store(true, Ordering::Release);
+            }
+        }
+    } else if !swarm
         && let Some(notice) = notice
         && let Err(error) =
             deliver_result(&inner, &parent_id, meta, message.as_ref(), &notice).await
@@ -638,7 +503,8 @@ async fn finish(
             retry_at_ms: None,
         },
     );
-    if let Ok(parent) = parent_snapshot(&inner, &parent_id).await
+    if !reviewing
+        && let Ok(parent) = parent_snapshot(&inner, &parent_id).await
         && let Some(host) =
             crate::service::plugin_events::host_for(&inner, Path::new(&parent.session.cwd)).await
     {
@@ -733,39 +599,24 @@ async fn deliver_result(
 }
 
 /// 群邮箱已持有预留和提示锁；统一走原生代理注册、用量、供应商门禁与终态持久化。
+pub(crate) enum SwarmTurn {
+    Wake {
+        text: String,
+        meta: Option<moc_protocol::SwarmWakeMeta>,
+    },
+    Retry(crate::service::operation::Recovery),
+}
+
 pub(crate) async fn activate_swarm(
     inner: Arc<CoreInner>,
     caps: ClientCapabilitySnapshot,
     session: &SessionInfo,
-    text: String,
-    swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
-    retry: bool,
     lock: tokio::sync::OwnedMutexGuard<()>,
+    turn: SwarmTurn,
 ) -> Result<(), CoreError> {
-    let parent = session
-        .parent_session_id
-        .clone()
-        .ok_or_else(|| super::invalid("Missing swarm root"))?;
-    let info = info_from_session(session, AgentStatus::Queued, None);
-    let cancel = inner.shutdown.child_token();
-    prepare_agent(&inner, &info, cancel.clone()).await;
-    inner.publish_session_update(&parent, None, SessionUpdate::AgentStarted { agent: info });
-    activate(
-        inner,
-        caps,
-        parent,
-        session.id.clone(),
-        text,
-        cancel,
-        Wakeup {
-            swarm_wake,
-            prompt_lock: Some(lock),
-            retry,
-            ..Default::default()
-        },
-    )
-    .await
+    launch(inner, caps, session, Some(lock), Turn::Swarm(turn)).await
 }
+
 /// 失败/停止/挂起态的子代理不带新消息重跑一轮，重新绑定父会话的取消令牌。
 pub(crate) async fn retry_wakeup(
     inner: Arc<CoreInner>,
@@ -774,27 +625,17 @@ pub(crate) async fn retry_wakeup(
     target: &SessionInfo,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     awaited: bool,
+    recovery: crate::service::operation::Recovery,
 ) -> Result<(), CoreError> {
-    let cancel = child_cancel(&inner, &parent_id).await;
-    inner.runtime(&target.id).await.wait_agent_finish().await;
-    let info = info_from_session(target, AgentStatus::Queued, None);
-    prepare_agent(&inner, &info, cancel.clone()).await;
-    activate(
+    if target.parent_session_id.as_deref() != Some(&parent_id) {
+        return Err(super::invalid("Not a direct child"));
+    }
+    launch(
         inner,
         capabilities,
-        parent_id,
-        target.id.clone(),
-        String::new(),
-        cancel,
-        Wakeup {
-            agent: None,
-            swarm_wake: None,
-            prompt_lock: Some(prompt_lock),
-            retry: true,
-            emit_user: false,
-            awaited,
-            anchored: false,
-        },
+        target,
+        Some(prompt_lock),
+        Turn::Retry { awaited, recovery },
     )
     .await
 }
@@ -834,28 +675,16 @@ pub(crate) async fn retry_agent(
             .get(&agent_id)
             .is_some_and(|runtime| runtime.info.auto_recovering)
     };
-    if is_auto_recovering {
-        if from_tool {
-            return Err(CoreError::Session(
+    if is_auto_recovering && from_tool {
+        return Err(CoreError::Session(
                 "Subagent is automatically recovering from upstream rate limiting; keep waiting with wait_agent instead of retrying or respawning."
                     .into(),
             ));
-        }
-        inner.supervisor.remove(&agent_id);
     }
     if super::live(child.status) {
         return Err(CoreError::Session(
             "target subagent is already running".into(),
         ));
-    }
-    // 人类显式重试时解除该供应商的配额/鉴权熔断并清空恢复周期，允许立即探活。
-    if !from_tool {
-        inner.supervisor.remove(&agent_id);
-        if let Some(key) = inner.recovery_key(&child.session.cwd, &child.session.model) {
-            inner
-                .provider_gate(&key.provider_id)
-                .clear_recovery_block(&key.scope);
-        }
     }
     // 是否可重试看 transcript 正向标记，不依赖可能已清空的内存注册表（跨重启仍准确）。
     let entries = inner.sessions.read_entries(&child.session.id).await?;
@@ -877,6 +706,11 @@ pub(crate) async fn retry_agent(
         &child.session,
         prompt_lock,
         false,
+        if from_tool {
+            crate::service::operation::Recovery::Internal
+        } else {
+            crate::service::operation::Recovery::manual()
+        },
     )
     .await?;
     current_info(&inner, &child.session.id).await
@@ -890,6 +724,7 @@ pub(crate) async fn resume_suspended_descendants(
     inner: Arc<CoreInner>,
     capabilities: ClientCapabilitySnapshot,
     root_id: String,
+    recovery: &crate::service::operation::Recovery,
 ) -> Result<Vec<moc_protocol::methods::AgentInfo>, CoreError> {
     let sessions = inner.sessions.descendant_summaries(&root_id).await?;
     if sessions.is_empty() {
@@ -953,28 +788,22 @@ pub(crate) async fn resume_suspended_descendants(
         }
     }
 
-    // 批量唤醒时为相关供应商开启短期错峰节拍，同时解除用户显式恢复前的配额熔断。
-    if !targets.is_empty() {
-        let burst = targets.len() > 1;
-        let mut touched_scopes = std::collections::HashSet::new();
-        for (_, session) in &targets {
-            inner.supervisor.remove(&session.id);
-            if let Some(key) = inner.recovery_key(&session.cwd, &session.model)
-                && touched_scopes.insert(key.clone())
-            {
-                let gate = inner.provider_gate(&key.provider_id);
-                gate.clear_recovery_block(&key.scope);
-                if burst {
-                    gate.enable_burst_pacing(&key.scope, std::time::Duration::from_secs(10));
-                }
-            }
-        }
-    }
-
+    let burst = targets.len() > 1;
     let mut resumed = Vec::new();
     for (parent_id, session) in targets {
         let record = inner.sessions.get(&session.id).await?;
         let prompt_lock = record.try_prompt_lock()?;
+        if !matches!(recovery, crate::service::operation::Recovery::Manual { .. })
+            && inner
+                .agents
+                .lock()
+                .await
+                .items
+                .get(&session.id)
+                .is_some_and(|r| r.info.auto_recovering)
+        {
+            continue;
+        }
         retry_wakeup(
             Arc::clone(&inner),
             capabilities.clone(),
@@ -982,6 +811,7 @@ pub(crate) async fn resume_suspended_descendants(
             &session,
             prompt_lock,
             false,
+            recovery.for_children(burst),
         )
         .await?;
         resumed.push(current_info(&inner, &session.id).await?);

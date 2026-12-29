@@ -28,6 +28,13 @@ create_failed = { zh = "无法创建 %{path}", en = "Failed to create %{path}" }
 write_failed = { zh = "无法写入 %{path}", en = "Failed to write %{path}" }
 chmod_failed = { zh = "无法设置 %{path} 的权限", en = "Failed to set permissions on %{path}" }
 replace_failed = { zh = "无法替换 moc 可执行文件", en = "Failed to replace the moc executable" }
+install_busy = { zh = "另一个进程正在更新 moc，请稍后重试", en = "Another process is updating moc. Please try again later." }
+install_changed = { zh = "磁盘上的 moc 已更换，请先重启", en = "The moc executable has changed. Restart moc first." }
+install_access = { zh = "无法写入安装目录，请检查权限或文件占用", en = "Cannot write to the install directory. Check permissions and file locks." }
+rollback_failed = { zh = "安装失败且无法还原，旧版保存在 %{path}", en = "Installation and rollback failed. The previous executable is at %{path}" }
+download_size = { zh = "下载文件大小异常", en = "Unexpected download size" }
+invalid_release = { zh = "目标版本已变更，请重新检查更新", en = "Release changed. Check for updates again." }
+restart_failed = { zh = "无法重启 moc，请手动重新启动", en = "Could not restart moc. Please start it manually." }
 unsupported_self_update = { zh = "当前平台不支持自更新", en = "Self-update is not supported on this platform" }
 bad_tag = { zh = "无法解析版本号 %{tag}", en = "Cannot parse version %{tag}" }
 bad_current = { zh = "当前版本号无效", en = "Current version is invalid" }
@@ -56,8 +63,8 @@ repl = { zh = "使用行式交互模式（无终端时自动启用）。", en = 
 hide_thinking = { zh = "行式或 --print 输出中隐藏思考过程（TUI 请用 --detail）。", en = "Hide reasoning in line/--print output (use --detail in TUI)." }
 detail = { zh = "启动时的显示详细程度（hidden / brief / full）。", en = "Initial detail level (hidden, brief, or full)." }
 session_dir = { zh = "指定会话保存目录。", en = "Override the session storage directory." }
-port = { zh = "moc web 监听端口（默认 7432，仅绑定 127.0.0.1）。", en = "Port for moc web (default 7432, binds 127.0.0.1 only)." }
-token = { zh = "为 moc web 启用访问令牌；省略值时随机生成。", en = "Require an access token for moc web; omit the value to generate one." }
+port = { zh = "moc web 监听端口（默认 127.0.0.1:7432）。", en = "Port for moc web (default 127.0.0.1:7432)." }
+token = { zh = "指定本机访问令牌；只写 --token 时临时生成，默认复用首次生成的令牌。", en = "Set the local access token. Use --token alone for a temporary one. By default, reuse the token from the first launch." }
 no_open = { zh = "启动 moc web 后不自动打开浏览器。", en = "Do not open a browser when moc web starts." }
 
 [cli.output_format]
@@ -117,9 +124,6 @@ desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current 
 [cli.commands.sessions]
 desc = { zh = "列出会话", en = "List sessions" }
 
-[cli.commands.pause]
-desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
-
 [cli.commands.cancel]
 desc = { zh = "取消当前提示（运行中按 Ctrl+C）", en = "Cancel the current prompt (Ctrl+C while running)" }
 
@@ -162,6 +166,9 @@ desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact t
 [cli.commands.compact]
 desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally specifying a compaction model and thinking level" }
 
+[cli.commands.shake]
+desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
+
 [cli.commands.usage]
 desc = { zh = "查看当前会话模型用量", en = "Show model usage of the current session" }
 
@@ -196,8 +203,6 @@ flag_disabled = { zh = "/%{name} 依赖的特性 %{flag} 已禁用（见 /featur
 nested_command = { zh = "不能在 /%{cmd} 中嵌套执行 /%{nested}；请分步执行。", en = "Cannot nest /%{nested} inside /%{cmd}; run them separately." }
 cancelled = { zh = "提示取消请求已发送", en = "Prompt cancellation sent" }
 no_prompt_running = { zh = "当前没有进行中的提示", en = "No prompt is running" }
-paused = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
-nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
 usage_plugins = { zh = "用法：/plugins [reload]", en = "Usage: /plugins [reload]" }
 usage_mcp = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reconnect [server]]" }
 usage_usage = { zh = "用法：/usage [pricing|refresh [source]]", en = "Usage: /usage [pricing|refresh [source]]" }
@@ -207,7 +212,7 @@ new_session = { zh = "New session: %{id}", en = "New session: %{id}" }
 engine_locked = { zh = "会话引擎已锁定；更换引擎请新建会话", en = "Session engine is locked; start a new session to switch" }
 clm_enabled = { zh = "CLM 实验引擎已启用；本会话首次请求后引擎锁定", en = "CLM experimental engine enabled; the engine locks after this session's first request" }
 usage_autonomy = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
-usage_permission = { zh = "用法：/permission <full|yolo|workspace|workspace-only|clear>", en = "Usage: /permission <full|yolo|workspace|workspace-only|clear>" }
+usage_permission = { zh = "用法：/permission <%{modes}|clear>", en = "Usage: /permission <%{modes}|clear>" }
 grants_cleared = { zh = "已清空当前会话的沙盒授权", en = "Cleared this session's sandbox grants" }
 permission_set = { zh = "权限已切换为 %{mode}", en = "Permission switched to %{mode}" }
 plan_state = { zh = "Plan mode: %{state}", en = "Plan mode: %{state}" }
@@ -271,6 +276,7 @@ field_model = { zh = "model", en = "model" }
 field_effort = { zh = "thinking effort", en = "thinking effort" }
 mismatch_field = { zh = "%{label} %{requested} → %{reported}", en = "%{label} %{requested} → %{reported}" }
 upstream_mismatch = { zh = "\n[警告：上游生效配置与请求不一致：%{detail}]", en = "\n[Warning: upstream effective config differs from request: %{detail}]" }
+degradation_notice = { zh = "\n[警告（实验性）：疑似上游路由异常或模型降智：%{summary}]", en = "\n[Warning (experimental): suspected upstream routing anomaly or model degradation: %{summary}]" }
 error = { zh = "\n[错误：%{message}]", en = "\n[Error: %{message}]" }
 engine = { zh = "\n[Engine: %{engine}]", en = "\n[Engine: %{engine}]" }
 autonomy = { zh = "\n[Autonomy: %{autonomy}]", en = "\n[Autonomy: %{autonomy}]" }

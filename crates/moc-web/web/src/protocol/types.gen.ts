@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a9a8a94b7d813fdb
+// schema sha256: 916a0b27ff75696d
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -888,6 +888,11 @@ export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killi
  */
 export type SwarmWakeKind = "board" | "brief" | "task";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StartupTipAction".
+ */
+export type StartupTipAction = "install_git_bash" | "open_shell_settings";
+/**
  * 正常作答的结构化答案载荷。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1021,9 +1026,24 @@ export type PlanAction =
   | "restore";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckScope".
+ */
+export type PlanCheckScope = "fact" | "implementation";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckStatus".
+ */
+export type PlanCheckStatus = "pending" | "verified" | "dismissed" | "acceptance" | "needs_input";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanDisposition".
  */
 export type PlanDisposition = "open" | "resolved" | "dismissed" | "suggested";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanEvidenceKind".
+ */
+export type PlanEvidenceKind = "source" | "probe" | "change" | "external";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanSeverity".
@@ -1047,6 +1067,11 @@ export type PlanStatus =
   | "superseded";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewRecovery".
+ */
+export type PlanReviewRecovery = "legacy_limitations" | "from_child" | "unavailable";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReviewPhase".
  */
 export type PlanReviewPhase =
@@ -1055,6 +1080,7 @@ export type PlanReviewPhase =
   | "verifying"
   | "arbitrating"
   | "checking_impossibility"
+  | "needs_input"
   | "passed"
   | "impossible"
   | "cancelled"
@@ -1071,12 +1097,93 @@ export type PlanReviewPhase =
  */
 export type PromptMode = "ask";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueAction".
+ */
+export type QueueAction =
+  | {
+      prompt: QueuePrompt;
+      target_operation_id: string;
+      type: "enqueue";
+    }
+  | {
+      command: BashCommand;
+      target_operation_id: string;
+      type: "shell";
+    }
+  | {
+      item_id: string;
+      type: "remove";
+    }
+  | {
+      before?: string | null;
+      item_id: string;
+      type: "move";
+    }
+  | {
+      item_id: string;
+      target_operation_id?: string | null;
+      type: "send_now";
+    }
+  | {
+      prompt: QueuePrompt;
+      target_operation_id: string;
+      type: "interrupt";
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueChange".
+ */
+export type QueueChange = "enqueue" | "shell" | "remove" | "move" | "send_now" | "interrupt";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueCommand".
+ */
+export type QueueCommand =
+  | {
+      type: "list";
+    }
+  | {
+      item_id: string;
+      type: "get";
+    }
+  | {
+      request_id: string;
+      type: "receipt";
+    }
+  | {
+      action: QueueAction;
+      expected_version: number;
+      request_id: string;
+      type: "write";
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueuePause".
+ */
+export type QueuePause =
+  | "interrupted"
+  | "failed"
+  | "unverified"
+  | "review"
+  | "impossible"
+  | "missing_shell"
+  | "invalid_input"
+  | "storage";
+/**
  * 消息角色。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Role".
  */
 export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
+/**
+ * 会话命令执行权限。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermission".
+ */
+export type SessionPermission = ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
 /**
  * 会话运行态的细分子阶段。
  *
@@ -1237,13 +1344,6 @@ export type SessionWaitingKind = "permission" | "browser" | "ask" | "plan";
  * via the `definition` "SessionModelOverflowAction".
  */
 export type SessionModelOverflowAction = "switch" | "compact" | "ask";
-/**
- * 会话命令执行权限。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionPermission".
- */
-export type SessionPermission = ("full" | "workspace") | "yolo" | "workspace_only";
 /**
  * 一条会话更新。
  *
@@ -1770,6 +1870,22 @@ export type SessionUpdate =
     }
   | {
       /**
+       * 写入时间的 UNIX 毫秒时间戳。
+       */
+      at_ms: number;
+      /**
+       * 对应的会话日志条目 ID。
+       */
+      entry_id: string;
+      notice: DegradationNoticeInfo1;
+      type: "degradation_notice";
+    }
+  | {
+      type: "degradation_dismissed";
+      wave_id: string;
+    }
+  | {
+      /**
        * 已写入会话的用户消息 entry ID；缺失时为 `None`。
        */
       entry_id?: string | null;
@@ -1811,6 +1927,14 @@ export type SessionUpdate =
   | {
       outcome: OperationOutcomeSummary;
       type: "operation_finished";
+    }
+  | {
+      operation_id?: string | null;
+      type: "main_slot_changed";
+    }
+  | {
+      queue: QueueSnapshot;
+      type: "queue_changed";
     }
   | {
       entry: TranscriptEntry;
@@ -1947,6 +2071,11 @@ export type WebContextIndicator = "classic" | "percent" | "pie" | "zones" | "lev
  * via the `definition` "WebDetailLevel".
  */
 export type WebDetailLevel = "hidden" | "brief" | "full";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebHistoryScope".
+ */
+export type WebHistoryScope = "off" | "workspace" | "global";
 /**
  * 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
  *
@@ -3019,11 +3148,15 @@ export interface ChatHistoryPreview {
     [k: string]: number[];
   };
   /**
+   * 首屏正文之前的工具改动统计，补丁正文按 target 读取。
+   */
+  earlier_changes?: HistoryWorkChange[];
+  /**
    * `earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。
    */
   earlier_outline?: HistoryTurnOutline[];
   /**
-   * 页首恰好是轮次边界时，此前可随机读取的完整轮数。
+   * 以 partial_user 或页首为边界，此前可随机读取的完整轮数。
    */
   earlier_turns?: number;
   /**
@@ -3079,6 +3212,17 @@ export interface HistoryFileStat {
   removed: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryWorkChange".
+ */
+export interface HistoryWorkChange {
+  at_ms: number;
+  files: HistoryFileStat[];
+  name: string;
+  target: HistoryViewTarget;
+  tool_call_id: string;
+}
+/**
  * 历史轮次轻量导航条目：仅承载侧边刻度跳转与悬浮预览所需摘要，不含完整正文。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3123,17 +3267,6 @@ export interface HistoryWork {
    * 后续各页相对 first_id 的条目偏移，不拆开调用与结果。
    */
   page_starts?: number[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HistoryWorkChange".
- */
-export interface HistoryWorkChange {
-  at_ms: number;
-  files: HistoryFileStat[];
-  name: string;
-  target: HistoryViewTarget;
-  tool_call_id: string;
 }
 /**
  * 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。
@@ -3810,6 +3943,38 @@ export interface ContextUsageSection {
    * 估算 token 数。
    */
   tokens: number;
+}
+/**
+ * 疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DegradationNoticeInfo".
+ */
+export interface DegradationNoticeInfo {
+  /**
+   * 用户是否已手动忽略当前这一波提醒。
+   */
+  dismissed?: boolean;
+  /**
+   * 展开 `Details` 展示的详细数值证据。
+   */
+  evidence?: string[];
+  /**
+   * 触发该提醒时的模型选择器。
+   */
+  model: string;
+  /**
+   * 命中的检测通道（如 `"upstream_tokens"`、`"behavior_loop"`）。
+   */
+  signals?: string[];
+  /**
+   * 折叠态单行展示的核心指标简写。
+   */
+  summary: string;
+  /**
+   * 同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。
+   */
+  wave_id: string;
 }
 /**
  * 一段连续变更：变更行 + 两侧上下文行。
@@ -4505,6 +4670,10 @@ export interface TranscriptEntry {
    */
   compaction?: CompactionInfo | null;
   /**
+   * 疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。
+   */
+  degradation?: DegradationNoticeInfo | null;
+  /**
    * 进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。
    */
   error?: string | null;
@@ -4802,6 +4971,10 @@ export interface InitializeParams {
    * 前端声明的协议版本，形状 `major.minor`；major 参与协商。
    */
   protocol_version: string;
+  /**
+   * 只有能展示启动建议的交互前端才申请，后台连接不消耗首次展示机会。
+   */
+  request_startup_tip?: boolean;
 }
 /**
  * 前端能力。
@@ -4850,6 +5023,10 @@ export interface InitializeResult {
   protocol_version: string;
   server: ServerInfo;
   /**
+   * 只供本次启动展示，不参与随机提示轮换。
+   */
+  startup_tip?: StartupTip | null;
+  /**
    * 前端空闲时随机展示的一句话提示；反引号片段按代码样式渲染。老 core 不下发时为空。
    */
   tips?: string[];
@@ -4870,6 +5047,10 @@ export interface ServerCapabilities {
    * 是否实现跨进程会话锁语义。
    */
   session_locking?: boolean;
+  /**
+   * 支持按前置任务派发的持久队列。
+   */
+  session_queue?: boolean;
 }
 /**
  * 服务端自报家门。
@@ -4883,6 +5064,14 @@ export interface ServerInfo {
    * 版本。
    */
   version: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StartupTip".
+ */
+export interface StartupTip {
+  action: StartupTipAction;
+  message: string;
 }
 /**
  * 工具权限确认回复载荷（经 `session/interaction_reply` 提交）。
@@ -5634,6 +5823,15 @@ export interface PingResult {
   server_time_ms: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanAcceptance".
+ */
+export interface PlanAcceptance {
+  expected: string;
+  line: number;
+  step: string;
+}
+/**
  * 一条计划批注。
  *
  * 批注锚定在某个计划版本的行区间上：`body` 是用户写的整段正文，允许在其中
@@ -5664,6 +5862,46 @@ export interface PlanAnnotation {
    * 锚定区间起始行（1-based，含）。
    */
   start_line: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheck".
+ */
+export interface PlanCheck {
+  acceptance?: PlanAcceptance | null;
+  basis: string;
+  claim: string;
+  id: string;
+  impact: string;
+  /**
+   * 复核时提出外部依赖，只有仲裁者能将其确认为用户阻塞。
+   */
+  question?: string | null;
+  scope: PlanCheckScope;
+  source?: string | null;
+  status: PlanCheckStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckCounts".
+ */
+export interface PlanCheckCounts {
+  acceptance: number;
+  dismissed: number;
+  needs_input: number;
+  pending: number;
+  verified: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanEvidence".
+ */
+export interface PlanEvidence {
+  alternative?: string | null;
+  id: string;
+  kind: PlanEvidenceKind;
+  method: string;
+  result: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5744,9 +5982,30 @@ export interface PlanPageParams {
  * via the `definition` "PlanReview".
  */
 export interface PlanReview {
+  action?: PlanReviewAction | null;
+  /**
+   * 仅当原交接仍可继续时显示恢复入口；终止裁决和旧验证失败必须重审。
+   */
+  can_resume?: boolean;
   focus?: string | null;
+  recovery?: PlanReviewRecovery | null;
   rounds: PlanReviewRound[];
   summary: PlanReviewSummary;
+}
+/**
+ * 在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewAction".
+ */
+export interface PlanReviewAction {
+  checkpoint: string;
+  plan_id: string;
+  review_id: string;
+  round: number;
+  session_id: string;
+  submission: string;
+  version: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5754,19 +6013,39 @@ export interface PlanReview {
  */
 export interface PlanReviewRound {
   arbitration: boolean;
+  checks?: PlanCheck[];
+  evidence?: PlanEvidence[];
   findings: PlanFinding[];
   limitations: string[];
   plan_id?: string | null;
   response?: string | null;
   round: number;
   summary: string;
+  supplement?: PlanReviewInput | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewInput".
+ */
+export interface PlanReviewInput {
+  ids: string[];
+  text: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReviewSummary".
  */
 export interface PlanReviewSummary {
+  /**
+   * 运行中的工具、供应商排队或重试提示，不覆盖已提交的轮次结论。
+   */
+  activity?: string | null;
+  /**
+   * 本轮审查者或仲裁者的子会话，可用 observe 订阅。
+   */
+  agent_id?: string | null;
   base_plan_id?: string | null;
+  checks?: PlanCheckCounts | null;
   cost_microusd?: number | null;
   detail: string;
   elapsed_ms: number;
@@ -5781,6 +6060,14 @@ export interface PlanReviewSummary {
   started_at_ms: number;
   suggestions: number;
   tokens: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewSupplement".
+ */
+export interface PlanReviewSupplement {
+  action: PlanReviewAction;
+  text: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5913,6 +6200,12 @@ export interface PromptParams {
    */
   agent_message?: AgentMessageMeta | null;
   /**
+   * 在同一主操作槽与提示锁内创建并激活会话持久目标，再以本条用户消息执行首轮；
+   * 冲突、已有未完成目标或目标正文为空时零副作用（不写用户消息与 `GoalChange`）。
+   * 与 `mode: Some(PromptMode::Ask)`、`enter_plan` 及活跃 `grill` 互斥。
+   */
+  enter_goal?: boolean;
+  /**
    * 在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；
    * 冲突或输入校验失败时零副作用（不改写 `plan_active`）。
    * 与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。
@@ -6036,6 +6329,50 @@ export interface Usage2 {
    * 上游给出的总量；缺失时为 `None`。
    */
   total_tokens?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueuePrompt".
+ */
+export interface QueuePrompt {
+  input: InputPart[];
+  mode?: PromptMode | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueItem".
+ */
+export interface QueueItem {
+  item_id: string;
+  mode?: PromptMode | null;
+  shell: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueReceipt".
+ */
+export interface QueueReceipt {
+  change: QueueChange;
+  entry_id?: string | null;
+  item_id: string;
+  request_id: string;
+  version: number;
+}
+/**
+ * 可广播的轻量投影，不包含正文、附件或请求回执。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueSnapshot".
+ */
+export interface QueueSnapshot {
+  items: QueueItem[];
+  paused?: QueuePause | null;
+  submitting?: string | null;
+  /**
+   * 已领取提示的预留用户条目，允许前端只按 ID 识别提交事件。
+   */
+  submitting_entry_id?: string | null;
+  version: number;
 }
 /**
  * 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
@@ -6322,6 +6659,16 @@ export interface ResourceWriteResult {
   uri: string;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SandboxModeOption".
+ */
+export interface SandboxModeOption {
+  available: boolean;
+  mode: SessionPermission;
+  protections: string[];
+  reason?: string | null;
+}
+/**
  * 服务端能力。
  *
  * `session_locking = false` 的 core：`SessionInfo.lock` 恒为 `None`，
@@ -6343,6 +6690,10 @@ export interface ServerCapabilities1 {
    * 是否实现跨进程会话锁语义。
    */
   session_locking?: boolean;
+  /**
+   * 支持按前置任务派发的持久队列。
+   */
+  session_queue?: boolean;
 }
 /**
  * 服务端自报家门。
@@ -6432,6 +6783,10 @@ export interface SessionSnapshot {
   jobs?: JobInfo[];
   last_outcome?: OperationOutcomeSummary | null;
   /**
+   * 与流式输出分离。生成结束后，收尾和交接期间仍有主操作。
+   */
+  main_operation_id?: string | null;
+  /**
    * 附带采集的 MCP 运行态快照（仅在 `include_side_data` 为真且采集成功时返回）。
    */
   mcp_status?: McpStatusSnapshot | null;
@@ -6441,6 +6796,7 @@ export interface SessionSnapshot {
    * 附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。
    */
   plugins?: PluginInfo[] | null;
+  queue?: QueueSnapshot | null;
   read_only: boolean;
   /**
    * 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
@@ -6470,6 +6826,10 @@ export interface SessionLoadPageResult {
    */
   grill_decisions?: GrillDecision[];
   has_more: boolean;
+  /**
+   * 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
+   */
+  partial_user?: TranscriptEntry | null;
   plans?: PlanInfo[];
   /**
    * 还有更早计划时，下一次请求使用的排他上界。
@@ -6557,9 +6917,9 @@ export interface SessionInfo {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -6659,6 +7019,10 @@ export interface SwarmPulse {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**
@@ -6850,6 +7214,28 @@ export interface SessionDetachParams {
   subscription_id: string;
 }
 /**
+ * `session/dismiss_degradation` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDismissDegradationParams".
+ */
+export interface SessionDismissDegradationParams {
+  session_id: string;
+  wave_id: string;
+}
+/**
+ * `session/dismiss_degradation` 的返回结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDismissDegradationResult".
+ */
+export interface SessionDismissDegradationResult {
+  /**
+   * 本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。
+   */
+  dismissed: boolean;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionExportParams".
  */
@@ -6977,9 +7363,9 @@ export interface SessionInfo1 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7247,6 +7633,10 @@ export interface SwarmPulse1 {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**
@@ -7383,9 +7773,9 @@ export interface SessionInfo2 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7430,9 +7820,17 @@ export interface SessionNewParams {
    */
   model?: string | null;
   /**
+   * 初始命令执行权限；未指定时按项目默认值。
+   */
+  permission?: SessionPermission | null;
+  /**
    * 新会话直接进入 plan 模式。
    */
   plan_active?: boolean;
+  /**
+   * 来自同一目录的权限查询；Web 创建和切换时必填。
+   */
+  policy_version?: string | null;
   /**
    * 标题；`None` 由 core 生成（如取首条用户输入）。
    */
@@ -7471,12 +7869,34 @@ export interface SessionPauseResult {
   terminated_jobs: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermissionOptionsParams".
+ */
+export interface SessionPermissionOptionsParams {
+  cwd?: string | null;
+  session_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermissionOptionsResult".
+ */
+export interface SessionPermissionOptionsResult {
+  current: SessionPermission;
+  default_mode: SessionPermission;
+  modes: SandboxModeOption[];
+  version: string;
+}
+/**
  * 计划批准参数。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionPlanApproveParams".
  */
 export interface SessionPlanApproveParams {
+  /**
+   * 用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。
+   */
+  accept_risk?: PlanReviewAction | null;
   action: PlanAction;
   /**
    * 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
@@ -7596,8 +8016,13 @@ export interface SessionPlanReviewCancelParams {
  */
 export interface SessionPlanReviewParams {
   focus?: string | null;
+  /**
+   * 仅覆盖本次审查（含复核与仲裁），省略时使用 plan_reviewer 角色配置。
+   */
+  model?: string | null;
   plan_id: string;
   session_id: string;
+  supplement?: PlanReviewSupplement | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7660,6 +8085,30 @@ export interface SessionPlanReviseResult {
    */
   prompt: string;
   session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionQueueParams".
+ */
+export interface SessionQueueParams {
+  command: QueueCommand;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionQueueResult".
+ */
+export interface SessionQueueResult {
+  /**
+   * 仅列举时返回，与 items 一一对应。
+   */
+  previews?: string[];
+  prompt?: QueuePrompt | null;
+  queue: QueueSnapshot;
+  /**
+   * 未命中不代表请求未曾到达。
+   */
+  receipt?: QueueReceipt | null;
 }
 /**
  * `session/reask` 的参数。
@@ -7881,9 +8330,9 @@ export interface SessionInfo3 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -8085,9 +8534,9 @@ export interface SessionInfo4 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -8113,7 +8562,29 @@ export interface SessionSetPermissionParams {
    */
   clear_grants?: boolean;
   permission: SessionPermission;
+  /**
+   * 来自同一目录的权限查询；Web 创建和切换时必填。
+   */
+  policy_version?: string | null;
   session_id: string;
+}
+/**
+ * 媒体裁剪只作用于指定会话。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionShakeMediaParams".
+ */
+export interface SessionShakeMediaParams {
+  session_id: string;
+}
+/**
+ * 本次移除的媒体数。没有新增媒体时返回零，不写入记录。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionShakeMediaResult".
+ */
+export interface SessionShakeMediaResult {
+  removed: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8357,6 +8828,35 @@ export interface UpstreamFieldMismatch {
    * 本地写入请求的值。
    */
   requested: string;
+}
+/**
+ * 疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。
+ */
+export interface DegradationNoticeInfo1 {
+  /**
+   * 用户是否已手动忽略当前这一波提醒。
+   */
+  dismissed?: boolean;
+  /**
+   * 展开 `Details` 展示的详细数值证据。
+   */
+  evidence?: string[];
+  /**
+   * 触发该提醒时的模型选择器。
+   */
+  model: string;
+  /**
+   * 命中的检测通道（如 `"upstream_tokens"`、`"behavior_loop"`）。
+   */
+  signals?: string[];
+  /**
+   * 折叠态单行展示的核心指标简写。
+   */
+  summary: string;
+  /**
+   * 同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。
+   */
+  wave_id: string;
 }
 /**
  * `session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。
@@ -8908,6 +9408,22 @@ export interface SessionUpdateParams {
       }
     | {
         /**
+         * 写入时间的 UNIX 毫秒时间戳。
+         */
+        at_ms: number;
+        /**
+         * 对应的会话日志条目 ID。
+         */
+        entry_id: string;
+        notice: DegradationNoticeInfo1;
+        type: "degradation_notice";
+      }
+    | {
+        type: "degradation_dismissed";
+        wave_id: string;
+      }
+    | {
+        /**
          * 已写入会话的用户消息 entry ID；缺失时为 `None`。
          */
         entry_id?: string | null;
@@ -8949,6 +9465,14 @@ export interface SessionUpdateParams {
     | {
         outcome: OperationOutcomeSummary;
         type: "operation_finished";
+      }
+    | {
+        operation_id?: string | null;
+        type: "main_slot_changed";
+      }
+    | {
+        queue: QueueSnapshot;
+        type: "queue_changed";
       }
     | {
         entry: TranscriptEntry;
@@ -9172,6 +9696,7 @@ export interface SkillsListResult {
 export interface SteerParams {
   input: InputPart[];
   session_id: string;
+  target_operation_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9364,6 +9889,10 @@ export interface SwarmPulse2 {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**
@@ -9427,6 +9956,7 @@ export interface ToolDef {
 export interface UnsteerParams {
   id: number;
   session_id: string;
+  target_operation_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9480,6 +10010,132 @@ export interface Usage4 {
   total_tokens?: number | null;
 }
 /**
+ * 按维度清理一次性提醒已读指纹的掩码。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebDismissedAlertClearMask".
+ */
+export interface WebDismissedAlertClearMask {
+  outcome?: boolean;
+  plan?: boolean;
+  swarm?: boolean;
+}
+/**
+ * 单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebDismissedAlerts".
+ */
+export interface WebDismissedAlerts {
+  outcome?: string | null;
+  outcome_at_ms?: number | null;
+  outcome_kind?: string | null;
+  plan?: string | null;
+  swarm?: string | null;
+}
+/**
+ * `config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMeta".
+ */
+export interface WebSessionMeta {
+  dismissed_alerts?: {
+    [k: string]: WebDismissedAlerts;
+  };
+  order_by_cwd?: {
+    [k: string]: string[];
+  };
+  recent_workspaces?: string[];
+  todos?: string[];
+  unread?: string[];
+  workspace_order?: string[];
+}
+/**
+ * 一份带版本戳的侧栏会话元数据文档。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaDocument".
+ */
+export interface WebSessionMetaDocument {
+  /**
+   * `web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。
+   */
+  exists: boolean;
+  /**
+   * 文件内容的版本戳（供去重）。
+   */
+  revision: string;
+  state: WebSessionMeta;
+}
+/**
+ * `web/session_meta` 的参数：空对象。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaGetParams".
+ */
+export interface WebSessionMetaGetParams {}
+/**
+ * `web/session_meta_patch` 的增量合并参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaPatchParams".
+ */
+export interface WebSessionMetaPatchParams {
+  /**
+   * 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
+   */
+  add_recent_workspaces?: string[];
+  /**
+   * 按维度清理一次性提醒已读指纹。
+   */
+  clear_dismissed_alerts?: {
+    [k: string]: WebDismissedAlertClearMask;
+  };
+  /**
+   * 按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。
+   */
+  merge_dismissed_alerts?: {
+    [k: string]: WebDismissedAlerts;
+  };
+  /**
+   * 配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。
+   */
+  prune_keep_workspaces?: string[] | null;
+  /**
+   * 若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。
+   */
+  prune_live_cwd_by_id?: {
+    [k: string]: string;
+  } | null;
+  /**
+   * 移除指定会话的全部元数据记录。
+   */
+  remove_sessions?: string[];
+  /**
+   * 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+   */
+  set_order_by_cwd?: {
+    [k: string]: string[];
+  };
+  /**
+   * 设置会话手动 Todo：`true` 标记，`false` 清除。
+   */
+  set_todos?: {
+    [k: string]: boolean;
+  };
+  /**
+   * 设置会话未读标记：`true` 标未读，`false` 清除未读。
+   */
+  set_unread?: {
+    [k: string]: boolean;
+  };
+  /**
+   * 若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。
+   */
+  set_workspace_order?: string[] | null;
+}
+/**
  * `web.toml` 的内容：字段名与 `tui.toml` 的对应项保持同一套词汇。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9515,13 +10171,17 @@ export interface WebState {
    */
   font_size?: number;
   /**
+   * ↑/↓ 输入历史的范围。仅同步偏好，历史正文保存在当前浏览器。
+   */
+  history_scope?: "off" | "workspace" | "global";
+  /**
    * 后台中弹出需要处理的授权/提问时，发一条系统通知。
    */
   notify?: boolean;
   /**
    * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
    */

@@ -20,7 +20,7 @@ pub async fn reveal_in_file_manager(path: &Path) -> anyhow::Result<()> {
 
 #[cfg(target_os = "macos")]
 async fn reveal_impl(path: &Path) -> anyhow::Result<()> {
-    let mut cmd = Command::new("open");
+    let mut cmd = Command::from(moc_shared::shell::ChildKind::Helper.command("open"));
     if path.is_file() {
         cmd.arg("-R");
     }
@@ -31,7 +31,7 @@ async fn reveal_impl(path: &Path) -> anyhow::Result<()> {
 #[cfg(windows)]
 async fn reveal_impl(path: &Path) -> anyhow::Result<()> {
     let display_path = strip_windows_verbatim_prefix(&path.to_string_lossy());
-    let mut cmd = Command::new("explorer.exe");
+    let mut cmd = Command::from(moc_shared::shell::ChildKind::Helper.command("explorer.exe"));
     if path.is_file() {
         cmd.arg(format!("/select,{display_path}"));
     } else {
@@ -62,7 +62,7 @@ async fn reveal_impl(path: &Path) -> anyhow::Result<()> {
     // 优先通过 freedesktop FileManager1 DBus 接口高亮选中目标文件。
     if path.is_file() {
         let uri = file_uri(path);
-        let dbus_ok = Command::new("dbus-send")
+        let dbus_ok = Command::from(moc_shared::shell::ChildKind::Helper.command("dbus-send"))
             .args([
                 "--session",
                 "--dest=org.freedesktop.FileManager1",
@@ -87,7 +87,7 @@ async fn reveal_impl(path: &Path) -> anyhow::Result<()> {
     } else {
         path.parent().unwrap_or(path)
     };
-    let mut cmd = Command::new("xdg-open");
+    let mut cmd = Command::from(moc_shared::shell::ChildKind::Helper.command("xdg-open"));
     cmd.arg(target);
     spawn_detached(cmd)
 }

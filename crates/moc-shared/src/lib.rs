@@ -23,6 +23,7 @@ pub mod regex_preview;
 pub mod sandbox;
 pub mod shell;
 pub mod task;
+pub mod update;
 pub mod version;
 
 pub use error::SharedError;

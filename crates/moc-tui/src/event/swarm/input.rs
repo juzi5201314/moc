@@ -188,7 +188,6 @@ pub(in crate::event) fn key(
         s.playing = false;
         app.set_modal(None);
         app.show_next_pending_modal();
-        crate::queue::dispatch(app, c);
         return;
     }
     let Some(b) = &s.view else {

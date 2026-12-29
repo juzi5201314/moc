@@ -9,14 +9,13 @@ use super::plugin_persistence;
 use super::prompt;
 use crate::config::ResolvedConfig;
 use crate::error::CoreError;
-use crate::service::plugin_tools_of;
 use crate::system_prompt::context_files::{
     ContextFile, ContextFilesReport, ProjectPaths, load_project_context_files,
 };
 use crate::tools::JobManager;
 use moc_protocol::RequestContext;
 use moc_protocol::methods::{
-    SessionAutonomy, SessionEngine, SessionStatusSummary, SessionUpdate, SkillsCompactSnapshot,
+    SessionAutonomy, SessionStatusSummary, SessionUpdate, SkillsCompactSnapshot,
 };
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
@@ -40,14 +39,20 @@ pub(super) struct SessionGrants {
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
         let scratch = support
-            .runner
-            .and_then(|_| crate::sandbox::SandboxScratch::new().ok())
+            .modes
+            .iter()
+            .any(|mode| !mode.is_unsandboxed())
+            .then(|| crate::sandbox::SandboxScratch::new().ok())
+            .flatten()
             .map(Arc::new);
         Self {
             swarm: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
+            responses: Default::default(),
+            image_limits: Default::default(),
             context_files: Default::default(),
+            plugin_prompt: Default::default(),
             reminders: tokio::sync::Mutex::new(
                 crate::system_prompt::reminder::ReminderState::default(),
             ),
@@ -60,7 +65,8 @@ impl SessionRuntime {
             agent_finish_gate: Mutex::new(None),
             guard: parking_lot::Mutex::new(None),
             goal_armed: crate::goal::GoalArmed::new(),
-            goal_active_round: parking_lot::Mutex::new(None),
+            goal_progress: Default::default(),
+            goal_active_id: parking_lot::Mutex::new(None),
             goal_op: tokio::sync::Mutex::new(()),
             grok_prefire: crate::compact::grok_build::prefire::PrefireState::default(),
             sandbox_grants: Default::default(),
@@ -114,24 +120,19 @@ impl CoreInner {
     }
 
     /// 与 `cache_project_config` 采用相同的锁序，避免新全局配置配上旧项目快照。
-    pub(super) fn install_config(&self, config: Arc<ResolvedConfig>) {
+    pub(super) fn install_config(&self, mut config: Arc<ResolvedConfig>) {
         {
+            let mut generation = self.policy_epoch.write();
             let mut current = self.config.write();
+            self.client.set_proxy(config.network.models.clone());
+            if current.network.web_fetch == config.network.web_fetch {
+                Arc::make_mut(&mut config).fetch_pool = Arc::clone(&current.fetch_pool);
+            }
             *current = config;
             self.project_configs.write().clear();
+            *generation += 1;
         }
         self.reset_provider_gates();
-    }
-
-    /// 一次性解析当前请求对应的 WebUI 渲染与提示词增强选项（仅顶层 WebUI 会话生效，子代理与非 WebUI 均关闭）。
-    pub(crate) fn web_render_options(
-        &self,
-        ctx: &RequestContext,
-        subagent: bool,
-    ) -> crate::system_prompt::WebRenderOptions {
-        let caps =
-            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.effective_web_render_options(&caps, subagent)
     }
 
     pub(crate) fn effective_web_render_options(
@@ -261,11 +262,13 @@ impl CoreInner {
         broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
     }
 
-    /// 返回当前内存中所有活跃会话的简要状态摘要（供 `session/list` 带回初始态）。
-    pub(crate) fn all_session_statuses(&self) -> Vec<SessionStatusSummary> {
+    /// 返回当前内存中所有活跃会话的状态摘要及字段预热标记（供 `session/list` 合并冷扫描兜底字段）。
+    pub(crate) fn all_session_statuses_with_hydration(
+        &self,
+    ) -> Vec<super::events::SessionStatusEntry> {
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         hubs.into_iter()
-            .filter_map(|hub| hub.status_summary())
+            .filter_map(|hub| hub.status_summary_entry())
             .collect()
     }
 
@@ -277,6 +280,7 @@ impl CoreInner {
         self.global_sinks.lock().remove(&connection_id);
         self.mcp_status_sinks.lock().remove(&connection_id);
         self.web_state_sinks.lock().remove(&connection_id);
+        self.web_session_meta_sinks.lock().remove(&connection_id);
         self.history_transfers
             .lock()
             .remove_connection(connection_id);
@@ -422,18 +426,16 @@ impl CoreInner {
         priority: crate::concurrency::RequestPriority,
         estimated_tokens: u64,
         cancel: &tokio_util::sync::CancellationToken,
+        probe_deadline: Option<tokio::time::Instant>,
         mut on_wait: impl FnMut(crate::concurrency::GateWait),
     ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
         let gate = self.provider_gate(&model.provider_id);
-        let pacing_cap = std::time::Duration::from_millis(250).min(
-            std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
-        );
         gate.acquire_model(
             model,
             priority,
             estimated_tokens,
-            pacing_cap,
             cancel,
+            probe_deadline,
             |wait| {
                 match wait {
                     crate::concurrency::GateWait::Cooldown(remaining) => {
@@ -478,7 +480,7 @@ impl CoreInner {
         estimated_tokens: u64,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
-        self.provider_permit_with_notice(model, priority, estimated_tokens, cancel, |_| {})
+        self.provider_permit_with_notice(model, priority, estimated_tokens, cancel, None, |_| {})
             .await
     }
 
@@ -536,7 +538,7 @@ impl CoreInner {
         }
     }
 
-    /// 该会话当前是否处于休眠流程（进程级优雅停机或 `/pause`），且未被用户显式取消。
+    /// 该会话是否正在随进程或会话树休眠，且未被用户显式取消。
     pub(crate) fn is_hibernating(&self, session_id: &str) -> bool {
         if self.user_cancelled_sessions.read().contains(session_id) {
             return false;
@@ -586,13 +588,21 @@ impl CoreInner {
         config: &Arc<ResolvedConfig>,
     ) {
         // 读取期间保存了配置时，旧快照只供发起读取的一方使用。
+        let mut generation = self.policy_epoch.write();
         let current = self.config.read();
         if Arc::ptr_eq(&current, base) {
-            self.project_configs.write().insert(key, Arc::clone(config));
+            let mut cache = self.project_configs.write();
+            if cache
+                .get(&key)
+                .is_some_and(|old| old.policy != config.policy)
+            {
+                *generation += 1;
+            }
+            cache.insert(key, Arc::clone(config));
         }
     }
 
-    async fn config_for_key(
+    pub(super) async fn config_for_key(
         &self,
         key: &Path,
         cache: bool,
@@ -603,9 +613,10 @@ impl CoreInner {
         let base = self.config();
         let source = Arc::clone(&base);
         let cwd = key.to_owned();
-        let config = moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
-            .await
-            .map_err(|error| CoreError::Config(error.to_string()))??;
+        let config =
+            moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
+                .await
+                .map_err(|error| CoreError::Config(error.to_string()))??;
         if cache {
             self.cache_project_config(key.to_owned(), &base, &config);
         }
@@ -689,16 +700,17 @@ impl CoreInner {
         let task = async move {
             let session_id = params.session_id.clone();
             let result = prompt::run_prompt_with_lock(
-                task_inner,
-                op_ctx,
+                task_inner.clone(),
+                op_ctx.clone(),
                 guard,
                 params,
-                record,
+                record.clone(),
                 prompt_lock,
                 run,
             )
             .await;
             if let Err(error) = result {
+                super::queue::failed(&task_inner, &record, &op_ctx).await;
                 tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
             }
         };
@@ -775,7 +787,7 @@ impl CoreInner {
         self.mcp_manager(&key, true, None).await
     }
 
-    pub(super) async fn prompt_mcp(
+    pub(crate) async fn prompt_mcp(
         &self,
         project: &PromptProject,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
@@ -798,7 +810,7 @@ impl CoreInner {
         }
         let key = key.to_owned();
         // 解析期间可保存设置；拿到发布锁后复核，避免旧配置覆盖刚失效的管理器或错误。
-        let (parsed, mut managers) = loop {
+        let (parsed, mut managers, route) = loop {
             let base = self.config();
             let resolved = self.config_for_key(&key, cache_empty).await?;
             let paths = paths.filter(|paths| paths.cwd == resolved.cwd).cloned();
@@ -813,7 +825,7 @@ impl CoreInner {
                 return Ok(Arc::clone(existing));
             }
             if Arc::ptr_eq(&base, &self.config.read()) {
-                break (parsed, managers);
+                break (parsed, managers, base.network.mcp.clone());
             }
         };
         let (servers, config_ok) = match parsed {
@@ -829,7 +841,7 @@ impl CoreInner {
                 (Vec::new(), false)
             }
         };
-        let manager = moc_mcp::McpManager::new(servers, self.shutdown.child_token());
+        let manager = moc_mcp::McpManager::with_proxy(servers, self.shutdown.child_token(), route);
         let watch = !manager.is_empty();
         if config_ok && (cache_empty || watch) {
             managers.insert(key.clone(), Arc::clone(&manager));
@@ -917,6 +929,7 @@ impl CoreInner {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // 跳过立即触发的首拍，等首个 60s 周期后再扫描。
                 tick.tick().await;
+                let mut next_sweep = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         biased;
@@ -926,6 +939,13 @@ impl CoreInner {
                                 break;
                             };
                             inner.run_idle_maintenance().await;
+                            if tokio::time::Instant::now() >= next_sweep {
+                                let policy = inner.config().session.retention.clone();
+                                if let Err(error) = inner.sessions.reclaim_runtime_files(&policy).await {
+                                    tracing::warn!(%error, "回收会话运行缓存失败");
+                                }
+                                next_sweep = tokio::time::Instant::now() + std::time::Duration::from_secs(86_400);
+                            }
                         }
                     }
                 }
@@ -1063,6 +1083,12 @@ impl CoreInner {
         let Ok(_change) = record.permission_change.try_lock() else {
             return false;
         };
+        let Ok(mut gate) = record.lease_gate.try_lock() else {
+            return false;
+        };
+        if gate.disk.claim.is_some() || gate.interrupt.is_some() {
+            return false;
+        }
         // 拿到提示锁后二次校验，封死抢锁窗口内的并发附着、提交或交互。
         if self.operations.is_session_busy(session_id)
             || record.has_rewind_stash()
@@ -1107,8 +1133,11 @@ impl CoreInner {
             {
                 return false;
             }
+            let Ok(_closing) = self.operations.close_idle(session_id) else {
+                return false;
+            };
             self.unload_session_hub(session_id, false);
-            self.sessions.unload_locked(session_id, record);
+            self.sessions.unload_locked(session_id, record, &mut gate);
             self.context_views.lock().remove_session(session_id);
             runtimes.remove(session_id)
         };
@@ -1361,7 +1390,7 @@ impl CoreInner {
         if let Ok(record) = self.sessions.get(&root_id).await {
             let cwd = record.state.lock().await.session.cwd.clone();
             if let Ok(cfg) = self.project_config(Path::new(&cwd)) {
-                return cfg.tools.browser.to_runtime_config(&cfg.home);
+                return cfg.browser_config();
             }
         }
         self.browser.config()
@@ -1463,38 +1492,14 @@ impl CoreInner {
         });
     }
 
-    pub(crate) async fn mcp_summary(&self, project: &PromptProject) -> Result<String, CoreError> {
-        let config = &project.config;
-        let manager = self.prompt_mcp(project).await?;
-        let snapshot = manager.snapshot().await;
-        let plugins = self.plugin_tools(&config.cwd).await;
-        let catalog = self
-            .tools
-            .catalog(&snapshot, manager, plugins, crate::tools::ToolScope::top())
-            .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(catalog.summary())
-    }
-
-    /// 渲染角色目录与 PTC 工具声明；压缩、预览和实际请求使用相同的会话权限快照。
-    pub(crate) async fn tool_declarations(
+    /// 检查只读已加载且指纹仍有效的声明，不启动宿主或求值插件模块。
+    pub(super) async fn cached_plugins(
         &self,
-        engine: SessionEngine,
-        project: &PromptProject,
-        ask_supported: bool,
-        scope: crate::tools::ToolScope,
-    ) -> Result<String, CoreError> {
-        let config = &project.config;
-        let manager = self.prompt_mcp(project).await?;
-        let snapshot = manager.snapshot().await;
-        let plugins = self.plugin_tools(&config.cwd).await;
-        let catalog = self
-            .tools
-            .catalog(&snapshot, manager, plugins, scope)
-            .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(
-            crate::tools::declarations::render_signatures(&catalog, engine, ask_supported, config)
-                .unwrap_or_default(),
-        )
+        config: &ResolvedConfig,
+    ) -> Option<Arc<moc_plugin::PluginHost>> {
+        let host = self.plugin_hosts.lock().await.get(&config.cwd).cloned()?;
+        let stamp = moc_plugin::fingerprint(&config.cwd, &config.home, &config.plugins.settings());
+        (host.stamp() == stamp).then_some(host)
     }
 
     /// 获取该项目的插件宿主：没有就发现并加载，目录内容变了就重建。
@@ -1548,17 +1553,6 @@ impl CoreInner {
         let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         self.plugin_hosts.lock().await.remove(&key);
         self.project_plugins(&key).await
-    }
-
-    /// 该项目的插件工具；插件宿主不可用时退化成空列表。
-    pub(crate) async fn plugin_tools(&self, cwd: &Path) -> Vec<Arc<dyn crate::tools::Tool>> {
-        match self.project_plugins(cwd).await {
-            Ok(host) => plugin_tools_of(&host),
-            Err(error) => {
-                tracing::warn!(%error, "插件宿主不可用，按无插件继续");
-                Vec::new()
-            }
-        }
     }
 
     fn skill_discovery(&self) -> SkillDiscovery {

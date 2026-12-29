@@ -228,6 +228,7 @@ pub(crate) async fn run_plan_approve_with_lock(
     let mut result = match approve_result {
         Ok(res) => res,
         Err(error) => {
+            super::queue::failed(&inner, &record, &op).await;
             op.emit(SessionUpdate::OperationFinished {
                 outcome: OperationOutcomeSummary {
                     operation_id: op.operation_id.clone(),
@@ -283,12 +284,14 @@ pub(crate) async fn run_plan_approve_with_lock(
             .effective_session_capabilities(&source_session_id, &op.capabilities)
             .await;
         if target_sid == source_session_id {
-            if let Ok(next_guard) = inner.operations.handoff_main_op(
+            if let Ok(next_guard) = inner.operations.handoff_checked(
                 target_sid.clone(),
                 &mut guard,
                 &inner.shutdown,
+                false,
             ) {
                 let next_op_id = next_guard.operation_id.clone();
+                super::queue::execution(&inner, &record, &op, &next_op_id, &plan_id).await?;
                 let next_op = OperationContext::new(
                     next_op_id.clone(),
                     target_sid.clone(),
@@ -305,6 +308,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,
@@ -316,8 +320,11 @@ pub(crate) async fn run_plan_approve_with_lock(
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
+            } else {
+                super::queue::failed(&inner, &record, &op).await;
             }
         } else if let Ok(fork_record) = inner.sessions.get(&target_sid).await {
+            super::queue::failed(&inner, &record, &op).await;
             let _ = inner
                 .sessions
                 .ensure_write_lease(&target_sid, &fork_record, &effective_caps.frontend)
@@ -348,6 +355,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,
@@ -361,6 +369,8 @@ pub(crate) async fn run_plan_approve_with_lock(
                 result.started_operation_id = Some(next_op_id);
             }
         }
+    } else {
+        super::queue::failed(&inner, &record, &op).await;
     }
 
     Ok(result)
@@ -385,6 +395,7 @@ async fn approve_plan_body(
             .find(|plan| plan.plan_id == params.plan_id)
             .cloned()
             .ok_or_else(|| RpcError::of(RpcErrorCode::InvalidParams))?;
+        super::prompt::review::authorize(&state, &plan, &params)?;
         (state.metadata(), plan)
     };
     let restoring = params.action == PlanAction::Restore;
@@ -428,22 +439,6 @@ async fn approve_plan_body(
     let execution_model = config.resolve_model(&state.model).map_err(to_rpc)?;
 
     let auto_prompt = Some(plan_execution_prompt(&plan.path));
-    if params.action == PlanAction::ExecuteCompacted {
-        compact::manual(
-            inner,
-            op,
-            &params.session_id,
-            Some(&format!(
-                "The selected plan is {}. Preserve its URI, progress and key decisions. Do not copy the plan text.",
-                plan.path
-            )),
-            None,
-            Some(plan.markdown.as_str()),
-        )
-        .await
-        .map_err(to_rpc)?;
-    }
-
     if params.action == PlanAction::ExecuteNewSession {
         // 新会话引擎由评审界面选择，缺省继承源会话引擎；新会话不继承 plan 模式。
         // 新会话模型可单独指定，缺省继承源会话当前模型；解析失败在
@@ -532,7 +527,25 @@ async fn approve_plan_body(
         });
     }
 
-    set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
+    // 先通知各端移除待审标记；压缩失败或取消时恢复待审，保留计划模式以便重试。
+    let plan = set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
+    if params.action == PlanAction::ExecuteCompacted
+        && let Err(error) = compact::manual(
+            inner,
+            op,
+            &params.session_id,
+            Some(&format!(
+                "The selected plan is {}. Preserve its URI, progress and key decisions. Do not copy the plan text.",
+                plan.path
+            )),
+            None,
+            Some(&plan),
+        )
+        .await
+    {
+        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Submitted).await?;
+        return Err(to_rpc(error));
+    }
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
     let (old_grill, had_decisions) = {
         let state = record.state.lock().await;

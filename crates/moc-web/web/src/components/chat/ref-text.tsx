@@ -44,7 +44,10 @@ export const RefText = memo(function RefText({
   const files = attachments.flatMap((attachment) =>
     attachment.ref ? [{ name: attachment.ref.slice(1), path: attachment.path }] : [],
   );
+  const leadGoal = /^\s*\/goal(?=\s|$)/.exec(text);
+  const command = leadGoal ? { start: leadGoal[0].indexOf("/"), end: leadGoal[0].length } : null;
   const spans = scanRefs(text, {
+    command,
     imageCount: images.length,
     fileNames: files.map((file) => file.name),
   });
@@ -57,7 +60,9 @@ export const RefText = memo(function RefText({
   for (const span of spans) {
     let chip: RefChipData | null | undefined;
     let onClick: (() => void) | undefined;
-    if (span.kind === "image") {
+    if (span.kind === "command") {
+      chip = { kind: "command", label: span.token };
+    } else if (span.kind === "image") {
       const n = Number(span.token.slice(1));
       const src = imageSrc(images[n - 1]);
       chip = { kind: "image", label: span.token, thumb: src, interactive: true };

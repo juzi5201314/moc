@@ -175,6 +175,8 @@ impl Session<'_> {
                 at_ms: round as u64 * 100_000 + index as u64,
                 message,
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -186,6 +188,7 @@ impl Session<'_> {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             };
             file.append(&entry, None).await?;
@@ -320,6 +323,7 @@ impl Session<'_> {
             input: vec![InputPart::Text { text }],
             mode: (kind != Kind::Delivery).then_some(PromptMode::Ask),
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

@@ -12,6 +12,13 @@ use xxhash_rust::xxh3::xxh3_128;
 use super::ExtractResult;
 use super::http::WebFetchFailure;
 
+const INDEX_FILES: usize = 512;
+const INDEX_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(super) fn is_cache_key(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 // 冷路径字符串键；仅保留正在使用的锁，避免会话结束后积累 URL。
 static LOCKS: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
     LazyLock::new(parking_lot::Mutex::default);
@@ -80,7 +87,12 @@ impl DocumentStore {
                 Path::new(name).components().count() == 1 && name.starts_with("web-")
             })
             .ok_or_else(|| WebFetchFailure::message("invalid web document artifact"))?;
-        page.raw_content = tokio::fs::read_to_string(self.root.join(dir).join(file)).await?;
+        page.raw_content = match tokio::fs::read_to_string(self.root.join(dir).join(file)).await {
+            Ok(content) => content,
+            // 维护可能已回收无引用的快照，索引失效与尚未抓取等价。
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         page.cached = true;
         Ok(Some(page))
     }
@@ -98,13 +110,27 @@ impl DocumentStore {
         let metadata = serde_json::to_vec(page)?;
         // 索引原子替换；读者要么得到旧快照，要么得到已经完整写入的新快照。
         moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
-            use std::io::Write;
-            for index in indexes {
-                let parent = index.parent().expect("URL 索引有父目录");
-                std::fs::create_dir_all(parent)?;
-                let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                file.write_all(&metadata)?;
-                file.persist(index).map_err(|error| error.error)?;
+            let parent = indexes[0].parent().expect("URL 索引有父目录");
+            let cache = crate::cache::CacheDir::lock(parent)?;
+            let bytes = metadata.len() as u64 * indexes.len() as u64;
+            if bytes > INDEX_BYTES {
+                for index in &indexes {
+                    if let Err(e) = std::fs::remove_file(index)
+                        && e.kind() != ErrorKind::NotFound
+                    {
+                        return Err(e);
+                    }
+                }
+                return Ok(());
+            }
+            cache.retain_newest(INDEX_FILES - indexes.len(), INDEX_BYTES - bytes, |name| {
+                name.strip_suffix(".json").is_some_and(is_cache_key)
+                    && !indexes
+                        .iter()
+                        .any(|index| index.file_name().is_some_and(|n| n == name))
+            })?;
+            for index in &indexes {
+                cache.publish(index, &metadata)?;
             }
             Ok(())
         })

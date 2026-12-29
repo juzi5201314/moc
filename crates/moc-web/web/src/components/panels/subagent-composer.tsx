@@ -11,6 +11,7 @@ import { AGENT_STATUS_STYLE, isSubagentActive } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentMessageResult } from "@/protocol/types";
+import { requestThreadFollow } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 
 function errorText(error: unknown): string {
@@ -48,6 +49,8 @@ export function SubagentComposer({
   let blockedReason: string | null = null;
   if (swarm || agentInfo?.preset?.startsWith("swarm-")) {
     blockedReason = t("sw.via_coordinator");
+  } else if (agentInfo?.preset === "plan-reviewer") {
+    blockedReason = t("pr.managed");
   } else if (agentInfo?.status === "archived") {
     blockedReason = t("ag.msg_archived");
   } else if (parentReadOnly) {
@@ -73,6 +76,7 @@ export function SubagentComposer({
     if (!trimmed || sending || blockedReason) return;
     setSending(true);
     setText("");
+    requestThreadFollow(agentId, variant === "panel");
     try {
       const result = await rpc.call<AgentMessageResult>("agent/message", {
         session_id: parentSessionId,

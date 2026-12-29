@@ -12,6 +12,7 @@ doctest = false
 moc-workspace-hack.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-llm = { path = "../moc-llm" }
+moc-network.workspace = true
 moc-protocol = { path = "../moc-protocol" }
 moc-shared.workspace = true
 serde_json.workspace = true

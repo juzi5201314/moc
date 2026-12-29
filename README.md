@@ -6,155 +6,168 @@
   </picture>
 </p>
 
-# moc
+<p align="center">
+  本地运行的 AI 编码助手，以终端界面（TUI）与浏览器界面（WebUI）为主要前端，另提供命令行批处理与 ACP 协议服务。
+</p>
 
-用 Rust 编写的 AI 编码助手（Mind Over Code）。提供终端界面（TUI）、浏览器界面（`moc web`）、编辑器接入（`moc acp`）、行式交互与脚本批处理（`--print`），共用同一套配置和会话数据。
+<p align="center">
+  <a href="https://moc.harnes.si/">官网</a> ·
+  <a href="https://moc.harnes.si/docs/">完整文档</a> ·
+  <a href="https://github.com/juzi5201314/moc/releases"><img src="https://img.shields.io/github/v/release/juzi5201314/moc?include_prereleases&style=flat-square&label=release&color=3b82f6" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-555?style=flat-square" alt="Platform" />
+</p>
 
-## 主要特性
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#常用命令">常用命令</a> ·
+  <a href="#文档">文档</a>
+</p>
 
-- **多前端共用内核**：终端 TUI（[docs/tui.md](docs/tui.md)）、浏览器 WebUI（[docs/web.md](docs/web.md)）、Zed / Neovim 等 ACP 编辑器接入（[docs/acp.md](docs/acp.md)）及命令行批处理。
-- **多供应商接入**：支持 OpenAI、Anthropic、Gemini（含 Google Cloud Vertex AI）及兼容 OpenAI 协议的网关，按供应商和模型灵活配置请求参数（[docs/api-parameters.md](docs/api-parameters.md)）。
-- **内置代码与联网工具**：文件读写、精准编辑（附结构化改动预览）、全文搜索、文件查找、Shell 命令与 `web_fetch` 网页抓取。
-- **浏览器协作**：内置 Chromium 浏览器子代理与 WebUI 实时画面，支持人工接管与自动化联调（[docs/browser.md](docs/browser.md)）。
-- **权限沙盒与资源上限**：提供 `full`、`workspace`、`workspace-only` 三档路径与网络隔离（[docs/sandbox.md](docs/sandbox.md)），并可独立限制命令执行的 CPU 与内存上限（[docs/limits.md](docs/limits.md)）。
-- **多媒体预处理**：统一压缩当前与历史图片并按请求体预算分配空间，支持原生音视频输入（[docs/images.md](docs/images.md)）。
-- **计划与目标模式**：支持用 `/plan` 起草、批注并执行计划，也可启动[独立计划审查](docs/plan-review.md)自动修订与复核；用 `/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
-- **子代理、Fusion 与蜂群**：支持独立子代理并行处理子任务、[Fusion 双模型协作](docs/fusion.md)与共享工作区多成员分工（[docs/swarm.md](docs/swarm.md)）。
-- **上下文管理与原地回退**：查看发给模型的真实上下文构成，支持多种压缩策略（[docs/compaction.md](docs/compaction.md)）及原地回退/恢复消息。
-- **旁路问答**：主任务运行时用 `/btw 问题` 随时追问，独立于主对话上下文。
-- **多窗口协作**：同一会话可由多个终端或浏览器同时打开；仅一个窗口持有写权限，其余窗口以只读模式浏览。
-- **MCP 与本地插件**：支持外部 MCP 服务器与本地 JavaScript 插件，可扩展工具、斜杠命令、钩子、提示词与固定子代理角色（[docs/plugins.md](docs/plugins.md)）。
-- **循环保护与自动重试**：识别无进展循环与重复输出，遇到网络波动或限流时按策略退避重试（[docs/http-errors.md](docs/http-errors.md)）。
+---
 
 ## 安装
 
-Linux / macOS：
+预编译产物为单文件可执行程序（已内置浏览器界面），提供 Linux x86_64、macOS（Intel / Apple Silicon）与 Windows x86_64 版本，也可直接从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载。
+
+**Linux / macOS**
 
 ```bash
 curl -fsSL https://moc.harnes.si/install | bash
-
-# 显式安装 rc 通道
-curl -fsSL https://moc.harnes.si/install | bash -s -- --rc
 ```
 
-Windows PowerShell：
+**Windows（PowerShell）**
 
 ```powershell
 irm https://moc.harnes.si/install.ps1 | iex
-
-# 显式安装 rc 通道
-& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc
 ```
 
-安装脚本默认选择当前平台附件齐全的最高稳定版（尚无稳定版时自动选择最高 beta）；Unix 自动选版本需要 Python 3。也可直接从 [GitHub Releases](https://github.com/juzi5201314/moc/releases) 下载对应平台产物。
+> [!NOTE]
+> 默认安装最新稳定版；尚无稳定版时自动选择最新 beta。如需 `rc` 通道，Unix 在命令末尾追加 `-s -- --rc`，Windows 使用 `& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc`。Unix 自动选版需要 Python 3。
 
-更新版本：
+**更新与切换版本**
 
 ```bash
-moc update                  # 按当前通道更新（stable / beta / rc）
-moc update --beta           # 更新到所有通道中的最高版本
-moc update v0.1.0-rc.1      # 安装指定版本（支持降级）
+moc update                  # 按当前通道更新
+moc update --beta           # 更新到含预发布在内的最新版本
+moc update v0.1.0-beta.3    # 安装指定版本（支持降级）
 ```
 
-完整平台矩阵、安装参数与发布流程见 [docs/release.md](docs/release.md)。
+<details>
+<summary>从源码构建</summary>
 
-### 从源码构建
-
-需要最新 Rust nightly（`rustup update nightly`，仓库通过 `rust-toolchain.toml` 选择）、Node.js ≥ 22 与 `pnpm`（编译期自动构建内嵌 Web 前端）：
+需要 Rust nightly（`rustup update nightly`）、Node.js ≥ 22 与 `pnpm`：
 
 ```bash
 cargo build --release
 ```
 
-产物位于 `target/release/moc`（单二进制分发），也可执行 `cargo install --path crates/moc-cli` 全局安装。
+产物位于 `target/release/moc`，也可通过 `cargo install --path crates/moc-cli` 安装到全局。更多平台与安装参数见 [发布与安装文档](docs/release.md)。
 
-命令解释器：Unix 默认选用 `bash` 或 `zsh`（其他 Shell 自动切回 `bash`）；Windows 按 Git Bash → PowerShell → cmd 依次回退。
+</details>
 
 ## 快速开始
 
-1. 启动终端界面：
+1. 启动终端界面（或在浏览器中使用）：
    ```bash
-   moc
+   moc       # 终端界面
+   moc web   # 自动打开浏览器并登录本机工作台（默认 127.0.0.1:7432）
    ```
-2. 首次运行会引导配置模型。按 `Ctrl+G` 或输入 `/config` 打开设置：
-   - 添加供应商，填入接口地址与 API 密钥；
-   - 按 `F` 拉取模型列表并勾选常用模型；
-   - 按 `Ctrl+P` 选择当前使用的模型（TUI 与 Web 共享最近一次手动选择）。
-3. 在底部输入框输入需求并按 `Enter` 发送，按 `Ctrl+H` 查看完整快捷键。
+2. 按 `Ctrl+G` 或输入 `/config` 打开设置（WebUI 在左侧栏进入设置）：
+   - 添加模型供应商，填写接口地址与 API 密钥；
+   - 从供应商拉取模型列表并勾选需要的模型，或手动填写模型 ID。
+3. 按 `Ctrl+P`（WebUI 为 `Alt+P`）选择模型，在输入框输入需求后按 `Enter` 发送。按 `Ctrl+H`（WebUI 为 `Ctrl+/`）查看完整快捷键。
 
-## 命令行用法
+各界面共用本地配置与会话历史，可随时在终端与浏览器间切换。
+
+## 功能
+
+### 使用方式
+
+| 模式 | 命令 | 说明 |
+|---|---|---|
+| 终端界面（TUI） | `moc` | 终端内交互，支持鼠标滚动、快捷键自定义与剪贴板图片粘贴（[文档](docs/tui.md)） |
+| 浏览器界面（WebUI） | `moc web` | 本地浏览器界面，支持多工作区、内置终端、文件与差异查看、图片批注、Mermaid/矢量画板与交互组件预览（[文档](docs/web.md)） |
+| 编辑器接入（ACP） | `moc acp` | 供 Zed、Neovim 等支持 ACP 协议的编辑器接入（[文档](docs/acp.md)） |
+| 命令行批处理 | `moc --print "需求"` | 单次非交互执行，适合脚本与 CI 场景 |
+
+### 模型与输入
+
+- **多供应商协议**：支持 OpenAI（Chat / Responses）、Anthropic、Gemini（含 Google Cloud Vertex AI）及兼容 OpenAI 协议的网关，可按供应商和模型配置请求参数（[API 参数](docs/api-parameters.md)）。
+- **Fusion 双模型分工**：在同一会话中组合主模型（Lead）与执行搭档（Sidekick），由主模型按需把子任务交给搭档处理并验收结果（[Fusion](docs/fusion.md)）。
+- **图片与音视频**：支持粘贴、上传或路径引用图片，以及可选的原生音频、视频输入（[图片与音视频](docs/images.md)）。
+
+### 代码、终端与浏览器
+
+- **文件与命令工具**：支持读写、搜索、编辑文件并展示改动差异，支持执行 Shell 命令、管理后台任务与抓取网页内容。
+- **浏览器协作**：通过本机 Chromium 由浏览器子代理访问与操作网页；在 WebUI 侧栏中可实时查看画面、随时接管操作或中止任务（[浏览器协作](docs/browser.md)）。
+
+### 计划、协作与会话
+
+- **计划模式与独立审查**：用 `/plan` 起草、逐段批注并修订方案；可启动独立审查轮次复核计划后再执行（[计划审查](docs/plan-review.md)）。
+- **持久目标与多代理**：用 `/goal` 持续多轮推进目标；支持独立子代理并行处理，以及 `/swarm` 在同一工作区内多成员分工与看板查看（[蜂群](docs/swarm.md)）。
+- **会话操作**：支持 `/btw` 旁路追问、`/fork` 分叉会话、原地回退与恢复历史消息、中断后续跑，以及多窗口同时打开同一会话（其余窗口以只读方式浏览）。
+
+### 权限、上下文与扩展
+
+- **权限沙盒与资源上限**：提供 `full`、`workspace`、`workspace-only` 三档路径与网络权限控制（[沙盒](docs/sandbox.md)），并可单独限制命令执行的 CPU 与内存用量（[资源限制](docs/limits.md)）。
+- **上下文管理与重试**：用 `/context` 查看发送给模型的上下文分布，支持自动与手动压缩（[上下文压缩](docs/compaction.md)），遇到网络错误或限流时自动退避重试（[错误与重试](docs/http-errors.md)）。
+- **MCP 与本地插件**：支持接入外部 MCP 服务器，并可通过本地 JavaScript 插件扩展工具、斜杠命令、钩子、提示词与固定子代理角色（[插件](docs/plugins.md)）。
+
+## 常用命令
+
+### 命令行
 
 ```bash
-moc                           # 启动终端界面（默认）
-moc web                       # 启动浏览器界面（默认 127.0.0.1:7432，占用则选随机端口）
-moc web --token               # 启用令牌登录（默认随机生成，也可传 --token <值>）
-moc acp                       # 作为 ACP 代理供编辑器接入
-moc --print "问题"            # 一次性非交互输出
-moc --list                    # 查看历史会话
-moc --resume <id>             # 恢复指定会话
-moc update --beta             # 更新到所有通道中的最高版本
+moc                        # 启动终端界面
+moc web                    # 自动登录本机工作台（默认 127.0.0.1:7432，端口占用时随机分配）
+moc web --token <值>       # 指定本机令牌；不加此选项时复用首次生成的令牌
+moc acp                    # 作为 ACP 代理供编辑器接入
+moc --list                 # 查看历史会话
+moc --resume [id]          # 恢复指定会话（省略 id 时恢复当前目录最近会话）
+moc --print "总结近期改动"  # 非交互单次执行
 ```
 
-行式模式下，日志输出到 `stderr`，`stdout` 只输出回答正文；排障时可设 `RUST_LOG=debug`。
+<details>
+<summary>非交互模式（<code>--print</code>）参数与退出码</summary>
 
-### 脚本与 CI 模式（`--print`）
+- `--output-format text|json|stream-json`：`text` 仅输出最终回答（默认）；`json` 结束时输出汇总 JSON；`stream-json` 逐行输出事件并在末行输出汇总。
+- `--max-turns N`：限制最大模型请求轮数。
+- `--allow-tools a,b`：自动放行指定工具（`all` 放行常规工具，危险命令需额外传入 `--allow-dangerous`）。
+- 退出码：`0` 成功；`1` 一般错误；`2` 存在被拒绝的权限申请；`3` 达到 `--max-turns` 上限。
 
-- `--output-format text|json|stream-json`：`text` 输出最终回答（默认）；`json` 结束时输出完整汇总；`stream-json` 逐行输出过程事件（NDJSON）并在末行输出汇总。
-- `--max-turns N`：限制最大请求轮数。
-- `--allow-tools a,b`：自动放行指定工具的权限申请（逗号分隔，可重复；`all` 放行全部常规工具，危险命令需显式配合 `--allow-dangerous`）。
+</details>
 
-退出码：`0` 成功；`1` 一般错误；`2` 存在被拒绝的权限申请；`3` 达到 `--max-turns` 上限。
-
-## 常用交互
+### 会话内常用操作
 
 | 操作 | 快捷键 / 命令 |
 |---|---|
-| 发送 / 换行 / 停止生成 | `Enter` / `Shift+Enter` / `Esc` |
-| 打开设置 | `Ctrl+G` 或 `/config` |
-| 切换模型与思考等级 | `Ctrl+P` 或 `/model`（`Tab` / `←→` 调思考等级） |
-| 切换思考 / 工具显示详细度 | `Ctrl+T` / `Ctrl+O` |
-| 查看上下文明细 / 可用工具 | `/context` / `/tools` |
-| 查看工具统计 / 会话信息 | `/debuginfo` / `/session` |
-| 导出会话为 Markdown | `/export [path]` |
-| 计划模式 / 持久目标 / 旁路问答 | `/plan` / `/goal` / `/btw 问题` |
-| 蜂群分工与看板 | `/swarm [任务\|off]` |
-| 压缩或清理技能目录缓存 | `/compact-skills [compact\|force\|cleanup [all]]` |
-| 复制选中文本 | `Ctrl+C` / 右键 / `y` |
-
-更多交互细节见 [docs/tui.md](docs/tui.md) 与 [docs/web.md](docs/web.md)。
+| 发送 / 换行 | `Enter` / `Shift+Enter` |
+| 打开设置 / 切换模型 | `Ctrl+G`（`/config`） / `Ctrl+P`（`/model`，WebUI 为 `Alt+P`） |
+| 计划 / 持久目标 / 蜂群 | `/plan` / `/goal` / `/swarm` |
+| 调整沙盒权限 / 自主程度 | `/permission` / `/autonomy` |
+| 旁路追问 / 分叉会话 | `/btw <问题>` / `/fork` |
+| 上下文分布 / 用量 / 导出 Markdown | `/context` / `/usage` / `/export [path]` |
+| 停止生成 / 续跑 | TUI 按 `Esc`，WebUI 点 `Stop` / 输入 `/retry` 或在 WebUI 点 `Resume` |
+| 运行本机 Shell 命令 | `!<命令>`（写入上下文）/ `!!<命令>`（仅本地显示） |
+| 查看全部快捷键与命令 | `Ctrl+H`（WebUI 为 `Ctrl+/`）或 `/help` |
 
 ## 配置文件
 
 - 全局配置：`~/.moc/config.toml`
-- 项目覆盖：工作目录下的 `.moc/config.toml`（存在时自动合并；启用项目配置前请确认仓库可信）
-- 模型选择记录：`~/.moc/model-selection.toml`（TUI 与 Web 共用；恢复旧会话时保持原模型）
-- 界面偏好：`~/.moc/tui.toml`（TUI）、`~/.moc/web.toml`（Web）
+- 项目配置：工作目录下的 `.moc/config.toml`（自动覆盖全局配置，使用前请确认仓库可信；项目级 `.mcp.json` 需在全局配置中开启 `[mcp].project_config`）
+- 界面偏好与模型记录：`~/.moc/tui.toml`、`~/.moc/web.toml`、`~/.moc/model-selection.toml`
 
-## 开发与仓库结构
+在 TUI 的 `/config → Network` 或 WebUI 的 `Settings → Network` 设置[全局代理与组件例外](docs/http-errors.md#网络代理)。默认跟随系统代理，WSL 也会读取 Windows 用户代理。`[network]` 不接受项目覆盖。
 
-```bash
-cargo test --workspace --locked   # 运行全量测试
-cargo build                       # 调试构建
-```
+## 文档
 
-开发规范与测试命令见 [AGENTS.md](AGENTS.md)，压缩策略与实验工具见 [docs/compaction.md](docs/compaction.md) 和 [docs/compaction-lab.md](docs/compaction-lab.md)。
-
-### Workspace 目录
-
-- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁、蜂群、工具执行与循环保护
-- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（Shell 类型与主目录探测）
-- `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则
-- `crates/moc-shared` — 前后端与内核共享的轻量基础库与宿主契约（`TuiHost` / `AcpHost`）
-- `crates/moc-web-host` — Web 前端专属宿主契约与浏览器 DTO 映射
-- `crates/moc-llm-types` — 消息、媒体、工具、用量与模型协议配置类型
-- `crates/moc-llm` — 上游模型协议传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
-- `crates/moc-protocol` — 前后端 JSON-RPC 协议与 schema
-- `crates/moc-browser` — 跨平台 Chromium 探测、CDP 驱动与实时推流
-- `crates/moc-mcp` — MCP 客户端
-- `crates/moc-plugin` — 本地 JavaScript 插件系统（QuickJS 运行时与宿主桥）
-- `crates/moc-ptc-protocol` / `crates/moc-ptc-worker` — 代码执行模式（PTC）协议与内嵌 worker
-- `crates/moc-tui` / `crates/moc-web` / `crates/moc-acp` — 终端、浏览器、ACP 三套前端
-- `crates/moc-chart` — 表格转图表规划层
-- `crates/moc-i18n` / `crates/moc-tok` — 构建期本地化目录与多家族离线分词计数
-- `crates/moc-cli` — 命令行入口、全局分配器与内嵌 PTC worker 入口
-- `crates/moc-workspace-hack` — 内部依赖特性统一占位库
+| 分类 | 文档 |
+|---|---|
+| 开始使用 | [快速上手](docs/getting-started.md) · [下载、通道与发布流程](docs/release.md) |
+| 双端界面 | [终端界面（TUI）](docs/tui.md) · [浏览器界面（WebUI）](docs/web.md) |
+| moc 独有工作流 | [Fusion 双模型分工](docs/fusion.md) · [独立计划审查](docs/plan-review.md) · [蜂群协作](docs/swarm.md) · [浏览器协作与侧栏](docs/browser.md) |
+| 控制、压缩与扩展 | [沙盒与路径权限](docs/sandbox.md) · [命令资源限制与后台任务](docs/limits.md) · [上下文压缩](docs/compaction.md) · [本地插件系统](docs/plugins.md) |
+| 模型接入与排错 | [API 请求参数与运行并发](docs/api-parameters.md) · [图片与音视频输入](docs/images.md) · [上游错误与自动重试](docs/http-errors.md) |
+| 维护、评测与边缘 | [上下文压缩测评](docs/compaction-lab.md) · [ACP 协议服务（非主要目标）](docs/acp.md) · [开发规范与架构（AGENTS.md）](AGENTS.md) |

@@ -7,8 +7,8 @@
     { "pattern": "moc.harnes.si", "custom_domain": true }
   ],
   "assets": {
-    "directory": "../distribution",
-    "html_handling": "none",
-    "not_found_handling": "none"
+    "directory": "../site/dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
   }
 }

@@ -252,6 +252,8 @@ pub struct LlmConfig {
     pub provider_id: String,
     /// 线上协议。
     pub protocol: Protocol,
+    /// 仅 OpenAI Responses 流式调用使用 Codex WebSocket v2，默认走 HTTP/SSE。
+    pub websocket: bool,
     /// 接口根地址，含版本前缀，如 `https://api.openai.com/v1`。
     pub base_url: String,
     /// 模型名；Azure 下即 deployment 名。

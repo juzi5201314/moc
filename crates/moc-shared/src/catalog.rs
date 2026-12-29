@@ -21,7 +21,7 @@ pub fn model_template() -> Value {
     json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
-        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
+        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"websocket":false,"detect_degradation":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
@@ -111,13 +111,16 @@ fn rank(key: &str) -> usize {
         "network" => 1,
         "on_denied" => 2,
         "allow_unsandboxed" => 3,
-        "overlay_home" => 4,
-        "allowed_dirs" => 5,
-        "allowed_commands" => 6,
-        "extra_read_paths" => 7,
-        "extra_write_paths" => 8,
-        "deny_read_paths" => 9,
-        "deny_write_paths" => 10,
+        "share_host_tmp" => 4,
+        "share_tool_paths" => 5,
+        "overlay_home" => 6,
+        "allowed_dirs" => 7,
+        "allowed_read_dirs" => 8,
+        "allowed_commands" => 9,
+        "extra_read_paths" => 10,
+        "extra_write_paths" => 11,
+        "deny_read_paths" => 12,
+        "deny_write_paths" => 13,
         // 供应商：先地址与密钥，再协议与缓存
         "base_url" => 0,
         "api_key" => 1,
@@ -140,6 +143,10 @@ fn rank(key: &str) -> usize {
         "reasoning" => 4,
         "thinking_levels" => 5,
         "input" => 6,
+        "fast_mode" => 7,
+        "websocket" => 7,
+        "pricing" => 8,
+        "detect_degradation" => 9,
         // 会话、工作区与实验特性
         "clm" => 0,
         "ptc" => 1,
@@ -157,9 +164,10 @@ fn rank(key: &str) -> usize {
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
-        "plan_reviewer" => 3,
         "title" => 1,
-        "browser" => 2,
+        "title_fallback_to_main" => 2,
+        "browser" => 3,
+        "plan_reviewer" => 4,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具
@@ -309,7 +317,9 @@ fn walk(
 ) {
     // 动态插件配置由插件声明字段后补入；目录扫描阶段不猜测 api_key/provider 等语义。
     if path.first().is_some_and(|part| part == "plugins")
-        && path.get(1).is_some_and(|name| crate::model::is_plugin_key(name))
+        && path
+            .get(1)
+            .is_some_and(|name| crate::model::is_plugin_key(name))
     {
         return;
     }
@@ -331,21 +341,14 @@ fn walk(
         && path
             .first()
             .is_some_and(|root| root == "providers" || root == "defaults");
-    let is_pricing_aliases = path.len() == 3
-        && path[0] == "models"
-        && path[1] == "pricing"
-        && path[2] == "aliases";
+    let is_pricing_aliases =
+        path.len() == 3 && path[0] == "models" && path[1] == "pricing" && path[2] == "aliases";
     let object_editor = is_model_pricing
         || is_pricing_aliases
         || path.last().is_some_and(|key| {
             matches!(
                 key.as_str(),
-                "headers"
-                    | "env"
-                    | "extra_body"
-                    | "effort_map"
-                    | "toggle_extra"
-                    | "endpoint"
+                "headers" | "env" | "extra_body" | "effort_map" | "toggle_extra" | "endpoint"
             )
         });
     if let Value::Object(values) = value
@@ -357,7 +360,23 @@ fn walk(
             && values.get("image_gen").and_then(Value::as_bool) == Some(true);
         // 对象键按配置顺序无关紧要，这里按展示顺序重排，同档保持原有字母序。
         let mut keys: Vec<&String> = values.keys().collect();
-        keys.sort_by_key(|key| rank(key));
+        if path.as_slice() == ["network"] {
+            keys.sort_by_key(|key| match key.as_str() {
+                "default" => 0,
+                "models" => 1,
+                "web_fetch" => 2,
+                "mcp" => 3,
+                "bash" => 4,
+                "terminal" => 5,
+                "browser" => 6,
+                "git" => 7,
+                "pricing" => 8,
+                "update" => 9,
+                _ => 10,
+            });
+        } else {
+            keys.sort_by_key(|key| rank(key));
+        }
         for key in keys {
             if image_gen_model
                 && !matches!(
@@ -396,6 +415,9 @@ fn walk(
     let joined = path.join(".");
     let is_model = (path.len() == 5 && path[0] == "providers" && path[2] == "models")
         || (path.len() == 4 && path[0] == "defaults" && path[1] == "models");
+    if is_model && key == "websocket" && api != Some(Protocol::OpenAiResponses) {
+        return;
+    }
     let (label, description) = if is_model && matches!(key, "max_concurrency" | "timeout_secs") {
         describe_at(&format!("core.config.overrides.model_{key}")).unwrap()
     } else {
@@ -450,10 +472,20 @@ fn walk(
             "skills" => t!("core.config.tabs.skills"),
             "mcp" => t!("core.config.tabs.mcp"),
             "plugins" => t!("core.config.tabs.plugins"),
+            "network" => t!("core.config.tabs.network"),
             _ => t!("core.config.tabs.session"),
         }
     };
     let options: &[(&str, &str)] = match key {
+        "default" if joined == "network.default" => &[
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
+        _ if joined.starts_with("network.") && key != "no_proxy" => &[
+            ("inherit", "core.config.opt.network.inherit"),
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
         "mode" if joined == "plan.review.mode" => &[
             ("manual", "core.config.opt.plan_review.manual"),
             ("auto", "core.config.opt.plan_review.auto"),
@@ -529,7 +561,10 @@ fn walk(
             ("never", "core.config.opt.echo_reasoning.never"),
         ],
         "mode" if path.as_slice() == ["compaction", "shake", "target", "mode"] => &[
-            ("net_percent", "core.config.opt.shake_target_mode.net_percent"),
+            (
+                "net_percent",
+                "core.config.opt.shake_target_mode.net_percent",
+            ),
             ("percent", "core.config.opt.shake_target_mode.percent"),
             ("tokens", "core.config.opt.shake_target_mode.tokens"),
         ],
@@ -542,28 +577,16 @@ fn walk(
             ("grok_build", "core.config.opt.compaction_method.grok_build"),
             ("eocc", "core.config.opt.compaction_method.eocc"),
         ],
-        "default_mode" if path.first().is_some_and(|part| part == "sandbox") => {
-            let support = crate::sandbox::detect();
-            if support.supports(SessionPermission::Workspace)
-                && support.supports(SessionPermission::WorkspaceOnly)
-            {
-                &[
-                    ("full", "core.config.opt.sandbox_mode.full"),
-                    ("workspace", "core.config.opt.sandbox_mode.workspace"),
-                    (
-                        "workspace_only",
-                        "core.config.opt.sandbox_mode.workspace_only",
-                    ),
-                ]
-            } else if support.supports(SessionPermission::Workspace) {
-                &[
-                    ("full", "core.config.opt.sandbox_mode.full"),
-                    ("workspace", "core.config.opt.sandbox_mode.workspace"),
-                ]
-            } else {
-                &[("full", "core.config.opt.sandbox_mode.full_unsupported")]
-            }
-        }
+        "default_mode" if path.first().is_some_and(|part| part == "sandbox") => &[
+            ("full", "core.config.opt.sandbox_mode.full"),
+            ("workspace", "core.config.opt.sandbox_mode.workspace"),
+            (
+                "workspace_only",
+                "core.config.opt.sandbox_mode.workspace_only",
+            ),
+            #[cfg(target_os = "linux")]
+            ("landlock", "core.config.opt.sandbox_mode.landlock"),
+        ],
         "on_denied" if path.first().is_some_and(|part| part == "sandbox") => &[
             ("ask", "core.config.opt.on_denied.ask"),
             ("deny", "core.config.opt.on_denied.deny"),
@@ -583,11 +606,23 @@ fn walk(
         FieldKind::Choice(
             options
                 .iter()
+                .filter(|(value, _)| {
+                    if path.as_slice() != ["sandbox", "default_mode"] {
+                        return true;
+                    }
+                    let support = crate::sandbox::detect();
+                    support.modes.iter().any(|mode| match mode {
+                        SessionPermission::WorkspaceOnly => *value == "workspace_only",
+                        _ => mode.as_str() == *value,
+                    })
+                })
                 .map(|(value, label)| ChoiceOption::new(value, &t!(*label)))
                 .collect(),
         )
     } else if matches!(key, "api_key") {
         FieldKind::Secret
+    } else if key == "allowed_read_dirs" {
+        FieldKind::Json
     } else if object_editor {
         FieldKind::Object
     } else if matches!(key, "override" | "append") {
@@ -663,6 +698,20 @@ fn describe_at(stem: &str) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn title_fallback_switch_follows_title_model() {
+        let fields = fields(&json!({"models": {"roles": {
+            "title": "inherit", "browser": "inherit", "explore": "inherit",
+            "title_fallback_to_main": false, "plan_reviewer": "inherit", "image_gen": "none"
+        }}}));
+        let index = fields
+            .iter()
+            .position(|f| f.path == ["models", "roles", "title"])
+            .unwrap();
+        let fallback = &fields[index + 1];
+        assert_eq!(fallback.path, ["models", "roles", "title_fallback_to_main"]);
+        assert!(matches!(fallback.kind, FieldKind::Bool));
+    }
     fn choice_options(value: &Value, key: &str) -> Vec<String> {
         let fields = fields(value);
         let field = fields
