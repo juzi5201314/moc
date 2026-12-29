@@ -105,7 +105,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
 
-      # Ubuntu 镜像已提供 clang，直接安装预编译工具，省去 apt 索引更新。
+      - name: 安装工作区沙盒启动器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+
       - name: 安装 mold 和 cargo-nextest
         uses: taiki-e/install-action@v2
         with:
