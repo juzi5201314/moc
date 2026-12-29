@@ -2212,7 +2212,8 @@ export const zh = {
   "sp.tab_params": "Params & Headers",
   "sp.test_conn": "Test connection",
   "sp.thinking_default_hint": "首项为默认等级",
-  "sp.thinking_level_invalid": "仅允许小写字母、数字、- _ .（最长 32 字符，不能为 off）。",
+  "sp.thinking_level_invalid":
+    "仅允许小写字母、数字、- _ .（最长 32 字符，保留名 persistent 除外）。",
   "sp.undo": "Undo",
   "sp.unselect_all": "Deselect all",
   "sp.url_scheme_err": "Base URL 必须以 http:// 或 https:// 开头。",

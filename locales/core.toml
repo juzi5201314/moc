@@ -782,7 +782,7 @@ desc = { zh = "支持思维链推理（默认开启）。", en = "Chain-of-thoug
 
 [core.config.keys.thinking_levels]
 label = { zh = "Thinking Levels", en = "Thinking Levels" }
-desc = { zh = "可选思考强度；首项为默认等级，off 始终可用。", en = "Available thinking levels; first item is default, off is always available." }
+desc = { zh = "首项为默认等级。模型支持关闭思考时，勾选 off。", en = "The first level is the default. Select off if the model supports disabling thinking." }
 
 [core.config.keys.input]
 label = { zh = "Input", en = "Input" }
@@ -1213,7 +1213,7 @@ desc = { zh = "生成候选数量（1–128）；moc 仅使用首个候选，建
 desc = { zh = "采样随机种子（有符号整数），尽力提高输出复现性。", en = "Signed integer sampling seed for best-effort reproducibility." }
 
 [core.params.reasoning_effort]
-desc = { zh = "默认思考等级（none 关闭或模型 thinking_levels 中的等级）；会话选择优先。", en = "Default thinking effort (none, or any level in thinking_levels); session choice takes precedence." }
+desc = { zh = "默认思考强度须在模型支持的等级内（none 对应 off）。会话选择优先。", en = "Choose a supported thinking level (none maps to off). The session selection takes precedence." }
 
 [core.params.verbosity]
 desc = { zh = "回复详细程度：low 更简洁，medium 适中，high 更详尽。", en = "Response verbosity: low is terser, medium balanced, high more detailed." }
@@ -1670,7 +1670,7 @@ thinking_level_invalid = { zh = "思考等级「%{value}」无效：仅允许小
 model_ctx_positive = { zh = "providers.%{provider}.models.%{model}.context_window 必须大于 0", en = "providers.%{provider}.models.%{model}.context_window must be greater than 0" }
 model_req_bytes_positive = { zh = "providers.%{provider}.models.%{model}.max_request_bytes 必须大于 0", en = "providers.%{provider}.models.%{model}.max_request_bytes must be greater than 0" }
 model_runtime_invalid = { zh = "providers.%{provider}.models.%{model} 的超时和退避秒数必须是非负有限时长，尝试次数至少为 1。", en = "In providers.%{provider}.models.%{model}, timeout and backoff durations must be finite and nonnegative, and attempts must be at least 1." }
-model_thinking_non_off = { zh = "providers.%{provider}.models.%{model}.thinking_levels 必须包含至少一个非 off 等级", en = "providers.%{provider}.models.%{model}.thinking_levels must include at least one non-off level" }
+model_thinking_empty = { zh = "providers.%{provider}.models.%{model}.thinking_levels 至少需要一个等级", en = "providers.%{provider}.models.%{model}.thinking_levels must include at least one level" }
 model_default_effort_missing = { zh = "%{provider}/%{model} 的默认思考等级 %{level} 不在 thinking_levels 中", en = "Default thinking effort %{level} for %{provider}/%{model} is not in thinking_levels" }
 model_unknown_provider = { zh = "模型选择器 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Model selector `%{selector}` references unknown provider `%{provider}`" }
 model_unknown_model = { zh = "模型选择器 `%{selector}` 引用了不存在的模型 `%{model}`", en = "Model selector `%{selector}` references unknown model `%{model}`" }

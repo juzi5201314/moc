@@ -61,7 +61,7 @@ monitor = "inherit"
 | 引用值 | 生效规则 |
 |---|---|
 | `role:explore`、`role:browser` | 跟随对应角色；该角色为 `inherit` 时跟随协调者的模型与思考等级 |
-| `role:title` | 跟随 Session Title；为 `inherit` 或未显式指定思考等级时默认关闭思考 |
+| `role:title` | 跟随 Session Title；继承主模型或未指定等级时，优先选 `off`，不支持时用模型默认等级 |
 
 配置与选模细则：
 

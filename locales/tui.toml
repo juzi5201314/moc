@@ -184,7 +184,7 @@ role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subag
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
 role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
-role_title_inherit = { zh = "继承当前会话主模型（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
+role_title_inherit = { zh = "继承当前会话主模型，支持时关闭思考", en = "Inherit the session's main model and disable thinking when supported" }
 role_title_local = { zh = "本地规则生成（不调用模型）", en = "Local rules (no model call)" }
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
@@ -315,7 +315,6 @@ max = { zh = "max", en = "max" }
 [tui.ctrl]
 empty_content = { zh = "内容不能为空。", en = "Content cannot be empty." }
 one_per_line = { zh = "每项仅限单行，不能包含换行。", en = "Each item must be a single line." }
-off_always = { zh = "off 始终内置可用，无需单独加入列表。", en = "off is always available; no need to list it." }
 keep_one_modality = { zh = "至少保留一种输入模态。", en = "Keep at least one input modality." }
 default = { zh = "Default", en = "Default" }
 default_inherit = { zh = "Default / Inherit", en = "Default / Inherit" }

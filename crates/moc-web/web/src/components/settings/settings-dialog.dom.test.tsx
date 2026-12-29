@@ -439,6 +439,41 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   expect(view.getByText("gpt-*")).toBeTruthy();
 });
 
+it("off 可作为默认思考等级，也可以从候选中移除", async () => {
+  const path = ["providers", "acme", "models", "chat", "thinking_levels"];
+  const editor = (explicit?: string[]) => (
+    <ThinkingLevelsEditor
+      path={path}
+      responses={false}
+      explicit={explicit}
+      fallback={undefined}
+      onError={() => undefined}
+    />
+  );
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    const view = render(editor());
+    const off = () => view.getByRole("button", { name: "off" });
+    expect(off().getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByRole("combobox").textContent).toBe("low");
+    view.rerender(editor(["high", "off"]));
+    fireEvent.keyDown(view.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "off" }));
+    expect(save).toHaveBeenLastCalledWith(path, ["off", "high"]);
+    view.rerender(editor(["off", "high"]));
+    fireEvent.click(off());
+    expect(save).toHaveBeenLastCalledWith(path, ["high"]);
+    view.rerender(editor(["high"]));
+    expect(off().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(off());
+    expect(save).toHaveBeenLastCalledWith(path, ["high", "off"]);
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
 it("所有 Responses 模型均可手动添加和取消 persistent，默认不选", () => {
   const path = ["providers", "acme", "models", "gpt-6.3-astra", "thinking_levels"];
   const editor = (responses: boolean, explicit?: string[]) => (

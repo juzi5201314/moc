@@ -811,7 +811,7 @@ function ChatModelSelectorRow({
     displayLabel = t("ss.title_local");
   } else if (parsed.model) {
     displayLabel = modelName(parsed.id);
-    displayLevel = parsed.level && parsed.level !== "off" ? parsed.level : undefined;
+    displayLevel = parsed.level;
   } else {
     displayLabel = t("ss.not_found", { id: parsed.id });
   }

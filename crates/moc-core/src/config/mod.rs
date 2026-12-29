@@ -228,7 +228,7 @@ impl ResolvedConfig {
         resolve_selector(&self.providers, &self.fusion, selector)
     }
 
-    /// 解析会话标题生成模型；`local` 返回 `None`，未显式指定思考等级时关闭思考。
+    /// 解析会话标题生成模型；`local` 返回 `None`，未指定等级时优先用模型支持的 `off`。
     pub fn resolve_title_model(
         &self,
         session_selector: &str,

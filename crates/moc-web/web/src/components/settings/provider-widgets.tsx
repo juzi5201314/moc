@@ -1191,7 +1191,12 @@ export function effortMapKeys(doc: SettingsDocument, path: string[]): string[] {
     const levels = getPath(doc.effective, [...path.slice(0, compatIdx), "thinking_levels"]);
     if (Array.isArray(levels)) {
       for (const item of levels) {
-        if (typeof item === "string" && item !== "persistent" && !keys.includes(item))
+        if (
+          typeof item === "string" &&
+          item !== "persistent" &&
+          item !== "off" &&
+          !keys.includes(item)
+        )
           keys.push(item);
       }
     }

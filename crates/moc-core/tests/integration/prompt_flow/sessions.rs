@@ -658,7 +658,7 @@ input=['text']\n";
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
-    // 断言：先收到 `[image]` 占位，再收到模型标题，且标题请求注入了语言并关闭思考。
+    // 先收到 `[image]` 占位，再收到模型标题；标题请求使用指定语言和模型默认思考等级。
     let title_events: Vec<String> = h
         .updates
         .lock()
@@ -681,8 +681,8 @@ input=['text']\n";
     );
     assert_eq!(
         reqs[0].get("reasoning_effort").and_then(Value::as_str),
-        Some("none"),
-        "未显式指定思考等级时标题请求应关闭思考：{:?}",
+        Some("low"),
+        "标题模型不支持 off 时应使用默认思考等级：{:?}",
         reqs[0]
     );
     h.close().await;
@@ -808,7 +808,7 @@ input=['text']\n";
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     assert_eq!(h2.load(&id4).await.session.title, "用户手动标题");
 
-    // 场景 5：title = inherit 时继承当前会话主模型并强制关闭思考。
+    // 场景 5：title = inherit 时继承当前会话主模型，支持 off 时关闭思考。
     title_delay_ms.store(0, std::sync::atomic::Ordering::Release);
     title_requests.lock().clear();
     set_title_role(&h2, "inherit").await;
@@ -827,6 +827,7 @@ input=['text']\n";
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(title_requests.lock()[0]["model"], "vision-main");
+    assert_eq!(title_requests.lock()[0]["reasoning_effort"], "none");
 
     // 第三轮仍是同一任务，第六轮换题。只发送最近五条用户请求和当前标题。
     h2.prompt(&id5, "补上测试").await;

@@ -2288,7 +2288,8 @@ export const en: Record<MsgKey, string> = {
   "sp.tab_params": "Params & Headers",
   "sp.test_conn": "Test connection",
   "sp.thinking_default_hint": "First entry is default",
-  "sp.thinking_level_invalid": "Lowercase letters, digits, - _ . only (max 32 chars, not off).",
+  "sp.thinking_level_invalid":
+    "Use up to 32 lowercase letters, digits, - _ or . (persistent is reserved).",
   "sp.undo": "Undo",
   "sp.unselect_all": "Deselect all",
   "sp.url_scheme_err": "Base URL must start with http:// or https://.",

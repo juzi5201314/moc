@@ -90,15 +90,15 @@ fn switch_session_resets_local_prompt_state() {
     assert!(app.prompt_running, "切回运行中的会话应显示运行中");
 }
 
-/// 模型与模式在界面上一律用英文标识，且思考关闭时不出现在模型名里。
+/// 模型与模式使用英文标识，显式等级与裸模型 ID 可区分。
 #[test]
 fn labels_stay_english() {
-    assert_eq!(model_selector_label("test/model:off"), "test/model");
+    assert_eq!(model_selector_label("test/model:off"), "test/model:off");
     assert_eq!(model_selector_label("test/model:high"), "test/model:high");
     assert_eq!(model_selector_label("test/model"), "test/model");
     assert_eq!(
         model_selector_label("fusion:test/lead:off+test/side:high"),
-        "Fusion · test/lead + test/side:high"
+        "Fusion · test/lead:off + test/side:high"
     );
     assert_eq!(engine_label(SessionEngine::Standard), "standard");
     assert_eq!(engine_label(SessionEngine::Ptc), "ptc");
@@ -749,8 +749,7 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
     );
 }
 
-/// 会话选择器应按 `app.model_levels` 恢复非当前模型上次选择的思考等级，而不是回落到最高等级；
-/// 标题角色（`prefer_off`）则保留自身配置等级、对其余模型默认回落到 `off`。
+/// 会话选择器恢复模型记忆等级；标题角色独立选择，不向模型添加 off。
 #[test]
 fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     use super::App;
@@ -769,7 +768,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
         ModelInfo {
             id: "p/alpha".into(),
             display_name: "Alpha".into(),
-            thinking_levels: levels.clone(),
+            thinking_levels: Some(vec!["low".into(), "high".into()]),
             context_window: None,
             max_output_tokens: None,
             pricing: None,
@@ -836,7 +835,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     assert_eq!(
         level.resolved_selector(&entries[alpha_index]),
         "p/alpha:high",
-        "切到记忆过 high 的非当前模型时不应回落到 xhigh"
+        "切到记忆过 high 的模型时应恢复 high"
     );
 
     app.open_config_model_picker(
@@ -857,6 +856,15 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     else {
         panic!("预期打开标题角色模型选择器");
     };
+    assert_eq!(entries[picker.selected].levels, ["low", "high"]);
+    let draft = crate::modal::FusionDraft {
+        lead: "p/alpha:off".into(),
+        sidekick: "p/beta:off".into(),
+    };
+    assert_eq!(
+        draft.invalid_row(entries),
+        Some(crate::modal::DetailRow::Lead)
+    );
     assert_eq!(
         level.resolved_selector(&entries[picker.selected]),
         "p/alpha:low",

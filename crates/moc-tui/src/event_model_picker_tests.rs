@@ -4,10 +4,7 @@ fn scroll_test_model(index: usize) -> crate::modal::ModelEntry {
         label: selector.clone(),
         selector,
         display_name: String::new(),
-        levels: crate::modal::DEFAULT_LEVELS
-            .iter()
-            .map(|level| (*level).into())
-            .collect(),
+        levels: crate::modal::default_levels(),
         context_window: None,
         max_output_tokens: None,
         inputs: Vec::new(),
@@ -185,7 +182,7 @@ async fn model_picker_menu_scroll_preserves_draft_until_clicked() {
     assert!(detail.menu.is_none());
     assert_eq!(
         detail.fusion.lead,
-        scroll_test_model(index).selector_with(Some("max"))
+        scroll_test_model(index).selector_with(Some("low"))
     );
     connection.shutdown().await;
     core.shutdown().await;
@@ -201,7 +198,10 @@ async fn model_picker_short_menu_can_scroll_to_last_level() {
         entries: vec![entry],
         current: "p0/model00".into(),
         picker: Default::default(),
-        level: Default::default(),
+        level: crate::modal::LevelState {
+            manual: Some("level11".into()),
+            ..Default::default()
+        },
         detail: Default::default(),
         target: crate::modal::ModelTarget::Session,
     });

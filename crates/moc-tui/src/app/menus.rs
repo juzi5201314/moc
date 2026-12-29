@@ -110,15 +110,10 @@ pub fn initial_fusion_draft(app: &App, current: &str) -> crate::modal::FusionDra
     }
 }
 
-/// 模型展示名：选择串即 `供应商/模型:等级`，思考关闭时省掉 `:off` 后缀；
-/// 规范 Fusion selector 展示为 `Fusion · lead + sidekick`。
+/// 保留显式等级，Fusion 组合按两侧分别展示。
 pub fn model_selector_label(selector: &str) -> String {
     if let Some((lead, sidekick)) = crate::modal::parse_fusion(selector) {
-        return format!(
-            "Fusion · {} + {}",
-            lead.strip_suffix(":off").unwrap_or(lead),
-            sidekick.strip_suffix(":off").unwrap_or(sidekick)
-        );
+        return format!("Fusion · {lead} + {sidekick}");
     }
-    selector.strip_suffix(":off").unwrap_or(selector).to_owned()
+    selector.to_owned()
 }

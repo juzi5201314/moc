@@ -564,7 +564,6 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
             ..
         } => {
             let window = crate::render::format_tokens(overflow.context_window);
-            // 思考关闭时省掉 `:off` 后缀，与其他位置的选择器写法一致。
             let selector = crate::app::model_selector_label(selector);
             let tokens = crate::render::format_tokens(overflow.tokens);
             let leading = if overflow.tokens > overflow.context_window {

@@ -114,7 +114,7 @@ impl App {
             target,
             crate::modal::ModelTarget::Session | crate::modal::ModelTarget::PlanExecution
         );
-        // 标题生成角色默认关闭思考，避免未显式挑选等级时被附带最高思考等级。
+        // 标题生成角色优先使用模型支持的 off。
         let prefer_off = matches!(
             &target,
             crate::modal::ModelTarget::Config { path, .. }
@@ -124,13 +124,6 @@ impl App {
                     && path[2] == "title"
         );
         let mut entries = Self::picker_entries(&self.models, specials, fusion_entry);
-        if prefer_off {
-            for entry in &mut entries {
-                if !entry.levels.is_empty() && !entry.levels.iter().any(|l| l == "off") {
-                    entry.levels.insert(0, "off".to_owned());
-                }
-            }
-        }
         let models_start = specials.len() + usize::from(fusion_entry);
         entries[models_start..].sort_by(|a, b| {
             let rank = |entry: &crate::modal::ModelEntry| {
@@ -178,8 +171,7 @@ impl App {
                 }
             }
         }
-        // 当前值已写明等级且条目支持时直接保留；否则非标题角色优先用该模型记忆等级，
-        // 再退回默认策略（标题角色为 off，其余为最高等级）。
+        // 已指定的有效等级优先，其次是模型的记忆等级。
         if crate::modal::parse_fusion(&current).is_none()
             && let Some(entry) = entries.get(selected)
         {
@@ -252,22 +244,22 @@ impl App {
                 fast_mode: false,
             });
         }
-        entries.extend(models.iter().map(|model| crate::modal::ModelEntry {
-            selector: model.id.clone(),
-            label: model.id.clone(),
-            display_name: model.display_name.clone(),
-            levels: model.thinking_levels.clone().unwrap_or_else(|| {
-                crate::modal::DEFAULT_LEVELS
-                    .iter()
-                    .map(|level| (*level).to_owned())
-                    .collect()
-            }),
-            context_window: model.context_window,
-            max_output_tokens: model.max_output_tokens,
-            inputs: model.inputs.clone(),
-            pricing: model.pricing,
-            pricing_origin: model.pricing_origin.clone(),
-            fast_mode: model.fast_mode,
+        entries.extend(models.iter().map(|model| {
+            crate::modal::ModelEntry {
+                selector: model.id.clone(),
+                label: model.id.clone(),
+                display_name: model.display_name.clone(),
+                levels: model
+                    .thinking_levels
+                    .clone()
+                    .unwrap_or_else(crate::modal::default_levels),
+                context_window: model.context_window,
+                max_output_tokens: model.max_output_tokens,
+                inputs: model.inputs.clone(),
+                pricing: model.pricing,
+                pricing_origin: model.pricing_origin.clone(),
+                fast_mode: model.fast_mode,
+            }
         }));
         entries
     }

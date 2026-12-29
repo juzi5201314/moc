@@ -88,8 +88,13 @@ impl ModelEntry {
     }
 }
 
-/// 模型未声明可选等级时前端使用的集合，与 core 的默认 `thinking_levels` 一致。
-pub const DEFAULT_LEVELS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+/// 目录未提供等级时，使用与内核相同的默认集合。
+pub fn default_levels() -> Vec<String> {
+    moc_shared::ThinkingLevel::DEFAULTS
+        .iter()
+        .map(|level| level.as_str().to_owned())
+        .collect()
+}
 
 mod models;
 pub use models::default_level;
@@ -112,7 +117,7 @@ pub use sessions::short_session_id;
 pub struct LevelState {
     pub manual: Option<String>,
     pub remembered: std::collections::HashMap<String, String>,
-    /// 为真时未显式选择思考等级默认落到 `off`（如标题生成角色），不自动附带最高等级。
+    /// 标题角色未显式指定等级时优先关闭思考。
     pub prefer_off: bool,
 }
 
@@ -128,26 +133,27 @@ impl LevelState {
         self.manual = after.and_then(|entry| self.remembered.get(&entry.selector).cloned());
     }
 
-    /// 当前生效的等级：手动值仍在候选内就用它；否则 `prefer_off` 取 `off`，其余取最高等级。
+    /// 手动等级优先；标题角色可选 off 时使用 off，否则使用模型默认等级。
     pub fn resolve(&self, levels: &[String]) -> Option<String> {
         if let Some(manual) = self.manual.as_ref()
             && levels.contains(manual)
         {
             return Some(manual.clone());
         }
-        if self.prefer_off {
-            return levels.iter().find(|level| level.as_str() == "off").cloned();
+        if self.prefer_off
+            && let Some(off) = levels.iter().find(|level| level.as_str() == "off")
+        {
+            return Some(off.clone());
         }
         default_level(levels)
     }
 
-    /// 选中 `entry` 时最终写回的 selector；`prefer_off` 且落到 `off` 时写裸 ID（省略 `:off`）。
+    /// 标题角色未手动选等级时写裸 ID，由内核按模型能力选择。
     pub fn resolved_selector(&self, entry: &ModelEntry) -> String {
-        let level = self.resolve(&entry.levels);
-        if self.prefer_off && level.as_deref() == Some("off") {
+        if self.prefer_off && self.manual.is_none() {
             return entry.selector.clone();
         }
-        entry.selector_with(level.as_deref())
+        entry.selector_with(self.resolve(&entry.levels).as_deref())
     }
 }
 

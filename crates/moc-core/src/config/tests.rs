@@ -732,8 +732,39 @@ fn reasoning_defaults_to_standard_effort_levels() {
             ThinkingLevel::High,
             ThinkingLevel::Xhigh,
             ThinkingLevel::Max,
+            ThinkingLevel::Off,
         ]
     );
+    assert_eq!(config.resolve_model("p/m").unwrap().selector, "p/m:low");
+    assert!(config.resolve_model("p/m:off").is_ok());
+}
+
+#[test]
+fn thinking_levels_control_off_for_selectors_and_api_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), Vec::new());
+    let load = |settings: &str| {
+        fs::write(
+            dir.path().join("config.toml"),
+            format!("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.m]\n{settings}\n"),
+        )
+        .unwrap();
+        ResolvedConfig::load(&boot)
+    };
+    let cfg = load("thinking_levels=['off','high']").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
+    assert!(cfg.resolve_model("p/m:high").is_ok());
+    let cfg = load("thinking_levels=['off']").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
+    assert!(cfg.resolve_model("p/m:high").is_err());
+    let cfg = load("thinking_levels=['high']").unwrap();
+    assert!(cfg.resolve_model("p/m:off").is_err());
+    assert!(cfg.resolve_model("fusion:p/m+p/m:off").is_err());
+    assert!(load("thinking_levels=[]").is_err());
+    assert!(load("thinking_levels=['high']\ncompat.extra_body.reasoning_effort='none'").is_err());
+    let cfg =
+        load("thinking_levels=['high','off']\ncompat.extra_body.reasoning_effort='none'").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
 }
 
 #[test]
@@ -965,7 +996,7 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
 [providers.p.models.a]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n{extra_a}\
 [providers.p.models.b]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n\
 {model_c}\
-[providers.p.models.\"qwen3:8b\"]\nreasoning=true\nthinking_levels=['low','high']\n"
+[providers.p.models.\"qwen3:8b\"]\nreasoning=true\nthinking_levels=['low','high','off']\n"
         )
     };
     fs::write(home.join("config.toml"), cfg_text("", true)).unwrap();
@@ -1293,9 +1324,9 @@ fn title_role_and_language_resolution() {
     fs::create_dir_all(&home).unwrap();
     let provider = "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
         [providers.p.models.main]\nreasoning=true\nthinking_levels=['low','high']\n\
-        [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high']\n";
+        [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high','off']\n";
 
-    // 默认 title = inherit：继承主会话模型（含 Fusion 取 lead）但强制关闭思考。
+    // 主模型不支持 off，标题使用模型默认等级，不继承会话的 high。
     fs::write(home.join("config.toml"), provider).unwrap();
     let boot = core_config(&home, dir.path(), Vec::new());
     let cfg = ResolvedConfig::load(&boot).unwrap();
@@ -1304,15 +1335,15 @@ fn title_role_and_language_resolution() {
     assert_eq!(cfg.session.title_language, "auto");
     let inherited = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(inherited.id, "p/main");
-    assert_eq!(inherited.thinking_level, ThinkingLevel::Off);
+    assert_eq!(inherited.thinking_level, ThinkingLevel::Low);
     let from_fusion = cfg
         .resolve_title_model("fusion:p/main:high+p/fast:low")
         .unwrap()
         .unwrap();
     assert_eq!(from_fusion.id, "p/main");
-    assert_eq!(from_fusion.thinking_level, ThinkingLevel::Off);
+    assert_eq!(from_fusion.thinking_level, ThinkingLevel::Low);
 
-    // 显式指定模型但不带等级：关闭思考；显式带等级：尊重指定等级。
+    // 支持 off 的标题模型优先关闭思考，显式指定的等级优先。
     fs::write(
         home.join("config.toml"),
         format!("[models.roles]\ntitle='p/fast'\n[session]\ntitle_language='粤语'\n{provider}"),
@@ -1343,7 +1374,7 @@ fn title_role_and_language_resolution() {
         .unwrap()
         .unwrap();
     assert_eq!(fallback.id, "p/main");
-    assert_eq!(fallback.thinking_level, ThinkingLevel::Off);
+    assert_eq!(fallback.thinking_level, ThinkingLevel::Low);
     assert!(
         cfg.resolve_title_fallback("p/fast:high", &explicit_level)
             .unwrap()
