@@ -932,9 +932,9 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         args: ArgCompletion::None,
         flag: None,
         frontends: &[
-            FrontendCommandOverride::new(FrontendTarget::Tui, 36, "tui.commands.worktree.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Web, 35, "web.commands.worktree.desc"),
-            FrontendCommandOverride::new(FrontendTarget::Cli, 27, "cli.commands.worktree.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Tui, 37, "tui.commands.worktree.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 36, "web.commands.worktree.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 28, "cli.commands.worktree.desc"),
         ],
     },
     BuiltinCommandEntry {
@@ -2748,7 +2748,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 40);
+        assert_eq!(BuiltinCommandId::ALL.len(), 41);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2782,9 +2782,9 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 36),
-            (FrontendTarget::Web, 35),
-            (FrontendTarget::Cli, 27),
+            (FrontendTarget::Tui, 37),
+            (FrontendTarget::Web, 36),
+            (FrontendTarget::Cli, 28),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS
                 .iter()
@@ -2814,6 +2814,7 @@ mod tests {
             assert!(!names.contains(&"pause"));
             assert!(names.contains(&"retry"));
             assert!(names.contains(&"shake"));
+            assert!(names.contains(&"worktree"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();
