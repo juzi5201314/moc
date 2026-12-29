@@ -513,6 +513,7 @@ pub(crate) async fn model_context(
         inner,
         config,
         &metadata,
+        model,
         mode,
         plugins.as_deref(),
         crate::service::prompt::persistent::CodexTurn::new(model),

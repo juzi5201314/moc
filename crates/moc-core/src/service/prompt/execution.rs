@@ -206,6 +206,7 @@ pub(super) fn run_prompt_locked<'a>(
             &inner,
             &project_config,
             &state_snapshot,
+            &model,
             mode,
             Some(&plugins),
             codex,
@@ -514,7 +515,8 @@ pub(super) fn run_prompt_locked<'a>(
                             }
                         }
                     }
-                    let make_request = |mut messages: Vec<Message>| {
+                    let make_request = |inputs: &mut super::TurnInputs| {
+                        let mut messages = std::mem::take(&mut inputs.messages);
                         // CLM 用整块实时上下文替代历史消息，时钟仍须直接送达。
                         if let Some(turn) = codex.filter(|_| clm_active) {
                             messages.push(Message::custom(format!(
@@ -523,7 +525,7 @@ pub(super) fn run_prompt_locked<'a>(
                                 turn.time()
                             )));
                         }
-                        build_request(
+                        let mut request = build_request(
                             &model,
                             &project_config,
                             messages,
@@ -533,9 +535,11 @@ pub(super) fn run_prompt_locked<'a>(
                                 instruction_static: &system.static_prefix,
                                 trailing_reminders: usize::from(clm_active && codex.is_some()),
                             },
-                        )
+                        );
+                        request.options.video_outputs = std::mem::take(&mut inputs.video_outputs);
+                        request
                     };
-                    let mut request = make_request(std::mem::take(&mut inputs.messages));
+                    let mut request = make_request(&mut inputs);
                     let priority = if !subagent {
                         crate::concurrency::RequestPriority::Interactive
                     } else if model_turns >= 4 {
@@ -671,7 +675,7 @@ pub(super) fn run_prompt_locked<'a>(
                         ) {
                             attempts.prepared = None;
                             if streaming {
-                                request = make_request(load_inputs().await.messages);
+                                request = make_request(&mut load_inputs().await);
                             }
                         }
                         let repair = match action {
@@ -826,7 +830,7 @@ pub(super) fn run_prompt_locked<'a>(
                             }
                         };
                         inputs = load_inputs().await;
-                        let next = make_request(std::mem::take(&mut inputs.messages));
+                        let next = make_request(&mut inputs);
                         if let Some(cause) = repair {
                             // 压缩目标线可能本就高于实际请求大小；相同输入不能据此获得新预算。
                             if next.messages != request.messages {

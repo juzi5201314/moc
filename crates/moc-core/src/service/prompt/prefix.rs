@@ -29,6 +29,7 @@ impl PromptTools {
         inner: &CoreInner,
         config: &ResolvedConfig,
         state: &SessionMetadata,
+        model: &ResolvedModel,
         mode: crate::service::mode::Mode,
         plugins: Option<&PluginHost>,
         codex: Option<CodexTurn>,
@@ -51,6 +52,7 @@ impl PromptTools {
         let mut extra = plugins
             .map(crate::service::plugin_tools_of)
             .unwrap_or_default();
+        super::video::register(model, &mut extra);
         if let Some(turn) = codex {
             turn.register(&mut extra);
         }

@@ -93,19 +93,6 @@ impl Transport<'_> {
                     result.map_err(|error| AttemptError::Rejected(FailurePhase::Preparation, error))?
                 }
             };
-            for read in prepared.video_reads() {
-                record_model_usage(
-                    inner,
-                    &op.session_id,
-                    model.actual_selector(),
-                    read.usage,
-                    read.active_ms,
-                    None,
-                    CallOutcome::Finished(FinishReason::Stop),
-                )
-                .await?;
-                crate::session::state::add_usage(usage, read.usage);
-            }
             attempts.prepared = Some(prepared);
         }
         // 排队和本地编码不占请求预算，也不产生只有开始、没有结束的插件回调。

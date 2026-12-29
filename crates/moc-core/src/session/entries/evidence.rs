@@ -8,6 +8,8 @@ pub enum ToolEvidence {
     Ask(Vec<AskRecord>),
     /// 仅前台进程实际返回的退出码；后台命令以作业终态为准。
     BashExit(i32),
+    /// 原始媒体只供主会话按调用 ID 重放，不写入工具展示文本。
+    VideoView(std::sync::Arc<moc_llm::media::video::VideoPage>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

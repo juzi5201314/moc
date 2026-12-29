@@ -509,6 +509,7 @@ async fn prepare_context(
         inner,
         &config,
         &state,
+        &model,
         mode,
         plugins.as_deref(),
         super::prompt::persistent::CodexTurn::new(&model),

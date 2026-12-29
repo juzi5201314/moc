@@ -26,6 +26,7 @@ pub(crate) mod request;
 mod stream;
 pub(crate) mod title;
 pub(crate) mod tools;
+mod video;
 
 mod retry;
 pub(crate) mod review;
@@ -265,6 +266,7 @@ pub(crate) async fn run_retry(
 /// （长会话带 base64 图片时一次可达数十 MB）。
 struct TurnInputs {
     messages: Vec<Message>,
+    video_outputs: moc_llm::media::video::VideoOutputs,
     context_tokens: u64,
     fixed_tokens: u64,
     estimated_input_tokens: u64,
@@ -296,6 +298,7 @@ fn turn_inputs(
     let view = compact::projection::ModelView::project(state, model, system, None);
     let measurement = view.measure(fixed_tokens);
     TurnInputs {
+        video_outputs: video::outputs(state, model, &view.messages),
         messages: view.messages,
         context_tokens: measurement.total_tokens,
         fixed_tokens,
