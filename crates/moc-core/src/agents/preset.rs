@@ -61,6 +61,7 @@ pub const MAX_PRESET_PROMPT_CHARS: usize = 4000;
 
 /// Fusion 会话执行侧的 preset 名；只能经 `sidekick` 工具的内部 spawn 路径创建。
 pub const SIDEKICK_PRESET: &str = "sidekick";
+pub const PLAN_REVIEWER: &str = "plan-reviewer";
 pub const EXPLORER_ROLE: &str = "explorer";
 pub const EXPLORER_DESCRIPTION: &str = "Read-only codebase exploration: locate code, trace behavior, and report evidence. No workspace writes.";
 pub const BROWSER_ROLE: &str = "browser";

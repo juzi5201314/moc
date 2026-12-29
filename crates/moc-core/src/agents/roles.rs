@@ -62,7 +62,10 @@ pub(crate) fn fixed_roles_for(
         // 内置角色名不能被插件冒用；禁用内置角色也不能由同名插件重新开启。
         if matches!(
             declaration.name.as_str(),
-            preset::EXPLORER_ROLE | preset::BROWSER_ROLE | preset::SIDEKICK_PRESET
+            preset::EXPLORER_ROLE
+                | preset::BROWSER_ROLE
+                | preset::SIDEKICK_PRESET
+                | preset::PLAN_REVIEWER
         ) || declaration.model == "none"
         {
             continue;
@@ -86,7 +89,7 @@ pub(crate) fn fixed_roles_for(
 pub(crate) fn descriptions_for(
     inner: &CoreInner,
     config: &ResolvedConfig,
-    plugins: &moc_plugin::PluginHost,
+    plugins: Option<&moc_plugin::PluginHost>,
     caller_preset: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut descriptions = BTreeMap::new();
@@ -105,14 +108,17 @@ pub(crate) fn descriptions_for(
             .expect("内置 Browser 已注册");
         descriptions.insert(browser.name.clone(), browser.description.clone());
     }
-    if sidekick {
+    let Some(plugins) = plugins.filter(|_| !sidekick) else {
         return descriptions;
-    }
+    };
     for role in plugins.agent_preset_declarations().into_values() {
         if role.model != "none"
             && !matches!(
                 role.name.as_str(),
-                preset::EXPLORER_ROLE | preset::BROWSER_ROLE | preset::SIDEKICK_PRESET
+                preset::EXPLORER_ROLE
+                    | preset::BROWSER_ROLE
+                    | preset::SIDEKICK_PRESET
+                    | preset::PLAN_REVIEWER
             )
         {
             descriptions.insert(role.name, role.description);

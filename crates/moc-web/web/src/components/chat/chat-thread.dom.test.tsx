@@ -116,6 +116,285 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
   expect(useTranscript.getState().bySession[info.id].plans).toEqual([plan]);
   thread.unmount();
 });
+
+it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
+  mockThreadResize();
+  const plan = {
+    plan_id: "plan_2",
+    version: 2,
+    title: "直连方案",
+    path: "local://plan_2.md",
+    markdown: "# 直连方案",
+    status: "submitted" as const,
+  };
+  const entries: TranscriptEntry[] = [
+    { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "出计划" }] } },
+    {
+      id: "a",
+      at_ms: 4000,
+      message: {
+        role: "Assistant",
+        content: [{ ToolCall: { id: "submit", name: "exit_plan", arguments: "{}" } }],
+      },
+    },
+    {
+      id: "result",
+      at_ms: 5000,
+      finish_reason: "Stop",
+      message: {
+        role: "Tool",
+        content: [
+          {
+            ToolResult: {
+              tool_call_id: "submit",
+              content: "Plan plan_2 (v2) is ready for review at local://plan_2.md.",
+              is_error: false,
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const view = createView(info);
+  view.blocks = entriesToBlocks(entries.slice(0, 2));
+  applyUpdate(view, { type: "plan_submitted", plan }, 5000);
+  view.blocks.push({ kind: "footer", id: "submitted", atMs: 5000, finishReason: "Stop" });
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const first = thread.getByRole("button", { name: "Worked 5s" });
+  const card = thread.getByText(plan.title);
+  const ordered = (...nodes: Element[]) => {
+    for (let i = 1; i < nodes.length; i++) {
+      expect(
+        nodes[i - 1].compareDocumentPosition(nodes[i]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  };
+  ordered(first, card);
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  mutate((current) => {
+    applyUpdate(current, { type: "plan_updated", plan: { ...plan, status: "approved" } });
+    applyUpdate(
+      current,
+      { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 90_000 },
+      90_000,
+    );
+    applyUpdate(
+      current,
+      {
+        type: "assistant_delta",
+        prompt_id: "p",
+        delta: { type: "reasoning", delta: "执行中" },
+      },
+      91_000,
+    );
+  });
+  expect(thread.queryByRole("button", { name: "Worked 5s" })).toBe(first);
+  ordered(first, card, thread.getByRole("button", { name: /^执行中/, expanded: true }));
+  mutate((current) => {
+    applyUpdate(
+      current,
+      {
+        type: "prompt_finished",
+        prompt_id: "p",
+        finish_reason: "Stop",
+        message: { role: "Assistant", content: [{ Text: "执行完成" }] },
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      94_000,
+    );
+  });
+  const check = () => {
+    expect(thread.getAllByRole("button", { name: /^Worked/ })).toHaveLength(2);
+    ordered(
+      thread.getByRole("button", { name: "Worked 5s" }),
+      thread.getByText(plan.title),
+      thread.getByRole("button", { name: "Worked 4s" }),
+      thread.getByText("执行完成"),
+    );
+  };
+  check();
+  entries.push(
+    { id: "execute", at_ms: 90_000, plan_execution: true, message: { role: "User", content: [] } },
+    {
+      id: "progress",
+      at_ms: 91_000,
+      message: { role: "Assistant", content: [{ Text: "正在实施" }] },
+      response: { model: "m", text_spans: [{ start_ms: 91_000, end_ms: 92_000 }] },
+    },
+    {
+      id: "answer",
+      at_ms: 95_000,
+      message: {
+        role: "Assistant",
+        content: [{ Reasoning: { Text: { text: "执行中" } } }, { Text: "执行完成" }],
+      },
+      response: { model: "m", text_spans: [{ start_ms: 94_000, end_ms: 95_000 }] },
+      finish_reason: "Stop",
+    },
+  );
+  mutate((current) => {
+    current.blocks = entriesToBlocks(entries, [], "restored");
+  });
+  check();
+  expect(thread.queryByText("正在实施")).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Worked 4s" }));
+  ordered(thread.getByText(plan.title), thread.getByText("正在实施"), thread.getByText("执行完成"));
+  thread.unmount();
+});
+
+it("执行、收尾与回放都在常显提醒处切段，延迟的后台异常排在答复后", () => {
+  mockThreadResize();
+  const view = createView(info);
+  const notice = {
+    model: "m",
+    summary: "上游计量异常",
+    signals: ["upstream_tokens"],
+    wave_id: "wave",
+  };
+  const job: JobInfo = {
+    job_id: "late",
+    tool_call_id: "cmd",
+    command: "build",
+    description: "后台构建",
+    lifecycle: "monitored",
+    origin: "explicit",
+    status: "timed_out",
+    stalled: false,
+    output_elided: false,
+    started_at_ms: 1000,
+    duration_ms: 11_000,
+    log_uri: "artifact://jobs/late.log",
+  };
+  const thought = (id: string, at_ms: number): TranscriptEntry => ({
+    id,
+    at_ms,
+    message: { role: "Assistant", content: [{ Reasoning: { Text: { text: id } } }] },
+  });
+  const entries: TranscriptEntry[] = [
+    { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "检查" }] } },
+    thought("前段", 1000),
+    { id: "warning", at_ms: 3000, degradation: notice, message: { role: "Custom", content: [] } },
+    thought("后段", 4000),
+    {
+      id: "reply",
+      at_ms: 9000,
+      finish_reason: "Stop",
+      message: { role: "Assistant", content: [{ Text: "检查完毕" }] },
+      response: { model: "m", text_spans: [{ start_ms: 8000, end_ms: 9000 }] },
+    },
+    { id: "late", at_ms: 12_000, job_notice: job, message: { role: "Custom", content: [] } },
+  ];
+  view.blocks = entriesToBlocks(entries.slice(0, 2));
+  applyUpdate(view, { type: "degradation_notice", entry_id: "warning", at_ms: 3000, notice });
+  view.blocks.push(...entriesToBlocks([entries[3]], [], "next"));
+  view.running = true;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const check = () => {
+    const [first, second, late] = thread.getAllByRole("button", { name: /^(Worked|Process)/ });
+    expect(first).toBeTruthy();
+    expect(second).toBeTruthy();
+    const warning = thread.getByText(notice.summary, { exact: false });
+    expect(first.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(warning.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reply = thread.getByText("检查完毕");
+    expect(second.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reply.compareDocumentPosition(late) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(late);
+    expect(thread.getByText("后台构建")).toBeTruthy();
+  };
+  expect(thread.getByRole("button", { name: "Worked 3s" })).toBeTruthy();
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Thought 后段" })).toBeTruthy();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.running = false;
+      current.blocks.push(...entriesToBlocks([entries[4]], [], "response"));
+      applyUpdate(current, { type: "job_finished", job });
+    }),
+  );
+  check();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.blocks = entriesToBlocks(entries, [], "replay");
+    }),
+  );
+  check();
+  thread.unmount();
+});
+it("提示结束轮换历史窗口时，工作中的便签不会被挪到回复之后", async () => {
+  mockHistoryIntersection();
+  const user = (i: number): TranscriptEntry => ({
+    id: `question-${i}`,
+    at_ms: i * 10_000,
+    message: { role: "User", content: [{ Text: `问题 ${i}` }] },
+  });
+  const work = (id: string, at_ms: number): TranscriptEntry => ({
+    id,
+    at_ms,
+    message: { role: "Assistant", content: [{ Reasoning: { Text: { text: id } } }] },
+    response: { model: "m", block_ids: [id] },
+  });
+  const before = work("before-note", 1000);
+  const after = work("after-note", 4000);
+  const answer: TranscriptEntry = {
+    id: "answer",
+    at_ms: 7000,
+    message: { role: "Assistant", content: [{ Text: "首轮回复" }] },
+    response: { model: "m", text_spans: [{ start_ms: 6000, end_ms: 7000 }] },
+  };
+  const tail = Array.from({ length: 7 }, (_, i) => user(i + 1));
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.blocks = entriesToBlocks([user(0), before, after, answer, ...tail]);
+    view.blocks.splice(2, 0, {
+      kind: "note",
+      id: "in-work",
+      command: "/session",
+      text: "会话信息",
+      tone: "info",
+      atMs: 2000,
+    });
+  });
+  vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const target = (params as { target?: { kind: string } }).target;
+    if (!target)
+      return { type: "page", page: { entries: tail, has_more: true, chat: { earlier_turns: 1 } } };
+    if (target.kind === "work")
+      return { type: "view", payload: { kind: "work", entries: [before, after], chat: {} } };
+    return {
+      type: "view",
+      payload: {
+        kind: "turns",
+        entries: [user(0), answer],
+        chat: {
+          folded_work: {
+            answer: { first_id: before.id, last_id: answer.id, at_ms: 1000, has_text: false },
+          },
+        },
+      },
+    };
+  });
+  await lifecycle.syncEntryIds(info.id);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const reply = await thread.findByText("首轮回复");
+    const note = await thread.findByRole("button", { name: /\/session/ });
+    expect(note.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const folds = await thread.findAllByRole("button", { name: /^Worked/ });
+    expect(folds).toHaveLength(2);
+    expect(folds[0].compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(note.compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(note);
+    expect(note.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    thread.unmount();
+    store.drop(info.id);
+  }
+});
 it.each([
   [false, 1, false],
   [true, 1, false],
@@ -562,7 +841,8 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
     const header = toggle.parentElement;
     if (!header) throw new Error("缺少工具标题行");
     const row = header.closest<HTMLElement>("[data-index]");
-    expect(row?.style.top).toBe("32px");
+    expect(row?.parentElement?.style.top).toBe("32px");
+    expect(row?.parentElement?.style.transform).toBe("");
     expect(row?.style.transform).toBe("");
     expect(header.classList.contains("sticky")).toBe(true);
     expect(header.parentElement?.firstElementChild).toBe(header);
@@ -648,6 +928,93 @@ it("同一游标只自动加载一次，手动加载不受限，预取用尽后�
   }
 });
 
+it("半轮首屏可从刻度直达两次提问，补读期间保持当前块位置而非整轮底部", async () => {
+  mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.historyWindow = {
+      beforeId: "second",
+      count: 1,
+      outline: [{ entry_id: "first", prompt: "第一问", at_ms: 1, turn_offset: 0 }],
+    };
+    view.hasMore = true;
+    view.partialUserId = "second";
+    view.beforeEntryId = "tail";
+    view.blocks = [
+      { kind: "user", id: "u", entryId: "second", text: "第二问", images: [], atMs: 2 },
+      { kind: "text", id: "tail", text: "当前段落" },
+    ];
+  });
+  const user = (id: string, text: string) => ({
+    id,
+    at_ms: 1,
+    message: { role: "User", content: [{ Text: text }] },
+  });
+  vi.spyOn(rpc, "call").mockImplementation(async (_method, params) => {
+    if ("target" in (params as object)) {
+      expect(params).toMatchObject({ target: { kind: "turns", before_id: "second", offset: 0 } });
+      return {
+        type: "view",
+        payload: { kind: "turns", entries: [user("first", "第一问")], chat: {} },
+      };
+    }
+    return {
+      type: "page",
+      page: {
+        has_more: true,
+        entries: [
+          user("second", "第二问"),
+          {
+            id: "middle",
+            at_ms: 3,
+            message: { role: "Assistant", content: [{ Text: "补回段落" }] },
+          },
+        ],
+      },
+    };
+  });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const root = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  if (!root) throw new Error("缺少滚动容器");
+  try {
+    const ticks = thread.container.querySelectorAll("[data-rail-index]");
+    expect(ticks).toHaveLength(2);
+    await thread.findByText("第一问");
+    for (const [index, id] of ["first", "second"].entries()) {
+      fireEvent.click(ticks[index]);
+      expect(root.querySelector(`[data-turn-rail-key="entry:${id}"] .moc-jump-flash`)).toBeTruthy();
+    }
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const row = thread.getByText("当前段落").closest<HTMLElement>("[data-index]");
+    if (!row) throw new Error("缺少续接轮");
+    let prefix = 600;
+    root.scrollTop = 1300;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const added = row.querySelector("[data-history-gap]") ? 0 : prefix;
+      if (this === row) return new DOMRect(0, 400 - root.scrollTop, 760, 3000 + added * 2);
+      if (this.hasAttribute("data-history-gap")) return new DOMRect(0, -500, 760, 28);
+      if (this.hasAttribute("data-thread-item") && this.textContent === "当前段落") {
+        return new DOMRect(0, 1280 + added - root.scrollTop, 760, 500);
+      }
+      return new DOMRect();
+    });
+    await act(async () => lifecycle.loadOlder(info.id));
+    expect(thread.getByText("补回段落")).toBeTruthy();
+    expect(root.scrollTop).toBe(1900);
+    prefix = 1100;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(root.scrollTop).toBe(2400);
+    fireEvent.wheel(root, { deltaY: -100 });
+    root.scrollTop = 2300;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(root.scrollTop).toBe(2300);
+  } finally {
+    thread.unmount();
+  }
+});
 it("拖到历史中段只取落点附近的窗口，往返命中缓存且不改写实时尾部", async () => {
   mockHistoryIntersection();
   const session = { ...info, id: "seek-window" };
@@ -1237,7 +1604,8 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
       expect(thread.getByRole("button", { name: "Worked 5s" })).toBeTruthy();
       expect(thread.queryByRole("button", { name: /printf ONE/ })).toBeNull();
       expect(thread.getByText("中途说明")).toBeTruthy();
-      expect(thread.getByRole("button", { name: /printf TWO/ })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Ran printf TWO/, expanded: true })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Bash printf TWO$/ })).toBeTruthy();
     } else {
       expect(thread.queryByText("中途说明")).toBeNull();
       expect(thread.getByText("最终回复")).toBeTruthy();
@@ -1818,6 +2186,60 @@ it("回退对话默认弹二次确认，但最后一条仅遇上游错误的消�
   thread.unmount();
 });
 
+it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允许分叉，运行中与子代理隐藏分叉", async () => {
+  useI18n.setState({ locale: "en" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const forkSpy = vi
+    .spyOn(lifecycle, "forkSession")
+    .mockResolvedValue({ ...info, id: "forked-id", forked_from: info.id });
+
+  // 1) 只读顶层会话：Rewind 隐藏，但用户 Fork & edit 与助手 Fork from here 均可用且免确认。
+  const readOnlyView = createView(info);
+  readOnlyView.readOnly = true;
+  readOnlyView.blocks = [
+    { kind: "user", id: "u1", entryId: "entry-u1", text: "第一问", images: [], atMs: 1 },
+    { kind: "text", id: "t1", entryId: "entry-a1", text: "第一答" },
+    { kind: "footer", id: "f1", entryId: "entry-a1", finishReason: "Stop", atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: readOnlyView } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
+  forkSpy.mockClear();
+  fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-a1" }));
+  thread.unmount();
+
+  // 2) 运行中或子代理会话：隐藏全部消息级分叉按钮。
+  const childInfo: SessionInfo = { ...info, id: "child-1", parent_session_id: info.id };
+  const childView = createView(childInfo);
+  childView.blocks = readOnlyView.blocks;
+  useTranscript.setState({ bySession: { [childInfo.id]: childView } });
+  const childThread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={childInfo.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(childThread.queryByRole("button", { name: "Fork & edit" })).toBeNull();
+  expect(childThread.queryByRole("button", { name: "Fork from here" })).toBeNull();
+  childThread.unmount();
+  forkSpy.mockRestore();
+});
+
 it("空助手回复与历史空条目明确展示错误提示与重试按钮，不静默留白", async () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
@@ -1863,7 +2285,7 @@ it("空助手回复与历史空条目明确展示错误提示与重试按钮，�
   historyThread.unmount();
 });
 
-it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提交，启动失败后可再试", async () => {
+it("点击 Resume 立即显示工作状态，回撤期间不重复提交，启动失败后可再试", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1884,9 +2306,9 @@ it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提
     return { sessions: [] };
   });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
-  fireEvent.click(thread.getByRole("button", { name: "Retry" }));
+  fireEvent.click(thread.getByRole("button", { name: "Resume" }));
   expect(call).toHaveBeenCalledWith("session/retry", { session_id: info.id });
-  expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
   expect(thread.getByText("Working")).toBeTruthy();
   act(() => {
     useTranscript.getState().mutate(info.id, (current) => {
@@ -1909,7 +2331,7 @@ it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提
 });
 
 // 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
-it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历史回放=%s", async (history) => {
+it.each([false, true])("中断原因与恢复入口常显，过程保持折叠，历史回放=%s", async (history) => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -1966,17 +2388,19 @@ it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历�
     expect(thread.queryByText("文件内容")).toBeNull();
     if (label) {
       expect(thread.getByText(label).closest(".opacity-0")).toBeNull();
-      expect(thread.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-      const button = thread.getByRole("button", { name: "Retry" });
+      expect(thread.getAllByRole("button", { name: /^(Resume|Retry)$/ })).toHaveLength(1);
+      const button = thread.getByRole("button", {
+        name: reason === "Cancelled" ? "Resume" : "Retry",
+      });
       expect(button.closest(".opacity-0")).toBeNull();
       fireEvent.click(button);
       expect(retry).toHaveBeenCalledWith(info.id);
       // 只读会话仍能看到原因，但不提供写操作。
       act(() => useTranscript.setState({ bySession: { [info.id]: { ...view, readOnly: true } } }));
       expect(thread.getByText(label)).toBeTruthy();
-      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
     } else {
-      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(thread.queryByRole("button", { name: /^(Resume|Retry)$/ })).toBeNull();
       expect(thread.queryByText("任务在完成前中断")).toBeNull();
     }
     thread.unmount();
@@ -2072,7 +2496,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
     useTranscript.setState({ bySession: { [info.id]: view } });
     const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
     await act(async () => {});
-    const fold = thread.getByRole("button", { name: /^Working/ });
+    const fold = thread.getByRole("button", { name: /^Compacting context/ });
     const divider = thread.getByRole("status");
     expect(fold.parentElement?.parentElement?.contains(divider)).toBe(true);
     expect(thread.getByText("正在压缩上下文…")).toBeTruthy();
@@ -2144,7 +2568,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
   },
 );
 
-it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、压缩明细随工作流展开", async () => {
+it("本地命令 Note 支持结构化视图与折叠，上一轮 Resume 常显、压缩明细随工作流展开", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -2245,8 +2669,8 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
     </TooltipProvider>,
   );
   await act(async () => {});
-  // 独立 Note 不影响前一个回合的 Retry；压缩分隔条随工作流折叠，展开后仍可查看明细。
-  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  // 独立 Note 不影响前一个回合的 Resume；压缩分隔条随工作流折叠，展开后仍可查看明细。
+  expect(thread.getByRole("button", { name: "Resume" })).toBeTruthy();
   expect(thread.queryByText("上下文已压缩")).toBeNull();
   expect(thread.queryByText("上下文已裁剪")).toBeNull();
   fireEvent.click(thread.getByRole("button", { name: /^Worked/ }));
@@ -2271,7 +2695,7 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
   await waitFor(() =>
     expect(thread.getByRole("tooltip").textContent).toBe("shake · 54,000 → 44,000 tokens · 43ms"),
   );
-  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Resume" })).toBeTruthy();
   // `/debuginfo` 结构化表展示工具、成功率与压缩数，且无非零 Denied 时不显示 Denied 列。
   expect(thread.getByText("/debuginfo")).toBeTruthy();
   expect(thread.getByText("edit")).toBeTruthy();
@@ -2349,41 +2773,257 @@ it.each([
 });
 
 function mockThreadResize() {
-  const observers = new Map<Element, ResizeObserverCallback>();
+  // 同一 DOM 元素会被 StickToBottom、TurnRail 等多个 ResizeObserver 同时观察，须按实例保存全部回调。
+  const entries = new Map<
+    Element,
+    Set<{ observer: ResizeObserver; callback: ResizeObserverCallback }>
+  >();
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      callback: ResizeObserverCallback;
+      private readonly targets = new Set<Element>();
+      private readonly record: { observer: ResizeObserver; callback: ResizeObserverCallback };
       constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
+        this.record = { observer: this as unknown as ResizeObserver, callback };
       }
       observe(target: Element) {
-        observers.set(target, this.callback);
+        this.targets.add(target);
+        let set = entries.get(target);
+        if (!set) {
+          set = new Set();
+          entries.set(target, set);
+        }
+        set.add(this.record);
       }
       unobserve(target: Element) {
-        observers.delete(target);
+        this.targets.delete(target);
+        const set = entries.get(target);
+        if (!set) return;
+        set.delete(this.record);
+        if (set.size === 0) entries.delete(target);
       }
-      disconnect() {}
+      disconnect() {
+        for (const target of this.targets) {
+          const set = entries.get(target);
+          if (!set) continue;
+          set.delete(this.record);
+          if (set.size === 0) entries.delete(target);
+        }
+        this.targets.clear();
+      }
     },
   );
-  return observers;
+  return {
+    has(target: Element) {
+      return (entries.get(target)?.size ?? 0) > 0;
+    },
+    notify(target: Element, list: ResizeObserverEntry[]) {
+      const set = entries.get(target);
+      if (!set) return;
+      for (const { observer, callback } of [...set]) {
+        callback(list, observer);
+      }
+    },
+  };
 }
 
-it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
+it("容器改宽后保留长回复的实测高度，图表撑高时下一轮继续下移", () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const observers = mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "第一轮", images: [], atMs: 1 },
+    { kind: "text", id: "a1", text: "长回复" },
+    { kind: "user", id: "u2", text: "第二轮", images: [], atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const scroller = thread.container.querySelector('[role="log"] > .overflow-auto');
+    const first = thread.getByText("第一轮").closest<HTMLElement>("[data-index]");
+    const next = thread.getByText("第二轮").closest<HTMLElement>("[data-index]");
+    if (!scroller || !first || !next) throw new Error("缺少滚动容器或虚拟行");
+    const resize = (target: Element, width: number, height: number) =>
+      act(() => {
+        observers.notify(target, [
+          {
+            target,
+            contentRect: { width, height },
+            borderBoxSize: [{ inlineSize: width, blockSize: height }],
+          } as unknown as ResizeObserverEntry,
+        ]);
+      });
+    const stack = first.parentElement;
+    expect(next.previousElementSibling).toBe(first);
+    expect(stack?.classList.contains("flex-col")).toBe(true);
+    expect(stack?.style.gap).toBe("32px");
+    expect(first.classList.contains("absolute")).toBe(false);
+    expect(next.classList.contains("absolute")).toBe(false);
+
+    // 侧栏收起后容器变宽，但正文仍在最大列宽，浏览器不会再次通知行高。
+    resize(first, 768, 1200);
+    resize(next, 768, 300);
+    const expectHeight = (firstHeight: number) =>
+      expect(stack?.parentElement?.style.height).toBe(`${32 + firstHeight + 32 + 300 + 64}px`);
+    expectHeight(1200);
+    resize(scroller, 1280, 640);
+    act(() => vi.advanceTimersToNextFrame());
+    expectHeight(1200);
+    resize(first, 768, 1800);
+    expectHeight(1800);
+  } finally {
+    thread.unmount();
+  }
+});
+
+function renderLiveThread(running = true) {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const observers = mockThreadResize();
   const view = createView(info);
-  view.running = true;
+  view.running = running;
   view.blocks = [{ kind: "user", id: "u", text: "长任务", images: [], atMs: 1 }];
   useTranscript.setState({ bySession: { [info.id]: view } });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  const content = scroller?.firstElementChild;
+  if (!scroller || !content || !observers.has(content)) {
+    throw new Error("缺少滚动容器或内容高度观察器");
+  }
+  return { thread, scroller, content, observers, hidden, focused };
+}
+
+it("上翻时主动发送立即回到最新并跟随回复，再次上翻后不受回执和自动提示影响", async () => {
+  const { thread, scroller, content, observers } = renderLiveThread(false);
+  const response = Promise.withResolvers<unknown>();
+  vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "session/prompt") return response.promise;
+    if (method === "session/history")
+      return { type: "page", page: { entries: [], has_more: false } };
+    return { sessions: [] };
+  });
   try {
-    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
-    const content = scroller?.firstElementChild;
-    const resize = content && observers.get(content);
-    if (!scroller || !resize) throw new Error("缺少滚动容器或内容高度观察器");
+    let height = 2600;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => height },
+    });
+    const measure = () =>
+      act(() => observers.notify(content, [{ contentRect: { height } } as ResizeObserverEntry]));
+    const readHistory = () => {
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      fireEvent.scroll(scroller, { target: { scrollTop: 350 } });
+    };
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    fireEvent.scroll(scroller);
+    readHistory();
+    await act(async () => {
+      void actions.sendPrompt(info.id, [{ type: "text", text: "新消息" }]);
+    });
+    expect(thread.getByText("新消息")).toBeTruthy();
+    expect(scroller.scrollTop).toBe(2000);
+
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    height += 500;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2500);
+
+    readHistory();
+    await act(async () => response.resolve({}));
+    await act(() =>
+      actions.sendPrompt(info.id, [{ type: "text", text: "自动执行计划" }], { automatic: true }),
+    );
+    height += 500;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(350);
+  } finally {
+    response.resolve({});
+    thread.unmount();
+  }
+});
+
+it("作答收起提问托盘后继续跟随工作流，输入区变高时也保持贴底", async () => {
+  const { thread, scroller, content, observers } = renderLiveThread();
+  try {
+    let viewport = 360;
+    let height = 2600;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => viewport },
+      scrollHeight: { get: () => height },
+    });
+    const resize = (target: Element, size: number) =>
+      act(() => {
+        observers.notify(target, [
+          {
+            target,
+            contentRect: { height: size },
+            borderBoxSize: [{ inlineSize: 768, blockSize: size }],
+          } as unknown as ResizeObserverEntry,
+        ]);
+      });
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2240);
+    fireEvent.scroll(scroller);
+
+    // 作答后视口变高，浏览器把 scrollTop 夹到新底部，正文稍后才追加工具结果。
+    viewport = 600;
+    scroller.scrollTop = height - viewport;
+    fireEvent.scroll(scroller);
+    resize(scroller, viewport);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    height += 300;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 只有输入区或待发队列变高，正文不变，也要露出最后一行。
+    viewport = 450;
+    resize(scroller, viewport);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 工作段折叠时 scroll 也可能晚于尺寸通知到达，仍处于底部就不应脱离跟随。
+    fireEvent.scroll(scroller);
+    height -= 300;
+    scroller.scrollTop = height - viewport;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    fireEvent.scroll(scroller);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 上翻后即使视口变高到距底部只剩 30px，也不能抢走阅读位置。
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    fireEvent.scroll(scroller, { target: { scrollTop: 2170 } });
+    viewport = 600;
+    resize(scroller, viewport);
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2170);
+
+    // 用户滚回底部与下一段内容到达在同一帧。
+    fireEvent.scroll(scroller, { target: { scrollTop: height - viewport } });
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+  } finally {
+    thread.unmount();
+  }
+});
+
+it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
+  const { thread, scroller, content, observers, hidden, focused } = renderLiveThread();
+  try {
     let height = 2600;
     Object.defineProperties(scroller, {
       clientHeight: { value: 600 },
@@ -2392,7 +3032,7 @@ it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读�
     scroller.style.overflow = "auto";
     const measure = () =>
       act(() => {
-        resize([{ contentRect: { height } } as ResizeObserverEntry], {} as ResizeObserver);
+        observers.notify(content, [{ contentRect: { height } } as ResizeObserverEntry]);
       });
     measure();
     await act(() => vi.advanceTimersByTimeAsync(600));
@@ -2706,7 +3346,7 @@ it.each([
   [false, 0],
 ] as const)("向上滚动补偿行高变化并保留跨页续接轮，后续页=%s，偏移=%s", async (hasMore, offset) => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-  const rowCallbacks = mockThreadResize();
+  const rowObservers = mockThreadResize();
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -2786,18 +3426,14 @@ it.each([
     expect(row1Before).not.toBeNull();
     if (!row1Before) throw new Error("missing row 1");
     rowHeights.set("0", 1050);
-    const cb1 = rowCallbacks.get(row1Before);
-    expect(cb1).toBeDefined();
+    expect(rowObservers.has(row1Before)).toBe(true);
     await act(async () => {
-      cb1?.(
-        [
-          {
-            target: row1Before,
-            borderBoxSize: [{ blockSize: 1050, inlineSize: 700 }],
-          } as unknown as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1050, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
     });
     expect(scrollToCalls.at(-1)).toBe(1750);
 
@@ -2823,22 +3459,47 @@ it.each([
     act(() => vi.advanceTimersToNextFrame());
     rowHeights.set("0", 1160);
     await act(async () => {
-      cb1?.(
-        [
-          {
-            target: row1Before,
-            borderBoxSize: [{ blockSize: 1160, inlineSize: 700 }],
-          } as unknown as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1160, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
     });
     expect(scrollToCalls.at(-1)).toBe(offset + 110);
 
+    // 嵌套活动窗口下一帧才完成测量，不能只补偿第一次高度变化。
+    fireEvent.scroll(scroller);
+    act(() => vi.advanceTimersToNextFrame());
+    rowHeights.set("0", 1660);
+    await act(async () => {
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1660, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
+    });
+    expect(currentScrollTop).toBe(offset + 610);
+
+    // 主动滚动后新的流式内容向下生长，不再跟随上一次前插。
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    currentScrollTop -= 120;
+    fireEvent.scroll(scroller);
+    rowHeights.set("0", 1760);
+    await act(async () => {
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1760, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
+    });
+    expect(currentScrollTop).toBe(offset + 490);
     thread.unmount();
     const saved = getThreadScroll(splitInfo.id, false);
     expect(saved?.anchorKey).toBe("turn:older-u0");
-    expect(saved?.measurements.find((item) => item.key === "turn:older-u0")?.size).toBe(1160);
+    expect(saved?.measurements.find((item) => item.key === "turn:older-u0")?.size).toBe(1760);
   } finally {
     thread.unmount();
     if (origOffsetHeight) {
@@ -2907,8 +3568,10 @@ it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，�
       });
     }
     const originalRow = thread.getByText("提问 0").closest<HTMLElement>("[data-index]");
-    if (!originalRow) throw new Error("缺少正文行");
-    const before = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    const stack = originalRow?.parentElement;
+    if (!stack || !originalRow) throw new Error("缺少正文行");
+    expect(stack.firstElementChild).toBe(originalRow);
+    const before = Number.parseFloat(stack.style.top) - scroller.scrollTop;
     await act(async () => {
       useTranscript.getState().mutate(pageInfo.id, (draft) => {
         draft.hasMore = hasMore;
@@ -2919,7 +3582,15 @@ it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，�
         ];
       });
     });
-    const after = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    // jsdom 不计算 flex 偏移，按新前插行的实测高度和轮间距还原原正文的位置。
+    const olderRow = thread.getByText("旧提问").closest<HTMLElement>("[data-index]");
+    if (!olderRow) throw new Error("缺少前插行");
+    expect(originalRow.previousElementSibling).toBe(olderRow);
+    const after =
+      Number.parseFloat(stack.style.top) +
+      olderRow.offsetHeight +
+      Number.parseFloat(stack.style.gap) -
+      scroller.scrollTop;
     expect(after).toBe(before);
     if (hasMore) expect(scroller.scrollTop).toBeGreaterThan(200);
   } finally {
@@ -3074,8 +3745,10 @@ it("历史终态错误在恢复运行或重连后不再滞留底部，工作流�
   );
   try {
     await act(async () => {});
-    expect(thread.getByRole("button", { name: /^Working/ })).toBeTruthy();
-    expect(thread.getByRole("button", { name: /Read segment-0000\.md/ })).toBeTruthy();
+    expect(
+      thread.getByRole("button", { name: /^Read segment-0000\.md/, expanded: true }),
+    ).toBeTruthy();
+    expect(thread.getByRole("button", { name: "Read segment-0000.md" })).toBeTruthy();
     expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
 
     // 2. 运行中插入一条非致命告警并继续跑后续工具：告警留在 Working 内原位、位于后续工具之前，不卡在底部。

@@ -68,7 +68,7 @@ afterEach(() => {
     orderByCwd: {},
     unread: {},
     todos: {},
-    dismissedOutcomes: {},
+    dismissedAlerts: {},
     workspaceOrder: [],
     recentWorkspaces: [],
   });
@@ -149,7 +149,7 @@ it("失败提醒在前台查看后消失，同一终态不重现，新失败仍�
   act(() => document.dispatchEvent(new Event("visibilitychange")));
   expect(document.title).toBe("部署任务 — moc");
   expect(link.getAttribute("href")).toBe("/favicon.svg");
-  expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toContain("op-1");
+  expect(useSessionMeta.getState().dismissedAlerts[alertSession.id]?.outcome).toContain("op-1");
   expect(useSessions.getState().statuses[alertSession.id]?.last_outcome).toEqual(
     failure.last_outcome,
   );
@@ -172,6 +172,115 @@ it("失败提醒在前台查看后消失，同一终态不重现，新失败仍�
   expect(errorBadge()).toBeTruthy();
   act(() => useTabs.setState({ active: alertSession.id }));
   expect(document.title).toBe("部署任务 — moc");
+});
+
+it("仅手动 Todo 与实时阻塞等待（权限/浏览器/Ask）保留持久提醒，蜂群暂停/中断/计划/取消已读即消", () => {
+  const link = document.createElement("link");
+  link.rel = "icon";
+  link.href = "/favicon.svg";
+  document.head.appendChild(link);
+  useSessions.setState({ list: [alertSession] });
+  useTabs.setState({ open: [alertSession.id, "other"], active: "other" });
+  const { container } = render(
+    <TooltipProvider>
+      <SyncHarness />
+      <AppRail hasSidebar />
+    </TooltipProvider>,
+  );
+  const applyStatus = useSessions.getState().applyStatus;
+
+  // 1. 蜂群暂停与中断 + 待审计划 + 已取消叠加：后台时亮提醒，切到前台查看后一次性全部消隐
+  act(() =>
+    applyStatus({
+      session_id: alertSession.id,
+      version: 1,
+      state: "idle",
+      pending_plans: 1,
+      waiting_kind: "plan",
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+      },
+      last_outcome: { operation_id: "op-c", phase: "cancelled", finish_reason: "Cancelled" },
+    }),
+  );
+  expect(document.title).toBe("[Action · 1] moc");
+  expect(container.querySelector('[data-rail-badge="waiting"]')).toBeTruthy();
+
+  act(() => useTabs.setState({ active: alertSession.id }));
+  expect(document.title).toBe("部署任务 — moc");
+  expect(link.getAttribute("href")).toBe("/favicon.svg");
+  expect(container.querySelector("[data-rail-badge]")).toBeNull();
+
+  // 切走后保持普通会话，不重现已读过的暂停/计划/取消提醒
+  act(() => useTabs.setState({ active: "other" }));
+  expect(document.title).toBe("moc");
+  expect(container.querySelector("[data-rail-badge]")).toBeNull();
+
+  // 蜂群恢复运行后再重新暂停：因为已清理旧蜂群消隐记录，会再次提醒
+  act(() =>
+    applyStatus({
+      session_id: alertSession.id,
+      version: 2,
+      state: "idle",
+      pending_plans: 1,
+      swarm: {
+        phase: "running",
+        paused: false,
+        pulse: { members: 4, working: 2, queued: 0, interrupted: 0 },
+      },
+    }),
+  );
+  act(() =>
+    applyStatus({
+      session_id: alertSession.id,
+      version: 3,
+      state: "idle",
+      pending_plans: 1,
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 4, working: 0, queued: 0, interrupted: 0 },
+      },
+    }),
+  );
+  expect(container.querySelector('[data-rail-badge="warning"]')).toBeTruthy();
+  act(() => useTabs.setState({ active: alertSession.id }));
+  expect(container.querySelector("[data-rail-badge]")).toBeNull();
+
+  // 2. 实时阻塞等待（Ask / 浏览器 / 权限）访问后依然持久保留提醒
+  for (const [idx, kind] of (["ask", "browser", "permission"] as const).entries()) {
+    act(() => useTabs.setState({ active: "other" }));
+    act(() =>
+      applyStatus({
+        session_id: alertSession.id,
+        version: 10 + idx,
+        state: "waiting_interaction",
+        waiting_kind: kind,
+        pending_interactions: kind === "browser" ? 0 : 1,
+        browser_waiting: kind === "browser",
+      }),
+    );
+    act(() => useTabs.setState({ active: alertSession.id }));
+    expect(document.title).toBe("[Action · 1] 部署任务 — moc");
+    expect(link.getAttribute("href")).toContain("%23d97706");
+  }
+
+  // 3. 手动标记 Todo 在前台查看后依然持久保留
+  act(() =>
+    applyStatus({
+      session_id: alertSession.id,
+      version: 20,
+      state: "idle",
+    }),
+  );
+  act(() => useSessionMeta.getState().markTodo(alertSession.id));
+  expect(link.getAttribute("href")).toContain("%233b6ff5");
+  act(() => useTabs.setState({ active: "other" }));
+  act(() => useTabs.setState({ active: alertSession.id }));
+  expect(useSessionMeta.getState().todos[alertSession.id]).toBe(true);
+  expect(link.getAttribute("href")).toContain("%233b6ff5");
 });
 
 it("后台会话进入等待或失败状态时发送去重桌面通知，点击可打开目标会话", () => {

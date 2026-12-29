@@ -13,6 +13,7 @@ import {
   Prec,
   StateEffect,
   StateField,
+  Transaction,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -40,6 +41,8 @@ export type ComposerEditorHandle = {
 
 type Props = {
   value: string;
+  /** 正在翻阅的历史是临时预览，清空或切换范围时不能将其存进撤销栈。 */
+  historyPreview?: boolean;
   /** 升序、互不重叠，坐标对应 `value`。 */
   chips: EditorChip[];
   placeholder: string;
@@ -176,6 +179,35 @@ const ghostHintField = StateField.define<DecorationSet>({
 /** 外部同步写入的标记：不回调 onChange，避免与受控 value 互相触发。 */
 const external = Annotation.define<boolean>();
 
+/** 单行直接翻阅；多行须到文首/文末，软换行也要先让编辑器在行间移动。 */
+export function handleInputHistory(
+  event: KeyboardEvent,
+  view: EditorView,
+  browse: (direction: "up" | "down", caret: number) => { text: string; caret: number } | undefined,
+): boolean {
+  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const { doc, selection } = view.state;
+  if (selection.ranges.length !== 1 || !selection.main.empty) return false;
+  const down = event.key === "ArrowDown";
+  const boundary = down ? doc.length : 0;
+  const { head } = selection.main;
+  if (head !== boundary) {
+    if (doc.lines > 1 || view.moveToLineBoundary(selection.main, down, true).head !== boundary) {
+      return false;
+    }
+  }
+  const next = browse(down ? "down" : "up", head);
+  if (!next) return false;
+  // 文本与选区同一事务落定，连续按键不依赖下一帧；翻阅本身不进撤销栈。
+  view.dispatch({
+    changes: { from: 0, to: doc.length, insert: next.text },
+    selection: { anchor: next.caret },
+    scrollIntoView: true,
+    annotations: [external.of(true), Transaction.addToHistory.of(false)],
+  });
+  return true;
+}
+
 const placeholderConf = new Compartment();
 const attributesConf = new Compartment();
 const sizeConf = new Compartment();
@@ -228,6 +260,7 @@ function placeholderContent(text: string): Extension {
 
 export function ComposerEditor({
   value,
+  historyPreview = false,
   chips,
   placeholder,
   ghostHint,
@@ -246,6 +279,7 @@ export function ComposerEditor({
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const wasPreview = useRef(false);
   const handlers = useRef({ onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy });
   handlers.current = { onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy };
   const [slots, setSlots] = useState<ReadonlyMap<HTMLElement, EditorChip>>(new Map());
@@ -332,6 +366,8 @@ export function ComposerEditor({
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    const addToHistory = !wasPreview.current && !historyPreview;
+    wasPreview.current = historyPreview;
     const current = view.state.doc.toString();
     const decorations = Decoration.set(
       chips
@@ -372,10 +408,10 @@ export function ComposerEditor({
         to: current.length - end,
         insert: value.slice(start, value.length - end),
       },
-      annotations: external.of(true),
+      annotations: [external.of(true), Transaction.addToHistory.of(addToHistory)],
       effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)],
     });
-  }, [value, chips, ghostHint]);
+  }, [value, chips, ghostHint, historyPreview]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

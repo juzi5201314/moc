@@ -110,7 +110,7 @@ impl SavedFile {
         }
     }
 
-    /// 同一路径沿用脚本首次触碰前的快照，只追加转发读取的页面。
+    /// 同一路径复用脚本首次触碰前的快照，只追加转发读取的页面。
     pub(super) fn merge_reads(&mut self, child: Self) {
         self.display = self.display.take().or(child.display);
         self.pages.extend(child.pages);

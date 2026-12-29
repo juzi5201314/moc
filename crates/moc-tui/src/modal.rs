@@ -88,8 +88,13 @@ impl ModelEntry {
     }
 }
 
-/// 模型未声明可选等级时前端使用的集合，与 core 的默认 `thinking_levels` 一致。
-pub const DEFAULT_LEVELS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+/// 目录未提供等级时，使用与内核相同的默认集合。
+pub fn default_levels() -> Vec<String> {
+    moc_shared::ThinkingLevel::DEFAULTS
+        .iter()
+        .map(|level| level.as_str().to_owned())
+        .collect()
+}
 
 mod models;
 pub use models::default_level;
@@ -112,7 +117,7 @@ pub use sessions::short_session_id;
 pub struct LevelState {
     pub manual: Option<String>,
     pub remembered: std::collections::HashMap<String, String>,
-    /// 为真时未显式选择思考等级默认落到 `off`（如标题生成角色），不自动附带最高等级。
+    /// 标题角色未显式指定等级时优先关闭思考。
     pub prefer_off: bool,
 }
 
@@ -128,32 +133,34 @@ impl LevelState {
         self.manual = after.and_then(|entry| self.remembered.get(&entry.selector).cloned());
     }
 
-    /// 当前生效的等级：手动值仍在候选内就用它；否则 `prefer_off` 取 `off`，其余取最高等级。
+    /// 手动等级优先；标题角色可选 off 时使用 off，否则使用模型默认等级。
     pub fn resolve(&self, levels: &[String]) -> Option<String> {
         if let Some(manual) = self.manual.as_ref()
             && levels.contains(manual)
         {
             return Some(manual.clone());
         }
-        if self.prefer_off {
-            return levels.iter().find(|level| level.as_str() == "off").cloned();
+        if self.prefer_off
+            && let Some(off) = levels.iter().find(|level| level.as_str() == "off")
+        {
+            return Some(off.clone());
         }
         default_level(levels)
     }
 
-    /// 选中 `entry` 时最终写回的 selector；`prefer_off` 且落到 `off` 时写裸 ID（省略 `:off`）。
+    /// 标题角色未手动选等级时写裸 ID，由内核按模型能力选择。
     pub fn resolved_selector(&self, entry: &ModelEntry) -> String {
-        let level = self.resolve(&entry.levels);
-        if self.prefer_off && level.as_deref() == Some("off") {
+        if self.prefer_off && self.manual.is_none() {
             return entry.selector.clone();
         }
-        entry.selector_with(level.as_deref())
+        entry.selector_with(self.resolve(&entry.levels).as_deref())
     }
 }
 
-/// 计划审阅窗口的标签页：改动 / 计划 / 源码。
+/// 计划审阅窗口的标签页：改动 / 计划 / 源码 / 审查。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlanTab {
+    Review,
     /// 与上一版的差异（无上一版时不可用）。
     Diff,
     /// 渲染后的计划正文；块级段落可直接点选批注。
@@ -259,6 +266,16 @@ pub struct PlanReviewState {
     pub next_annotation_id: u64,
     /// 当前标签页。
     pub tab: PlanTab,
+    pub audits: Vec<moc_protocol::PlanReview>,
+    pub review_focus: Option<String>,
+    pub supplement: Option<moc_protocol::PlanReviewSupplement>,
+    pub risk_confirm: Option<(PlanControl, moc_protocol::PlanReviewAction)>,
+    pub review_model: Option<String>,
+    pub review_history: bool,
+    pub review_index: usize,
+    pub review_busy: bool,
+    pub audit_request: u64,
+    pub diff_pair: Option<(String, String)>,
     /// 源码视图光标（0-based 行下标）；计划标签的块选择也落在它上面。
     pub cursor: usize,
     /// 选区锚点；`Some` 时选区为 `anchor..=cursor`。
@@ -294,6 +311,7 @@ pub struct PlanReviewState {
 }
 
 mod plan;
+pub(crate) use plan::review_label;
 
 impl PlanReviewState {}
 
@@ -311,11 +329,17 @@ pub enum ModelTarget {
     /// 仅写入本群名单，不改变主会话或最近模型。
     Swarm,
     /// `model://` 输入补全：只读继承记忆与排序，选中后把 `model://<selector> ` 插回输入框。
-    ModelUri { replace_range: Range<usize> },
+    ModelUri {
+        replace_range: Range<usize>,
+    },
     /// `/compact` 压缩模型选择：只读继承记忆与排序，选中后把 `<selector>` 填入参数槽，不改会话模型与记忆。
-    CompactModel { replace_range: Range<usize> },
+    CompactModel {
+        replace_range: Range<usize>,
+    },
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
+    /// 仅覆盖即将启动的一次独立审查。
+    PlanReview,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。
     Config {
         path: Vec<String>,
@@ -714,7 +738,9 @@ pub enum Modal {
         target: ModelTarget,
     },
     /// 消息回退选择器。
-    Rewind { state: RewindState },
+    Rewind {
+        state: RewindState,
+    },
     /// 会话恢复（`session/list` + `session/load`）。
     Sessions {
         sessions: Vec<SessionInfo>,
@@ -724,9 +750,13 @@ pub enum Modal {
         picker: PickerState,
     },
     /// 计划审批（`session/plan_approve`）。装箱收窄 Modal：PlanReviewState 近 600 字节。
-    Plan { state: Box<PlanReviewState> },
+    Plan {
+        state: Box<PlanReviewState>,
+    },
     /// 快捷键帮助；`scroll` 是正文滚动偏移（渲染时按可见行数收紧）。
-    Help { scroll: usize },
+    Help {
+        scroll: usize,
+    },
     /// 当前会话实际发送的工具定义；请求序号用于丢弃关闭后的迟到结果。
     Tools {
         request: u64,
@@ -735,7 +765,9 @@ pub enum Modal {
         scroll: usize,
     },
     /// 上下文总览与逐层来源阅读。装箱收窄 Modal：ContextContentState 逾 700 字节。
-    ContextContent { state: Box<ContextContentState> },
+    ContextContent {
+        state: Box<ContextContentState>,
+    },
     /// 切换模型需要压缩上下文时的确认卡片。
     SwitchModel {
         /// 发起切换的会话；卡片期间该会话视为忙，队列不派发。
@@ -930,8 +962,7 @@ impl Modal {
                 detail.list_scroll.reveal_selection = true;
                 detail.pointer = None;
             }
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. } => {
+            Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. } => {
                 picker.move_selection(delta, count, 8);
             }
         }

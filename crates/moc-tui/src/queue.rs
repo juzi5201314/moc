@@ -1,8 +1,9 @@
 //! Enter 补充当前提示（待发送区，安全边界注入），Ctrl+Enter 排队；`queue_on_enter` 互换两者。
 //!
-//! 补充消息只有 core 发来 `SteeringApplied` 后才移入转写；队列消息在真正发出
-//! `session/prompt` / `session/bash` 时才移出待发送区。`interrupt` 仍是用户
-//! 显式选择的“立即停止再提问”例外。
+//! 独立提示由 Core 领取。本地仅展示队列快照与未确认的输入，不因空闲、关弹窗而补发。
+mod client;
+pub use client::{Reply, View, apply, attached, changed};
+use moc_protocol::{QueueAction, QueuePrompt};
 
 use crate::{
     app::{App, Focus},
@@ -35,12 +36,10 @@ pub enum WithdrawAction {
 /// 已提交给 core、但还没在安全边界写入会话的补充消息。
 pub struct PendingSteer {
     pub id: u64,
+    pub target: String,
     pub draft: PromptState,
     /// 待发送区与转写的展示文本（保留 `[image#N]` 占位供高亮）。
     pub display_text: String,
-    /// core `message.text()` 的同口径文本：`SteeringApplied` 先于 RPC 回执
-    /// 到达时按它认领先到的那条待发送项（图片不占文本）。
-    pub echo_text: String,
     /// `session/steer` 接受后由 core 分配的 ID；发送途中撤回时仍为 `None`。
     pub core_id: Option<u64>,
     /// `Some` 表示用户已请求撤回，等待 core 回执；该项暂时不渲染。
@@ -53,7 +52,7 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
         app.set_notice(t!("tui.queue.skills_busy"));
         return;
     }
-    if crate::btw::submit(app, connection) {
+    if !app.prompt.independent && crate::btw::submit(app, connection) {
         return;
     }
     if app.prompt.is_empty() {
@@ -71,12 +70,38 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
     let Some(session) = app.require_session() else {
         return;
     };
-    let (draft, history) = app.prompt.take_submitted_draft();
+    // 主槽尚未同步时保留输入，不能把模型切换或压缩结束当作派发授权。
+    if busy(app, &session) {
+        if !connection.session_queue {
+            app.set_notice(t!("tui.queue.unsupported"));
+            return;
+        }
+        let Some(view) = app
+            .queue_views
+            .get(&session)
+            .filter(|v| v.operation.is_some())
+        else {
+            app.set_notice(t!("tui.queue.unsynced"));
+            return;
+        };
+        if view.saving {
+            app.set_notice(t!("tui.queue.saving"));
+            return;
+        }
+    }
+    // 排队中的临时命令正文既不进入持久队列，也不写输入历史。
+    let (draft, history) =
+        if app.prompt.independent || (app.prompt.is_bash_command() && busy(app, &session)) {
+            (app.prompt.take_draft(), None)
+        } else {
+            app.prompt.take_submitted_draft()
+        };
     if let Some(text) = history {
         app.record_input_history(&text);
     }
     let queued = alternate != app.preferences.queue_on_enter;
-    enqueue(app, connection, session, draft, queued, None);
+    let mode = draft.mode;
+    enqueue(app, connection, session, draft, queued, mode);
     if let Some(stash) = app.prompt_stash.take() {
         app.prompt.restore_draft(stash);
         crate::refs::request_inspection(app, connection);
@@ -99,54 +124,121 @@ pub fn submit_with_mode(
     enqueue(app, connection, session, draft, true, Some(mode));
 }
 
-/// 把草稿投递到 `session` 的待发送区（补充、排队或直接派发）。
+fn busy(app: &App, session: &str) -> bool {
+    app.prompt_running
+        || app.inflight_prompts.contains(session)
+        || app.inflight_session_ops.contains(session)
+        || app
+            .queue_views
+            .get(session)
+            .is_some_and(|v| v.operation.is_some())
+}
+
+pub fn rejected_steer(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    session: String,
+    target_operation_id: String,
+    draft: PromptState,
+) {
+    let prompt = QueuePrompt {
+        input: draft.preview_parts(),
+        mode: None,
+    };
+    client::write(
+        app,
+        connection,
+        session,
+        QueueAction::Enqueue {
+            target_operation_id,
+            prompt,
+        },
+        false,
+    );
+}
 fn enqueue(
     app: &mut App,
     connection: &EmbeddedConnection,
     session: String,
-    draft: PromptState,
+    mut draft: PromptState,
     queued: bool,
     mode: Option<PromptMode>,
 ) {
+    draft.mode = mode;
+    if mode.is_some() {
+        draft.independent = true;
+    }
     app.next_queue_id += 1;
     let prompt = QueuedPrompt {
         id: app.next_queue_id,
         draft,
         mode,
     };
-    // 手动命令始终独立执行，绝不经 steering 注入正在运行的 agent。
-    let manual = mode.is_none() && prompt.draft.is_bash_command();
-    let busy = app.prompt_running || app.inflight_prompts.contains(&session);
-    if queued || !busy || manual {
-        app.queues
-            .entry(session.clone())
-            .or_default()
-            .push_back(prompt);
-        dispatch(app, connection);
-        sync_continuation_hold(app, connection, &session);
-    } else if app.preferences.active_submit == ActiveSubmit::Interrupt {
-        app.interrupt_pending.insert(session.clone());
-        app.queues
-            .entry(session.clone())
-            .or_default()
-            .push_front(prompt);
-        sync_continuation_hold(app, connection, &session);
-        app.cancel_requested = true;
-        crate::event::cancel_prompt(&connection.client, app);
+    if !busy(app, &session) {
+        send_direct(app, connection, session, prompt);
+        return;
+    }
+    let Some(target_operation_id) = app
+        .queue_views
+        .get(&session)
+        .and_then(|v| v.operation.clone())
+    else {
+        restore_or_requeue(app, connection, &session, prompt);
+        app.set_notice(t!("tui.queue.unsynced"));
+        return;
+    };
+    let manual = prompt.draft.is_bash_command();
+    if manual
+        || queued
+        || prompt.draft.independent
+        || app.preferences.active_submit == ActiveSubmit::Interrupt
+    {
+        let action = if manual {
+            let Some(command) = BashCommand::parse(&prompt.draft.expanded_text()) else {
+                restore_or_requeue(app, connection, &session, prompt);
+                return;
+            };
+            QueueAction::Shell {
+                target_operation_id,
+                command,
+            }
+        } else {
+            let input = QueuePrompt {
+                input: prompt.draft.preview_parts(),
+                mode,
+            };
+            if !queued && app.preferences.active_submit == ActiveSubmit::Interrupt {
+                QueueAction::Interrupt {
+                    target_operation_id,
+                    prompt: input,
+                }
+            } else {
+                QueueAction::Enqueue {
+                    target_operation_id,
+                    prompt: input,
+                }
+            }
+        };
+        client::submit(
+            app,
+            connection,
+            session,
+            action,
+            false,
+            prompt.draft.recovery,
+        );
     } else {
-        debug_assert!(prompt.mode.is_none(), "临时模式必须走独立队列");
         let parts = prompt.draft.preview_parts();
         let display_text = prompt.draft.expanded_text();
-        let echo_text = parts_echo(&parts);
         let prompt_id = prompt.id;
         app.steers
             .entry(session.clone())
             .or_default()
             .push_back(PendingSteer {
                 id: prompt_id,
+                target: target_operation_id.clone(),
                 draft: prompt.draft,
                 display_text,
-                echo_text,
                 core_id: None,
                 withdrawal: None,
             });
@@ -154,48 +246,18 @@ fn enqueue(
             &connection.client,
             session,
             prompt_id,
+            target_operation_id,
             parts,
             app.events.clone(),
         );
     }
 }
 
-/// 同步当前连接对该会话的 `session/continuation_hold` 让位状态：
-/// 只要本地队列仍有未发项、或刚从队列发出的项仍在飞，就让 Goal 轮间让位，
-/// 待该项返回且队列彻底清空后再释放，彻底消除 `session/prompt` 与释放 RPC 的乱序竞态。
-pub fn sync_continuation_hold(app: &mut App, connection: &EmbeddedConnection, session_id: &str) {
-    let should_hold = app
-        .queues
-        .get(session_id)
-        .is_some_and(|queue| !queue.is_empty())
-        || app.inflight_queued.contains(session_id);
-    let currently_held = app.continuation_held.contains(session_id);
-    if should_hold == currently_held {
-        return;
-    }
-    if should_hold {
-        app.continuation_held.insert(session_id.to_owned());
-    } else {
-        app.continuation_held.remove(session_id);
-    }
-    let client = connection.client.clone();
-    let sid = session_id.to_owned();
-    moc_shared::task::spawn(async move {
-        let _ = client
-            .call::<moc_protocol::SessionContinuationHold>(
-                moc_protocol::SessionContinuationHoldParams {
-                    session_id: sid,
-                    held: should_hold,
-                },
-            )
-            .await;
-    });
-}
-
 fn spawn_steer(
     client: &ClientHandle,
     session: String,
     prompt_id: u64,
+    target_operation_id: String,
     input: Vec<InputPart>,
     events: UnboundedSender<AppEvent>,
 ) {
@@ -204,6 +266,7 @@ fn spawn_steer(
         let result = client
             .call::<SessionSteer>(SteerParams {
                 session_id: session.clone(),
+                target_operation_id,
                 input,
             })
             .await
@@ -227,10 +290,19 @@ pub fn request_unsteer(
 ) {
     let client = connection.client.clone();
     let events = app.events.clone();
+    let Some(target_operation_id) = app
+        .steers
+        .get(&session)
+        .and_then(|items| items.iter().find(|p| p.id == prompt_id))
+        .map(|p| p.target.clone())
+    else {
+        return;
+    };
     moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionUnsteer>(UnsteerParams {
                 session_id: session.clone(),
+                target_operation_id,
                 id: core_id,
             })
             .await
@@ -245,37 +317,17 @@ pub fn request_unsteer(
     });
 }
 
-pub fn dispatch(app: &mut App, connection: &EmbeddedConnection) {
-    let Some(session) = app.session.as_ref().map(|session| session.id.clone()) else {
-        return;
-    };
-    let steers_pending = app
-        .steers
-        .get(&session)
-        .is_some_and(|entries| !entries.is_empty());
-    if app.prompt_running
-        || app.inflight_prompts.contains(&session)
-        || app.inflight_session_ops.contains(&session)
-        || steers_pending
-        || app.modal.is_some()
-        || app.settings.is_some()
-    {
-        return;
-    }
-    let Some(mut prompt) = app
-        .queues
-        .get_mut(&session)
-        .and_then(|queue| queue.pop_front())
-    else {
-        sync_continuation_hold(app, connection, &session);
-        return;
-    };
+fn send_direct(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    session: String,
+    mut prompt: QueuedPrompt,
+) {
+    let manual = prompt.draft.is_bash_command();
     // 展示文本要在拆块之前取：保留 `[image#N]` 占位供转写高亮。
     let display_text = prompt.draft.expanded_text();
     let parts = prompt.draft.build_input_parts();
-    let command = if prompt.mode.is_none()
-        && let [InputPart::Text { text }] = parts.as_slice()
-    {
+    let command = if manual && let [InputPart::Text { text }] = parts.as_slice() {
         BashCommand::parse(text)
     } else {
         None
@@ -284,12 +336,15 @@ pub fn dispatch(app: &mut App, connection: &EmbeddedConnection) {
         app.push_user(display_text);
     }
     app.inflight_prompts.insert(session.clone());
-    if app.continuation_held.contains(&session) {
-        app.inflight_queued.insert(session.clone());
-    }
     app.prompt_running = true;
     // 当前提示实际生效的模式：覆盖值仅在提示内展示，不改写会话状态。
     app.transient_mode = prompt.mode;
+    if let Some(path) = prompt.draft.recovery {
+        app.queue_views
+            .entry(session.clone())
+            .or_default()
+            .submitted_recovery = Some(path);
+    }
     if let Some(command) = command {
         send_bash(&connection.client, session, command, app.events.clone());
     } else {
@@ -333,6 +388,34 @@ pub fn send_prompt_with_plan_and_grill(
     grill: Option<moc_protocol::GrillIntensity>,
     events: UnboundedSender<AppEvent>,
 ) {
+    send_prompt_with_options(
+        client, session_id, parts, mode, enter_plan, false, grill, events,
+    );
+}
+
+pub fn send_prompt_with_goal(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    events: UnboundedSender<AppEvent>,
+) {
+    send_prompt_with_options(client, session_id, parts, None, false, true, None, events);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "集中构造 session/prompt 参数，避免为 enter_plan/enter_goal/grill 组合再造多层包装"
+)]
+fn send_prompt_with_options(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    mode: Option<PromptMode>,
+    enter_plan: bool,
+    enter_goal: bool,
+    grill: Option<moc_protocol::GrillIntensity>,
+    events: UnboundedSender<AppEvent>,
+) {
     let client = client.clone();
     moc_shared::task::spawn(async move {
         let result = client
@@ -341,6 +424,7 @@ pub fn send_prompt_with_plan_and_grill(
                 input: parts,
                 mode,
                 enter_plan,
+                enter_goal,
                 grill,
                 agent_message: None,
                 goal_round: None,
@@ -414,36 +498,21 @@ pub fn take_steer(app: &mut App, session: &str, id: u64) -> Option<PendingSteer>
     entries.remove(index)
 }
 
-fn take_steer_by_core(app: &mut App, session: &str, core_id: u64) -> Option<PendingSteer> {
+fn take_steer_by_core(
+    app: &mut App,
+    session: &str,
+    target: &str,
+    core_id: u64,
+) -> Option<PendingSteer> {
     let entries = app.steers.get_mut(session)?;
     let index = entries
         .iter()
-        .position(|entry| entry.core_id == Some(core_id))?;
-    entries.remove(index)
-}
-
-/// core 回执的 `text` 形态：与 `message.text()` 同口径——只拼接文本块，
-/// 图片不参与（展示文本里的 `[image#N]` 占位在此被剔除）。
-fn parts_echo(parts: &[InputPart]) -> String {
-    let mut out = String::new();
-    for part in parts {
-        if let InputPart::Text { text } = part {
-            out.push_str(text);
-        }
-    }
-    out
-}
-
-/// 事件先于 RPC 响应时按正文认领最早的一条；只匹配还没挂 core ID 的项。
-fn take_unresolved_steer_by_text(app: &mut App, session: &str, text: &str) -> Option<PendingSteer> {
-    let entries = app.steers.get_mut(session)?;
-    let index = entries
-        .iter()
-        .position(|entry| entry.core_id.is_none() && entry.echo_text == text)?;
+        .position(|entry| entry.target == target && entry.core_id == Some(core_id))?;
     entries.remove(index)
 }
 
 /// core 已把补充消息写入会话：移出待发送区，并在当前会话补一条用户消息。
+#[cfg(test)]
 pub fn steering_applied(app: &mut App, session: &str, id: u64, text: &str, current: bool) {
     steering_applied_with_entry(app, session, id, text, None, current);
 }
@@ -456,11 +525,16 @@ pub fn steering_applied_with_entry(
     entry_id: Option<&str>,
     current: bool,
 ) {
+    let target = app
+        .queue_views
+        .get(session)
+        .and_then(|view| view.operation.clone())
+        .unwrap_or_default();
     if !app
         .resolved_steers
         .entry(session.to_owned())
         .or_default()
-        .insert(id)
+        .insert((target.clone(), id))
     {
         return;
     }
@@ -468,10 +542,7 @@ pub fn steering_applied_with_entry(
     if current && let Some(eid) = entry_id {
         app.seen_user_entries.insert(eid.to_owned());
     }
-    let mut pending = take_steer_by_core(app, session, id);
-    if pending.is_none() {
-        pending = take_unresolved_steer_by_text(app, session, text);
-    }
+    let pending = take_steer_by_core(app, session, &target, id);
     match pending {
         Some(entry) => {
             if entry.withdrawal.is_some() {
@@ -502,24 +573,20 @@ pub fn steering_applied_with_entry(
     }
 }
 
-/// 把撤回的草稿恢复到输入框；输入框已有待编辑草稿时排回队列，避免覆盖。
+/// 有新输入时保留为单独的取回稿，绝不自动发送。
 pub fn restore_or_requeue(
     app: &mut App,
     connection: &EmbeddedConnection,
     session: &str,
     prompt: QueuedPrompt,
 ) {
-    if app.prompt_stash.is_some() {
-        app.set_notice(t!("tui.queue.draft_queued"));
+    if app.prompt_stash.is_some() || !app.prompt.is_empty() {
+        app.set_notice(t!("tui.queue.edit_first"));
         app.queues
             .entry(session.to_owned())
             .or_default()
             .push_front(prompt);
-        sync_continuation_hold(app, connection, session);
         return;
-    }
-    if !app.prompt.is_empty() {
-        app.prompt_stash = Some(app.prompt.take_draft());
     }
     app.prompt.restore_draft(prompt.draft);
     app.focus = Focus::Prompt;
@@ -553,15 +620,29 @@ pub fn edit(app: &mut App, connection: &EmbeddedConnection, id: u64) {
         }
         return;
     }
+    if !app.prompt.is_empty() {
+        app.set_notice(t!("tui.queue.edit_first"));
+        return;
+    }
+    if let Some(item_id) = remote_id(app, &session, id) {
+        client::write(
+            app,
+            connection,
+            session,
+            QueueAction::Remove { item_id },
+            true,
+        );
+        return;
+    }
     let Some(queue) = app.queues.get_mut(&session) else {
         return;
     };
     let Some(index) = queue.iter().position(|entry| entry.id == id) else {
         return;
     };
-    let prompt = queue.remove(index).expect("已找到队列项");
+    let mut prompt = queue.remove(index).expect("已找到队列项");
+    prompt.draft.recovery = client::take_copy(app, &session, id);
     restore_or_requeue(app, connection, &session, prompt);
-    sync_continuation_hold(app, connection, &session);
 }
 
 pub fn remove(app: &mut App, connection: &EmbeddedConnection, id: u64) {
@@ -587,10 +668,47 @@ pub fn remove(app: &mut App, connection: &EmbeddedConnection, id: u64) {
         }
         return;
     }
+    if let Some(item_id) = remote_id(app, &session, id) {
+        client::write(
+            app,
+            connection,
+            session,
+            QueueAction::Remove { item_id },
+            false,
+        );
+        return;
+    }
     if let Some(queue) = app.queues.get_mut(&session) {
         queue.retain(|entry| entry.id != id);
     }
-    sync_continuation_hold(app, connection, &session);
+    client::discard_copy(app, &session, id);
+}
+
+fn remote_id(app: &App, session: &str, id: u64) -> Option<String> {
+    app.queue_views.get(session)?.remote.get(&id).cloned()
+}
+
+pub fn send_now(app: &mut App, connection: &EmbeddedConnection, id: u64) {
+    let Some(session) = app.session.as_ref().map(|s| s.id.clone()) else {
+        return;
+    };
+    if let Some(item_id) = remote_id(app, &session, id) {
+        let target_operation_id = app.queue_views[&session].operation.clone();
+        if target_operation_id.is_none() && busy(app, &session) {
+            app.set_notice(t!("tui.queue.unsynced"));
+            return;
+        }
+        client::write(
+            app,
+            connection,
+            session,
+            QueueAction::SendNow {
+                item_id,
+                target_operation_id,
+            },
+            false,
+        );
+    }
 }
 
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
@@ -671,7 +789,13 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     } else {
         String::new()
     };
-    let title = t!("tui.queue.title_fmt", total = total, breakdown = breakdown).into_owned();
+    let title = app
+        .queue_views
+        .get(&session.id)
+        .and_then(View::status)
+        .unwrap_or_else(|| {
+            t!("tui.queue.title_fmt", total = total, breakdown = breakdown).into_owned()
+        });
     let panel = overlay::panel(theme).title(overlay::title_span(
         &title,
         usize::from(area.width.saturating_sub(4)),
@@ -699,7 +823,22 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
                 .lines()
                 .next()
                 .map_or_else(|| t!("tui.queue.image").into_owned(), str::to_owned);
-            rows.push((prompt.id, false, index + 1, text));
+            let tag = if remote_id(app, &session.id, prompt.id).is_none() {
+                if app
+                    .queue_views
+                    .get(&session.id)
+                    .is_some_and(|v| v.unknown.contains(&prompt.id))
+                {
+                    t!("tui.queue.unconfirmed").into_owned()
+                } else {
+                    t!("tui.queue.draft").into_owned()
+                }
+            } else if prompt.mode.is_some() {
+                "Ask · ".to_owned()
+            } else {
+                String::new()
+            };
+            rows.push((prompt.id, false, index + 1, format!("{tag}{text}")));
         }
     }
     for (row_index, (id, is_steer, number, text)) in rows
@@ -708,6 +847,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         .take(visible)
         .enumerate()
     {
+        let send_now = !is_steer && remote_id(app, &session.id, id).is_some() && inner.width >= 22;
         let row = Rect::new(
             inner.x,
             inner.y + u16::try_from(row_index).expect("队列视图最多六行"),
@@ -721,7 +861,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         };
         let body = wrap::truncate(
             format!("{number}. {text}"),
-            text_width.saturating_sub(wrap::str_width(&kind) + 1),
+            text_width.saturating_sub(wrap::str_width(&kind) + if send_now { 10 } else { 1 }),
         )
         .into_owned();
         frame.render_widget(
@@ -736,6 +876,13 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
             Paragraph::new("×").style(Style::new().fg(theme.gray)),
             cancel,
         );
+        if send_now {
+            frame.render_widget(
+                Paragraph::new(t!("tui.queue.send_now").into_owned())
+                    .style(Style::new().fg(theme.accent_running)),
+                Rect::new(cancel.x.saturating_sub(9), row.y, 8, 1),
+            );
+        }
         app.queue_hits.push((id, row, cancel));
     }
 }
@@ -771,15 +918,18 @@ mod tests {
             updated_at_ms: 0,
             lock: None,
         });
+        for session in ["ses_test", "ses_other"] {
+            app.queue_views.entry(session.into()).or_default().operation = Some("test".into());
+        }
         app
     }
 
     fn pending(id: u64, text: &str, core_id: Option<u64>) -> PendingSteer {
         PendingSteer {
+            target: "test".into(),
             id,
             draft: PromptState::from_text(text.into()),
             display_text: text.into(),
-            echo_text: text.into(),
             core_id,
             withdrawal: None,
         }
@@ -805,23 +955,23 @@ mod tests {
     }
 
     #[test]
-    fn steering_event_before_response_claims_pending_by_text() {
+    fn steering_event_before_response_waits_for_the_matching_id() {
         let mut app = app_with_session();
         app.steers
             .entry("ses_test".into())
             .or_default()
             .push_back(pending(3, "图片消息", None));
         steering_applied(&mut app, "ses_test", 9, "图片消息", true);
-        assert!(app.resolved_steers["ses_test"].contains(&9));
+        assert!(app.resolved_steers["ses_test"].contains(&("test".to_owned(), 9)));
         assert_eq!(app.blocks.len(), 1, "事件先到也要先写用户块");
-        assert!(app.steers["ses_test"].is_empty(), "按正文认领后立即移除");
+        assert_eq!(app.steers["ses_test"].len(), 1, "不能靠同文认领其它请求");
     }
 
     #[test]
     fn steering_event_without_matching_pending_still_records_resolution() {
         let mut app = app_with_session();
         steering_applied(&mut app, "ses_test", 10, "事件文本", true);
-        assert!(app.resolved_steers["ses_test"].contains(&10));
+        assert!(app.resolved_steers["ses_test"].contains(&("test".to_owned(), 10)));
         assert_eq!(app.blocks.len(), 1);
     }
 
@@ -835,7 +985,7 @@ mod tests {
         steering_applied(&mut app, "ses_other", 12, "别的会话", false);
         assert!(app.blocks.is_empty());
         assert!(app.steers["ses_other"].is_empty());
-        assert!(app.resolved_steers["ses_other"].contains(&12));
+        assert!(app.resolved_steers["ses_other"].contains(&("test".to_owned(), 12)));
     }
 
     #[test]

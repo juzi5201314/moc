@@ -21,11 +21,12 @@ import type {
   ResourceListBatchResult,
   ResourceListResult,
   ResourceReadResult,
-  SessionUpdateParams,
 } from "@/protocol/types";
 import { useLayout } from "./layout";
 import { getActiveTab, selectSessionPanel, tabKey, usePanel } from "./panel";
 import { registerSessionCleanup } from "./session-cleanup";
+import { useSessions } from "./sessions";
+import { subscribeSessionUpdate } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
@@ -69,6 +70,8 @@ export type OpenFile = {
   line?: number;
   /** 行号跳转的触发计数：同一文件再带 line 打开时自增，让编辑器重滚。 */
   lineNonce: number;
+  /** 每次点击都产生新请求，同一标题也能重复定位。 */
+  heading?: { text: string };
 };
 
 export function targetKey(target: FileTarget): string {
@@ -91,6 +94,10 @@ export type SessionFiles = {
   active?: string;
   /** 窄面板层叠模式的当前视图；有标签打开时为 editor。 */
   stackedView: "tree" | "editor";
+  /** 重新打开同一标签也要在窄面板中露出正文。 */
+  editorRequested?: boolean;
+  /** 外部定位可能先于目录加载完成，目标行挂载后再接收焦点。 */
+  treeSelection?: { key: string; reveal: boolean };
   /** 正在 inline 输入名字的节点（新建/重命名）。 */
   naming?: {
     parentKey: string;
@@ -102,6 +109,8 @@ export type SessionFiles = {
   deleting?: { key: string; name: string };
   /** 关闭未保存标签的确认框。 */
   closing?: { key: string; title: string };
+  /** 关闭整个会话前，汇总所有未保存的工作区文件。 */
+  closingSession?: boolean;
   /** 上传遇到同名文件的覆盖确认。 */
   uploadConfirm?: { dir: string; files: File[]; index: number; name: string };
 };
@@ -138,7 +147,15 @@ function errorText(error: unknown): string {
 }
 
 export function setFileRoot(sessionId: string, root: "workspace" | "session"): void {
-  patch(sessionId, (files) => ({ ...files, root }));
+  patch(sessionId, (files) => ({ ...files, root, treeSelection: undefined }));
+}
+
+export function selectTreeNode(sessionId: string, key: string): void {
+  patch(sessionId, (files) => ({ ...files, treeSelection: { key, reveal: false } }));
+}
+
+export function clearEditorRequest(sessionId: string): void {
+  patch(sessionId, (files) => ({ ...files, editorRequested: false }));
 }
 
 /** 记住服务端从资源头部提取的自然语言标题；仅在有实质变更时写入，避免多余重渲染。 */
@@ -421,16 +438,30 @@ export function refreshExpanded(sessionId: string, root: FileRoot): void {
 
 // ---------- 标签与文件操作 ----------
 
-/** 每个标签最近一次读取的序号：迟到的旧响应不得覆盖较新的读取及其后输入的草稿。 */
-const loadSeq = new Map<string, number>();
+// 每份缓冲独占一个 target，路径相同的标签关闭再打开也不会接收旧响应。
+function currentBuffer(sessionId: string, target: FileTarget): OpenFile | undefined {
+  return session(useFiles.getState(), sessionId).tabs.find((tab) => tab.target === target);
+}
+
+function fileByKey(sessionId: string, key: string): OpenFile | undefined {
+  return session(useFiles.getState(), sessionId).tabs.find((tab) => targetKey(tab.target) === key);
+}
+
+/** 每份缓冲只接收最后一次读取；释放缓冲时一并释放请求标记。 */
+const pendingReads = new WeakMap<FileTarget, symbol>();
 
 /** 读一份文件/资源内容并填进标签。 */
-export async function loadFileContent(sessionId: string, target: FileTarget): Promise<void> {
+export async function loadFileContent(
+  sessionId: string,
+  target: FileTarget,
+  background = false,
+): Promise<void> {
+  const tab = currentBuffer(sessionId, target);
+  if (!tab || (background && tab.loading)) return;
   const key = targetKey(target);
-  const seqKey = `${sessionId}\n${key}`;
-  const seq = (loadSeq.get(seqKey) ?? 0) + 1;
-  loadSeq.set(seqKey, seq);
-  const isLatest = () => loadSeq.get(seqKey) === seq;
+  const request = Symbol();
+  pendingReads.set(target, request);
+  const isLatest = () => pendingReads.get(target) === request && currentBuffer(sessionId, target);
   try {
     const result =
       target.kind === "fs"
@@ -440,29 +471,35 @@ export async function loadFileContent(sessionId: string, target: FileTarget): Pr
             uri: target.uri,
           });
     if (!isLatest()) return;
+    if (
+      background &&
+      !tab.error &&
+      tab.modifiedMs === result.modified_ms &&
+      tab.content === result.content
+    )
+      return;
     patchFileTab(sessionId, key, {
       loading: false,
       error: undefined,
+      diskConflict: undefined,
       encoding: result.encoding,
       size: result.size,
       modifiedMs: result.modified_ms,
       truncated: result.truncated,
       content: result.content ?? undefined,
-      draft: result.content ?? undefined,
+      draft: target.kind === "fs" ? (result.content ?? undefined) : undefined,
     });
   } catch (error) {
-    if (!isLatest()) return;
+    if (background || !isLatest()) return;
     patchFileTab(sessionId, key, { loading: false, error: errorText(error) });
   }
 }
 
 /** 确保某文件已在内存缓冲中加载（用于刷新后从持久化 panel 恢复文件标签）。 */
 export function ensureFileLoaded(sessionId: string, target: FileTarget): void {
-  const key = targetKey(target);
-  const files = session(useFiles.getState(), sessionId);
-  if (files.tabs.some((tab) => targetKey(tab.target) === key)) return;
+  if (fileByKey(sessionId, targetKey(target))) return;
   const tab: OpenFile = {
-    target,
+    target: { ...target },
     preview: false,
     loading: true,
     encoding: "utf8",
@@ -471,20 +508,50 @@ export function ensureFileLoaded(sessionId: string, target: FileTarget): void {
     lineNonce: 0,
   };
   patch(sessionId, (current) => ({ ...current, tabs: [...current.tabs, tab] }));
-  void loadFileContent(sessionId, target);
+  void loadFileContent(sessionId, tab.target);
+}
+
+export function hasFileEdits(tab: OpenFile): tab is OpenFile & {
+  target: { kind: "fs"; path: string };
+  draft: string;
+} {
+  return tab.target.kind === "fs" && tab.draft !== undefined && tab.draft !== tab.content;
 }
 
 export function isFileDirty(sessionId: string, key: string): boolean {
-  const tab = session(useFiles.getState(), sessionId).tabs.find(
-    (item) => targetKey(item.target) === key,
-  );
-  return Boolean(tab && tab.draft !== undefined && tab.draft !== tab.content);
+  const tab = fileByKey(sessionId, key);
+  return Boolean(tab && hasFileEdits(tab));
+}
+
+export function askCloseSessionFiles(sessionId: string): boolean {
+  if (!session(useFiles.getState(), sessionId).tabs.some(hasFileEdits)) return false;
+  patch(sessionId, (files) => ({ ...files, closing: undefined, closingSession: true }));
+  return true;
+}
+
+export function dismissFileClose(sessionId: string): void {
+  const pending = useFiles.getState().bySession[sessionId];
+  if (!pending?.closing && !pending?.closingSession) return;
+  patch(sessionId, (files) => ({ ...files, closing: undefined, closingSession: false }));
+}
+
+export async function saveSessionFiles(sessionId: string): Promise<boolean> {
+  const files = session(useFiles.getState(), sessionId);
+  for (const tab of files.tabs.filter(hasFileEdits)) {
+    const key = targetKey(tab.target);
+    const current = currentBuffer(sessionId, tab.target);
+    if (!current || current.draft !== tab.draft) return false;
+    if (!(await saveFile(sessionId, key)) || isFileDirty(sessionId, key)) {
+      // 让用户在对应文件处理冲突或继续编辑保存期间产生的新草稿。
+      if (currentBuffer(sessionId, tab.target)) openFile(sessionId, tab.target, { pin: true });
+      return false;
+    }
+  }
+  return true;
 }
 
 export function askCloseDirtyFile(sessionId: string, key: string): void {
-  const tab = session(useFiles.getState(), sessionId).tabs.find(
-    (item) => targetKey(item.target) === key,
-  );
+  const tab = fileByKey(sessionId, key);
   if (!tab) return;
   patch(sessionId, (current) => ({
     ...current,
@@ -504,6 +571,15 @@ export function disposeFileBuffer(sessionId: string, key: string): void {
   });
 }
 
+function rootForTarget(sessionId: string, target: FileTarget): FileRoot {
+  if (target.kind === "resource") return { kind: "session", sessionId };
+  const cwd =
+    sessionId === "draft-session"
+      ? useSessions.getState().draftSession?.cwd
+      : useTranscript.getState().bySession[sessionId]?.info.cwd;
+  return { kind: "workspace", cwd: cwd ?? "" };
+}
+
 /**
  * 打开文件的统一入口：加载文件缓冲 → 在检查面板打开对应标签 → 同步文件树根与展开路径。
  * `pin` 打开为正式标签，否则是预览标签（同组再开别的预览会被替换）。
@@ -511,28 +587,32 @@ export function disposeFileBuffer(sessionId: string, key: string): void {
 export function openFile(
   sessionId: string,
   target: FileTarget,
-  options: { line?: number; pin?: boolean } = {},
+  options: { line?: number; heading?: string; pin?: boolean } = {},
 ): void {
-  const root: "workspace" | "session" = target.kind === "fs" ? "workspace" : "session";
+  const root = rootForTarget(sessionId, target);
 
   const key = targetKey(target);
-  const files = session(useFiles.getState(), sessionId);
-  const existing = files.tabs.find((tab) => targetKey(tab.target) === key);
+  const existing = fileByKey(sessionId, key);
+  const heading = options.heading ? { text: options.heading } : undefined;
   if (existing) {
     patchFileTab(sessionId, key, {
       preview: options.pin ? false : existing.preview,
-      line: options.line ?? existing.line,
+      heading,
+      line: heading ? undefined : (options.line ?? existing.line),
       lineNonce: options.line !== undefined ? existing.lineNonce + 1 : existing.lineNonce,
-      diskConflict: undefined,
     });
+    if (existing.error && !existing.loading && !hasFileEdits(existing)) {
+      void reloadFromDisk(sessionId, key);
+    }
   } else {
     const tab: OpenFile = {
-      target,
+      target: { ...target },
       preview: !options.pin,
       loading: true,
       encoding: "utf8",
       size: 0,
       truncated: false,
+      heading,
       line: options.line,
       lineNonce: options.line !== undefined ? 1 : 0,
     };
@@ -541,7 +621,7 @@ export function openFile(
       tabs: [...current.tabs, tab],
       active: key,
     }));
-    void loadFileContent(sessionId, target);
+    void loadFileContent(sessionId, tab.target);
   }
   const result = usePanel
     .getState()
@@ -549,14 +629,16 @@ export function openFile(
   if (result.replaced?.kind === "file") {
     disposeFileBuffer(sessionId, targetKey(result.replaced.target));
   }
-  patch(sessionId, (current) => ({ ...current, root, active: key, stackedView: "editor" }));
+  patch(sessionId, (current) => ({
+    ...current,
+    root: root.kind,
+    treeSelection: current.treeSelection?.reveal ? undefined : current.treeSelection,
+    active: key,
+    stackedView: "editor",
+    editorRequested: selectSessionPanel(usePanel.getState(), sessionId).explorer !== null,
+  }));
   // 树里展开到该文件所在的各级目录。
-  if (target.kind === "fs") {
-    const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
-    expandTo(sessionId, { kind: "workspace", cwd }, target.path);
-  } else {
-    expandTo(sessionId, { kind: "session", sessionId }, target.uri);
-  }
+  expandTo(sessionId, root, target.kind === "fs" ? target.path : target.uri);
 }
 
 /**
@@ -587,35 +669,29 @@ export function switchFileTab(
   }
 }
 
-/** 会话空间命名空间定位：切到 Files Explorer 的 Session 根并展开对应 URI 目录。 */
-export function revealSessionNamespace(sessionId: string, uri: string): void {
+/** 只定位文件树，不打开标签；目录引用还要展开该目录自身。 */
+export function revealInExplorer(sessionId: string, target: FileTarget, directory = false): void {
+  const root = rootForTarget(sessionId, target);
+  const key = target.kind === "fs" ? target.path : target.uri;
   usePanel.getState().setExplorer(sessionId, "files");
-  patch(sessionId, (current) => ({
-    ...current,
-    root: "session",
-    stackedView: "tree",
-    expanded: { ...current.expanded, [uri]: true },
-  }));
-  const root: FileRoot = { kind: "session", sessionId };
-  const files = session(useFiles.getState(), sessionId);
-  if (!files.nodes[""]?.children) void loadDir(sessionId, root, "");
-  void loadDir(sessionId, root, uri);
-}
-
-/** 目录引用：不开文件页签（read_path 拒绝目录），展开检查面板的 Files Explorer 并定位。 */
-export function revealDir(sessionId: string, path: string): void {
-  usePanel.getState().setExplorer(sessionId, "files");
-  patch(sessionId, (current) => ({ ...current, root: "workspace", stackedView: "tree" }));
-  const cwd = useTranscript.getState().bySession[sessionId]?.info.cwd ?? "";
-  const root: FileRoot = { kind: "workspace", cwd };
-  expandTo(sessionId, root, path);
-  // 目录自身也要展开（expandTo 只展开各级父目录）。
   patch(sessionId, (files) => ({
     ...files,
-    expanded: { ...files.expanded, [path]: true },
+    root: root.kind,
+    stackedView: "tree",
+    editorRequested: false,
+    treeSelection: { key, reveal: true },
+    expanded: directory ? { ...files.expanded, [key]: true } : files.expanded,
   }));
-  const files = session(useFiles.getState(), sessionId);
-  if (!files.nodes[path]?.children) void loadDir(sessionId, root, path);
+  expandTo(sessionId, root, key);
+  if (directory) void loadDir(sessionId, root, key);
+}
+
+export function revealSessionNamespace(sessionId: string, uri: string): void {
+  revealInExplorer(sessionId, { kind: "resource", uri }, true);
+}
+
+export function revealDir(sessionId: string, path: string): void {
+  revealInExplorer(sessionId, { kind: "fs", path }, true);
 }
 
 /** 沿 key 的各级父目录依次展开并加载。 */
@@ -626,18 +702,20 @@ export function expandTo(sessionId: string, root: FileRoot, key: string): void {
   if (root.kind === "workspace") {
     let dir = parentPath(key);
     const base = root.cwd;
-    while (dir && dir !== base && dir.startsWith(base)) {
+    if (!base) return;
+    while (dir && dir !== base && isSameOrWithinPath(dir, base)) {
       parents.unshift(dir);
       dir = parentPath(dir);
     }
-    if (base) parents.unshift(base);
+    parents.unshift(base);
   } else {
     // 资源 URI：local://a/b → local://a、local://
     const match = /^([a-z]+:\/\/)(.*)$/.exec(key);
     if (!match) return;
     const segments = match[2].split("/").filter(Boolean);
     let uri = match[1];
-    parents.push(uri);
+    parents.push("");
+    if (uri !== "artifact://" && uri !== key) parents.push(uri);
     for (let index = 0; index < segments.length - 1; index++) {
       uri = `${uri}${uri.endsWith("/") ? "" : "/"}${segments[index]}`;
       parents.push(uri);
@@ -661,13 +739,12 @@ export function activateTab(sessionId: string, key: string): void {
 }
 
 export function closeTab(sessionId: string, key: string, force = false): void {
-  const files = session(useFiles.getState(), sessionId);
-  const tab = files.tabs.find((item) => targetKey(item.target) === key);
+  const tab = fileByKey(sessionId, key);
   if (!tab) {
     usePanel.getState().closeTab(sessionId, `file:${key}`);
     return;
   }
-  if (!force && tab.draft !== undefined && tab.draft !== tab.content) {
+  if (!force && hasFileEdits(tab)) {
     patch(sessionId, (current) => ({
       ...current,
       closing: { key, title: titleOf(tab.target) },
@@ -697,7 +774,8 @@ export function setDraft(sessionId: string, key: string, draft: string): void {
 /** 每标签一条保存队列：并发调用按序执行，后到的保存等前一次写入完成后再读最新标签。
  * 否则两个请求带着同一个 expected_modified_ms 必有一方收到 FileConflict 误报磁盘冲突，
  * 而且服务端 mtime 检查与写入非原子，双成功时迟到响应还可能把 modifiedMs 回退。 */
-const saveQueues = new Map<string, Promise<void>>();
+type SaveQueue = { sessionId: string; tail: Promise<void> };
+const saveQueues = new WeakMap<FileTarget, SaveQueue>();
 
 /** 保存：mtime 乐观锁；-32016 时打 diskConflict 标记交给 UI 出 banner。 */
 export async function saveFile(
@@ -705,48 +783,51 @@ export async function saveFile(
   key: string,
   overwrite = false,
 ): Promise<boolean> {
-  const seqKey = `${sessionId}\n${key}`;
-  const queued = (saveQueues.get(seqKey) ?? Promise.resolve()).then(() =>
-    doSave(sessionId, key, overwrite),
-  );
-  const tail = queued.then(
+  const target = fileByKey(sessionId, key)?.target;
+  if (target?.kind !== "fs") return false;
+  const queue = saveQueues.get(target) ?? { sessionId, tail: Promise.resolve() };
+  saveQueues.set(target, queue);
+  const queued = queue.tail.then(() => doSave(queue, target, overwrite));
+  queue.tail = queued.then(
     () => undefined,
     () => undefined,
   );
-  saveQueues.set(seqKey, tail);
-  void tail.then(() => {
-    if (saveQueues.get(seqKey) === tail) saveQueues.delete(seqKey);
-  });
-  return queued;
+  // 关闭回调只对发起保存的那份缓冲生效，转正或重新打开后不能关掉新标签。
+  return (await queued) && Boolean(currentBuffer(sessionId, target));
 }
 
-async function doSave(sessionId: string, key: string, overwrite: boolean): Promise<boolean> {
-  const files = session(useFiles.getState(), sessionId);
-  const tab = files.tabs.find((item) => targetKey(item.target) === key);
-  if (tab?.target.kind !== "fs") return false;
-  // 排队期间标签被关闭又重开：内容还没读回来或没有草稿时，写 `""` 会把文件清空。
-  if (tab.loading || tab.draft === undefined) return true;
+async function doSave(
+  queue: SaveQueue,
+  target: Extract<FileTarget, { kind: "fs" }>,
+  overwrite: boolean,
+): Promise<boolean> {
+  const key = targetKey(target);
+  const tab = currentBuffer(queue.sessionId, target);
+  if (!tab || tab.loading || tab.draft === undefined) return false;
   try {
     const result = await rpc.call<FsWriteFileResult>("fs/write_file", {
-      path: tab.target.path,
-      content: tab.draft ?? "",
+      path: target.path,
+      content: tab.draft,
       expected_modified_ms: overwrite ? undefined : tab.modifiedMs,
     });
-    patchFileTab(sessionId, key, {
+    if (!currentBuffer(queue.sessionId, target)) return false;
+    patchFileTab(queue.sessionId, key, {
       content: tab.draft,
       size: result.size,
       modifiedMs: result.modified_ms,
       diskConflict: undefined,
+      error: undefined,
     });
     return true;
   } catch (error) {
+    if (!currentBuffer(queue.sessionId, target)) return false;
     const conflict =
       typeof error === "object" &&
       error !== null &&
       "code" in error &&
       (error as { code?: number }).code === ErrorCode.FileConflict;
     if (conflict) {
-      patchFileTab(sessionId, key, { diskConflict: true });
+      patchFileTab(queue.sessionId, key, { diskConflict: true });
     } else {
       toast.error(t("files.save_failed", { error: errorText(error) }));
     }
@@ -756,10 +837,9 @@ async function doSave(sessionId: string, key: string, overwrite: boolean): Promi
 
 /** 放弃本地草稿，读磁盘版本。 */
 export async function reloadFromDisk(sessionId: string, key: string): Promise<void> {
-  const files = session(useFiles.getState(), sessionId);
-  const tab = files.tabs.find((item) => targetKey(item.target) === key);
+  const tab = fileByKey(sessionId, key);
   if (!tab) return;
-  patchFileTab(sessionId, key, { loading: true, diskConflict: undefined });
+  patchFileTab(sessionId, key, { loading: true });
   await loadFileContent(sessionId, tab.target);
 }
 
@@ -776,32 +856,7 @@ export function noteExternalChange(sessionId: string): void {
         !tab.target.uri.startsWith("artifact://artifacts/")
       )
         continue;
-      const uri = tab.target.uri;
-      const key = targetKey(tab.target);
-      void withFsSlot(() =>
-        rpc.call<ResourceReadResult>("resource/read", { session_id: sessionId, uri }),
-      )
-        .then((result) => {
-          const current = session(useFiles.getState(), sessionId);
-          const now = current.tabs.find((item) => targetKey(item.target) === key);
-          if (!now) return;
-          if (
-            now.modifiedMs === result.modified_ms &&
-            now.content === (result.content ?? undefined)
-          ) {
-            return;
-          }
-          patchFileTab(sessionId, key, {
-            loading: false,
-            error: undefined,
-            encoding: result.encoding,
-            size: result.size,
-            modifiedMs: result.modified_ms,
-            truncated: result.truncated,
-            content: result.content ?? undefined,
-          });
-        })
-        .catch(() => {});
+      void withFsSlot(() => loadFileContent(sessionId, tab.target, true));
       continue;
     }
     fsProbes.push({ key: targetKey(tab.target), path: tab.target.path, probedMs: tab.modifiedMs });
@@ -822,8 +877,7 @@ export function noteExternalChange(sessionId: string): void {
           if (!now || now.modifiedMs !== probe.probedMs || stat.modified_ms === now.modifiedMs) {
             continue;
           }
-          const dirty = now.draft !== undefined && now.draft !== now.content;
-          if (dirty) patchFileTab(sessionId, probe.key, { diskConflict: true });
+          if (hasFileEdits(now)) patchFileTab(sessionId, probe.key, { diskConflict: true });
           else void reloadFromDisk(sessionId, probe.key);
         }
       })
@@ -868,8 +922,7 @@ export async function renameFile(from: string, to: string): Promise<void> {
         tab.target.kind === "fs" &&
         !isWithin(tab.target.path, from) &&
         isWithin(tab.target.path, to) &&
-        tab.draft !== undefined &&
-        tab.draft !== tab.content,
+        hasFileEdits(tab),
     );
     if (conflict?.target.kind === "fs") {
       throw new Error(t("files.rename_unsaved_destination", { path: conflict.target.path }));
@@ -924,6 +977,10 @@ export async function renameFile(from: string, to: string): Promise<void> {
               return replacement ? [replacement] : destinations.has(key) ? [] : [tab];
             }),
             active: files.active ? remapKey(files.active) : files.active,
+            treeSelection: files.treeSelection && {
+              ...files.treeSelection,
+              key: remapPath(files.treeSelection.key),
+            },
             closing: closingReplaced
               ? undefined
               : files.closing
@@ -952,11 +1009,10 @@ export async function commitNaming(sessionId: string, root: FileRoot, name: stri
   const files = session(useFiles.getState(), sessionId);
   const naming = files.naming;
   if (!naming || root.kind !== "workspace") return;
+  // 在发请求前消耗这次命名，回车引发的失焦不会再次提交或清掉新的输入框。
+  cancelNaming(sessionId);
   const trimmed = name.trim();
-  if (!trimmed) {
-    cancelNaming(sessionId);
-    return;
-  }
+  if (!trimmed || (naming.kind === "rename" && trimmed === naming.name)) return;
   try {
     if (naming.kind === "rename" && naming.fromKey) {
       const to = `${parentPath(naming.fromKey)}/${trimmed}`;
@@ -976,7 +1032,6 @@ export async function commitNaming(sessionId: string, root: FileRoot, name: stri
   } catch (error) {
     toast.error(t("files.op_failed", { error: errorText(error) }));
   }
-  cancelNaming(sessionId);
 }
 
 export function askDelete(sessionId: string, key: string, name: string): void {
@@ -1003,7 +1058,7 @@ export async function confirmDelete(sessionId: string, root: FileRoot): Promise<
     patch(sessionId, (files) => {
       for (const tab of files.tabs) {
         if (tab.target.kind === "fs" && under(tab.target.path)) {
-          loadSeq.delete(`${sessionId}\n${targetKey(tab.target)}`);
+          pendingReads.delete(tab.target);
         }
       }
       // loading 记的是请求过的目录（含还没落过 nodes 条目的），
@@ -1118,9 +1173,6 @@ export function dropSessionFiles(sessionId: string): void {
   for (const key of dirSeq.keys()) {
     if (key.startsWith(prefix)) dirSeq.delete(key);
   }
-  for (const key of loadSeq.keys()) {
-    if (key.startsWith(prefix)) loadSeq.delete(key);
-  }
   useFiles.setState((state) => {
     if (!(sessionId in state.bySession)) return state;
     const { [sessionId]: _, ...rest } = state.bySession;
@@ -1129,6 +1181,19 @@ export function dropSessionFiles(sessionId: string): void {
 }
 
 registerSessionCleanup(dropSessionFiles);
+
+/** 会话转正时先移交编辑缓冲，再挂载真实会话的面板。旧会话的在途读取由新会话重发。 */
+export function migrateDraftFiles(sessionId: string): void {
+  const draft = useFiles.getState().bySession["draft-session"];
+  if (!draft) return;
+  dropSessionFiles("draft-session");
+  patch(sessionId, () => ({ ...draft, loading: {} }));
+  for (const tab of draft.tabs) {
+    const queue = saveQueues.get(tab.target);
+    if (queue) queue.sessionId = sessionId;
+    if (tab.loading) void loadFileContent(sessionId, tab.target);
+  }
+}
 
 function isSameOrWithinPath(path: string, root: string): boolean {
   const a = path.replace(/[\\/]+$/, "");
@@ -1144,8 +1209,7 @@ export function dirtyEditorFilesForRepo(cwd: string, repoRoot?: string | null): 
   const dirty: string[] = [];
   for (const files of Object.values(useFiles.getState().bySession)) {
     for (const tab of files.tabs) {
-      if (tab.target.kind !== "fs") continue;
-      if (tab.draft === undefined || tab.draft === tab.content) continue;
+      if (!hasFileEdits(tab)) continue;
       if (!isSameOrWithinPath(tab.target.path, scope)) continue;
       if (seen.has(tab.target.path)) continue;
       seen.add(tab.target.path);
@@ -1176,7 +1240,7 @@ export function refreshRepoFiles(cwd: string, repoRoot?: string | null): void {
   }
 }
 
-rpc.on("session/update", ({ session_id: sessionId, update }: SessionUpdateParams) => {
+subscribeSessionUpdate(({ session_id: sessionId, update }) => {
   if (
     update.type === "job_finished" ||
     update.type === "prompt_finished" ||
@@ -1225,9 +1289,7 @@ window.addEventListener("keydown", (event) => {
   const active = getActiveTab(panel);
   if (active?.ref.kind !== "file" || active.ref.target.kind !== "fs") return;
   const key = targetKey(active.ref.target);
-  const files = session(useFiles.getState(), sessionId);
-  const tab = files.tabs.find((item) => targetKey(item.target) === key);
-  if (!tab || tab.draft === undefined || tab.draft === tab.content) return;
+  if (!isFileDirty(sessionId, key)) return;
   event.preventDefault();
   void saveFile(sessionId, key);
 });

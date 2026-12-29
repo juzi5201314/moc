@@ -33,7 +33,7 @@ pub const BROWSER_TOOLS: &[&str] = &[
 
 /// 单次工具结果最多附带给多模态模型的截图数量，控制 token 与请求体积。
 const MAX_INLINE_IMAGES: usize = 4;
-/// `browser_run` 单次脚本返回值超过该字节数时自动落盘为会话产物并向模型返回预览 + URI。
+/// `browser_run` 单次脚本返回值超过该字节数时自动保存为会话产物并向模型返回预览 + URI。
 const SPILL_THRESHOLD_BYTES: usize = 16 * 1024;
 /// 浏览器子代理上下文多步压缩：完整保留最近 N 条浏览器工具结果中的 ARIA 快照与内联图片。
 const BROWSER_COMPACT_KEEP_RECENT: usize = 2;
@@ -124,47 +124,61 @@ pub(super) async fn browser_host_facts_summary(
 /// 仅完整保留最近 `BROWSER_COMPACT_KEEP_RECENT` 步的 ARIA 快照正文与内联截图，
 /// 更早步骤的 `<untrusted_page_content>` 折叠为单行摘要并剥离旧内联 Base64 图片（保留 artifact URI）。
 pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) -> bool {
-    let mut positions: Vec<(usize, usize)> = Vec::new();
-    for (mi, msg) in messages.iter().enumerate() {
-        for (pi, part) in msg.content.iter().enumerate() {
-            if let moc_llm::ContentPart::ToolResult(res) = part
-                && (res.content.contains("<untrusted_page_content>") || !res.images.is_empty())
-            {
-                positions.push((mi, pi));
+    use moc_llm::{ContentPart, ToolResult};
+    fn relevant(part: &ContentPart) -> bool {
+        matches!(part, ContentPart::ToolResult(result)
+            if !result.images.is_empty() || result.content.contains("<untrusted_page_content>"))
+    }
+
+    fn compact_result(result: &ToolResult) -> ContentPart {
+        let mut content = strip_untrusted_snapshot_blocks(&result.content);
+        let count = result.images.len();
+        if count > 0 && !content.contains("(older inline screenshot") {
+            content.push_str(&format!(
+                "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
+            ));
+        }
+        ContentPart::ToolResult(ToolResult {
+            tool_call_id: result.tool_call_id.clone(),
+            content,
+            is_error: result.is_error,
+            images: Vec::new(),
+        })
+    }
+    let mut keep = BROWSER_COMPACT_KEEP_RECENT;
+    let mut folded = false;
+    for message in messages.iter_mut().rev() {
+        if message.content.tool_result_ids().next().is_none() {
+            continue;
+        }
+        // 同一条消息可含多项结果。只重建跨过保留边界的正文，不克隆即将丢弃的图片。
+        let projected = message.content.with_parts(|parts| {
+            let boundary = parts.iter().rposition(|part| {
+                if !relevant(part) {
+                    return false;
+                }
+                if keep == 0 {
+                    return true;
+                }
+                keep -= 1;
+                false
+            })?;
+            let mut output = Vec::with_capacity(parts.len());
+            for part in &parts[..=boundary] {
+                output.push(match part {
+                    ContentPart::ToolResult(result) if relevant(part) => compact_result(result),
+                    _ => part.clone(),
+                });
             }
+            output.extend_from_slice(&parts[boundary + 1..]);
+            Some(output)
+        });
+        if let Some(parts) = projected {
+            message.content = parts.into();
+            folded = true;
         }
     }
-    if positions.len() <= BROWSER_COMPACT_KEEP_RECENT {
-        return false;
-    }
-    let compact_count = positions.len() - BROWSER_COMPACT_KEEP_RECENT;
-    let mut by_message: std::collections::BTreeMap<usize, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for &(mi, pi) in &positions[..compact_count] {
-        by_message.entry(mi).or_default().push(pi);
-    }
-    for (mi, part_indices) in by_message {
-        let mut parts: Vec<moc_llm::ContentPart> =
-            messages[mi].content.with_parts(|slice| slice.to_vec());
-        for pi in part_indices {
-            if let Some(moc_llm::ContentPart::ToolResult(res)) = parts.get_mut(pi) {
-                if res.content.contains("<untrusted_page_content>") {
-                    res.content = strip_untrusted_snapshot_blocks(&res.content);
-                }
-                if !res.images.is_empty() {
-                    let count = res.images.len();
-                    res.images.clear();
-                    if !res.content.contains("(older inline screenshot") {
-                        res.content.push_str(&format!(
-                            "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
-                        ));
-                    }
-                }
-            }
-        }
-        messages[mi].content = parts.into();
-    }
-    true
+    folded
 }
 
 fn strip_untrusted_snapshot_blocks(text: &str) -> String {
@@ -188,7 +202,7 @@ fn strip_untrusted_snapshot_blocks(text: &str) -> String {
     out
 }
 
-/// 将超长脚本返回正文落盘至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
+/// 将超长脚本返回正文保存至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
 async fn spill_large_script_output(
     paths: &crate::session::store::SessionPaths,
     text: String,
@@ -334,7 +348,10 @@ fn map_browser_err(err: BrowserError) -> ToolError {
 }
 
 fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
-    ctx.config.tools.browser.to_runtime_config(&ctx.config.home)
+    ctx.config
+        .tools
+        .browser
+        .to_runtime_config(&ctx.config.home, &ctx.core.config().network.browser)
 }
 
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {
@@ -1483,6 +1500,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: false,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -1595,7 +1614,8 @@ mod tests {
 
     #[test]
     fn compact_browser_messages_keeps_recent_two_and_compacts_older() {
-        let make_msg = |idx: usize| moc_llm::Message {
+        let make_msg = |idx: usize| {
+            moc_llm::Message {
             role: moc_llm::Role::User,
             content: vec![moc_llm::ContentPart::ToolResult(moc_llm::ToolResult {
                 tool_call_id: format!("tc_{idx}"),
@@ -1609,9 +1629,25 @@ mod tests {
                 }],
             })]
             .into(),
+        }
         };
         let mut msgs = vec![make_msg(1), make_msg(2), make_msg(3), make_msg(4)];
-        compact_browser_messages(&mut msgs);
+        let mut batch = moc_llm::Message {
+            role: moc_llm::Role::Tool,
+            content: msgs
+                .iter()
+                .flat_map(|m| m.content.iter().cloned())
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        assert!(compact_browser_messages(&mut msgs));
+        assert!(compact_browser_messages(std::slice::from_mut(&mut batch)));
+        assert!(
+            batch
+                .tool_results()
+                .eq(msgs.iter().flat_map(moc_llm::Message::tool_results))
+        );
+        assert!(!compact_browser_messages(&mut msgs));
 
         // 第 1、2 步被折叠并清除旧内联图片，但保留页面标题与 artifact URI
         for older in &msgs[..2] {

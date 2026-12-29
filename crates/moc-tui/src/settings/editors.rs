@@ -51,6 +51,7 @@ pub struct SelectEditor {
     pub current: Option<usize>,
     pub executable: Option<moc_protocol::ExecutableKind>,
     pub pending: Option<tokio::task::Id>,
+    workspace_switch: Option<(usize, Pick)>,
 }
 
 pub struct ListEditor {
@@ -364,12 +365,53 @@ impl SelectEditor {
             picks,
             executable: None,
             pending: None,
+            workspace_switch: None,
         }
     }
 
+    /// 两个持久值折叠成一个候选，空格只改待选值，回车提交。
+    pub fn workspace_switch(&mut self, value: &Value) {
+        let normal = current_pick(&self.picks, &Value::from("workspace"));
+        let strict = current_pick(&self.picks, &Value::from("workspace_only"));
+        let label = t!("core.config.opt.sandbox_mode.workspace");
+        for (index, check) in [(normal, " "), (strict, "x")] {
+            if let Some(index) = index {
+                let lock = if normal.is_none() || strict.is_none() {
+                    t!("tui.menu.perm_locked").into_owned()
+                } else {
+                    String::new()
+                };
+                self.picks[index].label = format!("{label}  strict [{check}]{lock}");
+            }
+        }
+        let (Some(normal), Some(strict)) = (normal, strict) else {
+            return;
+        };
+        let mut other = self.picks.remove(strict);
+        let normal = normal - usize::from(strict < normal);
+        if value.as_str() == Some("workspace_only") {
+            std::mem::swap(&mut other, &mut self.picks[normal]);
+        }
+        self.workspace_switch = Some((normal, other));
+        self.current = current_pick(&self.picks, value);
+        self.selected = self.current.unwrap_or_default();
+    }
     fn key(&mut self, code: KeyCode) -> Outcome {
         match code {
             KeyCode::Esc => Outcome::Cancel,
+            KeyCode::Char(' ')
+                if self
+                    .workspace_switch
+                    .as_ref()
+                    .is_some_and(|(index, _)| *index == self.selected) =>
+            {
+                let (index, other) = self.workspace_switch.as_mut().unwrap();
+                std::mem::swap(other, &mut self.picks[*index]);
+                if self.current == Some(*index) {
+                    self.current = None;
+                }
+                Outcome::Stay
+            }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 let Some(pick) = self.picks.get(self.selected) else {
                     return Outcome::Cancel;

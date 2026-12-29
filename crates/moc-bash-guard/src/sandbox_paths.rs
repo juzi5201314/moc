@@ -65,7 +65,12 @@ pub fn within_root(path: &Path, root: &Path) -> bool {
 
 #[cfg(windows)]
 fn normalize_for_compare(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let mut text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    if let Some(unc) = text.strip_prefix("//?/unc/") {
+        text = format!("//{unc}");
+    } else if let Some(local) = text.strip_prefix("//?/") {
+        text = local.to_owned();
+    }
     if text.len() > 1 {
         text.trim_end_matches('/').to_owned()
     } else {

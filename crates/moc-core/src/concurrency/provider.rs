@@ -99,6 +99,7 @@ struct Limits {
     model_limit: usize,
     scope: RateScope,
     scope_limit: usize,
+    probe_deadline: Option<Instant>,
 }
 
 impl From<&crate::ResolvedModel> for Limits {
@@ -113,6 +114,7 @@ impl From<&crate::ResolvedModel> for Limits {
             model_limit: model.model_max_concurrency,
             scope: model.rate_scope.clone(),
             scope_limit: limit,
+            probe_deadline: None,
         }
     }
 }
@@ -416,12 +418,18 @@ impl ProviderGate {
         model: &crate::ResolvedModel,
         priority: RequestPriority,
         estimated_tokens: u64,
-        pacing_cap: Duration,
         cancel: &CancellationToken,
+        probe_deadline: Option<Instant>,
         on_wait: impl FnMut(GateWait),
     ) -> Option<ProviderPermit> {
+        let pacing_cap = Duration::from_millis(250).min(Duration::from_secs_f64(
+            model.llm.retry.max_backoff_secs.max(0.001),
+        ));
         self.acquire_with_notice(
-            model.into(),
+            Limits {
+                probe_deadline,
+                ..model.into()
+            },
             priority,
             estimated_tokens,
             pacing_cap,
@@ -475,6 +483,16 @@ impl ProviderGate {
             let (sleep_until, wait_event) = {
                 let mut state = self.state.lock();
                 let now = Instant::now();
+                // 出队后可能出现新的冷却或配额熔断。所有唤醒都必须重过同一个发放点。
+                if let Some(until) = limits.probe_deadline
+                    && (now >= until
+                        || state
+                            .windows
+                            .get(&limits.scope)
+                            .is_some_and(|window| window.quota_blocked))
+                {
+                    return None;
+                }
                 let deadline = match state.next(now) {
                     Some((idx, ready)) if state.waiters[idx].id == id => {
                         if ready <= now {
@@ -506,7 +524,11 @@ impl ProviderGate {
                         !std::mem::replace(&mut notified_concurrency, true)
                     }
                 });
-                (deadline, event)
+                let until = match limits.probe_deadline {
+                    Some(limit) => Some(deadline.map_or(limit, |t| t.min(limit))),
+                    None => deadline,
+                };
+                (until, event)
             };
 
             if let Some(event) = wait_event {
@@ -746,6 +768,11 @@ impl ProviderPermit {
         let state = scheduler.windows.get_mut(&self.limits.scope).unwrap();
         state.quota_blocked = true;
         let health = Arc::clone(&state.health_notify);
+        for waiter in &scheduler.waiters {
+            if waiter.limits.probe_deadline.is_some() && waiter.limits.scope == self.limits.scope {
+                waiter.notify.notify_one();
+            }
+        }
         drop(scheduler);
         health.notify_waiters();
     }
@@ -770,6 +797,47 @@ impl Drop for ProviderPermit {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn queued_probe_rechecks_quota_and_deadline_without_clearing_shared_gate() {
+        for quota in [true, false] {
+            let gate = Arc::new(ProviderGate::default());
+            let cancel = CancellationToken::new();
+            let mut holder = gate
+                .acquire(1, RequestPriority::Interactive, 0, Duration::ZERO, &cancel)
+                .await
+                .unwrap();
+            let limits = Limits {
+                probe_deadline: Some(Instant::now() + Duration::from_millis(100)),
+                ..Limits::provider(1)
+            };
+            let mut probe = Box::pin(gate.acquire_with_notice(
+                limits,
+                RequestPriority::Subagent,
+                0,
+                Duration::ZERO,
+                &cancel,
+                |_| {},
+            ));
+            assert!(futures_util::poll!(&mut probe).is_pending());
+            if quota {
+                holder.report_quota_or_auth();
+            } else {
+                holder.report_rate_limit(Some(Duration::from_secs(2)), Duration::from_secs(2));
+            }
+            drop(holder);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), probe)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(gate.is_quota_blocked(&RateScope::Provider), quota);
+            if !quota {
+                assert!(gate.cooldown_remaining(&RateScope::Provider).is_some());
+            }
+            assert!(gate.state.lock().waiters.is_empty());
+        }
+    }
     #[tokio::test]
     async fn aimd_halves_once_per_cooldown_and_recovers_after_healthy_streak() {
         let gate = Arc::new(ProviderGate::default());

@@ -535,6 +535,14 @@ pub(crate) fn session_update(
             vec![]
         }
         MocUpdate::PlanSubmitted { plan } => vec![plan_submitted_update(plan)],
+        MocUpdate::PlanImpossible { conclusion } => vec![agent_chunk(format!(
+            "## {}\n\n{}\n\n{}\n\n{}\n\n{}",
+            conclusion.planner.goal,
+            conclusion.planner.proof,
+            conclusion.reviewer.proof,
+            conclusion.planner.alternatives,
+            conclusion.reviewer.alternatives
+        ))],
         MocUpdate::PlanUpdated { plan } => plan_status_update(plan).into_iter().collect(),
         MocUpdate::GenerationRetry { message, .. } => vec![notice(
             caps,
@@ -571,6 +579,20 @@ pub(crate) fn session_update(
             t!("acp.notice.mismatch_title").into_owned(),
             mismatch_text(fields),
         )],
+        MocUpdate::DegradationNotice { notice: info, .. } if !info.dismissed => {
+            let mut body = info.summary.clone();
+            if !info.evidence.is_empty() {
+                body.push('\n');
+                body.push_str(&info.evidence.join("\n"));
+            }
+            vec![notice(
+                caps,
+                NoticeSeverity::Warning,
+                t!("acp.notice.degradation_title").into_owned(),
+                body,
+            )]
+        }
+        MocUpdate::DegradationNotice { .. } | MocUpdate::DegradationDismissed { .. } => vec![],
         MocUpdate::ContextCompactionStarted => {
             vec![thought_chunk(t!("acp.notice.compacting").into_owned())]
         }

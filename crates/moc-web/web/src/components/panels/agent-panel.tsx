@@ -22,11 +22,11 @@ import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentActive,
   isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
@@ -142,9 +142,9 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const autoRecovering = isSubagentAutoRecovering(agentInfo);
   const nowMs = useWindowAwareNow(autoRecovering);
-  const swarm = Boolean(meta?.swarm || isSwarmSubagent(agentInfo));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, meta?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, meta?.running);
+  const managed = Boolean(meta?.swarm || isManagedSubagent(agentInfo));
+  const canStop = !managed && isSubagentStoppable(agentInfo?.status, meta?.running);
+  const canRetry = !managed && isSubagentRetryable(agentInfo?.status, meta?.running);
   const title = agentInfo?.title || meta?.info.title || agentId;
   const model = agentInfo?.model || meta?.info.model;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t, nowMs) : null;

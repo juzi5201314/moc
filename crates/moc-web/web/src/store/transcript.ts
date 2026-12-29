@@ -21,6 +21,7 @@ import {
   applyUpdate,
   createView,
   interruptLive,
+  isCompacting,
   rollbackLocalUser,
   type SessionView,
   syncJobsSnapshot,
@@ -213,7 +214,7 @@ function syncSlicesForIds(
   return { streamBySession, metaBySession };
 }
 
-/** 兜底路径（直接替换 `bySession` 时）按会话块引用变化同步 `artifactTitles`。 */
+/** 回退路径（直接替换 `bySession` 时）按会话块引用变化同步 `artifactTitles`。 */
 function syncArtifactTitlesForIds(
   prevArtifactTitles: Record<string, SessionArtifactTitleMap>,
   prevBySession: Record<string, SessionView>,
@@ -373,7 +374,7 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
   };
 }
 
-/** 兜底同步直接 `useTranscript.setState({ bySession })` 或 `{ ...state, bySession }` 写入（主要用于测试夹具）。 */
+/** 回退同步直接 `useTranscript.setState({ bySession })` 或 `{ ...state, bySession }` 写入（主要用于测试夹具）。 */
 function withSliceSync<T extends TranscriptState>(
   config: StateCreator<T, [], []>,
 ): StateCreator<T, [], []> {
@@ -498,6 +499,8 @@ export const useTranscript = create<TranscriptState>()(
       untrackSessionInteractions(sessionId);
       set(
         withBlockChanges((state: TranscriptState) => {
+          // 只读子会话脱离观察后不再接收结束事件，不能残留运行标记。
+          if (state.bySession[sessionId]?.info.parent_session_id) delete state.activity[sessionId];
           delete state.bySession[sessionId];
           delete state.permissions[sessionId];
           delete state.asks[sessionId];
@@ -585,6 +588,17 @@ export const useTranscript = create<TranscriptState>()(
     },
   })),
 );
+
+/** 自动压缩跟随会话视图，不能把快照中的阶段标记写进手动 RPC 的防重入状态。 */
+export function useSessionCompacting(sessionId: string | null): boolean {
+  const active = useTranscript(
+    (state) => sessionId !== null && isCompacting(state.bySession[sessionId]),
+  );
+  const pending = useUi(
+    (state) => sessionId !== null && Boolean(state.compactingSessions[sessionId]),
+  );
+  return active || pending;
+}
 
 // ---------- session/update 路由 ----------
 
@@ -1102,7 +1116,11 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
       if (update.type === "prompt_started" || update.type === "operation_started") {
         state.activity[sessionId] = { running: true };
       }
-      if (update.type === "prompt_finished" || update.type === "operation_finished") {
+      if (
+        update.type === "prompt_finished" ||
+        update.type === "operation_finished" ||
+        update.type === "session_unloaded"
+      ) {
         delete state.activity[sessionId];
       }
       const view = state.bySession[sessionId];
@@ -1110,22 +1128,13 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     }),
   );
 
-  if (update.type === "operation_started" && update.kind === "compact") {
-    useUi.setState((state) => ({
-      compactingSessions: { ...state.compactingSessions, [sessionId]: true },
-    }));
-  } else if (update.type === "operation_finished" && update.outcome.kind === "compact") {
-    useUi.setState((state) => {
-      if (!state.compactingSessions[sessionId]) return state;
-      const { [sessionId]: _, ...rest } = state.compactingSessions;
-      return { compactingSessions: rest };
-    });
-  }
-
   if (update.type === "title_changed") {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
   if (update.type === "plan_submitted" || update.type === "plan_updated") {
+    if (update.type === "plan_submitted" && update.plan.status === "submitted") {
+      useSessionMeta.getState().clearDismissedAlerts(sessionId, { plan: true });
+    }
     const view = useTranscript.getState().bySession[sessionId];
     if (view) {
       useSessions

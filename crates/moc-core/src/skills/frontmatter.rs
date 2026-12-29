@@ -156,8 +156,7 @@ impl<'de> Deserialize<'de> for MetadataScalar {
 
 /// 规范要求 metadata 是 string→string 映射；YAML 来源里标量会被字符串化，
 /// 复合值（列表/嵌套映射）与 null 丢弃该键而不让整个 frontmatter 失败。
-/// 本地 `!tag` 值在旧实现中落为 `serde_yaml::Value::Tagged` 被丢弃，标准 tag
-///（`!!str` / `!!binary` 等）与 verbatim tag 仍按普通值读取。
+/// 本地 `!tag` 值按规则丢弃，标准 tag（`!!str` / `!!binary` 等）与 verbatim tag 按普通值读取。
 fn stringify_metadata<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
     D: serde::Deserializer<'de>,

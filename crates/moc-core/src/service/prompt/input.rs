@@ -1,9 +1,9 @@
 //! 提示输入准备：重试尾部、插件改写与用户消息持久化，顺序与原执行入口一致。
 
 use super::PromptRun;
-use super::ReplayCall;
 use super::RetryTrim;
 use super::request::project_input;
+use super::retry::RetryTail;
 use super::retry::trim_failed_tail;
 use super::skills::apply_skill_invocation;
 use crate::service::CoreInner;
@@ -20,7 +20,7 @@ pub(super) struct Prepared {
     pub(super) state_snapshot: crate::session::state::SessionMetadata,
     pub(super) project: crate::service::runtime::PromptProject,
     pub(super) model: crate::ResolvedModel,
-    pub(super) replay_calls: Option<Vec<ReplayCall>>,
+    pub(super) replay_calls: Option<RetryTail>,
     pub(super) user_message: Option<Message>,
     pub(super) user_entry_id: Option<String>,
     pub(super) plugins: Arc<moc_plugin::PluginHost>,
@@ -55,6 +55,7 @@ pub(super) async fn prepare(
                 let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
                 let action = crate::service::control::SessionAction::Prompt {
                     enter_plan: params.enter_plan,
+                    enter_goal: params.enter_goal,
                     ask: params.mode.is_some(),
                 };
                 crate::service::control::check_action(&snapshot, action)
@@ -62,10 +63,9 @@ pub(super) async fn prepare(
                 if let Some(intensity) = params.grill
                     && intensity.is_active()
                 {
-                    if params.mode.is_some() {
+                    if params.mode.is_some() || params.enter_goal {
                         return Err(
-                            crate::service::control::ControlConflict::PromptModeConflict
-                                .into_rpc(),
+                            crate::service::control::ControlConflict::PromptModeConflict.into_rpc()
                         );
                     }
                     crate::service::control::check_action(
@@ -94,9 +94,9 @@ pub(super) async fn prepare(
                 }
             }
         }
-        if crate::swarm::supported(&op.capabilities.frontend) {
+        if op.review.is_none() && crate::swarm::supported(&op.capabilities.frontend) {
             if *run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
-                crate::swarm::resume(inner, &params.session_id, &op.capabilities)
+                crate::swarm::resume(inner, &params.session_id, &op.capabilities, &op.recovery)
                     .await
                     .map_err(to_rpc)?;
             }
@@ -116,7 +116,7 @@ pub(super) async fn prepare(
         };
         (
             state.metadata(),
-            crate::session::persistence::TitleSnapshot::new(record, &state, false),
+            super::title::auto_snapshot(record, &state),
             !state.plans.is_empty(),
             plan_execution,
         )
@@ -132,12 +132,21 @@ pub(super) async fn prepare(
         .await
         .map_err(to_rpc)?;
     let project_config = &project.config;
+    let initial_mode = inner
+        .sessions
+        .permission(&params.session_id)
+        .await
+        .map_err(to_rpc)?
+        .mode;
+    inner
+        .check_session_policy(&params.session_id, project_config, initial_mode)
+        .map_err(to_rpc)?;
     let model = project_config
         .resolve_model(&state_snapshot.model)
         .map_err(to_rpc)?
         .with_fast_mode(state_snapshot.session.fast_mode);
-    // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
-    let mut replay_calls: Option<Vec<ReplayCall>> = None;
+    // `/retry` 只接续明确未派发的工具和已核实身份的等待，其余结果保留在历史中。
+    let mut replay_calls = None;
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
@@ -146,6 +155,13 @@ pub(super) async fn prepare(
         _ => None,
     };
     let user_message = match run {
+        // 审查材料是冻结的证据，不得按用户输入解析其中的 @路径 或展开附件。
+        PromptRun::Normal if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) => {
+            let Some(InputPart::Text { text }) = params.input.pop() else {
+                return Err(RpcError::of(RpcErrorCode::InvalidParams));
+            };
+            Some(Message::user_text(text))
+        }
         PromptRun::Normal
         | PromptRun::AgentUserWake
         | PromptRun::Swarm
@@ -167,7 +183,12 @@ pub(super) async fn prepare(
             super::request::validate_message_images(&inner.client, &message)
                 .await
                 .map_err(to_rpc)?;
-            super::request::grant_referenced_files(&message, &runtime.sandbox_grants);
+            let epoch = inner
+                .sessions
+                .permission(&params.session_id)
+                .await
+                .map_err(to_rpc)?;
+            super::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
             Some(message)
         }
         PromptRun::Retry | PromptRun::SwarmRetry => {
@@ -176,10 +197,6 @@ pub(super) async fn prepare(
                     moc_i18n::t!("core.err.retry_no_context").into_owned(),
                 ));
             }
-            // 显式恢复只解除目标模型所在限流范围的熔断与冷却。
-            inner
-                .provider_gate(&model.provider_id)
-                .clear_recovery_block(&model.rate_scope);
             let effective_mode =
                 crate::service::mode::Mode::effective(state_snapshot.plan_active, params.mode);
             // 先完成搭档可能触发的预切换压缩，再改写 Lead 日志；搭档任务本身延后到
@@ -192,7 +209,9 @@ pub(super) async fn prepare(
             {
                 let pending = record.state.lock().await.pending_sidekick.clone();
                 if let Some(id) = pending {
-                    let desired = project_config.resolve_model(&pair.sidekick).map_err(to_rpc)?;
+                    let desired = project_config
+                        .resolve_model(&pair.sidekick)
+                        .map_err(to_rpc)?;
                     match Box::pin(crate::agents::sidekick::prepare_resume(
                         inner, op, &id, &desired,
                     ))
@@ -263,13 +282,14 @@ pub(super) async fn prepare(
                     )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
-            let resumed = if *run == PromptRun::SwarmRetry {
+            let resumed = if *run == PromptRun::SwarmRetry || op.review.is_some() {
                 Vec::new()
             } else {
                 crate::agents::resume_suspended_descendants(
                     Arc::clone(inner),
                     op.capabilities.clone(),
                     params.session_id.clone(),
+                    &op.recovery,
                 )
                 .await
                 .map_err(to_rpc)?
@@ -349,14 +369,26 @@ pub(super) async fn prepare(
         .await;
     }
     // 插件宿主与事件上下文在落库前就要就绪：`messageReceived` 是正文改写的提交点。
-    let plugins = inner
-        .project_plugins(std::path::Path::new(&state_snapshot.session.cwd))
-        .await
-        .map_err(to_rpc)?;
+    let plugins = if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        let mut settings = moc_plugin::Settings::default();
+        settings.discovery.enabled = false;
+        moc_plugin::PluginHost::start(&project_config.cwd, &project_config.home, &settings, &[])
+            .await
+    } else {
+        inner
+            .project_plugins(std::path::Path::new(&state_snapshot.session.cwd))
+            .await
+            .map_err(to_rpc)?
+    };
     // 引擎是会话级不可变量；有效模式 = plan 模式 ∪ 当前提示的 `/ask` 声明。
     let engine = state_snapshot.engine;
     let mode = crate::service::mode::Mode::effective(state_snapshot.plan_active, params.mode);
-    let permission = inner.effective_permission(state_snapshot.permission);
+    let permission = inner
+        .sessions
+        .permission(&params.session_id)
+        .await
+        .map_err(to_rpc)?
+        .mode;
     let plugin_context = crate::service::plugin_events::context(
         &params.session_id,
         &state_snapshot.session.cwd,
@@ -386,11 +418,19 @@ pub(super) async fn prepare(
     });
     // 重试与后台唤醒没有新消息：不触发 `messageReceived`，也不做 `/skill:` 改写。
     let mut title_input = None;
+    let mut refresh_title = false;
     let mut user_input = UserInput::Manual;
+    let mut goal_objective: Option<String> = None;
+    if params.enter_goal && *run != PromptRun::Normal {
+        return Err(crate::service::invalid_params(
+            "GOAL_INVALID_TRANSITION: enter_goal is only valid for direct user prompts",
+        ));
+    }
     let user_message = match user_message {
         Some(message) => {
             let original_text = message.text();
-            let generated = run.is_swarm_wake()
+            let generated = params.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+                || run.is_swarm_wake()
                 || (has_plan && super::title::is_plan_revision(original_text.trim()));
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,
@@ -410,25 +450,31 @@ pub(super) async fn prepare(
                 }
                 None => message,
             };
+            if params.enter_goal {
+                goal_objective =
+                    Some(crate::goal::strip_command_prefix(&message.text()).to_owned());
+            }
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
-            if super::title::is_default_title(&state_snapshot.session.title)
-                && !generated
+            let title_eligible = !generated
                 && plan_execution.is_none()
                 && !(has_plan && is_plan_execution_text(original_text.trim()))
                 && goal_meta.is_none()
                 && agent_meta.is_none()
-                && !state_snapshot.session.is_subagent()
-                && !matches!(run, PromptRun::SwarmWake(_))
-            {
-                title_input = Some(super::title::TitleInput::from_message(
-                    &message,
-                    input_image_names,
-                ));
+                && !matches!(run, PromptRun::SwarmWake(_));
+            refresh_title = title_eligible && title_snapshot.is_none();
+            if title_eligible && title_snapshot.is_some() {
+                let mut input = super::title::TitleInput::from_message(&message, input_image_names);
+                if params.enter_goal {
+                    input.user_text =
+                        crate::goal::strip_command_prefix(&input.user_text).to_owned();
+                }
+                title_input = Some(input);
             }
-            // 代理、goal 续跑与蜂群唤醒消息原样写入会话：skill 调用对用户输入的改写不适用。
+            // 代理、goal 续跑、原子建目标与蜂群唤醒消息原样写入会话：skill 调用对用户输入的改写不适用。
             let before_skill = message.clone();
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
+                && !params.enter_goal
                 && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
                 && message.text().starts_with("/skill:")
             {
@@ -467,14 +513,40 @@ pub(super) async fn prepare(
             | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
+    if params.enter_goal && user_message.is_none() {
+        return Err(crate::service::invalid_params(format!(
+            "GOAL_INVALID_OBJECTIVE: {}",
+            moc_i18n::t!("core.goal.empty_objective")
+        )));
+    }
     if let Some(user_message) = &user_message {
+        use crate::session::entries::{EntryPayload, TurnCommit};
+        let input_commit = || TurnCommit::Input {
+            ask: mode.read_only(),
+            max_turns: params.max_turns,
+        };
         match (&agent_meta, &goal_meta, &swarm_wake) {
             (Some(meta), _, _) => {
-                inner
-                    .sessions
-                    .append_agent_message(&params.session_id, user_message.clone(), meta.clone())
-                    .await
-                    .map_err(to_rpc)?;
+                let payload = EntryPayload::Message {
+                    message: user_message.clone(),
+                    tool: None,
+                    finish_reason: None,
+                    agent: Some(meta.clone()),
+                    goal: None,
+                };
+                if state_snapshot.session.is_subagent() {
+                    inner
+                        .sessions
+                        .append_turn(&params.session_id, payload, input_commit())
+                        .await
+                        .map_err(to_rpc)?;
+                } else {
+                    inner
+                        .sessions
+                        .append(&params.session_id, payload)
+                        .await
+                        .map_err(to_rpc)?;
+                }
                 op.emit(SessionUpdate::AgentMessage {
                     meta: meta.clone(),
                     body: user_message.text(),
@@ -493,11 +565,19 @@ pub(super) async fn prepare(
             }
             (None, None, Some(meta)) => {
                 let body = user_message.text();
-                let entry = inner
-                    .sessions
-                    .append_swarm_wake(&params.session_id, meta.clone(), body.clone())
-                    .await
-                    .map_err(to_rpc)?;
+                let payload = EntryPayload::SwarmWake {
+                    meta: meta.clone(),
+                    body: body.clone(),
+                };
+                let entry = if state_snapshot.session.is_subagent() {
+                    inner
+                        .sessions
+                        .append_turn(&params.session_id, payload, input_commit())
+                        .await
+                } else {
+                    inner.sessions.append(&params.session_id, payload).await
+                }
+                .map_err(to_rpc)?;
                 op.emit(SessionUpdate::SwarmWake {
                     entry_id: entry.id().to_owned(),
                     at_ms: entry.at_ms(),
@@ -506,19 +586,99 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
-                let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
-                let entry = inner
-                    .sessions
-                    .append_user_input(&params.session_id, user_message.clone(), user_input)
-                    .await
-                    .map_err(to_rpc)?;
-                user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
-                if *run == PromptRun::AgentUserWake {
-                    op.emit(SessionUpdate::SteeringApplied {
-                        id: 0,
-                        text: user_message.text(),
-                        entry_id: user_entry_id.clone(),
-                    });
+                if params.enter_goal {
+                    let runtime = inner.runtime(&params.session_id).await;
+                    let _goal_op = runtime.goal_op.lock().await;
+                    let objective = goal_objective.as_deref().unwrap_or_default();
+                    let snapshot = {
+                        let state = record.state.lock().await;
+                        let control_snapshot =
+                            crate::service::control::SessionControlSnapshot::from_state(&state);
+                        crate::service::control::check_action(
+                            &control_snapshot,
+                            crate::service::control::SessionAction::Goal(
+                                crate::service::control::GoalMutation::Create,
+                            ),
+                        )
+                        .map_err(crate::service::control::ControlConflict::into_rpc)?;
+                        crate::goal::validate_new_goal(
+                            &state,
+                            objective,
+                            crate::session::store::now_ms(),
+                        )?
+                    };
+                    // 顺序严格为 [UserInput, GoalChange]，保证 rewind/fork 锚定在该用户消息时
+                    // 会连同本次创建的活跃目标一并回退或排除。
+                    let entry = crate::service::queue::append_input(
+                        inner,
+                        record,
+                        op,
+                        user_message.clone(),
+                        user_input,
+                        params.mode,
+                    )
+                    .await?;
+                    user_entry_id = Some(entry.id().to_owned());
+                    let goal_id = snapshot.id.clone();
+                    inner
+                        .sessions
+                        .append_goal_change(&params.session_id, Some(snapshot))
+                        .await
+                        .map_err(to_rpc)?;
+                    runtime.goal_armed.set(true);
+                    if let Some(guard) = runtime.guard.lock().as_ref() {
+                        guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
+                    }
+                    *runtime.goal_active_id.lock() = Some(goal_id);
+                    let current = {
+                        let state = record.state.lock().await;
+                        crate::goal::view(
+                            state.goal.as_ref(),
+                            state.goal_rounds_started,
+                            runtime.goal_armed.is_armed(),
+                        )
+                    };
+                    op.emit(SessionUpdate::GoalChanged { goal: current });
+                } else {
+                    let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
+                    let entry = if state_snapshot.session.is_subagent() {
+                        inner
+                            .sessions
+                            .append_turn(
+                                &params.session_id,
+                                EntryPayload::UserInput {
+                                    message: user_message.clone(),
+                                    source: user_input,
+                                },
+                                input_commit(),
+                            )
+                            .await
+                            .map_err(to_rpc)?
+                    } else if *run == PromptRun::Normal {
+                        crate::service::queue::append_input(
+                            inner,
+                            record,
+                            op,
+                            user_message.clone(),
+                            user_input,
+                            params.mode,
+                        )
+                        .await?
+                    } else {
+                        inner
+                            .sessions
+                            .append_user_input(&params.session_id, user_message.clone(), user_input)
+                            .await
+                            .map_err(to_rpc)?
+                    };
+                    user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
+                    if *run == PromptRun::AgentUserWake {
+                        op.emit(SessionUpdate::SteeringApplied {
+                            id: 0,
+                            text: user_message.text(),
+                            entry_id: user_entry_id.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -528,7 +688,7 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
             state_snapshot.swarm = record.state.lock().await.swarm_role();
         }
-        if let Some(title_input) = title_input {
+        if let (Some(title_input), Some(title_snapshot)) = (title_input, title_snapshot) {
             super::title::apply_and_spawn(
                 inner,
                 &op.capabilities.frontend,
@@ -540,6 +700,15 @@ pub(super) async fn prepare(
                 title_input,
             )
             .await?;
+        } else if refresh_title {
+            super::title::refresh::schedule(
+                inner,
+                &op.capabilities.frontend,
+                &params.session_id,
+                record,
+                project_config,
+            )
+            .await;
         }
     }
     Ok(Prepared {

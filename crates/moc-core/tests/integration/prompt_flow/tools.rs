@@ -126,6 +126,8 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -145,6 +147,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -220,6 +223,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("approve into new session");
@@ -251,6 +255,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -416,6 +421,8 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -435,6 +442,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -686,6 +694,8 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -705,6 +715,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

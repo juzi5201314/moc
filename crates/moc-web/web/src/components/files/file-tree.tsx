@@ -1,16 +1,18 @@
 // 文件树：按需加载、虚拟滚动、键盘导航、树级共享右键菜单、inline 命名、拖拽移动与外部拖入上传。
 // 会话空间顶层展示面向用户的 Plans/Artifacts/Widgets/Sketches/Images/Skills，内部运行空间默认收于 Internal 分组。
 
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRightIcon, CodeXmlIcon, ListChecksIcon, PencilIcon } from "lucide-react";
 import {
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
   memo,
+  type Ref,
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,6 +55,7 @@ import {
   parentPath,
   refreshExpanded,
   renameFile,
+  selectTreeNode,
   startNaming,
   type TreeNode,
   toggleDir,
@@ -67,6 +70,7 @@ const ROW_HEIGHT = 28;
 /** Internal 分组头高度：pt-2 (8px) + border-t (1px) + pt-1.5 (6px) + h-7 (28px)。 */
 const INTERNAL_HEADER_HEIGHT = 43;
 const VIRTUAL_OVERSCAN = 8;
+const FALLBACK_VIEWPORT_HEIGHT = 480;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -113,6 +117,7 @@ type RowProps = {
   open: boolean;
   isRenaming: boolean;
   draggable: boolean;
+  rowRef?: Ref<HTMLDivElement>;
   onRowClick: (node: TreeNode) => void;
   onRowDoubleClick: (node: TreeNode) => void;
   onRowContextMenu: (node: TreeNode) => void;
@@ -133,6 +138,7 @@ const Row = memo(function Row({
   open,
   isRenaming,
   draggable,
+  rowRef,
   onRowClick,
   onRowDoubleClick,
   onRowContextMenu,
@@ -161,6 +167,8 @@ const Row = memo(function Row({
     // biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useKeyWithClickEvents: 键盘导航在树容器上集中处理，行不单独聚焦
     <div
       role="treeitem"
+      ref={rowRef}
+      aria-selected={selected}
       aria-expanded={isDir ? open : undefined}
       className={cn(
         "group/row mx-2 flex h-7 cursor-default items-center gap-2 rounded-md pr-2.5 text-ui text-foreground/85 transition-colors hover:bg-surface-hover hover:text-foreground",
@@ -245,17 +253,20 @@ function NamingInput({
     <input
       ref={ref}
       defaultValue={initial}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key === "Enter")
-          void commitNaming(sessionId, fileRoot, event.currentTarget.value);
-        if (event.key === "Escape") cancelNaming(sessionId);
         event.stopPropagation();
-      }}
-      onBlur={(event) => {
-        if (useFiles.getState().bySession[sessionId]?.naming) {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
           void commitNaming(sessionId, fileRoot, event.currentTarget.value);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancelNaming(sessionId);
         }
       }}
+      onBlur={(event) => void commitNaming(sessionId, fileRoot, event.currentTarget.value)}
       className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none"
       data-parent={nodeKey}
     />
@@ -408,6 +419,7 @@ export function FileTree({
   const expanded = useFiles((state) => state.bySession[sessionId]?.expanded);
   const nodes = useFiles((state) => state.bySession[sessionId]?.nodes);
   const naming = useFiles((state) => state.bySession[sessionId]?.naming);
+  const selection = useFiles((state) => state.bySession[sessionId]?.treeSelection);
   const workspaceCwd = workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : "";
   const rootKey = root === "workspace" ? workspaceCwd : "";
   const loadingRoot = useFiles((state) => Boolean(state.bySession[sessionId]?.loading[rootKey]));
@@ -435,14 +447,38 @@ export function FileTree({
   }, [sessionId, fileRoot, showHidden]);
 
   const tree = nodes?.[rootKey];
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = selection?.key;
+  const setSelected = useCallback((key: string) => selectTreeNode(sessionId, key), [sessionId]);
   const [showInternal, setShowInternal] = useState(false);
   const [menuNode, setMenuNode] = useState<TreeNode | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const dragOver = useRef<string | null>(null);
   const contextRowHitRef = useRef(false);
   const onSelectFileRef = useRef(onSelectFile);
   onSelectFileRef.current = onSelectFile;
+
+  useLayoutEffect(() => {
+    if (!selection?.reveal || root !== "session") return;
+    for (const ns of INTERNAL_NS) {
+      if (selection.key === ns || selection.key.startsWith(ns.endsWith("://") ? ns : `${ns}/`)) {
+        setShowInternal(true);
+        break;
+      }
+    }
+  }, [selection, root]);
+
+  // 目录按需加载，等目标行真正挂载后再滚动；只在外部定位时把焦点交给树。
+  const selectedRow = useCallback(
+    (row: HTMLDivElement | null) => {
+      if (!row || !selection) return;
+      if (selection.reveal) {
+        row.closest<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true });
+        selectTreeNode(sessionId, selection.key);
+      } else {
+        row.scrollIntoView?.({ block: "nearest" });
+      }
+    },
+    [sessionId, selection],
+  );
 
   const { primaryNodes, internalNodes } = useMemo(() => {
     const all = tree?.children ?? [];
@@ -519,7 +555,20 @@ export function FileTree({
       virtualRows[index]?.kind === "internal-header" ? INTERNAL_HEADER_HEIGHT : ROW_HEIGHT,
     getItemKey: (index) => virtualRows[index]?.key ?? index,
     overscan: VIRTUAL_OVERSCAN,
+    // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
+    // 0 高时先给默认视口高度，真实尺寸到达后即被覆盖。
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) =>
+        cb(rect.height === 0 ? { ...rect, height: FALLBACK_VIEWPORT_HEIGHT } : rect),
+      ),
   });
+
+  // 外部定位请求若落在虚拟窗口之外，先滚入可视区以触发目标行挂载与聚焦。
+  useLayoutEffect(() => {
+    if (!selection?.reveal) return;
+    const target = flatNodes.find((item) => item.node.key === selection.key);
+    if (target) virtualizer.scrollToIndex(target.rowIndex, { align: "auto" });
+  }, [selection, flatNodes, virtualizer]);
 
   const commitMove = useCallback(
     async (from: string, to: string) => {
@@ -548,7 +597,7 @@ export function FileTree({
         onSelectFileRef.current?.();
       }
     },
-    [sessionId, fileRoot],
+    [sessionId, fileRoot, setSelected],
   );
 
   const onRowDoubleClick = useCallback(
@@ -588,7 +637,6 @@ export function FileTree({
       event.dataTransfer.types.includes("moc/tree-key")
     ) {
       event.preventDefault();
-      dragOver.current = node.key;
     }
   }, []);
 
@@ -596,17 +644,13 @@ export function FileTree({
     (event: DragEvent<HTMLDivElement>, node: TreeNode) => {
       event.preventDefault();
       event.stopPropagation();
+      if (root !== "workspace" || !workspaceRoot) return;
       const key = event.dataTransfer.getData("moc/tree-key");
-      if (key && node.kind === "dir" && root === "workspace") {
-        const name = key.split("/").pop() ?? "";
-        void commitMove(key, `${node.key}/${name}`);
+      if (key) {
+        if (node.kind === "dir") void commitMove(key, `${node.key}/${key.split("/").pop()}`);
         return;
       }
-      if (root !== "workspace" || !workspaceRoot) return;
-      void uploadDropped(
-        node.kind === "dir" ? node.key : parentPath(node.key),
-        event.dataTransfer.files,
-      );
+      if (event.dataTransfer.files.length) uploadDropped(dirFor(node), event.dataTransfer.files);
     },
     [root, workspaceRoot, commitMove, uploadDropped],
   );
@@ -698,9 +742,15 @@ export function FileTree({
             if (event.dataTransfer.types.includes("Files")) event.preventDefault();
           }}
           onDrop={(event) => {
-            if (root === "workspace" && workspaceRoot) {
+            if (
+              root === "workspace" &&
+              workspaceRoot &&
+              event.dataTransfer.types.includes("Files")
+            ) {
               event.preventDefault();
-              void uploadDropped(workspaceCwd, event.dataTransfer.files);
+              event.stopPropagation();
+              if (!event.dataTransfer.types.includes("moc/tree-key"))
+                uploadDropped(workspaceCwd, event.dataTransfer.files);
             }
           }}
           className="min-h-full py-1 outline-none"
@@ -714,6 +764,11 @@ export function FileTree({
               {virtualItems.map((virtualItem) => {
                 const row = virtualRows[virtualItem.index];
                 if (!row) return null;
+                const isSelected = row.kind === "node" && selected === row.node.key;
+                const isRenaming =
+                  row.kind === "node" &&
+                  naming?.kind === "rename" &&
+                  naming.fromKey === row.node.key;
                 return (
                   <div
                     key={row.key}
@@ -733,11 +788,12 @@ export function FileTree({
                         node={row.node}
                         depth={row.depth}
                         changed={changed.has(row.node.key)}
-                        selected={selected === row.node.key}
+                        selected={isSelected}
                         sessionRoot={sessionRoot}
                         open={Boolean(expanded?.[row.node.key])}
-                        isRenaming={naming?.kind === "rename" && naming.fromKey === row.node.key}
-                        draggable={draggable}
+                        isRenaming={isRenaming}
+                        draggable={draggable && !isRenaming}
+                        rowRef={isSelected ? selectedRow : undefined}
                         onRowClick={onRowClick}
                         onRowDoubleClick={onRowDoubleClick}
                         onRowContextMenu={onRowContextMenu}

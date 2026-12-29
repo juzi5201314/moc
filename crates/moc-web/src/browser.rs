@@ -29,7 +29,7 @@ pub fn open(url: &str) -> io::Result<bool> {
 
 #[cfg(target_os = "macos")]
 fn command_for(url: &str) -> Option<Command> {
-    let mut command = Command::new("open");
+    let mut command = Command::from(moc_shared::shell::ChildKind::Helper.command("open"));
     command.arg(url);
     Some(command)
 }
@@ -37,7 +37,7 @@ fn command_for(url: &str) -> Option<Command> {
 #[cfg(windows)]
 fn command_for(url: &str) -> Option<Command> {
     // 不走 `cmd /c start`：URL 里的 `&` 等字符会被 cmd 解释。
-    let mut command = Command::new("rundll32");
+    let mut command = Command::from(moc_shared::shell::ChildKind::Helper.command("rundll32"));
     command.args(["url.dll,FileProtocolHandler", url]);
     Some(command)
 }
@@ -50,7 +50,7 @@ fn command_for(url: &str) -> Option<Command> {
     if !graphical {
         return None;
     }
-    let mut command = Command::new("xdg-open");
+    let mut command = Command::from(moc_shared::shell::ChildKind::Helper.command("xdg-open"));
     command.arg(url);
     Some(command)
 }

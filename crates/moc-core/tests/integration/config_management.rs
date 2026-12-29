@@ -371,6 +371,7 @@ async fn anthropic_discovery_uses_auth_and_follows_opaque_ids() {
     let models = discovery::models(
         "demo",
         json!({"api":"anthropic_messages","base_url":server.uri(),"api_key":"test-key"}),
+        &Default::default(),
     )
     .await
     .unwrap();

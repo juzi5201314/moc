@@ -1,0 +1,16 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import HomePage from '../components/home/HomePage.astro';
+import { DEFAULT_LOCALE, getDictionary } from '../i18n';
+
+const t = getDictionary(DEFAULT_LOCALE);
+---
+
+<SiteLayout
+  locale={DEFAULT_LOCALE}
+  title={t.meta.title}
+  description={t.meta.description}
+  ogTitle={t.meta.ogTitle}
+>
+  <HomePage locale={DEFAULT_LOCALE} />
+</SiteLayout>

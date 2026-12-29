@@ -174,8 +174,17 @@ pub(crate) struct FrozenHubSnapshot {
     pub seq: u64,
     pub active_operation: Option<LiveOperationSnapshot>,
     pub last_outcome: Option<OperationOutcomeSummary>,
+    pub live_review: Option<Box<moc_protocol::PlanReviewSummary>>,
     pub btw_turns: Vec<BtwTurnSnapshot>,
     pub pending_interactions: Vec<PendingInteraction>,
+}
+
+/// 内存事件中心的单会话状态及字段预热标记（供 `session/list` 在并发附着窗口补齐未预热字段）。
+pub(crate) struct SessionStatusEntry {
+    pub summary: SessionStatusSummary,
+    pub metadata_synced: bool,
+    pub outcome_synced: bool,
+    pub swarm_synced: bool,
 }
 
 /// 侧栏摘要比较键：只有这些可见字段变化时才递增 `status_version` 并广播。
@@ -205,6 +214,7 @@ struct HubState {
     display: crate::fusion_view::Display,
     active_operation: Option<LiveOperationSnapshot>,
     last_outcome: Option<OperationOutcomeSummary>,
+    live_review: Option<Box<moc_protocol::PlanReviewSummary>>,
     btw_turns: VecDeque<BtwTurnSnapshot>,
     pending_interactions: Vec<PendingInteraction>,
     /// 当前会话待审（Submitted）计划数，随投影同步维护。
@@ -213,10 +223,20 @@ struct HubState {
     browser_waiting: bool,
     /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时回退使用）。
     persisted_finish_reason: Option<FinishReason>,
+    /// 磁盘回放得到的最近一次结束原因对应日志时间戳。
+    persisted_finish_at_ms: Option<u64>,
     /// 仅面向统一视图的搭档临时重试提示；非统一快照与原始订阅者不暴露。
     relayed_guard_notice: Option<LiveGuardNotice>,
     /// 根会话关联蜂群的最近摘要（用于按 `(swarm_id, revision)` 去旧并投影给侧栏）。
     swarm: Option<SwarmSummary>,
+    /// 尚未执行 `sync_swarm` / 收到根会话 `SwarmChanged` 前的冷恢复蜂群投影兜底。
+    cold_swarm_fallback: Option<SessionSwarmStatus>,
+    /// 标题/待审计划等会话元数据是否已从持久化状态预热。
+    metadata_synced: bool,
+    /// 终态投影是否已由附着/元数据同步或本进程主操作权威建立。
+    outcome_synced: bool,
+    /// 蜂群摘要是否已由 `sync_swarm` 或根会话 `SwarmChanged` 权威建立。
+    swarm_synced: bool,
     title: Option<String>,
     updated_at_ms: Option<u64>,
     status_version: u64,
@@ -228,6 +248,8 @@ struct HubState {
 /// 单会话事件中心：统一分配 `seq`、维护运行态投影、向订阅者扇出并推送简要状态。
 pub(crate) struct SessionEventHub {
     session_id: String,
+    /// 附着子会话时登记根会话，即使只读记录被淘汰，订阅仍能收到权限更新。
+    pub(crate) permission_root: std::sync::OnceLock<String>,
     state: Mutex<HubState>,
     /// 进程内单调递增的状态版本号分配器，确保 hub 经 unload/空闲淘汰重建后版本号永不回退。
     next_status_version: Arc<AtomicU64>,
@@ -244,6 +266,7 @@ impl SessionEventHub {
         let initial_version = next_status_version.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
             session_id,
+            permission_root: Default::default(),
             state: Mutex::new(HubState {
                 epoch,
                 seq: 0,
@@ -252,13 +275,19 @@ impl SessionEventHub {
                 display: Default::default(),
                 active_operation: None,
                 last_outcome: None,
+                live_review: None,
                 btw_turns: VecDeque::new(),
                 pending_interactions: Vec::new(),
                 pending_plans: 0,
                 browser_waiting: false,
                 persisted_finish_reason: None,
+                persisted_finish_at_ms: None,
                 relayed_guard_notice: None,
                 swarm: None,
+                cold_swarm_fallback: None,
+                metadata_synced: false,
+                outcome_synced: false,
+                swarm_synced: false,
                 title: None,
                 updated_at_ms: None,
                 status_version: initial_version,
@@ -275,8 +304,12 @@ impl SessionEventHub {
         &self.session_id
     }
 
+    pub(crate) fn live_review(&self) -> Option<Box<moc_protocol::PlanReviewSummary>> {
+        self.state.lock().live_review.clone()
+    }
     /// 同步注册订阅并原子冻结当前运行态投影与 `(epoch, seq)`。
     /// 调用方须先持有 `SessionRecord.state` 锁，确保与历史引用冻结处于同一原子边界。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attach_and_freeze(
         &self,
         connection_id: u64,
@@ -288,6 +321,8 @@ impl SessionEventHub {
         updated_at_ms: Option<u64>,
         pending_plans: u32,
         last_finish_reason: Option<FinishReason>,
+        last_finish_at_ms: Option<u64>,
+        cold_swarm: Option<SessionSwarmStatus>,
     ) -> FrozenHubSnapshot {
         let subscription_id = format!("sub_{}", crate::ids::entry_id());
         let queue = Arc::new(SubscriberQueue::new());
@@ -299,8 +334,14 @@ impl SessionEventHub {
             guard.updated_at_ms = updated_at_ms;
         }
         guard.pending_plans = pending_plans;
+        guard.metadata_synced = true;
+        guard.outcome_synced = true;
         if guard.active_operation.is_none() && guard.last_outcome.is_none() {
             guard.persisted_finish_reason = last_finish_reason;
+            guard.persisted_finish_at_ms = last_finish_at_ms;
+        }
+        if !guard.swarm_synced {
+            guard.cold_swarm_fallback = cold_swarm;
         }
         let epoch = guard.epoch;
         for agent in agents {
@@ -335,6 +376,7 @@ impl SessionEventHub {
             seq,
             active_operation,
             last_outcome: guard.last_outcome.clone(),
+            live_review: guard.live_review.clone(),
             btw_turns: guard.btw_turns.iter().cloned().collect(),
             pending_interactions: {
                 let mut pending = guard.pending_interactions.clone();
@@ -426,12 +468,23 @@ impl SessionEventHub {
     }
 
     /// 同步返回当前会话简要运行状态（用于 `session/list` 初始化状态列表）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn status_summary(&self) -> Option<SessionStatusSummary> {
+        self.status_summary_entry().map(|entry| entry.summary)
+    }
+
+    /// 同步返回当前会话简要状态及各维度预热标记，供 `session/list` 合并冷扫描兜底字段。
+    pub(crate) fn status_summary_entry(&self) -> Option<SessionStatusEntry> {
         let guard = self.state.lock();
         if guard.unloaded {
             return None;
         }
-        Some(build_status_summary(&self.session_id, &guard))
+        Some(SessionStatusEntry {
+            summary: build_status_summary(&self.session_id, &guard),
+            metadata_synced: guard.metadata_synced,
+            outcome_synced: guard.outcome_synced,
+            swarm_synced: guard.swarm_synced,
+        })
     }
 
     /// 同步发布一条会话事件：更新投影、分配严格递增 `seq`、非阻塞分发至全部订阅队列。
@@ -611,12 +664,21 @@ impl SessionEventHub {
             for sub_id in lagged_ids {
                 guard.subscribers.remove(&sub_id);
             }
-            let status_to_broadcast = maybe_bump_status(
-                &self.session_id,
-                &mut guard,
-                &self.next_status_version,
-                false,
-            );
+            let should_broadcast_status = guard.metadata_synced
+                || guard.outcome_synced
+                || guard.swarm_synced
+                || guard.last_status.is_some()
+                || affects_status_summary(&self.session_id, &update);
+            let status_to_broadcast = if should_broadcast_status {
+                maybe_bump_status(
+                    &self.session_id,
+                    &mut guard,
+                    &self.next_status_version,
+                    false,
+                )
+            } else {
+                None
+            };
             (seq, lagged_notices, status_to_broadcast)
         };
 
@@ -636,6 +698,8 @@ impl SessionEventHub {
         updated_at_ms: Option<u64>,
         pending_plans: u32,
         last_finish_reason: Option<FinishReason>,
+        last_finish_at_ms: Option<u64>,
+        cold_swarm: Option<SessionSwarmStatus>,
     ) {
         let status = {
             let mut guard = self.state.lock();
@@ -649,8 +713,14 @@ impl SessionEventHub {
                 guard.updated_at_ms = updated_at_ms;
             }
             guard.pending_plans = pending_plans;
+            guard.metadata_synced = true;
+            guard.outcome_synced = true;
             if guard.active_operation.is_none() && guard.last_outcome.is_none() {
                 guard.persisted_finish_reason = last_finish_reason;
+                guard.persisted_finish_at_ms = last_finish_at_ms;
+            }
+            if !guard.swarm_synced {
+                guard.cold_swarm_fallback = cold_swarm;
             }
             maybe_bump_status(
                 &self.session_id,
@@ -671,6 +741,8 @@ impl SessionEventHub {
             if guard.unloaded {
                 return;
             }
+            guard.swarm_synced = true;
+            guard.cold_swarm_fallback = None;
             match summary {
                 Some(summary) => merge_swarm_summary(&self.session_id, &mut guard, summary),
                 None => guard.swarm = None,
@@ -738,13 +810,19 @@ impl SessionEventHub {
                     title: guard.title.clone(),
                     updated_at_ms: Some(now_ms()),
                 })
-            } else {
+            } else if guard.metadata_synced
+                || guard.outcome_synced
+                || guard.swarm_synced
+                || guard.last_status.is_some()
+            {
                 maybe_bump_status(
                     &self.session_id,
                     &mut guard,
                     &self.next_status_version,
                     true,
                 )
+            } else {
+                None
             }
         };
         if let Some(summary) = status {
@@ -947,28 +1025,88 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
             finished_at_ms: Some(outcome.finished_at_ms),
         });
     }
-    state
-        .persisted_finish_reason
-        .as_ref()
-        .and_then(|reason| persisted_outcome_status(reason, state.updated_at_ms))
+    state.persisted_finish_reason.as_ref().and_then(|reason| {
+        persisted_outcome_status(reason, state.persisted_finish_at_ms.or(state.updated_at_ms))
+    })
 }
 
-fn swarm_status_of(summary: Option<&SwarmSummary>) -> Option<SessionSwarmStatus> {
-    let summary = summary?;
-    match summary.phase {
+/// 归一化蜂群侧栏状态：已关闭或已完工且无在途/排队/中断成员时返回 `None`。
+pub(crate) fn normalize_swarm_status(status: SessionSwarmStatus) -> Option<SessionSwarmStatus> {
+    match status.phase {
         SwarmPhase::Off => None,
         SwarmPhase::Complete
-            if summary.pulse.working == 0
-                && summary.pulse.queued == 0
-                && summary.pulse.interrupted == 0 =>
+            if status.pulse.working == 0
+                && status.pulse.queued == 0
+                && status.pulse.interrupted == 0 =>
         {
             None
         }
-        _ => Some(SessionSwarmStatus {
-            phase: summary.phase,
-            paused: summary.paused,
-            pulse: summary.pulse.clone(),
-        }),
+        _ => Some(status),
+    }
+}
+
+pub(crate) fn swarm_status_of(summary: Option<&SwarmSummary>) -> Option<SessionSwarmStatus> {
+    let summary = summary?;
+    normalize_swarm_status(SessionSwarmStatus {
+        phase: summary.phase,
+        paused: summary.paused,
+        pulse: summary.pulse.clone(),
+    })
+}
+
+/// 冷列表（会话尚未加载进内存 `SessionEventHub`）的蜂群状态投影。
+/// 无人持跨进程写锁时与 `swarm::recovery::Tx::project_recovery` 同口径，
+/// 避免重启后未点开会话前仍显示过期运行态，或为空壳 Running 群误标暂停。
+pub(crate) fn cold_swarm_status(
+    raw: Option<SessionSwarmStatus>,
+    externally_locked: bool,
+) -> Option<SessionSwarmStatus> {
+    let mut status = normalize_swarm_status(raw?)?;
+    if externally_locked {
+        return Some(status);
+    }
+    if !matches!(status.phase, SwarmPhase::Off | SwarmPhase::Pending) {
+        let in_flight = status.pulse.working.saturating_add(status.pulse.queued);
+        if in_flight > 0 {
+            status.pulse.interrupted = status.pulse.interrupted.saturating_add(in_flight);
+            status.pulse.working = 0;
+            status.pulse.queued = 0;
+            status.paused = true;
+        }
+        let has_active_workers = status
+            .pulse
+            .workers
+            .map_or(status.pulse.members > 1, |workers| workers > 0);
+        if (status.phase == SwarmPhase::Running && has_active_workers)
+            || (status.phase != SwarmPhase::Complete && status.pulse.interrupted > 0)
+        {
+            status.paused = true;
+        }
+    }
+    Some(status)
+}
+
+fn affects_status_summary(session_id: &str, update: &SessionUpdate) -> bool {
+    match update {
+        SessionUpdate::OperationStarted { .. }
+        | SessionUpdate::OperationFinished { .. }
+        | SessionUpdate::GenerationStarted { .. }
+        | SessionUpdate::GenerationRetry { .. }
+        | SessionUpdate::ProviderWaiting { .. }
+        | SessionUpdate::AssistantDelta { .. }
+        | SessionUpdate::AssistantResponseCommitted { .. }
+        | SessionUpdate::ContextCompactionStarted
+        | SessionUpdate::ContextCompacted { .. }
+        | SessionUpdate::ContextCompactionFailed { .. }
+        | SessionUpdate::InteractionRequested { .. }
+        | SessionUpdate::InteractionResolved { .. }
+        | SessionUpdate::BtwEvent { .. }
+        | SessionUpdate::TitleChanged { .. }
+        | SessionUpdate::PlanSubmitted { .. }
+        | SessionUpdate::BrowserStateChanged { .. }
+        | SessionUpdate::PromptFinished { .. } => true,
+        SessionUpdate::SwarmChanged { summary } => summary.root_id == session_id,
+        _ => false,
     }
 }
 
@@ -976,6 +1114,8 @@ fn merge_swarm_summary(session_id: &str, state: &mut HubState, summary: &SwarmSu
     if summary.root_id != session_id {
         return;
     }
+    state.swarm_synced = true;
+    state.cold_swarm_fallback = None;
     if state
         .swarm
         .as_ref()
@@ -1047,7 +1187,11 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         retry_attempt,
         retry_max_attempts,
         last_outcome: outcome_status_of(state),
-        swarm: swarm_status_of(state.swarm.as_ref()),
+        swarm: if state.swarm_synced {
+            swarm_status_of(state.swarm.as_ref())
+        } else {
+            state.cold_swarm_fallback.clone()
+        },
         title: state.title.clone(),
         updated_at_ms: state.updated_at_ms,
     }
@@ -1093,6 +1237,9 @@ fn apply_update_to_projection(
     update: &SessionUpdate,
 ) {
     match update {
+        SessionUpdate::PlanReviewUpdated { review } => {
+            state.live_review = review.phase.running().then(|| review.clone());
+        }
         SessionUpdate::OperationStarted {
             operation_id,
             kind,
@@ -1100,8 +1247,10 @@ fn apply_update_to_projection(
             started_at_ms,
         } => {
             if *kind != OperationKind::Btw {
+                state.outcome_synced = true;
                 state.last_outcome = None;
                 state.persisted_finish_reason = None;
+                state.persisted_finish_at_ms = None;
                 state.active_operation = Some(LiveOperationSnapshot {
                     operation_id: operation_id.clone(),
                     kind: *kind,
@@ -1137,11 +1286,16 @@ fn apply_update_to_projection(
                 .is_some_and(|op| op.operation_id == outcome.operation_id)
             {
                 state.active_operation = None;
+                state.live_review = None;
+                state.outcome_synced = true;
                 state.last_outcome = Some(outcome.clone());
                 state.persisted_finish_reason = None;
+                state.persisted_finish_at_ms = None;
             } else if outcome.kind != OperationKind::Btw {
+                state.outcome_synced = true;
                 state.last_outcome = Some(outcome.clone());
                 state.persisted_finish_reason = None;
+                state.persisted_finish_at_ms = None;
             }
         }
         SessionUpdate::PromptStarted {
@@ -1896,6 +2050,8 @@ mod tests {
             Some(100),
             0,
             Some(FinishReason::MaxTurns),
+            Some(95),
+            None,
         );
         let summary = hub.status_summary().expect("未卸载会话应返回摘要");
         assert_eq!(summary.state, SessionRunState::Idle);
@@ -2096,7 +2252,7 @@ mod tests {
         }
 
         // 5. 计划提交不会在 sync_metadata 后重复累加
-        hub.sync_metadata(None, None, 1, None);
+        hub.sync_metadata(None, None, 1, None, None, None);
         hub.publish(
             Some("op-1".into()),
             SessionUpdate::PlanSubmitted {
@@ -2221,6 +2377,7 @@ mod tests {
                         working: 2,
                         queued: 0,
                         interrupted: 0,
+                        workers: Some(4),
                     },
                 ),
             },
@@ -2241,6 +2398,7 @@ mod tests {
                         working: 2,
                         queued: 0,
                         interrupted: 0,
+                        workers: Some(4),
                     },
                 ),
             },
@@ -2268,6 +2426,7 @@ mod tests {
                         working: 1,
                         queued: 0,
                         interrupted: 0,
+                        workers: Some(4),
                     },
                 ),
             },
@@ -2291,6 +2450,7 @@ mod tests {
                         working: 1,
                         queued: 0,
                         interrupted: 0,
+                        workers: Some(4),
                     },
                 ),
             },
@@ -2329,6 +2489,7 @@ mod tests {
                         working: 0,
                         queued: 0,
                         interrupted: 1,
+                        workers: Some(4),
                     },
                 ),
             },
@@ -2336,6 +2497,181 @@ mod tests {
         assert!(hub.status_summary().unwrap().swarm.is_some());
         hub.sync_swarm(None);
         assert!(hub.status_summary().unwrap().swarm.is_none());
+    }
+
+    #[test]
+    fn cold_swarm_status_mirrors_recovery_unless_externally_locked() {
+        use moc_protocol::methods::SwarmPulse;
+        let running = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 5,
+                working: 2,
+                queued: 1,
+                interrupted: 0,
+                workers: Some(4),
+            },
+        };
+        assert_eq!(
+            cold_swarm_status(Some(running.clone()), false),
+            Some(SessionSwarmStatus {
+                phase: SwarmPhase::Running,
+                paused: true,
+                pulse: SwarmPulse {
+                    members: 5,
+                    working: 0,
+                    queued: 0,
+                    interrupted: 3,
+                    workers: Some(4),
+                },
+            })
+        );
+        // 外部进程持写锁时保留原始运行态，不误报为中断。
+        assert_eq!(cold_swarm_status(Some(running), true).unwrap().pulse.working, 2);
+
+        // Running 态且仍有活跃非辅助工蜂时，即便全员空闲重启后也须标记 paused=true。
+        let idle_running = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 3,
+                working: 0,
+                queued: 0,
+                interrupted: 0,
+                workers: Some(2),
+            },
+        };
+        assert!(cold_swarm_status(Some(idle_running), false).unwrap().paused);
+
+        // 全部非辅助工蜂已移除（含仅剩协调者或协调者+监控员）时，冷列表不得伪造 paused=true。
+        let empty_workers_with_monitor = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 2,
+                working: 0,
+                queued: 0,
+                interrupted: 0,
+                workers: Some(0),
+            },
+        };
+        assert!(!cold_swarm_status(Some(empty_workers_with_monitor), false).unwrap().paused);
+        let legacy_coordinator_only = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 1,
+                working: 0,
+                queued: 0,
+                interrupted: 0,
+                workers: None,
+            },
+        };
+        assert!(!cold_swarm_status(Some(legacy_coordinator_only), false).unwrap().paused);
+
+        // Complete 且仍有中断成员时保留告警，静默 Complete 返回 None；在途协调者折算为中断暂停。
+        let complete_interrupted = SessionSwarmStatus {
+            phase: SwarmPhase::Complete,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 3,
+                working: 0,
+                queued: 0,
+                interrupted: 1,
+                workers: Some(2),
+            },
+        };
+        assert_eq!(
+            cold_swarm_status(Some(complete_interrupted.clone()), false),
+            Some(complete_interrupted)
+        );
+        let complete_inflight = SessionSwarmStatus {
+            phase: SwarmPhase::Complete,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 2,
+                working: 1,
+                queued: 0,
+                interrupted: 0,
+                workers: Some(1),
+            },
+        };
+        assert_eq!(
+            cold_swarm_status(Some(complete_inflight), false),
+            Some(SessionSwarmStatus {
+                phase: SwarmPhase::Complete,
+                paused: true,
+                pulse: SwarmPulse {
+                    members: 2,
+                    working: 0,
+                    queued: 0,
+                    interrupted: 1,
+                    workers: Some(1),
+                },
+            })
+        );
+        assert_eq!(
+            cold_swarm_status(
+                Some(SessionSwarmStatus {
+                    phase: SwarmPhase::Complete,
+                    paused: false,
+                    pulse: SwarmPulse::default(),
+                }),
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn unhydrated_hub_suppresses_empty_broadcasts_and_preserves_cold_swarm_before_sync() {
+        use moc_protocol::methods::SwarmPulse;
+
+        let (hub, emitted) = new_test_hub();
+        let entry = hub.status_summary_entry().expect("新建 hub 应返回条目");
+        assert!(!entry.metadata_synced);
+        assert!(!entry.outcome_synced);
+        assert!(!entry.swarm_synced);
+
+        // 未预热的 hub 收到与侧栏状态无关的配置变更时，不得广播空壳摘要冲掉前端已读消隐。
+        hub.publish(None, SessionUpdate::FastModeChanged { enabled: true });
+        hub.publish(None, SessionUpdate::ModelChanged { model: "p/m2".into() });
+        assert!(emitted.lock().is_empty());
+
+        // sync_metadata 可带入精确终态时间戳与冷蜂群兜底，在 sync_swarm 到达前不会丢失 swarm。
+        let cold_paused = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: true,
+            pulse: SwarmPulse {
+                members: 3,
+                working: 0,
+                queued: 0,
+                interrupted: 0,
+                workers: Some(2),
+            },
+        };
+        hub.sync_metadata(
+            Some("标题".into()),
+            Some(500),
+            0,
+            Some(FinishReason::Other("error".into())),
+            Some(120),
+            Some(cold_paused.clone()),
+        );
+        let hydrated = hub.status_summary_entry().unwrap();
+        assert!(hydrated.metadata_synced);
+        assert!(hydrated.outcome_synced);
+        assert!(!hydrated.swarm_synced);
+        assert_eq!(hydrated.summary.swarm, Some(cold_paused));
+        assert_eq!(
+            hydrated
+                .summary
+                .last_outcome
+                .as_ref()
+                .and_then(|o| o.finished_at_ms),
+            Some(120)
+        );
     }
 
     #[test]

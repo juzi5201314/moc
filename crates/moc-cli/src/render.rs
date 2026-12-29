@@ -254,6 +254,25 @@ impl Renderer {
                     plan.markdown
                 );
             }
+            SessionUpdate::PlanReviewUpdated { review } => {
+                if !review.phase.running() && review.impossible.is_none() {
+                    let _ = writeln!(out, "[Plan · {:?}] {}", review.phase, review.detail);
+                    if review.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                        let _ = writeln!(out, "{}", t!("core.err.review_risk"));
+                    }
+                }
+            }
+            SessionUpdate::PlanImpossible { conclusion } => {
+                let _ = writeln!(
+                    out,
+                    "[Plan · Impossible] {}\n{}\n{}\n{}\n{}",
+                    conclusion.planner.goal,
+                    conclusion.planner.proof,
+                    conclusion.reviewer.proof,
+                    conclusion.planner.alternatives,
+                    conclusion.reviewer.alternatives
+                );
+            }
             SessionUpdate::PlanUpdated { plan } => {
                 let _ = writeln!(
                     out,
@@ -330,6 +349,17 @@ impl Renderer {
                     t!("cli.render.upstream_mismatch", detail = detail)
                 );
             }
+            SessionUpdate::DegradationNotice { notice, .. } if !notice.dismissed => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "cli.render.degradation_notice",
+                        summary = notice.summary.as_str()
+                    )
+                );
+            }
+            SessionUpdate::DegradationNotice { .. } | SessionUpdate::DegradationDismissed { .. } => {}
             SessionUpdate::Error { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.error", message = message));
             }
@@ -449,6 +479,8 @@ impl Renderer {
             | SessionUpdate::BrowserActionHint { .. }
             | SessionUpdate::OperationStarted { .. }
             | SessionUpdate::OperationFinished { .. }
+            | SessionUpdate::MainSlotChanged { .. }
+            | SessionUpdate::QueueChanged { .. }
             | SessionUpdate::UserMessageCommitted { .. }
             | SessionUpdate::AssistantResponseCommitted { .. }
             | SessionUpdate::HistoryReset { .. }

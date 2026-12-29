@@ -18,6 +18,7 @@ import {
   type SessionSubscriptionLaggedParams,
   type SessionUpdateParams,
   type SkillsCompactSnapshot,
+  type WebSessionMetaDocument,
   type WebStateDocument,
 } from "./types";
 
@@ -48,6 +49,7 @@ type NotificationMap = {
   "skills/progress": SkillsCompactSnapshot;
   "skills/changed": EmptyParams;
   "web/state_updated": WebStateDocument;
+  "web/session_meta_updated": WebSessionMetaDocument;
   "mcp/status_updated": McpStatusSnapshot;
   "pricing/updated": PricingCatalogStatus;
 };
@@ -204,6 +206,7 @@ export class RpcClient {
         protocol_version: PROTOCOL_VERSION,
         client: { name: "moc-web", version: this.options.clientVersion, frontend: "webui" },
         capabilities: { permission_requests: true, ask_requests: true },
+        request_startup_tip: true,
         // `language = "auto"` 时 core 的说明、tips 与命令文案跟随浏览器语言，与界面一致。
         locale: navigator.language,
       });

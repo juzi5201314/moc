@@ -141,6 +141,13 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
   },
 }));
 
+export function dismissStartupTip(): void {
+  const { server } = useConnection.getState();
+  if (server?.startup_tip) {
+    useConnection.setState({ server: { ...server, startup_tip: null } });
+  }
+}
+
 // 内置工作区尚无会话时也记录位置，避免后续发现其他工作区时改变顺序。
 useConnection.subscribe(({ config }, previous) => {
   const cwd = config?.default_workspace;

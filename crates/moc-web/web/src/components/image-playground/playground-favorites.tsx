@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -250,7 +251,8 @@ export function PlaygroundFavoritesView() {
       )}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        <h1 className="text-sm font-medium text-foreground">{t("ip.nav_favorites")}</h1>
+        <MobileNavButton />
+        <h1 className="shrink-0 text-sm font-medium text-foreground">{t("ip.nav_favorites")}</h1>
         <span className="font-mono text-xs tabular-nums text-text-tertiary">{totalVisible}</span>
 
         <div className="ml-auto flex items-center gap-1.5">
@@ -266,6 +268,8 @@ export function PlaygroundFavoritesView() {
           <Button
             size="xs"
             variant="secondary"
+            aria-label={t("ip.new_folder")}
+            title={t("ip.new_folder")}
             onClick={() => {
               setCreatingFolder(true);
               setNewFolderName("");
@@ -278,6 +282,8 @@ export function PlaygroundFavoritesView() {
           <Button
             size="xs"
             variant="secondary"
+            aria-label={t("ip.new_preset")}
+            title={t("ip.new_preset")}
             onClick={() => openPresetEditor({ initialFolderId: currentFolderId })}
             className="h-7 px-2.5"
           >
@@ -308,6 +314,18 @@ export function PlaygroundFavoritesView() {
           </Button>
         </div>
       </header>
+
+      <div className="border-b border-border-subtle px-3 py-2 md:hidden">
+        <label className="flex h-8 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5">
+          <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("ip.search_favorites")}
+            className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-text-tertiary"
+          />
+        </label>
+      </div>
 
       {/* 文件夹分组条：支持点击筛选，也支持直接拖拽图片或组合卡片到任意文件夹 / 收藏根 */}
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-muted/20 px-4 py-2">

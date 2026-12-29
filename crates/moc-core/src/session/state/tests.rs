@@ -168,6 +168,8 @@ fn out_of_order_tool_results_project_in_call_order() {
     for (index, parent) in ["call_a", "call_b", "call_a"].into_iter().enumerate() {
         partial.apply_entry(Entry::from_payload(
             EntryPayload::ChildTool {
+                evidence: None,
+                review: None,
                 call: moc_protocol::TranscriptChildCall {
                     id: format!("child_{index}"),
                     parent_tool_call_id: parent.into(),
@@ -230,6 +232,7 @@ fn replay_restores_metadata_todos_plans_and_transcript() {
             status: PlanStatus::Approved,
             version: 1,
             previous_plan_id: None,
+            review: None,
         },
         todo_id,
         13,
@@ -298,6 +301,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
             status,
             version,
             previous_plan_id: None,
+            review: None,
         };
         push(&mut entries, plan_payload(PlanStatus::Draft, 0));
         push(&mut entries, plan_payload(PlanStatus::Submitted, 1));
@@ -329,6 +333,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
         status: PlanStatus::Approved,
         version: 1,
         previous_plan_id: None,
+        review: None,
     }]))
     .expect("记录链完整");
     assert_eq!(state.plans.len(), 1);
@@ -603,7 +608,8 @@ fn fusion_handoff_compaction_anchor_and_label() {
         12,
     ));
     assert!(state.anchor.is_none());
-    let handoff_msg = crate::compact::replay::fusion_handoff_message(&state).expect("应生成交接消息");
+    let handoff_msg =
+        crate::compact::replay::fusion_handoff_message(&state).expect("应生成交接消息");
     assert_eq!(
         crate::compact::replay::injected_name(&handoff_msg),
         Some("fusion handoff")

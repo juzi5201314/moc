@@ -206,7 +206,10 @@ pub struct ChatHistoryPreview {
     /// 详情窗口投影时已统计的 JSON 字节数，供浏览器估算缓存体积。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub preview_bytes: u32,
-    /// 页首恰好是轮次边界时，此前可随机读取的完整轮数。
+    /// 首屏正文之前的工具改动统计，补丁正文按 target 读取。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_changes: Vec<HistoryWorkChange>,
+    /// 以 partial_user 或页首为边界，此前可随机读取的完整轮数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub earlier_turns: u32,
     /// `earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。
