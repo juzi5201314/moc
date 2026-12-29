@@ -29,7 +29,13 @@ import {
 } from "streamdown";
 
 import { ErrorBoundary, lazyRetry } from "@/components/common/error-boundary";
-
+import { readableCode, ReadingCode, TableReader } from "@/components/common/markdown-blocks";
+import {
+  ChatReadingArea,
+  MarkdownReader,
+  MarkdownReading,
+  ReadingHeading,
+} from "@/components/common/markdown-reader";
 import {
   createMarkdownAnchor,
   type MarkdownAnchorProps,
@@ -362,6 +368,8 @@ export function useStreamdownTranslations(): Partial<StreamdownTranslations> {
 }
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+  /** 仅对话中独立展示的助手正文注册阅读区域，排除工作段、思考及工具预览。 */
+  readingId?: string;
   /** 仅主对话助手正文开启内嵌交互组件渲染，防止文件预览或工具预览执行脚本。 */
   allowWidgets?: boolean;
   /** 仅主对话助手正文开启内嵌矢量画板渲染。 */
@@ -378,7 +386,13 @@ const BuiltinCode = defaultComponents.code;
 const MarkdownAnchor = createMarkdownAnchor(BuiltinAnchor) as NonNullable<Components["a"]>;
 
 const MarkdownCode: NonNullable<Components["code"]> = (props) => {
+  const reading = useContext(MarkdownReading);
   if ("data-block" in props) {
+    const code = reading && readableCode(props.children, props.className);
+    if (code !== null) {
+      const language = /\blanguage-(\S+)/.exec(props.className ?? "")?.[1];
+      return <ReadingCode code={code} language={language} />;
+    }
     return BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;
   }
   const fallback = BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;
@@ -422,6 +436,7 @@ function tablePropsEqual(prev: MarkdownTableProps, next: MarkdownTableProps): bo
 const MarkdownTable = memo(
   ({ children, className, node: _node, ...props }: MarkdownTableProps) => {
     const { isAnimating, tableMaxHeight } = useContext(StreamdownContext);
+    const reading = useContext(MarkdownReading);
     const maxHeight = normalizeTableMaxHeight(tableMaxHeight);
     const scrollRef = useRef<HTMLDivElement>(null);
     const tableRef = useRef<HTMLTableElement>(null);
@@ -498,6 +513,7 @@ const MarkdownTable = memo(
             {children}
           </table>
         </div>
+        {reading && <TableReader tableRef={tableRef}>{children}</TableReader>}
         {maxHeight && (
           <div
             aria-hidden="true"
@@ -522,10 +538,28 @@ const messageComponents: Components = {
   table: MarkdownTable,
 };
 
+const readingHeading = (
+  tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6",
+): NonNullable<Components["h1"]> =>
+  ({ node: _node, ...props }) => (
+    <ReadingHeading as={tag} data-streamdown={`heading-${tag[1]}`} {...props} />
+  );
+
+const readingComponents: Components = {
+  ...messageComponents,
+  h1: readingHeading("h1"),
+  h2: readingHeading("h2"),
+  h3: readingHeading("h3"),
+  h4: readingHeading("h4"),
+  h5: readingHeading("h5"),
+  h6: readingHeading("h6"),
+};
+
 export const MessageResponse = memo(
   ({
     className,
     children,
+    readingId,
     allowWidgets = false,
     allowSketches = false,
     sessionId,
@@ -533,6 +567,9 @@ export const MessageResponse = memo(
     tableMaxHeight = 0,
     ...props
   }: MessageResponseProps) => {
+    const chatArea = useContext(ChatReadingArea);
+    const reader = useContext(MarkdownReading);
+    const reading = reader || (readingId && chatArea);
     const dark = useIsDark();
     const translations = useStreamdownTranslations();
     const tokens = useMemo(() => readFigureTokens(dark), [dark]);
@@ -574,8 +611,9 @@ export const MessageResponse = memo(
           key={key}
           allowedTags={SVG_ALLOWED_TAGS}
           className={cn("moc-prose size-full", extraClassName)}
-          components={messageComponents}
+          components={reading ? readingComponents : messageComponents}
           controls={streamdownControls}
+          codeBlockMaxHeight={reading ? 0 : undefined}
           isAnimating={animating}
           lineNumbers={false}
           plugins={activePlugins}
@@ -594,7 +632,7 @@ export const MessageResponse = memo(
     ) : parts.length === 1 && parts[0].kind === "markdown" ? (
       renderMarkdown(parts[0].text, isAnimating, undefined, className)
     ) : (
-      <div className={cn("flex w-full min-w-0 flex-col gap-3", className)}>
+      <div data-md-parts="" className={cn("flex w-full min-w-0 flex-col gap-3", className)}>
         {parts.map((part, index) =>
           part.kind === "markdown" ? (
             renderMarkdown(
@@ -647,7 +685,13 @@ export const MessageResponse = memo(
 
     return (
       <MarkdownSessionContext.Provider value={sessionId ?? null}>
-        {content}
+        {readingId && chatArea ? (
+          <MarkdownReader area={chatArea} messageId={readingId}>
+            {content}
+          </MarkdownReader>
+        ) : (
+          content
+        )}
       </MarkdownSessionContext.Provider>
     );
   },
@@ -658,6 +702,7 @@ export const MessageResponse = memo(
     prevProps.allowWidgets === nextProps.allowWidgets &&
     prevProps.allowSketches === nextProps.allowSketches &&
     prevProps.sessionId === nextProps.sessionId &&
+    prevProps.readingId === nextProps.readingId &&
     prevProps.tableMaxHeight === nextProps.tableMaxHeight,
 );
 

@@ -49,20 +49,24 @@ use crate::methods::{
     ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
-    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
-    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
-    SessionPlanReviseParams, SessionPlanReviseResult, SessionReaskParams, SessionRedoParams,
-    SessionRegenerateTitleParams, SessionRenameParams, SessionRetryParams, SessionRewindParams,
-    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionForkParams,
+    SessionForkResult, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
+    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPermissionOptionsParams,
+    SessionPermissionOptionsResult, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
+    SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
+    SessionRenameParams, SessionRetryParams, SessionRewindParams, SessionSearchParams,
+    SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
-    WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
-    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
-    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
+    WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
+    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -216,6 +220,15 @@ pub trait AgentService: Send + Sync + 'static {
         ready_ok(Empty {})
     }
 
+    /// 读取或修改持久队列。旧服务端不支持，不能退回客户端自动重发。
+    fn session_queue(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionQueueParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionQueueResult, RpcError>> {
+        not_supported()
+    }
+
     /// 提交待处理交互的结构化结算（ask / 权限确认）。
     fn session_interaction_reply(
         &self,
@@ -342,6 +355,24 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: WebStateSaveParams,
     ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        not_supported()
+    }
+
+    /// 读取 webui 侧栏会话元数据文档（`config_home()/web-session-meta.json`）。
+    fn web_session_meta(
+        &self,
+        _ctx: RequestContext,
+        _params: WebSessionMetaGetParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        not_supported()
+    }
+
+    /// 按增量补丁合并并原子写回 webui 侧栏会话元数据文档。
+    fn web_session_meta_patch(
+        &self,
+        _ctx: RequestContext,
+        _params: WebSessionMetaPatchParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
         not_supported()
     }
 
@@ -751,6 +782,15 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    /// 分叉已有顶层会话：复制整段历史或截至指定消息的快照到独立新会话。
+    fn session_fork(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
+        not_supported()
+    }
+
     /// 向前滚：把最近一次回退截掉的尾部接回到指定条目。
     fn session_redo(
         &self,
@@ -839,6 +879,17 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionSetPermissionParams,
     ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
+
+    /// 查询当前目录生效的权限选项。
+    fn session_permission_options(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionPermissionOptionsParams,
+    ) -> ServiceFuture<'_, Result<SessionPermissionOptionsResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(
+            crate::RpcErrorCode::NotSupported,
+        ))))
+    }
     /// 切换会话模型（按选择器）；被他人持锁时回 `SessionLocked`。
     ///
     /// 目标模型容不下当前上下文时按 [`SessionSetModelParams::overflow`] 处理。
@@ -854,6 +905,13 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionSetFastModeParams,
     ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
+
+    /// 忽略并持久化静音某一波疑似降智提醒。
+    fn session_dismiss_degradation(
+        &self,
+        ctx: RequestContext,
+        params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>>;
 
     /// 查看或变更会话目标；目标活跃时每轮提示结束自动续跑，直到达成或被叫停。
     ///
@@ -886,12 +944,45 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
 
+    fn session_plan_review(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<crate::PlanReviewSummary, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionPlanReviewsResult, RpcError>> {
+        not_supported()
+    }
+
     /// 手动压缩会话上下文。
     fn session_compact(
         &self,
         ctx: RequestContext,
         params: SessionCompactParams,
     ) -> ServiceFuture<'_, Result<CompactResult, RpcError>>;
+
+    /// 不调用模型，移除当前上下文已有的图片和音视频。
+    fn session_shake_media(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SessionShakeMediaParams,
+    ) -> ServiceFuture<'_, Result<crate::methods::SessionShakeMediaResult, RpcError>> {
+        not_supported()
+    }
 
     /// 当前会话下一轮请求的工具定义；与提示发送共用工具过滤逻辑。
     fn session_tools(

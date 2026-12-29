@@ -86,6 +86,18 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             });
             continue;
         }
+        if let Some(notice) = &record.degradation {
+            if !notice.dismissed {
+                blocks.push(Entry {
+                    at_ms: Some(record.at_ms),
+                    ..Entry::new(Block::Note {
+                        text: format_degradation_note(notice),
+                        tone: crate::transcript::NoteTone::Warn,
+                    })
+                });
+            }
+            continue;
+        }
         // 运行时提醒与计划执行上下文不进 scrollback。
         if record.reminder.is_some() || record.plan_execution {
             continue;
@@ -399,6 +411,20 @@ fn format_prompt_failure(failure: moc_protocol::methods::PromptFailure) -> Strin
     }
 }
 
+/// 格式化疑似降智提醒的 TUI 便签正文（单行摘要 + 可选数值证据）。
+pub fn format_degradation_note(notice: &moc_protocol::DegradationNoticeInfo) -> String {
+    let head = moc_i18n::t!(
+        "tui.event.degradation_note",
+        summary = notice.summary.as_str()
+    )
+    .into_owned();
+    if notice.evidence.is_empty() {
+        head
+    } else {
+        format!("{head}\n{}", notice.evidence.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +447,7 @@ mod tests {
             job_notice: None,
             swarm_wake: None,
             response: None,
+            degradation: None,
             finish_reason: None,
             failure: None,
             error: None,

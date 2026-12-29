@@ -1,0 +1,59 @@
+---
+import '../styles/site.css';
+import { DEFAULT_LOCALE, LOCALES, type Locale } from '../i18n';
+
+interface Props {
+  title: string;
+  description: string;
+  ogTitle?: string;
+  locale?: Locale;
+}
+
+const {
+  title,
+  description,
+  ogTitle = title,
+  locale = DEFAULT_LOCALE,
+} = Astro.props;
+
+const htmlLang = LOCALES[locale].htmlLang;
+const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? 'https://moc.harnes.si').href;
+---
+
+<!doctype html>
+<html lang={htmlLang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={ogTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content="https://moc.harnes.si/assets/social-preview.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={ogTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content="https://moc.harnes.si/assets/social-preview.png" />
+    {/* 与 Starlight 共享同一 starlight-theme 键，首帧同步浅深色避免闪屏 */}
+    <script is:inline>
+      (() => {
+        const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('starlight-theme') : null;
+        const theme =
+          stored === 'light' || stored === 'dark'
+            ? stored
+            : window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body class="min-h-screen antialiased">
+    <slot />
+  </body>
+</html>

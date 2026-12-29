@@ -34,6 +34,24 @@ const EXPORT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: None,
 }];
 
+const FORK_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "title",
+    kind: ParamKind::Text,
+    required: false,
+    accepts_text: false,
+    description: "web.commands.fork.param.title.desc",
+    placeholder: "web.commands.fork.param.title.placeholder",
+    default_behavior: "web.commands.fork.param.title.default",
+    default_conflicts: &[],
+    default_requires: &[],
+    default_available_during_task: Some(false),
+    choices: &[],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: Some(false),
+}];
+
 const PLAN_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "prompt",
     kind: ParamKind::Text,
@@ -244,7 +262,7 @@ const GOAL_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
         SessionConflictTag::GoalUnfinished,
     ],
     text_requires: &[],
-    text_available_during_task: None,
+    text_available_during_task: Some(false),
 }];
 
 const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
@@ -602,18 +620,45 @@ const USAGE_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: None,
 }];
 
+const SHAKE_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "action",
+    kind: ParamKind::Choice,
+    required: true,
+    accepts_text: false,
+    description: "web.commands.shake.desc",
+    placeholder: "",
+    default_behavior: "",
+    default_conflicts: &[],
+    default_requires: &[],
+    default_available_during_task: None,
+    choices: &[ParamChoiceSpec {
+        value: "media",
+        label: "",
+        description: "web.commands.shake.desc",
+        params: &[],
+        conflicts: &[],
+        requires: &[],
+        available_during_task: None,
+    }],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: None,
+}];
 fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
     match id {
         CommandId::Export => EXPORT_PARAMS,
         CommandId::Plan => PLAN_PARAMS,
         CommandId::Grill => GRILL_PARAMS,
         CommandId::Goal => GOAL_PARAMS,
+        CommandId::Fork => FORK_PARAMS,
         CommandId::Swarm => SWARM_PARAMS,
         CommandId::Autonomy => AUTONOMY_PARAMS,
         CommandId::Permission => PERMISSION_PARAMS,
         CommandId::Ask => ASK_PARAMS,
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
+        CommandId::Shake => SHAKE_PARAMS,
         CommandId::Btw => BTW_PARAMS,
         CommandId::Usage => USAGE_PARAMS,
         CommandId::Mcp => MCP_PARAMS,

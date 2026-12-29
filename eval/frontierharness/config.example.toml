@@ -6,13 +6,17 @@
 #   2. 复制一份改好后用 --ak config=<path> 作为额外 --config 覆盖层，
 #      追加 providers 之外的任何 moc 设置（思考等级、压缩、工具限制等）。
 #
-# 生成的实际内容（{base_url}/{model_id}/{api_key_env} 由 --ak/-m/环境变量决定）：
+# 生成的实际内容（{api_format}/{moc_base_url}/{model_id}/{api_key_env} 由 --ak/-m/环境变量决定）：
 #
 #   [providers.eval]
-#   api = "openai_chat"
+#   api = "{api_format}"               # 默认 openai_chat
 #   base_url = "{moc_base_url}"
 #   api_key = "env:{api_key_env}"      # 默认 env:MOC_API_KEY
 #   timeout_secs = 1800.0
+#   retry = { max_attempts = 30, initial_backoff_secs = 0.5, max_backoff_secs = 120.0, jitter = true }
+#
+#   [session]
+#   compress = false                   # 明文 JSONL，便于评测后读取 usage
 #
 #   [providers.eval.models."{model_id}"]
 #   context_window = 262144
@@ -21,11 +25,8 @@
 
 # ---- 覆盖层示例：按需取消注释 ----
 
-# [session]
-# compress = false                # 会话落盘不压缩，便于取证解析
-
 # [tools.todo]
-# enabled = false                 # 关掉 todo 工具的纯对照实验
+# enabled = false                 # 关闭 todo 工具用于对照实验
 
 # [compaction]
 # threshold = { mode = "percent", value = 80 }

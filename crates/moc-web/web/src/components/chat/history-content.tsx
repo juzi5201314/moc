@@ -10,6 +10,8 @@ import {
   reconcileJobBlocks,
   type ToolBlock,
 } from "@/lib/transcript-model";
+import type { Turn } from "@/lib/turn";
+import { expandAnnotatedTurn } from "@/lib/turn-timeline";
 import type { HistoryView, HistoryWork } from "@/protocol/types";
 import { readHistoryView, useHistoryView } from "@/store/history-view";
 import { useTranscript } from "@/store/transcript";
@@ -39,6 +41,23 @@ export async function readWorkTexts(sessionId: string, work: HistoryWork) {
     }
   }
   return texts;
+}
+
+/** 服务端不知道本地便签。仅在带便签的轮次可见时取回被摘要省略的锚点，按原顺序重新切段。 */
+export function HistoryTurnWithNotes({
+  turn,
+  work,
+  sessionId,
+  render,
+}: Omit<WorkProps, "render"> & { turn: Turn; render: (turn: Turn) => ReactNode }) {
+  const { payload } = useHistoryView(sessionId, workTarget(work, 0));
+  const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
+  const restored = useMemo(() => {
+    if (!payload) return turn;
+    const expanded = reconcileJobBlocks(workBlocks(payload, work, 0), Object.values(jobs ?? {}));
+    return expandAnnotatedTurn(turn, work, expanded);
+  }, [turn, work, payload, jobs]);
+  return render(restored);
 }
 
 type WorkProps = {

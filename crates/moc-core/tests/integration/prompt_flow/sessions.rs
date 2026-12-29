@@ -108,6 +108,8 @@ async fn plan_approval_defaults_to_current_session_model() {
     let session = harness
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -137,6 +139,7 @@ async fn plan_approval_defaults_to_current_session_model() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("approve plan in place");
@@ -236,6 +239,7 @@ async fn plan_new_session_inherits_current_model() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("新会话审批");
@@ -319,6 +323,7 @@ async fn plan_new_session_uses_selected_execution_model() {
             execution_engine: None,
             execution_model: Some("test/missing:off".into()),
             auto_execute: false,
+            accept_risk: None,
         })
         .await;
     assert!(rejected.is_err());
@@ -339,6 +344,7 @@ async fn plan_new_session_uses_selected_execution_model() {
             execution_engine: None,
             execution_model: Some("test/executor:off".into()),
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("新会话审批");
@@ -495,7 +501,7 @@ async fn truncated_context_files_emit_guard_notice_once_per_load() {
 }
 
 /// 两阶段会话标题生成：首条含图片（含纯图片与先图后换行正文）、指定语言注入模型提示词、
-/// 非多模态标题模型遇纯图回退 `[image]`、以及用户手动 `/rename` 竞态保护。
+/// 非多模态标题模型收到 `[image]` 占位、弱首轮补命名与用户手动 `/rename` 竞态保护。
 #[tokio::test]
 async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
     use serde_json::{Value, json};
@@ -517,11 +523,23 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                 .is_some_and(|s| s.contains("Generate a concise, descriptive title"));
             if is_title {
                 captured.lock().push(body.clone());
-                let reply = if body["model"] == "titler-vision" {
+                let reply = if body["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("KEEP_TITLE"))
+                {
+                    let recent = body["messages"][1]["content"].as_str().unwrap();
+                    if recent.contains("实现远程连接") {
+                        "开发远程连接"
+                    } else {
+                        "KEEP_TITLE"
+                    }
+                } else if body["model"] == "titler-vision" {
                     "\"截图布局错位排查\"."
+                } else if body["messages"][1]["content"] == "[image]" {
+                    "[image]"
                 } else if body["messages"][1]["content"]
                     .as_str()
-                    .is_some_and(|text| text.contains(r#""source_message":"hi""#))
+                    .is_some_and(|text| text.contains(r#""source_message":"写一句问候语""#))
                 {
                     "问候"
                 } else {
@@ -616,6 +634,7 @@ input=['text']\n";
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -639,7 +658,7 @@ input=['text']\n";
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
-    // 断言：先收到 `[image]` 占位，再收到模型标题，且标题请求注入了语言并关闭思考。
+    // 先收到 `[image]` 占位，再收到模型标题；标题请求使用指定语言和模型默认思考等级。
     let title_events: Vec<String> = h
         .updates
         .lock()
@@ -662,13 +681,13 @@ input=['text']\n";
     );
     assert_eq!(
         reqs[0].get("reasoning_effort").and_then(Value::as_str),
-        Some("none"),
-        "未显式指定思考等级时标题请求应关闭思考：{:?}",
+        Some("low"),
+        "标题模型不支持 off 时应使用默认思考等级：{:?}",
         reqs[0]
     );
     h.close().await;
 
-    // 场景 2：纯文本标题模型遇到纯图片首条消息 → 不调用标题模型，直接保留 `[image]`（不再回退 New session）。
+    // 场景 2：纯文本标题模型遇纯图只接收占位，不暴露 URL 或图像数据。
     title_requests.lock().clear();
     let h2 = Harness::with_roles(
         &upstream.uri(),
@@ -689,6 +708,7 @@ input=['text']\n";
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -696,14 +716,19 @@ input=['text']\n";
         })
         .await
         .expect("纯图提示成功");
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while title_requests.lock().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("纯图应向文本标题模型发送占位");
     assert_eq!(h2.load(&id2).await.session.title, "[image]");
-    assert!(
-        title_requests.lock().is_empty(),
-        "纯文本标题模型遇纯图不应发起标题请求"
-    );
+    let reqs = std::mem::take(&mut *title_requests.lock());
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["messages"][1]["content"], "[image]");
 
-    // 场景 3：先图后换行再写字 → 不再因 lines().next() 空行回退 New session，且只把正文喂给文本标题模型。
+    // 场景 3：文本模型收到正文和图片占位；换成视觉模型后从历史恢复预览。
     let id3 = h2.session(SessionEngine::Standard).await;
     h2.client
         .call::<SessionPrompt>(PromptParams {
@@ -719,6 +744,7 @@ input=['text']\n";
             ],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -740,11 +766,33 @@ input=['text']\n";
     }
     let reqs = title_requests.lock().clone();
     assert_eq!(reqs.len(), 1);
+    let text = reqs[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("帮我修复标题截断问题") && text.contains("[image]"));
+    assert!(!text.contains("shot.png"));
+    set_title_role(&h2, "test/titler-vision").await;
+    h2.client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: id3.clone(),
+        })
+        .await
+        .unwrap();
+    let reqs = title_requests.lock().clone();
+    let parts = reqs.last().unwrap()["messages"][1]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(parts.len(), 2);
     assert!(
-        reqs[0]["messages"][1]["content"].is_string(),
-        "图文消息有正文时只传文字，不传 base64/URL 图片：{:?}",
-        reqs[0]["messages"][1]
+        parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("帮我修复标题截断问题")
     );
+    assert_eq!(
+        parts[1]["image_url"]["url"],
+        "https://example.invalid/shot.png"
+    );
+    assert_eq!(parts[1]["image_url"]["detail"], "low");
+    set_title_role(&h2, "test/titler-text").await;
 
     // 场景 4：后台标题慢返回期间用户手动 /rename，异步返回不得覆盖用户标题。
     title_delay_ms.store(250, std::sync::atomic::Ordering::Release);
@@ -760,7 +808,7 @@ input=['text']\n";
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     assert_eq!(h2.load(&id4).await.session.title, "用户手动标题");
 
-    // 场景 5：title = inherit 时继承当前会话主模型并强制关闭思考。
+    // 场景 5：title = inherit 时继承当前会话主模型，支持 off 时关闭思考。
     title_delay_ms.store(0, std::sync::atomic::Ordering::Release);
     title_requests.lock().clear();
     set_title_role(&h2, "inherit").await;
@@ -779,11 +827,50 @@ input=['text']\n";
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(title_requests.lock()[0]["model"], "vision-main");
+    assert_eq!(title_requests.lock()[0]["reasoning_effort"], "none");
 
-    // 回退首条消息后原会话恢复自动命名，改写后的首条消息应触发新的模型请求。
+    // 第三轮仍是同一任务，第六轮换题。只发送最近五条用户请求和当前标题。
+    h2.prompt(&id5, "补上测试").await;
+    assert_eq!(title_requests.lock().len(), 1);
+    h2.prompt(&id5, "覆盖配置缺失的情况").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while title_requests.lock().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("第三轮应评估标题");
+    h2.prompt(&id5, "运行测试").await;
+    h2.prompt(&id5, "提交改动").await;
+    assert_eq!(h2.load(&id5).await.session.title, "Fix Image Title");
+    assert_eq!(title_requests.lock().len(), 2);
+    h2.prompt(&id5, "接下来实现远程连接").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h2.load(&id5).await.session.title != "开发远程连接" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("第六轮应改为新任务的标题");
+    {
+        let requests = title_requests.lock();
+        assert_eq!(requests.len(), 3);
+        let recent = requests[2]["messages"][1]["content"].as_str().unwrap();
+        assert!(recent.contains("Fix Image Title"));
+        assert!(recent.contains("补上测试"));
+        assert!(!recent.contains("重构工作区配置加载流程"));
+        assert!(!recent.contains("主回复完成"));
+    }
+
+    // 弱首轮只显示临时标题，下一次明确输入补生成一次。
+    title_requests.lock().clear();
     let id6 = h2.session(SessionEngine::Standard).await;
     let initial_title = h2.load(&id6).await.session.title;
     h2.prompt(&id6, "hi").await;
+    h2.prompt(&id6, "继续").await;
+    assert_eq!(h2.load(&id6).await.session.title, "hi");
+    assert!(title_requests.lock().is_empty());
+    h2.prompt(&id6, "写一句问候语").await;
     let original = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let loaded = h2.load(&id6).await;
@@ -795,6 +882,11 @@ input=['text']\n";
     })
     .await
     .expect("首条消息的模型标题应已写入");
+    h2.prompt(&id6, "改成日语").await;
+    assert_eq!(title_requests.lock().len(), 1);
+    assert_eq!(h2.load(&id6).await.session.title, "问候");
+
+    // 回退首条消息后，改写后的输入应重新触发命名。
     let rewound = h2
         .client
         .call::<moc_protocol::SessionRewind>(moc_protocol::SessionRewindParams {
@@ -816,6 +908,21 @@ input=['text']\n";
     })
     .await
     .expect("改写后的首条消息应生成新标题");
+
+    let locked = h2.session(SessionEngine::Standard).await;
+    h2.prompt(&locked, "看看这个").await;
+    h2.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: locked.clone(),
+            title: initial_title.clone(),
+        })
+        .await
+        .unwrap();
+    let before = title_requests.lock().len();
+    h2.prompt(&locked, "对比两套缓存实现").await;
+    h2.prompt(&locked, "实现远程连接").await;
+    assert_eq!(h2.load(&locked).await.session.title, initial_title);
+    assert_eq!(title_requests.lock().len(), before);
 
     // 场景 6：主请求仍在等待，标题请求使用完整历史内的两次手动输入，避开助手回复。
     let id7 = h2.session(SessionEngine::Standard).await;
@@ -840,6 +947,7 @@ input=['text']\n";
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -911,6 +1019,7 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
             }],
             mode: None,
             enter_plan: true,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -946,7 +1055,10 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
         })
         .await
         .unwrap();
-    assert_eq!(h.load(&swarm_sid).await.session.title, "修复解析器并独立验收");
+    assert_eq!(
+        h.load(&swarm_sid).await.session.title,
+        "修复解析器并独立验收"
+    );
 
     // 3. `/goal <objective>` 起手应生成会话标题，且支持从 `GoalChange` 重生成。
     let goal_sid = h.session(SessionEngine::Standard).await;
@@ -982,5 +1094,115 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
         .unwrap();
     assert_eq!(h.load(&goal_sid).await.session.title, "补全发布脚本校验");
 
+    h.close().await;
+}
+
+#[tokio::test]
+async fn session_fork_rpc_handles_title_cut_and_busy_guard() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("阻塞这一轮"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(400))
+                .set_body_raw(text_stream("慢回复"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("标准回复"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let sid = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: sid.clone(),
+            title: "主分支".into(),
+        })
+        .await
+        .unwrap();
+    h.prompt(&sid, "第一轮问题").await;
+    let loaded = h.load(&sid).await;
+    let user_entry = loaded
+        .entries
+        .iter()
+        .find(|entry| entry.message.role == moc_protocol::Role::User && entry.reminder.is_none())
+        .expect("应存在用户消息条目");
+    assert!(loaded.entries.len() >= 2);
+
+    // 1. 整会话分叉：得到新会话，保留历史，历史用量归零。
+    let forked = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: None,
+            title: None,
+        })
+        .await
+        .expect("整会话分叉应成功");
+    assert_eq!(forked.session.forked_from.as_deref(), Some(sid.as_str()));
+    assert_eq!(forked.session.title, "主分支 (fork)");
+    assert!(forked.restored_user.is_none());
+    let fork_usage = h
+        .client
+        .call::<moc_protocol::SessionUsage>(moc_protocol::SessionUsageParams {
+            session_id: forked.session.id.clone(),
+        })
+        .await
+        .expect("用量查询");
+    assert_eq!(fork_usage.total.calls, 0, "分叉会话历史用量应归零");
+
+    // 2. 用户消息处分叉：返回 restored_user，新会话可独立发送新提问。
+    let fork_edit = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: Some(user_entry.id.clone()),
+            title: Some("改写分支".into()),
+        })
+        .await
+        .expect("用户消息处分叉");
+    assert_eq!(fork_edit.session.title, "改写分支");
+    assert_eq!(
+        fork_edit.restored_user.as_ref().map(|e| e.message.text()),
+        Some("第一轮问题".to_owned())
+    );
+
+    // 3. 运行中拒绝分叉。
+    let client = h.client.clone();
+    let sid_clone = sid.clone();
+    let running = tokio::spawn(async move {
+        client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: sid_clone,
+                input: vec![InputPart::Text {
+                    text: "阻塞这一轮".into(),
+                }],
+                mode: None,
+                enter_plan: false,
+                enter_goal: false,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let busy = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: None,
+            title: None,
+        })
+        .await;
+    assert!(busy.is_err(), "本端运行中的会话必须拒绝分叉");
+    running.await.unwrap().unwrap();
     h.close().await;
 }

@@ -22,7 +22,7 @@ import { selectFeatures, selectModels, useConnection } from "@/store/connection"
 import { triggerSessionCompact } from "@/store/lifecycle";
 import { mcpReconnectPending, useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
-import { refreshContext, useTranscript } from "@/store/transcript";
+import { refreshContext, useSessionCompacting, useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
 import { ContextIndicatorGlyph, percentTone } from "./context-indicator";
 import { PickerPanel } from "./model-select-popover";
@@ -48,12 +48,8 @@ export function ContextRing({
   const sessionModel = useTranscript((state) => state.bySession[sessionId]?.info.model);
   const running = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
-  const transcriptCompacting = useTranscript(
-    (state) => state.bySession[sessionId]?.compactingId != null,
-  );
+  const compacting = useSessionCompacting(sessionId);
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
-  const compactPending = useUi((state) => Boolean(state.compactingSessions[sessionId]));
-  const compacting = transcriptCompacting || compactPending;
 
   const compactBlockedReason = compacting
     ? t("pop.ctx_compacting")

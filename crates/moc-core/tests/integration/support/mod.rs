@@ -7,6 +7,7 @@
 // 走 wiremock 的全局对象池，同一测试进程内并发的用例会共用池化实例与 mock 表，
 // 实测会把别的用例的 mock 应答到当前用例（压缩摘要随机串台）。
 pub mod content;
+pub mod recovery;
 pub mod steering;
 
 use moc_core::{Core, CoreConfig, PtcWorkerCommand};
@@ -185,7 +186,11 @@ impl Harness {
         Self::build_for(root, core, frontend).await
     }
 
-    async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
+    pub(super) async fn build_for(
+        root: tempfile::TempDir,
+        core: Arc<Core>,
+        frontend: &str,
+    ) -> Self {
         let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
@@ -222,9 +227,16 @@ impl Harness {
     }
 
     pub async fn session(&self, engine: SessionEngine) -> String {
+        let options = self
+            .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,
@@ -242,9 +254,16 @@ impl Harness {
 
     /// 会话直接带 plan 模式创建。
     pub async fn session_plan(&self, engine: SessionEngine) -> String {
+        let options = self
+            .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,
@@ -267,6 +286,7 @@ impl Harness {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,

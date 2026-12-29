@@ -6,7 +6,7 @@ use std::path::Path;
 use moc_llm::FinishReason;
 use moc_protocol::{
     GrillIntensity, PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission,
-    SuspendReasonKind, SwarmPhase,
+    SessionSwarmStatus, SuspendReasonKind, SwarmPhase, SwarmPulse,
 };
 
 use super::super::entries::{Entry, PersistedEngine};
@@ -21,16 +21,28 @@ pub(in crate::session) struct CachedListing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_finish_reason: Option<FinishReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_finish_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspend_reason: Option<SuspendReasonKind>,
     #[serde(default)]
     pub has_message: bool,
+    #[serde(default)]
+    pub pending_delivery: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired_actor: bool,
     #[serde(default, skip_serializing_if = "SessionUsageSnapshot::is_empty")]
     pub usage: SessionUsageSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<SessionSwarmStatus>,
     /// 仅复用本进程严格校验过的行位置，不把正文或外部索引写入列表缓存。
     #[serde(skip)]
     pub agent_message: Option<Option<log::LinePosition>>,
+}
+
+#[derive(serde::Deserialize)]
+struct DeliveryMeta {
+    kind: String,
+    route: Option<crate::session::entries::DeliveryRoute>,
 }
 
 pub(super) fn read_session_info_sync(
@@ -42,8 +54,10 @@ pub(super) fn read_session_info_sync(
         header_seen: false,
         skip: false,
         has_message: false,
+        deliveries: Default::default(),
         retired_actor: false,
         last_finish_reason: None,
+        last_finish_at_ms: None,
         suspend_reason: None,
         usage: SessionUsageSnapshot::default(),
         active_swarm: None,
@@ -56,14 +70,37 @@ pub(super) fn read_session_info_sync(
     };
     log::visit_lines(path, Policy::SkipFrame, &mut listing)?;
     Ok(listing.info.map(|info| {
+        let swarm = listing
+            .active_swarm
+            .and_then(|(swarm_id, revision, mut status)| {
+                if status.phase == SwarmPhase::Running
+                    && !status.paused
+                    && status.pulse.workers.is_none()
+                    && status.pulse.members > 1
+                    && status.pulse.working == 0
+                    && status.pulse.queued == 0
+                    && status.pulse.interrupted == 0
+                {
+                    let sidecar = path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(&info.id);
+                    status.pulse.workers =
+                        crate::swarm::cold_active_workers(&sidecar, &swarm_id, revision);
+                }
+                crate::service::events::normalize_swarm_status(status)
+            });
         (
             CachedListing {
                 info,
                 last_finish_reason: listing.last_finish_reason,
+                last_finish_at_ms: listing.last_finish_at_ms,
                 suspend_reason: listing.suspend_reason,
                 has_message: listing.has_message,
+                pending_delivery: !listing.deliveries.is_empty(),
                 retired_actor: listing.retired_actor,
                 usage: listing.usage,
+                swarm,
                 agent_message: listing.strict_chain_ok.then_some(listing.last_assistant),
             },
             listing.has_message,
@@ -74,6 +111,12 @@ pub(super) fn read_session_info_sync(
 /// 忽略大消息字段，不构造正文、工具参数或思维链的对象树。
 #[derive(serde::Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    turn: Option<DeliveryMeta>,
+    #[serde(default)]
+    candidate: Option<String>,
+    #[serde(default)]
+    acknowledged: bool,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -105,6 +148,10 @@ struct Metadata {
     agent: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     reminder: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    job_notice: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    swarm_wake: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     finish_reason: Option<FinishReason>,
     #[serde(default)]
@@ -145,12 +192,19 @@ struct SwarmCommitMeta {
 struct SwarmSummaryMeta {
     swarm_id: String,
     root_id: String,
+    #[serde(default)]
+    revision: u64,
     phase: SwarmPhase,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    pulse: SwarmPulse,
 }
 
 /// 帧大小与消息数量无关：每个字段只保留本帧最后一次变化，不复制已提交的 SessionInfo。
 #[derive(Default)]
 struct Pending {
+    deliveries: Vec<(String, Option<crate::session::entries::DeliveryRoute>, bool)>,
     header_seen: bool,
     header: Option<SessionInfo>,
     header_id: Option<String>,
@@ -170,6 +224,8 @@ struct Pending {
     plan_submitted: HashMap<String, bool>,
     /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新轮开始清空了旧终态。
     last_finish_reason: Option<Option<FinishReason>>,
+    /// 本帧内 `last_finish_at_ms` 的最后一次变化，与 `last_finish_reason` 同步更新。
+    last_finish_at_ms: Option<Option<u64>>,
     /// 本帧内 `suspend_reason` 的最后一次变化：`Some(None)` 表示新轮开始或重置清空了旧挂起原因。
     suspend_reason: Option<Option<SuspendReasonKind>>,
     tool_ms: u64,
@@ -178,13 +234,14 @@ struct Pending {
     /// 本帧内发生过重置或切到新蜂群 ID 时置位，提交时以 `swarm_usage` 覆盖而非合并旧值。
     swarm_reset: bool,
     /// 本帧内激活蜂群的最新投影：`None` 表示未变更，`Some(None)` 表示已重置。
-    swarm_state: Option<Option<(String, SwarmPhase)>>,
+    swarm_state: Option<Option<(String, u64, SessionSwarmStatus)>>,
     chain_broken: bool,
     last_entry_id: Option<String>,
     assistant_state: Option<(Option<log::LinePosition>, usize)>,
 }
 
 struct Listing<'path> {
+    deliveries: std::collections::HashMap<String, crate::session::entries::DeliveryRoute>,
     path: &'path Path,
     info: Option<SessionInfo>,
     header_seen: bool,
@@ -192,9 +249,10 @@ struct Listing<'path> {
     has_message: bool,
     retired_actor: bool,
     last_finish_reason: Option<FinishReason>,
+    last_finish_at_ms: Option<u64>,
     suspend_reason: Option<SuspendReasonKind>,
     usage: SessionUsageSnapshot,
-    active_swarm: Option<(String, SwarmPhase)>,
+    active_swarm: Option<(String, u64, SessionSwarmStatus)>,
     strict_chain_ok: bool,
     last_entry_id: Option<String>,
     last_assistant: Option<log::LinePosition>,
@@ -244,6 +302,25 @@ impl LineVisitor for Listing<'_> {
                 return Ok(());
             }
         };
+        let candidate = metadata
+            .turn
+            .as_ref()
+            .filter(|turn| turn.kind == "candidate");
+        if let Some(route) = candidate.and_then(|turn| turn.route)
+            && let Some(id) = &metadata.id
+        {
+            self.pending
+                .deliveries
+                .push((id.clone(), Some(route), false));
+        } else if let Some(id) = metadata.candidate {
+            self.pending
+                .deliveries
+                .push((id, None, metadata.acknowledged));
+            if !metadata.acknowledged {
+                self.pending.last_finish_reason = Some(Some(FinishReason::Stop));
+                self.pending.last_finish_at_ms = Some(Some(metadata.at_ms));
+            }
+        }
         if self.strict_chain_ok && !self.pending.chain_broken {
             let expected_parent = self
                 .pending
@@ -362,29 +439,39 @@ impl LineVisitor for Listing<'_> {
                     self.pending.tool_ms = self.pending.tool_ms.saturating_add(duration_ms);
                 }
                 if let Some(message) = metadata.message {
-                    if message.role == moc_llm::Role::User
+                    if (message.role == moc_llm::Role::User
                         && metadata.bash.is_none()
-                        && metadata.reminder.is_none()
+                        && metadata.reminder.is_none())
+                        || metadata.swarm_wake.is_some()
                     {
                         if metadata.agent.is_none() {
                             self.pending.engine_locked = true;
                         }
                         self.pending.last_finish_reason = Some(None);
+                        self.pending.last_finish_at_ms = Some(None);
                         self.pending.suspend_reason = Some(None);
-                    } else if message.role == moc_llm::Role::Tool
-                        && metadata.finish_reason != Some(FinishReason::Stop)
+                    } else if metadata.job_notice.is_some()
+                        || (message.role == moc_llm::Role::Tool
+                            && metadata.finish_reason != Some(FinishReason::Stop))
                     {
                         self.pending.last_finish_reason = Some(None);
+                        self.pending.last_finish_at_ms = Some(None);
                         self.pending.suspend_reason = Some(None);
                     }
                 }
                 if let Some(reason) = metadata.finish_reason {
                     if reason == FinishReason::ToolCalls {
                         self.pending.last_finish_reason = Some(None);
+                        self.pending.last_finish_at_ms = Some(None);
                         self.pending.suspend_reason = Some(None);
                     } else {
                         self.pending.last_finish_reason = Some(Some(reason));
+                        self.pending.last_finish_at_ms = Some(Some(metadata.at_ms));
                     }
+                }
+                if candidate.is_some() {
+                    self.pending.last_finish_reason = Some(None);
+                    self.pending.last_finish_at_ms = Some(None);
                 }
             }
             "usage" => {
@@ -406,7 +493,7 @@ impl LineVisitor for Listing<'_> {
                         Some(state) => state.as_ref(),
                         None => self.active_swarm.as_ref(),
                     };
-                    if active_swarm.is_some_and(|(_, phase)| *phase != SwarmPhase::Off) {
+                    if active_swarm.is_some_and(|(_, _, status)| status.phase != SwarmPhase::Off) {
                         self.pending
                             .swarm_usage
                             .entry(model)
@@ -426,15 +513,22 @@ impl LineVisitor for Listing<'_> {
                     && Some(commit.summary.root_id.as_str()) == session_id
                 {
                     let current_id = match &self.pending.swarm_state {
-                        Some(state) => state.as_ref().map(|(id, _)| id.as_str()),
-                        None => self.active_swarm.as_ref().map(|(id, _)| id.as_str()),
+                        Some(state) => state.as_ref().map(|(id, _, _)| id.as_str()),
+                        None => self.active_swarm.as_ref().map(|(id, _, _)| id.as_str()),
                     };
                     if current_id != Some(commit.summary.swarm_id.as_str()) {
                         self.pending.swarm_usage.clear();
                         self.pending.swarm_reset = true;
                     }
-                    self.pending.swarm_state =
-                        Some(Some((commit.summary.swarm_id, commit.summary.phase)));
+                    self.pending.swarm_state = Some(Some((
+                        commit.summary.swarm_id,
+                        commit.summary.revision,
+                        SessionSwarmStatus {
+                            phase: commit.summary.phase,
+                            paused: commit.summary.paused,
+                            pulse: commit.summary.pulse,
+                        },
+                    )));
                 }
             }
             "session_suspend" => {
@@ -444,6 +538,7 @@ impl LineVisitor for Listing<'_> {
             }
             "reset_boundary" => {
                 self.pending.last_finish_reason = Some(None);
+                self.pending.last_finish_at_ms = Some(None);
                 self.pending.suspend_reason = Some(None);
                 self.pending.swarm_usage.clear();
                 self.pending.swarm_reset = true;
@@ -482,6 +577,15 @@ impl LineVisitor for Listing<'_> {
             }
         }
         self.has_message |= pending.has_message;
+        for (id, route, ack) in pending.deliveries {
+            if let Some(route) = route {
+                self.deliveries.insert(id, route);
+            } else if ack
+                || self.deliveries.get(&id) == Some(&crate::session::entries::DeliveryRoute::Local)
+            {
+                self.deliveries.remove(&id);
+            }
+        }
         let Some(info) = self.info.as_mut() else {
             return;
         };
@@ -526,6 +630,9 @@ impl LineVisitor for Listing<'_> {
         }
         if let Some(reason) = pending.last_finish_reason {
             self.last_finish_reason = reason;
+        }
+        if let Some(at_ms) = pending.last_finish_at_ms {
+            self.last_finish_at_ms = at_ms;
         }
         if let Some(reason) = pending.suspend_reason {
             self.suspend_reason = reason;

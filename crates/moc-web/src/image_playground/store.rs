@@ -6,7 +6,9 @@
 //! - `favorites/<id>.<ext>`：用户直接上传到收藏夹的本地参考图。
 //! - `uploads/<sha256>.<ext>`：Edit 请求附带的本地参考图去重存储。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,7 +18,8 @@ use moc_llm::ImageGenParams;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::codec::EncodedImage;
+use crate::uploads::{reap_staging, remove_idle_file, temporary};
+use tempfile::NamedTempFile;
 
 const INDEX_FILE: &str = "index.json";
 
@@ -187,66 +190,183 @@ pub fn load_index(storage_dir: &Path) -> anyhow::Result<PlaygroundIndex> {
     }
 }
 
-pub fn save_index(storage_dir: &Path, index: &PlaygroundIndex) -> anyhow::Result<()> {
-    std::fs::create_dir_all(storage_dir)?;
-    let path = storage_dir.join(INDEX_FILE);
-    let data = serde_json::to_vec_pretty(index)?;
-    let tmp = tempfile::NamedTempFile::new_in(storage_dir)?;
-    std::fs::write(tmp.path(), data)?;
-    tmp.persist(&path).map_err(|error| error.error)?;
-    Ok(())
+/// 文件锁覆盖读取、发布和回收。进程内互斥锁无法协调共享同一图库的多个 Web 服务。
+pub struct IndexWriter<'a> {
+    root: &'a Path,
+    _lock: File,
 }
 
-/// 将生成图保存到 `<storage_dir>/images/YYYY-MM-DD/<id>.<ext>`。
-pub fn write_generated_image(
-    storage_dir: &Path,
-    id: &str,
-    encoded: &EncodedImage,
-) -> anyhow::Result<PathBuf> {
-    let date_dir = today_date_dir();
-    let dir = storage_dir.join("images").join(date_dir);
-    std::fs::create_dir_all(&dir)?;
-    let file_path = dir.join(format!("{id}.{}", encoded.extension));
-    let tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    std::fs::write(tmp.path(), &encoded.bytes)?;
-    tmp.persist(&file_path).map_err(|error| error.error)?;
-    Ok(file_path)
+pub fn edit_index(root: &Path) -> anyhow::Result<(IndexWriter<'_>, PlaygroundIndex)> {
+    fs::create_dir_all(root)?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join(".index.lock"))?;
+    lock.lock()?;
+    let index = load_index(root)?;
+    reap_staging(root);
+    Ok((IndexWriter { root, _lock: lock }, index))
 }
 
-/// 将用户直接上传到收藏夹的本地参考图保存到 `<storage_dir>/favorites/<id>.<ext>`。
-pub fn write_favorite_upload(
-    storage_dir: &Path,
-    id: &str,
-    extension: &str,
-    bytes: &[u8],
-) -> anyhow::Result<PathBuf> {
-    let dir = storage_dir.join("favorites");
-    std::fs::create_dir_all(&dir)?;
-    let file_path = dir.join(format!("{id}.{extension}"));
-    let tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    std::fs::write(tmp.path(), bytes)?;
-    tmp.persist(&file_path).map_err(|error| error.error)?;
-    Ok(file_path)
+/// 准备或转码失败、会话被删、请求断开时，未提交的文件由 NamedTempFile 自动丢弃。
+#[derive(Default)]
+pub struct PendingFiles {
+    files: Vec<(NamedTempFile, PathBuf)>,
+    // 对已归档的输入持共享锁，避免生成期间最后一个旧轮次被删除。
+    inputs: Vec<File>,
 }
 
-/// 将 Edit 本地上传的参考图按内容哈希去重保存到 `<storage_dir>/uploads/<hash>.<ext>`。
-pub fn write_edit_upload(
-    storage_dir: &Path,
-    extension: &str,
-    bytes: &[u8],
-) -> anyhow::Result<(String, PathBuf)> {
-    let dir = storage_dir.join("uploads");
-    std::fs::create_dir_all(&dir)?;
-    let hash = Sha256::digest(bytes);
-    let hex: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let upload_id = format!("{hex}.{extension}");
-    let file_path = dir.join(&upload_id);
-    if !file_path.exists() {
-        let tmp = tempfile::NamedTempFile::new_in(&dir)?;
-        std::fs::write(tmp.path(), bytes)?;
-        let _ = tmp.persist_noclobber(&file_path);
+impl PendingFiles {
+    pub fn extend(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.inputs.extend(other.inputs);
     }
-    Ok((upload_id, file_path))
+
+    pub(super) fn stage(
+        &mut self,
+        root: &Path,
+        target: PathBuf,
+        bytes: &[u8],
+    ) -> io::Result<PathBuf> {
+        if self.files.is_empty() {
+            reap_staging(root);
+        }
+        let mut file = temporary(root)?;
+        file.write_all(bytes)?;
+        self.files.push((file, target.clone()));
+        Ok(target)
+    }
+
+    pub fn generated(
+        &mut self,
+        root: &Path,
+        id: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> io::Result<PathBuf> {
+        self.stage(
+            root,
+            root.join("images")
+                .join(today_date_dir())
+                .join(format!("{id}.{ext}")),
+            bytes,
+        )
+    }
+
+    pub fn favorite(
+        &mut self,
+        root: &Path,
+        id: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> io::Result<PathBuf> {
+        self.stage(
+            root,
+            root.join("favorites").join(format!("{id}.{ext}")),
+            bytes,
+        )
+    }
+
+    pub fn read_upload(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        file.lock_shared()?;
+        // 打开与加锁之间若已发生清理，不能把已经失效的引用写回索引。
+        path.symlink_metadata()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        self.inputs.push(file);
+        Ok(bytes)
+    }
+
+    pub fn upload(&mut self, root: &Path, ext: &str, bytes: &[u8]) -> io::Result<String> {
+        let id = upload_id(Sha256::new_with_prefix(bytes), ext);
+        let target = root.join("uploads").join(&id);
+        if !self.files.iter().any(|(_, path)| path == &target) {
+            self.stage(root, target, bytes)?;
+        }
+        Ok(id)
+    }
+}
+
+impl IndexWriter<'_> {
+    pub fn save(self, index: &PlaygroundIndex) -> anyhow::Result<()> {
+        self.publish(index, PendingFiles::default())
+    }
+
+    pub fn publish(self, index: &PlaygroundIndex, pending: PendingFiles) -> anyhow::Result<()> {
+        let mut tmp = temporary(self.root)?;
+        {
+            let mut out = io::BufWriter::new(tmp.as_file_mut());
+            serde_json::to_writer_pretty(&mut out, index)?;
+            out.flush()?;
+        }
+        let mut created = Vec::new();
+        let result = (|| -> io::Result<()> {
+            for (file, path) in pending.files {
+                let parent = path.parent().expect("图库文件有父目录");
+                fs::create_dir_all(parent)?;
+                if parent.ends_with("uploads") && path.symlink_metadata().is_ok_and(|m| m.is_file())
+                {
+                    continue;
+                }
+                file.persist_noclobber(&path).map_err(|e| e.error)?;
+                created.push(path);
+            }
+            tmp.persist(self.root.join(INDEX_FILE))
+                .map_err(|e| e.error)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+        // 必须在新索引可见之后才允许删除旧引用。失败或取消的轮次也可用于重试。
+        prune_uploads(self.root, index);
+        Ok(())
+    }
+}
+
+fn upload_id(hash: Sha256, ext: &str) -> String {
+    let hex = format!("{:x}", hash.finalize());
+    format!("{}.{ext}", &hex[..32])
+}
+
+fn prune_uploads(root: &Path, index: &PlaygroundIndex) {
+    let uploads = root.join("uploads");
+    if !uploads.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(uploads) else {
+        return;
+    };
+    let referenced: HashSet<&str> = index
+        .sessions
+        .iter()
+        .flat_map(|s| &s.turns)
+        .flat_map(|t| &t.inputs)
+        .filter_map(|input| input.upload_id.as_deref())
+        .collect();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !referenced.contains(name)
+            && let Some((id, ext)) = name.split_once('.')
+            && id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(ext, "jpg" | "png" | "gif" | "webp" | "bmp")
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            // 图库位置可由用户配置，不能仅凭文件名删除碰巧同名的本地图片。
+            remove_idle_file(&entry.path(), |file| {
+                let mut hash = Sha256::new();
+                io::copy(file, &mut hash).is_ok() && upload_id(hash, ext) == name
+            });
+        }
+    }
 }
 
 /// 删除单个本地文件：优先移入系统回收站，无回收站环境降级直接删除。
@@ -488,6 +608,55 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn uploads_follow_last_reference_and_never_publish_an_abandoned_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut pending = PendingFiles::default();
+        let key = pending.upload(root, "png", b"ref").unwrap();
+        let path = root.join("uploads").join(&key);
+        assert!(!path.exists());
+        let mut index = PlaygroundIndex::default();
+        for id in ["first", "second"] {
+            index.sessions.push(serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "created_at_ms": 1, "updated_at_ms": 1,
+                "turns": [{"id": "t", "created_at_ms": 1, "model":"m", "mode":"edit", "prompt":"p",
+                    "inputs":[{"upload_id":key, "filename":"ref.png", "mime_type":"image/png"}],
+                    "duration_ms":0, "error":{"message":"cancelled"}}]
+            })).unwrap());
+        }
+        edit_index(root)
+            .unwrap()
+            .0
+            .publish(&index, pending)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"ref");
+        let other = root.join("uploads/notes.png");
+        fs::write(&other, "keep").unwrap();
+        let foreign = root.join("uploads/0123456789abcdef0123456789abcdef.png");
+        fs::write(&foreign, "用户文件").unwrap();
+        let (writer, mut index) = edit_index(root).unwrap();
+        index.remove_session("first", true);
+        writer.save(&index).unwrap();
+        let mut live = PendingFiles::default();
+        assert_eq!(live.read_upload(&path).unwrap(), b"ref");
+        let (writer, mut index) = edit_index(root).unwrap();
+        index.remove_session("second", false);
+        writer.save(&index).unwrap();
+        assert!(path.exists());
+        drop(live);
+        edit_index(root).unwrap().0.save(&index).unwrap();
+        assert!(!path.exists() && other.exists());
+        assert!(foreign.exists());
+
+        let mut failed = PendingFiles::default();
+        let image = failed.favorite(root, "one", "png", b"image").unwrap();
+        let conflict = failed.favorite(root, "two", "png", b"other").unwrap();
+        fs::create_dir_all(conflict).unwrap();
+        assert!(edit_index(root).unwrap().0.publish(&index, failed).is_err());
+        assert!(!image.exists());
+        assert_eq!(fs::read_dir(root.join(".moc-staging")).unwrap().count(), 0);
+    }
     fn dummy_image(id: &str, session_id: Option<&str>, path: &Path) -> StoredImage {
         StoredImage {
             id: id.into(),

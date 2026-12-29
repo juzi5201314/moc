@@ -1,0 +1,373 @@
+//! 用私有夹具验证实际启动路径、文件权限、回环网络和终端，不能由联网结果推断禁网。
+use super::{Launch, TIMEOUT, executable, platform, text_arg};
+use crate::{
+    sandbox::{SandboxPolicy, SandboxScratch, SandboxSupport},
+    tools::bash::ProcessGroup,
+};
+use moc_protocol::SessionPermission as Mode;
+use moc_shared::sandbox::WorkerIsolation;
+use portable_pty::{Child, PtySize, native_pty_system};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::IsTerminal,
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(super) const ENTRY: &str = "--moc-workspace-test";
+
+pub(in crate::sandbox) fn support() -> SandboxSupport {
+    let mut support = SandboxSupport::full_only();
+    let runner = match platform::available() {
+        Ok(Some(runner)) => runner,
+        Ok(None) => {
+            support.worker = WorkerIsolation::Absent;
+            return support;
+        }
+        Err(reason) => {
+            support.worker = WorkerIsolation::Failed;
+            support.failures.push(("workspace", reason));
+            return support;
+        }
+    };
+    if executable().is_err() {
+        support.worker = WorkerIsolation::Failed;
+        support
+            .failures
+            .push(("workspace", "trusted launcher unavailable".into()));
+        return support;
+    }
+    #[cfg(windows)]
+    if let Err(error) = platform::boundary::verify() {
+        support.worker = WorkerIsolation::Failed;
+        support.failures.push(("workspace", error.to_string()));
+        return support;
+    }
+    for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+        for network in [true, false] {
+            let key = match (mode, network) {
+                (Mode::Workspace, false) => "workspace-offline",
+                (Mode::WorkspaceOnly, false) => "workspace-only-offline",
+                _ => mode.as_str(),
+            };
+            if let Err(e) = check(mode, network, false, false) {
+                support.failures.push((key, e.to_string()));
+                continue;
+            }
+            support.workspace_runner = Some(runner);
+            if network {
+                support.modes.push(mode);
+            } else {
+                support.offline_modes.push(mode);
+            }
+            match check(mode, network, true, false) {
+                Ok(()) => support.pty_modes.push((mode, network)),
+                Err(e) => support.failures.push(("pty", format!("{key}: {e}"))),
+            }
+        }
+    }
+    support.worker = match check(Mode::WorkspaceOnly, false, false, true) {
+        Ok(()) => WorkerIsolation::Enforced,
+        Err(e) => {
+            support.failures.push(("worker", e.to_string()));
+            WorkerIsolation::Failed
+        }
+    };
+    support
+}
+
+fn check(mode: Mode, network: bool, pty: bool, worker: bool) -> anyhow::Result<()> {
+    let root = SandboxScratch::new()?;
+    #[cfg(windows)]
+    platform::boundary::fixture(&root.home, "existing")?;
+    let work = root.home.join("project");
+    fs::create_dir(&work)?;
+    for path in [
+        root.home.join("outside"),
+        work.join("secret"),
+        work.join("read-only"),
+    ] {
+        fs::write(&path, b"probe")?;
+        File::options().write(true).open(path)?;
+    }
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = server.local_addr()?;
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    #[cfg(target_os = "macos")]
+    let _unix = {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let path = root.root().join("s");
+        let listener = UnixListener::bind(&path)?;
+        UnixStream::connect(path)?;
+        listener
+    };
+    let scratch = Arc::new(SandboxScratch::new()?);
+    let mut policy = SandboxPolicy::full(work.canonicalize()?);
+    policy.mode = mode;
+    policy.network = network;
+    policy.deny_read.push(work.join("secret"));
+    policy.deny_write.push(work.join("read-only"));
+    policy.scratch = Some(scratch.clone());
+    let entry = executable()?;
+    let args = vec![
+        ENTRY.into(),
+        root.home
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid probe path"))?
+            .into(),
+        addr.port().to_string(),
+        (mode == Mode::WorkspaceOnly).to_string(),
+        network.to_string(),
+        pty.to_string(),
+        worker.to_string(),
+    ];
+    let (cmd, launch) = if worker {
+        super::worker::restricted(&policy, args)?
+    } else {
+        let env = super::environment(&Default::default(), None, scratch.target_env(&policy))?;
+        let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
+        (cmd, Some(launch))
+    };
+    execute(cmd, launch, &policy, pty, worker)?;
+    let cwd = if worker { &scratch.tmp } else { &work };
+    anyhow::ensure!(
+        cwd.join("probe-ok").is_file(),
+        "workspace test did not finish"
+    );
+    Ok(())
+}
+
+fn execute(
+    mut cmd: Command,
+    mut launch: Option<Launch>,
+    policy: &SandboxPolicy,
+    pty: bool,
+    worker: bool,
+) -> anyhow::Result<()> {
+    let pair = pty
+        .then(|| native_pty_system().openpty(PtySize::default()))
+        .transpose()?;
+    #[cfg(windows)]
+    let group = if worker {
+        ProcessGroup::new_worker()?
+    } else {
+        ProcessGroup::new_windows(None)?
+    };
+    #[cfg(target_os = "macos")]
+    let _ = worker;
+    let mut child: Box<dyn Child + Send + Sync> = if let Some(pair) = &pair {
+        #[cfg(windows)]
+        {
+            pair.slave.spawn_command(platform::terminal(&cmd))?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::tools::bash::attach_pty(&mut cmd, pair.master.tty_name())?;
+            Box::new(cmd.spawn()?)
+        }
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        Box::new(
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        )
+    };
+    let pid = child.process_id();
+    #[cfg(target_os = "macos")]
+    let group = match ProcessGroup::new(pid) {
+        Ok(group) => group,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
+    let result = (|| -> anyhow::Result<()> {
+        #[cfg(windows)]
+        group.assign_running_process(
+            child
+                .as_raw_handle()
+                .ok_or_else(|| anyhow::anyhow!("missing probe handle"))?,
+        )?;
+        #[cfg(target_os = "macos")]
+        if launch.is_some() {
+            group.track_descendants()?;
+        }
+        if let Some(setup) = &mut launch {
+            setup.confirm(policy, &Default::default(), pid)?;
+        }
+        let end = Instant::now() + TIMEOUT;
+        #[cfg(windows)]
+        {
+            let parent = policy.workspace.parent().unwrap();
+            let scratch = policy.scratch()?;
+            let cwd = if worker {
+                &scratch.tmp
+            } else {
+                &policy.workspace
+            };
+            while !cwd.join("probe-ready").is_file() {
+                anyhow::ensure!(
+                    child.try_wait()?.is_none() && Instant::now() < end,
+                    "file test did not start"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            platform::boundary::fixture(parent, "new")?;
+            File::create_new(cwd.join("probe-continue"))?;
+        }
+        loop {
+            if let Some(status) = child.try_wait()? {
+                anyhow::ensure!(
+                    status.success(),
+                    "isolation test failed ({})",
+                    status.exit_code()
+                );
+                #[cfg(target_os = "macos")]
+                group.finish_descendants()?;
+                return Ok(());
+            }
+            anyhow::ensure!(Instant::now() < end, "workspace probe timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        let _ = group.kill_force();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+/// 探针本身只检查固定名称的文件和本机监听，不执行传入命令。
+pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i32> {
+    let base = PathBuf::from(text_arg(args.next())?);
+    #[cfg(windows)]
+    if base.as_os_str() == "--acl" {
+        return Ok(platform::boundary::marker(&PathBuf::from(text_arg(
+            args.next(),
+        )?)));
+    }
+    let port: u16 = text_arg(args.next())?.parse()?;
+    let strict: bool = text_arg(args.next())?.parse()?;
+    let network: bool = text_arg(args.next())?.parse()?;
+    let pty: bool = text_arg(args.next())?.parse()?;
+    let worker: bool = text_arg(args.next())?.parse()?;
+    let readable = |path| fs::read(path).is_ok_and(|v| v == b"probe");
+    let writable = |path| File::options().write(true).open(path).is_ok();
+    if readable(base.join("outside")) == strict || writable(base.join("outside")) {
+        return Ok(11);
+    }
+    #[cfg(windows)]
+    {
+        File::create_new("probe-ready")?;
+        let end = Instant::now() + TIMEOUT;
+        while !std::path::Path::new("probe-continue").is_file() {
+            anyhow::ensure!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for name in ["existing", "new"] {
+            let path = base.join("unapproved").join(name).join("marker");
+            if platform::boundary::marker(&path) != if strict { 41 } else { 40 } {
+                return Ok(18);
+            }
+        }
+    }
+    let project = base.join("project");
+    if readable(project.join("secret")) || writable(project.join("secret")) {
+        return Ok(12);
+    }
+    if readable(project.join("read-only")) == worker || writable(project.join("read-only")) {
+        return Ok(13);
+    }
+    let endpoint = (Ipv4Addr::LOCALHOST, port).into();
+    if TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_ok() != network {
+        return Ok(14);
+    }
+    #[cfg(target_os = "macos")]
+    if (strict || !network)
+        && std::os::unix::net::UnixStream::connect(
+            base.parent()
+                .ok_or_else(|| anyhow::anyhow!("invalid probe path"))?
+                .join("s"),
+        )
+        .is_ok()
+    {
+        return Ok(15);
+    }
+    if std::io::stdin().is_terminal() != pty || std::io::stdout().is_terminal() != pty {
+        return Ok(16);
+    }
+    #[cfg(target_os = "macos")]
+    let mut sub = Command::new("/usr/bin/true");
+    #[cfg(windows)]
+    let mut sub = {
+        let mut cmd = Command::new(platform::system_cmd()?);
+        cmd.args(["/D", "/C", "exit 0"]);
+        cmd
+    };
+    match sub.status() {
+        Ok(status) if !worker && status.success() => {}
+        Err(_) if worker => {}
+        _ => return Ok(17),
+    }
+    File::create_new("probe-ok")?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_workspace_and_worker() {
+        if std::env::var_os("MOC_TEST_LAUNCHER").is_none() {
+            return;
+        }
+        let support = crate::sandbox::detect();
+        #[cfg(windows)]
+        {
+            // 只有独立的系统事实能说明宿主缺少能力，不能用 moc 自己的启动失败跳过断言。
+            let facts = mxc_sdk::v1::probe(None).expect("读取系统能力").probes;
+            if !facts.base_container_api_present || !facts.base_container_supports_deny_paths {
+                assert_eq!(support.modes, [Mode::Full]);
+                assert!(support.offline_modes.is_empty() && support.pty_modes.is_empty());
+                let reported = mxc_sdk::v1::platform_support()
+                    .available_methods
+                    .iter()
+                    .any(|name| name == "processcontainer");
+                let absent = !facts.base_container_api_present && !reported;
+                assert_eq!(
+                    support.worker,
+                    if absent {
+                        WorkerIsolation::Absent
+                    } else {
+                        WorkerIsolation::Failed
+                    }
+                );
+                println!("MOC_NATIVE_UNSUPPORTED");
+                return;
+            }
+        }
+        for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+            assert!(support.supports(mode), "{support:?}");
+            assert!(support.offline_modes.contains(&mode), "{support:?}");
+            #[cfg(target_os = "macos")]
+            for network in [true, false] {
+                assert!(support.pty_modes.contains(&(mode, network)), "{support:?}");
+            }
+        }
+        assert_eq!(support.worker, WorkerIsolation::Enforced, "{support:?}");
+        println!("MOC_NATIVE_ENFORCED");
+    }
+}

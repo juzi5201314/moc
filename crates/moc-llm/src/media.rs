@@ -1,6 +1,7 @@
 //! 音视频只在请求准备阶段解析成线上内容，历史和上下文检查均不触发上传。
 use crate::{ChatRequest, Client, ContentPart, EndpointStyle, LlmConfig, LlmError, Protocol, Role};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::FutureExt;
 pub use moc_llm_types::{Media, mime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +19,8 @@ use tokio::{
 #[cfg(test)]
 mod tests;
 mod upload;
+mod video;
+pub use video::VideoReadUsage;
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -78,7 +81,11 @@ fn io_error(error: std::io::Error) -> LlmError {
 }
 
 /// 上传凭据和内联数据只属于本次请求，绝不写回消息或归档。图片降级重编码不改变媒体顺序。
-pub(crate) struct PreparedMedia(Vec<(Media, Value)>);
+#[derive(Default)]
+pub(crate) struct PreparedMedia {
+    blocks: Vec<(Media, Value)>,
+    pub(crate) video_reads: Vec<VideoReadUsage>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Blocks<'a> {
@@ -88,7 +95,7 @@ pub(crate) enum Blocks<'a> {
 
 impl PreparedMedia {
     pub(crate) fn blocks(&self) -> Blocks<'_> {
-        Blocks::Wire(&self.0)
+        Blocks::Wire(&self.blocks)
     }
 }
 
@@ -107,12 +114,36 @@ impl Blocks<'_> {
     }
 }
 
-// 同一客户端内并发重放共用一次上传。只缓存短期文件引用，不缓存原文、鉴权头或内联数据。
-type Upload = Arc<OnceCell<(Instant, String)>>;
-#[derive(Default, Debug)]
-pub(crate) struct UploadCache(Mutex<HashMap<[u8; 32], Upload>>);
+// 同一客户端的并发重放共用文件引用或分析结果。缓存键仅保留摘要。
+type Entry = Arc<OnceCell<(Instant, String)>>;
+#[derive(Default)]
+pub(crate) struct UploadCache(Mutex<HashMap<[u8; 32], Entry>>);
+
+impl std::fmt::Debug for UploadCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadCache").finish_non_exhaustive()
+    }
+}
 
 impl UploadCache {
+    async fn entry(&self, key: [u8; 32]) -> Entry {
+        let mut cache = self.0.lock().await;
+        cache.retain(|_, cell| match cell.get() {
+            Some((when, _)) => when.elapsed() < Duration::from_secs(23 * 3600),
+            None => Arc::strong_count(cell) > 1,
+        });
+        if cache.len() >= 256
+            && !cache.contains_key(&key)
+            && let Some(oldest) = cache
+                .iter()
+                .filter_map(|(k, c)| c.get().map(|(t, _)| (*k, *t)))
+                .min_by_key(|(_, t)| *t)
+        {
+            cache.remove(&oldest.0);
+        }
+        cache.entry(key).or_default().clone()
+    }
+
     async fn uploaded_id(
         &self,
         client: &Client,
@@ -126,23 +157,7 @@ impl UploadCache {
                 .unwrap(),
         )
         .into();
-        let cell = {
-            let mut cache = self.0.lock().await;
-            cache.retain(|_, cell| match cell.get() {
-                Some((when, _)) => when.elapsed() < Duration::from_secs(23 * 3600),
-                None => Arc::strong_count(cell) > 1,
-            });
-            if cache.len() >= 256
-                && !cache.contains_key(&key)
-                && let Some(oldest) = cache
-                    .iter()
-                    .filter_map(|(k, c)| c.get().map(|(t, _)| (*k, *t)))
-                    .min_by_key(|(_, t)| *t)
-            {
-                cache.remove(&oldest.0);
-            }
-            cache.entry(key).or_default().clone()
-        };
+        let cell = self.entry(key).await;
         let (_, id) = cell
             .get_or_try_init(|| async {
                 let id = upload::send(client, cfg, headers, mime, media).await?;
@@ -151,31 +166,34 @@ impl UploadCache {
             .await?;
         Ok(id.clone())
     }
+
     pub async fn prepare(
         &self,
         client: &Client,
         cfg: &LlmConfig,
-        req: &ChatRequest,
+        req: &mut ChatRequest,
     ) -> Result<PreparedMedia, LlmError> {
         let mut attachments = Vec::new();
-        for message in &req.messages {
+        for (index, message) in req.messages.iter().enumerate() {
             if message.role != Role::User || !message.content.has_media() {
                 continue;
             }
             message.content.with_parts(|parts| {
-                for part in parts {
+                let mut prompt = None;
+                for (part_index, part) in parts.iter().enumerate() {
                     if let ContentPart::Media(media) = part {
-                        attachments.push(media.as_ref().clone());
+                        let read = (cfg.protocol == Protocol::OpenAiResponses && media.is_video())
+                            .then(|| prompt.get_or_insert_with(|| video::prompt(parts)).clone());
+                        attachments.push((index, part_index, media.as_ref().clone(), read));
                     }
                 }
             });
         }
         if attachments.is_empty() {
-            return Ok(PreparedMedia(Vec::new()));
+            return Ok(PreparedMedia::default());
         }
         // 限制原始媒体的峰值内存，不占用普通请求的图片预处理许可。
         static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let _permit = WORKERS.acquire().await.expect("媒体并发门不会关闭");
         let max = req
             .options
             .max_request_bytes
@@ -184,8 +202,8 @@ impl UploadCache {
         let mut inline = (max / 2).min(16 * 1024 * 1024);
         let headers = crate::codec::common_headers(cfg, req).into_vec();
         let mut remaining = max;
-        let mut blocks = Vec::with_capacity(attachments.len());
-        for media in attachments {
+        let mut prepared = PreparedMedia::default();
+        for (index, part_index, media, read) in attachments {
             let mime = mime(Path::new(&media.path))
                 .ok_or_else(|| LlmError::Encode("无法识别音视频格式".into()))?;
             let video = media.is_video();
@@ -200,6 +218,7 @@ impl UploadCache {
                 )));
             }
             let encoded_size = media.size.div_ceil(3) * 4;
+            let permit = WORKERS.acquire().await.expect("媒体并发门不会关闭");
             let block = match cfg.protocol {
                 Protocol::OpenAiChat
                     if matches!(mime, "audio/mpeg" | "audio/wav") && encoded_size <= remaining =>
@@ -233,8 +252,15 @@ impl UploadCache {
                         .await?;
                     if cfg.protocol == Protocol::GeminiGenerateContent {
                         json!({"fileData":{"mimeType":mime,"fileUri":id}})
-                    } else if video {
-                        json!({"type":"input_video_reference","execution":"server","file_id":id})
+                    } else if let Some(prompt) = read {
+                        drop(permit);
+                        // 隔离非流式推理的异步状态，避免所有主请求都携带一份子请求状态机。
+                        let text = self
+                            .read_video(client, cfg, req, &id, &prompt, &mut prepared.video_reads)
+                            .boxed()
+                            .await?;
+                        req.messages[index].content[part_index] = ContentPart::Text(text);
+                        continue;
                     } else {
                         json!({"type":"input_audio","file_id":id})
                     }
@@ -245,8 +271,8 @@ impl UploadCache {
                     )));
                 }
             };
-            blocks.push((media, block));
+            prepared.blocks.push((media, block));
         }
-        Ok(PreparedMedia(blocks))
+        Ok(prepared)
     }
 }

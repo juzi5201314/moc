@@ -26,6 +26,7 @@ import {
 import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
+import { findNote } from "@/lib/transcript-notes";
 import { cn } from "@/lib/utils";
 import type {
   CompactStage,
@@ -61,7 +62,7 @@ function kpiRateTextClass(percent: number | null): string {
 }
 
 /**
- * 展示压缩步骤名：仅裁剪历史时检查点的 `method` 会沿用上一份摘要载体，
+ * 展示压缩步骤名：仅裁剪历史时检查点的 `method` 会保留上一份摘要载体，
  * 优先取阶段链 `stages` 中的实际步骤名，无阶段链且 `full === false` 时回退 `"shake"`。
  */
 function compactionMethodLabel(
@@ -217,8 +218,8 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
   const summary = !open ? collapsedSummary(block) : undefined;
   const toggle = () =>
     useTranscript.getState().mutate(sessionId, (view) => {
-      const target = view.blocks.find((item) => item.id === block.id);
-      if (target?.kind === "note") target.open = !open;
+      const target = findNote(view, block.id);
+      if (target) target.open = !open;
     });
 
   return (

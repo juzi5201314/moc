@@ -10,7 +10,7 @@ import {
   MOTION_PANEL_EXIT,
 } from "@/components/common/motion";
 import { useT } from "@/lib/i18n";
-import { useNarrow } from "@/lib/use-narrow";
+import { useMobile, useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { RIGHTBAR_MIN, SIDEBAR_DEFAULT, useLayout } from "@/store/layout";
 import { AppRail } from "./app-rail";
@@ -112,6 +112,7 @@ export function AppFrame({
 }: AppFrameProps) {
   const t = useT();
   const narrow = useNarrow();
+  const mobile = useMobile();
   const sidebarCollapsed = useLayout((state) => state.sidebarCollapsed);
   const sidebarOverlay = useLayout((state) => state.sidebarOverlay);
   const sidebarWidth = useLayout((state) => state.sidebarWidth);
@@ -139,7 +140,7 @@ export function AppFrame({
 
   // Esc 优先级：弹窗/菜单 > 窄窗口侧栏浮层 > 最大化恢复 > 窄窗口检查面板浮层。
   const inspectorOverlay = narrow && Boolean(rightbar) && rightbarOpen;
-  const sidebarFloating = narrow && Boolean(sidebar) && sidebarOverlay;
+  const sidebarFloating = narrow && (mobile || Boolean(sidebar)) && sidebarOverlay;
   useEffect(() => {
     if (!inspectorOverlay && !sidebarFloating && !maximized) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -174,9 +175,61 @@ export function AppFrame({
   ]);
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-chrome text-foreground md:py-1.5 md:pr-1.5">
-      <AppRail hasSidebar={Boolean(sidebar)} />
-      {!sidebar ? null : narrow ? (
+    <div className="flex h-dvh w-screen overflow-hidden bg-chrome text-foreground pt-[env(safe-area-inset-top)] md:py-1.5 md:pr-1.5">
+      {!mobile && <AppRail hasSidebar={Boolean(sidebar)} />}
+      {mobile ? (
+        <AnimatePresence initial={false}>
+          {sidebarOverlay && (
+            <m.button
+              key="mobile-sidebar-backdrop"
+              type="button"
+              aria-label={t("layout.close_sidebar")}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, transition: { duration: MOTION_PANEL, ease: EASE_OUT_EXPO } }}
+              exit={{
+                opacity: 0,
+                transition: { duration: MOTION_PANEL_EXIT, ease: EASE_STANDARD },
+              }}
+              className="fixed inset-0 z-40 bg-black/30 backdrop-blur-[1px]"
+              onClick={() => setSidebarOverlay(false)}
+            />
+          )}
+          {sidebarOverlay && (
+            <m.aside
+              key="mobile-sidebar-drawer"
+              initial={{ opacity: 0, x: -20 }}
+              animate={{
+                opacity: 1,
+                x: 0,
+                transition: { duration: MOTION_PANEL, ease: EASE_OUT_EXPO },
+              }}
+              exit={{
+                opacity: 0,
+                x: -20,
+                transition: { duration: MOTION_PANEL_EXIT, ease: EASE_STANDARD },
+              }}
+              className={cn(
+                "fixed inset-y-0 left-0 z-[45] flex overflow-hidden rounded-r-xl bg-chrome shadow-[var(--elevation-popover)]",
+                sidebar ? "max-w-[calc(100%-40px)]" : "max-w-[85vw]",
+              )}
+            >
+              {sidebar ? (
+                <>
+                  <AppRail hasSidebar inDrawer />
+                  <div
+                    style={{ width: SIDEBAR_DEFAULT }}
+                    className="h-full min-w-0 flex-1 overflow-hidden bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+                  >
+                    {sidebar}
+                  </div>
+                </>
+              ) : (
+                <AppRail hasSidebar={false} inDrawer labeled />
+              )}
+            </m.aside>
+          )}
+        </AnimatePresence>
+      ) : !sidebar ? null : narrow ? (
         <AnimatePresence initial={false}>
           {sidebarVisible && (
             <m.button
@@ -208,7 +261,7 @@ export function AppFrame({
                 x: -16,
                 transition: { duration: MOTION_PANEL_EXIT, ease: EASE_STANDARD },
               }}
-              className="fixed inset-y-0 left-[52px] z-50 max-w-[calc(100%-76px)] overflow-hidden rounded-r-xl bg-sidebar shadow-[var(--elevation-popover)]"
+              className="fixed inset-y-0 left-[52px] z-[45] max-w-[calc(100%-76px)] overflow-hidden rounded-r-xl bg-sidebar shadow-[var(--elevation-popover)]"
             >
               {sidebar}
             </m.aside>
@@ -249,7 +302,7 @@ export function AppFrame({
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">{main}</main>
 
         <AnimatePresence initial={false}>
-          {rightbar && rightbarOpen && narrow && (
+          {rightbar && rightbarOpen && narrow && !mobile && (
             <m.button
               key="inspector-backdrop"
               type="button"
@@ -280,7 +333,9 @@ export function AppFrame({
               }}
               className={cn(
                 "absolute inset-y-0 right-0 z-40 overflow-hidden bg-background shadow-[var(--elevation-popover)]",
-                maximized ? "w-full" : "w-[min(560px,94%)] rounded-l-xl",
+                mobile || maximized
+                  ? "w-full pb-[env(safe-area-inset-bottom)]"
+                  : "w-[min(560px,94%)] rounded-l-xl",
               )}
             >
               {rightbar}

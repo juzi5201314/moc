@@ -28,19 +28,23 @@ pub(super) async fn config_get(
                 &model.model_id,
                 Some(&model.llm.base_url),
             );
+            // 选择器按首项显示默认等级；API 参数可覆盖配置列表的首项。
+            let mut levels = model.thinking_levels;
+            if let Some(index) = levels
+                .iter()
+                .position(|level| level == &model.thinking_level)
+            {
+                levels[..=index].rotate_right(1);
+            }
             ModelInfo {
                 // 目录里的展示名就是模型 id；`ResolvedModel.display_name` 是
                 // 带默认等级的运行时名字（`id @level`），不属于目录。
                 display_name: model.id.clone(),
                 id: model.id,
                 thinking_levels: Some(
-                    std::iter::once("off".to_owned())
-                        .chain(
-                            model
-                                .thinking_levels
-                                .iter()
-                                .map(|level| level.as_str().to_owned()),
-                        )
+                    levels
+                        .iter()
+                        .map(|level| level.as_str().to_owned())
                         .collect(),
                 ),
                 context_window: Some(model.context_window),

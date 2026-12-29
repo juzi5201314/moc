@@ -24,12 +24,12 @@ import {
   MOTION_PANEL,
   MOTION_PANEL_EXIT,
 } from "@/components/common/motion";
-import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { ExplorerDrawer, ExplorerResizer } from "@/components/panels/explorer";
 import { LauncherTab } from "@/components/panels/launcher-tab";
 import { TabContent } from "@/components/panels/registry";
 import { TabDragOverlay, TabStrip } from "@/components/panels/tab-strip";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { clearEditorRequest, useFiles } from "@/store/files";
 import { useLayout } from "@/store/layout";
 import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
 
@@ -74,15 +74,27 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
   // 窄面板下从外部入口（对话文件引用、/jobs、/btw、Ctrl+`、Ctrl+P 等）打开或切换标签时，
   // 自动收起全宽 Explorer 直接露出内容，避免标签开了却还停在文件树里。
   const focused = panel.groups[panel.focusedGroup];
+  const editorRequested = useFiles((state) => state.bySession[sessionId]?.editorRequested);
   const activeSignature = `${panel.focusedGroup}:${focused.active ?? ""}:${focused.launcher ? "1" : "0"}`;
   const prevSig = useRef(activeSignature);
   useEffect(() => {
-    if (prevSig.current === activeSignature) return;
+    if (!editorRequested && prevSig.current === activeSignature) return;
     prevSig.current = activeSignature;
-    if (!wide && (focused.active || focused.launcher) && panel.explorer !== null) {
+    if (editorRequested) clearEditorRequest(sessionId);
+    if (wide || panel.explorer === null || (!focused.active && !focused.launcher)) return;
+    // 收起后重开时，首帧的 ResizeObserver 可能还没报告并排布局的宽度。
+    if ((hostRef.current?.clientWidth ?? 0) < WIDE_EXPLORER_MIN) {
       usePanel.getState().setExplorer(sessionId, null);
     }
-  }, [activeSignature, wide, panel.explorer, focused.active, focused.launcher, sessionId]);
+  }, [
+    activeSignature,
+    editorRequested,
+    wide,
+    panel.explorer,
+    focused.active,
+    focused.launcher,
+    sessionId,
+  ]);
 
   // @dnd-kit 拖放状态
   const sensors = useSensors(
@@ -263,8 +275,6 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
           {dragging ? <TabDragOverlay sessionId={sessionId} tab={dragging.tab} /> : null}
         </DragOverlay>
       </DndContext>
-
-      <FileCloseConfirm sessionId={sessionId} />
     </div>
   );
 }
@@ -274,13 +284,18 @@ function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId
   const group = panel.groups[groupId];
   const activeTab = group.active ? group.tabs.find((item) => item.key === group.active) : undefined;
   const showLauncher = group.launcher || !activeTab;
+  const focusGroup = () => {
+    const store = usePanel.getState();
+    if (selectSessionPanel(store, sessionId).focusedGroup !== groupId) {
+      store.focusGroup(sessionId, groupId);
+    }
+  };
 
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
-      onMouseDownCapture={() => {
-        if (panel.focusedGroup !== groupId) usePanel.getState().focusGroup(sessionId, groupId);
-      }}
+      onFocusCapture={focusGroup}
+      onMouseDownCapture={focusGroup}
     >
       <div
         key={showLauncher ? `${sessionId}:${groupId}:launcher` : `${sessionId}:${activeTab.key}`}

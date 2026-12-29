@@ -1,5 +1,6 @@
 //! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性回退。
 
+mod decisions;
 mod diagnostics;
 use crate::support;
 
@@ -627,6 +628,7 @@ async fn execute_compacted_requires_the_pending_plan_steps() {
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("批准并压缩");

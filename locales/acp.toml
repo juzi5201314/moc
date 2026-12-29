@@ -31,6 +31,7 @@ retry_body = { zh = "本次生成之前的输出已丢弃，已完成的工具�
 guard_title = { zh = "Loop guard", en = "Loop guard" }
 plugin_disabled = { zh = "插件 %{plugin} 已停用", en = "Plugin %{plugin} disabled" }
 mismatch_title = { zh = "上游生效配置与请求不一致", en = "Upstream differs from request" }
+degradation_title = { zh = "疑似上游路由异常或模型降智（实验性）", en = "Suspected upstream routing anomaly or model degradation (experimental)" }
 compacting = { zh = "Compacting context...", en = "Compacting context..." }
 compacted = { zh = "上下文压缩完成：%{chain} tokens", en = "Context compaction done: %{chain} tokens" }
 compact_failed = { zh = "上下文压缩失败", en = "Context compaction failed" }

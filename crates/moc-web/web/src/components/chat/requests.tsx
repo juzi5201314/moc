@@ -640,7 +640,8 @@ export function PermissionCard({
   const hasPathScopes = sessionScopes.some((scope) => scope.target === "path");
   const hasDiff = Boolean(request.diff && request.diff.files.length > 0);
   const toolLabel = request.tool_name ? toolDisplayName(request.tool_name) : "";
-  const meta = [toolLabel, details?.source].filter(Boolean).join(" · ");
+  const shell = !dangerous && Boolean(command);
+  const meta = [toolLabel, shell ? undefined : details?.source].filter(Boolean).join(" · ");
 
   return (
     <section
@@ -685,7 +686,13 @@ export function PermissionCard({
             dangerous ? "text-foreground" : "text-muted-foreground",
           )}
         >
+          {shell && <span className="font-medium">{t("req.model_reason")}: </span>}
           {summary}
+        </p>
+      )}
+      {shell && details?.source && (
+        <p className="text-xs text-muted-foreground">
+          {t("req.previous_run")}: <code>{details.source}</code>
         </p>
       )}
 
@@ -739,7 +746,12 @@ export function PermissionCard({
         </div>
       )}
 
-      {note && <p className="break-words text-xs leading-5 text-text-tertiary">{note}</p>}
+      {note && (
+        <p className="break-words text-xs leading-5 text-text-tertiary">
+          {shell && <span className="font-medium">{t("req.access_scope")}: </span>}
+          {note}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
         {options.map((option) => {

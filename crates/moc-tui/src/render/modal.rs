@@ -189,8 +189,9 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
     // 悬停只铺底色：pointer 坐标由事件层记录，选中项保持自己的高亮。
     {
         let (pointer, selected) = match modal {
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. } => (picker.pointer, Some(picker.selected)),
+            Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. } => {
+                (picker.pointer, Some(picker.selected))
+            }
             Modal::Jobs {
                 pointer, selected, ..
             } => (*pointer, Some(*selected)),
@@ -279,7 +280,9 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
         let total = match state.tab {
             PlanTab::Plan => app.plan_line_sources.len(),
             PlanTab::Source => state.source_lines().len(),
-            PlanTab::Diff => body.scroll_max + usize::from(app.plan_body_area.height),
+            PlanTab::Diff | PlanTab::Review => {
+                body.scroll_max + usize::from(app.plan_body_area.height)
+            }
         };
         let track_height = usize::from(app.plan_body_area.height);
         if total > track_height && track_height > 0 {
@@ -322,10 +325,7 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
         Some(Modal::Plan { state }) if matches!(state.tab, PlanTab::Plan | PlanTab::Diff) => {
             state.scroll_offset = state.scroll_offset.min(body.scroll_max);
         }
-        Some(
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. },
-        ) => {
+        Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
             if let Some(offset) = body.applied_offset {
                 picker.offset = offset;
             }
@@ -564,7 +564,6 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
             ..
         } => {
             let window = crate::render::format_tokens(overflow.context_window);
-            // 思考关闭时省掉 `:off` 后缀，与其他位置的选择器写法一致。
             let selector = crate::app::model_selector_label(selector);
             let tokens = crate::render::format_tokens(overflow.tokens);
             let leading = if overflow.tokens > overflow.context_window {
@@ -1047,12 +1046,28 @@ fn render_permission_details(
     } else {
         Style::new().fg(theme.text_secondary)
     };
+    let shell = !dangerous && details.command.is_some();
+    let label = |text: &str| {
+        Line::from(Span::styled(
+            format!("  {text}"),
+            Style::new().fg(theme.gray_dim),
+        ))
+    };
+    if shell && details.summary.is_some() {
+        out.push(label(&t!("tui.hint.perm_reason")));
+    }
     if let Some(summary) = &details.summary {
         for row in summary.lines() {
             for part in crate::render::wrap::wrap_text(row, body_width) {
                 out.push(Line::from(Span::styled(format!("  {part}"), summary_style)));
             }
         }
+    }
+    if shell && let Some(previous) = &details.source {
+        out.push(label(&format!(
+            "{}: {previous}",
+            t!("tui.hint.perm_previous")
+        )));
     }
     if let Some(command) = &details.command {
         if !out.is_empty() {
@@ -1109,6 +1124,9 @@ fn render_permission_details(
             out.push(Line::from(String::new()));
         }
         let note_style = Style::new().fg(theme.gray_dim);
+        if shell {
+            out.push(label(&t!("tui.hint.perm_access")));
+        }
         for row in note.lines() {
             for part in crate::render::wrap::wrap_text(row, body_width) {
                 out.push(Line::from(Span::styled(format!("  {part}"), note_style)));
@@ -1168,7 +1186,9 @@ fn render_highlighted_block(
 
             while cursor < line_chars.len() {
                 let ch = line_chars[cursor];
-                let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
+                let ch_width = unicode_width::UnicodeWidthChar::width(ch)
+                    .unwrap_or(0)
+                    .max(1);
                 if row_width > 0 && row_width + ch_width > body_width {
                     break;
                 }

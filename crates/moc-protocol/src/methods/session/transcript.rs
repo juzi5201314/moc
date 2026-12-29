@@ -187,6 +187,28 @@ pub enum FailurePhase {
     Unknown,
 }
 
+/// 疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DegradationNoticeInfo {
+    /// 同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。
+    pub wave_id: String,
+    /// 触发该提醒时的模型选择器。
+    pub model: String,
+    /// 命中的检测通道（如 `"upstream_tokens"`、`"behavior_loop"`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<String>,
+    /// 折叠态单行展示的核心指标简写。
+    pub summary: String,
+    /// 展开 `Details` 展示的详细数值证据。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    /// 用户是否已手动忽略当前这一波提醒。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
+}
+
 /// 一条 transcript 条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -236,6 +258,9 @@ pub struct TranscriptEntry {
     /// 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionInfo>,
+    /// 疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degradation: Option<DegradationNoticeInfo>,
     /// 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
     /// 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,6 +281,7 @@ impl TranscriptEntry {
             && self.agent.is_none()
             && self.agent_result.is_none()
             && self.compaction.is_none()
+            && self.degradation.is_none()
             && self.goal_round.is_none()
             && self.job_notice.is_none()
             && self.swarm_wake.is_none()
@@ -265,6 +291,7 @@ impl TranscriptEntry {
 
     pub fn in_context(&self) -> bool {
         self.compaction.is_none()
+            && self.degradation.is_none()
             && self.agent_result.is_none()
             && !(self.message.role == crate::Role::Custom && self.finish_reason.is_some())
             && !self

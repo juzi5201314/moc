@@ -237,6 +237,14 @@ pub struct McpManager {
 impl McpManager {
     /// 构建管理器；调用 [`McpManager::start`] 前不会发起任何连接。
     pub fn new(servers: Vec<ServerConfig>, shutdown: CancellationToken) -> Arc<Self> {
+        Self::with_proxy(servers, shutdown, moc_network::Route::default())
+    }
+
+    pub fn with_proxy(
+        servers: Vec<ServerConfig>,
+        shutdown: CancellationToken,
+        route: moc_network::Route,
+    ) -> Arc<Self> {
         Self::assemble(
             servers,
             shutdown,
@@ -246,6 +254,7 @@ impl McpManager {
                     &config.transport,
                     Duration::from_secs(config.connect_timeout_secs),
                     stderr_tail,
+                    route.clone(),
                 )
             },
             ReconnectPolicy::default(),

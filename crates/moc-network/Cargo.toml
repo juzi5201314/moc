@@ -1,0 +1,18 @@
+[package]
+name = "moc-network"
+version = "0.1.0"
+edition = "2024"
+authors = ["soeur@soeur.dev@gmail.com"]
+
+[lib]
+doctest = false
+
+[dependencies]
+moc-workspace-hack.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+rustls.workspace = true
+wiremock.workspace = true

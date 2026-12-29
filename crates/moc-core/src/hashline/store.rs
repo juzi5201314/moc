@@ -562,6 +562,10 @@ impl AnchorStore {
         self.files.read().get(path).cloned()
     }
 
+    pub(crate) fn current_tag(&self, path: &Path) -> Option<u16> {
+        self.files.read().get(path)?.current_tag()
+    }
+
     /// 登记一次读取展示的行窗口，返回当前 tag。
     pub fn record_served(
         &self,

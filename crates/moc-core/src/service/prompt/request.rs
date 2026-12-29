@@ -739,6 +739,51 @@ mod tests {
     }
 
     #[test]
+    fn title_requests_only_disable_thinking_when_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: dir.path().to_owned(),
+            cwd: dir.path().to_owned(),
+            ..Default::default()
+        };
+        std::fs::write(
+            boot.home.join("config.toml"),
+            r#"
+[providers.p]
+api = "openai_chat"
+base_url = "https://example.invalid"
+[providers.p.models.required]
+thinking_levels = ["high", "low"]
+[providers.p.models.optional]
+thinking_levels = ["high", "off"]
+[providers.p.models.plain]
+reasoning = false
+"#,
+        )
+        .unwrap();
+        let config = crate::ResolvedConfig::load(&boot).unwrap();
+        for (selector, expected) in [
+            ("p/required:low", Some("high")),
+            ("p/optional:high", Some("none")),
+            ("p/plain", None),
+        ] {
+            let model = config.resolve_title_model(selector).unwrap().unwrap();
+            let request = build_request(
+                &model,
+                &config,
+                vec![Message::user_text("标题")],
+                Vec::new(),
+                "session",
+                CacheAnchors::default(),
+            );
+            let body = moc_llm::inspect_request(&model.llm, &request, false)
+                .unwrap()
+                .body;
+            assert_eq!(body["reasoning_effort"].as_str(), expected, "{selector}");
+        }
+    }
+
+    #[test]
     fn gemini_budget_zero_switches_to_dynamic_budget_when_session_enables_thinking() {
         let dir = tempfile::tempdir().expect("临时目录");
         let boot = crate::CoreConfig {

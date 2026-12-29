@@ -55,6 +55,8 @@ async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
     for (offset, payload) in [
         EntryPayload::TitleChange {
             title: "新标题".into(),
+            provisional: false,
+            automatic: false,
         },
         EntryPayload::ModelChange {
             model: "p/new".into(),
@@ -163,6 +165,8 @@ async fn agent_message_tracks_display_window_and_log_version() {
         push(message(Message::assistant_text(reply.clone())));
         push(EntryPayload::TitleChange {
             title: "不占展示位置".into(),
+            provisional: false,
+            automatic: false,
         });
         for _ in 0..127 {
             push(message(Message::user_text("后续")));
@@ -258,6 +262,8 @@ async fn list_skips_corrupted_records_without_failing_the_whole_page() {
     let title = Entry::from_payload(
         EntryPayload::TitleChange {
             title: "损坏行之后的标题".into(),
+            provisional: false,
+            automatic: false,
         },
         broken.id().into(),
         4,
@@ -322,6 +328,8 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
         let entry = Entry::from_payload(
             EntryPayload::TitleChange {
                 title: format!("不应采纳-{index}-{}", "x".repeat(128)),
+                provisional: false,
+                automatic: false,
             },
             parent,
             3 + index,
@@ -360,9 +368,12 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 info: poisoned,
                 retired_actor: false,
                 last_finish_reason: None,
+                last_finish_at_ms: None,
                 has_message: true,
+                pending_delivery: false,
                 suspend_reason: None,
                 usage: Default::default(),
+                swarm: None,
                 agent_message: None,
             }),
         ),
@@ -661,6 +672,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         status,
         version,
         previous_plan_id: None,
+        review: None,
     };
 
     assert_eq!(append(plan("plan_1", PlanStatus::Draft, 0), 102).await, 0);
@@ -770,4 +782,175 @@ async fn list_with_finish_reasons_tracks_abnormal_finish_and_resets_on_user_mess
     let replayed2 = store.read_state(&paths).await.expect("再次回放");
     assert_eq!(listed2[0].1, None);
     assert_eq!(listed2[0].1, replayed2.last_finish_reason);
+}
+
+/// 列表冷扫描应保留根会话最新 `swarm_commit` 的侧栏状态摘要，并在静默完成或重置边界后清零。
+#[tokio::test]
+async fn list_summaries_projects_root_swarm_status_and_clears_when_quiet_or_reset() {
+    use super::super::entries::EntryPayload;
+    use moc_protocol::methods::{SessionSwarmStatus, SwarmPhase, SwarmPulse, SwarmSummary};
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_swarmcold01", 100);
+    let header = Entry::header(
+        "ses_swarmcold01".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "蜂群冷启动测试".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let user = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("启动蜂群"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        101,
+    );
+    file.append(&user, None).await.expect("追加用户消息");
+
+    let make_commit = |phase: SwarmPhase, paused: bool, pulse: SwarmPulse, rev: u64| {
+        let commit: crate::swarm::Commit = serde_json::from_value(serde_json::json!({
+            "summary": SwarmSummary {
+                root_id: "ses_swarmcold01".into(),
+                swarm_id: "sw_1".into(),
+                phase,
+                title: "测试蜂群".into(),
+                revision: rev,
+                version: 1,
+                head: 0,
+                paused,
+                automatic: false,
+                pulse,
+            },
+            "position": { "start": 0, "snapshot": 0, "end": 0 },
+            "previous": null,
+            "sessions": [],
+        }))
+        .expect("构造测试 Commit");
+        EntryPayload::SwarmCommit {
+            commit: Box::new(commit),
+        }
+    };
+
+    let pulse = SwarmPulse {
+        members: 5,
+        working: 2,
+        queued: 1,
+        interrupted: 1,
+        workers: Some(4),
+    };
+    let commit1 = Entry::from_payload(
+        make_commit(SwarmPhase::Running, false, pulse.clone(), 1),
+        user.id().into(),
+        102,
+    );
+    file.append(&commit1, None).await.expect("追加运行态提交");
+
+    let listed = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("冷扫描列表");
+    assert_eq!(
+        listed[0].swarm,
+        Some(SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse,
+        })
+    );
+
+    // 静默 Complete（无在途/排队/中断）应清除列表蜂群投影。
+    let commit2 = Entry::from_payload(
+        make_commit(SwarmPhase::Complete, false, SwarmPulse::default(), 2),
+        commit1.id().into(),
+        103,
+    );
+    file.append(&commit2, None).await.expect("追加完工提交");
+    let listed2 = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("再次冷扫描列表");
+    assert_eq!(listed2[0].swarm, None);
+}
+
+/// 后续标题/模型等元数据变更会推进 `updated_at_ms`，但不得改写异常终态的 `last_finish_at_ms`。
+#[tokio::test]
+async fn list_summaries_keeps_last_finish_at_ms_stable_across_metadata_updates() {
+    use super::super::entries::EntryPayload;
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_finishat01", 100);
+    let header = Entry::header(
+        "ses_finishat01".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "初始标题".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let user = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("跑任务"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        110,
+    );
+    file.append(&user, None).await.expect("追加用户消息");
+    let failed = Entry::from_payload(
+        EntryPayload::PromptEnd {
+            finish_reason: moc_llm::FinishReason::Other("error".into()),
+            failure: None,
+            error: Some("upstream timeout".into()),
+        },
+        user.id().into(),
+        200,
+    );
+    file.append(&failed, None).await.expect("追加失败终态");
+    let renamed = Entry::from_payload(
+        EntryPayload::TitleChange {
+            title: "重命名标题".into(),
+            provisional: false,
+            automatic: false,
+        },
+        failed.id().into(),
+        900,
+    );
+    file.append(&renamed, None).await.expect("追加标题变更");
+
+    let listed = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("冷扫描列表");
+    assert_eq!(listed[0].info.updated_at_ms, 900);
+    assert_eq!(
+        listed[0].last_finish_reason,
+        Some(moc_llm::FinishReason::Other("error".into()))
+    );
+    assert_eq!(listed[0].last_finish_at_ms, Some(200));
+
+    let replayed =
+        super::super::state::SessionState::from_entries(store.read_entries(&paths).await.unwrap())
+            .unwrap();
+    assert_eq!(replayed.last_finish_at_ms, Some(200));
 }

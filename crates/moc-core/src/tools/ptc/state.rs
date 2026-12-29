@@ -60,6 +60,17 @@ pub(super) async fn execute(ctx: &ToolCtx, operation: Operation) -> Result<Value
             _ => return Err(error("E_PTC_PROTOCOL", "not a state operation")),
         }
     };
+    if let Some(dispatch) = &ctx.replay_dispatch {
+        dispatch
+            .prepare()
+            .await
+            .map_err(|err| error(err.code, err))?;
+        if ctx.cancel.is_cancelled() {
+            return Err(error("E_CANCELLED", "code execution terminated"));
+        }
+        ctx.execution_started
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     ctx.sessions
         .append(
             &ctx.session_id,

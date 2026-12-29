@@ -86,7 +86,7 @@ export function SettingsFrame({ children }: { children: ReactNode }) {
   return (
     <Dialog open={open} onOpenChange={(open) => useUi.getState().set({ settings: { open } })}>
       <DialogContent
-        className="flex h-[min(760px,88vh)] w-[min(1040px,94vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none md:flex-row"
+        className="flex h-[min(760px,90dvh)] w-[min(1040px,94vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none md:flex-row"
         onOpenAutoFocus={() => {
           returnFocus.current =
             document.activeElement instanceof HTMLElement ? document.activeElement : null;

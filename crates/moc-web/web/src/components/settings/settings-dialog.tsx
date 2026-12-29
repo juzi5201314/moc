@@ -22,6 +22,7 @@ import {
   ShieldIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  WaypointsIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -83,6 +84,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.general",
         icon: <Settings2Icon />,
         fields: byPath("general"),
+      },
+      {
+        id: "network",
+        label: "sd.network",
+        description: "sd.network_desc",
+        icon: <WaypointsIcon />,
+        fields: byPath("network"),
       },
       {
         id: "shortcuts",
@@ -202,7 +210,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.session",
         description: "sd.session_desc",
         icon: <HardDriveIcon />,
-        fields: byPath("session"),
+        fields: byPath("session", "plan"),
       },
       {
         id: "advanced",
@@ -233,6 +241,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   descKey: MsgKey;
   keywords: string;
 }[] = [
+  {
+    section: "network",
+    labelKey: "sd.network",
+    descKey: "sd.network_desc",
+    keywords: "proxy no_proxy http https socks5 socks5h wsl 系统代理 直连 网络",
+  },
   {
     section: "general",
     labelKey: "ss.theme",
@@ -329,6 +343,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
     labelKey: "ss.queue_on_enter",
     descKey: "ss.queue_on_enter_desc",
     keywords: "queue enter 排队",
+  },
+  {
+    section: "general",
+    labelKey: "ss.input_history",
+    descKey: "ss.history_desc",
+    keywords: "history_scope workspace global clear 输入历史 工作区 全局 清除 方向键",
   },
   {
     section: "general",
@@ -429,9 +449,10 @@ export function ScopeSwitch({ doc }: { doc?: SettingsDocument }) {
   };
 
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
       <SegmentedControl<ConfigScope>
         size="xs"
+        className="shrink-0 flex-nowrap"
         value={scope}
         onChange={(next) => useSettings.getState().setScope(next)}
         options={[
@@ -450,7 +471,7 @@ export function ScopeSwitch({ doc }: { doc?: SettingsDocument }) {
           {copied ? (
             <CheckIcon className="size-3 shrink-0 text-success" />
           ) : (
-            <CopyIcon className="size-3 shrink-0 opacity-0 transition-opacity group-hover/path:opacity-80" />
+            <CopyIcon className="size-3 shrink-0 opacity-0 transition-opacity group-hover/path:opacity-80 pointer-coarse:opacity-80 max-md:opacity-80" />
           )}
         </button>
       )}
@@ -625,7 +646,11 @@ export function SettingsDialog() {
   const [query, setQuery] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const { cwd, scope, doc, error, pending } = useActiveSettings(settings.open);
+  const network = section === "network" && !query;
+  const { cwd, scope, doc, error, pending } = useActiveSettings(
+    settings.open,
+    network ? "global" : undefined,
+  );
 
   // 分包晚于弹窗挂载时，补上正常打开时搜索框会获得的焦点。
   useLayoutEffect(() => {
@@ -755,7 +780,7 @@ export function SettingsDialog() {
             )}
           </label>
         </div>
-        <div className="flex min-h-0 gap-2 overflow-x-auto px-2 pb-3 md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
+        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
           {NAV.map((group) => (
             <div key={group.group} className="flex shrink-0 md:block">
               <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
@@ -828,9 +853,9 @@ export function SettingsDialog() {
               <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
             )}
           </div>
-          <div className="flex min-w-0 max-w-full items-center gap-2.5 lg:shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 lg:shrink-0">
             <SaveStatus />
-            {!local && <ScopeSwitch doc={doc} />}
+            {!local && !network && <ScopeSwitch doc={doc} />}
           </div>
         </header>
         <div

@@ -9,9 +9,11 @@ import {
   ChevronRightIcon,
   CircleXIcon,
   CopyIcon,
+  GitForkIcon,
   ListChecksIcon,
   Loader2Icon,
   PencilIcon,
+  PlayIcon,
   RotateCcwIcon,
 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
@@ -51,10 +53,12 @@ import {
   toggleKeepingHeader,
   turnDiffTotal,
 } from "@/components/chat/activity";
+import { HistoryAnchor, settlePrepend } from "@/components/chat/history-anchor";
 import {
   FullHistoryText,
   FullHistoryTool,
   HistoryReadStatus,
+  HistoryTurnWithNotes,
   HistoryWorkContent,
   hasDeferredTool,
   readBodyText,
@@ -73,8 +77,12 @@ import { CopyButton } from "@/components/chat/tool-views";
 import { TurnRail } from "@/components/chat/turn-rail";
 import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import { ChatReadingArea, useReadingArea } from "@/components/common/markdown-reader";
+import { ReadingSelection } from "@/components/common/markdown-selection";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
+import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-review-status";
 import { BeeSprite } from "@/components/swarm/bees";
 import {
   AlertDialog,
@@ -92,7 +100,6 @@ import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { TURNS_PER_PAGE } from "@/lib/history-window";
 import { t, useT } from "@/lib/i18n";
 import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
-import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
@@ -104,27 +111,18 @@ import {
   messageText,
   type SessionView,
 } from "@/lib/transcript-model";
-import {
-  formatDuration,
-  groupTurns,
-  pinnedSegment,
-  type Segment,
-  type Turn,
-  turnDelivery,
-  type WorkRun,
-  workDurationMs,
-  workParts,
-} from "@/lib/turn";
+import { assistantTurnForkEntryId, formatDuration, type Segment, type Turn } from "@/lib/turn";
 import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
+import { historyWorkParts, type TurnPart, turnTimeline, type WorkRun } from "@/lib/turn-timeline";
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { approvePlan, retrySession } from "@/store/actions";
+import { approvePlan, dismissDegradationNotice, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
 import { watchHistory } from "@/store/history-view";
-import { redo, rewind } from "@/store/lifecycle";
+import { forkSession, redo, rewind } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
@@ -141,6 +139,7 @@ import { useTranscript } from "@/store/transcript";
 import {
   getTurn,
   useLastDialogueTurnId,
+  useLiveFocus,
   useLiveUserTurns,
   useTurn,
   useTurnIds,
@@ -164,15 +163,22 @@ type RewindTarget = {
   confirm: boolean;
 };
 
+type ForkTarget = {
+  sessionId: string;
+  entryId: string;
+};
+
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
   compact: boolean;
   readOnly: boolean;
   running: boolean;
+  forking: boolean;
   widgets: boolean;
   sketches: boolean;
   onRewind: (target: RewindTarget) => void;
+  onFork: (target: ForkTarget) => void;
 };
 
 function findRailAnchor(scroller: HTMLElement, key: string): HTMLElement | null {
@@ -333,6 +339,8 @@ export function ChatThread({
             readOnly: view.readOnly,
             running: view.running,
             hasMore: view.hasMore,
+            beforeEntryId: view.beforeEntryId,
+            partialUserId: view.partialUserId,
             historyWindow: view.historyWindow,
             loadingOlder: view.loadingOlder,
             liveStartedAt: view.live?.startedAt,
@@ -348,6 +356,8 @@ export function ChatThread({
   const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const rewindingRef = useRef(false);
+  const [forking, setForking] = useState(false);
+  const forkingRef = useRef(false);
 
   const runRewind = useCallback((target: Omit<RewindTarget, "confirm">) => {
     if (rewindingRef.current) return Promise.resolve();
@@ -358,6 +368,26 @@ export function ChatThread({
       setRewinding(false);
     });
   }, []);
+
+  const requestFork = useCallback(
+    (target: ForkTarget) => {
+      if (forkingRef.current) return;
+      forkingRef.current = true;
+      setForking(true);
+      void forkSession(target.sessionId, { entryId: target.entryId })
+        .then(() => {
+          toast.success(t("th.forked"));
+        })
+        .catch((error) => {
+          toast.error(t("th.fork_failed", { error: errorText(error) }));
+        })
+        .finally(() => {
+          forkingRef.current = false;
+          setForking(false);
+        });
+    },
+    [t],
+  );
 
   const requestRewind = useCallback(
     (target: RewindTarget) => {
@@ -392,9 +422,11 @@ export function ChatThread({
       compact,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
+      forking,
       widgets,
       sketches,
       onRewind: requestRewind,
+      onFork: requestFork,
     }),
     [
       sessionId,
@@ -402,9 +434,11 @@ export function ChatThread({
       compact,
       view?.readOnly,
       view?.running,
+      forking,
       widgets,
       sketches,
       requestRewind,
+      requestFork,
     ],
   );
   if (!view) return null;
@@ -498,6 +532,8 @@ function turnContainsBlock(turn: Turn | undefined, blockId: string): boolean {
 /** ChatThread 选择器取出的视图子集；只含渲染行需要的字段。 */
 type RowsView = {
   hasMore: boolean;
+  beforeEntryId?: string;
+  partialUserId?: string;
   historyWindow?: SessionView["historyWindow"];
   loadingOlder: boolean;
   liveStartedAt?: number;
@@ -664,7 +700,14 @@ function TranscriptRows({
   reducedMotion: boolean;
 }) {
   const stick = useStickToBottomContext();
-  const { contentRef, scrollRef, stopScroll, state: stickState, isAtBottom } = stick;
+  const {
+    contentRef,
+    scrollRef,
+    scrollToBottom,
+    stopScroll,
+    state: stickState,
+    isAtBottom,
+  } = stick;
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -683,9 +726,9 @@ function TranscriptRows({
   const prevTurnIdsRef = useRef<readonly string[]>(turnIds);
   // 历史分页若把同一轮切在两页边界，前插旧页后首轮会因补齐前置块而换 id；
   // 保活该轮在本次挂载期内的虚拟行 key，避免虚拟器丢掉实测高度缓存并误触发大幅回跳；
-  // 同时标记本次跨页合并的行 key，让紧随其后的首帧顶部撑高（如补回 UserMessage 气泡）同步补偿 scrollTop。
+  // 无独立提问的续接轮按前插行高度补偿，直到嵌套列表测量稳定。
   const turnKeyAliasRef = useRef(new Map<string, string>());
-  const mergedPrependKeyRef = useRef<string | null>(null);
+  const mergedPrepend = useRef<{ key: string; resized: boolean; endGap?: number } | null>(null);
   const prevTurnIds = prevTurnIdsRef.current;
   const prevFirstTurnId = prevTurnIds[0];
   if (
@@ -703,17 +746,16 @@ function TranscriptRows({
     ) {
       const canonical = turnKeyAliasRef.current.get(prevFirstTurnId) ?? prevFirstTurnId;
       turnKeyAliasRef.current.set(candidateId, canonical);
-      mergedPrependKeyRef.current = `turn:${canonical}`;
+      mergedPrepend.current = { key: `turn:${canonical}`, resized: false };
     }
   }
   const prepending = view.loadingOlder || prevFirstTurnId !== firstTurnId;
   const useEndAnchor = anchorEnd && (prepending || !(smoothResize && isAtBottom));
   const gap = compact ? 20 : 32;
   // 加载入口一旦出现就保留留白，最后一页仅补齐首轮时也不会因入口消失而移动正文。
-  const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() =>
-    view.hasMore ? 40 + gap : 0,
-  );
-  if (view.hasMore && historyHeaderHeight === 0) setHistoryHeaderHeight(40 + gap);
+  const topLoader = view.hasMore && !view.partialUserId;
+  const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() => (topLoader ? 40 + gap : 0));
+  if (topLoader && historyHeaderHeight === 0) setHistoryHeaderHeight(40 + gap);
   const paddingStart = (compact ? 16 : 32) + historyHeaderHeight;
   const paddingEnd = compact ? 32 : 64;
   const rows = useMemo<Row[]>(() => {
@@ -783,12 +825,14 @@ function TranscriptRows({
   // 向上滚动期间，完全位于视口顶缘之上的已测行若发生异步尺寸变化（如 Mermaid、图片、Widget），
   // 仍须同步补偿 scrollTop。滚动容器关闭原生 overflow-anchor，由虚拟器统一维护位置；
   // 跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, instance) => {
     const scrollOffset = instance.scrollOffset ?? 0;
     if (rows[item.index]?.kind === "history") return item.end <= scrollOffset;
-    if (mergedPrependKeyRef.current === String(item.key)) {
-      mergedPrependKeyRef.current = null;
-      return true;
+    if (mergedPrepend.current?.key === String(item.key)) {
+      const pending = mergedPrepend.current;
+      pending.endGap ??= item.end - scrollOffset;
+      pending.resized = true;
+      return item.end + delta >= pending.endGap;
     }
     if (!instance.itemSizeCache.has(item.key)) {
       return item.start < scrollOffset;
@@ -798,22 +842,35 @@ function TranscriptRows({
 
   useLayoutEffect(() => {
     prevTurnIdsRef.current = turnIds;
-    if (!mergedPrependKeyRef.current) return;
-    let inner: number | null = null;
-    // 浏览器单帧渲染顺序为 rAF -> Layout -> ResizeObserver，须延后到下一帧清理，
-    // 保证本帧 ResizeObserver 能消费合并标记，同时在高度未变时不残留到后续交互。
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => {
-        mergedPrependKeyRef.current = null;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(outer);
-      if (inner !== null) cancelAnimationFrame(inner);
-    };
-  }, [turnIds]);
+    const pending = mergedPrepend.current;
+    const root = scrollRef.current;
+    if (!pending || !root) return;
+    return settlePrepend(
+      root,
+      () => {
+        const resized = pending.resized;
+        pending.resized = false;
+        return resized;
+      },
+      () => {
+        if (mergedPrepend.current === pending) mergedPrepend.current = null;
+      },
+    );
+  }, [scrollRef, turnIds]);
 
+  // 行高由 measureElement 逐行跟踪。容器改宽时调用 measure() 会清空实测值，列宽不变的行不会再上报。
   const totalSize = virtualizer.getTotalSize();
+  const virtualItems = virtualizer.getVirtualItems();
+  // 续接轮可能先缩成占位，浏览器夹紧 scrollTop 后单靠增量无法恢复原位。
+  useLayoutEffect(() => {
+    const pending = mergedPrepend.current;
+    if (pending?.endGap === undefined) return;
+    const item = virtualItems.find((row) => row.key === pending.key);
+    const root = viewport.scroller();
+    if (!item || !root) return;
+    const target = item.end - pending.endGap;
+    if (target >= 0 && Math.abs(target - root.scrollTop) > 1) viewport.adjust(target);
+  }, [virtualItems, viewport]);
 
   // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
   useLayoutEffect(() => {
@@ -877,6 +934,11 @@ function TranscriptRows({
     });
   };
 
+  const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
+  const historyLoader = useMemo(
+    () => <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} prefetch={prefetch} />,
+    [sessionId, view.loadingOlder, prefetch],
+  );
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
       case "history":
@@ -897,9 +959,15 @@ function TranscriptRows({
         return (
           <TurnView
             turnId={row.turnId}
-            first={row.index === 0 && !view.hasMore && !view.historyWindow}
+            first={row.index === 0 && !topLoader && !view.historyWindow}
             last={isLastDialogue}
             liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
+            historyLoader={
+              view.partialUserId &&
+              getTurn(sessionId, row.turnId)?.user?.entryId === view.partialUserId
+                ? historyLoader
+                : null
+            }
             context={context}
           />
         );
@@ -933,7 +1001,9 @@ function TranscriptRows({
   const keepViewOnExpand = (event: MouseEvent) => {
     if (
       !(event.target instanceof Element) ||
-      !event.target.closest('button[aria-expanded="false"]:not([aria-haspopup])')
+      !event.target.closest(
+        'button[aria-expanded="false"]:not([aria-haspopup], [data-md-toggle], [data-md-actions])',
+      )
     ) {
       return;
     }
@@ -954,6 +1024,21 @@ function TranscriptRows({
   );
   const cancelJumpRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelJumpRef.current?.(), []);
+  const beginReading = useCallback(() => {
+    cancelJumpRef.current?.();
+    holdViewOnGrow();
+  }, [holdViewOnGrow]);
+  const readingArea = useReadingArea(scrollRef, beginReading, viewport.adjust);
+  useLayoutEffect(() => {
+    const { memory } = viewport;
+    memory.followLatest = () => {
+      cancelJumpRef.current?.();
+      void scrollToBottom("instant");
+    };
+    return () => {
+      memory.followLatest = undefined;
+    };
+  }, [viewport, scrollToBottom]);
   const jumpToRailItem = useCallback(
     (item: TurnRailItem) => {
       cancelJumpRef.current?.();
@@ -1060,8 +1145,6 @@ function TranscriptRows({
   );
   const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
 
-  const virtualItems = virtualizer.getVirtualItems();
-  const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
   const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
 
   return (
@@ -1072,32 +1155,42 @@ function TranscriptRows({
         onClickCapture={keepViewOnExpand}
       >
         <ThreadViewport.Provider value={viewport}>
-          <div style={{ height: totalSize, position: "relative" }}>
-            {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
-            {view.hasMore && nearHistory && (
-              <div
-                className="absolute left-0 w-full"
-                style={{ top: paddingStart - historyHeaderHeight }}
-              >
-                <HistoryLoader
-                  sessionId={sessionId}
-                  loading={view.loadingOlder}
-                  prefetch={prefetch}
-                />
+          <ChatReadingArea.Provider value={readingArea}>
+            <HistoryAnchor
+              cursor={view.partialUserId ? view.beforeEntryId : undefined}
+              scroller={viewport.scroller}
+              atBottom={viewport.atBottom}
+              adjust={viewport.adjust}
+            >
+              <div style={{ height: totalSize, position: "relative" }}>
+                {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
+                {topLoader && nearHistory && (
+                  <div
+                    className="absolute left-0 w-full"
+                    style={{ top: paddingStart - historyHeaderHeight }}
+                  >
+                    {historyLoader}
+                  </div>
+                )}
+                {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
+                <div
+                  className="absolute left-0 flex w-full flex-col"
+                  style={{ top: virtualItems[0]?.start, gap }}
+                >
+                  {virtualItems.map((item) => (
+                    <div
+                      key={item.key}
+                      data-index={item.index}
+                      ref={virtualizer.measureElement}
+                      className="relative"
+                    >
+                      {renderRow(rows[item.index])}
+                    </div>
+                  ))}
+                </div>
               </div>
-            )}
-            {virtualItems.map((item) => (
-              <div
-                key={item.key}
-                data-index={item.index}
-                ref={virtualizer.measureElement}
-                className="absolute left-0 w-full"
-                style={{ top: item.start }}
-              >
-                {renderRow(rows[item.index])}
-              </div>
-            ))}
-          </div>
+            </HistoryAnchor>
+          </ChatReadingArea.Provider>
         </ThreadViewport.Provider>
       </ConversationContent>
       {!compact && (
@@ -1110,6 +1203,8 @@ function TranscriptRows({
           onJump={jumpToRailItem}
         />
       )}
+      {!compact && <MarkdownOutline area={readingArea} chatContent={contentRef} />}
+      <ReadingSelection area={readingArea} sessionId={sessionId} />
     </>
   );
 }
@@ -1118,6 +1213,7 @@ type TurnProps = {
   first: boolean;
   last: boolean;
   liveStartedAt?: number;
+  historyLoader?: ReactNode;
   context: TurnContext;
 };
 
@@ -1131,6 +1227,7 @@ const TurnContent = memo(function TurnContent({
   first,
   last,
   liveStartedAt,
+  historyLoader,
   context,
 }: TurnProps & { turn: Turn }) {
   if (turn.note) {
@@ -1148,6 +1245,18 @@ const TurnContent = memo(function TurnContent({
     turn.activity.every((block) => block.kind === "status");
   // 子代理的首条任务指令来自父代理，以无框左引导线块自然融入对话流顶部，区分于人类用户的右侧气泡。
   const isInitialParentTask = Boolean(context.parentSessionId) && first;
+  const annotatedWork = turn.segments.some((segment) => segment.kind === "note")
+    ? turn.activity.find((block) => block.kind === "history-work")
+    : undefined;
+  const renderAssistant = (item: Turn) => (
+    <AssistantTurn
+      turn={item}
+      last={last}
+      live={live}
+      liveStartedAt={liveStartedAt}
+      context={context}
+    />
+  );
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
   return (
     <section
@@ -1160,19 +1269,22 @@ const TurnContent = memo(function TurnContent({
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
+      {historyLoader}
       {(turn.segments.length > 0 ||
         turn.texts.length > 0 ||
         Boolean(turn.footer) ||
         live ||
-        (last && !context.running && Boolean(turn.user))) && (
-        <AssistantTurn
-          turn={turn}
-          last={last}
-          live={live}
-          liveStartedAt={liveStartedAt}
-          context={context}
-        />
-      )}
+        (last && !context.running && Boolean(turn.user))) &&
+        (annotatedWork ? (
+          <HistoryTurnWithNotes
+            turn={turn}
+            work={annotatedWork.work}
+            sessionId={context.sessionId}
+            render={renderAssistant}
+          />
+        ) : (
+          renderAssistant(turn)
+        ))}
     </section>
   );
 });
@@ -1432,6 +1544,11 @@ function UserMessage({
     block.text.length > CLAMP_CHARS ||
     block.text.split("\n").length > CLAMP_LINES;
   const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
+  const canFork =
+    Boolean(block.entryId) &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
@@ -1554,6 +1671,21 @@ function UserMessage({
             <PencilIcon />
           </IconButton>
         )}
+        {canFork && block.entryId && (
+          <IconButton
+            label={t("th.fork_edit")}
+            size="xs"
+            disabled={context.forking}
+            onClick={() =>
+              context.onFork({
+                sessionId: context.sessionId,
+                entryId: block.entryId as string,
+              })
+            }
+          >
+            <GitForkIcon />
+          </IconButton>
+        )}
       </div>
     </div>
   );
@@ -1572,13 +1704,7 @@ function LiveWorkTitle({
   changes: { added: number; removed: number };
 }) {
   const now = useNow(true);
-  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
-  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
-  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
-  const focus = useMemo(
-    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp, retryWait, providerWait }),
-    [run.blocks, mcp, retryWait, providerWait],
-  );
+  const focus = useLiveFocus(sessionId, run);
   const origin = run.startMs ?? startedAt;
   const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
   return (
@@ -1761,21 +1887,15 @@ function WorkFold({
 /** 尚无活跃工作块或正在流式输出正文时的轻量进行中状态行；计时刷新隔离在内部。 */
 function LiveStatusLine({
   sessionId,
-  replying,
+  part,
   startedAt,
 }: {
   sessionId: string;
-  replying: boolean;
+  part: TurnPart | undefined;
   startedAt?: number;
 }) {
   const now = useNow(true);
-  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
-  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
-  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
-  const focus = useMemo(
-    () => resolveLiveFocus([], { mcpConnecting: mcp, replying, retryWait, providerWait }),
-    [mcp, replying, retryWait, providerWait],
-  );
+  const focus = useLiveFocus(sessionId, part);
   return (
     <div className="flex h-7 max-w-full items-center gap-1.5 text-ui text-muted-foreground">
       <LiveFocusLabel focus={focus} />
@@ -1804,21 +1924,13 @@ function AssistantTurn({
 }) {
   const t = useT();
   const segments = turn.segments;
-  const parts = useMemo(() => workParts(turn), [turn]);
-  const userShell = turn.activity[0]?.kind === "bash" && !turn.user;
-  const delivery = live ? undefined : turnDelivery(turn);
-  const final = delivery?.kind === "text" ? delivery : undefined;
-  // 只有正常交付后才收纳中间正文。仅含常显片段的工作段不占折叠层级。
-  const inner = parts.filter((part) =>
-    part.kind === "text"
-      ? delivery && part !== final
-      : part.kind === "work" && part.blocks.length > 0,
+  const { rows, active, errorNotice, hasProcess } = useMemo(
+    () => turnTimeline(turn, live),
+    [turn, live],
   );
-  const hasProcess = !userShell && inner.length > 0;
+  const hasErrorNotice = Boolean(errorNotice);
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
   const hasCopyText = turn.texts.length > 1 || turn.texts.some((block) => block.text.length > 0);
-  const finalBlock = final?.block;
-  const durationMs = delivery ? workDurationMs(turn, finalBlock) : undefined;
   // 纯文本回复没有外层「Worked」折叠行，在回复尾注补展示本次耗时（与 TUI 对齐）。
   const replyDurationMs = hasProcess
     ? undefined
@@ -1831,10 +1943,6 @@ function AssistantTurn({
   const promptTerminalReason =
     typeof finish === "object" &&
     (finish.Other === "error" || finish.Other === "suspended" || finish.Other === "compacted");
-  const errorNotice = segments.findLast(
-    (segment) => segment.kind === "notice" && !segment.inline && segment.block.tone === "error",
-  );
-  const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。
   // 提示级终态（error / suspended / compacted）交给 incompleteNotice 呈现具体错误或挂起说明，不误报为「模型未返回任何内容」。
   const emptyReplyNotice =
@@ -1859,8 +1967,21 @@ function AssistantTurn({
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
     turn.activity.every((block) => block.kind === "bash");
-  const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
-  // 非正常收尾时，在各工作段之后常显原因与 Retry。
+  const retry =
+    abnormal && !commandOnly && !context.readOnly && !context.running
+      ? {
+          resume: finish === "Cancelled" && !hasErrorNotice,
+          run: () => void retrySession(context.sessionId),
+        }
+      : undefined;
+  const forkEntryId = commandOnly ? undefined : assistantTurnForkEntryId(turn);
+  const canForkAssistant =
+    Boolean(forkEntryId) &&
+    !live &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
+  // 非正常收尾时，在各工作段之后常显原因与恢复入口。
   const incompleteNotice =
     !live &&
     !commandOnly &&
@@ -1882,7 +2003,10 @@ function AssistantTurn({
     turnMountedRef.current = true;
   }, []);
 
-  const renderSegment = (segment: Segment, animateInitial = false): ReactElement => {
+  const renderSegment = (
+    segment: Segment,
+    { animateInitial = false, body = false } = {},
+  ): ReactElement => {
     switch (segment.kind) {
       case "history-work":
         return (
@@ -1892,16 +2016,7 @@ function AssistantTurn({
             work={segment.block.work}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
-              const [expanded] = groupTurns([
-                ...(turn.user && !offset ? [turn.user] : []),
-                ...blocks,
-                ...(finalBlock && !paged ? [finalBlock] : []),
-                ...(turn.footer && !paged ? [turn.footer] : []),
-              ]);
-              if (!expanded) return null;
-              const body = workParts(expanded).filter(
-                (part) => part.kind !== "text" || part.block !== finalBlock,
-              );
+              const body = historyWorkParts(turn, blocks, offset, paged);
               const items =
                 body.length === 1 && body[0].kind === "work"
                   ? activityOf(body[0])
@@ -1936,6 +2051,7 @@ function AssistantTurn({
         const render = (text: string) => (
           <MessageResponse
             key={segment.id}
+            readingId={body ? segment.id : undefined}
             allowWidgets={context.widgets}
             allowSketches={context.sketches}
             sessionId={context.sessionId}
@@ -1983,21 +2099,16 @@ function AssistantTurn({
         return (
           <NoticeRow
             key={segment.id}
+            sessionId={context.sessionId}
             block={segment.block}
-            onRetry={
-              canRetry && segment === errorNotice
-                ? () => void retrySession(context.sessionId)
-                : undefined
-            }
+            retry={segment === errorNotice ? retry : undefined}
           />
         );
     }
   };
 
   const activityOf = (run: WorkRun, animateInitial = false): ReactElement[] =>
-    run.segments
-      .filter((segment) => !pinnedSegment(segment))
-      .map((segment) => renderSegment(segment, animateInitial));
+    run.segments.map((segment) => renderSegment(segment, { animateInitial }));
   const foldRun = (run: WorkRun, nested: boolean): ReactElement => (
     <WorkFold
       key={run.id}
@@ -2005,75 +2116,32 @@ function AssistantTurn({
       durationMs={run.durationMs}
       blocks={run.blocks}
       nested={nested}
+      active={run === active}
+      sessionId={context.sessionId}
+      run={run}
+      startedAt={liveStartedAt}
     >
-      {activityOf(run)}
+      {activityOf(run, run === active && turnMountedRef.current)}
     </WorkFold>
   );
-  const innerFlat = inner.length === 1 && inner[0].kind === "work";
-
-  const lastPart = parts.at(-1);
-  const hasLiveWorkFold = live && lastPart?.kind === "work" && lastPart.blocks.length > 0;
-
-  // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
-  // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
-  // 未交付或含便签的轮次保留中间正文，只原位收起各工作段。
-  const foldTurn = delivery && !hasErrorNotice && !parts.some((part) => part.kind === "note");
-  const bodyNodes: ReactElement[] =
-    !foldTurn && !userShell
-      ? parts.flatMap((part, index) => {
-          if (part.kind !== "work") return [renderSegment(part)];
-          if (part.blocks.length === 0)
-            return part.segments.map((segment) => renderSegment(segment));
-          const isCurrent = live && index === parts.length - 1;
-          return [
-            <WorkFold
-              id={part.id}
-              key={part.id}
-              active={isCurrent}
-              durationMs={part.durationMs}
-              blocks={part.blocks}
-              sessionId={context.sessionId}
-              run={part}
-              startedAt={liveStartedAt}
-            >
-              {activityOf(part, isCurrent && turnMountedRef.current)}
-            </WorkFold>,
-            ...part.segments.filter(pinnedSegment).map((segment) => renderSegment(segment)),
-          ];
-        })
-      : [
-          ...(hasProcess
-            ? innerFlat
-              ? [
-                  <WorkFold
-                    id={(inner[0] as WorkRun).id}
-                    key={(inner[0] as WorkRun).id}
-                    durationMs={durationMs}
-                    blocks={turn.activity}
-                  >
-                    {activityOf(inner[0] as WorkRun)}
-                  </WorkFold>,
-                ]
-              : [
-                  <WorkFold
-                    key={`turn-fold:${turn.id}`}
-                    id={`turn-fold:${turn.id}`}
-                    autoCollapse={justFinished}
-                    durationMs={durationMs}
-                    blocks={turn.activity}
-                  >
-                    {inner.map((part) =>
-                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
-                    )}
-                  </WorkFold>,
-                ]
-            : []),
-          ...segments.flatMap((segment) =>
-            segment === final || pinnedSegment(segment) || !hasProcess
-              ? [renderSegment(segment)]
-              : [],
-          ),
-        ];
+  const bodyNodes = rows.map((row): ReactElement => {
+    if (row.kind === "group") {
+      return (
+        <WorkFold
+          key={row.id}
+          id={row.id}
+          autoCollapse={justFinished}
+          durationMs={row.durationMs}
+          blocks={row.blocks}
+        >
+          {row.inner.map((part) =>
+            part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+          )}
+        </WorkFold>
+      );
+    }
+    return row.kind === "work" ? foldRun(row, false) : renderSegment(row, { body: true });
+  });
 
   return (
     <div className="group/assistant flex flex-col gap-4">
@@ -2086,12 +2154,8 @@ function AssistantTurn({
         gap={16}
       />
 
-      {live && !hasLiveWorkFold && (
-        <LiveStatusLine
-          sessionId={context.sessionId}
-          replying={lastPart?.kind === "text"}
-          startedAt={liveStartedAt}
-        />
+      {live && active?.kind !== "work" && (
+        <LiveStatusLine sessionId={context.sessionId} part={active} startedAt={liveStartedAt} />
       )}
 
       {emptyReplyNotice && (
@@ -2104,7 +2168,7 @@ function AssistantTurn({
               ? t("th.empty_reply_reason", { reason: finishText })
               : t("th.empty_reply"),
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
@@ -2116,13 +2180,14 @@ function AssistantTurn({
             tone: incompleteInfo.tone,
             text: incompleteInfo.text,
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
+      {last && !context.parentSessionId && <ReviewConclusion sessionId={context.sessionId} />}
       {last && !context.parentSessionId && <SwarmChatEntry sessionId={context.sessionId} />}
 
-      {!live && (hasCopyText || turn.footer) && (
+      {!live && (hasCopyText || canForkAssistant || turn.footer) && (
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           {hasCopyText && (
             <IconButton
@@ -2138,6 +2203,21 @@ function AssistantTurn({
               }
             >
               <CopyIcon />
+            </IconButton>
+          )}
+          {canForkAssistant && forkEntryId && (
+            <IconButton
+              label={t("th.fork_from_here")}
+              size="xs"
+              disabled={context.forking}
+              onClick={() =>
+                context.onFork({
+                  sessionId: context.sessionId,
+                  entryId: forkEntryId,
+                })
+              }
+            >
+              <GitForkIcon />
             </IconButton>
           )}
           <span className="ml-1.5 flex items-baseline gap-1.5 text-2xs text-text-tertiary">
@@ -2264,14 +2344,20 @@ function splitNoticeText(text: string): { summary: string; detail?: string } {
 }
 
 function NoticeRow({
+  sessionId,
   block,
-  onRetry,
+  retry,
 }: {
+  sessionId?: string;
   block: Extract<Block, { kind: "status" }>;
-  onRetry?: () => void;
+  retry?: { resume: boolean; run: () => void };
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const readOnly = useTranscript((state) =>
+    sessionId ? Boolean(state.bySession[sessionId]?.readOnly) : false,
+  );
   const now = useNow(Boolean(block.retryWait || block.providerWait?.deadline !== undefined));
 
   const error = block.tone === "error";
@@ -2280,7 +2366,13 @@ function NoticeRow({
   let secondary: string | undefined;
   let detail = parsed.detail;
 
-  if (block.retryWait) {
+  if (block.degradation) {
+    lead = t("th.degradation_title");
+    secondary = block.degradation.summary || undefined;
+    const hint = t("th.degradation_hint", { model: block.degradation.model });
+    const lines = (block.degradation.evidence ?? []).map((item) => `• ${item}`);
+    detail = [hint, ...lines].join("\n");
+  } else if (block.retryWait) {
     const { deadline, startedAt, attempt, maxAttempts, reason } = block.retryWait;
     const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
     if (attempt !== undefined && maxAttempts !== undefined) {
@@ -2310,6 +2402,17 @@ function NoticeRow({
     }
   }
 
+  const canDismiss = Boolean(block.degradation && sessionId && !readOnly);
+  const handleDismiss = async () => {
+    if (!block.degradation || !sessionId || dismissing) return;
+    setDismissing(true);
+    try {
+      await dismissDegradationNotice(sessionId, block.degradation.wave_id);
+    } finally {
+      setDismissing(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-start gap-2 text-ui leading-5">
@@ -2337,7 +2440,7 @@ function NoticeRow({
             </span>
           )}
         </div>
-        {(detail || onRetry) && (
+        {(detail || retry || canDismiss) && (
           <div className="flex shrink-0 items-center gap-2">
             {detail && (
               <button
@@ -2355,15 +2458,25 @@ function NoticeRow({
                 />
               </button>
             )}
-            {onRetry && (
+            {canDismiss && (
+              <button
+                type="button"
+                disabled={dismissing}
+                onClick={() => void handleDismiss()}
+                className="inline-flex h-5 items-center text-xs text-text-tertiary transition-colors hover:text-foreground disabled:opacity-40"
+              >
+                {t("th.dismiss")}
+              </button>
+            )}
+            {retry && (
               <Button
                 size="xs"
-                variant="secondary"
+                variant={retry.resume ? "success" : "secondary"}
                 className="-my-1 h-7 shrink-0 rounded-lg px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5"
-                onClick={onRetry}
+                onClick={retry.run}
               >
-                <RotateCcwIcon className="size-3.5" />
-                {t("th.retry_short")}
+                {retry.resume ? <PlayIcon /> : <RotateCcwIcon />}
+                {t(retry.resume ? "cb.resume_work" : "th.retry_short")}
               </Button>
             )}
           </div>
@@ -2400,6 +2513,10 @@ function PlanCard({
     const view = state.bySession[sessionId];
     return Boolean(view?.readOnly || view?.running);
   });
+  const review = useTranscript((state) =>
+    state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
+  );
+  const reviewing = reviewRunning(review);
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
   const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
@@ -2425,7 +2542,13 @@ function PlanCard({
         <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
           <span className="tabular-nums">v{plan?.version ?? block.version}</span>
           <span>·</span>
-          <span className={status.tone}>{t(status.label)}</span>
+          <span className={cn("truncate", status.tone)}>{t(status.label)}</span>
+          {review && !reviewing && (
+            <span className="truncate">
+              · {t(`pr.${review.phase}`)}
+              {review.round > 0 && ` · ${t("pr.round_n", { n: review.round })}`}
+            </span>
+          )}
           {pending && draftCount > 0 && (
             <>
               <span>·</span>
@@ -2435,8 +2558,14 @@ function PlanCard({
             </>
           )}
         </div>
+        {pending && review?.phase === "needs_input" && (
+          <p className="mt-1 text-xs text-warn">{t("pr.input_next")}</p>
+        )}
+        {pending && review?.phase === "failed" && (
+          <p className="mt-1 text-xs text-muted-foreground">{t("pr.failure_next")}</p>
+        )}
       </div>
-      {(pending || plan?.status === "rejected") && (
+      {!reviewing && (pending || plan?.status === "rejected") && (
         <Button
           size="sm"
           variant={pending ? "ghost" : "success"}

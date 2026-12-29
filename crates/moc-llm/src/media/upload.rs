@@ -78,8 +78,6 @@ pub(super) async fn send(
                 .mime_str(mime)?;
             let form = multipart::Form::new()
                 .text("purpose", "user_data")
-                .text("expires_after[anchor]", "created_at")
-                .text("expires_after[seconds]", "86400")
                 .part("file", file);
             crate::record_tx(media.size);
             let stage = if media.is_video() {

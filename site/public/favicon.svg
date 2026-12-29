@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 6 52 52">
+  <style>
+    .arch { stroke: #191919; }
+    .dot { fill: #3b6ff5; }
+    @media (prefers-color-scheme: dark) {
+      .arch { stroke: #e6e6e6; }
+      .dot { fill: #6d97ff; }
+    }
+  </style>
+  <path
+    class="arch"
+    d="M13 46V27.5a9.5 9.5 0 0 1 19 0V46M32 27.5a9.5 9.5 0 0 1 19 0V33.5"
+    fill="none"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle class="dot" cx="51" cy="45.8" r="3.45" />
+</svg>

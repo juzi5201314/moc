@@ -11,6 +11,7 @@ import {
   createComposerPersistence,
   type DraftWarnKind,
 } from "./composer-persist";
+import { browseInputHistory, clearInputHistory, recordInputHistory } from "./input-history";
 
 class FakeBackend implements DraftKvBackend {
   readonly records = new Map<string, StoredDraftRecord>();
@@ -111,6 +112,24 @@ afterEach(() => {
 });
 
 describe("composer-persist 与 useComposer 集成", () => {
+  it("翻阅不覆盖原草稿，真正编辑历史文本后才替换持久化内容", async () => {
+    const backend = new FakeBackend();
+    const controller = trackController(
+      createComposerPersistence({ storage: new DraftStorage(backend), attachWindowEvents: false }),
+    );
+    await controller.ready;
+    const composer = useComposer.getState();
+    composer.setText("ses-1", "未发送");
+    recordInputHistory("workspace", "/a", "历史");
+    browseInputHistory("ses-1", "workspace", "/a", "up", 2);
+    await controller.flush();
+    expect(backend.records.get("ses-1")?.draft.text).toBe("未发送");
+    composer.setText("ses-1", "历史编辑后");
+    expect(browseInputHistory("ses-1", "workspace", "/a", "down", 0)).toBeUndefined();
+    await controller.flush();
+    expect(backend.records.get("ses-1")?.draft.text).toBe("历史编辑后");
+    clearInputHistory();
+  });
   it("刷新或重启后从 IndexedDB 恢复草稿；清空/发送时零防抖立刻删库防止幽灵草稿", async () => {
     const now = 1_700_000_000_000;
     const backend = new FakeBackend();
@@ -178,7 +197,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     );
     await controller.ready;
 
-    // 每 200ms 持续按键，不触发 300ms 静止防抖，但到 1000ms maxWait 必须落盘一次。
+    // 每 200ms 持续按键，不触发 300ms 静止防抖，但到 1000ms maxWait 必须写入一次。
     for (let step = 1; step <= 5; step += 1) {
       useComposer.getState().setText("ses-typing", `字`.repeat(step));
       now += 200;
@@ -187,7 +206,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     await Promise.resolve();
     expect(backend.records.get("ses-typing")?.draft.text).toBe("字字字字字");
 
-    // 继续打字后立即触发 pagehide（页面刷新/关闭），应立即落盘而无需等防抖。
+    // 继续打字后立即触发 pagehide（页面刷新/关闭），应立即写入而无需等防抖。
     useComposer.getState().setText("ses-typing", "最后补的一句");
     window.dispatchEvent(new Event("pagehide"));
     await controller.flush();
@@ -252,7 +271,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     await vi.advanceTimersByTimeAsync(400);
     await controller.flush();
 
-    // 另一标签页发消息清空了 ses-active：本页无未落盘编辑时应立即同步清除。
+    // 另一标签页发消息清空了 ses-active：本页无未保存编辑时应立即同步清除。
     const peerChannel = hub.connect();
     peerChannel.postMessage({ type: "deleted", keys: ["ses-active"], senderId: "other-tab" });
     expect(useComposer.getState().drafts["ses-active"]).toBeUndefined();
