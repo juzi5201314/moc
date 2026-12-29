@@ -216,6 +216,13 @@ fn register_all(
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);
     client::<WorkspaceGitSwitch>(generator, client_map);
+    // worktree.rs
+    client::<WorkspaceWorktreeList>(generator, client_map);
+    client::<WorkspaceWorktreePrepareAction>(generator, client_map);
+    client::<WorkspaceWorktreeClean>(generator, client_map);
+    client::<WorkspaceWorktreeRecreate>(generator, client_map);
+    client::<WorkspaceWorktreeRemove>(generator, client_map);
+    client::<WorkspaceWorktreeGc>(generator, client_map);
 }
 
 // ---------- 源码预处理（独立扫描器，与注册表/schema 双向核对） ----------

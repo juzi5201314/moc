@@ -200,6 +200,24 @@ impl Tracker {
     pub(super) fn signal(&self, pgid: u32, signal: i32) -> Result<bool, ToolError> {
         let mut tree = self.tree.lock();
         let mut result = tree.scan().map_err(error);
+        // 先核验离组后代。给整组发信号后，同组进程可能正在退出，已无法读取身份。
+        let mut separate = false;
+        for (&pid, &expected) in &tree.known {
+            match info(pid) {
+                Ok(Some(record)) if start(&record) == expected && record.pbi_pgid != pgid => {
+                    separate = true;
+                    // 只向刚核实启动时间的离组进程发信号，绝不向其新组投递。
+                    if unsafe { libc::kill(pid, signal) } != 0 {
+                        let err = io::Error::last_os_error();
+                        if err.raw_os_error() != Some(libc::ESRCH) {
+                            result = Err(error(err));
+                        }
+                    }
+                }
+                Err(e) => result = Err(error(e)),
+                _ => {}
+            }
+        }
         let group = if self.group_gone.load(Ordering::Acquire) {
             false
         } else {
@@ -222,35 +240,23 @@ impl Tracker {
                 }
             }
         };
-        let mut separate = false;
-        for (&pid, &expected) in &tree.known {
-            match info(pid) {
-                Ok(Some(record)) if start(&record) == expected && record.pbi_pgid != pgid => {
-                    separate = true;
-                    // 只向刚核实启动时间的离组进程发信号，绝不向其新组投递。
-                    if unsafe { libc::kill(pid, signal) } != 0 {
-                        let err = io::Error::last_os_error();
-                        if err.raw_os_error() != Some(libc::ESRCH) {
-                            result = Err(error(err));
-                        }
-                    }
-                }
-                Err(e) => result = Err(error(e)),
-                _ => {}
-            }
-        }
         result.map(|()| group || separate)
     }
 
     pub(super) fn finish(&self, pgid: u32) -> Result<(), ToolError> {
         let end = Instant::now() + Duration::from_secs(1);
-        while self.signal(pgid, libc::SIGKILL)? {
-            if Instant::now() >= end {
-                return Err(error(io::Error::other("could not confirm descendant exit")));
+        loop {
+            // 退出到回收之间，proc_pidinfo 可能已失败而 kill(pid, 0) 仍成功。
+            // 只在原有期限内重新核验，不把身份不明当作已退出。
+            match self.signal(pgid, libc::SIGKILL) {
+                Ok(false) => return Ok(()),
+                Err(err) if Instant::now() >= end => return Err(err),
+                Ok(true) if Instant::now() >= end => {
+                    return Err(error(io::Error::other("could not confirm descendant exit")));
+                }
+                _ => std::thread::sleep(Duration::from_millis(10)),
             }
-            std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(())
     }
 
     #[cfg(test)]

@@ -679,6 +679,22 @@ pub enum SessionUpdate {
         question: Option<String>,
         update: super::btw::BtwUpdate,
     },
+    /// 工作树创建与依赖复原阶段进度。
+    WorktreePrepareProgress {
+        phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default)]
+        done: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// 会话关联的工作树状态或目录发生变化（就绪、失败结算、回收、重建或切回主仓库）。
+    WorktreeChanged {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<super::worktree::SessionWorktreeMeta>,
+    },
     /// 会话已被显式卸载或删除，旧订阅随之失效。
     SessionUnloaded,
 }
@@ -814,6 +830,16 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
             request_id: req,
             question: opt,
             update: req,
+        },
+        "worktree_prepare_progress" => WorktreePrepareProgress {
+            phase: req,
+            detail: opt,
+            done: opt,
+            error: opt,
+        },
+        "worktree_changed" => WorktreeChanged {
+            cwd: req,
+            worktree: opt,
         },
         "session_unloaded" => SessionUnloaded,
     ]

@@ -105,7 +105,11 @@ impl SandboxPolicy {
             access: Write,
             source: Source::Workspace,
         }];
-        for (paths, access) in [(&self.extra_read, Read), (&self.extra_write, Write)] {
+        for (paths, access) in [
+            (&self.extra_read, Read),
+            (&self.extra_write, Write),
+            (&self.worktree_write, Write),
+        ] {
             roots.extend(paths.iter().map(|path| Root {
                 path,
                 access,
@@ -165,8 +169,16 @@ impl SandboxPolicy {
     }
 
     pub(crate) fn denied(&self, path: &Path, access: Access) -> bool {
-        self.deny_read.iter().any(|p| is_within(path, p))
-            || (access == Access::Write && self.deny_write.iter().any(|p| is_within(path, p)))
+        let denies = |root: &PathBuf| {
+            is_within(path, root)
+                && !(self.workspace != *root
+                    && self.workspace.starts_with(root)
+                    && !self.worktree_write.is_empty()
+                    && (is_within(path, &self.workspace)
+                        || self.worktree_write.iter().any(|p| p != root && p.starts_with(root) && is_within(path, p))))
+        };
+        self.deny_read.iter().any(denies)
+            || (access == Access::Write && self.deny_write.iter().any(denies))
     }
 
     pub(crate) fn check(&self, path: &Path, access: Access) -> Decision {

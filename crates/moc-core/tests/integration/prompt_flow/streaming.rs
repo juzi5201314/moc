@@ -684,6 +684,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");

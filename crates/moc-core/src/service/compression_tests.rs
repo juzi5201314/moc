@@ -50,6 +50,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
         .unwrap();
         let new = |cwd: &Path| SessionNewParams {
             cwd: Some(cwd.to_string_lossy().into_owned()),
+            permission: Some(moc_protocol::SessionPermission::Full),
             ..Default::default()
         };
         let (plain_info, compressed_info) = tokio::join!(

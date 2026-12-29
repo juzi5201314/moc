@@ -62,10 +62,16 @@ pub fn read_document<'a>(
     serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
 }
 
+pub(super) fn effective_project_root(cwd: &Path) -> PathBuf {
+    crate::worktree::hydrate::worktree_and_main_root(cwd)
+        .map(|(_, repo)| repo)
+        .unwrap_or_else(|| cwd.to_owned())
+}
+
 fn path(home: &Path, cwd: &Path, scope: ConfigScope) -> PathBuf {
     match scope {
         ConfigScope::Global => home.join("config.toml"),
-        ConfigScope::Project => cwd.join(".moc/config.toml"),
+        ConfigScope::Project => effective_project_root(cwd).join(".moc/config.toml"),
     }
 }
 
@@ -131,7 +137,7 @@ fn build_layers(
     let defaults = defaults_table();
     let overlays = read_overlays(&boot.overlays)?;
     let other_path = match scope {
-        ConfigScope::Global => cwd.join(".moc/config.toml"),
+        ConfigScope::Global => effective_project_root(cwd).join(".moc/config.toml"),
         ConfigScope::Project => home.join("config.toml"),
     };
     // 在用户主目录打开设置时，Project 路径可能和 Global 指向同一个文件。
@@ -497,7 +503,7 @@ fn save_inner(
             boot.overlays.clone(),
             layers.policy.clone(),
         )?;
-        super::validate_sandbox_boundaries(&resolved.sandbox, cwd)?;
+        super::validate_sandbox_boundaries(&resolved.sandbox, cwd, &resolved.worktree_dir)?;
         resolved
     } else {
         ResolvedConfig::from_merged(

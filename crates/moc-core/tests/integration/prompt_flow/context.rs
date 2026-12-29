@@ -83,6 +83,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -768,6 +769,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new tui session");
@@ -811,10 +813,14 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
 
     // 2. WebUI 默认开启 widgets/sketches：内置 skill 进入 <skills> 目录，详细契约按需读取不常驻系统提示。
     let (web_client, web_conn) = connect_as("webui").await;
+    let options = web_client
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .expect("读取 WebUI 初始权限和策略版本");
     let web_session = web_client
         .call::<SessionNew>(SessionNewParams {
-            permission: None,
-            policy_version: None,
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: None,
             title: None,
@@ -822,6 +828,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new webui session");
@@ -1312,6 +1319,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new session");
