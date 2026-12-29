@@ -59,6 +59,8 @@ pub(crate) struct SessionRuntime {
     /// 由 `session/goal` 的 create/resume 或 `create_goal`/`update_goal` 工具置位。
     /// armed 位与代际打包在同一个字，见 [`crate::goal::GoalArmed`]。
     pub goal_armed: crate::goal::GoalArmed,
+    /// 仅保留自动续跑的证据指纹，不参与续跑判定或持久化。
+    pub goal_progress: crate::goal::progress::Progress,
     /// 正在跑的 goal 目标 ID（覆盖 `/goal <objective>` 首轮与后续 `goal_round`）；
     /// `/goal pause` 用它识别该不该中止当前提示。
     pub goal_active_id: parking_lot::Mutex<Option<String>>,

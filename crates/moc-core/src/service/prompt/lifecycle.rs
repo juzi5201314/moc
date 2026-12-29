@@ -236,6 +236,7 @@ async fn run_owned(
     // `/goal pause` 按这个标记识别该不该中止当前提示；续跑轮立即置位，
     // `/goal <objective>` 首轮则在 `input::prepare` 创建目标时写入。
     *runtime.goal_active_id.lock() = params.goal_round.as_ref().map(|meta| meta.goal_id.clone());
+    let goal_round = params.goal_round.clone();
     // 本轮期间的 armed 代际：收尾摘 armed 只在没别的目标动作插过手时生效，
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
     guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
@@ -469,6 +470,7 @@ async fn run_owned(
             .await
             .map_err(to_rpc)?
     {
+        guard.goal_evidence.lock().interrupt();
         op_ctx.emit(SessionUpdate::SteeringApplied {
             id: entry.id,
             text: entry.text,
@@ -476,9 +478,13 @@ async fn run_owned(
         });
     }
     // 结束阶段收到的代理消息照样写入会话：模型这轮看不到，但界面和下次唤醒要能看到。
-    crate::agents::drain_inbox(&inner, &op_ctx, &session_id, true)
+    if crate::agents::drain_inbox(&inner, &op_ctx, &session_id, true)
         .await
-        .map_err(to_rpc)?;
+        .map_err(to_rpc)?
+        > 0
+    {
+        guard.goal_evidence.lock().interrupt();
+    }
     // `afterPrompt` 在清理之后触发：失败、取消与循环终止的路径同样能被插件观察到。
     let plugin_state = record.state.lock().await.metadata();
     if !session_id.starts_with(crate::ids::REVIEW_PREFIX)
@@ -560,6 +566,34 @@ async fn run_owned(
                 FinishReason::Cancelled | FinishReason::LoopDetected | FinishReason::Length
             )
     });
+    // 在所有重试、压缩与子调用结束后只结算一次；观察结果不参与下面的续跑判定。
+    if let Some(meta) = &goal_round {
+        let state = record.state.lock().await;
+        if let Some(goal) = state.goal.as_ref()
+            && goal.phase == moc_protocol::methods::GoalPhase::Active
+            && runtime.goal_armed.snapshot() == guard.goal_armed_snapshot()
+        {
+            let live = GoalRoundMeta {
+                goal_id: goal.id.clone(),
+                revision: goal.revision,
+                round: state.goal_rounds_started,
+            };
+            let mut evidence = std::mem::take(&mut *guard.goal_evidence.lock());
+            if !finished_normally
+                || guard.progress() != 0
+                || state.notices.iter().any(crate::goal::progress::is_delivery)
+            {
+                evidence.interrupt();
+            }
+            let diagnostic = runtime.goal_progress.settle(meta, &live, evidence);
+            drop(state);
+            if let Some(diagnostic) = diagnostic {
+                diagnostic.emit(meta);
+            }
+        }
+    } else if prompt_started {
+        runtime.goal_progress.reset();
+    }
     if !finished_normally {
         // pause 后立即 resume 会推进代际并保留 armed；旧轮仍须把主操作交给恢复后的目标。
         runtime

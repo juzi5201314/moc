@@ -140,6 +140,10 @@ pub(super) async fn run_with_lock(
             )
             .await
             .map_err(to_rpc)?;
+        // 用户手动提交的命令是新输入，不把它当成目标发起的验证。
+        if let Some(runtime) = inner.runtimes.lock().await.get(&session_id) {
+            runtime.goal_progress.reset();
+        }
         op.emit(SessionUpdate::ToolFinished {
             prompt_id: call_id.clone(),
             tool_call_id: call_id,

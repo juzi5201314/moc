@@ -218,6 +218,8 @@ async fn commit_outcome_with_scope(
     anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
     mut recovery: Option<ToolRecovery>,
 ) -> Result<CommittedTool, CoreError> {
+    use crate::goal::progress::ToolSignal;
+    let goal_signal;
     let observation = if ctx.config.limits.loop_detection {
         Some(super::guard::observe_tool(ctx, call, &outcome).await?)
     } else {
@@ -235,6 +237,7 @@ async fn commit_outcome_with_scope(
         .await
         {
             Ok(mut prepared) => {
+                goal_signal = ToolSignal::capture(ctx, call, &outcome, &prepared, observation);
                 if let Some(delivery) = &ctx.delivery {
                     (reduced, grants) = prepared
                         .project(delivery, &call.name, &outcome, &ctx.artifact_store())
@@ -256,6 +259,7 @@ async fn commit_outcome_with_scope(
                 (prepared.content, prepared.display, truncated)
             }
             Err(error) => {
+                goal_signal = ToolSignal::Incomplete;
                 if let Some(scope) = anchor_scope {
                     revoked = scope.retain_visible(&[]);
                 }
@@ -365,6 +369,7 @@ async fn commit_outcome_with_scope(
             turn,
         )
         .await?;
+    goal_signal.commit(ctx);
     if clear_ptc_journal {
         crate::tools::ptc::clear_tool_journal(ctx).await;
     }
@@ -376,7 +381,7 @@ async fn commit_outcome_with_scope(
         display,
         end_turn: outcome.control == ToolControl::EndTurn,
         suspend_turn,
-        observation,
+        observation: observation.map(|o| o.cycle),
         protocol_fault: None,
         result,
         reduced,
@@ -1372,6 +1377,13 @@ async fn apply_before_tool_hooks(
         .await
     {
         moc_plugin::BeforeToolCall::Allow(rewritten) => {
+            if ctx.goal_round.is_some()
+                && name == "bash"
+                && *args != rewritten
+                && crate::goal::progress::ToolSignal::target_changed(args, &rewritten)
+            {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             *args = rewritten;
             None
         }

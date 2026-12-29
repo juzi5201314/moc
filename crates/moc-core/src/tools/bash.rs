@@ -340,6 +340,9 @@ impl Tool for BashTool {
             match foreground.wait(&ctx.cancel, background_after).await {
                 ForegroundEnd::Backgrounded => Ok(backgrounded_outcome(ctx, &job_id, &log, after)),
                 ForegroundEnd::Finished(result) => {
+                    if ctx.goal_round.is_some() && log.output_elided() {
+                        ctx.guard.goal_evidence.lock().interrupt();
+                    }
                     let mut outcome = exit_outcome(
                         output_path,
                         result?,

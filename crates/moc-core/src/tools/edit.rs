@@ -103,6 +103,9 @@ impl Tool for EditTool {
                 }
                 Err(outcome) => return Ok(outcome),
             };
+            if ctx.goal_round.is_some() && changed && diff.is_none() {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             let count = ctx.anchors.observe_edit(payload, changed);
             if count >= ctx.config.tools.edit.noop_loop_threshold {
                 return Err(ToolError::new(

@@ -22,6 +22,8 @@ use crate::service::prompt::PromptRun;
 use crate::service::{CoreInner, invalid_params, to_rpc};
 use crate::session::entries::GoalSnapshot;
 
+pub(crate) mod progress;
+
 /// goal 续跑轮里允许 `blocked` 的最小轮号：前三轮必须先推进过工作，
 /// 不允许第一轮就以「做不到」收场。
 pub(crate) const MIN_ROUND_BEFORE_BLOCK: u32 = 4;
@@ -301,6 +303,9 @@ pub(crate) async fn apply_action(
             }
         }
     }
+    if changed || (matches!(action, GoalAction::Resume) && !runtime.goal_armed.is_armed()) {
+        runtime.goal_progress.reset();
+    }
     // armed 语义：create/resume 激活续跑；pause/clear 摘掉；edit 保持原值；
     // 落库失败的路径到不了这里。
     match action {
@@ -542,12 +547,17 @@ pub(crate) async fn apply_tool_update(
             },
         }
     };
+    let changed = next.is_some();
     if let Some(snapshot) = next {
         inner
             .sessions
             .append_goal_change(session_id, Some(snapshot))
             .await
             .map_err(to_rpc)?;
+    }
+    // 无需落库的 resume 也能把已解除武装的 active 目标重新激活。
+    if changed || !runtime.goal_armed.is_armed() {
+        runtime.goal_progress.reset();
     }
     match update {
         ToolUpdate::Complete | ToolUpdate::Blocked { .. } | ToolUpdate::Pause => {

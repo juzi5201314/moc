@@ -382,13 +382,17 @@ pub(super) fn run_prompt_locked<'a>(
                     )
                     .await?
                     {
+                        guard.goal_evidence.lock().interrupt();
                         op.emit(SessionUpdate::SteeringApplied {
                             id: entry.id,
                             text: entry.text,
                             entry_id: Some(entry.entry_id),
                         });
                     }
-                    crate::agents::drain_inbox(&inner, op, &params.session_id, false).await?;
+                    if crate::agents::drain_inbox(&inner, op, &params.session_id, false).await? > 0
+                    {
+                        guard.goal_evidence.lock().interrupt();
+                    }
                     if !legacy_reviewer
                         && let Ok(latest_mcp) = inner.project_mcp(&cwd).await
                         && !Arc::ptr_eq(&mcp, &latest_mcp)

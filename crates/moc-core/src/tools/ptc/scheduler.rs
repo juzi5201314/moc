@@ -6,6 +6,7 @@ use super::{
     state::error,
 };
 use crate::{
+    goal::progress::ToolSignal,
     service::prompt::guard::{ToolCycles, observe_tool},
     session::entries::{EntryPayload, ToolWait},
     tools::{ToolControl, ToolCtx, ToolOutcome},
@@ -271,6 +272,7 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         } else {
             None
         };
+        let goal_signal;
         let (content, display) = match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
             &ctx.config.tools.output,
@@ -278,8 +280,12 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         )
         .await
         {
-            Ok(prepared) => (prepared.content, prepared.display),
+            Ok(prepared) => {
+                goal_signal = ToolSignal::capture(ctx, &call, &outcome, &prepared, observation);
+                (prepared.content, prepared.display)
+            }
             Err(err) => {
+                goal_signal = ToolSignal::Incomplete;
                 outcome.is_error = true;
                 outcome.error_code = Some("E_ARTIFACT".into());
                 (format!("[E_ARTIFACT] {err}"), None)
@@ -327,6 +333,9 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
                 },
             )
             .await;
+        if audit.is_ok() && cancelled.is_none() {
+            goal_signal.commit(ctx);
+        }
         // PTC 子调用绕过了外层批次循环，在这里按实际执行结果逐条计入 todo 停滞计数；
         // 取消、挂起（待重放）与 todo 自身不递增，清单变更时由会话状态重置计数。
         if cancelled.is_none()
@@ -356,7 +365,7 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
             Err(err) => Err(error("E_STATE_WRITE", err)),
             Ok(_) => result,
         };
-        (id, result, Some(outcome), observation)
+        (id, result, Some(outcome), observation.map(|o| o.cycle))
     } else {
         let result = if cancelled.is_some() {
             Err(error("E_CANCELLED", "code execution terminated"))

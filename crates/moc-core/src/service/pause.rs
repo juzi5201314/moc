@@ -175,6 +175,7 @@ pub(crate) async fn pause_session_tree(
     // 撤除目标自动续跑武装位，防止主提示保存后立即被 goal 接力。
     if let Some(root_runtime) = inner.runtimes.lock().await.get(session_id).cloned() {
         root_runtime.goal_armed.set(false);
+        root_runtime.goal_progress.reset();
     }
 
     let mut running_jobs = snapshot_running_jobs(inner, &tree_ids).await;

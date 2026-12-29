@@ -279,6 +279,11 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         runtime.jobs.mark_all_reported(&state.notices);
         std::mem::take(&mut state.notices)
     };
+    if notices.iter().any(crate::goal::progress::is_delivery)
+        && let Some(guard) = runtime.guard.lock().as_ref()
+    {
+        guard.goal_evidence.lock().interrupt();
+    }
     for notice in notices {
         let Some(job) = notice.job else {
             if engine == moc_protocol::SessionEngine::ClmExperimental {
