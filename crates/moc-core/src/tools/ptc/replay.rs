@@ -191,6 +191,9 @@ pub(crate) struct Dispatch {
 }
 
 impl Dispatch {
+    pub(super) fn outer_arguments(&self) -> Option<&str> {
+        self.journal.outer_arguments.as_deref()
+    }
     pub(super) fn new(journal: Arc<Journal>, request: &HostRequest) -> Self {
         Self {
             journal,
@@ -258,6 +261,7 @@ pub(super) struct Journal {
     dir: PathBuf,
     owner: Arc<str>,
     call_id: String,
+    pub(super) outer_arguments: Option<String>,
     /// 打开时固定边界，不能让并行新请求写下的文件把同批新序号变成旧缺口。
     covered: u64,
 }
@@ -325,7 +329,7 @@ fn record_id(path: &Path) -> Option<u32> {
 }
 
 impl Journal {
-    pub(super) async fn open(ctx: &ToolCtx) -> Result<Self, ScriptError> {
+    pub(super) async fn open(ctx: &ToolCtx, arguments: &Value) -> Result<Self, ScriptError> {
         let owner = ctx.tool_owner.clone().ok_or_else(|| {
             error(
                 "E_REPLAY_OWNER",
@@ -337,6 +341,7 @@ impl Journal {
             dir,
             owner,
             call_id: ctx.tool_call_id.clone(),
+            outer_arguments: super::review::outer_arguments(ctx, arguments).await?,
             covered: 0,
         };
         journal.covered = match ctx.resume_wait {
@@ -451,6 +456,27 @@ impl Journal {
         record.replay(&self.owner, &self.call_id, request)
     }
 
+    pub(super) async fn complete_revision(
+        &self,
+        id: u32,
+        operation: &Value,
+        result: &HostResult,
+        access: &[ReplayAccess],
+    ) -> Result<(), ScriptError> {
+        self.write(
+            id,
+            operation,
+            Phase::Completed {
+                result: result.clone(),
+                images: Vec::new(),
+                access: access.to_vec(),
+                mcp_failure_confirmed: false,
+            },
+            true,
+        )
+        .await
+    }
+
     pub(super) async fn not_dispatched(&self, request: &HostRequest) -> Result<(), ScriptError> {
         let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
         self.write(request.id, &operation, Phase::NotDispatched, true)
@@ -547,6 +573,7 @@ mod tests {
             dir: root.join("journal"),
             owner: "assistant".into(),
             call_id: "outer".into(),
+            outer_arguments: None,
             covered: 0,
         })
     }

@@ -73,6 +73,7 @@ compact_skills.param.cleanup_scope.default = { zh = "仅清理已失效的摘要
 compact_skills.choice.all.desc = { zh = "清空全部 skills 摘要缓存", en = "Clear all skills summary caches" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally using a specific model and thinking level" }
+shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
 compact.param.model.desc = { zh = "可选：仅用于本次压缩的模型与思考等级（压缩后继续使用当前模型）", en = "Optional model and thinking level for this compaction only (resumes with the current model afterward)" }
 compact.param.model.placeholder = { zh = "provider/model[:level]", en = "provider/model[:level]" }
 compact.param.model.default = { zh = "使用当前会话模型压缩并归档旧历史", en = "Compact and archive older history with the current session model" }
@@ -143,7 +144,8 @@ write_failed = { zh = "写入文件失败：%{error}", en = "Write failed: %{err
 publish_failed = { zh = "保存文件失败：%{error}", en = "Failed to save uploaded file: %{error}" }
 io_broken = { zh = "连接已中断", en = "Connection interrupted" }
 session_required = { zh = "当前操作需要有效的会话", en = "A session is required" }
-bind_failed = { zh = "无法监听 127.0.0.1:%{port}：端口已被占用或权限不足", en = "Cannot listen on 127.0.0.1:%{port}: port in use or insufficient permissions" }
+bind_failed = { zh = "无法监听端口 %{port}：端口已被占用或权限不足", en = "Cannot listen on port %{port}: port in use or insufficient permissions" }
+token_file = { zh = "无法读写本机登录令牌 %{path}。请检查文件权限，或用 --token 临时启动。", en = "Cannot read or write the local login token at %{path}. Check its permissions or use --token for a temporary session." }
 port_fallback = { zh = "端口 %{port} 已被占用，改用随机端口 %{addr}", en = "Port %{port} is in use; falling back to random port %{addr}" }
 started = { zh = "moc web 已启动：%{url}", en = "moc web is running: %{url}" }
 log_file = { zh = "运行日志：%{path}", en = "Runtime log: %{path}" }

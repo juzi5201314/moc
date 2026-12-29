@@ -85,6 +85,15 @@ pub fn apply_update(app: &mut App, update: SessionUpdate) {
     crate::event::apply_update(app, update);
 }
 
+pub fn apply_update_and_refresh(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    session_id: String,
+    update: SessionUpdate,
+) {
+    crate::event::apply_update_and_refresh(app, connection, session_id, update);
+}
+
 pub fn apply_forked(
     app: &mut App,
     connection: &EmbeddedConnection,

@@ -126,8 +126,9 @@ pub(crate) async fn prune_session(
         .summary
         .get_or_insert_with(|| ("shake".into(), String::new()));
     let measure = |view: &crate::session::state::SessionState| {
-        let messages = super::replay::model_messages(view, None, Some(model));
-        super::context_tokens(view, &messages, budget.fixed_tokens, Some(model))
+        super::projection::ModelView::project(view, model, &[], None)
+            .measure(budget.fixed_tokens)
+            .total_tokens
     };
     let mut tokens_after = measure(&snapshot);
     if let Some(writes) = writes {

@@ -7,13 +7,15 @@ import {
   createTurnGrouper,
   formatDuration,
   groupTurns,
-  pinnedSegment,
   summarizeActivity,
-  turnDelivery,
+} from "@/lib/turn";
+import {
+  pinnedSegment,
   turnDurationMs,
+  turnTimeline,
   workDurationMs,
   workParts,
-} from "@/lib/turn";
+} from "@/lib/turn-timeline";
 
 function tool(name: string, extra: Partial<ToolBlock> = {}): Block {
   return {
@@ -209,6 +211,35 @@ describe("groupTurns", () => {
     expect(group(dismissed).map((turn) => turn.id)).toEqual(["u1", "n-idle-2"]);
   });
 
+  it("多版计划和执行中便签按出现顺序分段，各段仅统计自己的工具", () => {
+    const plan = (version: number): Block => ({
+      kind: "plan",
+      id: `v${version}`,
+      planId: `p${version}`,
+      version,
+      title: "方案",
+      path: `local://p${version}.md`,
+      atMs: version * 1000,
+    });
+    const [turn] = groupTurns([
+      userBlock("u"),
+      { kind: "text", id: "intro", text: "准备方案" },
+      tool("exit_plan", { id: "submit" }),
+      plan(2),
+      plan(3),
+      tool("read", { atMs: 10_000 }),
+      { kind: "note", id: "n", tone: "info", text: "检查", atMs: 12_000 },
+      tool("edit", { atMs: 13_000 }),
+      { kind: "text", id: "answer", text: "完成", startMs: 15_000 },
+      { kind: "footer", id: "f", atMs: 16_000, finishReason: "Stop" },
+    ]);
+    const { rows } = turnTimeline(turn);
+    expect(
+      rows.map((row) =>
+        row.kind === "work" || row.kind === "group" ? row.blocks.map((block) => block.id) : row.id,
+      ),
+    ).toEqual([["submit"], "v2", "v3", ["tool-read"], "n", ["tool-edit"], "answer"]);
+  });
   it("仅成功交付的 yield 提升为常显片段，失败/进行中/预览留在活动流，截断 JSON 仍可提取报告", () => {
     const turns = groupTurns([
       userBlock("u1"),
@@ -240,7 +271,7 @@ describe("groupTurns", () => {
       "y-err",
       "y-run",
     ]);
-    expect(workParts(turns[0]).length).toBe(1);
+    expect(workParts(turns[0]).map((part) => part.kind)).toEqual(["work", "yield"]);
     const run = workParts(turns[0])[0];
     expect(run?.kind === "work" && run.blocks.map((block) => block.id)).toEqual([
       "r1",
@@ -257,7 +288,7 @@ describe("groupTurns", () => {
 it("交付工具后的取消占位不影响收尾，等待、普通工具和缺尾注的正文不算交付", () => {
   const text: Block = { kind: "text", id: "progress", text: "进展说明" };
   const stop: Block = { kind: "footer", id: "f", atMs: 2, finishReason: "Stop" };
-  const delivery = (...tail: Block[]) => turnDelivery(groupTurns([text, ...tail])[0]);
+  const delivery = (...tail: Block[]) => groupTurns([text, ...tail])[0].delivery;
   expect(delivery()).toBeUndefined();
   expect(delivery(tool("wait_agent"), stop)).toBeUndefined();
   expect(delivery(tool("wait_agent", { status: "cancelled" }), stop)).toBeUndefined();
@@ -266,6 +297,94 @@ it("交付工具后的取消占位不影响收尾，等待、普通工具和缺�
   expect(delivery(tool("yield"), tool("read", { status: "cancelled" }), stop)?.kind).toBe("yield");
 });
 
+describe("交付与常显消息的时间线", () => {
+  const reply: Block = { kind: "text", id: "答复", text: "完成", startMs: 6000 };
+  const stop: Block = { kind: "footer", id: "结束", finishReason: "Stop", atMs: 7000 };
+  const wake: Block = {
+    kind: "agent-message",
+    id: "唤醒",
+    delivery: "woken",
+    from: "父代理",
+    body: "追加任务",
+    atMs: 20_000,
+  };
+  const before = tool("read", { id: "检查", atMs: 1000 });
+  const after = tool("edit", { id: "修改", atMs: 21_000 });
+  const job = (id: string): Block => ({
+    kind: "job-notice",
+    id,
+    atMs: 8000,
+    job: {
+      job_id: id,
+      tool_call_id: id,
+      command: "build",
+      status: "timed_out",
+      lifecycle: "monitored",
+      origin: "explicit",
+      output_elided: false,
+      stalled: false,
+      started_at_ms: 1000,
+      log_uri: `artifact://jobs/${id}.log`,
+    },
+  });
+  function layout(...blocks: Block[]) {
+    const [turn] = groupTurns([userBlock("提问"), ...blocks]);
+    const { rows } = turnTimeline(turn);
+    // 外层交付和内层工作全部展开，必须逐一还原原始片段，不能丢失、重复或换序。
+    const parts = rows.flatMap((row) => (row.kind === "group" ? row.inner : [row]));
+    expect(parts.flatMap((part) => (part.kind === "work" ? part.segments : [part]))).toEqual(
+      turn.segments,
+    );
+    return rows.map((row) =>
+      row.kind === "work" || row.kind === "group" ? row.blocks.map((block) => block.id) : row.id,
+    );
+  }
+
+  it("多次交付之间只折叠相邻过程，不能越过报告或把取消占位提前", () => {
+    const first = tool("yield", { id: "报告甲", atMs: 6000 });
+    const second = tool("yield", { id: "报告乙", atMs: 27_000 });
+    expect(
+      layout(before, first, stop, wake, after, second, { ...stop, id: "再结束", atMs: 28_000 }),
+    ).toEqual([["检查"], "报告甲", ["唤醒", "修改"], "报告乙"]);
+    expect(layout(before, first, tool("read", { id: "取消", status: "cancelled" }), stop)).toEqual([
+      ["检查"],
+      "报告甲",
+      ["取消"],
+    ]);
+  });
+
+  it("后台异常只合并相邻通知，收尾后到达的异常留在原答复下方", () => {
+    const blocks = [before, job("甲"), job("乙"), reply, stop, job("丙")];
+    const [turn] = groupTurns(blocks);
+    expect(
+      turn.segments
+        .filter((item) => item.kind === "job-notice")
+        .map((item) => item.blocks.map((b) => b.id)),
+    ).toEqual([["甲", "乙"], ["丙"]]);
+    expect(layout(...blocks)).toEqual([["检查", "甲", "乙"], "答复", ["丙"]]);
+    expect(layout(reply, job("丙"), stop)).toEqual(["答复", ["丙"]]);
+  });
+
+  it("唤醒后仍保留上次交付的正文，旧日志中的未确认过程说明仍可折叠", () => {
+    const next = { ...reply, id: "再答复", startMs: 25_000 };
+    const done = { ...stop, id: "再结束", atMs: 26_000 };
+    expect(layout(before, reply, stop, wake, after, next, done)).toEqual([
+      ["检查"],
+      "答复",
+      ["唤醒", "修改"],
+      "再答复",
+    ]);
+    const [turn] = groupTurns([userBlock("提问"), before, reply, stop, wake, after, next, done]);
+    expect(turnTimeline(turn).rows[2]).toMatchObject({ kind: "work", durationMs: 5000 });
+    expect(
+      layout(before, reply, { ...stop, finishReason: undefined }, wake, after, next, done),
+    ).toEqual([["检查"], "答复", ["唤醒", "修改"], "再答复"]);
+    expect(layout(before, reply, { ...stop, finishReason: undefined }, after, next, done)).toEqual([
+      ["检查", "修改"],
+      "再答复",
+    ]);
+  });
+});
 describe("summarizeActivity", () => {
   it("用完成式归纳动作，按类别频次降序、思考不计入", () => {
     const summary = summarizeActivity([
@@ -533,7 +652,7 @@ describe("turnDurationMs", () => {
     const notices = midTurn.segments.filter((segment) => segment.kind === "notice");
     expect(notices.map((segment) => pinnedSegment(segment))).toEqual([false, false, true]);
     const parts = workParts(midTurn);
-    expect(parts).toHaveLength(1);
+    expect(parts.map((part) => part.kind)).toEqual(["work", "notice"]);
     expect(parts[0]?.kind === "work" && parts[0].blocks.map((block) => block.id)).toEqual([
       "m1",
       "warn-1",

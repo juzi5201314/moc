@@ -19,6 +19,7 @@
 //!    用来检验行为约定；改写时保留语义并同步改断言，不要为了过测试塞回废话。
 //! 6. 加新文本前先找有没有同义的现成表述，有就复用或合并，没有再加，并按上面的密度写。
 
+mod capabilities;
 pub mod context_files;
 pub mod reminder;
 
@@ -31,6 +32,7 @@ use moc_protocol::methods::SessionEngine;
 use crate::config::ResolvedConfig;
 use crate::config::ResolvedSandboxConfig;
 use crate::config::model::ResolvedModel;
+use crate::tools::catalog::Surface;
 
 const DEFAULT_INTRO: &str = "You are a precise software-engineering agent working in the user's local workspace through tools.";
 /// 全局渲染契约独立于身份；主会话与旁路问答共用，自定义身份不覆盖它。
@@ -92,7 +94,7 @@ const TOOL_POLICY: &str = "Use read for files and directories, grep for content,
 const TOOL_POLICY_BUILTIN: &str = "Do not use bash (cat/grep/rg/find/ls/sed/awk/redirection) or external scripts (Python/Node/Perl/Ruby via bash) to read, search, or edit workspace files; scripting via execute over built-in tools is fine.";
 /// tools.bash.prefer_builtin 开启时追加在 TOOL_POLICY_BUILTIN 之后的一句。
 const TOOL_POLICY_PREFER_BUILTIN: &str = "Always call read, grep, find, edit, and write directly for workspace files—never wrap them in bash (single-file sed -i/perl -pi and literal redirections fail with E_PREFER_BUILTIN without executing). Keep command-output pipes, multi-file mechanical edits, and build/test chains in bash; set force_bash=true only when no built-in tool suffices.";
-const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) plus session artifact namespaces documented by active skills. Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.\n\nBackground jobs report completion automatically. Continue independent work; use job op=output for logs or op=wait when blocked; never sleep or poll in bash.\n\nExecution modes restrict workspace mutations, not discovery; session state, todo, and user-facing session artifacts (`artifact://artifacts/<name>` and skill-documented visual artifacts) remain available. Non-default modes add a tail reminder; otherwise workspace edits are permitted.";
+const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) plus session artifact namespaces documented by active skills. Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.";
 const AGENT_POLICY: &str = "Do not stop or take over a subagent's work without evidence of a stall or failure or a change in task requirements.";
 /// 项目指令块的开头一句：告诉模型下面是仓库规则文件，别和工具政策混着读。
 const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
@@ -221,47 +223,50 @@ pub fn pieces(
     frontend: &str,
     web: WebRenderOptions,
 ) -> Vec<PromptPiece> {
+    let surface = Surface::new(
+        crate::tools::ToolRegistry::new().all(),
+        &crate::tools::ToolScope::top(),
+        SessionEngine::Standard,
+        true,
+        config,
+    );
+    scoped_pieces(
+        config,
+        model,
+        cwd,
+        context_files,
+        skills,
+        &surface,
+        mcp_summary,
+        tool_declarations,
+        plugins,
+        subagent,
+        frontend,
+        web,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scoped_pieces(
+    config: &ResolvedConfig,
+    model: &ResolvedModel,
+    cwd: &Path,
+    context_files: &[context_files::ContextFile],
+    skills: &crate::skills::SkillIndex,
+    surface: &Surface,
+    mcp_summary: &str,
+    tool_declarations: &str,
+    plugins: &str,
+    subagent: Option<&str>,
+    frontend: &str,
+    web: WebRenderOptions,
+) -> Vec<PromptPiece> {
     let tui = frontend == "tui";
     let mut sections = Vec::new();
     sections.push(intro_piece(config));
     sections.push(output_format_piece(config));
-    let prefer_builtin = config.tools.bash.prefer_builtin;
-    let mut tool_policy = String::with_capacity(
-        TOOL_POLICY.len()
-            + TOOL_POLICY_BUILTIN.len()
-            + if prefer_builtin {
-                TOOL_POLICY_PREFER_BUILTIN.len()
-            } else {
-                0
-            }
-            + TOOL_POLICY_REST.len()
-            + AGENT_POLICY.len()
-            + 6,
-    );
-    tool_policy.push_str(TOOL_POLICY);
-    tool_policy.push(' ');
-    tool_policy.push_str(TOOL_POLICY_BUILTIN);
-    if prefer_builtin {
-        tool_policy.push(' ');
-        tool_policy.push_str(TOOL_POLICY_PREFER_BUILTIN);
-    }
-    tool_policy.push(' ');
-    tool_policy.push_str(TOOL_POLICY_REST);
-    tool_policy.push_str("\n\n");
-    tool_policy.push_str(AGENT_POLICY);
-    sections.push(PromptPiece {
-        title: "tools",
-        name: PIECE_TOOL_POLICY,
-        scope: PieceScope::Static,
-        text: tool_policy,
-    });
-    sections.push(PromptPiece {
-        title: "tools",
-        name: PIECE_EXECUTION_RUNTIME,
-        scope: PieceScope::Static,
-        text: "execute runs JavaScript in a fresh QuickJS runtime (no persistent globals). Call await tools.<name>(args); logs (console.log/print) precede the return value and share its output budget. Results: {content,structuredContent,isError,status,artifact}; errors reject with {code,message,result}. Await every call; never shadow tools/catalog/state. Prefer direct tools in Standard mode; PTC exposes only execute. Check schemas via catalog.describe(name) or read tool://<name>; never guess arguments. Details: tool://execute.".to_owned(),
-    });
-    if config.git.co_author {
+    capabilities::append(&mut sections, surface, config.tools.bash.prefer_builtin);
+    if config.git.co_author && surface.has("bash") {
         sections.push(PromptPiece {
             title: "system",
             name: PIECE_GIT,
@@ -306,8 +311,9 @@ pub fn pieces(
     if let Some(rules) = repo_rules_piece(context_files) {
         sections.push(rules);
     }
-    if let Some(catalog) =
-        crate::skills::catalog::render(skills, &config.skills, model.context_window)
+    if surface.has("skill")
+        && let Some(catalog) =
+            crate::skills::catalog::render(skills, &config.skills, model.context_window)
     {
         sections.push(PromptPiece {
             title: "skills",
@@ -355,7 +361,13 @@ pub fn pieces(
     if tui {
         sections.push(tui_render_piece());
     }
-    sections.push(environment_piece(config, model, cwd, frontend));
+    sections.push(environment_piece(
+        config,
+        model,
+        cwd,
+        frontend,
+        surface.has("bash"),
+    ));
     // 追加指令放在最后，让用户为本会话写的指令紧挨着对话。
     if let Some(append) = append_piece(config) {
         sections.push(append);
@@ -376,7 +388,7 @@ pub(crate) fn build_btw(
     if frontend == "tui" {
         pieces.push(tui_render_piece());
     }
-    pieces.push(environment_piece(config, model, cwd, frontend));
+    pieces.push(environment_piece(config, model, cwd, frontend, true));
     pieces.extend(append_piece(config));
     pieces.push(PromptPiece {
         title: "system",
@@ -453,7 +465,33 @@ fn environment_piece(
     model: &ResolvedModel,
     cwd: &Path,
     frontend: &str,
+    show_shell: bool,
 ) -> PromptPiece {
+    let frontend_entry = if frontend == "tui" {
+        "frontend: TUI\n"
+    } else {
+        ""
+    };
+    let shell = if show_shell {
+        shell_environment(config)
+    } else {
+        String::new()
+    };
+    PromptPiece {
+        title: "system",
+        name: PIECE_ENVIRONMENT,
+        scope: PieceScope::Project,
+        text: format!(
+            "<env>\n{frontend_entry}cwd: {}\nplatform: {} {}{shell}\nmodel: {}\n</env>",
+            cwd.display(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            model.id,
+        ),
+    }
+}
+
+fn shell_environment(config: &ResolvedConfig) -> String {
     let resolved_shell = crate::shell::resolve_configured(&config.tools.bash.shell);
     let shell = match &resolved_shell {
         Ok(choice) => choice.summary(),
@@ -470,27 +508,10 @@ fn environment_piece(
     } else {
         ""
     };
-    let frontend_entry = if frontend == "tui" {
-        "frontend: TUI\n"
-    } else {
-        ""
-    };
     let limits = crate::limits::prompt_line(&config.tools.bash.limits)
         .map(|line| format!("\n{line}"))
         .unwrap_or_default();
-    PromptPiece {
-        title: "system",
-        name: PIECE_ENVIRONMENT,
-        scope: PieceScope::Project,
-        text: format!(
-            "<env>\n{frontend_entry}cwd: {}\nplatform: {} {}\nshell: {}{shell_note}{limits}\nmodel: {}\n</env>",
-            cwd.display(),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            shell,
-            model.id,
-        ),
-    }
+    format!("\nshell: {shell}{shell_note}{limits}")
 }
 
 fn append_piece(config: &ResolvedConfig) -> Option<PromptPiece> {
@@ -548,12 +569,40 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             "Commands run directly on the host without filesystem isolation."
         }
         SessionPermission::Workspace => {
-            "Shell sees host read-only except workspace, session temp dirs, and extra paths; $HOME uses a Linux copy-on-write overlay when overlay_home=true, else read-only. File tools read host (except deny paths) and write only allowed roots."
+            if cfg!(windows) {
+                "Read local fixed volumes unless denied. Other volumes need approval. Write in the workspace and approved paths."
+            } else {
+                "Host files are readable unless denied. Write in the workspace and approved paths."
+            }
         }
         SessionPermission::WorkspaceOnly => {
-            "Shell sees workspace, session temp dirs, synthetic $HOME, and read-only system runtime paths; host home and other host data are absent. File tools read only those roots and configured extras."
+            "Restrict external reads. Use the workspace, synthetic HOME, runtime and approved paths."
+        }
+        SessionPermission::Landlock => {
+            "Writes are restricted to the workspace and approved paths. Host files remain readable; no private HOME or network isolation."
         }
     };
+    let mut sharing = String::new();
+    if !permission.is_unsandboxed() {
+        sharing.push_str(if config.host.tmp.is_some() {
+            if cfg!(windows) {
+                " The configured host temp directory is shared and writable."
+            } else {
+                " Host /tmp and valid TMPDIR are shared and writable."
+            }
+        } else {
+            " Use the private temporary directory."
+        });
+        if config.host.tools {
+            sharing.push_str(if permission == SessionPermission::WorkspaceOnly {
+                " Recognized tool entries are read-only; use private caches."
+            } else if cfg!(windows) {
+                " Selected host caches are writable; tool entries are read-only."
+            } else {
+                " Common caches, stores and selected toolchains are shared and writable."
+            });
+        }
+    }
     let network = if config.network || permission.is_unsandboxed() {
         "Shell network access is enabled."
     } else {
@@ -566,17 +615,24 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "Out-of-bound access prompts the user (once or session)."
+        "For an existing directory request additional_directory {path, access: read|write} with justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
     };
-    let escalation = if permission.is_unsandboxed() {
-        ""
-    } else if config.allow_unsandboxed {
-        "On sandbox denial, retry once with `sandbox_permissions` (workspace|full) and `justification` for user approval."
-    } else {
-        "Escalation to full is disabled."
+    let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
+        (SessionPermission::Full | SessionPermission::Yolo, _, _)
+        | (_, crate::config::OnDenied::Deny, _) => "",
+        (SessionPermission::WorkspaceOnly, _, true) => {
+            "For access denials request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
+        }
+        (SessionPermission::WorkspaceOnly, _, false) => {
+            "For access denials only sandbox_permissions=workspace is available. Escalation to full is disabled."
+        }
+        (_, _, true) => {
+            "For access denials request sandbox_permissions=full with justification. Never escalate an unavailable sandbox."
+        }
+        (_, _, false) => "Escalation to full is disabled.",
     };
     format!(
-        "Sandbox mode: {}. {filesystem} {network} {approval} {escalation}",
+        "Sandbox mode: {}. {filesystem}{sharing} {network} {approval} {escalation}",
         permission.as_str()
     )
     .trim_end()
@@ -1158,6 +1214,8 @@ mod tests {
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -1167,10 +1225,11 @@ mod tests {
         };
         let text = sandbox_contract(SessionPermission::WorkspaceOnly, &config);
         assert!(text.starts_with("Sandbox mode: workspace-only."), "{text}");
-        assert!(text.contains("host home and other host data are absent"));
+        assert!(text.contains("synthetic HOME") && text.contains("additional_directory"));
         assert!(text.contains("Shell network access is blocked"));
         assert!(text.contains("sandbox_permissions"));
         assert!(text.contains("justification"));
+        assert!(text.contains("SIGKILL, exit 137 and timeouts alone do not justify escalation"));
 
         let yolo = sandbox_contract(SessionPermission::Yolo, &config);
         assert!(yolo.contains("Shell network access is enabled"));

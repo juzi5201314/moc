@@ -3,7 +3,7 @@
 use moc_core::{Core, CoreConfig};
 use moc_protocol::{
     ConfigGet, ConfigGetParams, InputPart, PromptParams, SessionEngine, SessionLoad,
-    SessionLoadParams, SessionNew, SessionNewParams, SessionPrompt,
+    SessionLoadParams, SessionNew, SessionNewParams, SessionPrompt, SessionUpdate,
 };
 use moc_tui::DetailLevel;
 use moc_tui::app::App;
@@ -15,8 +15,8 @@ use moc_tui::test_support::crossterm::event::{
 };
 use moc_tui::test_support::ratatui;
 use moc_tui::test_support::{
-    apply_context_content, apply_update, attach_session, commit_prompt, execute_command,
-    handle_key, handle_modal_key, handle_mouse_with_connection, refresh_usage,
+    apply_context_content, apply_update, apply_update_and_refresh, attach_session, commit_prompt,
+    execute_command, handle_key, handle_modal_key, handle_mouse_with_connection, refresh_usage,
 };
 use moc_tui::theme::Theme;
 use tokio::sync::mpsc::unbounded_channel;
@@ -54,6 +54,8 @@ async fn app_with_core() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -153,6 +155,9 @@ impl SlowCompactionHarness {
                 let body: serde_json::Value =
                     serde_json::from_slice(&request.body).expect("请求 JSON");
                 if body["stream"] == true {
+                    if body.to_string().contains("阻塞第一轮") {
+                        held.wait();
+                    }
                     ResponseTemplate::new(200).set_body_raw(
                         "data: {\"id\":\"reply\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"答复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
                         "text/event-stream",
@@ -194,6 +199,8 @@ impl SlowCompactionHarness {
         let session = connection
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: None,
                 model: None,
                 title: None,
@@ -261,17 +268,13 @@ impl SlowCompactionHarness {
             .await
     }
 
-    /// 提交一条普通消息；返回它是否停在队列里（而不是立刻发出）。
+    /// 提交一条普通消息，返回输入是否被保留待确认。
     fn submit_message(&mut self, text: &str) -> bool {
         self.app.prompt.insert_str_raw(text);
         moc_tui::queue::submit(&mut self.app, &self.connection, false);
         !self.app.prompt_running
             && !self.app.inflight_prompts.contains(&self.session)
-            && self
-                .app
-                .queues
-                .get(&self.session)
-                .is_some_and(|queue| !queue.is_empty())
+            && self.app.prompt.text == text
     }
 
     async fn transcript_contains(&self, needle: &str) -> bool {
@@ -337,6 +340,8 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
         .connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -357,6 +362,14 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
     );
     moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.notice.as_deref(), Some("暂无可压缩的对话历史"));
+    assert!(!h.app.inflight_session_ops.contains(&h.session));
+    assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
+    execute_command(&mut h.app, &h.connection, "/shake media".into());
+    let event = h.settle().await;
+    assert!(
+        matches!(&event, AppEvent::SessionControlSettled { result: Ok(_), notice: Some(notice), .. } if notice == "上下文中没有需要移除的媒体")
+    );
+    moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
     assert!(!h.app.inflight_session_ops.contains(&h.session));
     assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
     h.shutdown().await;
@@ -563,6 +576,8 @@ async fn alt_m_cycles_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -661,6 +676,8 @@ async fn engine_menu_switches_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -853,6 +870,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -1017,6 +1036,8 @@ async fn model_picker_asks_before_compacting() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -1134,9 +1155,9 @@ async fn model_picker_asks_before_compacting() {
     core.shutdown().await;
 }
 
-/// 压缩在飞时发出的消息排队等待，切换收尾后打到新模型，而不是撞出 `-32011`。
+/// 切换模型的压缩不是提示，不产生队列授权；保留输入，确认后打到新模型。
 #[tokio::test]
-async fn model_switch_confirmation_queues_messages_until_switch_settles() {
+async fn model_switch_confirmation_keeps_input_until_explicit_submit() {
     let mut h = SlowCompactionHarness::new().await;
     h.app.open_model_picker();
     let Some(Modal::Model {
@@ -1176,13 +1197,10 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
         "切换压缩在飞时应标记会话忙"
     );
 
-    // 关掉卡片再发消息：会话仍忙，消息必须留在队列里。
+    // 关掉卡片不会把压缩当作成功完成用户任务。
     handle_modal_key(&mut h.app, &h.connection, KeyModifiers::NONE, KeyCode::Esc);
     assert!(h.app.modal.is_none(), "Esc 关闭确认卡片");
-    assert!(
-        h.submit_message("压缩期间的消息"),
-        "压缩在飞时消息应排队而不是报错"
-    );
+    assert!(h.submit_message("压缩期间的消息"), "压缩在飞时应保留输入");
     assert!(
         !h.transcript_contains("压缩期间的消息").await,
         "压缩结束前不应发送该消息"
@@ -1196,8 +1214,11 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
             .queues
             .get(&h.session)
             .is_none_or(|queue| queue.is_empty()),
-        "收尾后应立即派发队列"
+        "压缩不能成为待发队列的前置任务"
     );
+    assert_eq!(h.app.prompt.text, "压缩期间的消息");
+    assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
+    moc_tui::queue::submit(&mut h.app, &h.connection, false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))
@@ -1214,14 +1235,14 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
                 && body["stream"] == true
                 && body.to_string().contains("压缩期间的消息")
         }),
-        "排队消息应打到切换后的模型"
+        "确认发送后应使用切换后的模型"
     );
     h.shutdown().await;
 }
 
-/// `/compact` 在飞时同样让消息排队，压缩收尾后再派发。
+/// 手动压缩不触发提示队列，压缩完成后由用户确认发送。
 #[tokio::test]
-async fn manual_compaction_queues_messages_until_settled() {
+async fn manual_compaction_keeps_input_without_unlocking_queue() {
     let mut h = SlowCompactionHarness::new().await;
     execute_command(&mut h.app, &h.connection, "/compact".into());
     assert!(
@@ -1230,13 +1251,16 @@ async fn manual_compaction_queues_messages_until_settled() {
     );
     assert!(
         h.submit_message("压缩期间的消息"),
-        "手动压缩在飞时消息应排队而不是报错"
+        "手动压缩在飞时应保留输入"
     );
 
     h.gate.open();
     let event = h.settle().await;
     moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.notice.as_deref(), Some("上下文压缩已完成。"));
+    assert_eq!(h.app.prompt.text, "压缩期间的消息");
+    assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
+    moc_tui::queue::submit(&mut h.app, &h.connection, false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))
@@ -1282,104 +1306,183 @@ async fn authentication_failure_does_not_leave_tui_prompt_running() {
     h.core.shutdown().await;
 }
 
-#[tokio::test]
-async fn closing_modal_resumes_queue_after_turn_finishes() {
-    moc_i18n::set_locale("zh");
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
+// 等到真实的 PromptStarted：既有可定向的主槽，也已经提交了原用户输入。
+async fn running() -> SlowCompactionHarness {
+    let mut h = SlowCompactionHarness::new().await;
+    let attached = attach_session(&h.connection.client, &h.session, false)
+        .await
+        .unwrap();
+    let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("应返回内联快照")
     };
-
-    let upstream = MockServer::builder().start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            "data: {\"id\":\"reply\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"队列已恢复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-            "text/event-stream",
-        ))
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model'\ntitle='local'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-        upstream.uri(),
-    )).unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
-    let (events, mut receiver) = unbounded_channel();
-    let connection = connect_embedded(core.clone(), events.clone())
-        .await
-        .unwrap();
-    let mut app = App::new(Theme::global(), events);
-    let session = connection
-        .client
-        .call::<SessionNew>(SessionNewParams {
-            cwd: None,
-            model: None,
-            title: None,
-            engine: SessionEngine::Standard,
-            plan_active: false,
-            grill: Default::default(),
-            fast_mode: false,
-        })
-        .await
-        .unwrap();
-    let id = session.id.clone();
-    app.session = Some(session);
-    app.prompt_running = true;
-    app.inflight_prompts.insert(id.clone());
-    app.modal = Some(Modal::Help { scroll: 0 });
-    app.prompt.insert_str_raw("弹窗关闭后继续执行");
-    moc_tui::queue::submit(&mut app, &connection, true);
-    moc_tui::interaction::handle_event(
-        &mut app,
-        &connection,
-        AppEvent::PromptReturned {
-            session: id.clone(),
-            result: Ok(()),
-        },
+    moc_tui::queue::attached(
+        &mut h.app,
+        &h.connection,
+        &h.session,
+        snapshot.queue,
+        snapshot.main_operation_id,
     );
-    assert_eq!(app.queues[&id].len(), 1, "弹窗打开期间应保留队列");
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    h.submit_message("阻塞第一轮");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let AppEvent::PromptReturned { result, .. } = receiver.recv().await.unwrap() {
-                result.unwrap();
+            let UiUpdate::Session(update) = h.connection.updates.recv().await.unwrap();
+            let started = matches!(update.update, SessionUpdate::PromptStarted { .. });
+            apply_update_and_refresh(&mut h.app, &h.connection, h.session.clone(), update.update);
+            if started {
                 break;
             }
         }
     })
     .await
-    .expect("关闭弹窗应派发队列，而不是等待下一次用户输入");
-    let loaded = connection
+    .expect("未收到主操作启动事件");
+    assert!(h.app.queue_views[&h.session].operation.is_some());
+    h
+}
+
+async fn receipt(h: &mut SlowCompactionHarness) {
+    assert!(h.app.queue_views[&h.session].saving, "应先暂存请求");
+    while h.app.queue_views[&h.session].saving {
+        let event = h
+            .next_event(|event| matches!(event, AppEvent::Queue(_)))
+            .await;
+        moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
+    }
+    assert_eq!(
+        h.app.queue_views[&h.session].snapshot.items.len(),
+        1,
+        "{:?}",
+        h.app.notice
+    );
+}
+
+async fn wait_for_message(h: &mut SlowCompactionHarness, text: &str) {
+    h.gate.open();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let UiUpdate::Session(update) = h.connection.updates.recv().await.unwrap();
+            let done = matches!(
+                update.update,
+                SessionUpdate::MainSlotChanged { operation_id: None }
+            );
+            apply_update_and_refresh(&mut h.app, &h.connection, h.session.clone(), update.update);
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("等待队列排空");
+    let page = h
+        .connection
         .client
         .call::<SessionLoad>(SessionLoadParams {
             omit_auxiliary: false,
-            session_id: id,
+            session_id: h.session.clone(),
             max_entries: None,
             read_only: false,
         })
         .await
         .unwrap();
-    // 运行时提醒也占 transcript 槽位，比对问答文本时先跳过。
-    let texts: Vec<String> = loaded
-        .entries
-        .iter()
-        .filter(|entry| entry.reminder.is_none())
-        .map(|entry| entry.message.text())
-        .collect();
-    assert_eq!(texts, vec!["弹窗关闭后继续执行", "队列已恢复"]);
-    connection.shutdown().await;
-    core.shutdown().await;
+    assert_eq!(
+        page.entries
+            .iter()
+            .filter(|e| e.message.text() == text)
+            .count(),
+        1,
+        "用户消息只落库一次"
+    );
+    assert_eq!(
+        h.app
+            .blocks
+            .iter()
+            .filter(|e| matches!(&e.block, moc_tui::transcript::Block::User { text: body } if body == text))
+            .count(),
+        1,
+        "用户消息只回显一次"
+    );
+    assert!(h.app.queue_views[&h.session].snapshot.items.is_empty());
+}
+
+#[tokio::test]
+async fn core_drains_queue_while_modal_is_open() {
+    let mut h = running().await;
+    h.app.prompt.insert_str_raw("弹窗打开时继续执行");
+    moc_tui::queue::submit(&mut h.app, &h.connection, true);
+    receipt(&mut h).await;
+    h.app.modal = Some(Modal::Help { scroll: 0 });
+    wait_for_message(&mut h, "弹窗打开时继续执行").await;
+    assert!(h.app.modal.is_some());
+    handle_modal_key(&mut h.app, &h.connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(h.app.modal.is_none());
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn ask_command_queues_a_read_only_prompt() {
+    let mut h = running().await;
+    // 收尾时生成指示器可以先熄灭，不能据此改走直接发送。
+    h.app.prompt_running = false;
+    h.app.inflight_prompts.clear();
+    execute_command(&mut h.app, &h.connection, "/ask !echo example".into());
+    receipt(&mut h).await;
+    assert_eq!(
+        h.app.session.as_ref().unwrap().engine,
+        SessionEngine::Standard
+    );
+    execute_command(&mut h.app, &h.connection, "/ask".into());
+    assert_eq!(h.app.notice.as_deref(), Some("用法：/ask <question>"));
+    assert_eq!(h.app.queues[&h.session].len(), 1);
+    let item = &h.app.queues[&h.session][0];
+    assert_eq!(item.mode, Some(moc_protocol::PromptMode::Ask));
+    let id = item.id;
+    h.app.prompt.insert_str_raw("已有草稿");
+    moc_tui::queue::edit(&mut h.app, &h.connection, id);
+    assert_eq!(h.app.prompt.text, "已有草稿");
+    assert!(!h.app.queue_views[&h.session].saving);
+    h.app.prompt.take_draft();
+    moc_tui::queue::edit(&mut h.app, &h.connection, id);
+    while h.app.queue_views[&h.session].saving {
+        let event = h.next_event(|e| matches!(e, AppEvent::Queue(_))).await;
+        moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
+    }
+    assert_eq!(h.app.prompt.text, "!echo example");
+    assert!(!h.app.prompt.is_bash_command());
+    assert_eq!(h.app.prompt.mode, Some(moc_protocol::PromptMode::Ask));
+    moc_tui::queue::submit(&mut h.app, &h.connection, true);
+    receipt(&mut h).await;
+    wait_for_message(&mut h, "!echo example").await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn interrupt_submit_targets_the_current_operation() {
+    let mut h = running().await;
+    h.app.preferences.active_submit = moc_tui::config::ActiveSubmit::Interrupt;
+    h.app.prompt.insert_text("中断消息");
+    moc_tui::queue::submit(&mut h.app, &h.connection, false);
+    receipt(&mut h).await;
+    wait_for_message(&mut h, "中断消息").await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn queue_on_enter_swaps_send_and_queue_keys() {
+    let mut h = running().await;
+    h.app.preferences.queue_on_enter = true;
+    h.app.prompt.insert_text("排队消息");
+    moc_tui::queue::submit(&mut h.app, &h.connection, false);
+    receipt(&mut h).await;
+    assert!(!h.app.cancel_requested && !h.app.steers.contains_key(&h.session));
+    h.app.prompt.insert_text("补充消息");
+    moc_tui::queue::submit(&mut h.app, &h.connection, true);
+    assert_eq!(h.app.queues[&h.session].len(), 1);
+    assert_eq!(h.app.steers[&h.session].len(), 1);
+    assert_eq!(
+        Some(&h.app.steers[&h.session][0].target),
+        h.app.queue_views[&h.session].operation.as_ref()
+    );
+    h.gate.open();
+    h.shutdown().await;
 }
 
 #[tokio::test]
@@ -1444,6 +1547,77 @@ async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
         panic!("future 条目分叉被拒后应留在模态并提示错误");
     };
     assert!(state.error.is_some(), "已回退的未来条目不得分叉");
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn plan_chip_grill_applies_to_first_prompt_and_clears_with_chip() {
+    use moc_protocol::GrillIntensity;
+
+    let (core, connection, mut app, _events, _root) = app_with_core().await;
+    let session_id = app.session.as_ref().unwrap().id.clone();
+    let cycle = |app: &mut App| handle_key(app, &connection, KeyModifiers::ALT, KeyCode::Char('g'));
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    draw_frame(&mut app, 100, 24);
+    let hit = app
+        .key_hits
+        .iter()
+        .find(|hit| hit.modifiers == KeyModifiers::ALT && hit.code == KeyCode::Char('g'))
+        .expect("Grill 档位应能点击")
+        .area;
+    handle_mouse_with_connection(&mut app, &connection, left_click(hit.x, hit.y));
+    assert!(app.status_label().contains("grill:quick"));
+    assert!(!app.session.as_ref().unwrap().plan_active);
+    app.prompt.clear();
+    app.prompt_changed();
+    assert!(!app.status_label().contains("grill:"));
+
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    cycle(&mut app);
+    cycle(&mut app);
+    app.prompt.insert_str_raw("设计接口");
+    app.prompt_changed();
+    assert_eq!(app.prompt_text(), "/plan 设计接口");
+    commit_prompt(&mut app, &connection);
+    assert!(app.status_label().contains("grill:balanced"));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let loaded = connection
+                .client
+                .call::<SessionLoad>(SessionLoadParams {
+                    session_id: session_id.clone(),
+                    read_only: true,
+                    max_entries: None,
+                    omit_auxiliary: true,
+                })
+                .await
+                .unwrap();
+            if loaded.session.grill == GrillIntensity::Balanced {
+                assert!(loaded.session.plan_active);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("首条提示应同时切入 Plan 并设置 Grill 强度");
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: true });
+    assert!(app.status_label().contains("grill:balanced"));
+    apply_update(
+        &mut app,
+        SessionUpdate::GrillChanged {
+            intensity: GrillIntensity::Off,
+        },
+    );
+    assert!(app.status_label().contains("grill:off"));
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: false });
+    assert!(!app.status_label().contains("grill:"));
 
     connection.shutdown().await;
     core.shutdown().await;

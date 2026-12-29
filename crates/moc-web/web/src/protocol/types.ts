@@ -69,6 +69,8 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   tool_batch_started: true,
   operation_started: true,
   operation_finished: true,
+  main_slot_changed: true,
+  queue_changed: true,
   user_message_committed: true,
   assistant_response_committed: true,
   history_reset: true,

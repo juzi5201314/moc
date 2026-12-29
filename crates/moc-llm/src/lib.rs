@@ -106,7 +106,7 @@ pub use image_gen::{
     EditEncoding, GeneratedImage, ImageGenError, ImageGenParams, ImageGenResponse, ImageInputFile,
 };
 pub use images::{
-    ImageBytesInfo, RequestDiagnostics, image_dimensions, inspect_image_bytes,
+    ImageBytesInfo, ImageLimits, RequestDiagnostics, image_dimensions, inspect_image_bytes,
     make_tool_preview_image, validate_image, validate_image_bytes,
 };
 pub use moc_llm_types::message_content;

@@ -480,8 +480,8 @@ fn usage_table_marks_descendant_sources() {
     };
     let lines = usage_table(&result, 100);
     let text = lines.join("\n");
-    assert!(text.contains("p/lead (subagent)"), "{text}");
-    assert!(text.contains("p/cheap (sidekick)"), "{text}");
+    assert!(text.contains("p/lead:off (subagent)"), "{text}");
+    assert!(text.contains("p/cheap:off (sidekick)"), "{text}");
     let detail = crate::event::usage::format_usage_with_models(&result, &[], 100);
     assert!(
         detail.contains("Sidekick · 调用 1 次 · 失败 1 次"),

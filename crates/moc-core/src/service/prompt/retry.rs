@@ -45,6 +45,9 @@ pub(crate) async fn finish_reask(
         .permission(session_id)
         .await
         .map_err(to_rpc)?;
+    inner
+        .check_session_policy(session_id, &project_config, epoch.mode)
+        .map_err(to_rpc)?;
     let grants = runtime.sandbox_grants(&epoch);
     let run_ctx = crate::tools::ask::AskRunContext {
         cwd,
@@ -86,6 +89,7 @@ pub(crate) async fn finish_reask(
         }),
         started.elapsed().as_millis() as u64,
         None,
+        outcome.evidence,
     )
     .await
     .map(|_| ())
@@ -105,19 +109,43 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
         Entry::Message {
             message,
             finish_reason,
+            agent_result: None,
+            turn,
             ..
-        } => Some((message, finish_reason.as_ref())),
+        } => Some((
+            message,
+            completed_reason(finish_reason.as_ref(), turn.as_deref()),
+        )),
         _ => None,
     }))
 }
 
-pub(super) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
+pub(crate) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
     completed_tail(entries.iter().rev().filter_map(|stored| {
         let entry = stored.message_entry()?;
-        Some((&entry.message, entry.finish_reason.as_ref()))
+        if entry.agent_result.is_some() {
+            return None;
+        }
+        Some((
+            &entry.message,
+            completed_reason(entry.finish_reason.as_ref(), stored.turn()),
+        ))
     }))
 }
 
+fn completed_reason<'a>(
+    reason: Option<&'a FinishReason>,
+    commit: Option<&crate::session::entries::TurnCommit>,
+) -> Option<&'a FinishReason> {
+    if matches!(
+        commit,
+        Some(crate::session::entries::TurnCommit::Candidate { route: None, .. })
+    ) {
+        None
+    } else {
+        reason
+    }
+}
 fn completed_tail<'a>(
     mut messages: impl Iterator<Item = (&'a moc_llm::Message, Option<&'a FinishReason>)>,
 ) -> bool {
@@ -159,6 +187,7 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
             | Entry::FusionHandoff { .. }
             | Entry::SwarmCommit { .. }
             | Entry::AgentYield { .. }
+            | Entry::AgentDelivery { .. }
     )
 }
 
@@ -438,7 +467,7 @@ pub(super) async fn trim_failed_tail(
     };
     let _permission = record.permission_change.lock().await;
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
-    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent) = {
+    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent, revision) = {
         let state = record.state.lock().await;
         (
             Arc::clone(&state.entries),
@@ -450,9 +479,25 @@ pub(super) async fn trim_failed_tail(
                 .fusion_handoff
                 .as_ref()
                 .map(|handoff| handoff.agent_id.clone()),
+            state.review_turn.as_ref().and_then(|_| {
+                state
+                    .review
+                    .as_ref()?
+                    .handoff
+                    .as_ref()
+                    .map(|h| h.id.clone())
+            }),
         )
     };
-    if stored_turn_completed(&entries) {
+    let floor = if let Some(handoff) = revision {
+        // 父计划的前一个 exit_plan 已经完成，但不能阻断修订提醒后的无输入续跑。
+        entries.iter().rposition(|e| matches!(e.turn(), Some(crate::session::entries::TurnCommit::ReviewReminder { handoff: id }) if *id == handoff)
+            || e.message_entry().is_some_and(|m| m.reminder.as_ref().is_some_and(|r| r.items.iter().any(|i| i.key == crate::system_prompt::reminder::key::PLAN_REVIEW))))
+            .ok_or_else(|| crate::service::invalid_params(moc_i18n::t!("core.err.review_evidence_input").into_owned()))? + 1
+    } else {
+        0
+    };
+    if stored_turn_completed(&entries[floor..]) {
         let sidekick_suspended = if !plan_active {
             match pending_sidekick.as_deref() {
                 Some(id) => crate::agents::sidekick::is_suspended(inner, id).await,
@@ -473,7 +518,7 @@ pub(super) async fn trim_failed_tail(
     let mut has_tools = false;
     let mut preserve_tail = false;
     let mut tail_start = entries.len();
-    while tail_start > 0 {
+    while tail_start > floor {
         let index = tail_start - 1;
         match &entries[index] {
             StoredEntry::Other(entry) if retry_bookkeeping(entry) => {}
@@ -501,7 +546,7 @@ pub(super) async fn trim_failed_tail(
         }
         tail_start -= 1;
     }
-    let assistant = entries[..tail_start]
+    let assistant = entries[floor..tail_start]
         .last()
         .and_then(StoredEntry::message_entry);
     if let Some(entry) = assistant

@@ -642,7 +642,11 @@ fn transient_guard_notice_replaces_in_place_and_clears_on_work_tool_start() {
             transient: true,
         },
     );
-    assert_eq!(app.blocks.len(), after_resolve, "前置块移除后仍应原位替换而非追加");
+    assert_eq!(
+        app.blocks.len(),
+        after_resolve,
+        "前置块移除后仍应原位替换而非追加"
+    );
     apply_update(
         &mut app,
         SessionUpdate::Error {
@@ -1109,7 +1113,10 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
     let old_session = app.session.as_ref().expect("测试会话").id.clone();
     // 旧会话的提示仍在飞，前端运行中切到另一个会话。
     app.inflight_prompts.insert(old_session.clone());
-    app.interrupt_pending.insert(old_session.clone());
+    app.queue_views
+        .entry(old_session.clone())
+        .or_default()
+        .operation = Some("op_a".into());
     let mut other = app.session.clone().expect("测试会话");
     other.id = "ses_other".into();
     app.switch_session(other, Vec::new());
@@ -1163,7 +1170,18 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
         !app.inflight_prompts.contains(&old_session),
         "旧会话收尾应回收在飞记账"
     );
-    assert!(!app.interrupt_pending.contains(&old_session));
+    assert_eq!(
+        app.queue_views[&old_session].operation.as_deref(),
+        Some("op_a"),
+        "生成结束不代表主槽释放"
+    );
+    apply_update_and_refresh(
+        &mut app,
+        &connection,
+        old_session.clone(),
+        SessionUpdate::MainSlotChanged { operation_id: None },
+    );
+    assert!(app.queue_views[&old_session].operation.is_none());
     assert!(app.blocks.is_empty(), "旧会话内容不得落到新会话转写");
 
     connection.shutdown().await;

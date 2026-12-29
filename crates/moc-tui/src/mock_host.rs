@@ -78,6 +78,7 @@ impl AgentService for MockAgentService {
             },
             capabilities: ServerCapabilities::default(),
             tips: Vec::new(),
+            startup_tip: None,
         })
     }
 
@@ -229,6 +230,7 @@ impl AgentService for MockAgentService {
                 plans_before: None,
                 goal: None,
                 grill_decisions: Vec::new(),
+                partial_user: None,
             });
         Box::pin(std::future::ready(result))
     }
@@ -245,6 +247,8 @@ impl AgentService for MockAgentService {
                 read_only,
                 history: None,
                 active_operation: None,
+                main_operation_id: None,
+                queue: Default::default(),
                 last_outcome: None,
                 btw_turns: Vec::new(),
                 pending_interactions: Vec::new(),

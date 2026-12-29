@@ -73,7 +73,8 @@ pub(crate) async fn reports(
     Query(query): Query<ReportsQuery>,
 ) -> Response {
     let core = Arc::clone(&state.core);
-    match moc_shared::task::spawn_blocking(move || core.read_report_month(query.month.as_deref())).await
+    match moc_shared::task::spawn_blocking(move || core.read_report_month(query.month.as_deref()))
+        .await
     {
         Ok(Ok(report)) => ([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response(),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -143,6 +144,7 @@ pub struct SandboxInfo {
     pub runner: Option<&'static str>,
     pub modes: Vec<&'static str>,
     pub home_overlay: bool,
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -204,9 +206,10 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
         arch: std::env::consts::ARCH,
         config_home: state.core.config_home().display().to_string(),
         sandbox: SandboxInfo {
-            runner: support.runner.map(|runner| runner.name()),
+            runner: support.workspace_runner.map(|_| "workspace"),
             modes: support.modes.iter().map(|mode| mode.as_str()).collect(),
             home_overlay: support.home_overlay,
+            diagnostics: support.diagnostics(),
         },
         git_version,
         browser,

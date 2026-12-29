@@ -136,6 +136,7 @@ impl SessionTable {
                 continue;
             }
             let record = self.get(&id).await?;
+            let _delivery = record.delivery_lock.lock().await;
             let has_tail = !record.rewind_stash.lock().is_empty();
             let needs_sync = has_tail
                 || record
@@ -218,6 +219,7 @@ impl SessionTable {
         omit_auxiliary: bool,
     ) -> Result<SessionLoadResult, CoreError> {
         let record = self.get(session_id).await?;
+        let _delivery = record.delivery_lock.lock().await;
         let (kept, tail) = {
             let state = record.state.lock().await;
             let Some(target) = state
@@ -295,6 +297,7 @@ impl SessionTable {
                 .cloned()
                 .collect()
         };
+        self.confirm_removed_receipts(session_id, &tail).await?;
         self.rewrite_with_reason(
             session_id,
             kept,
@@ -340,6 +343,7 @@ impl SessionTable {
         omit_auxiliary: bool,
     ) -> Result<SessionLoadResult, CoreError> {
         let record = self.get(session_id).await?;
+        let _delivery = record.delivery_lock.lock().await;
         let entries = {
             let state = record.state.lock().await;
             let tip = state.entries.last().map(StoredEntry::id);
@@ -467,12 +471,66 @@ impl SessionTable {
         Ok((call, pos_call + 1 + offset))
     }
 
+    /// 持有父分支锁但不持有父追加锁。不能让截断后尚未确认的旧报告重新投递。
+    async fn confirm_removed_receipts(
+        &self,
+        parent: &str,
+        removed: &[entries::Entry],
+    ) -> Result<(), CoreError> {
+        for entry in removed {
+            let entries::Entry::Message {
+                agent_result: Some(meta),
+                turn: Some(turn),
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            let entries::TurnCommit::Receipt { key, .. } = turn.as_ref() else {
+                continue;
+            };
+            let Some((child, candidate)) = key.split_once(':') else {
+                continue;
+            };
+            if child != meta.agent_id {
+                continue;
+            }
+            let record = self.get(child).await?;
+            if record.parent_id() != Some(parent) {
+                continue;
+            }
+            if record
+                .state
+                .lock()
+                .await
+                .delivery
+                .outbox
+                .iter()
+                .any(|item| item.candidate == candidate)
+            {
+                self.ensure_write_lease(child, &record, "moc-core").await?;
+                self.append_once(
+                    child,
+                    entries::EntryPayload::AgentDelivery {
+                        candidate: candidate.to_owned(),
+                        acknowledged: true,
+                    },
+                    None,
+                    None,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn prepare_reask(
         &self,
         session_id: &str,
         tool_call_id: &str,
     ) -> Result<ToolCall, CoreError> {
         let record = self.get(session_id).await?;
+        let _delivery = record.delivery_lock.lock().await;
         let (call, kept, tail) = {
             let state = record.state.lock().await;
             let (call, end) = Self::find_reask_target(&state, tool_call_id)?;
@@ -498,6 +556,7 @@ impl SessionTable {
                 .cloned()
                 .collect()
         };
+        self.confirm_removed_receipts(session_id, &tail).await?;
         self.rewrite_with_reason(
             session_id,
             kept,

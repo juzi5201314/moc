@@ -351,6 +351,10 @@ pub(super) fn handle(
                                     actions.plan_model_pick = Some(selector);
                                     actions.close = true;
                                 }
+                                crate::modal::ModelTarget::PlanReview => {
+                                    actions.review_model_pick = Some(selector);
+                                    actions.close = true;
+                                }
                                 crate::modal::ModelTarget::Session => {
                                     picker.loading = true;
                                     picker.error = None;

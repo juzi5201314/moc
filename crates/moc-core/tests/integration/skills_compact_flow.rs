@@ -382,6 +382,7 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     let steer = harness
         .client
         .call::<SessionSteer>(SteerParams {
+            target_operation_id: "stale".into(),
             session_id: session.clone(),
             input: vec![InputPart::Text {
                 text: "must not queue".into(),

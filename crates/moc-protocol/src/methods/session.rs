@@ -220,6 +220,8 @@ pub enum SessionPermission {
     Workspace,
     /// 工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。
     WorkspaceOnly,
+    /// Linux 文件写保护，不提供挂载视图或网络隔离。
+    Landlock,
 }
 
 impl SessionPermission {
@@ -230,6 +232,7 @@ impl SessionPermission {
             Self::Yolo => "yolo",
             Self::Workspace => "workspace",
             Self::WorkspaceOnly => "workspace-only",
+            Self::Landlock => "landlock",
         }
     }
 
@@ -245,21 +248,16 @@ impl SessionPermission {
         matches!(self.sandbox_mode(), Self::Full)
     }
 
-    /// 沙盒宽度，与 Bash 护栏开关无关。
-    pub const fn width(self) -> u8 {
-        match self {
-            Self::WorkspaceOnly => 0,
-            Self::Workspace => 1,
-            Self::Full | Self::Yolo => 2,
-        }
+    /// 按执行边界比较；Landlock 与两种工作区都不可比。
+    pub fn covers(self, other: Self) -> bool {
+        self.is_unsandboxed()
+            || self == other
+            || matches!((self, other), (Self::Workspace, Self::WorkspaceOnly))
     }
 
-    /// 当前模式能否升级到 `target`；相同模式视为无需升级。
-    pub const fn can_widen_to(self, target: Self) -> bool {
-        match target {
-            Self::Yolo => matches!(self, Self::Yolo),
-            _ => target.width() >= self.width(),
-        }
+    /// 按命令申请不能开启 YOLO。相同模式视为无需升级。
+    pub fn can_widen_to(self, target: Self) -> bool {
+        (target != Self::Yolo || self == target) && target.covers(self)
     }
 }
 
@@ -300,6 +298,10 @@ pub struct SessionDismissDegradation;
 /// `session/compact`：手动压缩会话上下文。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCompact;
+
+/// 仅在本地从模型上下文移除当前已有媒体。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionShakeMedia;
 
 /// `session/context`：估算当前会话上下文，并按组成部分返回 token 明细。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -400,6 +402,12 @@ impl ClientRequest for SessionContextClose {}
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionNewParams {
+    /// 初始命令执行权限；未指定时按项目默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<SessionPermission>,
+    /// 来自同一目录的权限查询；Web 创建和切换时必填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
     /// 工作目录；`None` 由 core 取自己的当前目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -674,6 +682,9 @@ pub struct SessionLoadPageParams {
 pub struct SessionLoadPageResult {
     pub session: SessionInfo,
     pub entries: Vec<TranscriptEntry>,
+    /// 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_user: Option<Box<TranscriptEntry>>,
     pub has_more: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<TodoPhase>,
@@ -805,6 +816,9 @@ pub struct SessionSetAutonomyParams {
 pub struct SessionSetPermissionParams {
     pub session_id: String,
     pub permission: SessionPermission,
+    /// 来自同一目录的权限查询；Web 创建和切换时必填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
     /// 清空本会话已积累的沙盒路径/命令授权；模式变化时 core 也会自动清空。
     #[serde(default)]
     pub clear_grants: bool,
@@ -895,6 +909,31 @@ pub struct SessionSetModelResult {
     pub compaction_error: Option<String>,
 }
 
+/// 媒体裁剪只作用于指定会话。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionShakeMediaParams {
+    pub session_id: String,
+}
+
+/// 本次移除的媒体数。没有新增媒体时返回零，不写入记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionShakeMediaResult {
+    pub removed: usize,
+}
+
+impl SessionShakeMediaResult {
+    pub fn notice(&self) -> String {
+        if self.removed == 0 {
+            moc_i18n::t!("core.history.shake_empty").into_owned()
+        } else {
+            moc_i18n::t!("core.history.shake_removed", count = self.removed).into_owned()
+        }
+    }
+}
 /// `session/compact` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1090,6 +1129,58 @@ impl Method for SessionSetPermission {
 
 impl ClientRequest for SessionSetPermission {}
 
+/// 查询草稿目录或已有会话的有效权限，不加载凭据、不创建目录。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionPermissionOptions;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionPermissionOptionsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SandboxModeOption {
+    pub mode: SessionPermission,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub protections: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionPermissionOptionsResult {
+    pub version: String,
+    pub current: SessionPermission,
+    pub default_mode: SessionPermission,
+    pub modes: Vec<SandboxModeOption>,
+}
+
+impl SessionPermissionOptionsResult {
+    pub fn available(&self, mode: SessionPermission) -> bool {
+        self.modes
+            .iter()
+            .any(|item| item.mode == mode && item.available)
+    }
+}
+
+impl Method for SessionPermissionOptions {
+    const NAME: &'static str = "session/permission_options";
+    type Params = SessionPermissionOptionsParams;
+    type Result = SessionPermissionOptionsResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionPermissionOptions {}
+
 impl Method for SessionSetFastMode {
     const NAME: &'static str = "session/set_fast_mode";
     type Params = SessionSetFastModeParams;
@@ -1125,6 +1216,15 @@ impl Method for SessionCompact {
 }
 
 impl ClientRequest for SessionCompact {}
+
+impl Method for SessionShakeMedia {
+    const NAME: &'static str = "session/shake_media";
+    type Params = SessionShakeMediaParams;
+    type Result = SessionShakeMediaResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionShakeMedia {}
 
 impl Method for SessionContext {
     const NAME: &'static str = "session/context";

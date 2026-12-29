@@ -95,6 +95,9 @@ pub struct RequestOptions {
     /// 最终 HTTP 请求体字节上限；留空使用 50 MiB，图片另有累计预算。
     #[serde(default)]
     pub max_request_bytes: Option<u64>,
+    /// 上游拒收后仅应用于本次发送的图片限制，不从外部反序列化。
+    #[serde(skip)]
+    pub image_limits: crate::ImageLimits,
     /// 覆盖 [`crate::LlmConfig::headers`] 中的同名请求头。
     pub headers: BTreeMap<String, String>,
 }
@@ -110,6 +113,7 @@ impl Default for RequestOptions {
             stream_guard: crate::StreamGuardConfig::default(),
             connect_deadline_secs: 900,
             max_request_bytes: None,
+            image_limits: Default::default(),
             headers: BTreeMap::new(),
         }
     }

@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveFocusLabel } from "@/components/chat/live-focus-label";
 
@@ -7,6 +7,25 @@ afterEach(() => {
 });
 
 describe("LiveFocusLabel", () => {
+  it("压缩结束后反复收到相同的 Working 状态，不延长标题回退宽限期", () => {
+    vi.useFakeTimers();
+    const view = render(
+      <LiveFocusLabel
+        focus={{ text: "Compacting context", mode: "discrete", key: "compacting:1" }}
+      />,
+    );
+    for (let i = 0; i < 4; i++) {
+      view.rerender(
+        <LiveFocusLabel
+          focus={{ text: "Working", mode: "discrete", key: "working", fallback: true }}
+        />,
+      );
+      act(() => vi.advanceTimersByTime(100));
+      if (i === 0) expect(view.getByText("Compacting context")).toBeTruthy();
+    }
+    expect(view.getByText("Working")).toBeTruthy();
+  });
+
   it("连续思考流切入快工具或告警态时立即生效，不被防抖吞掉", () => {
     vi.useFakeTimers();
     const { rerender, getByText } = render(

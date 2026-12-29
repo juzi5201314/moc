@@ -122,6 +122,7 @@ fn register_all(
     client::<SessionAttach>(generator, client_map);
     client::<SessionDetach>(generator, client_map);
     client::<SessionContinuationHold>(generator, client_map);
+    client::<SessionQueue>(generator, client_map);
     client::<SessionInteractionReply>(generator, client_map);
     server_notification::<SessionSubscriptionLagged>(generator, server_ntf);
     server_notification::<SessionStatusUpdated>(generator, server_ntf);
@@ -180,6 +181,7 @@ fn register_all(
     client::<SessionRewind>(generator, client_map);
     client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
+    client::<SessionShakeMedia>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
     client::<SwarmControl>(generator, client_map);
@@ -188,6 +190,7 @@ fn register_all(
     client::<SessionSetModel>(generator, client_map);
     client::<SessionSetEngine>(generator, client_map);
     client::<SessionSetPermission>(generator, client_map);
+    client::<SessionPermissionOptions>(generator, client_map);
     client::<SessionSetAutonomy>(generator, client_map);
     client::<SessionSetFastMode>(generator, client_map);
     client::<SessionDismissDegradation>(generator, client_map);

@@ -14,8 +14,7 @@ import { useBrowser } from "@/store/browser";
 import { type DismissedSessionAlerts, useSessionMeta } from "@/store/session-meta";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
+import { useSessionCompacting, useTranscript } from "@/store/transcript";
 
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
 
@@ -54,9 +53,7 @@ export function useSessionStatusResolver(
     active ? (state.permissions[active]?.length ?? 0) : 0,
   );
   const activeAsks = useTranscript((state) => (active ? (state.asks[active]?.length ?? 0) : 0));
-  const activeCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[active]) : false,
-  );
+  const activeCompacting = useSessionCompacting(active);
   const activeBrowserWaiting = useBrowser((state) =>
     active
       ? Boolean(

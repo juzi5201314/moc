@@ -11,6 +11,7 @@ import { deriveOptimisticDoc, getPath, setPath } from "@/lib/settings-doc";
 import { rpc } from "@/protocol/client";
 import type { ConfigAction, ConfigReply, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { invalidatePermissions } from "@/store/permissions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 
@@ -274,6 +275,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
     slot.committed = reply.data;
     slot.committedGen = sentGen;
     slot.dirtySince = slot.localGen > sentGen ? (slot.dirtySince ?? Date.now()) : null;
+    invalidatePermissions();
 
     if (slot.localGen === sentGen) {
       // 同步期间没有新的本地改动：直接采用服务端权威文档（含完整 fields 与 revision）。

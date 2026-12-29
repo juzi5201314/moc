@@ -107,6 +107,8 @@ async fn setup_test_app_keeping_root() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -305,6 +307,8 @@ async fn new_child(
     connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: Some(title.to_owned()),

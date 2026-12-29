@@ -747,6 +747,33 @@ async fn submitted_history_survives_restart() {
     core.shutdown().await;
 }
 
+/// 关闭时不召回旧输入，也不在内存或文件中留下新的提示、命令。
+#[tokio::test]
+async fn disabled_input_history_preserves_draft_and_skips_recording() {
+    use crate::history::{HistoryScope, InputHistory};
+
+    let (core, connection, mut app) = setup_test_app().await;
+    let home = core.config_home();
+    app.load_input_history(&home);
+    app.record_input_history("之前的输入");
+    app.refresh_input_history();
+    app.prompt.insert_str_raw("正在编辑");
+    assert!(app.prompt.history_up());
+    app.preferences.history_scope = HistoryScope::Off;
+    app.refresh_input_history();
+    assert_eq!(app.prompt.text, "正在编辑");
+    assert!(!app.prompt.history_up());
+    crate::queue::submit(&mut app, &connection, true);
+    app.prompt.insert_str_raw("/help");
+    assert_eq!(app.prompt.take_committed_text(), ("/help".into(), None));
+    assert!(!app.prompt.history_up());
+    assert_eq!(
+        InputHistory::load(&home).visible(HistoryScope::Global, ""),
+        ["之前的输入"]
+    );
+    connection.shutdown().await;
+    core.shutdown().await;
+}
 /// 「按项目」范围只召回当前会话目录的提示。
 #[tokio::test]
 async fn project_history_scope_filters_by_session_cwd() {

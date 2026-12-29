@@ -31,7 +31,14 @@ import {
   splitSuggestion,
 } from "@/lib/plan-annotation";
 import { cn } from "@/lib/utils";
-import type { PlanAction, PlanAnnotation, PlanInfo, SessionEngine } from "@/protocol/types";
+import type {
+  PlanAction,
+  PlanAnnotation,
+  PlanInfo,
+  PlanReview,
+  PlanReviewAction,
+  SessionEngine,
+} from "@/protocol/types";
 
 export type PlanViewTab = "plan" | "diff" | "source" | "review";
 
@@ -94,6 +101,7 @@ export function PlanReviewHeader({
   plan,
   chain,
   tab,
+  outline,
   hasPrev,
   diffStatsTotal,
   hasDiffHunks,
@@ -106,6 +114,7 @@ export function PlanReviewHeader({
   plan: PlanInfo;
   chain: PlanVersionChain;
   tab: PlanViewTab;
+  outline?: ReactNode;
   hasPrev: boolean;
   diffStatsTotal: { added: number; removed: number };
   hasDiffHunks: boolean;
@@ -135,7 +144,7 @@ export function PlanReviewHeader({
 
   return (
     <>
-      <header className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border-subtle px-3 py-1">
         <div className="flex shrink-0 items-center gap-0.5">
           <TabButton active={tab === "plan"} onClick={() => onSelectTab("plan")}>
             {t("pr.tab_plan")}
@@ -219,6 +228,7 @@ export function PlanReviewHeader({
             </IconButton>
           )}
 
+          {outline}
           <IconButton
             size="xs"
             label={copiedMd ? t("pr.copied") : t("pr.copy_md")}
@@ -263,6 +273,8 @@ export function PlanReviewHeader({
 export function PlanReviewFooter({
   plan,
   annotatable,
+  risk,
+  riskLoading,
   drafts,
   submittedCount,
   pendingCount,
@@ -291,6 +303,8 @@ export function PlanReviewFooter({
 }: {
   plan: PlanInfo;
   annotatable: boolean;
+  risk?: PlanReview;
+  riskLoading?: boolean;
   drafts: PlanAnnotation[];
   submittedCount: number;
   pendingCount: number;
@@ -314,7 +328,12 @@ export function PlanReviewFooter({
   onChangeOverallNote: (note: string) => void;
   onToggleOverallOpen: (open: boolean) => void;
   onSubmitRevision: () => void;
-  onAction: (action: PlanAction, engine?: SessionEngine, model?: string) => void;
+  onAction: (
+    action: PlanAction,
+    engine?: SessionEngine,
+    model?: string,
+    acceptRisk?: PlanReviewAction,
+  ) => void;
   onToggleSubmitted: () => void;
 }) {
   const t = useT();
@@ -470,10 +489,16 @@ export function PlanReviewFooter({
           </Button>
 
           <PlanExecuteMenu
+            key={
+              risk?.action
+                ? risk.action.submission + risk.action.checkpoint + actionsDisabled
+                : plan.plan_id
+            }
+            risk={risk}
             sourceEngine={sourceEngine}
             sourceModel={sourceModel}
             busy={busy}
-            disabled={actionsDisabled}
+            disabled={actionsDisabled || !!riskLoading}
             disabledTitle={lockedReason}
             onExecute={onAction}
           />

@@ -105,6 +105,8 @@ impl PlanHarness {
         let session = connection
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: None,
                 model: None,
                 title: None,
@@ -317,13 +319,36 @@ async fn plan_command_does_not_send_prompt_when_mode_change_fails() {
 async fn plan_review_tab_preserves_focus_and_locks_submitted_actions() {
     let mut h = PlanHarness::new().await;
     h.write_and_review().await;
-    for key in ['r', 'f', '测', '试'] {
+    h.key(KeyCode::Char('r'));
+    h.key(KeyCode::Char('m'));
+    let Some(Modal::Model {
+        entries,
+        picker,
+        target,
+        level,
+        ..
+    }) = h.app.modal.as_mut()
+    else {
+        panic!("审查页 m 应打开模型选择器");
+    };
+    assert!(matches!(target, moc_tui::modal::ModelTarget::PlanReview));
+    picker.selected = entries
+        .iter()
+        .position(|e| e.selector == "test/executor")
+        .unwrap();
+    level.manual = Some("high".into());
+    h.key(KeyCode::Enter);
+    restore_parked_plan(&mut h.app);
+    assert_eq!(h.app.session.as_ref().unwrap().model, "test/planner:off");
+    for key in ['f', '测', '试'] {
         h.key(KeyCode::Char(key));
     }
     let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
         panic!("未打开计划")
     };
     assert_eq!(state.tab, moc_tui::modal::PlanTab::Review);
+    assert_eq!(state.review_model.as_deref(), Some("test/executor:high"));
+    assert_eq!(state.execution_model, None);
     assert_eq!(state.review_focus.as_deref(), Some("测试"));
     state.review_busy = true;
     assert!(!state.can_annotate());
@@ -331,6 +356,59 @@ async fn plan_review_tab_preserves_focus_and_locks_submitted_actions() {
     h.key(KeyCode::Char('r'));
     h.key(KeyCode::Enter);
     assert!(matches!(h.app.modal, Some(Modal::Plan { .. })));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn plan_review_needs_input_keeps_approval_separate_from_supplement() {
+    let mut h = PlanHarness::new().await;
+    h.write_and_review().await;
+    let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+        panic!("缺少审阅弹窗")
+    };
+    state.tab = moc_tui::modal::PlanTab::Review;
+    let token = moc_protocol::PlanReviewAction {
+        session_id: h.app.session.as_ref().unwrap().id.clone(),
+        plan_id: state.plan_id.clone(),
+        version: state.version,
+        review_id: "r".into(),
+        round: 3,
+        submission: "plan".into(),
+        checkpoint: "checkpoint".into(),
+    };
+    state.audits.push(serde_json::from_value(serde_json::json!({
+        "summary":{"plan_id":state.plan_id,"review_id":"r","model":"test","phase":"needs_input","round":3,"started_at_ms":0,"elapsed_ms":0,"tokens":0,"open":0,"resolved":10,"suggestions":0,"detail":"需用户材料"},
+        "action":token,"rounds":[]
+    })).unwrap());
+    h.key(KeyCode::Enter);
+    h.key(KeyCode::Char('证'));
+    let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(state.supplement.as_ref().unwrap().text, "证");
+    h.key(KeyCode::Esc);
+    h.key(KeyCode::Char('r'));
+    let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+        unreachable!()
+    };
+    state.focus = moc_tui::modal::PlanControl::Run;
+    h.key(KeyCode::Enter);
+    let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(state.risk_confirm.as_ref().unwrap().1, token);
+    assert!(!state.submitting);
+    let mut terminal = moc_tui::test_support::ratatui::Terminal::new(
+        moc_tui::test_support::ratatui::backend::TestBackend::new(48, 18),
+    )
+    .unwrap();
+    terminal
+        .draw(|f| moc_tui::render::draw(f, &mut h.app, &mut moc_tui::render::ScrollbackView::new()))
+        .unwrap();
+    h.key(KeyCode::Esc);
+    assert!(
+        matches!(&h.app.modal, Some(Modal::Plan{state}) if state.risk_confirm.is_none() && !state.submitting)
+    );
     h.close().await;
 }
 
@@ -924,6 +1002,8 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
         .connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: Some("手动切换的会话".into()),
@@ -1035,6 +1115,8 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
         .connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

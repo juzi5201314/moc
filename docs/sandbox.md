@@ -10,20 +10,29 @@
 
 > **默认风险提示**
 >
-> - **新会话默认使用 `full` 模式**（不限制路径与网络，仅保留 Bash 危险命令检查）。处理陌生或不可信仓库前，建议用 `/permission` 切换到 `workspace` 或 `workspace-only`，或在配置中修改 `[sandbox].default_mode`。
+> - **新会话默认使用 `workspace` 模式**。在全局或项目配置中设置 `[sandbox].default_mode` 可更改默认值。当前环境不支持所选模式时，需手动选择可用模式。
 > - 你在输入框亲手敲入的 `!` / `!!` 命令始终以 `full` 权限运行，不受当前会话沙盒约束；下文仅针对模型发起的工具调用。
 
-## 三档模式对比
+## 模式对比
 
-在对话中输入 `/permission`（或通过输入区权限菜单）随时切换，或在设置页修改默认值：
+输入 `/permission` 或打开权限菜单。工作区只有一行，打开「限制外部读取」即为 `workspace-only`（配置和协议值 `workspace_only`）。TUI 用空格切换；设置页只保存一个 `default_mode`。选项取决于运行 moc 的主机和当前项目，只有 Linux 提供 `landlock` 和 `overlay_home`。跨平台打开旧配置或会话时，失效的模式仍保留，重新选择前不能执行任务。
 
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
-| `full`（默认） | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
-| `workspace` | 宿主机根目录只读；工作区、会话临时目录与授权目录可写；Linux 下 `$HOME` 为写时复制隔离层 | 由 `[sandbox].network` 控制 | 可读宿主机（除拒绝列表）；仅允许写入工作区与授权目录，越界弹窗确认 |
-| `workspace-only` | 仅挂载只读系统运行路径、工作区、会话临时目录与空白 `$HOME`；宿主机真实 `$HOME` 不可见 | 由 `[sandbox].network` 控制 | 仅允许读写工作区与授权目录；访问宿主机 `$HOME` 或其他目录弹窗确认 |
+| `full` | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
+| `workspace`（默认） | 工作区、已共享的临时目录和开发缓存可写；外部文件通常只读，卷和工具链限制见下文 | 由 `[sandbox].network` 控制 | 共享同一宿主写入范围，遵守拒绝列表 |
+| `workspace-only` | 工作区和宿主临时目录可写；合成 HOME 与会话私有缓存；系统运行文件和已识别工具只读 | 由 `[sandbox].network` 控制 | 仅开放这些宿主路径和显式授权，不把合成 HOME 当成宿主授权 |
+| `landlock`（Linux） | 默认写入范围与普通工作区一致，宿主文件可读，无挂载隔离 | 与宿主机相同 | 按普通工作区规则审批 |
 
-`workspace-only` 仅保留三类必要例外：只读系统运行路径（如 Linux `/usr`、`/bin`、`/lib*`、`/etc` 等；macOS `/System`、`/Library`、`/usr` 等）、独立会话临时目录（会话结束后清理），以及配置或本会话显式放行的路径。
+**严格模式默认也共享宿主临时目录**（Unix 的 `/tmp` 和有效的 `$TMPDIR`，Windows 用户目录内经核实的临时目录）。这些文件可跨会话读写，不会随会话清理。普通工作区和 Landlock 还允许包脚本修改后续任务会用到的缓存。工作区包含 `.git`，不会因位于临时目录而收紧。可分别关闭下面两个共享选项。
+
+### 何时选择 Landlock
+
+开发任务优先用工作区。在 Linux 上需要保留宿主环境或容器不能创建用户命名空间时，可显式选 `/permission landlock`。此模式独立探测，要求 Linux Landlock ABI ≥ 3；`network = false`、非空 `deny_read_paths` 或 `deny_write_paths` 均与此模式冲突，包括尚不存在的拒绝路径。
+
+**轻量写保护不适合运行不可信代码。** 从严格工作区切到 Landlock 后，宿主文件和真实 HOME 重新可读。没有私有挂载、PID 或网络命名空间，不能阻止所有元数据更改（如 `chmod`）、隔绝 Docker 等宿主服务，或收回已经打开的描述符。关闭临时共享时，Landlock 把 `TMPDIR` 指向私有目录，不替换 `/tmp`。它没有 HOME 写时复制。
+
+`/doctor` 显示平台探测结果，权限菜单再按当前项目配置筛选。已选模式不能执行时会阻止启动，不自动改用其他模式。可查看历史、调整配置或手动切换。外部编辑配置后若提示策略已变，请在设置页重新保存或重启；旧版 Web 页面请刷新后再建会话。
 
 ## Full access 与 YOLO 模式
 
@@ -31,21 +40,30 @@
 
 - **高危副作用**：开启 YOLO 后，模型直接在宿主机运行命令，**跳过语法陷阱检查、危险删除确认与 `deny_patterns` 规则，也不弹执行权限确认**，误删文件或误执行破坏命令会直接生效。
 - **不变项**：YOLO 不改变 `/autonomy`（提问与计划审阅照常确认），也不跳过内置工具优先规则与 CPU/内存资源上限。
-- **持久化边界**：WebUI 将其记作新草稿默认权限；TUI 单独记住开关并仅在新会话默认 `full` 时生效。配置文件的 `sandbox.default_mode` 与命令的 `sandbox_permissions` 均不接受 `yolo`。
+- **独立计划审查**：新审查者和仲裁者单独使用 Full（非 YOLO），不继承主会话的工作区和网络限制。前台 Bash 受危险命令护栏约束；已启用的 Fetch 和 MCP 可访问网络，MCP 服务也可能修改本机或远端数据。终端和 WebUI 只能观察它们，不能代为批准危险命令。详见[计划审查](plan-review.md)。
+- **持久化边界**：WebUI 的 YOLO 开关只对当前会话生效。TUI 单独记住开关并仅在新会话默认 `full` 时生效。配置文件的 `sandbox.default_mode` 与命令的 `sandbox_permissions` 均不接受 `yolo`。
 
 ## 任务执行中切换权限
 
 运行中随时可在根会话切换 `/permission`，普通子代理、Fusion 搭档与蜂群成员自动同步：
 
 - **对已启动进程无效**：切换前已经启动的前台命令、后台任务与常驻服务会**保持原权限运行直到退出或被手动停止**（例如从 `full` 切到 `workspace` 不会收紧已运行的后台进程）。
-- **排队命令重检**：收紧权限时排队中的命令重新检查；放宽权限时已排队命令不自动提权。
+- **排队命令重检**：收紧权限时重新检查；放宽时不自动提权。工作区与 Landlock 保护的对象不同，互切会取消尚未启动的调用。
 - **临时授权清空**：切换模式或执行 `/permission clear` 会撤销整棵代理树的本会话临时授权与待审确认，写入配置文件的永久规则不受影响。
 
 ## Bash 护栏与确认时机
 
+**「允许在 full 模式下运行命令」表示模型请求扩大执行权限，不代表命令位于仓库外。** 弹窗中的理由由模型提供。`SIGKILL`、退出码 137 或超时本身不能证明文件访问被拒；切换到 `full` 也不会解除 Bash 资源上限。
+
+如果仅需要一个已有目录，模型可以指定 `additional_directory: { "path": "../sdk", "access": "read" }` 并提供 `justification`，路径相对命令的实际 `cwd` 解析。`write` 包含读取；不能同时申请 `sandbox_permissions`。审批显示规范路径和模型理由；能核实上次同一命令及输入时，还会列出退出状态和已识别的拒绝短语。不会根据输出自动授权或重试。
+
+- 本次、会话级的 Shell 目录授权与文件工具分开。
+- 永久授权可选项目或全局，Shell 和文件工具共用。读写写入 `allowed_dirs`，普通子项删除免确认；只读记录保存在 `allowed_read_dirs`，目录缺失或身份变更时停用，不阻止启动。可在设置页移除。
+- `on_denied = "deny"` 禁止申请。`allow_unsandboxed = false` 只禁用 Full，不阻止在当前沙盒内申请目录。
+
 **删除工作区内的 `dist`、`build/cache` 等严格子目录默认免确认**；护栏按该命令实际申请的权限生效，`/autonomy` 不放宽检查。
 
-- **在 `workspace` / `workspace-only` 下**：读写边界由 OS 强制隔离，护栏不推断普通删除路径，但默认对**直接清空工作区根目录**（如在根目录执行 `rm -rf ./*`）要求确认，并保留关机、磁盘破坏、批量发信号等命令规则。如需保护 `.git` 等子目录，请配置 `deny_write_paths`。
+- **受限模式**：由操作系统限制写入。直接清空工作区、共享根（如 `rm -rf /tmp/*`）或系统关键目录仍须确认。护栏保留关机、磁盘破坏、批量发信号等命令规则。如需保护 `.git` 等子目录，请配置 `deny_write_paths`。
 - **在 `full` 或临时申请 `full` 下**：执行完整检查：
   - **语法陷阱直接报错**（`E_BASH_GUARD`）：如 `rm -rf "$target/"` 空变量拼根、PowerShell 双引号转义提前闭合。
   - **按目标确认删除**：工作区、`allowed_dirs` 与已授权范围的严格子项免确认；删除工作区根、未授权目标或无法确定的目标要求确认；根目录、盘符根、家目录与顶层系统目录不可按会话放行。
@@ -58,11 +76,14 @@
 
 ```toml
 [sandbox]
-default_mode = "full"          # full | workspace | workspace_only
+default_mode = "workspace"     # full | workspace | workspace_only | landlock
 network = true                 # 仅约束沙盒内 Shell 命令
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
-overlay_home = true            # Linux：是否为 $HOME 启用写时复制隔离层
+share_host_tmp = true          # 三种受限模式共享 /tmp 和有效的宿主 TMPDIR
+share_tool_paths = true        # 常用开发数据；严格模式只读工具入口及运行文件
+overlay_home = false           # Linux 普通工作区可选写时复制，共享目录仍直接写回
+allowed_read_dirs = []         # 永久只读批准，由审批界面写入目录身份
 allowed_dirs = []              # 视同工作目录默认允许的目录（支持 ~ 与 re: 正则）
 allowed_commands = []          # 默认免确认放行的单段命令前缀或 re: 正则
 extra_read_paths = []          # 额外只读路径（加载时必须已存在）
@@ -76,14 +97,35 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 - **`allowed_dirs`**：同时作用于内置文件工具、OS 沙盒挂载（静态已存在目录）与安全护栏（删除严格子项免确认）；禁止添加 `/`、盘符根、`~` 或顶层系统目录。`re:` 正则仅用于文件工具与护栏，不映射为 OS 挂载点。
 - **`allowed_commands`**：按 `argv` 逐项匹配或用 `re:` 匹配单段简单命令，不接受裸删除或毁灭性动词，也不能绕过 `full` 的语法报错与高危目标确认。
 - **优先级与正则辅助**：`deny_*` 优先级高于全部允许规则，不能直接屏蔽整个工作区但可屏蔽其子路径；`extra_write_paths` 自动含读权限。WebUI `Settings → Sandbox` 与 TUI `/config → Sandbox` 均内置正则语法校验与实时试测。
-- **审批弹窗快捷授权**：命令或路径越界时可选择「允许一次」「本会话临时允许（支持按参数前缀放宽）」「写入项目或全局配置永久允许」或「拒绝」。临时授权仅存内存，普通子代理与蜂群成员各自管理，Fusion 搭档与主代理共享；临时升级到 `full` 不会开启 YOLO。
+- **审批范围**：路径授权与普通工作区申请 Full 可按提示永久放行。严格工作区申请普通工作区、Landlock 申请 Full 只能批准一次或本会话的指定目标。仅确认危险命令不会写入永久提权规则；旧的 `allowed_commands` 不授权 Landlock 直接升级 Full。模型不能申请切到 Landlock 或 YOLO。
+- **拒绝路径**：拒读同时拒写，拒写不会额外授予读取权限。无法安全限制尚未创建的路径、遇到无法核实的别名或规则冲突时，moc 阻止启动，不会创建宿主占位文件或扩大拒绝范围。
 
 ## 平台差异、缓存与已知限制
 
-- **Linux**：基于 `bwrap`（bubblewrap）隔离。`workspace` 模式下 `$HOME` 默认挂载为写时复制层（`overlay_home = true`），包管理器缓存可正常写入但不污染宿主机——**副作用是会话结束后写入 `$HOME` 隔离层的缓存或文件会丢弃**。关闭 `overlay_home` 后 `$HOME` 变为只读。
-- **macOS**：基于 `/usr/bin/sandbox-exec`。无 overlayfs，`workspace` 下真实 `$HOME` 只读（需持久化写入包缓存可加 `extra_write_paths` 或切 `full`）；`workspace-only` 下宿主机文件内容不可读，但部分目录名仍可能可见。
-- **原生 Windows**：**暂不提供操作系统级沙盒**（可在 `full` 下使用 Bash 护栏或切换 YOLO）；WSL2 自动使用 Linux 沙盒。
-- **不静默降级**：沙盒程序或临时目录不可用时直接报错，绝不悄悄回退到无沙盒执行。
-- **不受沙盒约束的范围**：MCP 服务器、`web_fetch`、PTC 运行环境、配置/技能索引以及手动 `!`/`!!` 命令均运行在主进程中，不受 OS 沙盒约束；`network = false` 仅断沙盒内 Shell 网络。
-- **工具链与 Socket 注意**：`workspace` 下宿主机 Unix Socket（如 Docker、SSH Agent）仍可读，强隔离请用 `workspace-only`；但在 `workspace-only` 下，装在真实 `$HOME` 中的 `rustup`、`nvm` 等工具链默认不可见（需改用 `workspace`，或将其加入 `extra_read_paths` 并配置环境变量），且 Shell 无法直接访问 `artifact://` 与 `local://`，须经 `read` 工具读取。
-- **未实现项**：暂不支持域名级网络白名单、Landlock、Windows ACL 与自动凭证遮罩。
+- **临时文件和锁**：`TMPDIR`、`TMP`、`TEMP` 使用同一个有效临时目录。合成 HOME、会话运行数据与 overlay 工作层单独保存并按生命周期清理。pnpm 12 共享仓库必须共用全局和单库两把锁：锁位于有效 `XDG_RUNTIME_DIR` 下的 `pnpm-store-operation-locks-<uid>`，否则固定在 `/tmp` 下，和 `$TMPDIR` 无关。关闭临时共享后只为共享仓库开放这个锁目录。不能共用锁时，仓库和锁都改用私有目录。
+- **开发工具**：按宿主配置和已安装工具选取 pnpm、npm、Yarn、Bun、Corepack、Cargo、rustup、pip、uv、Go、Maven 和 Gradle 的缓存、依赖及工具链目录。Cargo 已有缓存复用 registry、git 和锁；冷启动用单独的持久数据目录，不开放整个 `~/.cargo`。不按命令名放行，不授写用户级工具入口或凭据。
+- **Linux**：工作区隔离挂载与进程，在支持时为严格工作区叠加写保护。禁网使用独立网络命名空间。普通联网工作区与独立 Landlock 保留 SSH Agent、Docker 等连接。独立 Landlock 不整体开放宿主伪终端，内部再建 PTY 可能受限。
+- **macOS**：按实际路径限制读写，无私有挂载或 HOME 写时复制，严格模式下仍可能看见部分目录名。停止任务时清理进程组和已确认身份的离组后代。若短时间内连续派生两次、在观察前就脱离亲缘链，系统无法保证找到全部后代。
+- **原生 Windows**：普通工作区默认只读当前用户可访问的本地固定卷内容；网络盘、可移动盘需要显式授权。开发工具入口只读，只共享已识别的数据目录。严格模式使用私有用户配置和缓存。Shell 须能解析到确定的 `.exe` 文件，不支持脚本入口。系统必须能强制拒绝未授权路径，包括启动后新建的子项。旧系统不一定提供工作区；Windows 版不会改用 WSL 或 Full。在 WSL2 中运行 Linux 版时遵循 Linux 规则。
+- **终端与网络**：普通和严格模式分别验证联网、禁网和伪终端。若只有伪终端不可用，请使用非交互命令。启动放行后若失去确认，命令可能已执行；先核实结果，不要自动重试。
+- **内置 QuickJS Worker**：`execute` 和 `browser_run` 的内置进程独立于会话权限，不继承工作区授权。Linux 按系统能力限制网络等操作。macOS 和 Windows 单独验证文件、禁网和子进程限制；只有确认系统缺少隔离机制时才保留原有 QuickJS 限制，并在 `/doctor` 提示。已有机制但校验失败会阻止调用。此兼容方式不适用于工作区命令，自定义 Worker 也不使用内置隔离。
+- **范围**：工具调用仍由宿主授权和转发。会话的 Shell 沙盒不约束 MCP、浏览器、`web_fetch`、凭据命令、技能索引或手动 `!` / `!!` 命令。权限查询本身不执行凭据命令，但初始化、切换目录和重连时的 MCP 预热或列表查询可能独立执行。
+
+## 原生验证
+
+在仓库根目录构建精简 CLI，用同一个可执行文件验证真实启动、文件访问、回环网络、终端及内置 Worker。macOS 还验证离组后代清理。
+
+```sh
+# macOS
+cargo build --locked -p moc-cli --no-default-features
+MOC_TEST_LAUNCHER="$PWD/target/debug/moc" cargo test --locked -p moc-core --lib -- native_ sandbox::options:: sandbox::macos::profile:: --nocapture --test-threads=1
+```
+
+```powershell
+# Windows 11，建议使用已更新的 24H2 或 25H2
+cargo build --locked -p moc-cli --no-default-features
+$env:MOC_TEST_LAUNCHER = (Resolve-Path target/debug/moc.exe).Path
+cargo test --locked -p moc-core --lib -- native_ sandbox::options:: --nocapture --test-threads=1
+```
+
+Windows 以系统实际能力为准。`MOC_NATIVE_UNSUPPORTED` 只表示验证了不支持时的行为，不代表已验证隔离。支持的主机须通过真实对照并输出 `MOC_NATIVE_ENFORCED`，测试失败不能当作缺少能力。

@@ -17,6 +17,7 @@ import { type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "@/components/sidebar/session-paging";
+import { SessionTime } from "@/components/sidebar/session-time";
 import { ConnectionBadge } from "@/components/sidebar/workspace-sidebar";
 import {
   DropdownMenu,
@@ -25,7 +26,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
 import { cn } from "@/lib/utils";
@@ -323,9 +323,14 @@ function PlaygroundSessionRow({
       <span className="pointer-events-none flex min-w-0 flex-1 flex-col leading-tight">
         <span className="truncate text-sidebar-foreground">{session.title}</span>
         <span className="mt-0.5 truncate text-xs tabular-nums text-text-tertiary">
-          {running
-            ? t("ip.generating")
-            : `${relativeTime(session.updated_at_ms)}${session.image_count > 0 ? ` · ${session.image_count}` : ""}`}
+          {running ? (
+            t("ip.generating")
+          ) : (
+            <>
+              <SessionTime atMs={session.updated_at_ms} />
+              {session.image_count > 0 && ` · ${session.image_count}`}
+            </>
+          )}
         </span>
       </span>
       <div className="pointer-events-none relative shrink-0 opacity-0 transition-opacity group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-has-[[data-state=open]]/session:pointer-events-auto group-has-[[data-state=open]]/session:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 max-md:pointer-events-auto max-md:opacity-100">

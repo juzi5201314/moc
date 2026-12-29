@@ -2,7 +2,16 @@
 // 会话空间顶层展示面向用户的 Plans/Artifacts/Widgets/Sketches/Images/Skills，内部运行空间默认收于 Internal 分组。
 
 import { ChevronRightIcon, CodeXmlIcon, ListChecksIcon, PencilIcon } from "lucide-react";
-import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -40,6 +49,7 @@ import {
   parentPath,
   refreshExpanded,
   renameFile,
+  selectTreeNode,
   startNaming,
   type TreeNode,
   toggleDir,
@@ -83,21 +93,21 @@ function Row({
   depth,
   changed,
   sessionRoot,
+  open,
   selected,
+  ref,
   children,
 }: {
   node: TreeNode;
   depth: number;
   changed: boolean;
+  open: boolean;
   selected: boolean;
+  ref?: React.Ref<HTMLDivElement>;
   sessionRoot: boolean;
   children?: React.ReactNode;
 }) {
   const t = useT();
-  const files = useFiles((state) => state.bySession[sessionKey]);
-  const open = Boolean(files?.expanded[node.key]);
-  const naming = files?.naming;
-  const isRenaming = naming?.kind === "rename" && naming.fromKey === node.key;
   const isDir = node.kind === "dir";
   const isNsRoot = sessionRoot && depth === 0;
   const isInternalNs = isNsRoot && INTERNAL_NS.has(node.key);
@@ -118,6 +128,8 @@ function Row({
     // biome-ignore lint/a11y/useFocusableInteractive: 键盘导航在树容器上集中处理，行不单独聚焦
     <div
       role="treeitem"
+      ref={ref}
+      aria-selected={selected}
       aria-expanded={isDir ? open : undefined}
       className={cn(
         "group/row mx-2 flex h-7 cursor-default items-center gap-2 rounded-md pr-2.5 text-ui text-foreground/85 transition-colors hover:bg-surface-hover hover:text-foreground",
@@ -146,9 +158,7 @@ function Row({
         ) : (
           <FileTypeIcon name={node.name} />
         ))}
-      {isRenaming ? (
-        <NamingInput initial={node.name} nodeKey={node.key} />
-      ) : (
+      {children ?? (
         <span
           className="min-w-0 flex-1 truncate"
           title={isNsRoot ? node.key : artifactKind ? label : undefined}
@@ -165,17 +175,21 @@ function Row({
         </span>
       )}
       {changed && <span className="size-1.5 shrink-0 rounded-full bg-brand" />}
-      {children}
     </div>
   );
 }
 
-let sessionKey = "";
-
 /** inline 命名输入：Enter 提交，Esc 取消。 */
-function NamingInput({ initial, nodeKey }: { initial: string; nodeKey: string }) {
+function NamingInput({
+  initial,
+  sessionId,
+  fileRoot,
+}: {
+  initial: string;
+  sessionId: string;
+  fileRoot: FileRoot;
+}) {
   const ref = useRef<HTMLInputElement>(null);
-  const naming = useFiles((state) => state.bySession[sessionKey]?.naming);
   useEffect(() => {
     ref.current?.focus();
     ref.current?.select();
@@ -184,24 +198,23 @@ function NamingInput({ initial, nodeKey }: { initial: string; nodeKey: string })
     <input
       ref={ref}
       defaultValue={initial}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
-        if (event.key === "Enter")
-          void commitNaming(sessionKey, rootFor(sessionKey), event.currentTarget.value);
-        if (event.key === "Escape") cancelNaming(sessionKey);
         event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commitNaming(sessionId, fileRoot, event.currentTarget.value);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancelNaming(sessionId);
+        }
       }}
-      onBlur={(event) => {
-        if (naming) void commitNaming(sessionKey, rootFor(sessionKey), event.currentTarget.value);
-      }}
+      onBlur={(event) => void commitNaming(sessionId, fileRoot, event.currentTarget.value)}
       className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none"
-      data-parent={nodeKey}
     />
   );
-}
-
-const roots: Record<string, FileRoot> = {};
-function rootFor(sessionId: string): FileRoot {
-  return roots[sessionId] ?? { kind: "workspace", cwd: "" };
 }
 
 export function FileTree({
@@ -214,7 +227,6 @@ export function FileTree({
   /** 选中打开文件后的回调（窄面板浮层 Explorer 自动收起）。 */
   onSelectFile?: () => void;
 }) {
-  sessionKey = sessionId;
   const t = useT();
   const files = useFiles((state) => state.bySession[sessionId]);
   const root = files?.root ?? "workspace";
@@ -232,7 +244,6 @@ export function FileTree({
         : { kind: "session", sessionId },
     [root, workspaceCwd, sessionId],
   );
-  roots[sessionId] = fileRoot;
 
   const showHidden = useLayout((state) => root === "workspace" && state.filesShowHidden);
   // 切根或切换隐藏文件设置后重新加载可见目录。
@@ -243,10 +254,33 @@ export function FileTree({
   }, [sessionId, fileRoot, showHidden]);
 
   const tree = files?.nodes[rootKey];
-  const [selected, setSelected] = useState<string | null>(null);
+  const selection = files?.treeSelection;
+  const selected = selection?.key;
+  const setSelected = (key: string) => selectTreeNode(sessionId, key);
   const [showInternal, setShowInternal] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const dragOver = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!selection?.reveal || root !== "session") return;
+    for (const ns of INTERNAL_NS) {
+      if (selection.key === ns || selection.key.startsWith(ns.endsWith("://") ? ns : `${ns}/`)) {
+        setShowInternal(true);
+        break;
+      }
+    }
+  }, [selection, root]);
+
+  // 目录按需加载，等目标行真正挂载后再滚动；只在外部定位时把焦点交给树。
+  const selectedRow = useCallback(
+    (row: HTMLDivElement | null) => {
+      if (!row || !selection) return;
+      if (selection.reveal) {
+        row.closest<HTMLElement>('[role="tree"]')?.focus({ preventScroll: true });
+        selectTreeNode(sessionId, selection.key);
+      } else {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    },
+    [sessionId, selection],
+  );
 
   const { primaryNodes, internalNodes } = useMemo(() => {
     const all = tree?.children ?? [];
@@ -354,22 +388,18 @@ export function FileTree({
       event.dataTransfer.types.includes("moc/tree-key")
     ) {
       event.preventDefault();
-      dragOver.current = node.key;
     }
   };
   const onDrop = (event: DragEvent, node: TreeNode) => {
     event.preventDefault();
+    event.stopPropagation();
+    if (root !== "workspace" || !workspaceRoot) return;
     const key = event.dataTransfer.getData("moc/tree-key");
-    if (key && node.kind === "dir" && root === "workspace") {
-      const name = key.split("/").pop() ?? "";
-      void commitMove(key, `${node.key}/${name}`);
+    if (key) {
+      if (node.kind === "dir") void commitMove(key, `${node.key}/${key.split("/").pop()}`);
       return;
     }
-    if (root !== "workspace" || !workspaceRoot) return;
-    void uploadDropped(
-      node.kind === "dir" ? node.key : parentPath(node.key),
-      event.dataTransfer.files,
-    );
+    if (event.dataTransfer.files.length) uploadDropped(dirFor(node), event.dataTransfer.files);
   };
 
   const commitMove = async (from: string, to: string) => {
@@ -495,6 +525,7 @@ export function FileTree({
   const renderRows = (nodes: TreeNode[] | undefined, depth: number) =>
     (nodes ?? []).map((node) => {
       const open = Boolean(files?.expanded[node.key]);
+      const renaming = files?.naming?.kind === "rename" && files.naming.fromKey === node.key;
       const namingHere =
         files?.naming && files.naming.kind !== "rename" && files.naming.parentKey === node.key;
       return (
@@ -517,7 +548,7 @@ export function FileTree({
                     onSelectFile?.();
                   }
                 }}
-                draggable={root === "workspace"}
+                draggable={root === "workspace" && !renaming}
                 onDragStart={(event) => event.dataTransfer.setData("moc/tree-key", node.key)}
                 onDragOver={(event) => onDragOver(event, node)}
                 onDrop={(event) => onDrop(event, node)}
@@ -528,7 +559,13 @@ export function FileTree({
                   depth={depth}
                   changed={changed.has(node.key)}
                   sessionRoot={root === "session"}
-                />
+                  open={open}
+                  ref={selected === node.key ? selectedRow : undefined}
+                >
+                  {renaming ? (
+                    <NamingInput initial={node.name} sessionId={sessionId} fileRoot={fileRoot} />
+                  ) : null}
+                </Row>
               </div>
             </ContextMenuTrigger>
             {menuFor(node)}
@@ -539,7 +576,7 @@ export function FileTree({
               style={{ paddingLeft: 8 + (depth + 1) * 12 }}
             >
               <span className="w-3.5 shrink-0" />
-              <NamingInput initial="" nodeKey={node.key} />
+              <NamingInput initial="" sessionId={sessionId} fileRoot={fileRoot} />
             </div>
           )}
           {open && node.kind === "dir" && (
@@ -556,7 +593,6 @@ export function FileTree({
 
   return (
     <div
-      ref={containerRef}
       role="tree"
       tabIndex={0}
       onKeyDown={onKeyDown}
@@ -564,9 +600,11 @@ export function FileTree({
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
       }}
       onDrop={(event) => {
-        if (root === "workspace" && workspaceRoot) {
+        if (root === "workspace" && workspaceRoot && event.dataTransfer.types.includes("Files")) {
           event.preventDefault();
-          void uploadDropped(workspaceCwd, event.dataTransfer.files);
+          event.stopPropagation();
+          if (!event.dataTransfer.types.includes("moc/tree-key"))
+            uploadDropped(workspaceCwd, event.dataTransfer.files);
         }
       }}
       className="min-h-full py-1 outline-none"
@@ -583,7 +621,7 @@ export function FileTree({
             files.naming.parentKey === rootKey && (
               <div className="flex h-7 items-center pr-2" style={{ paddingLeft: 8 }}>
                 <span className="w-3.5 shrink-0" />
-                <NamingInput initial="" nodeKey={rootKey} />
+                <NamingInput initial="" sessionId={sessionId} fileRoot={fileRoot} />
               </div>
             )}
           {renderRows(primaryNodes, 0)}

@@ -296,7 +296,12 @@ async fn model_uri_picker_inserts_selector_without_mutating_memory() {
     ));
 
     // 输入过滤关键词选中 test/b，展开思考等级下拉切到 off 后回车插回输入框。
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
@@ -377,7 +382,12 @@ async fn compact_model_completion_and_picker_insert_selector_without_mutating_me
     ));
 
     // 在模型选择器里搜索 test/b、切思考等级到 off 后回车：插回纯 selector（无 model:// 前缀），不改记忆。
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
@@ -385,7 +395,10 @@ async fn compact_model_completion_and_picker_insert_selector_without_mutating_me
 
     assert!(app.modal.is_none());
     assert_eq!(app.prompt.text, "/compact test/b:off");
-    assert!(app.completion.is_none(), "完整 selector 落定后不残留补全菜单");
+    assert!(
+        app.completion.is_none(),
+        "完整 selector 落定后不残留补全菜单"
+    );
     assert_eq!(app.model_levels, before_levels);
     assert_eq!(
         app.session.as_ref().map(|s| s.model.clone()),

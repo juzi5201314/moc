@@ -112,6 +112,10 @@ impl SessionFile {
     /// 会让下一次追加粘到残尾，产生无法解析的中间行。压缩会话的每条记录是一个独立帧，
     /// 帧边界就是回滚边界。
     pub async fn append(&self, entry: &Entry, header: Option<&Entry>) -> Result<(), CoreError> {
+        self.append_with_sync(entry, header, false).await
+    }
+
+    pub(in crate::session) async fn append_with_sync(&self, entry: &Entry, header: Option<&Entry>, durable: bool) -> Result<(), CoreError> {
         let mut line = entry.to_json_vec().map_err(|error| {
             CoreError::Session(t!("core.err.transcript_serialize", error = error).into_owned())
         })?;
@@ -158,6 +162,9 @@ impl SessionFile {
         if let Err(error) = async {
             handle.write_all(&payload).await?;
             handle.flush().await?;
+            if durable {
+                handle.sync_data().await?;
+            }
             Ok::<(), std::io::Error>(())
         }
         .await

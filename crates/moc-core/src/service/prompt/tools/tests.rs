@@ -325,6 +325,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         sandbox_grants: runtime.sandbox_grants(&epoch),
         permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
+        approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     };
     let calls = vec![

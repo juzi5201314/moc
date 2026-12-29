@@ -9,8 +9,6 @@ use moc_i18n::t;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
-use crate::origin_allowed;
-
 /// 上传请求的 body 上限；超出即拒绝并清掉半成品文件。
 const UPLOAD_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -84,20 +82,7 @@ pub struct WriteQuery {
 }
 
 /// `PUT /fs/raw`：请求体流式写入文件；已存在且未带 `overwrite=1` 报 409。
-///
-/// 即使启用了访问令牌，浏览器写请求也必须来自本机。
-pub async fn write(
-    Query(query): Query<WriteQuery>,
-    headers: HeaderMap,
-    request: Request,
-) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied").into_owned(),
-        )
-            .into_response();
-    }
+pub async fn write(Query(query): Query<WriteQuery>, request: Request) -> Response {
     let path = match expand(&query.path) {
         Ok(path) => path,
         Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
@@ -141,7 +126,8 @@ async fn upload_to(
         )
             .into_response();
     };
-    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent)).await;
+    let staged =
+        moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent)).await;
     let temporary = match staged {
         Ok(Ok(file)) => file,
         Ok(Err(error)) => {
@@ -316,7 +302,6 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
                 overwrite: overwrite.then_some(1),
             }),
-            HeaderMap::new(),
             Request::new(body),
         )
         .await

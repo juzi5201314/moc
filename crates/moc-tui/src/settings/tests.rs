@@ -242,8 +242,8 @@ fn thinking_levels_checklist_orders_and_adds_custom_levels() {
     };
     assert_eq!(value, Some(json!(["low", "high", "ultra-2"])));
 
-    // 自定义等级按 core 规则校验：大写与 off 都拒绝。
-    for bad in ["Ultra", "off"] {
+    // 自定义等级按 core 规则校验。
+    for bad in ["Ultra", "persistent"] {
         let mut editor = Editor::List(list_editor(&field, Value::Null));
         press(&mut editor, &[KeyCode::Char('a')]);
         press(&mut editor, &typed(bad));
@@ -253,9 +253,16 @@ fn thinking_levels_checklist_orders_and_adds_custom_levels() {
         );
     }
 
-    // 未配置时默认全选内置的 5 个等级；全部取消即删除该项，回到默认集合。
+    // 仅保留 off 也是有效配置。全部取消时恢复内置集合。
     let mut editor = Editor::List(list_editor(&field, Value::Null));
     for _ in 0..5 {
+        press(&mut editor, &[KeyCode::Char(' '), KeyCode::Down]);
+    }
+    assert!(
+        matches!(press(&mut editor, &[KeyCode::Enter]), Outcome::Value(Some(value)) if value == json!(["off"]))
+    );
+    let mut editor = Editor::List(list_editor(&field, Value::Null));
+    for _ in 0..6 {
         press(&mut editor, &[KeyCode::Char(' '), KeyCode::Down]);
     }
     assert!(matches!(
@@ -593,7 +600,7 @@ fn list_summaries_show_defaults_and_choices() {
     let control = controls::control(&field);
     assert_eq!(
         controls::summary(&control, &Value::Null).as_deref(),
-        Some("Default (low, medium, high, xhigh, max)")
+        Some("Default (low, medium, high, xhigh, max, off)")
     );
     assert_eq!(
         controls::summary(&control, &json!(["low", "ultra-2"])).as_deref(),

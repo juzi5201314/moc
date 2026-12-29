@@ -425,6 +425,7 @@ pub struct SteerResult {
 #[serde(deny_unknown_fields)]
 pub struct SteerParams {
     pub session_id: String,
+    pub target_operation_id: String,
     pub input: Vec<InputPart>,
 }
 
@@ -447,6 +448,7 @@ impl ClientRequest for SessionSteer {}
 #[serde(deny_unknown_fields)]
 pub struct UnsteerParams {
     pub session_id: String,
+    pub target_operation_id: String,
     pub id: u64,
 }
 

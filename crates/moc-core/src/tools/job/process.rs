@@ -29,7 +29,11 @@ use tokio::sync::oneshot;
 impl JobManager {
     fn closing(&self, ctx: &ToolCtx) -> bool {
         self.shutting_down.load(Ordering::Acquire)
-            || ctx.core.hibernating_sessions.read().contains(&ctx.session_id)
+            || ctx
+                .core
+                .hibernating_sessions
+                .read()
+                .contains(&ctx.session_id)
     }
 
     /// 显式 `async=true` 预留名额：按 `overflow` 报错或等待。
@@ -126,6 +130,9 @@ impl JobManager {
             ));
         }
         let job = Job {
+            invocation: spec.invocation,
+            policy_version: ctx.launch_policy().map(|ticket| ticket.version()),
+            denial: None,
             id: spec.id.clone(),
             command: spec.command,
             description: spec.description,
@@ -304,6 +311,7 @@ impl JobManager {
             let mut diagnostics = String::new();
             if let Ok(exit) = &mut waited {
                 exit.killed = killed;
+                job.denial = exit.denial;
                 exit.append_diagnostics(&mut diagnostics);
             }
             let exit_code = match &waited {

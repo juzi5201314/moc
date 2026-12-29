@@ -103,10 +103,9 @@ pub(crate) fn handle_mouse_with_connection(
         {
             let pos: ratatui::layout::Position = position.into();
             match app.modal.as_mut() {
-                Some(
-                    Modal::Sessions { picker, .. }
-                    | Modal::Subagents { picker, .. },
-                ) => picker.pointer = Some(pos),
+                Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
+                    picker.pointer = Some(pos)
+                }
                 Some(Modal::Jobs { pointer, .. }) => *pointer = Some(pos),
                 _ => {}
             }
@@ -138,10 +137,7 @@ pub(crate) fn handle_mouse_with_connection(
                 let delta: isize = if up { -3 } else { 3 };
                 // 列表/面板类模态：滚轮只滚 viewport，不移动选中项，也不滚背后的转写。
                 let scrolled = match app.modal.as_mut() {
-                    Some(
-                        Modal::Sessions { picker, .. }
-                        | Modal::Subagents { picker, .. },
-                    ) => {
+                    Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
                         picker.scroll.scroll_by(&mut picker.offset, delta);
                         true
                     }
@@ -247,7 +243,7 @@ pub(crate) fn handle_mouse_with_connection(
             return;
         }
         if app.modal.is_none() && app.permission_tag_area.contains(position.into()) {
-            app.open_permission_menu();
+            super::commands::refresh_permissions(app, connection, true);
             return;
         }
         // 图例仅提供排队和快捷键帮助，停止提示不响应点击。
@@ -263,7 +259,7 @@ pub(crate) fn handle_mouse_with_connection(
             leave_focus(app, connection);
             return;
         }
-        if let Some((id, _, cancel)) = app
+        if let Some((id, row, cancel)) = app
             .queue_hits
             .iter()
             .find(|(_, row, cancel)| {
@@ -273,6 +269,15 @@ pub(crate) fn handle_mouse_with_connection(
         {
             if cancel.contains(position.into()) {
                 crate::queue::remove(app, connection, id);
+            } else if row.width >= 20
+                && position.0 >= cancel.x.saturating_sub(9)
+                && app
+                    .session
+                    .as_ref()
+                    .and_then(|s| app.queue_views.get(&s.id))
+                    .is_some_and(|v| v.remote.contains_key(&id))
+            {
+                crate::queue::send_now(app, connection, id);
             } else {
                 crate::queue::edit(app, connection, id);
             }

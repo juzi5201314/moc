@@ -65,7 +65,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
     else {
         panic!("没有记忆时应打开模型选择器");
     };
-    // 选择器按模型列项，未记忆思考等级时使用该模型的最高等级。
+    // 未记忆思考等级时使用模型默认等级。
     picker.selected = entries
         .iter()
         .position(|entry| entry.selector == "p/m")
@@ -80,7 +80,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
             break info;
         }
     };
-    assert_eq!(info.model, "p/m:max");
+    assert_eq!(info.model, "p/m:low");
     assert!(info.plan_active);
     // 空会话不会持久化；先完成一轮真实 RPC 提示，再验证卸载后的冷恢复。
     connection
@@ -126,7 +126,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
         .as_ref()
         .unwrap_or_else(|| panic!("恢复会话失败：{:?}", restored.notice));
     assert_eq!(session.id, info.id);
-    assert_eq!(session.model, "p/m:max");
+    assert_eq!(session.model, "p/m:low");
     connection.shutdown().await;
     core.shutdown().await;
 }
@@ -448,6 +448,8 @@ async fn session_fusion_pair_applies_and_closes() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -565,6 +567,8 @@ async fn session_level_pick_applies_inline_and_stays_open() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -688,6 +692,8 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

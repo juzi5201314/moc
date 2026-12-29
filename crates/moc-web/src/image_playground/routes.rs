@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 use super::codec;
 use super::config::{
@@ -53,16 +53,6 @@ fn err_response(status: StatusCode, message: impl Into<String>) -> Response {
         }),
     )
         .into_response()
-}
-
-fn check_origin(headers: &HeaderMap) -> Result<(), Response> {
-    if !origin_allowed(headers) {
-        return Err(err_response(
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied"),
-        ));
-    }
-    Ok(())
 }
 
 // ---------- 模型列表 ----------
@@ -134,12 +124,8 @@ pub async fn get_config(State(state): State<AppState>) -> Response {
 
 pub async fn put_config(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(mut next): Json<PlaygroundConfig>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let home = state.core.config_home();
     let _guard = state.image_playground.write_lock.lock().await;
     match moc_shared::task::spawn_blocking(move || {
@@ -161,10 +147,7 @@ pub async fn put_config(
     }
 }
 
-pub async fn open_storage_dir(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn open_storage_dir(State(state): State<AppState>) -> Response {
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -188,7 +171,8 @@ pub async fn list_sessions(State(state): State<AppState>) -> Response {
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    match moc_shared::task::spawn_blocking(move || store::load_index(&dir).map(|i| i.summaries())).await
+    match moc_shared::task::spawn_blocking(move || store::load_index(&dir).map(|i| i.summaries()))
+        .await
     {
         Ok(Ok(sessions)) => Json(SessionsResponse { sessions }).into_response(),
         Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -211,12 +195,8 @@ pub struct SessionDetailResponse {
 
 pub async fn create_session(
     State(state): State<AppState>,
-    headers: HeaderMap,
     body: Option<Json<CreateSessionBody>>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let body = body.map(|b| b.0).unwrap_or_default();
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
@@ -318,12 +298,8 @@ pub struct PatchSessionBody {
 pub async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<PatchSessionBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -375,11 +351,7 @@ pub async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<DeleteSessionQuery>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     state.image_playground.cancel_session(&id);
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
@@ -445,12 +417,8 @@ enum TranscodeOutcome {
 pub async fn generate(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let upload_permit = match UPLOAD_READ_SEMAPHORE.acquire().await {
         Ok(permit) => permit,
         Err(_) => {
@@ -1082,11 +1050,7 @@ pub async fn generate(
 pub async fn cancel_generate(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     state.image_playground.cancel_session(&session_id);
     Json(serde_json::json!({ "ok": true })).into_response()
 }
@@ -1170,14 +1134,7 @@ pub async fn list_images(
 }
 
 /// 直接上传本地参考图到收藏夹（支持可选 `folder_id` 字段归入指定收藏文件夹）。
-pub async fn upload_favorites(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    mut multipart: Multipart,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn upload_favorites(State(state): State<AppState>, mut multipart: Multipart) -> Response {
     let upload_permit = match UPLOAD_READ_SEMAPHORE.acquire().await {
         Ok(permit) => permit,
         Err(_) => {
@@ -1327,12 +1284,8 @@ pub struct ToggleFavoriteBody {
 pub async fn toggle_favorite(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<ToggleFavoriteBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -1439,12 +1392,8 @@ pub struct FolderNameBody {
 
 pub async fn create_favorite_folder(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<FolderNameBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let name = body.name.trim().to_owned();
     if name.is_empty() {
         return err_response(
@@ -1481,12 +1430,8 @@ pub async fn create_favorite_folder(
 pub async fn rename_favorite_folder(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<FolderNameBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let name = body.name.trim().to_owned();
     if name.is_empty() {
         return err_response(
@@ -1522,11 +1467,7 @@ pub async fn rename_favorite_folder(
 pub async fn delete_favorite_folder(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -1564,12 +1505,8 @@ pub struct CreatePresetBody {
 
 pub async fn create_favorite_preset(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<CreatePresetBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let prompt = body.prompt.trim().to_owned();
     let title = body.title.trim().to_owned();
     if prompt.is_empty() && body.image_ids.is_empty() && body.source_uploads.is_empty() {
@@ -1710,12 +1647,8 @@ struct PatchPresetResponse {
 pub async fn patch_favorite_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<PatchPresetBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -1800,11 +1733,7 @@ pub async fn patch_favorite_preset(
 pub async fn delete_favorite_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -1838,14 +1767,7 @@ pub async fn delete_favorite_preset(
     }
 }
 
-pub async fn delete_image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn delete_image(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -1898,12 +1820,8 @@ pub struct ConvertImageResponse {
 pub async fn convert_image(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     Json(body): Json<ConvertImageBody>,
 ) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
     let (cfg, dir) = match load_cfg_and_dir(&state).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
@@ -2015,14 +1933,7 @@ pub async fn convert_image(
     }
 }
 
-pub async fn reveal_image(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_origin(&headers) {
-        return resp;
-    }
+pub async fn reveal_image(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let dir = match resolve_storage_dir(&state).await {
         Ok(dir) => dir,
         Err(resp) => return resp,
@@ -2233,6 +2144,10 @@ impl Drop for FlightGuard {
 }
 
 impl ImagePlaygroundService {
+    pub(crate) fn active_count(&self) -> usize {
+        self.flights.lock().expect("flights lock").len()
+    }
+
     pub(crate) fn register_flight(&self, session_id: &str) -> FlightGuard {
         let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();

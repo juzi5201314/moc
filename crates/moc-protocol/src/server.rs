@@ -447,6 +447,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
         | <SessionBash as Method>::NAME
         | <SessionBtw as Method>::NAME
         | <SessionCompact as Method>::NAME
+        | <crate::SessionShakeMedia as Method>::NAME
         | <SwarmStart as Method>::NAME
         | <SessionPlanApprove as Method>::NAME
         | <SessionPlanRevise as Method>::NAME
