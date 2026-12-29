@@ -111,6 +111,10 @@ mod sessions;
 pub use sessions::filtered_sessions;
 pub use sessions::fork_source_label;
 pub use sessions::short_session_id;
+mod worktrees;
+pub use worktrees::WorktreesModalState;
+pub use worktrees::dirty_file_count;
+pub use worktrees::format_worktree_bytes;
 
 /// 思考等级条的键盘状态；本次打开期间按 selector 保留手动选择。
 #[derive(Debug, Clone, Default)]
@@ -799,6 +803,8 @@ pub enum Modal {
     /// 进程资源监控（`/monitor`）：数据在渲染时从 `procstats` 环形缓冲现取，
     /// 模态本身无状态。
     Monitor,
+    /// 受管 Git Worktree 管理面板（`/worktree`）。
+    Worktrees { state: Box<WorktreesModalState> },
 }
 /// 回复通道的错误类型别名（协议层 RpcError 的重导出位置）。
 type RpcErrorOf = moc_protocol::RpcError;
@@ -874,6 +880,13 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
             Modal::Monitor => t!("tui.title.monitor").into_owned(),
+            Modal::Worktrees { state } => {
+                if state.all_repos {
+                    t!("tui.worktree.title_all").into_owned()
+                } else {
+                    t!("tui.worktree.title_repo").into_owned()
+                }
+            }
         }
     }
 
@@ -906,6 +919,7 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => 2,
             Modal::Swarm | Modal::Monitor => 0,
+            Modal::Worktrees { state } => state.entries.len(),
         }
     }
 
@@ -943,6 +957,13 @@ impl Modal {
                 *selected = selected
                     .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
                     .min(count.saturating_sub(1));
+            }
+            Modal::Worktrees { state } => {
+                state.selected = state
+                    .selected
+                    .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
+                    .min(count.saturating_sub(1));
+                state.scroll.reveal_selection = true;
             }
             Modal::Ask { .. }
             | Modal::Rewind { .. }
@@ -1010,6 +1031,11 @@ impl Modal {
             }
             Modal::ContextContent { state } => {
                 state.set_error(message.to_owned());
+                true
+            }
+            Modal::Worktrees { state } => {
+                state.loading = false;
+                state.error = Some(message.to_owned());
                 true
             }
             _ => {

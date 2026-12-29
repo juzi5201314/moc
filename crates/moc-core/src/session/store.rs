@@ -1441,6 +1441,8 @@ fn encode_path(path: &Path) -> String {
         match character {
             '/' | '\\' => encoded.push('-'),
             ':' => encoded.push_str("%3A"),
+            // canonicalize 产生的 Windows 扩展路径前缀含有不能写入目录名的问号。
+            '?' => encoded.push_str("%3F"),
             '%' => encoded.push_str("%25"),
             '-' => encoded.push_str("%2D"),
             character => encoded.push(character),

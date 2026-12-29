@@ -10474,6 +10474,11 @@
         "session_id": {
           "description": "目标会话。",
           "type": "string"
+        },
+        "worktree_action": {
+          "$ref": "#/$defs/WorktreeDeleteAction",
+          "default": "default",
+          "description": "目标会话关联受管工作树时的处置策略；缺省为 `Default`。"
         }
       },
       "required": [
@@ -10965,6 +10970,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionWorktreeMeta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "受管工作树元信息；普通目录会话为 `None`。"
         }
       },
       "required": [
@@ -11584,6 +11600,48 @@
             "string",
             "null"
           ]
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionNewWorktreeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "在新的受管 Git Worktree 中创建会话；`None` 表示直接使用 `cwd`。"
+        }
+      },
+      "type": "object"
+    },
+    "SessionNewWorktreeSpec": {
+      "additionalProperties": false,
+      "description": "`session/new` 时请求创建新受管工作树的参数。",
+      "properties": {
+        "base_branch": {
+          "description": "基线分支名（如 `main` 或 `origin/main`）；为空时取主仓库当前分支/HEAD。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "description": "可选新分支名；为空时按 `[worktree].branch_prefix` 自动生成。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "carry_dirty": {
+          "default": false,
+          "description": "当基线为主仓库当前分支且工作区脏时，复制未提交改动到新工作树（不清空主目录）。",
+          "type": "boolean"
+        },
+        "remote": {
+          "default": false,
+          "description": "`base_branch` 是否为远程跟踪分支。",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -14859,6 +14917,66 @@
           "type": "object"
         },
         {
+          "description": "工作树创建与依赖复原阶段进度。",
+          "properties": {
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "done": {
+              "default": false,
+              "type": "boolean"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "phase": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree_prepare_progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "phase"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "会话关联的工作树状态或目录发生变化（就绪、失败结算、回收、重建或切回主仓库）。",
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree_changed",
+              "type": "string"
+            },
+            "worktree": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionWorktreeMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "cwd"
+          ],
+          "type": "object"
+        },
+        {
           "description": "会话已被显式卸载或删除，旧订阅随之失效。",
           "properties": {
             "type": {
@@ -14981,6 +15099,87 @@
         "plan"
       ],
       "type": "string"
+    },
+    "SessionWorktreeMeta": {
+      "additionalProperties": false,
+      "description": "挂在 [`SessionInfo`] 上的受管工作树元信息。",
+      "properties": {
+        "base_branch": {
+          "description": "创建时选定的基线分支或远程引用（如 `main`、`origin/main`）。",
+          "type": "string"
+        },
+        "branch": {
+          "description": "当前关联的本地分支名（如 `moc/7f3a9c` 或自定义名）。",
+          "type": "string"
+        },
+        "id": {
+          "description": "受管 worktree 唯一标识（如 `wt_7f3a9c`）。",
+          "type": "string"
+        },
+        "managed": {
+          "default": false,
+          "description": "是否由 moc 创建并托管（仅 `true` 参与自动回收与删会话联动）。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "受管工作树目录路径。",
+          "type": "string"
+        },
+        "prepare_error": {
+          "description": "最近一次准备失败的摘要（仅 `PrepareFailed` 时存在）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo_root": {
+          "description": "主仓库工作树根路径（用于侧栏归组、配置继承与回退主目录）。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionWorktreeStatus",
+          "default": "active",
+          "description": "当前生命周期状态。"
+        }
+      },
+      "required": [
+        "id",
+        "repo_root",
+        "path",
+        "base_branch",
+        "branch"
+      ],
+      "type": "object"
+    },
+    "SessionWorktreeStatus": {
+      "description": "会话所关联受管工作树的生命周期状态。",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "工作树已就绪且可正常执行命令与编辑。",
+          "type": "string"
+        },
+        {
+          "const": "preparing",
+          "description": "正在创建工作树、复原依赖或执行初始化命令。",
+          "type": "string"
+        },
+        {
+          "const": "prepare_failed",
+          "description": "工作树已拉出但依赖复原或 setup 失败，等待用户选择忽略继续、重试或回滚删树。",
+          "type": "string"
+        },
+        {
+          "const": "cleaned",
+          "description": "工作树已回收释放磁盘空间，会话保留为只读历史（可一键重建或切回主仓库继续）。",
+          "type": "string"
+        },
+        {
+          "const": "detached_main",
+          "description": "已从回收态切换回主仓库目录继续。",
+          "type": "string"
+        }
+      ]
     },
     "SettingsDocument": {
       "properties": {
@@ -18132,6 +18331,588 @@
           "type": "object"
         }
       ]
+    },
+    "WorkspaceWorktreeCleanParams": {
+      "additionalProperties": false,
+      "properties": {
+        "delete_unmerged_branch": {
+          "default": false,
+          "description": "存在未合并提交时是否同时强制删除本地分支（`git branch -D`）。",
+          "type": "boolean"
+        },
+        "force": {
+          "default": false,
+          "description": "工作树存在未提交改动或未合并提交时是否强制移除。",
+          "type": "boolean"
+        },
+        "preserve_branch": {
+          "default": false,
+          "description": "仅在干净时释放目录，始终保留分支（包括未合并分支）。",
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeCleanResult": {
+      "additionalProperties": false,
+      "properties": {
+        "removed_branch": {
+          "type": "boolean"
+        },
+        "removed_dir": {
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo"
+        },
+        "shared_remaining": {
+          "default": 0,
+          "description": "若仍有其他 fork 会话引用同一工作树，返回剩余引用数且本次不删目录。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "removed_dir",
+        "removed_branch"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeGcParams": {
+      "additionalProperties": false,
+      "properties": {
+        "all_repos": {
+          "default": false,
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dry_run": {
+          "default": false,
+          "description": "为 `true` 时仅预览可回收列表与预计释放字节数，不修改磁盘。",
+          "type": "boolean"
+        },
+        "include_unexpired_clean": {
+          "default": false,
+          "description": "为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceWorktreeGcResult": {
+      "additionalProperties": false,
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "freed_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skipped_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dry_run",
+        "freed_bytes",
+        "skipped_count"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "all_repos": {
+          "default": false,
+          "description": "为 `true` 时返回全部仓库的受管工作树；为 `false` 时仅返回 `cwd` 所属仓库。",
+          "type": "boolean"
+        },
+        "cwd": {
+          "description": "目标工作目录（用于定位当前仓库与探测文件系统 CoW 能力）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceWorktreeListResult": {
+      "additionalProperties": false,
+      "properties": {
+        "cow_supported": {
+          "description": "当前工作目录所在文件系统是否支持 CoW Reflink（供设置面板展示）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fs_label": {
+          "description": "简短文件系统/能力标签（如 `APFS CoW`、`Btrfs/XFS CoW`、`Offline fallback`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "$ref": "#/$defs/WorktreeWarnings",
+          "default": {
+            "attention_count": 0,
+            "cleanable_bytes": 0,
+            "cleanable_count": 0,
+            "disk_exceeded": false,
+            "disk_limit_bytes": 0,
+            "last_gc_bytes": 0,
+            "last_gc_count": 0,
+            "last_gc_ms": 0,
+            "orphan_count": 0,
+            "repo_count": 0,
+            "repo_count_exceeded": false,
+            "repo_limit": 0,
+            "total_disk_bytes": 0
+          }
+        },
+        "worktrees": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorktreeEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceWorktreePrepareActionParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/WorktreePrepareDecision"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "action"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreePrepareActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "deleted": {
+          "default": false,
+          "description": "是否已回滚并删除该会话与工作树。",
+          "type": "boolean"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "非回滚删除时返回更新后的会话元信息。"
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceWorktreeRecreateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "switch_to_main": {
+          "default": false,
+          "description": "为 `true` 时直接切回主仓库目录继续；为 `false` 时基于原分支（或原基线）重建工作树。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeRecreateResult": {
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionInfo"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeRemoveParams": {
+      "additionalProperties": false,
+      "properties": {
+        "delete_unmerged_branch": {
+          "default": false,
+          "type": "boolean"
+        },
+        "force": {
+          "default": false,
+          "type": "boolean"
+        },
+        "keep": {
+          "description": "仅修改保留策略，不删除任何资源。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preserve_branch": {
+          "default": false,
+          "type": "boolean"
+        },
+        "repo_root": {
+          "type": "string"
+        },
+        "worktree_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo_root",
+        "worktree_id"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeRemoveResult": {
+      "additionalProperties": false,
+      "properties": {
+        "affected_sessions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed_branch": {
+          "type": "boolean"
+        },
+        "removed_dir": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed_dir",
+        "removed_branch"
+      ],
+      "type": "object"
+    },
+    "WorktreeDeleteAction": {
+      "description": "删除会话时对其受管工作树的处置策略。",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "默认策略：干净且已合并（或相对基线零提交）时自动删树与分支；脏或未合并时返回确认信息。",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "仅删除会话，保留工作树（无关联会话后转入孤儿清单高亮）。",
+          "type": "string"
+        },
+        {
+          "const": "force_remove",
+          "description": "强制移除工作树目录，但保留未合并的本地分支。",
+          "type": "string"
+        },
+        {
+          "const": "force_remove_with_branch",
+          "description": "强制移除工作树目录，同时强制删除未合并的本地分支。",
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeEntry": {
+      "additionalProperties": false,
+      "description": "全域管理面板中的一条受管工作树状态快照。",
+      "properties": {
+        "ahead": {
+          "description": "相对基线分支领先的提交数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "auto_clean_eligible": {
+          "description": "是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。",
+          "type": "boolean"
+        },
+        "auto_gc": {
+          "default": false,
+          "type": "boolean"
+        },
+        "base_branch": {
+          "type": "string"
+        },
+        "behind": {
+          "description": "相对基线分支落后的提交数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "can_release": {
+          "default": false,
+          "description": "工作区经核实干净，可在保留分支的条件下移除目录。",
+          "type": "boolean"
+        },
+        "cleanup_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disk_bytes": {
+          "description": "估算磁盘占用字节数（排除外部 symlink 目标）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exists": {
+          "description": "磁盘工作树目录是否仍存在。",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kept": {
+          "default": false,
+          "type": "boolean"
+        },
+        "last_active_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "locked": {
+          "description": "是否存在会话正持有写租约或运行任务。",
+          "type": "boolean"
+        },
+        "merged": {
+          "description": "相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。",
+          "type": "boolean"
+        },
+        "orphan": {
+          "description": "是否为孤儿工作树（没有任何活跃或历史会话引用）。",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "repo_root": {
+          "type": "string"
+        },
+        "sessions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorktreeSessionRef"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/GitWorktreeStatus",
+          "description": "工作树脏文件计数。"
+        }
+      },
+      "required": [
+        "id",
+        "repo_root",
+        "path",
+        "base_branch",
+        "branch",
+        "exists",
+        "orphan",
+        "locked",
+        "status",
+        "ahead",
+        "behind",
+        "merged",
+        "auto_clean_eligible",
+        "disk_bytes",
+        "created_at_ms",
+        "last_active_ms"
+      ],
+      "type": "object"
+    },
+    "WorktreePrepareDecision": {
+      "description": "依赖复原或 setup 失败后的用户处置决策。",
+      "oneOf": [
+        {
+          "const": "retry",
+          "description": "重新执行依赖复原与 setup 命令。",
+          "type": "string"
+        },
+        {
+          "const": "ignore_and_continue",
+          "description": "忽略失败并将工作树标记为 Active，继续对话。",
+          "type": "string"
+        },
+        {
+          "const": "rollback_delete",
+          "description": "回滚删除工作树与该会话。",
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeSessionRef": {
+      "additionalProperties": false,
+      "description": "关联到某个受管工作树的会话引用摘要。",
+      "properties": {
+        "locked": {
+          "default": false,
+          "type": "boolean"
+        },
+        "running": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "title",
+        "updated_at_ms"
+      ],
+      "type": "object"
+    },
+    "WorktreeWarnings": {
+      "additionalProperties": false,
+      "description": "受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。",
+      "properties": {
+        "attention_count": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cleanable_bytes": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cleanable_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disk_exceeded": {
+          "type": "boolean"
+        },
+        "disk_limit_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_bytes": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_count": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_gc_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "orphan_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repo_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repo_count_exceeded": {
+          "type": "boolean"
+        },
+        "repo_limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_disk_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "repo_count_exceeded",
+        "repo_count",
+        "repo_limit",
+        "disk_exceeded",
+        "total_disk_bytes",
+        "disk_limit_bytes",
+        "orphan_count",
+        "cleanable_count"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19129,6 +19910,60 @@
           "$ref": "#/$defs/WorkspaceGitSwitchResult"
         },
         "type": "WorkspaceGitSwitch"
+      },
+      "workspace/worktree_clean": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeCleanParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeCleanResult"
+        },
+        "type": "WorkspaceWorktreeClean"
+      },
+      "workspace/worktree_gc": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeGcParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeGcResult"
+        },
+        "type": "WorkspaceWorktreeGc"
+      },
+      "workspace/worktree_list": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeListParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeListResult"
+        },
+        "type": "WorkspaceWorktreeList"
+      },
+      "workspace/worktree_prepare_action": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreePrepareActionParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreePrepareActionResult"
+        },
+        "type": "WorkspaceWorktreePrepareAction"
+      },
+      "workspace/worktree_recreate": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeRecreateParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeRecreateResult"
+        },
+        "type": "WorkspaceWorktreeRecreate"
+      },
+      "workspace/worktree_remove": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeRemoveParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeRemoveResult"
+        },
+        "type": "WorkspaceWorktreeRemove"
       }
     },
     "server_notification": {

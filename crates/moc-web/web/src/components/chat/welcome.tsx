@@ -1,6 +1,12 @@
 // 新会话欢迎页：品牌标题 + 内嵌输入框 + 工作目录选择。
 
-import { CheckIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  FolderOpenIcon,
+  FolderPlusIcon,
+  Loader2Icon,
+} from "lucide-react";
 import { MocLogo, MocWordmark } from "@/components/common/moc-logo";
 import {
   DropdownMenu,
@@ -15,9 +21,10 @@ import { cn } from "@/lib/utils";
 import { useConnection } from "@/store/connection";
 import { setDraftCwd } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
-import { allSessions, useSessions, workspaceName } from "@/store/sessions";
+import { allSessions, useSessions, workspaceKey, workspaceName } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
 import { ComposerBar } from "./composer-bar";
 import { GitBranchPicker } from "./git-branch-picker";
 import { InspectorToggle, SidebarReveal } from "./session-header";
@@ -32,12 +39,12 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
   const extra = useSessions((state) => state.extra);
   const isDraft = sessionId === "draft-session";
 
-  // 手动添加的目录在前，其后为内置工作区与会话目录。
+  // 手动添加的目录在前，其后为内置工作区与会话所属主仓库目录。
   const dirs = [
     ...new Set([
       ...workspaces,
       ...(defaultWorkspace ? [defaultWorkspace] : []),
-      ...allSessions({ list, extra }).map((session) => session.cwd),
+      ...allSessions({ list, extra }).map((session) => workspaceKey(session)),
     ]),
   ].filter(Boolean);
 
@@ -108,7 +115,9 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
 }
 
 export function WelcomeView({ sessionId }: { sessionId: string }) {
+  const t = useT();
   const cwd = useTranscript((state) => state.bySession[sessionId]?.info.cwd ?? "");
+  const creatingWorktree = useWorktrees((state) => state.creatingDraft);
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-2 px-3">
@@ -129,6 +138,12 @@ export function WelcomeView({ sessionId }: { sessionId: string }) {
             <WorkspaceSwitch sessionId={sessionId} />
             <SessionStatusPopover sessionId={sessionId} cwd={cwd} side="bottom" variant="welcome" />
           </div>
+          {creatingWorktree && (
+            <div className="mt-2 flex items-center gap-2 rounded-lg bg-accent/60 px-3 py-2 text-xs text-muted-foreground">
+              <Loader2Icon className="size-3.5 shrink-0 animate-spin text-brand" />
+              <span>{t("wt.creating")}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>

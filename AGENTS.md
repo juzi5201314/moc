@@ -23,6 +23,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
+- **受管 Git Worktree（TUI / WebUI / CLI）**：支持从分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 在受管工作树启动会话，内置 `CARGO_TARGET_DIR` 共享/CoW 写时复制/离线硬链接缓存复用。已合并且干净的工作树在空闲时自动回收，聊天历史保留；`/worktree` 打开管理面板，`/worktree gc --dry-run` 预览可回收项，全部配置可在 WebUI `Settings → Worktrees` 与 TUI `/config → Worktrees` 编辑（见 `docs/worktree.md`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
@@ -38,7 +39,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 
 ## Workspace 结构
 
-- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、跨平台权限策略与原生沙盒启动器（`src/sandbox/`）、循环保护
+- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、受管工作树（`src/worktree/`）、蜂群（`src/swarm/`）、工具执行、跨平台权限策略与原生沙盒启动器（`src/sandbox/`）、循环保护
 - `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind`、主目录探测与 `ChildKind` 辅助命令环境注入），供 Shell、浏览器探测与前端共用
 - `crates/moc-network` — 系统代理探测（含 WSL）、HTTP(S) 与 SOCKS5 路由、子进程代理环境和 Chromium 参数；全局 `[network]` 由 `moc-core` 解析（见 `docs/http-errors.md`）
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）

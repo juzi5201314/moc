@@ -37,7 +37,7 @@ async fn authentication_failure_does_not_leave_tui_prompt_running() {
 }
 
 // 等到真实的 PromptStarted：既有可定向的主槽，也已经提交了原用户输入。
-async fn running() -> SlowCompactionHarness {
+pub(super) async fn running() -> SlowCompactionHarness {
     let mut h = SlowCompactionHarness::new().await;
     let attached = super::bootstrap::attach_session(&h.connection.client, &h.session, false)
         .await

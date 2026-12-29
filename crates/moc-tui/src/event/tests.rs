@@ -97,6 +97,7 @@ async fn app_with_core() -> (
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -217,6 +218,7 @@ impl SlowCompactionHarness {
                 plan_active: false,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap();
@@ -334,6 +336,7 @@ fn app_with_completion() -> App {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.prompt.insert_str_raw("/r");
     app.completion = crate::widgets::completion::CompletionState::derive(&app);
@@ -391,6 +394,7 @@ async fn setup_test_app_keeping_root() -> (
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -591,6 +595,7 @@ async fn new_child(
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("创建子会话")

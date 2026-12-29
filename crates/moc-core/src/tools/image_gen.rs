@@ -1280,6 +1280,7 @@ image_gen = true
         let toml = format!(
             r#"
 [sandbox]
+# 测试工作区和越界目标都位于临时目录，不能把父目录共享给工具。
 share_host_tmp = false
 
 [models.roles]
@@ -1491,5 +1492,6 @@ image_gen = true
             .await
             .unwrap_err();
         assert_eq!(escape_err.code, "E_SANDBOX_DENIED");
+        assert!(!outside.exists());
     }
 }

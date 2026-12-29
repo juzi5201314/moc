@@ -302,30 +302,16 @@ define_routes![
     ),
     (FsRename, FsRename, handle_fs_rename, fs_rename),
     (FsDelete, FsDelete, handle_fs_delete, fs_delete),
-    (
-        ChartAnalyze,
-        ChartAnalyze,
-        handle_chart_analyze,
-        chart_analyze
-    ),
-    (
-        WorkspaceGitBranch,
-        WorkspaceGitBranch,
-        handle_workspace_git_branch,
-        workspace_git_branch
-    ),
-    (
-        WorkspaceGitBranches,
-        WorkspaceGitBranches,
-        handle_workspace_git_branches,
-        workspace_git_branches
-    ),
-    (
-        WorkspaceGitSwitch,
-        WorkspaceGitSwitch,
-        handle_workspace_git_switch,
-        workspace_git_switch
-    ),
+    (ChartAnalyze, ChartAnalyze, handle_chart_analyze, chart_analyze),
+    (WorkspaceGitBranch, WorkspaceGitBranch, handle_workspace_git_branch, workspace_git_branch),
+    (WorkspaceGitBranches, WorkspaceGitBranches, handle_workspace_git_branches, workspace_git_branches),
+    (WorkspaceGitSwitch, WorkspaceGitSwitch, handle_workspace_git_switch, workspace_git_switch),
+    (WorkspaceWorktreeList, WorkspaceWorktreeList, handle_workspace_worktree_list, workspace_worktree_list),
+    (WorkspaceWorktreePrepareAction, WorkspaceWorktreePrepareAction, handle_workspace_worktree_prepare_action, workspace_worktree_prepare_action),
+    (WorkspaceWorktreeClean, WorkspaceWorktreeClean, handle_workspace_worktree_clean, workspace_worktree_clean),
+    (WorkspaceWorktreeRecreate, WorkspaceWorktreeRecreate, handle_workspace_worktree_recreate, workspace_worktree_recreate),
+    (WorkspaceWorktreeRemove, WorkspaceWorktreeRemove, handle_workspace_worktree_remove, workspace_worktree_remove),
+    (WorkspaceWorktreeGc, WorkspaceWorktreeGc, handle_workspace_worktree_gc, workspace_worktree_gc),
     (SessionNew, SessionNew, handle_session_new, session_new),
     (SessionList, SessionList, handle_session_list, session_list),
     (

@@ -15,6 +15,7 @@ mod model;
 mod permission;
 mod rewind;
 mod sessions;
+mod worktrees;
 
 #[derive(Default)]
 struct Actions {
@@ -55,6 +56,7 @@ pub(super) fn handle_modal_key(
             | Modal::Subagents { picker, .. },
         ) => picker.pointer = None,
         Some(Modal::Jobs { pointer, .. }) => *pointer = None,
+        Some(Modal::Worktrees { state }) => state.pointer = None,
         Some(Modal::Rewind { state }) => state.pointer = None,
         _ => {}
     }
@@ -73,6 +75,9 @@ pub(super) fn handle_modal_key(
         Some(Modal::Model { .. }) => model::handle(app, modifiers, code, &mut actions),
         Some(Modal::Sessions { .. }) | Some(Modal::SwitchModel { .. }) => {
             sessions::handle(app, connection, modifiers, code, &mut actions)
+        }
+        Some(Modal::Worktrees { .. }) => {
+            worktrees::handle(app, connection, modifiers, code, &mut actions)
         }
         Some(Modal::Help { .. })
         | Some(Modal::Tools { .. })

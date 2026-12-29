@@ -105,7 +105,11 @@ impl SandboxPolicy {
             access: Write,
             source: Source::Workspace,
         }];
-        for (paths, access) in [(&self.extra_read, Read), (&self.extra_write, Write)] {
+        for (paths, access) in [
+            (&self.extra_read, Read),
+            (&self.extra_write, Write),
+            (&self.worktree_write, Write),
+        ] {
             roots.extend(paths.iter().map(|path| Root {
                 path,
                 access,
@@ -165,6 +169,23 @@ impl SandboxPolicy {
     }
 
     pub(crate) fn denied(&self, path: &Path, access: Access) -> bool {
+        let denies = |root: &PathBuf| {
+            is_within(path, root)
+                && !(self.workspace != *root
+                    && self.workspace.starts_with(root)
+                    && !self.worktree_write.is_empty()
+                    && (is_within(path, &self.workspace)
+                        || self
+                            .resolved_worktree_write
+                            .iter()
+                            .chain(
+                                self.worktree_write
+                                    .get(self.resolved_worktree_write.len()..)
+                                    .into_iter()
+                                    .flatten(),
+                            )
+                            .any(|p| p != root && p.starts_with(root) && is_within(path, p))))
+        };
         self.resolved_deny_read
             .iter()
             .chain(
@@ -173,7 +194,7 @@ impl SandboxPolicy {
                     .into_iter()
                     .flatten(),
             )
-            .any(|p| is_within(path, p))
+            .any(denies)
             || (access == Access::Write
                 && self
                     .resolved_deny_write
@@ -184,7 +205,7 @@ impl SandboxPolicy {
                             .into_iter()
                             .flatten(),
                     )
-                    .any(|p| is_within(path, p)))
+                    .any(denies))
     }
 
     pub(crate) fn check(&self, path: &Path, access: Access) -> Decision {

@@ -62,7 +62,7 @@ pub(super) async fn check_bash_guard(
     cwd: &std::path::Path,
     args: &Value,
 ) -> Result<Option<ToolOutcome>, CoreError> {
-    use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
+    use crate::tools::bash::{GuardContext, GuardVerdict, guard_command_with_protected_caches};
 
     let requests_full_escalation =
         args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
@@ -95,6 +95,22 @@ pub(super) async fn check_bash_guard(
                     .project_config(&workspace)
                     .unwrap_or(fallback_config),
             };
+            let protected_caches =
+                crate::worktree::hydrate::shared_cache_dirs(&workspace, &config);
+            let merged_env = if protected_caches.is_empty() {
+                None
+            } else {
+                let wt_env = crate::worktree::hydrate::resolve_worktree_env(&workspace, &config);
+                if wt_env.is_empty() {
+                    None
+                } else {
+                    let mut map = env_owned.clone().unwrap_or_default();
+                    for (k, v) in wt_env {
+                        map.entry(k).or_insert(v);
+                    }
+                    Some(map)
+                }
+            };
             let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
             if let Some(inputs) = policy_inputs {
                 let policy = inputs.build();
@@ -126,7 +142,7 @@ pub(super) async fn check_bash_guard(
                 shell_kind,
                 workspace: &workspace,
                 cwd: &cwd_owned,
-                env: env_owned.as_ref(),
+                env: merged_env.as_ref().or(env_owned.as_ref()),
                 safety_guard: config.tools.bash.safety_guard,
                 deny_patterns: &config.tools.bash.deny_patterns,
                 explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
@@ -135,7 +151,7 @@ pub(super) async fn check_bash_guard(
                 allowed_commands: &config.sandbox.allowed_commands,
                 os_sandboxed,
             };
-            guard_command(&command_owned, &guard_ctx)
+            guard_command_with_protected_caches(&command_owned, &guard_ctx, &protected_caches)
         })
         .await
         .map_err(|error| CoreError::Tool(format!("bash guard task failed: {error}")))?;

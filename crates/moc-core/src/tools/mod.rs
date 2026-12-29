@@ -343,13 +343,21 @@ impl SandboxPolicyInputs {
         };
         let mut policy = SandboxPolicy::new(
             self.permission,
-            self.cwd,
+            self.cwd.clone(),
             &config.sandbox,
             &self.session_grants,
             &self.call_grants,
             self.scratch,
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
+        if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
+            policy.add_worktree_write(main.join(".git"));
+            for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
+                if dir.canonicalize().is_ok_and(|p| p == dir) {
+                    policy.add_worktree_write(dir);
+                }
+            }
+        }
         policy.launch_policy = self.launch_policy;
         if self
             .sandbox_support
