@@ -26,6 +26,11 @@ pub fn goal_id() -> String {
     format!("goal_{}", short_uuid())
 }
 
+/// 生成受管 Git Worktree 的唯一标识（如 `wt_7f3a9c12`）。
+pub fn worktree_id() -> String {
+    format!("wt_{}", short_uuid())
+}
+
 /// 创建当前会话内单调递增的提示标识。
 pub fn prompt_id(sequence: u64) -> String {
     format!("prompt_{sequence}")

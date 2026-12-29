@@ -16,6 +16,16 @@ fn cwd_and_timestamp_paths_are_stable() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn native_verbatim_cwd_encodes_as_a_single_directory_name() {
+    assert_eq!(encode_path(Path::new(r"\\?\C:\work")), "--%3F-C%3A-work");
+    assert_eq!(
+        encode_path(Path::new(r"\\?\UNC\host\share\%3F")),
+        "--%3F-UNC-host-share-%253F"
+    );
+}
+
 #[tokio::test]
 async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
     use super::super::entries::EntryPayload;

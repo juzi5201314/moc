@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 916a0b27ff75696d
+// schema sha256: c152f7923b3497a3
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1968,8 +1968,32 @@ export type SessionUpdate =
       update: BtwUpdate;
     }
   | {
+      detail?: string | null;
+      done?: boolean;
+      error?: string | null;
+      phase: string;
+      type: "worktree_prepare_progress";
+    }
+  | {
+      cwd: string;
+      type: "worktree_changed";
+      worktree?: SessionWorktreeMeta | null;
+    }
+  | {
       type: "session_unloaded";
     };
+/**
+ * 会话所关联受管工作树的生命周期状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionWorktreeStatus".
+ */
+export type SessionWorktreeStatus =
+  | "active"
+  | "preparing"
+  | "prepare_failed"
+  | "cleaned"
+  | "detached_main";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmAction".
@@ -2146,6 +2170,20 @@ export type WorkspaceGitSwitchResult =
       outcome: "blocked";
       reason: GitSwitchBlockReason;
     };
+/**
+ * 依赖复原或 setup 失败后的用户处置决策。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreePrepareDecision".
+ */
+export type WorktreePrepareDecision = "retry" | "ignore_and_continue" | "rollback_delete";
+/**
+ * 删除会话时对其受管工作树的处置策略。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeDeleteAction".
+ */
+export type WorktreeDeleteAction = "default" | "keep" | "force_remove" | "force_remove_with_branch";
 
 /**
  * wait_agent 返回给主代理的当前工具活动。
@@ -6932,6 +6970,10 @@ export interface SessionInfo {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * 受管工作树元信息；普通目录会话为 `None`。
+   */
+  worktree?: SessionWorktreeMeta | null;
 }
 /**
  * 会话锁的投影。
@@ -6962,6 +7004,46 @@ export interface SessionLockInfo {
    * 进程名；`None` 表示 core 未取到。
    */
   process_name?: string | null;
+}
+/**
+ * 挂在 [`SessionInfo`] 上的受管工作树元信息。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionWorktreeMeta".
+ */
+export interface SessionWorktreeMeta {
+  /**
+   * 创建时选定的基线分支或远程引用（如 `main`、`origin/main`）。
+   */
+  base_branch: string;
+  /**
+   * 当前关联的本地分支名（如 `moc/7f3a9c` 或自定义名）。
+   */
+  branch: string;
+  /**
+   * 受管 worktree 唯一标识（如 `wt_7f3a9c`）。
+   */
+  id: string;
+  /**
+   * 是否由 moc 创建并托管（仅 `true` 参与自动回收与删会话联动）。
+   */
+  managed?: boolean;
+  /**
+   * 受管工作树目录路径。
+   */
+  path: string;
+  /**
+   * 最近一次准备失败的摘要（仅 `PrepareFailed` 时存在）。
+   */
+  prepare_error?: string | null;
+  /**
+   * 主仓库工作树根路径（用于侧栏归组、配置继承与回退主目录）。
+   */
+  repo_root: string;
+  /**
+   * 当前生命周期状态。
+   */
+  status?: "active" | "preparing" | "prepare_failed" | "cleaned" | "detached_main";
 }
 /**
  * 全局 `skills/compact` 投影快照与进度载荷。
@@ -7204,6 +7286,10 @@ export interface SessionDeleteParams {
    * 目标会话。
    */
   session_id: string;
+  /**
+   * 目标会话关联受管工作树时的处置策略；缺省为 `Default`。
+   */
+  worktree_action?: "default" | "keep" | "force_remove" | "force_remove_with_branch";
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7378,6 +7464,10 @@ export interface SessionInfo1 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * 受管工作树元信息；普通目录会话为 `None`。
+   */
+  worktree?: SessionWorktreeMeta | null;
 }
 /**
  * `session/goal` 的参数。
@@ -7788,6 +7878,10 @@ export interface SessionInfo2 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * 受管工作树元信息；普通目录会话为 `None`。
+   */
+  worktree?: SessionWorktreeMeta | null;
 }
 /**
  * `session/new` 的参数。
@@ -7835,6 +7929,34 @@ export interface SessionNewParams {
    * 标题；`None` 由 core 生成（如取首条用户输入）。
    */
   title?: string | null;
+  /**
+   * 在新的受管 Git Worktree 中创建会话；`None` 表示直接使用 `cwd`。
+   */
+  worktree?: SessionNewWorktreeSpec | null;
+}
+/**
+ * `session/new` 时请求创建新受管工作树的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionNewWorktreeSpec".
+ */
+export interface SessionNewWorktreeSpec {
+  /**
+   * 基线分支名（如 `main` 或 `origin/main`）；为空时取主仓库当前分支/HEAD。
+   */
+  base_branch?: string | null;
+  /**
+   * 可选新分支名；为空时按 `[worktree].branch_prefix` 自动生成。
+   */
+  branch?: string | null;
+  /**
+   * 当基线为主仓库当前分支且工作区脏时，复制未提交改动到新工作树（不清空主目录）。
+   */
+  carry_dirty?: boolean;
+  /**
+   * `base_branch` 是否为远程跟踪分支。
+   */
+  remote?: boolean;
 }
 /**
  * `session/pause` 的参数。
@@ -8345,6 +8467,10 @@ export interface SessionInfo3 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * 受管工作树元信息；普通目录会话为 `None`。
+   */
+  worktree?: SessionWorktreeMeta | null;
 }
 /**
  * `session/search` 的参数。
@@ -8549,6 +8675,10 @@ export interface SessionInfo4 {
    * 最近一次更新的 UNIX 毫秒时间戳。
    */
   updated_at_ms: number;
+  /**
+   * 受管工作树元信息；普通目录会话为 `None`。
+   */
+  worktree?: SessionWorktreeMeta | null;
 }
 /**
  * `session/set_permission` 的参数。
@@ -9506,6 +9636,18 @@ export interface SessionUpdateParams {
         update: BtwUpdate;
       }
     | {
+        detail?: string | null;
+        done?: boolean;
+        error?: string | null;
+        phase: string;
+        type: "worktree_prepare_progress";
+      }
+    | {
+        cwd: string;
+        type: "worktree_changed";
+        worktree?: SessionWorktreeMeta | null;
+      }
+    | {
         type: "session_unloaded";
       };
 }
@@ -10390,4 +10532,286 @@ export interface WorkspaceGitSwitchParams {
    * 目标是否为远程跟踪分支（`create=true` 时忽略）。
    */
   remote?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeCleanParams".
+ */
+export interface WorkspaceWorktreeCleanParams {
+  /**
+   * 存在未合并提交时是否同时强制删除本地分支（`git branch -D`）。
+   */
+  delete_unmerged_branch?: boolean;
+  /**
+   * 工作树存在未提交改动或未合并提交时是否强制移除。
+   */
+  force?: boolean;
+  /**
+   * 仅在干净时释放目录，始终保留分支（包括未合并分支）。
+   */
+  preserve_branch?: boolean;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeCleanResult".
+ */
+export interface WorkspaceWorktreeCleanResult {
+  removed_branch: boolean;
+  removed_dir: boolean;
+  session: SessionInfo;
+  /**
+   * 若仍有其他 fork 会话引用同一工作树，返回剩余引用数且本次不删目录。
+   */
+  shared_remaining?: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeGcParams".
+ */
+export interface WorkspaceWorktreeGcParams {
+  all_repos?: boolean;
+  cwd?: string | null;
+  /**
+   * 为 `true` 时仅预览可回收列表与预计释放字节数，不修改磁盘。
+   */
+  dry_run?: boolean;
+  /**
+   * 为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。
+   */
+  include_unexpired_clean?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeGcResult".
+ */
+export interface WorkspaceWorktreeGcResult {
+  dry_run: boolean;
+  freed_bytes: number;
+  removed_ids?: string[];
+  skipped_count: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeListParams".
+ */
+export interface WorkspaceWorktreeListParams {
+  /**
+   * 为 `true` 时返回全部仓库的受管工作树；为 `false` 时仅返回 `cwd` 所属仓库。
+   */
+  all_repos?: boolean;
+  /**
+   * 目标工作目录（用于定位当前仓库与探测文件系统 CoW 能力）。
+   */
+  cwd?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeListResult".
+ */
+export interface WorkspaceWorktreeListResult {
+  /**
+   * 当前工作目录所在文件系统是否支持 CoW Reflink（供设置面板展示）。
+   */
+  cow_supported?: boolean | null;
+  /**
+   * 简短文件系统/能力标签（如 `APFS CoW`、`Btrfs/XFS CoW`、`Offline fallback`）。
+   */
+  fs_label?: string | null;
+  repo_root?: string | null;
+  warnings?: WorktreeWarnings;
+  worktrees?: WorktreeEntry[];
+}
+/**
+ * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ */
+export interface WorktreeWarnings {
+  attention_count?: number;
+  cleanable_bytes?: number;
+  cleanable_count: number;
+  disk_exceeded: boolean;
+  disk_limit_bytes: number;
+  last_gc_bytes?: number;
+  last_gc_count?: number;
+  last_gc_ms?: number;
+  orphan_count: number;
+  repo_count: number;
+  repo_count_exceeded: boolean;
+  repo_limit: number;
+  total_disk_bytes: number;
+}
+/**
+ * 全域管理面板中的一条受管工作树状态快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeEntry".
+ */
+export interface WorktreeEntry {
+  /**
+   * 相对基线分支领先的提交数。
+   */
+  ahead: number;
+  /**
+   * 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
+   */
+  auto_clean_eligible: boolean;
+  auto_gc?: boolean;
+  base_branch: string;
+  /**
+   * 相对基线分支落后的提交数。
+   */
+  behind: number;
+  branch: string;
+  /**
+   * 工作区经核实干净，可在保留分支的条件下移除目录。
+   */
+  can_release?: boolean;
+  cleanup_error?: string | null;
+  created_at_ms: number;
+  /**
+   * 估算磁盘占用字节数（排除外部 symlink 目标）。
+   */
+  disk_bytes: number;
+  /**
+   * 磁盘工作树目录是否仍存在。
+   */
+  exists: boolean;
+  id: string;
+  kept?: boolean;
+  last_active_ms: number;
+  /**
+   * 是否存在会话正持有写租约或运行任务。
+   */
+  locked: boolean;
+  /**
+   * 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
+   */
+  merged: boolean;
+  /**
+   * 是否为孤儿工作树（没有任何活跃或历史会话引用）。
+   */
+  orphan: boolean;
+  path: string;
+  repo_root: string;
+  sessions?: WorktreeSessionRef[];
+  status: GitWorktreeStatus2;
+}
+/**
+ * 关联到某个受管工作树的会话引用摘要。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeSessionRef".
+ */
+export interface WorktreeSessionRef {
+  locked?: boolean;
+  running?: boolean;
+  session_id: string;
+  title: string;
+  updated_at_ms: number;
+}
+/**
+ * 工作区 Git 脏状态计数。
+ */
+export interface GitWorktreeStatus2 {
+  /**
+   * 未解决冲突（unmerged）的条目数。
+   */
+  conflicted: number;
+  /**
+   * 已暂存（index）的变更条目数。
+   */
+  staged: number;
+  /**
+   * 工作区未暂存的已跟踪变更条目数。
+   */
+  unstaged: number;
+  /**
+   * 未跟踪文件/目录条目数。
+   */
+  untracked: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreePrepareActionParams".
+ */
+export interface WorkspaceWorktreePrepareActionParams {
+  action: WorktreePrepareDecision;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreePrepareActionResult".
+ */
+export interface WorkspaceWorktreePrepareActionResult {
+  /**
+   * 是否已回滚并删除该会话与工作树。
+   */
+  deleted?: boolean;
+  /**
+   * 非回滚删除时返回更新后的会话元信息。
+   */
+  session?: SessionInfo | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeRecreateParams".
+ */
+export interface WorkspaceWorktreeRecreateParams {
+  session_id: string;
+  /**
+   * 为 `true` 时直接切回主仓库目录继续；为 `false` 时基于原分支（或原基线）重建工作树。
+   */
+  switch_to_main?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeRecreateResult".
+ */
+export interface WorkspaceWorktreeRecreateResult {
+  session: SessionInfo;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeRemoveParams".
+ */
+export interface WorkspaceWorktreeRemoveParams {
+  delete_unmerged_branch?: boolean;
+  force?: boolean;
+  /**
+   * 仅修改保留策略，不删除任何资源。
+   */
+  keep?: boolean | null;
+  preserve_branch?: boolean;
+  repo_root: string;
+  worktree_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeRemoveResult".
+ */
+export interface WorkspaceWorktreeRemoveResult {
+  affected_sessions?: string[];
+  removed_branch: boolean;
+  removed_dir: boolean;
+}
+/**
+ * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeWarnings".
+ */
+export interface WorktreeWarnings1 {
+  attention_count?: number;
+  cleanable_bytes?: number;
+  cleanable_count: number;
+  disk_exceeded: boolean;
+  disk_limit_bytes: number;
+  last_gc_bytes?: number;
+  last_gc_count?: number;
+  last_gc_ms?: number;
+  orphan_count: number;
+  repo_count: number;
+  repo_count_exceeded: boolean;
+  repo_limit: number;
+  total_disk_bytes: number;
 }

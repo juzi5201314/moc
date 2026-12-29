@@ -25,7 +25,8 @@ pub(crate) use super::job_log::JobLog;
 pub(crate) use group::ProcessGroup;
 pub(crate) mod guard;
 pub(crate) use guard::{
-    DangerFinding, DangerousGrant, GuardContext, GuardVerdict, evaluate as guard_command,
+    DangerFinding, DangerousGrant, GuardContext, GuardVerdict,
+    evaluate_with_protected_caches as guard_command_with_protected_caches,
 };
 mod process;
 pub(crate) use moc_bash_guard::syntax;
@@ -316,6 +317,14 @@ impl Tool for BashTool {
                 },
             };
             let limits = ctx.config.tools.bash.limits.resolve();
+            let live_config = ctx.live_config();
+            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config);
+            if !wt_env.is_empty() {
+                let env_map = args.env.get_or_insert_with(BTreeMap::new);
+                for (key, value) in wt_env {
+                    env_map.entry(key).or_insert(value);
+                }
+            }
             let mut policy = ctx.sandbox_policy();
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
             policy.cancel = Some(ctx.cancel.clone());
@@ -434,6 +443,7 @@ fn backgrounded_outcome(ctx: &ToolCtx, job_id: &str, log: &JobLog, after: u64) -
 }
 
 /// 用户手动执行命令：用户输入本身就是授权，不受模型工具开关、模式限制和自动转后台影响。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_manual(
     command: String,
     cwd: PathBuf,
@@ -441,6 +451,7 @@ pub(crate) async fn run_manual(
     state: &tokio::sync::Mutex<crate::session::state::SessionState>,
     skills: &crate::skills::SkillIndex,
     settings: &crate::ResolvedConfig,
+    worktree_env: Vec<(String, String)>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutcome, ToolError> {
     if cancel.is_cancelled() {
@@ -464,11 +475,12 @@ pub(crate) async fn run_manual(
     let timeout = Duration::from_secs(config.monitored_timeout_secs.min(config.max_timeout_secs));
     let log = JobLog::create(output_path.clone(), config.max_output_bytes)
         .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
+    let env = (!worktree_env.is_empty()).then(|| worktree_env.into_iter().collect());
     let args = BashArgs {
         description: None,
         command,
         cwd: None,
-        env: None,
+        env,
         proxy: settings.network.bash.clone(),
         timeout_secs: Some(timeout.as_secs()),
         lifecycle: Some(BashLifecycle::Monitored),

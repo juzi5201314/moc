@@ -366,8 +366,9 @@ impl ResolvedConfig {
         let mut layers = self.policy.layers.clone();
         let mut raw = self.base_raw.clone();
         layers.project = None;
-        if !same_config(&self.home, cwd)
-            && let Some(project) = optional(&cwd.join(".moc/config.toml"))?
+        let project_root = super::editor::effective_project_root(cwd);
+        if !same_config(&self.home, &project_root)
+            && let Some(project) = optional(&project_root.join(".moc/config.toml"))?
         {
             super::network::reject_project(&project)?;
             layers.project = Some(Fields::of(&project));
@@ -417,7 +418,7 @@ impl ResolvedConfig {
             CoreError::Config(t!("core.err.field_invalid", error = error).into_owned())
         })?;
         let sandbox = super::resolve_sandbox(&config)?;
-        super::validate_sandbox_boundaries(&sandbox, cwd)?;
+        super::validate_sandbox_boundaries(&sandbox, cwd, &self.worktree_dir)?;
         #[cfg(windows)]
         let shell = raw
             .get("tools")

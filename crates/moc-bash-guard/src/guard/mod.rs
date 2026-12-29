@@ -13,6 +13,7 @@ mod patterns;
 mod posix;
 mod sandbox;
 mod script;
+mod shared_cache;
 mod windows;
 
 #[cfg(test)]
@@ -339,6 +340,27 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
         }
     }
 
+    Ok(GuardVerdict::Allow)
+}
+
+/// 在标准护栏基础上追加对受管工作树外部共享缓存目录的防误清保护（含全局 `cargo clean` 与清空共享缓存根）。
+pub fn evaluate_with_protected_caches(
+    command: &str,
+    ctx: &GuardContext<'_>,
+    protected_cache_roots: &[std::path::PathBuf],
+) -> Result<GuardVerdict, GuardError> {
+    let verdict = evaluate(command, ctx)?;
+    if !matches!(verdict, GuardVerdict::Allow)
+        || !ctx.safety_guard
+        || protected_cache_roots.is_empty()
+    {
+        return Ok(verdict);
+    }
+    if let Some(finding) = shared_cache::inspect(command, ctx, protected_cache_roots)
+        && !is_finding_exempted(&finding, command, ctx)
+    {
+        return Ok(GuardVerdict::Confirm(finding));
+    }
     Ok(GuardVerdict::Allow)
 }
 
