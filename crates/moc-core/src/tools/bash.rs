@@ -29,8 +29,10 @@ pub(crate) use guard::{
     evaluate_with_protected_caches as guard_command_with_protected_caches,
 };
 mod process;
-pub(crate) use process::Process;
 pub(crate) use moc_bash_guard::syntax;
+pub(crate) use process::Process;
+#[cfg(target_os = "macos")]
+pub(crate) use process::attach_pty;
 pub(crate) mod urlfs;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -42,6 +44,8 @@ enum BashLifecycle {
     Persistent,
 }
 
+mod directory;
+pub(crate) use directory::requested_directory;
 /// `description` 参数的模型可见说明。
 const DESCRIPTION_PARAM: &str =
     "Concise 5-10 word active-voice summary shown in the UI (e.g. \"Show working tree status\").";
@@ -65,6 +69,7 @@ struct BashArgs {
     asynchronous: bool,
     /// 模型申请更宽的执行模式；必须与 `justification` 同时出现。
     sandbox_permissions: Option<moc_protocol::SessionPermission>,
+    additional_directory: Option<directory::Request>,
     justification: Option<String>,
     /// 只在 service/prompt/tools.rs 的 prefer_builtin 策略检查里通过 JSON 读取。
     #[serde(default)]
@@ -107,6 +112,24 @@ fn resolve_timeout(
     })
 }
 
+pub(crate) fn validate_env(args: &serde_json::Value) -> Result<(), ToolError> {
+    if let Some(env) = args.get("env").filter(|v| !v.is_null()) {
+        let valid = env.as_object().is_some_and(|values| {
+            values.iter().all(|(key, value)| {
+                !key.is_empty()
+                    && !key.contains(['=', '\0'])
+                    && value.as_str().is_some_and(|v| !v.contains('\0'))
+            })
+        });
+        if !valid {
+            return Err(ToolError::new(
+                "E_BAD_PAYLOAD",
+                "Invalid Bash environment key or value",
+            ));
+        }
+    }
+    Ok(())
+}
 fn validate_escalation(
     args: &BashArgs,
     current: moc_protocol::SessionPermission,
@@ -203,6 +226,12 @@ impl Tool for BashTool {
                     "pty":{"type":"boolean"},
                     "stdin":{"type":"string"},
                     "async":{"type":"boolean"},
+                    "additional_directory":{
+                        "type":"object", "additionalProperties":false,
+                        "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
+                        "required":["path","access"],
+                        "description":"Request one existing directory relative to cwd. Write includes read. Requires justification; cannot combine with sandbox_permissions."
+                    },
                     "sandbox_permissions":{
                         "type":"string",
                         "enum":["workspace","full"],
@@ -211,7 +240,7 @@ impl Tool for BashTool {
                     "justification":{
                         "type":"string",
                         "maxLength":500,
-                        "description":"Why this command needs the wider mode; shown to the user in the approval prompt."
+                        "description":"Why this directory or wider mode is needed; shown to the user."
                     },
                     "force_bash":{"type":"boolean","description":"Bypass E_PREFER_BUILTIN checks for this call. Default false; set true only when no built-in tool can do the job."}
                 }),
@@ -226,9 +255,21 @@ impl Tool for BashTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
+            let invocation = ctx.jobs.invocation(ctx, &args);
             let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
-            validate_escalation(&args, ctx.permission)?;
+            if let Some(req) = &args.additional_directory {
+                let grant = req.resolve(&args, &ctx.cwd)?;
+                if ctx
+                    .sandbox_policy()
+                    .path_decision(&grant.directory.resolved, grant.access, true)
+                    != crate::sandbox::Decision::Allow
+                {
+                    return Err(ToolError::permission_changed());
+                }
+            } else {
+                validate_escalation(&args, ctx.permission)?;
+            }
             if args.command.trim().is_empty() {
                 return Err(ToolError::new("E_BAD_PAYLOAD", "command must not be empty"));
             }
@@ -236,10 +277,8 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
-            let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell)
-                .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
-            let job_available =
-                ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
+            let shell = ctx.command_shell()?;
+            let job_available = ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
             if args.asynchronous && !job_available {
                 let message = if ctx.config.tools.job.enabled {
                     "job is unavailable in this role; cannot create a background task"
@@ -267,6 +306,7 @@ impl Tool for BashTool {
             let log = JobLog::create(output_path.clone(), log_capacity)
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
             let spec = super::job::JobSpec {
+                invocation,
                 id: job_id.clone(),
                 command: args.command.clone(),
                 description: args.description.clone(),
@@ -287,6 +327,7 @@ impl Tool for BashTool {
             }
             let mut policy = ctx.sandbox_policy();
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
+            policy.cancel = Some(ctx.cancel.clone());
             args.proxy = ctx.core.config().network.bash.clone();
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
@@ -308,6 +349,9 @@ impl Tool for BashTool {
             match foreground.wait(&ctx.cancel, background_after).await {
                 ForegroundEnd::Backgrounded => Ok(backgrounded_outcome(ctx, &job_id, &log, after)),
                 ForegroundEnd::Finished(result) => {
+                    if ctx.goal_round.is_some() && log.output_elided() {
+                        ctx.guard.goal_evidence.lock().interrupt();
+                    }
                     let mut outcome = exit_outcome(
                         output_path,
                         result?,
@@ -444,6 +488,7 @@ pub(crate) async fn run_manual(
         stdin: None,
         asynchronous: false,
         sandbox_permissions: None,
+        additional_directory: None,
         justification: None,
         force_bash: false,
     };
@@ -485,14 +530,20 @@ fn exit_outcome(
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    if result.sandbox_denied && code != Some(0) && !permission.is_unsandboxed() {
+    // 日志里的权限字样可能来自先前的警告；信号终止、取消和超时不是越界证据。
+    if result.denial.is_some()
+        && !permission.is_unsandboxed()
+        && !result.timed_out
+        && !result.killed
+        && code.is_some_and(|code| code != 0 && code != 137)
+    {
         suffix.push_str(&format!(
-            "\n\n[sandbox: file access denied under {} mode]",
+            "\n\n[sandbox: possible access denial under {} mode]",
             permission.as_str()
         ));
         if allow_unsandboxed && on_denied == crate::config::OnDenied::Ask {
             suffix.push_str(
-                "\n[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the user is asked]",
+                "\n[sandbox: verify the denied resource. For a specific directory request additional_directory with justification. Use sandbox_permissions only if a wider mode is necessary. Never retry automatically.]",
             );
         } else {
             suffix.push_str(
@@ -506,6 +557,10 @@ fn exit_outcome(
         suffix,
     });
     outcome.is_error = result.timed_out || result.killed || code != Some(0);
+    if !result.timed_out && !result.killed {
+        outcome.evidence =
+            code.map(|code| Box::new(crate::session::entries::ToolEvidence::BashExit(code)));
+    }
     if result.killed && !result.timed_out {
         outcome.status = Some(moc_protocol::ToolStatus::Cancelled);
     }
@@ -607,6 +662,21 @@ fn render_exit(status: i32, timed_out: bool, killed: bool, timeout: u64) -> Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reject_invalid_environment_before_approval_without_echoing_values() {
+        for (name, value) in [
+            ("", "hidden"),
+            ("a=b", "hidden"),
+            ("a\0b", "hidden"),
+            ("a", "hidden\0--bind"),
+        ] {
+            let args = serde_json::json!({"env": {(name): value}});
+            let error = super::validate_env(&args).unwrap_err();
+            assert_eq!(error.code, "E_BAD_PAYLOAD");
+            assert!(!error.to_string().contains("hidden"));
+        }
+        super::validate_env(&serde_json::json!({"env": {"A": "", "B": "--bind=a=b"}})).unwrap();
+    }
     use super::*;
 
     #[test]
@@ -665,6 +735,7 @@ mod tests {
             stdin: None,
             asynchronous: false,
             sandbox_permissions: Some(moc_protocol::SessionPermission::Full),
+            additional_directory: None,
             justification: Some("cargo needs the network and host toolchain".into()),
             force_bash: false,
         };
@@ -693,6 +764,37 @@ mod tests {
             dir.path().canonicalize().unwrap()
         );
         assert!(resolve_cwd(dir.path(), Some("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn termination_does_not_turn_earlier_warnings_into_escalation() {
+        use std::os::unix::process::ExitStatusExt;
+        for (raw, timed_out, suggest) in [
+            (libc::SIGKILL, false, false),
+            (137 << 8, false, false),
+            (1 << 8, true, false),
+            (1 << 8, false, true),
+        ] {
+            let exit = ProcessExit::pipe(
+                std::process::ExitStatus::from_raw(raw),
+                timed_out,
+                "permission denied",
+                true,
+            );
+            let outcome = exit_outcome(
+                "out.log".into(),
+                exit,
+                10,
+                moc_protocol::SessionPermission::Workspace,
+                crate::config::OnDenied::Ask,
+                true,
+            );
+            let ToolOutput::File { suffix, .. } = outcome.content else {
+                unreachable!()
+            };
+            assert_eq!(suffix.contains("sandbox_permissions"), suggest, "{suffix}");
+        }
     }
 
     #[cfg(unix)]

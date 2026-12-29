@@ -38,6 +38,21 @@ cargo build --release
 
 </details>
 
+**Windows 命令环境**
+
+`bash` 工具默认依次尝试 Git Bash、MSYS2、Cygwin、PowerShell 7、Windows PowerShell 和 cmd，不需要 WSL。`MOC_GIT_BASH_PATH` 指定的有效 Bash 路径优先于自动探测。
+
+首次交互启动时，如果 `moc` 自动选中了 PowerShell，会提示安装或切换到 Git Bash。TUI、WebUI 和交互式 REPL 共用一次提示；手动指定 Shell 时不提示。
+
+除系统盘上的 `msys64\usr\bin`、`msys32\usr\bin`、`cygwin64\bin` 和 `cygwin\bin` 外，`moc` 还会检查 `PATH` 中的绝对目录，通过 `bash.exe` 同目录的 `msys-2.0.dll` 或 `cygwin1.dll` 识别发行版。安装或修改 `PATH` 后请重启 `moc`。
+
+如果安装在其他位置，或希望优先使用某个版本，可在设置中指定 Shell 的完整路径，也可在 `~/.moc/config.toml` 中配置，无需修改系统 `PATH`：
+
+```toml
+[tools.bash]
+shell = 'D:\Dev Tools\msys64\usr\bin\bash.exe'
+```
+
 ## 2. 配置供应商与模型
 
 `moc` 支持两种方式配置模型供应商：在界面内交互配置，或直接编辑配置文件。TUI、WebUI 与命令行共用同一份配置。
@@ -89,7 +104,7 @@ input = ["text", "image"]
 
 ```bash
 moc                        # 启动终端界面
-moc web --token            # 启用随机令牌登录（共享机器或端口转发时必须使用）
+moc web                    # 自动登录本机工作台，重启后复用本机令牌
 moc --list                 # 列出历史会话
 moc --resume [id]          # 恢复指定会话（省略 id 时恢复当前目录最近会话）
 moc --continue             # 直接续接当前目录最近会话
@@ -119,12 +134,12 @@ moc --models               # 列出全部可用模型 ID
 
 | 功能 | 解决什么问题 | 主要代价 / 注意事项 | 文档 |
 |---|---|---|---|
-| **TUI + WebUI 同核共态** | 共享同一内核、配置与历史，终端与浏览器工作台随时切换 | 同一会话同时仅一个窗口可写，其余窗口只读；WebUI 默认无登录绑定 `127.0.0.1` | [TUI](tui.md) · [WebUI](web.md) |
+| **TUI + WebUI 同核共态** | 共享同一内核、配置与历史，终端与浏览器工作台随时切换 | 同一会话同时仅一个窗口可写；WebUI 默认回环监听，本机自动登录。通过 Remote 直连或使用 Cloudflare 隧道 | [TUI](tui.md) · [WebUI](web.md) |
 | **Fusion 双模型分工** | 主模型负责决策与验收，搭档分担可独立验收的子任务，对话保持单主线 | 两侧共用工作区无文件锁；短任务直接用单模型往往更省钱 | [Fusion 双模型分工](fusion.md) |
 | **独立计划审查** | 用不继承主代理偏见的独立只读会话按 P0–P3 审稿，并核验不可实现的目标 | 审查与多轮修订消耗额外 token；审查期间暂停执行与人工批注 | [独立计划审查](plan-review.md) |
 | **同工作区蜂群（`/swarm`）** | 无需外部服务或 git worktree，同目录多成员分工、消息板互审与蜂巢看板 | 全员共用工作目录无文件锁、不自动回滚；各成员按各自模型真实计费 | [蜂群协作](swarm.md) |
 | **共享实例浏览器侧栏** | 浏览器子代理与 WebUI 侧栏共享本机 Chromium，随时人工接管与元素拾取 | 依赖本机 Chromium；默认持久化 Profile 会跨会话保留登录态 | [浏览器协作与侧栏](browser.md) |
-| **OS 沙盒 + 资源上限** | 将文件系统/网络隔离、Bash 危险护栏、CPU/内存 cgroup 软硬限解耦组合 | 新会话默认 `full` 不隔离；原生 Windows 无 OS 沙盒，macOS 无 cgroup 限流 | [沙盒与路径权限](sandbox.md) · [资源限制](limits.md) |
+| **OS 沙盒 + 资源上限** | 文件系统与网络隔离、Bash 危险护栏和命令资源上限分别控制 | Linux、macOS 和 Windows 共用 `workspace`，以 `/doctor` 和项目权限菜单为准；不可用时不自动降级 | [沙盒与路径权限](sandbox.md) · [资源限制](limits.md) |
 | **可追溯上下文压缩** | 压缩前归档全文供 `history://` 回读，默认先本地裁剪再摘要，支持临时换模压缩 | 摘要消耗额外 token 且可能降低提示缓存命中率；压缩不减小磁盘日志体积 | [上下文压缩](compaction.md) |
 | **进程内 QuickJS 插件** | 零安装、零外部进程，放进本地目录即可扩展工具、命令、钩子与子代理角色 | 项目级 `.moc/plugins` 默认自动加载执行，非安全沙盒 | [本地插件系统](plugins.md) |
 
@@ -140,6 +155,6 @@ moc --models               # 列出全部可用模型 ID
 
 > **不可信仓库安全提示**
 >
-> 1. **默认权限为 `full`**：新会话默认不限制文件路径与网络。处理陌生仓库前，建议用 `/permission` 切到 `workspace` 或 `workspace-only`，或在全局配置中将 `[sandbox].default_mode` 改为 `"workspace"`。
+> 1. **默认权限为 `workspace`**：工作区外的宿主文件通常仍可读。处理陌生仓库时，可用 `/permission` 开启「限制外部读取」。平台不支持工作区沙盒时，需显式选择可用模式。详见[沙盒与路径权限](sandbox.md)。
 > 2. **项目配置与项目插件会自动生效**：当前工作目录的 `.moc/config.toml` 会自动覆盖全局配置，`.moc/plugins` 下的本地插件默认自动加载并在进程内执行。克隆或进入不可信仓库前，请先检查 `.moc/` 目录，或在全局配置中设置 `[plugins] project = false`。
 > 3. **手动 `!` / `!!` 命令不受沙盒约束**：你在输入框中亲手输入的 `!` 与 `!!` 命令始终以 `full` 权限执行。

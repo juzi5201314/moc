@@ -88,6 +88,8 @@ async fn app_with_core() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -164,6 +166,7 @@ impl SlowCompactionHarness {
                 let body: serde_json::Value =
                     serde_json::from_slice(&request.body).expect("请求 JSON");
                 if body["stream"] == true {
+                    if body.to_string().contains("阻塞第一轮") { held.wait(); }
                     ResponseTemplate::new(200).set_body_raw(
                         "data: {\"id\":\"reply\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"答复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
                         "text/event-stream",
@@ -206,6 +209,8 @@ impl SlowCompactionHarness {
         let session = connection
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: None,
                 model: None,
                 title: None,
@@ -274,17 +279,13 @@ impl SlowCompactionHarness {
             .await
     }
 
-    /// 提交一条普通消息；返回它是否停在队列里（而不是立刻发出）。
+    /// 提交一条普通消息，返回输入是否被保留待确认。
     fn submit_message(&mut self, text: &str) -> bool {
         self.app.prompt.insert_str_raw(text);
         crate::queue::submit(&mut self.app, &self.connection, false);
         !self.app.prompt_running
             && !self.app.inflight_prompts.contains(&self.session)
-            && self
-                .app
-                .queues
-                .get(&self.session)
-                .is_some_and(|queue| !queue.is_empty())
+            && self.app.prompt.text == text
     }
 
     async fn transcript_contains(&self, needle: &str) -> bool {
@@ -384,6 +385,8 @@ async fn setup_test_app_keeping_root() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -583,6 +586,8 @@ async fn new_child(
     connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: Some(title.to_owned()),

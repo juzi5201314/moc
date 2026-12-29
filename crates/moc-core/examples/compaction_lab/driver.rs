@@ -175,6 +175,8 @@ impl Session<'_> {
                 at_ms: round as u64 * 100_000 + index as u64,
                 message,
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -186,8 +188,8 @@ impl Session<'_> {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
-                recovery: None,
             };
             file.append(&entry, None).await?;
             parent = id;

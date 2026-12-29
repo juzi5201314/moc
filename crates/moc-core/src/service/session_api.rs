@@ -23,11 +23,11 @@ use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::{
     Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PromptParams, SessionAttachMode,
     SessionAttachParams, SessionAttachResult, SessionDeleteParams, SessionDetachParams,
-    SessionForkParams, SessionForkResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
-    SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
-    SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
-    SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
+    SessionForkParams, SessionForkResult, SessionInfo, SessionInteractionReplyParams,
+    SessionInteractionReplyResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams,
+    SessionRewindParams, SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,13 @@ pub(super) async fn session_new(
     ctx: RequestContext,
     params: SessionNewParams,
 ) -> Result<SessionInfo, RpcError> {
+    if ctx.client().frontend == "webui"
+        && (params.permission.is_none() || params.policy_version.is_none())
+    {
+        return Err(invalid_params(
+            t!("core.err.sandbox_refresh_web").into_owned(),
+        ));
+    }
     let config = core.inner.config();
     let default_workspace = config.user_home.as_deref().map(default_workspace);
     let cwd = params
@@ -52,14 +59,27 @@ pub(super) async fn session_new(
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| config.cwd.clone());
+    let mut version = params.policy_version;
+    let creating = default_workspace.as_deref() == Some(&cwd)
+        && cwd
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if creating {
+        core.inner
+            .select_permission(&cwd, params.permission, version.as_deref())?;
+    }
     ensure_default_workspace(&cwd, default_workspace.as_deref())
         .map_err(CoreError::Io)
         .map_err(to_rpc)?;
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| invalid_params(t!("core.err.cwd_invalid", error = error).into_owned()))?;
+    if creating && let Some(previous) = version.as_deref() {
+        version = Some(core.inner.created_workspace_version(&cwd, previous)?);
+    }
+    let permission = core
+        .inner
+        .select_permission(&cwd, params.permission, version.as_deref())?;
     let source_config = core.inner.project_config(&cwd).map_err(to_rpc)?;
-
-    // 先完成参数校验再执行磁盘工作树创建，避免无效模型/引擎参数留下孤儿工作树。
     if let Some(flag) = flag_for_engine(params.engine)
         && !source_config.feature_enabled(flag)
     {
@@ -91,16 +111,9 @@ pub(super) async fn session_new(
             "available_models": selectors,
         }))
     })?;
-    let permission = source_config.sandbox.default_mode;
-    if !core.inner.sandbox_support.supports(permission) {
-        return Err(invalid_params(
-            t!(
-                "core.err.sandbox_mode_unavailable_short",
-                mode = permission.as_str()
-            )
-            .into_owned(),
-        ));
-    }
+    core.inner
+        .check_session_policy("", &source_config, permission)
+        .map_err(to_rpc)?;
     if params.grill.is_active() {
         if !params.plan_active {
             return Err(invalid_params(
@@ -116,6 +129,8 @@ pub(super) async fn session_new(
             ));
         }
     }
+    core.inner
+        .select_permission(&cwd, Some(permission), version.as_deref())?;
 
     let (cwd, config, worktree_meta) = if let Some(wt_spec) = params.worktree.as_ref() {
         let created = crate::worktree::git_ops::create_worktree(&cwd, &source_config, wt_spec)
@@ -245,6 +260,9 @@ pub(super) async fn session_load(
             .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+        crate::agents::delivery::recover(&core.inner, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
     }
     let mut result = core
         .inner
@@ -466,10 +484,7 @@ pub(super) async fn session_fork(
     // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let cwd = record.state.lock().await.session.cwd.clone();
-    let config = core
-        .inner
-        .project_config(Path::new(&cwd))
-        .map_err(to_rpc)?;
+    let config = core.inner.project_config(Path::new(&cwd)).map_err(to_rpc)?;
     let (mut info, restored_user) = core
         .inner
         .sessions
@@ -571,6 +586,9 @@ async fn attach_snapshot(
         None
     };
     if !read_only {
+        crate::agents::delivery::recover(&core.inner, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
         let caps = core
             .inner
             .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
@@ -796,12 +814,26 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        main_operation_id: core
+            .inner
+            .operations
+            .active_main_operation_id(&params.session_id),
+        queue: if core.inner.sessions.locking_enabled() && !read_only {
+            Some(record.lease_gate.lock().await.snapshot())
+        } else {
+            None
+        },
         plan_reviews: plan_reviews
             .iter()
             .cloned()
             .map(|mut r| {
                 if frozen_hub.active_operation.is_none() && r.phase.running() {
                     r.phase = moc_protocol::PlanReviewPhase::Suspended;
+                } else if let Some(live) = &frozen_hub.live_review
+                    && live.review_id == r.review_id
+                    && r.phase.running()
+                {
+                    r.clone_from(live);
                 }
                 r
             })
@@ -891,6 +923,9 @@ pub(super) async fn session_reask(
                 .map_err(|error| {
                     write_lease_error(&core_cloned, &params.session_id, &record, error)
                 })?;
+            crate::agents::before_reask(&inner, &record)
+                .await
+                .map_err(to_rpc)?;
             crate::swarm::stop_runtime(&inner, &params.session_id).await;
             op.emit(SessionUpdate::OperationStarted {
                 operation_id: op.operation_id.clone(),
@@ -917,8 +952,14 @@ pub(super) async fn session_reask(
                     .await
                     .map_err(to_rpc)?;
                 drop(change);
+                // 重答新分支不继承已截掉的报告、自动恢复标志和等待快照。
+                if let Some(agent) = inner.agents.lock().await.items.remove(&params.session_id) {
+                    inner.supervisor.remove(&params.session_id);
+                    agent.notify.notify_waiters();
+                }
                 // 截断完成立即同步并释放搭档锁，避免在交互问答期间长时间持有搭档提示锁。
-                let sync_res = sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
+                let sync_res =
+                    sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
                 emit_fusion_pending_if_changed(
                     &core_cloned,
                     &params.session_id,
@@ -1006,33 +1047,33 @@ pub(super) async fn session_reask(
                     &inner.shutdown,
                 )
             {
-                    let effective_caps = inner
-                        .effective_session_capabilities(&params.session_id, &op.capabilities)
-                        .await;
-                    let next_op = OperationContext::new(
-                        next_guard.operation_id.clone(),
-                        params.session_id.clone(),
-                        next_guard.cancel.clone(),
-                        effective_caps,
-                        Arc::clone(&op.events),
-                    );
-                    super::CoreInner::spawn_detached_prompt(
-                        &inner,
-                        next_op,
-                        next_guard,
-                        PromptParams {
-                            session_id: params.session_id,
-                            input: Vec::new(),
-                            mode: None,
-                            enter_plan: false,
-                            enter_goal: false,
-                            grill: None,
-                            agent_message: None,
-                            goal_round: None,
-                            max_turns: None,
-                        },
-                        record,
-                        prompt_lock,
+                let effective_caps = inner
+                    .effective_session_capabilities(&params.session_id, &op.capabilities)
+                    .await;
+                let next_op = OperationContext::new(
+                    next_guard.operation_id.clone(),
+                    params.session_id.clone(),
+                    next_guard.cancel.clone(),
+                    effective_caps,
+                    Arc::clone(&op.events),
+                );
+                super::CoreInner::spawn_detached_prompt(
+                    &inner,
+                    next_op,
+                    next_guard,
+                    PromptParams {
+                        session_id: params.session_id,
+                        input: Vec::new(),
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        agent_message: None,
+                        goal_round: None,
+                        max_turns: None,
+                    },
+                    record,
+                    prompt_lock,
                     prompt::PromptRun::Retry,
                 )
                 .await;
@@ -1161,6 +1202,12 @@ pub(super) async fn session_unload(
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner
+        .sessions
+        .check_record(&params.session_id, &record)
+        .map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
@@ -1186,7 +1233,7 @@ pub(super) async fn session_unload(
     core.inner.sessions.cache_record_listing(&record).await;
     core.inner
         .sessions
-        .unload_locked(&params.session_id, &record);
+        .unload_locked(&params.session_id, &record, &mut gate);
     core.inner
         .context_views
         .lock()
@@ -1267,10 +1314,12 @@ pub(super) async fn session_delete(
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
     let runtime = core.inner.runtime(&params.session_id).await;
     core.inner
         .sessions
-        .ensure_storage_lease(&params.session_id, &record, "moc-core")
+        .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
@@ -1357,7 +1406,7 @@ pub(super) async fn session_delete(
     core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
-        .delete_locked(&params.session_id, &record)
+        .delete_locked(&params.session_id, &record, &mut gate)
         .await
         .map_err(to_rpc)?;
     core.inner
@@ -1387,12 +1436,14 @@ pub(super) async fn session_delete(
 
 pub(super) async fn session_unlock(
     core: &Core,
-    _ctx: RequestContext,
+    ctx: RequestContext,
     params: SessionUnlockParams,
 ) -> Result<Empty, RpcError> {
     if !core.inner.sessions.locking_enabled() {
         return Err(RpcError::of(RpcErrorCode::NotSupported));
     }
+    core.inner
+        .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let record = core
         .inner
         .sessions
@@ -1405,8 +1456,15 @@ pub(super) async fn session_unlock(
         super::control::SessionAction::Unlock,
     )
     .await?;
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
-    if !core.inner.sessions.release_lease(&record)
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner
+        .sessions
+        .check_record(&params.session_id, &record)
+        .map_err(to_rpc)?;
+    if !core.inner.sessions.release_locked(&record, &mut gate)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {
         return Err(RpcError::new(
@@ -1432,12 +1490,9 @@ pub(super) async fn session_plan_approve(
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let session_id = params.session_id.clone();
     let inner = Arc::clone(&core.inner);
-    core.run_admitted_operation(
-        &ctx,
-        &session_id,
-        OperationAdmission::Main,
-        |op, guard| mode::run_plan_approve(inner, op, guard, params),
-    )
+    core.run_admitted_operation(&ctx, &session_id, OperationAdmission::Main, |op, guard| {
+        mode::run_plan_approve(inner, op, guard, params)
+    })
     .await
 }
 

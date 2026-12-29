@@ -355,6 +355,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.input_history",
+    descKey: "ss.history_desc",
+    keywords: "history_scope workspace global clear 输入历史 工作区 全局 清除 方向键",
+  },
+  {
+    section: "general",
     labelKey: "ss.notify",
     descKey: "ss.notify_desc",
     keywords: "desktop notification alert 桌面通知",

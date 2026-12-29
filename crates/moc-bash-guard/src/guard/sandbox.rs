@@ -1,4 +1,4 @@
-//! OS 沙盒负责读写范围。这里只提醒命令中直接写出的工作区清空操作。
+//! OS 沙盒负责读写范围。直接清空工作区、共享根或系统关键目录仍要单独确认。
 
 use std::path::Path;
 
@@ -18,6 +18,15 @@ pub(super) fn inspect(source: &str, ctx: &GuardContext<'_>) -> Option<DangerFind
         return None;
     }
     let tree = syntax::tree(source)?;
+    // 词法视图会把 ~、$HOME 等展开标成动态。只复用完整分析器的关键目标，
+    // 普通动态路径仍由 OS 沙盒处理，不因此申请整条命令的权限。
+    if source.contains(['~', '$'])
+        && let super::GuardOutcome::Confirm(findings) =
+            posix::inspect_posix_detailed(source, ctx.workspace, ctx.cwd, ctx.env, 0).outcome
+        && let Some(hit) = findings.into_iter().find(|f| !f.allow_session)
+    {
+        return Some(hit);
+    }
     let mut cwd = Some(ctx.cwd.to_owned());
     for item in &tree.items {
         for (i, (_, pipe)) in item.chain.iter().enumerate() {
@@ -114,15 +123,34 @@ pub(super) fn root(
     if cwd.is_none() && !paths::is_absolute_or_tilde(target) {
         return None;
     }
-    let path = paths::normalize_target(target, false, ctx.workspace, cwd.unwrap_or(ctx.cwd))?;
-    let ws = paths::normalize_absolute_path(ctx.workspace)?;
-    if !path.is_same_or_descendant(&ws) || path.is_strict_descendant(&ws) {
-        return None;
-    }
+    let normalized = paths::normalize_target(target, false, ctx.workspace, cwd.unwrap_or(ctx.cwd));
+    let risk = if paths::is_critical_path_literal(target)
+        || normalized.as_ref().is_some_and(|path| path.is_critical())
+    {
+        TargetRisk::Critical
+    } else {
+        let path = normalized.as_ref()?;
+        let same = |root: &Path| {
+            paths::normalize_absolute_path(root)
+                .is_some_and(|r| path.is_same_or_descendant(&r) && !path.is_strict_descendant(&r))
+        };
+        if same(ctx.workspace) {
+            TargetRisk::WorkspaceRoot
+        } else if ctx
+            .allowed_dirs
+            .iter()
+            .filter_map(|r| r.existing_mount_path())
+            .any(same)
+        {
+            TargetRisk::Critical
+        } else {
+            return None;
+        }
+    };
     Some(finding_for_target_risk(
-        TargetRisk::WorkspaceRoot,
+        risk,
         target,
-        Some(ws),
+        normalized,
         source,
         Some((0, source.chars().count())),
         None,

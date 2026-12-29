@@ -28,7 +28,10 @@ fn model_picker_separates_provider_and_context_colors() {
         }],
         current: "p/model:high".into(),
         picker: PickerState::default(),
-        level: crate::modal::LevelState::default(),
+        level: crate::modal::LevelState {
+            manual: Some("high".into()),
+            ..Default::default()
+        },
         detail: Default::default(),
         target: crate::modal::ModelTarget::Session,
     };

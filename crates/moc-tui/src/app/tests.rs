@@ -64,7 +64,7 @@ fn switch_session_resets_local_prompt_state() {
     app.todo_hud.chip_area = Rect::new(1, 2, 3, 1);
     app.inflight_prompts.insert("ses_a".into());
     app.inflight_session_ops.insert("ses_a".into());
-    app.interrupt_pending.insert("ses_a".into());
+    app.queue_views.entry("ses_a".into()).or_default().operation = Some("op_a".into());
     app.register_tool_batch("batch_a".into(), ["call_a".into()]);
 
     // 切到一个空闲会话：本地状态清空，会话级记账仍留给原会话回收。
@@ -84,22 +84,22 @@ fn switch_session_resets_local_prompt_state() {
     assert!(app.tool_batches.is_empty(), "批次暂存不跨会话留存");
     assert!(app.inflight_prompts.contains("ses_a"), "在飞记账按会话保留");
     assert!(app.inflight_session_ops.contains("ses_a"));
-    assert!(app.interrupt_pending.contains("ses_a"));
+    assert_eq!(app.queue_views["ses_a"].operation.as_deref(), Some("op_a"));
 
     // 切回仍在运行的会话：按记账继续呈现「运行中」，排队判定与停止键才对。
     app.switch_session(session("ses_a"), Vec::new());
     assert!(app.prompt_running, "切回运行中的会话应显示运行中");
 }
 
-/// 模型与模式在界面上一律用英文标识，且思考关闭时不出现在模型名里。
+/// 模型与模式使用英文标识，显式等级与裸模型 ID 可区分。
 #[test]
 fn labels_stay_english() {
-    assert_eq!(model_selector_label("test/model:off"), "test/model");
+    assert_eq!(model_selector_label("test/model:off"), "test/model:off");
     assert_eq!(model_selector_label("test/model:high"), "test/model:high");
     assert_eq!(model_selector_label("test/model"), "test/model");
     assert_eq!(
         model_selector_label("fusion:test/lead:off+test/side:high"),
-        "Fusion · test/lead + test/side:high"
+        "Fusion · test/lead:off + test/side:high"
     );
     assert_eq!(engine_label(SessionEngine::Standard), "standard");
     assert_eq!(engine_label(SessionEngine::Ptc), "ptc");
@@ -176,9 +176,15 @@ fn permission_menu_highlights_current_mode() {
     ];
     app.open_permission_menu();
     let menu = app.permission_menu.as_ref().expect("权限菜单应打开");
-    assert_eq!(menu.items, app.sandbox_modes);
+    assert_eq!(
+        menu.items,
+        [SessionPermission::Full, SessionPermission::Workspace]
+    );
     assert_eq!(menu.selected, 1, "默认高亮当前权限模式");
-    assert_eq!(menu.yolo_toggle(SessionPermission::Workspace, None), None);
+    assert_eq!(
+        menu.permission_toggle(SessionPermission::Workspace, None),
+        Some(SessionPermission::WorkspaceOnly)
+    );
     for (current, next) in [
         (SessionPermission::Full, SessionPermission::Yolo),
         (SessionPermission::Yolo, SessionPermission::Full),
@@ -187,12 +193,12 @@ fn permission_menu_highlights_current_mode() {
         app.open_permission_menu();
         let menu = app.permission_menu.as_mut().unwrap();
         menu.area = Rect::new(0, 0, 60, 5);
-        assert_eq!(menu.items.len(), 3);
+        assert_eq!(menu.items.len(), 2);
         assert_eq!(menu.items[menu.selected], current);
-        assert_eq!(menu.yolo_toggle(current, None), Some(next));
-        assert_eq!(menu.yolo_toggle(current, Some((5, 1))), None);
-        assert_eq!(menu.yolo_toggle(current, Some((11, 1))), Some(next));
-        assert_eq!(menu.yolo_toggle(current, Some((11, 2))), None);
+        assert_eq!(menu.permission_toggle(current, None), Some(next));
+        assert_eq!(menu.permission_toggle(current, Some((5, 1))), None);
+        assert_eq!(menu.permission_toggle(current, Some((11, 1))), Some(next));
+        assert_eq!(menu.permission_toggle(current, Some((11, 2))), None);
     }
 }
 
@@ -711,8 +717,14 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
         Some("Lead ≈ $2.48 · Sidekick ≈ —")
     );
     usage.models[1].calls = 0;
-    assert_eq!(moc_shared::model::usage_cost(&app.models, &usage.models[1]), None);
-    assert_eq!(moc_shared::model::fusion_cost_line(&app.models, &usage), None);
+    assert_eq!(
+        moc_shared::model::usage_cost(&app.models, &usage.models[1]),
+        None
+    );
+    assert_eq!(
+        moc_shared::model::fusion_cost_line(&app.models, &usage),
+        None
+    );
     assert!(
         (moc_shared::model::session_cost(&app.models, &usage, Some(UsageSource::Session)).unwrap()
             - 2.48)
@@ -725,16 +737,23 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
     );
     // 移除缺价的 Subagent 行后，未调用的缺价 Sidekick 不得影响总价或状态栏完整度。
     usage.models.truncate(2);
-    assert!((moc_shared::model::session_cost(&app.models, &usage, None).unwrap() - 2.48).abs() < 1e-9);
+    assert!(
+        (moc_shared::model::session_cost(&app.models, &usage, None).unwrap() - 2.48).abs() < 1e-9
+    );
     app.apply_session_usage(2, usage.clone());
-    assert!(!app.cost_incomplete, "未调用的缺价搭档不得将状态栏费用标为不完整");
+    assert!(
+        !app.cost_incomplete,
+        "未调用的缺价搭档不得将状态栏费用标为不完整"
+    );
     let mut all_zero = usage;
     all_zero.models[0].calls = 0;
-    assert_eq!(moc_shared::model::session_cost(&app.models, &all_zero, None), None);
+    assert_eq!(
+        moc_shared::model::session_cost(&app.models, &all_zero, None),
+        None
+    );
 }
 
-/// 会话选择器应按 `app.model_levels` 恢复非当前模型上次选择的思考等级，而不是回落到最高等级；
-/// 标题角色（`prefer_off`）则保留自身配置等级、对其余模型默认回落到 `off`。
+/// 会话选择器恢复模型记忆等级；标题角色独立选择，不向模型添加 off。
 #[test]
 fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     use super::App;
@@ -753,7 +772,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
         ModelInfo {
             id: "p/alpha".into(),
             display_name: "Alpha".into(),
-            thinking_levels: levels.clone(),
+            thinking_levels: Some(vec!["low".into(), "high".into()]),
             context_window: None,
             max_output_tokens: None,
             pricing: None,
@@ -821,7 +840,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     assert_eq!(
         level.resolved_selector(&entries[alpha_index]),
         "p/alpha:high",
-        "切到记忆过 high 的非当前模型时不应回落到 xhigh"
+        "切到记忆过 high 的模型时应恢复 high"
     );
 
     app.open_config_model_picker(
@@ -842,6 +861,15 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
     else {
         panic!("预期打开标题角色模型选择器");
     };
+    assert_eq!(entries[picker.selected].levels, ["low", "high"]);
+    let draft = crate::modal::FusionDraft {
+        lead: "p/alpha:off".into(),
+        sidekick: "p/beta:off".into(),
+    };
+    assert_eq!(
+        draft.invalid_row(entries),
+        Some(crate::modal::DetailRow::Lead)
+    );
     assert_eq!(
         level.resolved_selector(&entries[picker.selected]),
         "p/alpha:low",

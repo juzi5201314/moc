@@ -74,6 +74,8 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                         &client,
                         yolo,
                         moc_protocol::SessionNewParams {
+                            permission: None,
+                            policy_version: None,
                             cwd: Some(cwd),
                             model: None,
                             title: None,
@@ -134,7 +136,15 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             .reviews
                             .last()
                             .is_some_and(|r| r.summary.phase.running());
+                        let old = state.risk().cloned();
                         state.audits = data.reviews;
+                        if old.as_ref() != state.risk() {
+                            state.risk_confirm = None;
+                            state.supplement = None;
+                        }
+                        if state.needs_input() && state.audit_request == 1 {
+                            state.tab = crate::modal::PlanTab::Review;
+                        }
                         if previous.as_deref() != state.review_base() && state.diff_pair.is_none() {
                             crate::event::request_plan_diff(app, connection, id);
                         }
@@ -154,27 +164,37 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
             auto_prompt,
             source_session_id,
         ),
+        AppEvent::Queue(reply) => crate::queue::apply(app, connection, *reply),
         AppEvent::PromptReturned { session, result } => {
             app.inflight_prompts.remove(&session);
-            app.inflight_queued.remove(&session);
-            let interrupted = app.interrupt_pending.remove(&session);
+            if let Some(path) = app
+                .queue_views
+                .get_mut(&session)
+                .and_then(|view| view.submitted_recovery.take())
+                && result.is_ok()
+            {
+                let _ = std::fs::remove_file(path);
+            }
             if app
                 .session
                 .as_ref()
                 .is_some_and(|current| current.id == session)
             {
-                if app.prompt_running {
+                if app.prompt_running
+                    && app
+                        .queue_views
+                        .get(&session)
+                        .is_none_or(|view| view.operation.is_none())
+                {
                     app.finish_prompt();
                 }
                 match result {
-                    Ok(()) => crate::queue::dispatch(app, connection),
-                    Err(_) if interrupted => crate::queue::dispatch(app, connection),
+                    Ok(()) => {}
                     Err(error) => app.set_error_notice(
                         t!("tui.steer.deliver_failed_fmt", err = error.to_string()).into_owned(),
                     ),
                 }
             }
-            crate::queue::sync_continuation_hold(app, connection, &session);
         }
         AppEvent::SteerReturned {
             session,
@@ -203,21 +223,27 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                                 app.set_notice(t!("tui.steer.no_withdraw_id").into_owned());
                             }
                         }
-                        crate::queue::dispatch(app, connection);
                         return;
                     };
                     // 事件可能先于 RPC 响应到达：已经写过转写，只清本地账。
+                    let Some(target) = app
+                        .steers
+                        .get(&session)
+                        .and_then(|pending| pending.iter().find(|p| p.id == prompt_id))
+                        .map(|p| p.target.clone())
+                    else {
+                        return;
+                    };
                     if app
                         .resolved_steers
                         .get(&session)
-                        .is_some_and(|seen| seen.contains(&core_id))
+                        .is_some_and(|seen| seen.contains(&(target, core_id)))
                     {
                         let withdrawn = crate::queue::take_steer(app, &session, prompt_id)
                             .is_some_and(|pending| pending.withdrawal.is_some());
                         if withdrawn {
                             app.set_notice(t!("tui.steer.already_in_context").into_owned());
                         }
-                        crate::queue::dispatch(app, connection);
                         return;
                     }
                     let withdrawal = match crate::queue::steer_mut(app, &session, prompt_id) {
@@ -255,15 +281,14 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             app.set_error_notice(t!("tui.steer.undelivered_draft").into_owned());
                         }
                     } else {
-                        // UI 发送与提示关闭相遇：消息没有进入当前提示，转为下一条正常请求。
-                        app.queues
-                            .entry(session.clone())
-                            .or_default()
-                            .push_front(prompt);
-                        app.set_notice(t!("tui.steer.queued_instead").into_owned());
+                        crate::queue::rejected_steer(
+                            app,
+                            connection,
+                            session,
+                            pending.target,
+                            prompt.draft,
+                        );
                     }
-                    crate::queue::dispatch(app, connection);
-                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
                 Err(error) => {
                     let Some(pending) = crate::queue::take_steer(app, &session, prompt_id) else {
@@ -293,16 +318,17 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             );
                         }
                     } else {
+                        // 未确认的 Steer 只供人工取回，不能跨操作重放。
                         app.queues
                             .entry(session.clone())
                             .or_default()
                             .push_front(prompt);
-                        app.set_error_notice(
-                            t!("tui.steer.requeued_fmt", err = error.to_string()).into_owned(),
-                        );
+                        app.queue_views
+                            .entry(session.clone())
+                            .or_default()
+                            .mark_unknown(prompt_id);
+                        app.set_error_notice(t!("tui.queue.unknown").into_owned());
                     }
-                    crate::queue::dispatch(app, connection);
-                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
             }
         }
@@ -337,8 +363,6 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                         }
                     }
                     app.set_notice(t!("tui.steer.withdrawn").into_owned());
-                    crate::queue::dispatch(app, connection);
-                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
                 Ok(false) => {
                     // steering 已被 drain：等 SteeringApplied 到达后由它移入转写。
@@ -429,7 +453,6 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                     }
                 }
             }
-            crate::queue::dispatch(app, connection);
         }
         _ => unreachable!("只接收配置、投递与模型切换回执"),
     }

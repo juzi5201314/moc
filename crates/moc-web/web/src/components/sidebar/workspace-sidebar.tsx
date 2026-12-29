@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/common/motion";
+import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -79,9 +80,11 @@ import {
 } from "@/store/session-meta";
 import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
+import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
+import { SessionTime } from "./session-time";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
 const VISIBLE_SESSIONS = 6;
@@ -178,6 +181,25 @@ export function ConnectionBadge() {
         {connectionTip(status, handshakeError, everOnline, server)}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+function UpdateLink() {
+  useT();
+  const status = useUpdates((s) => s.status);
+  const label = status && updateLabel(status);
+  if (!label) return null;
+  return (
+    <Button
+      size="xs"
+      variant="link"
+      className="min-w-0 shrink"
+      title={label}
+      aria-haspopup="dialog"
+      onClick={() => useUpdates.getState().setOpen(true)}
+    >
+      <span className="truncate">{label}</span>
+    </Button>
   );
 }
 
@@ -904,8 +926,9 @@ export function WorkspaceSidebar() {
         )}
       </div>
 
-      <div className="flex h-12 shrink-0 items-center pr-2.5 pl-5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-5">
         <ConnectionBadge />
+        <UpdateLink />
       </div>
     </nav>
   );
@@ -1190,9 +1213,7 @@ function SessionRow({
     if (!meta) return undefined;
     return meta.plans.filter((plan) => plan.status === "submitted").length;
   });
-  const localCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[session.id]) : false,
-  );
+  const localCompacting = useSessionCompacting(active ? session.id : null);
   const localBrowserWaiting = useBrowser((state) =>
     useLocal
       ? Boolean(
@@ -1406,7 +1427,7 @@ function SessionRow({
 
   const buttonTitle = resolved.detail
     ? `${title}\n${resolved.label} — ${resolved.detail}`
-    : resolved.category !== "idle" && resolved.category !== "unread"
+    : resolved.label
       ? `${title}\n${resolved.label}`
       : title;
 
@@ -1485,7 +1506,7 @@ function SessionRow({
                           : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
                 )}
               >
-                {resolved.label}
+                {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
               </span>
             </span>
           </span>

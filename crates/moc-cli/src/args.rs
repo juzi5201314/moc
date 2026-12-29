@@ -47,7 +47,7 @@ pub struct CliArgs {
     pub session_dir: Option<PathBuf>,
     #[arg(long, help = t!("cli.args.port").into_owned())]
     pub port: Option<u16>,
-    /// `None` 免登录，`Some(None)` 随机生成，`Some(Some(v))` 使用指定令牌。
+    /// 省略时复用本机令牌，`--token` 临时生成，`--token <值>` 使用指定令牌。
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new(), help = t!("cli.args.token").into_owned())]
     pub token: Option<Option<String>>,
     #[arg(long, help = t!("cli.args.no_open").into_owned())]

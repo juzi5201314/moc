@@ -74,6 +74,8 @@ async fn worktree_create_hydrate_carry_dirty_and_env() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            permission: None,
+            policy_version: None,
             worktree: Some(SessionNewWorktreeSpec {
                 base_branch: Some("main".into()),
                 remote: false,
@@ -170,6 +172,8 @@ async fn worktree_prepare_failed_blocks_until_retry_or_rollback() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            permission: None,
+            policy_version: None,
             worktree: Some(SessionNewWorktreeSpec {
                 base_branch: Some("main".into()),
                 remote: false,
@@ -243,6 +247,8 @@ async fn worktree_prepare_failed_blocks_until_retry_or_rollback() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            permission: None,
+            policy_version: None,
             worktree: Some(SessionNewWorktreeSpec {
                 base_branch: Some("main".into()),
                 remote: false,
@@ -284,6 +290,8 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            permission: None,
+            policy_version: None,
             worktree: Some(SessionNewWorktreeSpec {
                 base_branch: Some("main".into()),
                 remote: false,

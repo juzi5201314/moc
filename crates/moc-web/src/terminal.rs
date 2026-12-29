@@ -24,14 +24,14 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use moc_i18n::t;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 /// 全进程终端数上限。
 const MAX_TERMINALS: usize = 32;
@@ -68,6 +68,24 @@ impl Default for Terminals {
 }
 
 impl Terminals {
+    pub(super) fn live_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("终端表锁")
+            .items
+            .values()
+            .filter(|(terminal, _)| terminal.state.lock().expect("终端状态锁").exit.is_none())
+            .count()
+    }
+
+    pub(super) fn shutdown(&self) {
+        let items = std::mem::take(&mut self.inner.lock().expect("终端表锁").items);
+        for (terminal, _) in items.into_values() {
+            if terminal.state.lock().expect("终端状态锁").exit.is_none() {
+                terminal.kill();
+            }
+        }
+    }
     fn reap_stale_exited(&self) {
         let now = Instant::now();
         let mut inner = self.inner.lock().expect("终端表锁");
@@ -683,18 +701,7 @@ pub struct CreateBody {
 }
 
 /// `POST /pty`：创建终端；cwd 必须是存在的绝对目录，全进程上限 32 个。
-pub async fn create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<CreateBody>,
-) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.csrf_denied").into_owned(),
-        )
-            .into_response();
-    }
+pub async fn create(State(state): State<AppState>, Json(body): Json<CreateBody>) -> Response {
     let Some(cwd) = canonical_dir(&body.cwd) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -745,18 +752,7 @@ pub async fn create(
 }
 
 /// `DELETE /pty/{id}`：杀进程并移除条目。
-pub async fn remove(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<u64>,
-    headers: HeaderMap,
-) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.csrf_denied").into_owned(),
-        )
-            .into_response();
-    }
+pub async fn remove(State(state): State<AppState>, AxumPath(id): AxumPath<u64>) -> Response {
     let removed = state
         .terminals
         .inner
@@ -784,11 +780,8 @@ pub async fn attach(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     AxumPath(id): AxumPath<u64>,
-    headers: HeaderMap,
+    axum::Extension(cancel): axum::Extension<tokio_util::sync::CancellationToken>,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return (StatusCode::FORBIDDEN, t!("web.err.ws_denied").into_owned()).into_response();
-    }
     let terminal = state
         .terminals
         .inner
@@ -804,7 +797,9 @@ pub async fn attach(
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| serve(socket, terminal))
+    ws.on_upgrade(move |socket| async move {
+        cancel.run_until_cancelled(serve(socket, terminal)).await;
+    })
 }
 
 async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
@@ -819,7 +814,7 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
     }
 
     // 服务端 → 客户端：实时输出与退出帧。
-    let mut outbound = moc_shared::task::spawn(async move {
+    let outbound = async move {
         while let Ok(event) = events.recv().await {
             let message = match event {
                 TermEvent::Output(bytes) => Message::Binary(bytes),
@@ -832,11 +827,11 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
                 return;
             }
         }
-    });
+    };
 
     // 客户端 → 服务端：binary 帧进 PTY，text 帧做 resize；断开即返回，
     // 进程不死（重连后可继续回放）。
-    let mut inbound = moc_shared::task::spawn(async move {
+    let inbound = async move {
         while let Some(Ok(message)) = stream.next().await {
             match message {
                 Message::Binary(bytes) => terminal.write(&bytes).await,
@@ -845,11 +840,11 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
                 Message::Ping(_) | Message::Pong(_) => {}
             }
         }
-    });
+    };
 
     tokio::select! {
-        _ = &mut outbound => inbound.abort(),
-        _ = &mut inbound => outbound.abort(),
+        _ = outbound => {}
+        _ = inbound => {}
     }
 }
 

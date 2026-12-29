@@ -119,6 +119,21 @@ impl moc_web_host::WebHost for Core {
         Core::server(self, options).into_handle()
     }
 
+    fn restart_activity(
+        &self,
+        confirmed_jobs: Option<usize>,
+    ) -> moc_shared::host::BoxFuture<'_, (usize, usize)> {
+        Box::pin(async move {
+            let runtimes = self.inner.runtimes.lock().await;
+            let jobs = runtimes
+                .values()
+                .map(|rt| rt.jobs.running_count())
+                .sum::<usize>();
+            let reserve = confirmed_jobs.is_some_and(|n| jobs <= n);
+            (self.inner.operations.restart_activity(reserve), jobs)
+        })
+    }
+
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,
@@ -310,7 +325,28 @@ impl Core {
 
     /// 当前平台的沙盒能力；前端据此只展示可用的权限模式。
     pub fn sandbox_support(&self) -> crate::sandbox::SandboxSupport {
-        self.inner.sandbox_support.clone()
+        let mut support = self.inner.sandbox_support.clone();
+        let config = self.inner.config();
+        if let Ok((sandbox, _, _)) = config.preview_policy(&config.cwd) {
+            support.policy_notes.push(
+                moc_i18n::t!(
+                    "core.sandbox.sharing",
+                    tmp = sandbox.host.tmp.is_some(),
+                    tools = sandbox.host.tools
+                )
+                .into_owned(),
+            );
+            for dir in sandbox.allowed_read_dirs.iter().filter(|dir| !dir.active()) {
+                support.policy_notes.push(
+                    moc_i18n::t!(
+                        "core.sandbox.inactive",
+                        path = dir.path.display().to_string()
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        support
     }
 
     /// 会话的上传目录（[`crate::session::store::SessionPaths::uploads`]）；会话不存在时报错。
@@ -418,7 +454,7 @@ impl Core {
             crate::agents::roles::descriptions_for(
                 &self.inner,
                 &config,
-                &plugins,
+                Some(&plugins),
                 metadata.session.agent_preset.as_deref(),
             ),
         );
@@ -461,19 +497,22 @@ impl Core {
         settings: Option<toml::Value>,
     ) -> anyhow::Result<Arc<Self>> {
         crate::sandbox::register_detector();
-        let mut resolved = ResolvedConfig::load_with_settings(&config, settings)?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let sandbox_support = {
+            let mut support = sandbox_support;
+            if !config
+                .ptc_worker
+                .as_ref()
+                .is_some_and(crate::PtcWorkerCommand::is_builtin)
+            {
+                support.worker_abi = 0;
+                support.worker = moc_shared::sandbox::WorkerIsolation::Unchecked;
+                support.failures.retain(|(key, _)| *key != "worker");
+            }
+            support
+        };
+        let mut resolved = ResolvedConfig::load_with_settings(&config, settings.clone())?;
         // 进程级语言初始化由前端入口（moc-cli）在启动 Core 后调用，避免库构造在并发测试中竞争全局 locale。
-        if resolved.sandbox.default_mode != moc_protocol::SessionPermission::Full
-            && !sandbox_support.supports(resolved.sandbox.default_mode)
-        {
-            anyhow::bail!(
-                "{}",
-                moc_i18n::t!(
-                    "core.err.sandbox_mode_unavailable",
-                    mode = resolved.sandbox.default_mode.as_str()
-                )
-            );
-        }
         if let Some(session_dir) = &config.session_dir {
             resolved.session.dir = session_dir.clone();
         }
@@ -491,8 +530,10 @@ impl Core {
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
             boot: config.clone(),
+            injected_settings: settings,
             config_write: Mutex::new(()),
             config_epoch: tokio::sync::RwLock::new(()),
+            policy_epoch: RwLock::new(0),
             provider_gates: RwLock::new(HashMap::new()),
             client: config.client,
             model_observer: Default::default(),
@@ -543,6 +584,7 @@ impl Core {
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
             last_worktree_gc_ms: std::sync::atomic::AtomicU64::new(0),
         });
+        let _ = inner.operations.core.set(Arc::downgrade(&inner));
         inner.ensure_maintenance();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let startup_inner = Arc::clone(&inner);
@@ -620,6 +662,9 @@ impl Core {
                         } else if let Entry::WorktreeChange { cwd, worktree, .. } = entry {
                             hub.publish(None, SessionUpdate::WorktreeChanged { cwd, worktree });
                         }
+                    }
+                    crate::session::SessionCommitEvent::QueueChanged(queue) => {
+                        hub.publish(None, SessionUpdate::QueueChanged { queue });
                     }
                     crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
                         hub.publish(active_op, SessionUpdate::HistoryReset { reason });
@@ -918,6 +963,7 @@ mod tests {
                 },
                 capabilities: ServerCapabilities::default(),
                 tips: Vec::new(),
+                startup_tip: None,
             })))
         }
 
@@ -953,7 +999,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::PluginRunCommandParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginRunCommandResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginRunCommandResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1057,7 +1104,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetModelParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1073,8 +1121,10 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionDismissDegradationParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>>
-        {
+        ) -> ServiceFuture<
+            '_,
+            Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>,
+        > {
             unreachable!()
         }
 
@@ -1090,7 +1140,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanApproveParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanApproveResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanApproveResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1098,7 +1149,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanReviseParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanReviseResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanReviseResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1106,7 +1158,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanDiffParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanDiffResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanDiffResult, RpcError>>
+        {
             unreachable!()
         }
 

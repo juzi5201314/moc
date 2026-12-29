@@ -15,6 +15,9 @@ import { type DoctorInfo, fetchDoctor } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
 import type { PingResult, WorkspaceGitBranchResult } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { permissionKey, permissionOptions, usePermissions } from "@/store/permissions";
+import { useSessions } from "@/store/sessions";
+import { useTabs } from "@/store/tabs";
 import { useUi } from "@/store/ui";
 
 type RowStatus = "ok" | "warn" | "loading";
@@ -35,6 +38,13 @@ export function DoctorDialog() {
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [branch, setBranch] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const session = useTabs((state) => state.active) ?? "draft-session";
+  const cwd = useSessions((state) => state.draftSession?.cwd) ?? config?.cwd;
+  const policy = usePermissions((state) => state.byKey[permissionKey(session, cwd)]);
+  useEffect(() => {
+    if (open && status === "online")
+      void permissionOptions(session, cwd, true).catch(() => undefined);
+  }, [open, status, session, cwd]);
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +83,20 @@ export function DoctorDialog() {
 
   const online = status === "online";
   const featureStates = config?.features ?? {};
+  const modes =
+    policy?.options?.modes
+      .filter((item) => item.available && item.mode !== "yolo")
+      .map((item) => item.mode.replace("_", "-")) ?? [];
+  const details = new Set(info?.sandbox.diagnostics);
+  if (
+    policy?.options &&
+    !policy.options.modes.some((item) => item.mode === policy.options?.current && item.available)
+  ) {
+    details.add(t("perm.unavailable"));
+  }
+  for (const item of policy?.options?.modes ?? []) {
+    if (item.reason) details.add(`${item.mode.replace("_", "-")}: ${item.reason}`);
+  }
   const features = Object.values(featureStates).filter(Boolean).length;
   const rows: (Row | null)[] = [
     {
@@ -114,10 +138,12 @@ export function DoctorDialog() {
     },
     info && {
       label: t("dr.sandbox"),
-      status: info.sandbox.runner !== null ? "ok" : "warn",
-      text: info.sandbox.runner
-        ? `${info.sandbox.runner} · ${t("dr.sandbox_modes", { modes: info.sandbox.modes.join(", ") })}${info.sandbox.homeOverlay ? t("dr.home_overlay") : ""}`
-        : t("dr.no_sandbox", { modes: info.sandbox.modes.join(", ") }),
+      status: !policy?.error && modes.length > 1 ? "ok" : "warn",
+      text: [
+        policy?.error ??
+          t(modes.length > 1 ? "dr.sandbox_modes" : "dr.no_sandbox", { modes: modes.join(", ") }),
+        ...details,
+      ].join(" · "),
     },
     info?.browser
       ? {

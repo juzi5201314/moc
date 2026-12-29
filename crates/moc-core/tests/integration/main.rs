@@ -27,6 +27,7 @@ mod plugin_flow;
 mod plugin_persistence;
 mod prompt_flow;
 mod ptc_flow;
+mod queue_flow;
 mod recovery_flow;
 mod resource_uri_flow;
 mod retry_flow;

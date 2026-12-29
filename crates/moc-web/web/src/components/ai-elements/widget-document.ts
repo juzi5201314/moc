@@ -849,12 +849,13 @@ export function buildWidgetDocument(
     chrome?: WidgetChrome;
     tailwind?: boolean;
     uploadedFaces?: readonly UploadedFontFaceRef[];
+    fontCss?: string;
   },
 ): string {
   const chrome = options.chrome ?? "flush";
   const injectTailwind = options.tailwind !== false && !hasExplicitTailwindScript(code);
   const expectTailwind = injectTailwind || hasExplicitTailwindScript(code);
-  const fontCss = buildWidgetFontCss(options.uploadedFaces);
+  const fontCss = options.fontCss ?? buildWidgetFontCss(options.uploadedFaces);
   const parts = [
     fontStyleBlock(fontCss),
     themeStyleBlock(options.dark, options.tokens, chrome, false),

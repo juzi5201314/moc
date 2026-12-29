@@ -24,11 +24,17 @@ pub(super) async fn run(
     if params.command.command.trim().is_empty() {
         return Err(invalid_params(t!("core.err.bash_empty").into_owned()));
     }
+    let record = inner.sessions.get(&params.session_id).await.map_err(to_rpc)?;
+    let lock = record.try_prompt_lock().map_err(to_rpc)?;
+    run_with_lock(inner, op, guard, params, record, lock).await
+}
+
+pub(super) async fn run_with_lock(
+    inner: Arc<CoreInner>, op: OperationContext, mut guard: OperationGuard, params: BashParams,
+    record: Arc<crate::session::SessionRecord>, lock: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<BashResult, RpcError> {
     let session_id = params.session_id.clone();
-    let (result, status, duration_ms, effective_caps) = {
-        let _guard = guard;
-        let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-        let _operation = record.try_prompt_lock().map_err(to_rpc)?;
+    let (result, status, duration_ms, effective_caps, handed_off) = {
         let _epoch = inner.config_epoch.read().await;
         op.emit(SessionUpdate::OperationStarted {
             operation_id: op.operation_id.clone(),
@@ -170,6 +176,10 @@ pub(super) async fn run(
             )
             .await
             .map_err(to_rpc)?;
+        // 用户手动提交的命令是新输入，不把它当成目标发起的验证。
+        if let Some(runtime) = inner.runtimes.lock().await.get(&session_id) {
+            runtime.goal_progress.reset();
+        }
         op.emit(SessionUpdate::ToolFinished {
             prompt_id: call_id.clone(),
             tool_call_id: call_id,
@@ -229,9 +239,12 @@ pub(super) async fn run(
                 finished_at_ms: now_ms(),
             },
         });
-        (result, status, duration_ms, effective_caps)
+        let handed_off = super::queue::finish_shell(&inner, &record, &op, &mut guard, lock,
+            status == ToolStatus::Completed && !is_error, effective_caps.clone()).await?;
+        (result, status, duration_ms, effective_caps, handed_off)
     };
-    if status != ToolStatus::Cancelled {
+    drop(guard);
+    if !handed_off && status != ToolStatus::Cancelled {
         super::control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
     }
     Ok(BashResult {

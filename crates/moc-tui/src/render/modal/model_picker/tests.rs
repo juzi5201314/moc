@@ -28,10 +28,7 @@ fn model_picker_preserves_background_and_separates_detail_hits() {
         selector: "p/model".into(),
         label: "p/model".into(),
         display_name: "模型示例".into(),
-        levels: crate::modal::DEFAULT_LEVELS
-            .iter()
-            .map(|level| (*level).into())
-            .collect(),
+        levels: crate::modal::default_levels(),
         context_window: Some(128_000),
         max_output_tokens: None,
         inputs: Vec::new(),
@@ -83,7 +80,7 @@ fn model_picker_preserves_background_and_separates_detail_hits() {
     let screen = Rect::new(0, 0, 110, 30);
     assert_eq!(
         app.modal_menu_hits.len(),
-        crate::modal::DEFAULT_LEVELS.len(),
+        moc_shared::ThinkingLevel::DEFAULTS.len(),
         "等级下拉给出全部档位"
     );
     for (_, area) in &app.modal_menu_hits {
@@ -110,10 +107,7 @@ fn detail_level_chip_shows_full_level_name() {
             selector: "p/model".into(),
             label: "p/model".into(),
             display_name: "Model".into(),
-            levels: crate::modal::DEFAULT_LEVELS
-                .iter()
-                .map(|level| (*level).into())
-                .collect(),
+            levels: crate::modal::default_levels(),
             context_window: None,
             max_output_tokens: None,
             inputs: Vec::new(),
@@ -121,7 +115,7 @@ fn detail_level_chip_shows_full_level_name() {
             pricing_origin: None,
             fast_mode: false,
         }],
-        current: "p/model:max".into(),
+        current: "p/model:low".into(),
         picker: Default::default(),
         level: Default::default(),
         detail: Default::default(),
@@ -139,6 +133,6 @@ fn detail_level_chip_shows_full_level_name() {
         .map(|span| span.content.as_ref())
         .collect();
     assert!(text.starts_with("›"), "{text}");
-    assert!(text.contains("max"), "{text}");
+    assert!(text.contains("low"), "{text}");
     assert!(!text.contains('…'), "{text}");
 }

@@ -27,6 +27,7 @@ import {
 import {
   AUTO_RESOURCE_SENTINEL,
   externalLinkKind,
+  type FileTarget,
   FS_SENTINEL,
   formatLineBadge,
   formatTargetDetail,
@@ -42,12 +43,14 @@ import {
 } from "@/lib/file-target";
 import { useRefLookup } from "@/lib/ref-inspect";
 import type { ResourceRefInfo } from "@/protocol/types";
-import { openFile, revealDir } from "@/store/files";
+import { openFile, parentPath, revealDir } from "@/store/files";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 
 /** 为内嵌 Markdown（对话正文、计划正文）显式注入所属 sessionId；未注入时回退到当前激活会话。 */
 export const MarkdownSessionContext = createContext<string | null>(null);
+/** 仅文件预览提供当前文件；对话与计划中的相对路径仍以会话 cwd 为准。 */
+export const MarkdownFileContext = createContext<FileTarget | null>(null);
 
 const EMPTY_TOKENS: readonly string[] = [];
 
@@ -101,13 +104,15 @@ function formatResourceTooltip(
 
 function useMarkdownSession() {
   const ctxSession = useContext(MarkdownSessionContext);
+  const file = useContext(MarkdownFileContext);
   const activeTab = useTabs((state) => state.active);
   const sessionId = ctxSession ?? activeTab ?? null;
   const inspectSessionId = sessionId && sessionId !== "draft-session" ? sessionId : null;
   const cwd = useTranscript((state) =>
     sessionId ? (state.bySession[sessionId]?.info.cwd ?? "") : "",
   );
-  return { sessionId, inspectSessionId, cwd };
+  const baseDir = file?.kind === "fs" ? parentPath(file.path) : cwd;
+  return { sessionId, inspectSessionId, cwd, baseDir, file };
 }
 
 /** 图片仅按可预览格式识别；行号引用仍保留文件导航语义。 */
@@ -126,12 +131,12 @@ export function MarkdownImage({
   title?: string;
   node?: unknown;
 }) {
-  const { sessionId, cwd } = useMarkdownSession();
+  const { sessionId, baseDir } = useMarkdownSession();
   const source =
     src?.startsWith(`/${FS_SENTINEL}`) || src?.startsWith(`/${RESOURCE_SENTINEL}`)
       ? src.slice(1)
       : src;
-  const parsed = resolveAnchorTarget(source, cwd);
+  const parsed = resolveAnchorTarget(source, baseDir);
   if (parsed) {
     return <FileImage sessionId={sessionId} target={parsed.target} alt={alt} title={title} />;
   }
@@ -146,7 +151,7 @@ function openParsedTarget(sessionId: string | null, parsed: ParsedLink) {
     revealDir(id, parsed.target.path);
     return;
   }
-  openFile(id, parsed.target, parsed.line !== undefined ? { line: parsed.line } : {});
+  openFile(id, parsed.target, { line: parsed.line, heading: parsed.heading });
 }
 
 /**
@@ -277,13 +282,13 @@ export function createMarkdownAnchor(BuiltinAnchor?: ComponentType<MarkdownAncho
     node,
     ...props
   }: MarkdownAnchorProps) {
-    const { sessionId, inspectSessionId, cwd } = useMarkdownSession();
+    const { sessionId, inspectSessionId, cwd, baseDir, file } = useMarkdownSession();
 
     const autoRaw = href?.startsWith(AUTO_RESOURCE_SENTINEL)
       ? href.slice(AUTO_RESOURCE_SENTINEL.length)
       : null;
     const autoParts = autoRaw ? splitLineRef(autoRaw) : null;
-    const parsed = autoRaw ? null : resolveAnchorTarget(href, cwd);
+    const parsed = autoRaw ? null : resolveAnchorTarget(href, baseDir, file);
 
     const inspectUri = autoParts
       ? autoParts.path
@@ -433,7 +438,7 @@ export function createMarkdownAnchor(BuiltinAnchor?: ComponentType<MarkdownAncho
       );
     }
 
-    // 4. 文档内锚点（#section）或流式未闭合链接：交回宿主默认渲染。
+    // 4. 没有当前文件的页内锚点或流式未闭合链接：交回宿主默认渲染。
     if (BuiltinAnchor) {
       return (
         <BuiltinAnchor className={className} href={href} node={node} {...props}>

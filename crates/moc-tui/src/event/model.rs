@@ -63,23 +63,47 @@ pub(super) fn request_session_model(
         let engine = app.startup_engine;
         let plan_active = app.startup_plan;
         let yolo = app.preferences.yolo;
+        app.permission_generation += 1;
+        let generation = app.permission_generation;
         moc_shared::task::spawn(async move {
-            match crate::protocol::new_session(
-                &client,
-                yolo,
-                SessionNewParams {
-                    cwd: Some(cwd),
-                    model: Some(selector),
-                    title: None,
-                    engine,
-                    plan_active,
-                    grill: moc_protocol::GrillIntensity::Off,
-                    fast_mode: false,
-                    worktree: None,
-                },
-            )
-            .await
+            let mut params = SessionNewParams {
+                cwd: Some(cwd),
+                model: Some(selector),
+                engine,
+                plan_active,
+                ..Default::default()
+            };
+            let query = moc_protocol::SessionPermissionOptionsParams {
+                cwd: params.cwd.clone(),
+                session_id: None,
+            };
+            let options = match client
+                .call::<moc_protocol::SessionPermissionOptions>(query)
+                .await
             {
+                Ok(options) => options,
+                Err(error) => {
+                    let _ = events.send(AppEvent::Notice(error.to_string()));
+                    return;
+                }
+            };
+            if !options.available(options.default_mode) {
+                let _ = events.send(AppEvent::ChooseInitialPermission {
+                    generation,
+                    params,
+                    options,
+                });
+                return;
+            }
+            params.permission = Some(
+                if yolo && options.default_mode == moc_protocol::SessionPermission::Full {
+                    moc_protocol::SessionPermission::Yolo
+                } else {
+                    options.default_mode
+                },
+            );
+            params.policy_version = Some(options.version);
+            match crate::protocol::new_session(&client, yolo, params).await {
                 Ok(session) => {
                     let _ =
                         super::bootstrap::attach_and_notify(&client, &events, &session.id, false)
@@ -148,39 +172,39 @@ pub(super) fn cycle_thinking_level(app: &mut App, connection: &EmbeddedConnectio
         app.set_notice(t!("tui.common.no_session").into_owned());
         return;
     };
-    // Fusion 会话切换的是 lead 侧的思考等级，sidekick 侧原样保留。
-    let (base, current, sidekick) = match crate::modal::parse_fusion(&session.model) {
-        Some((lead, sidekick)) => {
-            let (base, level) = lead.rsplit_once(':').unwrap_or((lead, "off"));
-            (base.to_owned(), level.to_owned(), Some(sidekick.to_owned()))
-        }
-        None => {
-            let (base, level) = session
-                .model
-                .rsplit_once(':')
-                .unwrap_or((session.model.as_str(), "off"));
-            (base.to_owned(), level.to_owned(), None)
-        }
-    };
-    let levels = app
+    // Fusion 会话只切换 Lead 的等级。先匹配完整模型 ID，兼容带冒号的名称。
+    let (lead, sidekick) = crate::modal::parse_fusion(&session.model)
+        .map_or((session.model.as_str(), None), |(lead, sidekick)| {
+            (lead, Some(sidekick))
+        });
+    let (base, _) = lead.rsplit_once(':').unwrap_or((lead, ""));
+    let Some(model) = app
         .models
         .iter()
-        .find(|model| model.id == base)
-        .and_then(|model| model.thinking_levels.clone())
-        .unwrap_or_else(|| {
-            ["off", "low", "medium", "high", "xhigh", "max"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect()
-        });
+        .filter(|model| model.id == lead || model.id == base)
+        .max_by_key(|model| model.id.len())
+    else {
+        return;
+    };
+    let levels = match &model.thinking_levels {
+        Some(levels) => levels,
+        None => &crate::modal::default_levels(),
+    };
+    if levels.len() < 2 {
+        return;
+    }
+    let current = lead[model.id.len()..]
+        .strip_prefix(':')
+        .unwrap_or(&levels[0]);
     let index = levels
         .iter()
-        .position(|level| level == &current)
-        .unwrap_or(0);
-    let next = levels[(index + 1) % levels.len()].clone();
-    let selector = match &sidekick {
-        Some(sidekick) => crate::modal::fusion_selector(&format!("{base}:{next}"), sidekick),
-        None => format!("{base}:{next}"),
+        .position(|level| level == current)
+        .map_or(0, |i| (i + 1) % levels.len());
+    let next = levels[index].clone();
+    let lead = format!("{}:{next}", model.id);
+    let selector = match sidekick {
+        Some(sidekick) => crate::modal::fusion_selector(&lead, sidekick),
+        None => lead,
     };
     let client = connection.client.clone();
     let session_id = session.id.clone();

@@ -89,6 +89,9 @@ impl<'a> SummaryView<'a> {
                 .sample(cancel, &self.messages, &prompt, Some(limit), phase)
                 .await
             {
+                Err(CoreError::Llm(error)) if error.is_image_limit() && self.strip_media(state, sampler.model) => {
+                    phase = CallPhase::CapacityRetry;
+                }
                 Err(CoreError::Llm(error)) if error.is_capacity_error() => {
                     phase = CallPhase::CapacityRetry;
                     if self.stage == Stage::Initial

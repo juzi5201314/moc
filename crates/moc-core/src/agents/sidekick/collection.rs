@@ -24,11 +24,7 @@ pub(crate) enum Next {
 
 fn emit_pending_changed(inner: &CoreInner, lead: &str, changed: Option<bool>) {
     if let Some(pending) = changed {
-        inner.publish_session_update(
-            lead,
-            None,
-            SessionUpdate::FusionPendingChanged { pending },
-        );
+        inner.publish_session_update(lead, None, SessionUpdate::FusionPendingChanged { pending });
     }
 }
 
@@ -36,7 +32,7 @@ pub(crate) async fn register(
     inner: &CoreInner,
     lead: &str,
     agent_id: &str,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     let record = inner.sessions.get(lead).await?;
     let (active, has_handoff, was_suspended, handoff_id, lead_entry_id) = {
         let state = record.state.lock().await;
@@ -82,8 +78,9 @@ pub(crate) async fn register(
         if !prev_pending {
             emit_pending_changed(inner, lead, Some(true));
         }
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn transition(
@@ -127,8 +124,8 @@ async fn transition(
             Some(context) => Some(context),
             None => existing_context,
         };
-        let already_same =
-            existing.is_some_and(|handoff| handoff.state == state && handoff.context == next_context);
+        let already_same = existing
+            .is_some_and(|handoff| handoff.state == state && handoff.context == next_context);
         (
             current.pending_sidekick.is_some(),
             handoff_id,
@@ -513,7 +510,14 @@ pub(crate) async fn take_over(inner: &CoreInner, lead: &str, id: &str) -> Result
     let _ = super::super::stop(inner, lead.to_owned(), id.to_owned(), None).await?;
     inner.runtime(id).await.wait_agent_finish().await;
     let context = handoff_context(inner, id).await?;
-    transition(inner, lead, id, FusionHandoffState::TakenOver, Some(context)).await?;
+    transition(
+        inner,
+        lead,
+        id,
+        FusionHandoffState::TakenOver,
+        Some(context),
+    )
+    .await?;
     // CLM 引擎使用整段实时上下文替代合成消息，接管证据须同步追加。
     let clm_handoff = {
         let state = record.state.lock().await;

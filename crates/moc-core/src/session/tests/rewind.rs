@@ -129,6 +129,66 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
 }
 
 #[tokio::test]
+async fn title_refresh_replays_manual_turns_and_respects_rename() {
+    use crate::session::entries::UserInput;
+    use crate::session::persistence::TitleSnapshot;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("sessions");
+    let table = SessionTable::new(root.clone(), true);
+    let info = create_plugin_state_session(&table).await;
+    let record = table.get(&info.id).await.unwrap();
+    table
+        .ensure_write_lease(&info.id, &record, "test")
+        .await
+        .unwrap();
+    for source in [
+        UserInput::Manual,
+        UserInput::Generated,
+        UserInput::BeforeSkill("/skill:test".into()),
+        UserInput::PlanExecution("plan".into()),
+    ] {
+        table
+            .append_user_input(&info.id, Message::user_text("测试"), source)
+            .await
+            .unwrap();
+    }
+    let (_, first, _) = record.begin_title_regeneration().await;
+    table
+        .apply_generated_title(record.clone(), &info.id, first, "当前任务", false)
+        .await
+        .unwrap();
+    let cold = SessionTable::new(root.clone(), false);
+    let loaded = cold.get(&info.id).await.unwrap();
+    {
+        let state = loaded.state.lock().await;
+        assert!(state.title_automatic);
+        assert_eq!(state.manual_turns, 2);
+    }
+    let stale = {
+        let state = record.state.lock().await;
+        TitleSnapshot::for_refresh(&record, &state)
+    };
+    table.append_title(&info.id, "当前任务").await.unwrap();
+    assert!(
+        table
+            .apply_generated_title(record.clone(), &info.id, stale, "旧结果", false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let cold = SessionTable::new(root, false);
+    let loaded = cold.get(&info.id).await.unwrap();
+    assert!(!loaded.state.lock().await.title_automatic);
+    let (_, explicit, _) = record.begin_title_regeneration().await;
+    table
+        .apply_generated_title(record.clone(), &info.id, explicit, "当前任务", false)
+        .await
+        .unwrap();
+    assert!(record.state.lock().await.title_automatic);
+}
+
+#[tokio::test]
 async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
     let directory = tempfile::tempdir().expect("临时目录");
     let table = SessionTable::new(directory.path().join("sessions"), true);
@@ -164,7 +224,8 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
                     generation: 0,
                     tip: None,
                 },
-                "旧任务标题"
+                "旧任务标题",
+                false,
             )
             .await
             .unwrap()
@@ -180,7 +241,8 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
                     tip: None,
                     generation: 0,
                 },
-                "新任务标题"
+                "新任务标题",
+                false,
             )
             .await
             .unwrap()
@@ -204,7 +266,7 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
     assert_eq!(rewound.session.title, "新任务标题");
     assert!(
         table
-            .apply_generated_title(record.clone(), &info.id, snapshot, "已回退内容")
+            .apply_generated_title(record.clone(), &info.id, snapshot, "已回退内容", false)
             .await
             .unwrap()
             .is_none()
@@ -218,14 +280,14 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
     let (_, latest, _) = record.begin_title_regeneration().await;
     assert!(
         table
-            .apply_generated_title(record.clone(), &info.id, automatic, "过期自动标题")
+            .apply_generated_title(record.clone(), &info.id, automatic, "过期自动标题", false)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         table
-            .apply_generated_title(record, &info.id, latest, "手动重生成标题")
+            .apply_generated_title(record, &info.id, latest, "手动重生成标题", false)
             .await
             .unwrap()
             .is_some()

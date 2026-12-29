@@ -145,6 +145,7 @@ impl Entry {
                 message,
                 tool,
                 recovery: None,
+                evidence: None,
                 finish_reason,
                 failure,
                 bash: None,
@@ -156,6 +157,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::ToolMessage {
@@ -163,6 +165,7 @@ impl Entry {
                 tool,
                 finish_reason,
                 recovery,
+                evidence,
             } => Self::Message {
                 id,
                 parent_id,
@@ -170,6 +173,7 @@ impl Entry {
                 message,
                 tool: Some(tool),
                 recovery,
+                evidence,
                 finish_reason,
                 failure: None,
                 bash: None,
@@ -181,6 +185,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::UserInput { .. } | EntryPayload::PromptEnd { .. } => {
@@ -198,6 +203,7 @@ impl Entry {
                 message,
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: Some(finish_reason),
                 failure: None,
                 bash: None,
@@ -209,6 +215,7 @@ impl Entry {
                 swarm_wake: None,
                 response: Some(meta),
                 user_input: None,
+                turn: None,
                 context_anchor: context_anchor.map(Box::new),
             },
             EntryPayload::AgentResult { meta, report } => Self::Message {
@@ -218,6 +225,7 @@ impl Entry {
                 message: Message::custom(report),
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -229,6 +237,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Reminder { message, items } => Self::Message {
@@ -238,6 +247,7 @@ impl Entry {
                 message,
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -249,6 +259,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::JobNotice { job, body } => Self::Message {
@@ -258,6 +269,7 @@ impl Entry {
                 message: Message::custom(body),
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -269,6 +281,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::SwarmWake { meta, body } => Self::Message {
@@ -278,6 +291,7 @@ impl Entry {
                 message: Message::custom(body),
                 tool: None,
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -289,6 +303,7 @@ impl Entry {
                 swarm_wake: Some(meta),
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Bash {
@@ -302,6 +317,7 @@ impl Entry {
                 message: Message::user_text(output),
                 tool: Some(tool),
                 recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: Some(command),
@@ -313,6 +329,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Compaction {
@@ -406,11 +423,17 @@ impl Entry {
                 cwd,
                 worktree,
             },
-            EntryPayload::TitleChange { title } => Self::TitleChange {
+            EntryPayload::TitleChange {
+                title,
+                provisional,
+                automatic,
+            } => Self::TitleChange {
                 id,
                 parent_id,
                 at_ms,
                 title,
+                provisional,
+                automatic,
             },
             EntryPayload::Todos { phases } => Self::Todos {
                 id,
@@ -426,6 +449,7 @@ impl Entry {
                 status,
                 version,
                 previous_plan_id,
+                review,
             } => Self::Plan {
                 id,
                 parent_id,
@@ -437,6 +461,7 @@ impl Entry {
                 status,
                 version,
                 previous_plan_id,
+                review,
             },
             EntryPayload::PlanReview { checkpoint } => Self::PlanReview {
                 id,
@@ -456,11 +481,17 @@ impl Entry {
                 annotations,
                 note,
             },
-            EntryPayload::ChildTool { call } => Self::ChildTool {
+            EntryPayload::ChildTool {
+                call,
+                review,
+                evidence,
+            } => Self::ChildTool {
                 id,
                 parent_id,
                 at_ms,
                 call,
+                review,
+                evidence,
             },
             EntryPayload::PtcState {
                 parent_tool_call_id,
@@ -504,6 +535,11 @@ impl Entry {
                 parent_id,
                 at_ms,
             },
+            EntryPayload::MediaBoundary => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+            },
             EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
                 id,
                 parent_id,
@@ -520,6 +556,7 @@ impl Entry {
                 report,
                 result,
                 changes,
+                candidate,
             } => Self::AgentYield {
                 id,
                 parent_id,
@@ -527,6 +564,17 @@ impl Entry {
                 report,
                 result,
                 changes,
+                candidate,
+            },
+            EntryPayload::AgentDelivery {
+                candidate,
+                acknowledged,
+            } => Self::AgentDelivery {
+                id,
+                parent_id,
+                at_ms,
+                candidate,
+                acknowledged,
             },
             EntryPayload::FusionAnchor { lead_entry_id } => Self::FusionAnchor {
                 id,
@@ -608,9 +656,11 @@ impl Entry {
             | Self::ClmContext { id, .. }
             | Self::ResetBoundary { id, .. }
             | Self::ReasoningBoundary { id, .. }
+            | Self::MediaBoundary { id, .. }
             | Self::GoalChange { id, .. }
             | Self::SwarmCommit { id, .. }
             | Self::AgentYield { id, .. }
+            | Self::AgentDelivery { id, .. }
             | Self::FusionAnchor { id, .. }
             | Self::FusionPending { id, .. }
             | Self::FusionHandoff { id, .. }
@@ -655,9 +705,11 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::AgentDelivery { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
@@ -694,9 +746,11 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::AgentDelivery { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
@@ -731,9 +785,11 @@ impl Entry {
             | Self::ClmContext { at_ms, .. }
             | Self::ResetBoundary { at_ms, .. }
             | Self::ReasoningBoundary { at_ms, .. }
+            | Self::MediaBoundary { at_ms, .. }
             | Self::GoalChange { at_ms, .. }
             | Self::SwarmCommit { at_ms, .. }
             | Self::AgentYield { at_ms, .. }
+            | Self::AgentDelivery { at_ms, .. }
             | Self::FusionAnchor { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
             | Self::FusionHandoff { at_ms, .. }

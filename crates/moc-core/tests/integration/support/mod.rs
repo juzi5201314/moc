@@ -186,7 +186,11 @@ impl Harness {
         Self::build_for(root, core, frontend).await
     }
 
-    async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
+    pub(super) async fn build_for(
+        root: tempfile::TempDir,
+        core: Arc<Core>,
+        frontend: &str,
+    ) -> Self {
         let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
@@ -223,9 +227,16 @@ impl Harness {
     }
 
     pub async fn session(&self, engine: SessionEngine) -> String {
+        let options = self
+            .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,
@@ -244,9 +255,16 @@ impl Harness {
 
     /// 会话直接带 plan 模式创建。
     pub async fn session_plan(&self, engine: SessionEngine) -> String {
+        let options = self
+            .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,

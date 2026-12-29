@@ -38,6 +38,7 @@ pub mod plan_review;
 pub use plan_review::*;
 pub mod plugin;
 pub mod prompt;
+pub mod queue;
 pub mod resources;
 pub mod session;
 pub mod skills;
@@ -106,7 +107,7 @@ pub use history::{
 };
 pub use initialize::{
     ClientCapabilities, ClientInfo, EmptyParams, Initialize, InitializeParams, InitializeResult,
-    Ping, PingResult, ServerCapabilities, ServerInfo,
+    Ping, PingResult, ServerCapabilities, ServerInfo, StartupTip, StartupTipAction,
 };
 pub use job::{
     JobBackground, JobInfo, JobKill, JobLifecycle, JobList, JobListParams, JobListResult,
@@ -160,36 +161,39 @@ pub use prompt::{
     SessionCancelResult, SessionPause, SessionPauseParams, SessionPauseResult, SessionPrompt,
     SessionRetry, SessionRetryParams,
 };
+pub use queue::*;
 pub use resources::{
     ResourceCandidate, ResourceComplete, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList,
-    ResourceListBatch, ResourceListBatchItem, ResourceListBatchParams, ResourceListBatchResult,
-    ResourceListEntry, ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams,
-    ResourceReadResult, ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
+    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList, ResourceListBatch,
+    ResourceListBatchItem, ResourceListBatchParams, ResourceListBatchResult, ResourceListEntry,
+    ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams, ResourceReadResult,
+    ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
 };
 pub use session::ContextCompaction;
 pub use session::{
     CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
-    ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase, GoalAction,
-    GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow, ModelUsageSummary,
-    PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
-    SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
-    SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
-    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
-    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
-    SessionForkParams, SessionForkResult, SessionGoal,
-    SessionGoalParams, SessionGoalResult, SessionInfo, SessionList, SessionListParams,
-    SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams, SessionLoadPageResult,
-    SessionLoadParams, SessionLoadResult, SessionLockInfo, SessionModelOverflowAction, SessionNew,
-    SessionNewParams, SessionPermission, SessionReask, SessionReaskParams, SessionRedo,
-    SessionRedoParams, SessionRegenerateTitle, SessionRegenerateTitleParams, SessionRename,
-    SessionRenameParams, SessionRewind, SessionRewindParams, SessionSearch, SessionSearchHit,
-    SessionSearchMatch, SessionSearchParams, SessionSearchResult, SessionSetAutonomy,
-    SessionSetAutonomyParams, SessionSetEngine, SessionSetEngineParams, SessionSetFastMode,
-    SessionSetFastModeParams, SessionSetModel, SessionSetModelParams, SessionSetModelResult,
-    SessionSetPermission, SessionSetPermissionParams, SessionTools, SessionToolsParams,
-    SessionUnload, SessionUnloadParams, SessionUnlock, SessionUnlockParams, SessionUsage,
-    SessionUsageParams, SessionUsageResult, TextSpan, ToolExecution, ToolStatus,
+    ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase,
+    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow,
+    ModelUsageSummary, PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SandboxModeOption,
+    SessionAutonomy, SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,
+    SessionContextCloseParams, SessionContextContent, SessionContextContentParams,
+    SessionContextParams, SessionContextRead, SessionContextReadParams, SessionDelete,
+    SessionDeleteParams, SessionDismissDegradation, SessionDismissDegradationParams,
+    SessionDismissDegradationResult, SessionEngine, SessionFork, SessionForkParams,
+    SessionForkResult, SessionGoal, SessionGoalParams, SessionGoalResult, SessionInfo, SessionList,
+    SessionListParams, SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams,
+    SessionLoadPageResult, SessionLoadParams, SessionLoadResult, SessionLockInfo,
+    SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
+    SessionPermissionOptions, SessionPermissionOptionsParams, SessionPermissionOptionsResult,
+    SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
+    SessionRegenerateTitleParams, SessionRename, SessionRenameParams, SessionRewind,
+    SessionRewindParams, SessionSearch, SessionSearchHit, SessionSearchMatch, SessionSearchParams,
+    SessionSearchResult, SessionSetAutonomy, SessionSetAutonomyParams, SessionSetEngine,
+    SessionSetEngineParams, SessionSetFastMode, SessionSetFastModeParams, SessionSetModel,
+    SessionSetModelParams, SessionSetModelResult, SessionSetPermission, SessionSetPermissionParams,
+    SessionShakeMedia, SessionShakeMediaParams, SessionShakeMediaResult, SessionTools,
+    SessionToolsParams, SessionUnload, SessionUnloadParams, SessionUnlock, SessionUnlockParams,
+    SessionUsage, SessionUsageParams, SessionUsageResult, TextSpan, ToolExecution, ToolStatus,
     TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
@@ -207,11 +211,11 @@ pub use update::{
 pub use web::{
     DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,
     MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebContextIndicator, WebDetailLevel,
-    WebDismissedAlertClearMask, WebDismissedAlerts, WebSessionMeta, WebSessionMetaDocument,
-    WebSessionMetaGet, WebSessionMetaGetParams, WebSessionMetaPatch, WebSessionMetaPatchParams,
-    WebSessionMetaUpdated, WebSketchStyle, WebState, WebStateDocument, WebStateGet,
-    WebStateGetParams, WebStateSave, WebStateSaveParams, WebStateUpdated, WebSubmitAction,
-    WebTheme,
+    WebDismissedAlertClearMask, WebDismissedAlerts, WebHistoryScope, WebSessionMeta,
+    WebSessionMetaDocument, WebSessionMetaGet, WebSessionMetaGetParams, WebSessionMetaPatch,
+    WebSessionMetaPatchParams, WebSessionMetaUpdated, WebSketchStyle, WebState, WebStateDocument,
+    WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams, WebStateUpdated,
+    WebSubmitAction, WebTheme,
 };
 pub use workspace::{
     GitBranchEntry, GitOperation, GitRemoteBranchEntry, GitSwitchBlockReason, GitSwitchDirtyPolicy,
@@ -252,6 +256,7 @@ mod tests {
             (<SessionLoad as Method>::NAME, "session/load"),
             (<SessionAttach as Method>::NAME, "session/attach"),
             (<SessionDetach as Method>::NAME, "session/detach"),
+            (<SessionQueue as Method>::NAME, "session/queue"),
             (
                 <SessionContinuationHold as Method>::NAME,
                 "session/continuation_hold",
@@ -279,6 +284,10 @@ mod tests {
                 <SessionSetPermission as Method>::NAME,
                 "session/set_permission",
             ),
+            (
+                <SessionPermissionOptions as Method>::NAME,
+                "session/permission_options",
+            ),
             (<SessionSetModel as Method>::NAME, "session/set_model"),
             (
                 <SessionSetFastMode as Method>::NAME,
@@ -297,6 +306,7 @@ mod tests {
             (<SessionSteer as Method>::NAME, "session/steer"),
             (<SessionUnsteer as Method>::NAME, "session/unsteer"),
             (<SessionCompact as Method>::NAME, "session/compact"),
+            (<SessionShakeMedia as Method>::NAME, "session/shake_media"),
             (<SessionContext as Method>::NAME, "session/context"),
             (
                 <SessionContextContent as Method>::NAME,
@@ -430,6 +440,7 @@ mod tests {
         client::<SessionAttach>();
         client::<SessionDetach>();
         client::<SessionContinuationHold>();
+        client::<SessionQueue>();
         client::<SessionInteractionReply>();
         client::<SessionPrompt>();
         client::<SessionRetry>();
@@ -440,6 +451,7 @@ mod tests {
         client::<SessionFork>();
         client::<SessionRedo>();
         client::<SessionSetPermission>();
+        client::<SessionPermissionOptions>();
         client::<SessionSetEngine>();
         client::<SessionSetAutonomy>();
         client::<SessionSetModel>();
@@ -456,6 +468,7 @@ mod tests {
         client::<AgentRetry>();
         client::<AgentWait>();
         client::<SessionCompact>();
+        client::<SessionShakeMedia>();
         client::<SessionContextContent>();
         client::<SessionContextRead>();
         client::<SessionContextClose>();

@@ -130,6 +130,8 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
     )?;
     let mut support = SandboxSupport::full_only();
     support.modes.push(SessionPermission::WorkspaceOnly);
+    // 实验要求 workspace-only 且禁网，测试宿主必须同时声明这两项能力。
+    support.offline_modes.push(SessionPermission::WorkspaceOnly);
     runner::run(options, support.clone()).await?;
     let data: Value = read(output.join("report.json"))?;
     assert!(!data.to_string().contains("fixture-secret"));

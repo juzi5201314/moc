@@ -18,12 +18,15 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 
 ## 运行与发布要点
 
-- **WebUI**：`moc web` 默认绑定 `127.0.0.1` 免登录；`--token` 随机生成令牌，`--token <值>` 使用指定令牌（见 `docs/web.md`）。
-- **执行权限**：`/permission yolo` 开启 Full access 下的 YOLO 开关，跳过 Bash 护栏与执行权限确认；`/permission full` 关闭。TUI 与 WebUI 各自记忆选择（见 `docs/sandbox.md`）。
+- **WebUI**：`moc web` 默认监听 `127.0.0.1:7432`，复用私有文件 `web-token` 中的本机令牌并自动登录；`--token` 临时生成，`--token <值>` 指定本机令牌（见 `docs/web.md`）。
+- **WebUI 远程访问**：本机 `Remote` 面板管理 Direct 与 Cloudflare，共用工作台端口，保留外部 Host。Direct 按启动目录恢复，默认走回环转发，显式选局域网并重启才监听 `0.0.0.0`。手机可在电脑确认或用 Direct Token 登录。Quick / Standard 使用 `cloudflared`（PATH 或 `CLOUDFLARED_PATH`），回源地址不带凭据。Quick 临时配对；Standard 使用私人链接，可按目录自动连接。
+- **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
+- **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
 - **受管 Git Worktree（TUI / WebUI / CLI）**：支持从分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 在受管工作树启动会话，内置 `CARGO_TARGET_DIR` 共享/CoW 写时复制/离线硬链接缓存复用与零风险自动 GC；`/worktree` 打开管理面板，全部配置可在 WebUI `Settings → Worktrees` 与 TUI `/config → Worktrees` 编辑（见 `docs/worktree.md`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
+- **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
 - **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。
 
@@ -36,7 +39,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 
 ## Workspace 结构
 
-- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、受管工作树（`src/worktree/`）、蜂群（`src/swarm/`）、工具执行、循环保护
+- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、受管工作树（`src/worktree/`）、蜂群（`src/swarm/`）、工具执行、跨平台权限策略与原生沙盒启动器（`src/sandbox/`）、循环保护
 - `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind`、主目录探测与 `ChildKind` 辅助命令环境注入），供 Shell、浏览器探测与前端共用
 - `crates/moc-network` — 系统代理探测（含 WSL）、HTTP(S) 与 SOCKS5 路由、子进程代理环境和 Chromium 参数；全局 `[network]` 由 `moc-core` 解析（见 `docs/http-errors.md`）
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
@@ -53,7 +56,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
 - `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端通过 `moc-shared` 和 `moc-protocol` 接入内核，Web 另用 `moc-web-host`；生产构建时可与 `moc-core` 并行编译
-- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）与内嵌 PTC worker 入口
+- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）、各平台沙盒启动与内嵌 PTC Worker 的隐藏入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）

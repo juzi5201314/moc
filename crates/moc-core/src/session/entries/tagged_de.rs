@@ -149,7 +149,9 @@ const ENTRY_VARIANTS: &[&str] = &[
     "clm_context",
     "reset_boundary",
     "reasoning_boundary",
+    "media_boundary",
     "agent_yield",
+    "agent_delivery",
     "fusion_anchor",
     "fusion_pending",
     "fusion_handoff",
@@ -236,6 +238,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let message = take_required(&mut map, "message")?;
             let tool = take_default(&mut map, "tool")?;
             let recovery = take_default(&mut map, "recovery")?;
+            let evidence = take_default(&mut map, "evidence")?;
             let finish_reason = take_default(&mut map, "finish_reason")?;
             let failure = take_default(&mut map, "failure")?;
             let bash = take_default(&mut map, "bash")?;
@@ -247,6 +250,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let swarm_wake = take_default(&mut map, "swarm_wake")?;
             let response = take_default(&mut map, "response")?;
             let user_input = take_default(&mut map, "user_input")?;
+            let turn = take_default(&mut map, "turn")?;
             let context_anchor = take_default(&mut map, "context_anchor")?;
             ensure_empty(
                 &map,
@@ -257,6 +261,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "message",
                     "tool",
                     "recovery",
+                    "evidence",
                     "finish_reason",
                     "failure",
                     "bash",
@@ -268,6 +273,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "swarm_wake",
                     "response",
                     "user_input",
+                    "turn",
                     "context_anchor",
                 ],
             )?;
@@ -278,6 +284,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 message,
                 tool,
                 recovery,
+                evidence,
                 finish_reason,
                 failure,
                 bash,
@@ -289,6 +296,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 swarm_wake,
                 response,
                 user_input,
+                turn,
                 context_anchor,
             })
         }
@@ -460,12 +468,26 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         }
         "title_change" => {
             let title = take_required(&mut map, "title")?;
-            ensure_empty(&map, &["id", "parent_id", "at_ms", "title"])?;
+            let provisional = take_default(&mut map, "provisional")?;
+            let automatic = take_default(&mut map, "automatic")?;
+            ensure_empty(
+                &map,
+                &[
+                    "id",
+                    "parent_id",
+                    "at_ms",
+                    "title",
+                    "provisional",
+                    "automatic",
+                ],
+            )?;
             Ok(Entry::TitleChange {
                 id,
                 parent_id,
                 at_ms,
                 title,
+                provisional,
+                automatic,
             })
         }
         "todos" => {
@@ -486,6 +508,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let status = take_required(&mut map, "status")?;
             let version = take_default(&mut map, "version")?;
             let previous_plan_id = take_default(&mut map, "previous_plan_id")?;
+            let review = take_default(&mut map, "review")?;
             ensure_empty(
                 &map,
                 &[
@@ -499,6 +522,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "status",
                     "version",
                     "previous_plan_id",
+                    "review",
                 ],
             )?;
             Ok(Entry::Plan {
@@ -512,6 +536,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 status,
                 version,
                 previous_plan_id,
+                review,
             })
         }
         "plan_review" => {
@@ -543,12 +568,19 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         }
         "child_tool" => {
             let call = take_required(&mut map, "call")?;
-            ensure_empty(&map, &["id", "parent_id", "at_ms", "call"])?;
+            let review = take_default(&mut map, "review")?;
+            let evidence = take_default(&mut map, "evidence")?;
+            ensure_empty(
+                &map,
+                &["id", "parent_id", "at_ms", "call", "review", "evidence"],
+            )?;
             Ok(Entry::ChildTool {
                 id,
                 parent_id,
                 at_ms,
                 call,
+                review,
+                evidence,
             })
         }
         "ptc_state" => {
@@ -622,13 +654,30 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 at_ms,
             })
         }
+        "media_boundary" => {
+            ensure_empty(&map, &["id", "parent_id", "at_ms"])?;
+            Ok(Entry::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+            })
+        }
         "agent_yield" => {
             let report = take_required(&mut map, "report")?;
             let result = take_default(&mut map, "result")?;
             let changes = take_default(&mut map, "changes")?;
+            let candidate = take_default(&mut map, "candidate")?;
             ensure_empty(
                 &map,
-                &["id", "parent_id", "at_ms", "report", "result", "changes"],
+                &[
+                    "id",
+                    "parent_id",
+                    "at_ms",
+                    "report",
+                    "result",
+                    "changes",
+                    "candidate",
+                ],
             )?;
             Ok(Entry::AgentYield {
                 id,
@@ -637,6 +686,22 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 report,
                 result,
                 changes,
+                candidate,
+            })
+        }
+        "agent_delivery" => {
+            let candidate = take_required(&mut map, "candidate")?;
+            let acknowledged = take_required(&mut map, "acknowledged")?;
+            ensure_empty(
+                &map,
+                &["id", "parent_id", "at_ms", "candidate", "acknowledged"],
+            )?;
+            Ok(Entry::AgentDelivery {
+                id,
+                parent_id,
+                at_ms,
+                candidate,
+                acknowledged,
             })
         }
         "fusion_anchor" => {
@@ -812,6 +877,7 @@ mod tests {
     fn tool_recovery_metadata_round_trips_and_old_messages_default_to_none() {
         let entry = Entry::from_payload(
             EntryPayload::ToolMessage {
+                evidence: None,
                 message: moc_llm::Message::tool_result("call_1", "unknown", true),
                 tool: ToolExecution {
                     tool_call_id: "call_1".into(),
@@ -837,7 +903,11 @@ mod tests {
         value.as_object_mut().unwrap().remove("recovery");
         assert!(matches!(
             serde_json::from_value::<Entry>(value).unwrap(),
-            Entry::Message { recovery: None, .. }
+            Entry::Message {
+                recovery: None,
+                evidence: None,
+                ..
+            }
         ));
     }
 }

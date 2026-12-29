@@ -2,12 +2,14 @@
 // 支持 TTL 过期清理、按条数与总字节数的 LRU 滚动淘汰、单条超大附件分级降级（优先保正文）
 // 以及真实浏览器 QuotaExceededError 下的自动腾挪自愈。
 
+import { nanoid } from "nanoid";
 import type { SketchDocument } from "@/components/sketch/types";
 import type { TextPaste } from "@/lib/pastes";
 import type { Attachment, ComposerFile, Draft } from "@/store/composer";
 
 const DB_NAME = "moc-web-drafts";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const REQUESTS = "queue-requests";
 const STORE_NAME = "drafts";
 const UPDATED_AT_INDEX = "by_updated_at";
 const ASK_KEY_PREFIX = "ask:";
@@ -26,10 +28,30 @@ export const MAX_SINGLE_DRAFT_BYTES = 32 * 1024 * 1024;
 
 export type StoredDraftRecord = {
   key: string;
+  revision?: string;
   draft: Draft;
   bytes: number;
   updatedAt: number;
   expiresAt: number;
+};
+
+// 草稿对象不可变。跨刷新用修订 ID，不能靠正文相同猜测是否是同一次提交。
+const revisions = new WeakMap<Draft, string>();
+export function draftRevision(draft: Draft): string {
+  const revision = revisions.get(draft) ?? nanoid();
+  revisions.set(draft, revision);
+  return revision;
+}
+
+export type QueueMarker = {
+  requestId: string;
+  sessionId: string;
+  scope: string;
+  action: string;
+  revision?: string;
+  previousRevision?: string;
+  draft?: Draft;
+  recovered?: boolean;
 };
 
 export type DraftDegradeReason = "none" | "files" | "attachments";
@@ -126,7 +148,13 @@ export function sanitizeDraftForStorage(key: string, draft: Draft | undefined): 
   }
   const pastes = activePastesForText(text, draft.pastes);
   if (text.length === 0 && images.length === 0 && files.length === 0) return null;
-  return pastes ? { text, images, files, pastes } : { text, images, files };
+  return {
+    text,
+    images,
+    files,
+    ...(pastes ? { pastes } : {}),
+    ...(draft.prompt ? { prompt: draft.prompt } : {}),
+  };
 }
 
 /** 将 IndexedDB 读回的草稿归一化回内存结构，防御损坏记录与 Blob/File 形态差异。 */
@@ -178,7 +206,17 @@ export function restoreDraftFromStorage(raw: unknown): Draft | null {
     : undefined;
   const activePastes = activePastesForText(text, pastes);
   if (text.length === 0 && images.length === 0 && files.length === 0) return null;
-  return activePastes ? { text, images, files, pastes: activePastes } : { text, images, files };
+  const prompt =
+    isObjectRecord(raw.prompt) && Array.isArray(raw.prompt.order)
+      ? { order: raw.prompt.order, mode: raw.prompt.mode === "ask" ? ("ask" as const) : undefined }
+      : undefined;
+  return {
+    text,
+    images,
+    files,
+    ...(activePastes ? { pastes: activePastes } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
 }
 
 function estimateSketchBytes(sketch: SketchDocument): number {
@@ -417,6 +455,10 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
       }
       request.onupgradeneeded = () => {
         const db = request.result;
+        if (!db.objectStoreNames.contains(REQUESTS)) {
+          const marks = db.createObjectStore(REQUESTS, { keyPath: "requestId" });
+          marks.createIndex("session", ["scope", "sessionId"]);
+        }
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           const store = db.createObjectStore(STORE_NAME, { keyPath: "key" });
           store.createIndex(UPDATED_AT_INDEX, "updatedAt", { unique: false });
@@ -469,9 +511,10 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
     db: IDBDatabase,
     mode: IDBTransactionMode,
     executor: (store: IDBObjectStore) => Promise<T>,
+    journal = false,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, mode);
+      const tx = db.transaction(journal ? [STORE_NAME, REQUESTS] : STORE_NAME, mode);
       const store = tx.objectStore(STORE_NAME);
       let settled = false;
       let txCompleted = false;
@@ -519,6 +562,80 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
     });
   }
 
+  async markers(scope: string, sessionId: string): Promise<QueueMarker[]> {
+    return this.runTransaction(
+      await this.open(),
+      "readonly",
+      (store) =>
+        requestToPromise(
+          store.transaction.objectStore(REQUESTS).index("session").getAll([scope, sessionId]),
+        ),
+      true,
+    );
+  }
+
+  /** 待核对副本不参加普通草稿的 TTL、降级或淘汰。仅移走正在提交的那一版。 */
+  async stage(marker: QueueMarker): Promise<void> {
+    return this.runTransaction(
+      await this.open(),
+      "readwrite",
+      async (store) => {
+        const marks = store.transaction.objectStore(REQUESTS);
+        marks.add(marker);
+        if (!marker.revision) return;
+        const current: StoredDraftRecord | undefined = await requestToPromise(
+          store.get(marker.sessionId),
+        );
+        // 即使另一标签页的防抖写入晚于回执，也不能复活已提交的修订。
+        // 仅保留最近 256 个修订号；不写正文，也不加入待核对索引。
+        const requestId = `retired:${marker.sessionId}`;
+        const retired: { revisions: string[] } | undefined = await requestToPromise(
+          marks.get(requestId),
+        );
+        const revisions = [...(retired?.revisions ?? []), marker.revision];
+        if (marker.previousRevision) revisions.push(marker.previousRevision);
+        marks.put({ requestId, revisions: revisions.slice(-256) });
+        if (current?.revision && revisions.includes(current.revision))
+          store.delete(marker.sessionId);
+      },
+      true,
+    );
+  }
+
+  /** 撤回/拒绝的副本与回执一起结算。有新输入时保留为独立取回稿。 */
+  async settle(
+    marker: QueueMarker,
+    recover: boolean,
+    editorEmpty: boolean,
+  ): Promise<"done" | "installed" | "separate"> {
+    return this.runTransaction(
+      await this.open(),
+      "readwrite",
+      async (store) => {
+        const marks = store.transaction.objectStore(REQUESTS);
+        if (!(await requestToPromise(marks.getKey(marker.requestId)))) return "done";
+        const draft = marker.draft;
+        if (recover && draft) {
+          if (!editorEmpty || (await requestToPromise(store.getKey(marker.sessionId)))) {
+            marks.put({ ...marker, recovered: true });
+            return "separate";
+          }
+          const now = Date.now();
+          store.put({
+            key: marker.sessionId,
+            draft,
+            revision: draftRevision(draft),
+            bytes: estimateDraftBytes(draft),
+            updatedAt: now,
+            expiresAt: now + DRAFT_TTL_MS,
+          });
+        }
+        marks.delete(marker.requestId);
+        return recover && draft ? "installed" : "done";
+      },
+      true,
+    );
+  }
   getAll(): Promise<StoredDraftRecord[]> {
     return this.run(
       "readonly",
@@ -533,13 +650,24 @@ export class IndexedDbDraftBackend implements DraftKvBackend {
     );
   }
 
-  put(record: StoredDraftRecord, deleteKeys: readonly string[] = []): Promise<void> {
-    return this.run("readwrite", async (store) => {
-      for (const key of deleteKeys) {
-        store.delete(key);
-      }
-      await requestToPromise(store.put(record));
-    });
+  async put(record: StoredDraftRecord, deleteKeys: readonly string[] = []): Promise<void> {
+    return this.runTransaction(
+      await this.open(),
+      "readwrite",
+      async (store) => {
+        if (record.revision) {
+          const retired = await requestToPromise(
+            store.transaction.objectStore(REQUESTS).get(`retired:${record.key}`),
+          );
+          if (retired?.revisions.includes(record.revision)) return;
+        }
+        for (const key of deleteKeys) {
+          store.delete(key);
+        }
+        await requestToPromise(store.put(record));
+      },
+      true,
+    );
   }
 
   remove(keys: readonly string[]): Promise<void> {
@@ -560,7 +688,7 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 /** 检测并创建默认浏览器 IndexedDB 后端；环境不可用时返回 null（优雅退化回纯内存）。 */
-export function createIndexedDbDraftBackend(dbName = DB_NAME): DraftKvBackend | null {
+export function createIndexedDbDraftBackend(dbName = DB_NAME): IndexedDbDraftBackend | null {
   try {
     if (typeof indexedDB === "undefined" || !indexedDB) return null;
     return new IndexedDbDraftBackend(indexedDB, dbName);
@@ -673,6 +801,7 @@ export class DraftStorage {
             ? record.bytes
             : estimateDraftBytes(restored);
         valid.push({ key: record.key, draft: restored, bytes, updatedAt, expiresAt });
+        if (record.revision) revisions.set(restored, record.revision);
       }
 
       // 按最近编辑时间降序保留最新一批，超条数或总预算的旧记录立即滚动淘汰。
@@ -718,6 +847,7 @@ export class DraftStorage {
           typeof record.bytes === "number" && record.bytes > 0
             ? record.bytes
             : estimateDraftBytes(restored);
+        if (record.revision) revisions.set(restored, record.revision);
         const normalized: StoredDraftRecord = {
           key: record.key,
           draft: restored,
@@ -756,7 +886,10 @@ export class DraftStorage {
         return { status: "failed", reason: "unavailable" };
       }
 
-      const fitted = fitDraftToBudget(cleaned, this.maxSingleBytes);
+      // 撤回的结构化提示必须整条可重发，不能退化为可能执行的命令或纯文字。
+      const fitted = cleaned.prompt
+        ? { draft: cleaned, bytes: estimateDraftBytes(cleaned), degraded: "none" as const }
+        : fitDraftToBudget(cleaned, this.maxSingleBytes);
       if (!fitted) {
         await this.backend.remove([key]).catch(() => undefined);
         this.index.delete(key);
@@ -767,6 +900,7 @@ export class DraftStorage {
       const expiresAt = updatedAt + this.ttlForKey(key);
       const record: StoredDraftRecord = {
         key,
+        revision: draft && draftRevision(draft),
         draft: fitted.draft,
         bytes: fitted.bytes,
         updatedAt,
@@ -883,6 +1017,7 @@ export class DraftStorage {
     }
 
     // 其他草稿全清空仍报配额不足：当前草稿自身超配额，逐级裁剪并保底保存正文。
+    if (record.draft.prompt) return { status: "failed", reason: "quota" };
     for (const candidate of buildQuotaFallbackCandidates(record.draft)) {
       const shrunk: StoredDraftRecord = {
         ...record,

@@ -180,7 +180,7 @@ pub(crate) async fn maybe_prefire(
             return;
         }
         (
-            super::super::replay::model_messages(&state, None, Some(model)),
+            super::super::projection::ModelView::project(&state, model, &[], None).messages,
             state.session.cwd.clone(),
         )
     };

@@ -6,6 +6,7 @@ use super::{
     state::error,
 };
 use crate::{
+    goal::progress::ToolSignal,
     service::prompt::guard::{ToolCycles, observe_tool},
     session::entries::{EntryPayload, ToolWait},
     tools::{ToolControl, ToolCtx, ToolOutcome},
@@ -108,9 +109,12 @@ async fn perform_recorded(
 ) -> Completion {
     let id = request.id;
     let label = operation_label(&request.operation).to_owned();
-    let wait = match journal.load(&request).await {
+    let (recorded, end) = match super::review::replay(ctx, &journal, &request).await {
         Err(err) => return replay_fault(id, err),
-        Ok(Replay::Completed(result, images, access)) => {
+        Ok(value) => value,
+    };
+    let wait = match recorded {
+        Replay::Completed(result, images, access) => {
             if !super::access::permits(ctx, &request.operation, &access, &result, images.is_empty())
                 .await
             {
@@ -125,13 +129,15 @@ async fn perform_recorded(
                 );
             }
             let tool = matches!(request.operation, Operation::Tool { .. }).then(|| {
-                let mut tool = ToolOutcome::success("");
+                let mut tool = end
+                    .map(ToolOutcome::end_prompt)
+                    .unwrap_or_else(|| ToolOutcome::success(""));
                 tool.images = images;
                 tool
             });
             return (id, result, tool, None);
         }
-        Ok(Replay::Wait { .. }) if rejected => {
+        Replay::Wait { .. } if rejected => {
             return replay_fault(
                 id,
                 error(
@@ -140,14 +146,14 @@ async fn perform_recorded(
                 ),
             );
         }
-        Ok(Replay::Wait { mut wait, legacy }) => {
+        Replay::Wait { mut wait, legacy } => {
             if legacy && !journal.bind_legacy_wait(ctx, &request, &mut wait).await {
                 return unknown_host_outcome(id, &label, None);
             }
             Some(wait)
         }
-        Ok(Replay::New | Replay::NotDispatched) => None,
-        Ok(Replay::Unknown) => return unknown_host_outcome(id, &label, None),
+        Replay::New | Replay::NotDispatched => None,
+        Replay::Unknown => return unknown_host_outcome(id, &label, None),
     };
     let dispatch = Arc::new(Dispatch::new(journal, &request));
     let mut ctx = ctx.clone();
@@ -266,6 +272,7 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         } else {
             None
         };
+        let goal_signal;
         let (content, display) = match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
             &ctx.config.tools.output,
@@ -273,8 +280,12 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         )
         .await
         {
-            Ok(prepared) => (prepared.content, prepared.display),
+            Ok(prepared) => {
+                goal_signal = ToolSignal::capture(ctx, &call, &outcome, &prepared, observation);
+                (prepared.content, prepared.display)
+            }
             Err(err) => {
+                goal_signal = ToolSignal::Incomplete;
                 outcome.is_error = true;
                 outcome.error_code = Some("E_ARTIFACT".into());
                 (format!("[E_ARTIFACT] {err}"), None)
@@ -282,11 +293,32 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         };
         let duration_ms = Some(started.elapsed().as_millis() as u64);
         let status = status(&outcome);
+        let result = script_result(ctx, &outcome).await.and_then(|result| {
+            serde_json::to_value(result).map_err(|err| error("E_SERIALIZE", err))
+        });
+        let review = if let Ok(value) = &result
+            && !outcome.is_error
+            && status == ToolStatus::Completed
+        {
+            match super::review::snapshot(ctx, &call, value).await {
+                Ok(review) => review,
+                Err(_) => {
+                    return replay_fault(
+                        id,
+                        error("E_REPLAY_WRITE", "Cannot commit the revision snapshot."),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         let audit = ctx
             .sessions
             .append(
                 &ctx.session_id,
                 EntryPayload::ChildTool {
+                    review,
+                    evidence: outcome.evidence.take(),
                     call: TranscriptChildCall {
                         id: call_id.clone(),
                         parent_tool_call_id: ctx.tool_call_id.clone(),
@@ -301,6 +333,9 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
                 },
             )
             .await;
+        if audit.is_ok() && cancelled.is_none() {
+            goal_signal.commit(ctx);
+        }
         // PTC 子调用绕过了外层批次循环，在这里按实际执行结果逐条计入 todo 停滞计数；
         // 取消、挂起（待重放）与 todo 自身不递增，清单变更时由会话状态重置计数。
         if cancelled.is_none()
@@ -328,11 +363,9 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
         });
         let result = match audit {
             Err(err) => Err(error("E_STATE_WRITE", err)),
-            Ok(_) => script_result(ctx, &outcome).await.and_then(|result| {
-                serde_json::to_value(result).map_err(|err| error("E_SERIALIZE", err))
-            }),
+            Ok(_) => result,
         };
-        (id, result, Some(outcome), observation)
+        (id, result, Some(outcome), observation.map(|o| o.cycle))
     } else {
         let result = if cancelled.is_some() {
             Err(error("E_CANCELLED", "code execution terminated"))
@@ -408,8 +441,9 @@ pub(super) async fn run(
     ctx: &ToolCtx,
     mut guest: Guest,
     deadline: tokio::time::Instant,
+    arguments: &Value,
 ) -> ToolOutcome {
-    let journal = match Journal::open(ctx).await {
+    let journal = match Journal::open(ctx, arguments).await {
         Ok(journal) => Arc::new(journal),
         Err(err) => {
             guest.cancel("E_CANCELLED");

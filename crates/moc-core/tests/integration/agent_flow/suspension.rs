@@ -665,6 +665,7 @@ async fn tightening_permissions_blocks_queued_calls_and_protected_host_results()
             session_id: parent.clone(),
             permission,
             clear_grants: true,
+            policy_version: None,
         };
         h.client
             .call::<SessionSetPermission>(permission(SessionPermission::Yolo))

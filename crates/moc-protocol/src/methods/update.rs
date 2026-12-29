@@ -166,7 +166,9 @@ pub struct ToolPreviewResolution {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionUpdate {
     /// 增量只传可比较的版本和水位，按需补读名册、消息。
-    SwarmChanged { summary: super::SwarmSummary },
+    SwarmChanged {
+        summary: super::SwarmSummary,
+    },
     /// 蜂群成员瞬时实时活动变化（仅更新展示短语，不触发全量 `swarm/view` 重拉）。
     SwarmActivityChanged {
         swarm_id: String,
@@ -184,7 +186,9 @@ pub enum SessionUpdate {
         body: String,
     },
     /// 父会话中的子代理卡片已创建。
-    AgentStarted { agent: super::agent::AgentInfo },
+    AgentStarted {
+        agent: super::agent::AgentInfo,
+    },
     /// 子代理运行状态或最新输出变化。
     AgentStatusChanged {
         agent_id: String,
@@ -218,7 +222,9 @@ pub enum SessionUpdate {
         agent_id: Option<String>,
     },
     /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
-    FusionPendingChanged { pending: bool },
+    FusionPendingChanged {
+        pending: bool,
+    },
     /// 运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。
     ToolProgress {
         /// 提示 ID。
@@ -286,7 +292,9 @@ pub enum SessionUpdate {
         wait: Option<super::lifecycle::LiveProviderWait>,
     },
     /// 新一轮模型生成开始；前端据此限定失败预览的清除边界。
-    GenerationStarted { prompt_id: String },
+    GenerationStarted {
+        prompt_id: String,
+    },
     /// 丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。
     ///
     /// `message` 是面向人的精简说明（供不解析结构化字段的前端直接展示）；`retry_in_ms`、
@@ -422,11 +430,17 @@ pub enum SessionUpdate {
         permission: super::session::SessionPermission,
     },
     /// 会话引擎变化（`session/set_engine`；只在空白会话期可能发生）。
-    EngineChanged { engine: SessionEngine },
+    EngineChanged {
+        engine: SessionEngine,
+    },
     /// 会话自主程度变化（`session/set_autonomy`）。
-    AutonomyChanged { autonomy: SessionAutonomy },
+    AutonomyChanged {
+        autonomy: SessionAutonomy,
+    },
     /// plan 模式变化（`session/plan_mode`，或计划批准退出 plan）。
-    PlanModeChanged { active: bool },
+    PlanModeChanged {
+        active: bool,
+    },
     /// Plan 模式下的 Grill 访谈强度变化（`session/set_grill`，或退出 plan 自动归零）。
     GrillChanged {
         intensity: super::plan::GrillIntensity,
@@ -436,9 +450,13 @@ pub enum SessionUpdate {
         decisions: Vec<super::plan::GrillDecision>,
     },
     /// 会话模型变化（`session/set_model`，或计划模式切换引起的模型覆盖与恢复）。
-    ModelChanged { model: String },
+    ModelChanged {
+        model: String,
+    },
     /// Fast Mode 开关变化（`session/set_fast_mode`）。
-    FastModeChanged { enabled: bool },
+    FastModeChanged {
+        enabled: bool,
+    },
     /// 会话目标变化（`session/goal` 或 `update_goal` 工具）；`None` 表示目标被清除。
     GoalChanged {
         /// 变更后的当前目标投影。
@@ -454,7 +472,9 @@ pub enum SessionUpdate {
         body: String,
     },
     /// Todo 清单变化。
-    TodoChanged { phases: Vec<TodoPhase> },
+    TodoChanged {
+        phases: Vec<TodoPhase>,
+    },
     /// 隐式注入了一次 todo 提醒；前端按工具样式展示占位行，提醒本身无参数与结果。
     TodoReminder {
         /// prompt ID。
@@ -463,11 +483,15 @@ pub enum SessionUpdate {
         open_items: usize,
     },
     /// 提交新计划；`plan` 是该版本的完整投影。
-    PlanSubmitted { plan: super::plan::PlanInfo },
+    PlanSubmitted {
+        plan: super::plan::PlanInfo,
+    },
     /// 计划投影变化（收到批注、被新版取代、批准或拒绝）。
     ///
     /// 前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。
-    PlanUpdated { plan: super::plan::PlanInfo },
+    PlanUpdated {
+        plan: super::plan::PlanInfo,
+    },
     PlanReviewUpdated {
         review: Box<super::PlanReviewSummary>,
     },
@@ -504,9 +528,13 @@ pub enum SessionUpdate {
         message: String,
     },
     /// 一条 bash 命令开始运行并登记为任务（前台命令同样登记，`origin=foreground`）。
-    JobStarted { job: super::job::JobInfo },
+    JobStarted {
+        job: super::job::JobInfo,
+    },
     /// 任务的非终态变化：转入后台、开始/结束停滞、正在终止。
-    JobUpdated { job: super::job::JobInfo },
+    JobUpdated {
+        job: super::job::JobInfo,
+    },
     /// 运行中任务的最新输出尾部；每个任务最多每秒一条，只在有新输出时发送。
     JobOutput {
         job_id: String,
@@ -515,7 +543,9 @@ pub enum SessionUpdate {
         tail: String,
     },
     /// 任务结束；`job.status` 为终态。
-    JobFinished { job: super::job::JobInfo },
+    JobFinished {
+        job: super::job::JobInfo,
+    },
     /// 一条任务通知已写入历史、将随本轮提示送达模型。
     ///
     /// 与 `JobFinished` 的区别：后者是进程终态事件（通知可能还在排队）；
@@ -586,7 +616,9 @@ pub enum SessionUpdate {
     ///
     /// 该事件紧跟在进行中的重试之前到达，被剪除内容已从会话日志中移除。
     /// `replayed_tools` 为 `true` 时表示对应工具调用保留重放，其所属 assistant 消息仍有效。
-    PromptRewound { replayed_tools: bool },
+    PromptRewound {
+        replayed_tools: bool,
+    },
     /// 浏览器会话状态变化（启动、导航、控制权切换、人工介入暂停、关闭）。
     BrowserStateChanged {
         state: super::browser::BrowserStateSnapshot,
@@ -606,6 +638,14 @@ pub enum SessionUpdate {
     /// Core 托管的操作完成持久化与清理后的终态通知。
     OperationFinished {
         outcome: super::lifecycle::OperationOutcomeSummary,
+    },
+    /// 主操作槽取得、原子交接或真正释放。
+    MainSlotChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+    },
+    QueueChanged {
+        queue: super::QueueSnapshot,
     },
     /// 用户消息已提交落库（多端在线观察者据此同步另一端发出的输入，发起端按 `entry.id` 合并）。
     UserMessageCommitted {
@@ -773,6 +813,8 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
             started_at_ms: req,
         },
         "operation_finished" => OperationFinished { outcome: req },
+        "main_slot_changed" => MainSlotChanged { operation_id: opt },
+        "queue_changed" => QueueChanged { queue: req },
         "user_message_committed" => UserMessageCommitted { entry: req },
         "assistant_response_committed" => AssistantResponseCommitted { prompt_id: req, entry: req },
         "history_reset" => HistoryReset { reason: req },

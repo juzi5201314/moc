@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("window-activity", () => {
-  it("失焦、隐藏与聚焦时同步根节点 data-window-inactive 并通知订阅者", () => {
+  it("失焦时只降低后台工作频率，页面隐藏时才暂停动画", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const changes: boolean[] = [];
@@ -37,7 +37,7 @@ describe("window-activity", () => {
 
       fireEvent(window, new Event("blur"));
       expect(isWindowActive()).toBe(false);
-      expect(document.documentElement.dataset.windowInactive).toBe("true");
+      expect(document.documentElement.dataset.windowInactive).toBeUndefined();
       expect(changes).toEqual([false]);
 
       fireEvent(window, new Event("focus"));
@@ -60,6 +60,22 @@ describe("window-activity", () => {
       view.unmount();
       unsubscribe();
     }
+  });
+
+  it("页签恢复可见时即使没有 focus 事件也要恢复动画并重新核对焦点", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    render(<SyncHost />);
+    expect(isWindowActive()).toBe(false);
+    expect(document.documentElement.dataset.windowInactive).toBeUndefined();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(document.documentElement.dataset.windowInactive).toBe("true");
+    hidden.mockReturnValue(false);
+    focused.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(document.documentElement.dataset.windowInactive).toBeUndefined();
+    expect(isWindowActive()).toBe(true);
   });
 
   it("焦点切入页面内嵌 iframe 且窗口仍聚焦时不误判为失焦", () => {

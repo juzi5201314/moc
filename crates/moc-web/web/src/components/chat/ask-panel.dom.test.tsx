@@ -12,6 +12,7 @@ import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { usePrefs } from "@/store/prefs";
+import * as queue from "@/store/queue";
 import { useSketchModal } from "@/store/sketch";
 import * as transcript from "@/store/transcript";
 import { useTranscript } from "@/store/transcript";
@@ -145,6 +146,16 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   useTranscript.getState().mutate(SESSION_ID, (view) => {
     view.running = true;
   });
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.mainOperationId = "op-1";
+  });
+  const submit = vi.spyOn(queue, "enqueue").mockImplementation(async (sid, _, prompt) => {
+    useComposer.getState().restore(sid, { text: "", images: [], files: [] });
+    useComposer
+      .getState()
+      .pushPending(sid, { key: "item-1", kind: "queue", ...queue.draftFromPrompt(prompt) });
+    return true;
+  });
   useComposer.getState().setText(SESSION_ID, "稍后发送");
   const view = render(
     <TooltipProvider>
@@ -153,6 +164,13 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   );
   const editor = () => view.container.querySelector(".cm-content") as HTMLElement;
   fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: !usePrefs.getState().queueOnEnter });
+  expect(submit).toHaveBeenCalledWith(
+    SESSION_ID,
+    "op-1",
+    expect.objectContaining({ input: [{ type: "text", text: "稍后发送" }] }),
+    expect.anything(),
+    false,
+  );
   expect(view.getByText("稍后发送")).toBeTruthy();
   act(() => useTranscript.setState({ asks: { [SESSION_ID]: [request] } }));
   await waitFor(() => expect(view.queryByText("稍后发送")).toBeNull());
@@ -173,6 +191,58 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   });
   expect(view.getByText("稍后发送")).toBeTruthy();
   expect(useComposer.getState().pending[SESSION_ID]).toMatchObject([{ text: "稍后发送" }]);
+});
+
+it.each(["普通排队", "/ask !echo example"])("主操作收尾时提交 %s 仍绑定原任务", (text) => {
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.mainOperationId = "op-closing";
+    view.running = false;
+    view.activeOperationId = null;
+  });
+  useConnection.setState((state) => ({
+    commands: [
+      ...state.commands,
+      {
+        ...state.commands[0],
+        name: "ask",
+        usage: "<question>",
+        params: [{ name: "question", required: true, kind: "text", description: "问题" }],
+      },
+    ],
+  }));
+  const submit = vi.spyOn(queue, "enqueue").mockResolvedValue(true);
+  const direct = vi.spyOn(actions, "sendPrompt");
+  useComposer.getState().setText(SESSION_ID, text);
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, {
+    key: "Enter",
+    ctrlKey: !usePrefs.getState().queueOnEnter,
+  });
+  expect(direct).not.toHaveBeenCalled();
+  expect(submit.mock.calls[0]?.[1]).toBe("op-closing");
+  expect(submit.mock.calls[0]?.[2]).toMatchObject({
+    input: [{ type: "text", text: text.replace("/ask ", "") }],
+    ...(text.startsWith("/") ? { mode: "ask" } : {}),
+  });
+});
+
+it("取回的只读提示即使有 Shell 前缀也不改走命令", () => {
+  const direct = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  const bash = vi.spyOn(actions, "runBash");
+  const input = [{ type: "text" as const, text: "!echo example" }];
+  useComposer.getState().restore(SESSION_ID, queue.draftFromPrompt({ input, mode: "ask" }));
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Enter" });
+  expect(direct).toHaveBeenCalledWith(SESSION_ID, input, { mode: "ask" });
+  expect(bash).not.toHaveBeenCalled();
 });
 
 it("Ask 等待回执时禁止重复提交，失败保留回答，收起后跳过不会重新展开", async () => {

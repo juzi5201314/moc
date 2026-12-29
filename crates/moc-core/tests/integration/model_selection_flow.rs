@@ -20,8 +20,14 @@ async fn connect(core: &Arc<Core>, frontend: &str) -> (ClientHandle, ServerConne
 }
 
 async fn create(client: &ClientHandle, model: Option<&str>, plan_active: bool) -> SessionInfo {
+    let options = client
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
     client
         .call::<SessionNew>(SessionNewParams {
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: model.map(str::to_owned),
             title: None,
@@ -57,6 +63,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
 [providers.p]\napi='openai_chat'\nbase_url='http://127.0.0.1:1'\n\
 [providers.p.models.a]\nreasoning=true\nthinking_levels=['low','high']\n\
 [providers.p.models.b]\nreasoning=false\n\
+[providers.p.models.c]\nthinking_levels=['high','low','off']\ncompat.extra_body.reasoning_effort='none'\n\
 [compaction]\nenabled=false\n\
 [plugins]\nenabled=false\n[skills]\nenabled=false\n",
     )
@@ -73,8 +80,14 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     let (tui, tui_connection) = connect(&tui_core, "tui").await;
     let (print, print_connection) = connect(&tui_core, "print").await;
     assert_eq!(remembered(&web).await, None);
+    let options = web
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
     assert!(
         web.call::<SessionNew>(SessionNewParams {
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: None,
             title: None,
@@ -104,6 +117,19 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     .await
     .unwrap();
     let pinned_config = tui.call::<ConfigGet>(ConfigGetParams {}).await.unwrap();
+    let levels = |id: &str| {
+        pinned_config
+            .models
+            .iter()
+            .find(|model| model.id == id)
+            .unwrap()
+            .thinking_levels
+            .as_deref()
+            .unwrap()
+    };
+    assert_eq!(levels("p/a"), ["low", "high"]);
+    assert_eq!(levels("p/b"), ["off"]);
+    assert_eq!(levels("p/c"), ["off", "high", "low"]);
     assert_eq!(pinned_config.pinned_models, ["p/a"]);
     assert_eq!(pinned_config.recent_models, ["p/a:high"]);
     assert_eq!(pinned_config.unpinned_recent_models, Some(Vec::new()));

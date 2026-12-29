@@ -4,14 +4,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { commandToken } from "@/lib/slash";
+import { commandToken, sessionCommandContext } from "@/lib/slash";
 import { createView } from "@/lib/transcript-model";
 import type { SessionInfo, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import * as lifecycle from "@/store/lifecycle";
+import { invalidatePermissions, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
 import { ComposerEditor } from "./composer-editor";
 import {
   ComposerStatus,
@@ -24,6 +26,7 @@ import {
 
 afterEach(() => {
   cleanup();
+  invalidatePermissions();
   vi.unstubAllGlobals();
   useConnection.setState({ server: null });
   useTranscript.getState().drop("todo-session");
@@ -48,6 +51,43 @@ it("命令范围只认开头的已知命令、别名和插件命令", () => {
   }
 });
 
+it("当前权限不在服务端候选中时不显示旧平台名称或误选 Full", () => {
+  useSessions.setState({
+    draftSession: {
+      cwd: "/foreign",
+      engine: "standard",
+      autonomy: "default",
+      plan: false,
+      fast: false,
+    },
+  });
+  usePermissions.setState({
+    byKey: {
+      "cwd:/foreign": {
+        options: {
+          version: "foreign",
+          current: "landlock",
+          default_mode: "landlock",
+          modes: [{ mode: "full", available: true, protections: [] }],
+        },
+      },
+    },
+  });
+  try {
+    const view = render(<SessionOptions sessionId="draft-session" />);
+    const trigger = view.getByRole("button");
+    expect(trigger.textContent).not.toMatch(/Landlock|Full access/);
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(view.queryByText("Landlock")).toBeNull();
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
+  } finally {
+    act(() => {
+      usePermissions.setState({ byKey: {} });
+      useSessions.setState({ draftSession: null });
+    });
+  }
+});
 it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发整行选择", async () => {
   const draft = {
     cwd: "/repo",
@@ -62,13 +102,31 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
       useSessions.setState({ draftSession: { ...draft, permission } });
     });
   try {
-    useSessions.setState({ draftSession: { ...draft, permission: "workspace" } });
+    useSessions.setState({ draftSession: draft });
+    expect(sessionCommandContext("draft-session").permission).toBe("workspace");
+    usePermissions.setState({
+      byKey: {
+        "cwd:/repo": {
+          options: {
+            version: "policy",
+            default_mode: "workspace",
+            current: "workspace",
+            modes: (["full", "yolo", "workspace", "workspace_only", "landlock"] as const).map(
+              (mode) => ({ mode, available: true, protections: [] }),
+            ),
+          },
+        },
+      },
+    });
     const view = render(<SessionOptions sessionId="draft-session" />);
     const trigger = view.getByRole("button");
+    expect(trigger.textContent).toContain("Workspace");
+    expect(sessionCommandContext("draft-session").permission).toBe("workspace");
     const openMenu = () => fireEvent.keyDown(trigger, { key: "Enter" });
     openMenu();
     const full = view.getByRole("menuitem", { name: /Full access/ });
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
+    expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");
     fireEvent.click(full);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     openMenu();
@@ -79,16 +137,22 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "yolo");
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(trigger.textContent).toContain("YOLO");
+    expect(sessionCommandContext("draft-session").permission).toBe("yolo");
     fireEvent.keyDown(toggle, { key: "Enter" });
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "full");
     expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
-    fireEvent.click(view.getByRole("menuitem", { name: /^Workspace only/ }));
-    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
+    fireEvent.click(view.getByRole("menuitem", { name: /^Workspace/ }));
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace");
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     openMenu();
+    const strict = view.getByRole("switch");
+    fireEvent.click(strict);
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
+    expect(strict.getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("menuitem", { name: /Landlock/ })).toBeTruthy();
+    expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
     fireEvent.keyDown(view.getByRole("menu"), { key: "Escape" });
   } finally {
     setPermission.mockRestore();
@@ -112,13 +176,16 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
         "yolo",
         "workspace",
         "workspace_only",
+        "landlock",
       ] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {
           view.rerender(<ShellModeNotice text={text} permission={permission} />);
           await waitFor(() => {
             expect(Boolean(view.queryByText(hint))).toBe(
               text.startsWith("!") &&
-                (permission === "workspace" || permission === "workspace_only"),
+                (permission === "workspace" ||
+                  permission === "workspace_only" ||
+                  permission === "landlock"),
             );
             if (!text.startsWith("!")) expect(view.container.textContent).toBe("");
           });
@@ -127,6 +194,50 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
     }
   } finally {
     useI18n.setState({ locale: original });
+  }
+});
+
+it("Git Bash 启动建议优先于随机提示，关闭或进入设置后不再展示", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const server = {
+    protocol_version: "1.0",
+    server: { name: "moc-core", version: "0.0.0" },
+    tips: ["Random tip"],
+  };
+  useConnection.setState({
+    server: { ...server, startup_tip: { action: "install_git_bash", message: "Install Git Bash" } },
+  });
+  const view = render(
+    <TooltipProvider>
+      <ComposerStatus sessionId="draft-session" todos={[]} />
+    </TooltipProvider>,
+  );
+  expect(view.queryByText("Random tip")).toBeNull();
+  expect(view.getByRole("link", { name: "Git for Windows" }).getAttribute("href")).toBe(
+    "https://gitforwindows.org/",
+  );
+  fireEvent.click(view.getByRole("button", { name: "Close" }));
+  expect(view.getByText("Random tip")).toBeTruthy();
+  expect(useConnection.getState().server?.startup_tip).toBeNull();
+
+  const { settings } = useUi.getState();
+  try {
+    act(() => {
+      useConnection.setState({
+        server: { ...server, startup_tip: { action: "open_shell_settings", message: "Switch" } },
+      });
+    });
+    fireEvent.click(view.getByRole("button", { name: "Settings" }));
+    expect(useUi.getState().settings).toEqual({ open: true, section: "tools" });
+    expect(view.queryByText("Switch")).toBeNull();
+  } finally {
+    useUi.setState({ settings });
   }
 });
 

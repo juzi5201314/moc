@@ -106,6 +106,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
                         status: moc_protocol::PlanStatus::Submitted,
                         version: 1,
                         previous_plan_id: None,
+                        review: None,
                     },
                 )
                 .await
@@ -118,6 +119,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
                     execution_engine: None,
                     execution_model: None,
                     auto_execute: false,
+                    accept_risk: None,
                 })
                 .await
                 .unwrap();

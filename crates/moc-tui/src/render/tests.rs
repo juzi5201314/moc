@@ -530,6 +530,30 @@ fn manual_shell_full_access_hint_preserves_prompt_legends() {
     }
 }
 
+#[test]
+fn startup_tip_uses_the_prompt_gap_without_clipping_the_link() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Theme::global(), events);
+    app.startup_tip = Some(moc_protocol::StartupTip {
+        message: "Using PowerShell. Install Git Bash for better Bash compatibility.".into(),
+        action: moc_protocol::StartupTipAction::InstallGitBash,
+    });
+    let mut view = ScrollbackView::new();
+    for width in [40, 80, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|f| draw(f, &mut app, &mut view)).unwrap();
+        let row: String = (0..width)
+            .filter_map(|x| terminal.backend().buffer().cell((x, app.prompt_area.y - 1)))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(row.contains("Git Bash"));
+        assert_eq!(row.contains("https://gitforwindows.org/"), width >= 80);
+        assert_eq!(row.contains("https:"), width >= 80);
+    }
+}
+
 /// 告警贴滚动区右上角、notice 贴右下角；两者同屏共存且各自只占一行。
 ///
 /// 同时校验强调色：告警用 warning、普通 notice 用中性 tool 色、失败 notice 用 error 色。

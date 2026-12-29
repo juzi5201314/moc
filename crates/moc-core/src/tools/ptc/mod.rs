@@ -4,6 +4,7 @@ mod access;
 mod process;
 mod replay;
 mod result;
+pub(crate) mod review;
 mod scheduler;
 mod state;
 
@@ -115,7 +116,7 @@ impl Tool for ExecuteTool {
                 timeout_ms: timeout_secs.saturating_mul(1000),
             };
             let guest = host.start(request, &ctx.config.tools.ptc)?;
-            Ok(scheduler::run(ctx, guest, deadline).await)
+            Ok(scheduler::run(ctx, guest, deadline, &args).await)
         })
     }
 }

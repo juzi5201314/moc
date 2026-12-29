@@ -23,6 +23,7 @@ import {
 import { Fragment, type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { ChatOutlineSlot } from "@/components/common/markdown-outline";
 import { MobileNavButton } from "@/components/layout/app-rail";
 import { BeeSprite } from "@/components/swarm/bees";
 import { Badge } from "@/components/ui/badge";
@@ -46,9 +47,9 @@ import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
 } from "@/lib/subagents";
 import { useNarrow } from "@/lib/use-narrow";
@@ -299,9 +300,9 @@ export function SubagentFocusHeader({
   const hasSwarm = Boolean(metaBySession[rootSessionId]?.swarm);
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t) : null;
-  const swarm = Boolean(currentMeta?.swarm || isSwarmSubagent(agentInfo));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
+  const managed = Boolean(currentMeta?.swarm || isManagedSubagent(agentInfo));
+  const canStop = !managed && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
+  const canRetry = !managed && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
   const model = agentInfo?.model || currentMeta?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
@@ -607,6 +608,7 @@ export function SubagentFocusHeader({
           <Minimize2Icon />
         </IconButton>
         <SwarmButton sessionId={rootSessionId} detailBreakpoint="subagent" />
+        <ChatOutlineSlot />
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
@@ -888,6 +890,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           </DropdownMenu>
         )}
         {!isDraft && <SwarmButton sessionId={sessionId} />}
+        {!isDraft && <ChatOutlineSlot />}
         {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />
       </div>

@@ -32,7 +32,11 @@ use tokio_util::sync::CancellationToken;
 /// 交错，结果都会是「立即返回终态」或「等待者已就绪」。
 #[cfg(test)]
 pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -> WaitSnapshot {
-    let with_fallback: Vec<(SessionInfo, AgentStatus, Option<moc_protocol::methods::SuspendReasonKind>)> = targets
+    let with_fallback: Vec<(
+        SessionInfo,
+        AgentStatus,
+        Option<moc_protocol::methods::SuspendReasonKind>,
+    )> = targets
         .iter()
         .cloned()
         .map(|session| (session, AgentStatus::Idle, None))
@@ -340,6 +344,9 @@ pub(crate) async fn wait_checked(
     progress: Option<&WaitProgress>,
     cancel: &CancellationToken,
 ) -> Result<WaitOutcome, CoreError> {
+    if inner.sessions.holds_write_lease(session_id) {
+        super::delivery::recover(inner, session_id).await?;
+    }
     let targets = resolve_wait_targets(inner, session_id, agent_ids).await?;
     let session_runtime = inner.runtime(session_id).await;
     let preserve_wait = || {

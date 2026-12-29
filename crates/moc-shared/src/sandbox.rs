@@ -1,6 +1,6 @@
 //! 跨平台沙盒能力描述与探测钩子。
 //!
-//! 实际平台探测（Linux bubblewrap / macOS seatbelt）由 `moc-core` 在启动时注册，
+//! 后端探测由 `moc-core` 在启动时注册，
 //! 前端与配置目录通过统一接口读取缓存后的探测结果。
 
 use std::sync::OnceLock;
@@ -12,21 +12,63 @@ use moc_protocol::SessionPermission;
 pub enum SandboxRunner {
     Bubblewrap,
     Seatbelt,
+    ProcessContainer,
 }
 
-impl SandboxRunner {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Bubblewrap => "bubblewrap",
-            Self::Seatbelt => "sandbox-exec",
+/// 旧会话可保留其他平台的权限值，但它们不是本机候选。
+pub const HOST_MODES: &[SessionPermission] = &[
+    SessionPermission::Full,
+    SessionPermission::Yolo,
+    SessionPermission::Workspace,
+    SessionPermission::WorkspaceOnly,
+    #[cfg(target_os = "linux")]
+    SessionPermission::Landlock,
+];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerIsolation {
+    #[default]
+    Unchecked,
+    Absent,
+    Enforced,
+    Failed,
+}
+
+/// 子进程握手与权限菜单使用同一个能力组合，不能由内核版本推断某个挂载后端成功。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LandlockProfile {
+    pub writes: bool,
+    pub signals: bool,
+    pub abstract_socket: bool,
+    pub pathname_socket: bool,
+}
+
+impl LandlockProfile {
+    pub fn for_mode(mode: SessionPermission, network: bool, abi: u32) -> Self {
+        let strict = mode == SessionPermission::WorkspaceOnly;
+        let sockets = strict || !network;
+        Self {
+            writes: abi >= 3 && (strict || mode == SessionPermission::Landlock),
+            signals: abi >= 6,
+            abstract_socket: abi >= 6 && sockets,
+            pathname_socket: abi >= 9 && sockets,
         }
     }
 }
-
 /// 当前平台的可用能力；由核心探测一次后缓存。
 #[derive(Debug, Clone)]
 pub struct SandboxSupport {
-    pub runner: Option<SandboxRunner>,
+    /// 只描述工作区后端。独立写保护、附加层和 Worker 互不推断。
+    pub workspace_runner: Option<SandboxRunner>,
+    pub offline_modes: Vec<SessionPermission>,
+    /// 按模式、是否联网记录实际通过启动探针的能力。
+    pub profiles: Vec<(SessionPermission, bool, LandlockProfile)>,
+    pub landlock_abi: u32,
+    pub policy_notes: Vec<String>,
+    pub worker_abi: u32,
+    pub worker: WorkerIsolation,
+    pub pty_modes: Vec<(SessionPermission, bool)>,
+    pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
     /// Linux 下 bwrap 是否支持 `--overlay` 且探测通过。
@@ -34,9 +76,31 @@ pub struct SandboxSupport {
 }
 
 impl SandboxSupport {
+    pub fn profile(&self, mode: SessionPermission, network: bool) -> LandlockProfile {
+        self.profiles
+            .iter()
+            .find(|(m, n, _)| *m == mode && *n == network)
+            .map(|(_, _, p)| *p)
+            .unwrap_or_default()
+    }
+
+    pub fn record(&mut self, mode: SessionPermission, network: bool, abi: u32) {
+        if abi >= 3 {
+            self.profiles
+                .push((mode, network, LandlockProfile::for_mode(mode, network, abi)));
+        }
+    }
     pub fn full_only() -> Self {
         Self {
-            runner: None,
+            workspace_runner: None,
+            offline_modes: Vec::new(),
+            profiles: Vec::new(),
+            landlock_abi: 0,
+            policy_notes: Vec::new(),
+            worker_abi: 0,
+            worker: WorkerIsolation::Unchecked,
+            pty_modes: Vec::new(),
+            failures: Vec::new(),
             modes: vec![SessionPermission::Full],
             home_overlay: false,
         }
@@ -44,6 +108,105 @@ impl SandboxSupport {
 
     pub fn supports(&self, mode: SessionPermission) -> bool {
         self.modes.contains(&mode.sandbox_mode())
+    }
+
+    pub fn failure(&self, capability: &str) -> Option<&str> {
+        self.failures
+            .iter()
+            .find(|(key, _)| *key == capability)
+            .map(|(_, reason)| reason.as_str())
+    }
+
+    /// 按实际探测到的组合报告；内核支持某项不代表工作区和 Worker 均已启用。
+    pub fn diagnostics(&self) -> Vec<String> {
+        use moc_i18n::t;
+        let list = |modes: &[SessionPermission]| {
+            if modes.is_empty() {
+                return "—".to_owned();
+            }
+            modes
+                .iter()
+                .map(|m| m.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut details = Vec::new();
+        if self.workspace_runner.is_some() {
+            details.push(
+                t!(
+                    "core.sandbox.workspace",
+                    offline = list(&self.offline_modes)
+                )
+                .into_owned(),
+            );
+            #[cfg(target_os = "linux")]
+            details.push(t!("core.sandbox.overlay", overlay = self.home_overlay).into_owned());
+        }
+        details.extend(self.policy_notes.iter().cloned());
+        match self.worker {
+            WorkerIsolation::Absent => details.push(t!("core.sandbox.worker_legacy").into_owned()),
+            WorkerIsolation::Enforced => {
+                details.push(t!("core.sandbox.worker_isolated").into_owned())
+            }
+            WorkerIsolation::Failed => details.push(t!("core.sandbox.worker_failed").into_owned()),
+            WorkerIsolation::Unchecked => {}
+        }
+        if self.landlock_abi > 0 {
+            let sockets = |abi| match abi {
+                9.. => t!("core.sandbox.both"),
+                6.. => t!("core.sandbox.abstract"),
+                _ => t!("core.sandbox.none"),
+            };
+            let modes = |filter: fn(LandlockProfile) -> bool| {
+                let mut modes = Vec::new();
+                for &(mode, _, profile) in &self.profiles {
+                    if filter(profile) && !modes.contains(&mode) {
+                        modes.push(mode);
+                    }
+                }
+                list(&modes)
+            };
+            details.push(
+                t!(
+                    "core.sandbox.probe",
+                    abi = self.landlock_abi,
+                    modes = modes(|p| p.writes)
+                )
+                .into_owned(),
+            );
+            for (name, enabled) in [
+                ("signals", modes(|p| p.signals)),
+                ("abstract_socket", modes(|p| p.abstract_socket)),
+                ("pathname_socket", modes(|p| p.pathname_socket)),
+            ] {
+                if enabled != "—" {
+                    details.push(format!("Landlock {name}: {enabled}"));
+                }
+            }
+            if self.worker_abi != 0 {
+                let mut restrictions = vec!["FS"];
+                for (min, name) in [(4, "TCP"), (5, "IOCTL"), (6, "signal"), (10, "UDP")] {
+                    if self.worker_abi >= min {
+                        restrictions.push(name);
+                    }
+                }
+                details.push(
+                    t!(
+                        "core.sandbox.worker",
+                        abi = self.worker_abi,
+                        blocked = restrictions.join(", "),
+                        sockets = sockets(self.worker_abi)
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        details.extend(
+            self.failures
+                .iter()
+                .map(|(key, reason)| format!("{key}: {reason}")),
+        );
+        details
     }
 }
 

@@ -36,208 +36,185 @@ async fn authentication_failure_does_not_leave_tui_prompt_running() {
     h.core.shutdown().await;
 }
 
-#[tokio::test]
-async fn closing_modal_resumes_queue_after_turn_finishes() {
-    moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
+// 等到真实的 PromptStarted：既有可定向的主槽，也已经提交了原用户输入。
+async fn running() -> SlowCompactionHarness {
+    let mut h = SlowCompactionHarness::new().await;
+    let attached = super::bootstrap::attach_session(&h.connection.client, &h.session, false)
+        .await
+        .unwrap();
+    let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("应返回内联快照")
     };
-
-    let upstream = MockServer::builder().start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            "data: {\"id\":\"reply\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"队列已恢复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-            "text/event-stream",
-        ))
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("config.toml"), format!(
-        "language='zh'\n[models.roles]\ndefault='test/model'\ntitle='local'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-        upstream.uri(),
-    )).unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
-    let (events, mut receiver) = unbounded_channel();
-    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
-        .await
-        .unwrap();
-    let mut app = App::new(Theme::global(), events);
-    let session = connection
-        .client
-        .call::<SessionNew>(SessionNewParams {
-            cwd: None,
-            model: None,
-            title: None,
-            engine: SessionEngine::Standard,
-            plan_active: false,
-            grill: Default::default(),
-            fast_mode: false,
-            worktree: None,
-        })
-        .await
-        .unwrap();
-    let id = session.id.clone();
-    app.session = Some(session);
-    app.prompt_running = true;
-    app.inflight_prompts.insert(id.clone());
-    app.modal = Some(Modal::Help { scroll: 0 });
-    app.prompt.insert_str_raw("弹窗关闭后继续执行");
-    crate::queue::submit(&mut app, &connection, true);
-    crate::interaction::handle_event(
-        &mut app,
-        &connection,
-        AppEvent::PromptReturned {
-            session: id.clone(),
-            result: Ok(()),
-        },
+    crate::queue::attached(
+        &mut h.app,
+        &h.connection,
+        &h.session,
+        snapshot.queue,
+        snapshot.main_operation_id,
     );
-    assert_eq!(app.queues[&id].len(), 1, "弹窗打开期间应保留队列");
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    h.submit_message("阻塞第一轮");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let AppEvent::PromptReturned { result, .. } = receiver.recv().await.unwrap() {
-                result.unwrap();
+            let crate::protocol::UiUpdate::Session(update) =
+                h.connection.updates.recv().await.unwrap();
+            let started = matches!(update.update, SessionUpdate::PromptStarted { .. });
+            apply_update_and_refresh(&mut h.app, &h.connection, h.session.clone(), update.update);
+            if started {
                 break;
             }
         }
     })
     .await
-    .expect("关闭弹窗应派发队列，而不是等待下一次用户输入");
-    let loaded = connection
+    .expect("未收到主操作启动事件");
+    assert!(h.app.queue_views[&h.session].operation.is_some());
+    h
+}
+
+async fn receipt(h: &mut SlowCompactionHarness) {
+    assert!(h.app.queue_views[&h.session].saving, "应先暂存请求");
+    while h.app.queue_views[&h.session].saving {
+        let event = h
+            .next_event(|event| matches!(event, AppEvent::Queue(_)))
+            .await;
+        crate::interaction::handle_event(&mut h.app, &h.connection, event);
+    }
+    assert_eq!(
+        h.app.queue_views[&h.session].snapshot.items.len(),
+        1,
+        "{:?}",
+        h.app.notice
+    );
+}
+
+async fn wait_for_message(h: &mut SlowCompactionHarness, text: &str) {
+    h.gate.open();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let crate::protocol::UiUpdate::Session(update) =
+                h.connection.updates.recv().await.unwrap();
+            let done = matches!(
+                update.update,
+                SessionUpdate::MainSlotChanged { operation_id: None }
+            );
+            apply_update_and_refresh(&mut h.app, &h.connection, h.session.clone(), update.update);
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("等待队列排空");
+    let page = h
+        .connection
         .client
         .call::<SessionLoad>(SessionLoadParams {
             omit_auxiliary: false,
-            session_id: id,
+            session_id: h.session.clone(),
             max_entries: None,
             read_only: false,
         })
         .await
         .unwrap();
-    // 运行时提醒也占 transcript 槽位，比对问答文本时先跳过。
-    let texts: Vec<String> = loaded
-        .entries
-        .iter()
-        .filter(|entry| entry.reminder.is_none())
-        .map(|entry| entry.message.text())
-        .collect();
-    assert_eq!(texts, vec!["弹窗关闭后继续执行", "队列已恢复"]);
-    connection.shutdown().await;
-    core.shutdown().await;
+    assert_eq!(
+        page.entries
+            .iter()
+            .filter(|e| e.message.text() == text)
+            .count(),
+        1,
+        "用户消息只落库一次"
+    );
+    assert_eq!(
+        h.app
+            .blocks
+            .iter()
+            .filter(|e| matches!(&e.block,crate::transcript::Block::User{text:body} if body==text))
+            .count(),
+        1,
+        "用户消息只回显一次"
+    );
+    assert!(h.app.queue_views[&h.session].snapshot.items.is_empty());
 }
 
-/// `/ask <问题>`：以单次问答模式覆盖排队，不改变会话模式；缺参数时只给提示。
+#[tokio::test]
+async fn core_drains_queue_while_modal_is_open() {
+    let mut h = running().await;
+    h.app.prompt.insert_str_raw("弹窗打开时继续执行");
+    crate::queue::submit(&mut h.app, &h.connection, true);
+    receipt(&mut h).await;
+    h.app.modal = Some(Modal::Help { scroll: 0 });
+    wait_for_message(&mut h, "弹窗打开时继续执行").await;
+    assert!(h.app.modal.is_some());
+    handle_modal_key(&mut h.app, &h.connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(h.app.modal.is_none());
+    h.shutdown().await;
+}
+
 #[tokio::test]
 async fn ask_command_queues_a_read_only_prompt() {
-    moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
-
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-    )
-    .unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
-    let (events, _receiver) = unbounded_channel();
-    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
-        .await
-        .unwrap();
-    let mut app = App::new(Theme::global(), events);
-    let session = connection
-        .client
-        .call::<SessionNew>(SessionNewParams {
-            cwd: None,
-            model: None,
-            title: None,
-            engine: SessionEngine::Standard,
-            plan_active: false,
-            grill: Default::default(),
-            fast_mode: false,
-            worktree: None,
-        })
-        .await
-        .unwrap();
-    let session_id = session.id.clone();
-    app.session = Some(session);
-
-    // 进行中的提示期间只排队：模式覆盖是提示级属性，无法注入正在飞行的提示。
-    app.prompt_running = true;
-    execute_command(&mut app, &connection, "/ask 有没有遗留的临时文件".into());
-    let queued = app.queues.get(&session_id).expect("命令排进待发送队列");
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].mode, Some(moc_protocol::methods::PromptMode::Ask));
-    assert_eq!(queued[0].draft.text, "有没有遗留的临时文件");
+    let mut h = running().await;
+    // 收尾时生成指示器可以先熄灭，不能据此改走直接发送。
+    h.app.prompt_running = false;
+    h.app.inflight_prompts.clear();
+    execute_command(&mut h.app, &h.connection, "/ask !echo example".into());
+    receipt(&mut h).await;
     assert_eq!(
-        app.session.as_ref().map(|session| session.engine),
-        Some(SessionEngine::Standard),
-        "临时问答不得改写会话引擎"
+        h.app.session.as_ref().unwrap().engine,
+        SessionEngine::Standard
     );
-
-    execute_command(&mut app, &connection, "/ask".into());
-    assert_eq!(app.notice.as_deref(), Some("用法：/ask <question>"));
-    assert_eq!(
-        app.queues.get(&session_id).map(|queue| queue.len()),
-        Some(1),
-        "缺参数不得产生新队列项"
-    );
-
-    connection.shutdown().await;
-    core.shutdown().await;
+    execute_command(&mut h.app, &h.connection, "/ask".into());
+    assert_eq!(h.app.notice.as_deref(), Some("用法：/ask <question>"));
+    assert_eq!(h.app.queues[&h.session].len(), 1);
+    let item = &h.app.queues[&h.session][0];
+    assert_eq!(item.mode, Some(moc_protocol::PromptMode::Ask));
+    let id = item.id;
+    h.app.prompt.insert_str_raw("已有草稿");
+    crate::queue::edit(&mut h.app, &h.connection, id);
+    assert_eq!(h.app.prompt.text, "已有草稿");
+    assert!(!h.app.queue_views[&h.session].saving);
+    h.app.prompt.take_draft();
+    crate::queue::edit(&mut h.app, &h.connection, id);
+    while h.app.queue_views[&h.session].saving {
+        let event = h.next_event(|e| matches!(e, AppEvent::Queue(_))).await;
+        crate::interaction::handle_event(&mut h.app, &h.connection, event);
+    }
+    assert_eq!(h.app.prompt.text, "!echo example");
+    assert!(!h.app.prompt.is_bash_command());
+    assert_eq!(h.app.prompt.mode, Some(moc_protocol::PromptMode::Ask));
+    crate::queue::submit(&mut h.app, &h.connection, true);
+    receipt(&mut h).await;
+    wait_for_message(&mut h, "!echo example").await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
-async fn interrupt_submit_still_cancels_immediately() {
-    let (core, connection, mut app) = setup_test_app().await;
-    let session = app.session.as_ref().expect("测试会话").id.clone();
-    app.preferences.active_submit = crate::config::ActiveSubmit::Interrupt;
-    app.prompt_running = true;
-    app.prompt.insert_text("中断消息");
-    crate::queue::submit(&mut app, &connection, false);
-    assert_eq!(app.queues[&session].len(), 1);
-    assert!(app.interrupt_pending.contains(&session));
-    assert!(app.cancel_requested);
-    connection.shutdown().await;
-    core.shutdown().await;
+async fn interrupt_submit_targets_the_current_operation() {
+    let mut h = running().await;
+    h.app.preferences.active_submit = crate::config::ActiveSubmit::Interrupt;
+    h.app.prompt.insert_text("中断消息");
+    crate::queue::submit(&mut h.app, &h.connection, false);
+    receipt(&mut h).await;
+    wait_for_message(&mut h, "中断消息").await;
+    h.shutdown().await;
 }
 
 #[tokio::test]
 async fn queue_on_enter_swaps_send_and_queue_keys() {
-    let (core, connection, mut app) = setup_test_app().await;
-    let session = app.session.as_ref().expect("测试会话").id.clone();
-    app.preferences.queue_on_enter = true;
-    app.prompt_running = true;
-    app.prompt.insert_text("排队消息");
-    crate::queue::submit(&mut app, &connection, false);
-    assert_eq!(app.queues[&session].len(), 1, "Enter 应排队");
-    assert!(!app.cancel_requested && !app.steers.contains_key(&session));
-    app.prompt.insert_text("补充消息");
-    crate::queue::submit(&mut app, &connection, true);
-    assert_eq!(app.queues[&session].len(), 1, "queue 键应走补充");
-    assert_eq!(app.steers[&session].len(), 1);
-    connection.shutdown().await;
-    core.shutdown().await;
+    let mut h = running().await;
+    h.app.preferences.queue_on_enter = true;
+    h.app.prompt.insert_text("排队消息");
+    crate::queue::submit(&mut h.app, &h.connection, false);
+    receipt(&mut h).await;
+    assert!(!h.app.cancel_requested && !h.app.steers.contains_key(&h.session));
+    h.app.prompt.insert_text("补充消息");
+    crate::queue::submit(&mut h.app, &h.connection, true);
+    assert_eq!(h.app.queues[&h.session].len(), 1);
+    assert_eq!(h.app.steers[&h.session].len(), 1);
+    assert_eq!(
+        Some(&h.app.steers[&h.session][0].target),
+        h.app.queue_views[&h.session].operation.as_ref()
+    );
+    h.gate.open();
+    h.shutdown().await;
 }
 
 #[tokio::test]
@@ -246,14 +223,18 @@ async fn steer_returned_keeps_message_pending_until_applied() {
 
     let (core, connection, mut app) = setup_test_app().await;
     let session = app.session.as_ref().expect("测试会话").id.clone();
+    app.queue_views
+        .entry(session.clone())
+        .or_default()
+        .operation = Some("test".into());
     app.steers
         .entry(session.clone())
         .or_default()
         .push_back(crate::queue::PendingSteer {
+            target: "test".into(),
             id: 1,
             draft: crate::widgets::prompt::PromptState::from_text("先保留原文件".into()),
             display_text: "先保留原文件".into(),
-            echo_text: "先保留原文件".into(),
             core_id: None,
             withdrawal: None,
         });
@@ -301,10 +282,10 @@ async fn withdrawn_steer_edit_restores_draft() {
         .entry(session.clone())
         .or_default()
         .push_back(crate::queue::PendingSteer {
+            target: "test".into(),
             id: 1,
             draft: crate::widgets::prompt::PromptState::from_text("撤回的草稿".into()),
             display_text: "撤回的草稿".into(),
-            echo_text: "撤回的草稿".into(),
             core_id: Some(5),
             withdrawal: Some(crate::queue::WithdrawAction::Edit),
         });
@@ -325,19 +306,23 @@ async fn withdrawn_steer_edit_restores_draft() {
 }
 
 #[tokio::test]
-async fn pending_steer_blocks_dispatch_until_steering_applied() {
+async fn steering_applied_does_not_dispatch_independent_drafts() {
     use crate::transcript::Block;
 
     let (core, connection, mut app) = setup_test_app().await;
     let session = app.session.as_ref().expect("测试会话").id.clone();
+    app.queue_views
+        .entry(session.clone())
+        .or_default()
+        .operation = Some("test".into());
     app.steers
         .entry(session.clone())
         .or_default()
         .push_back(crate::queue::PendingSteer {
+            target: "test".into(),
             id: 1,
             draft: crate::widgets::prompt::PromptState::from_text("补充内容".into()),
             display_text: "补充内容".into(),
-            echo_text: "补充内容".into(),
             core_id: Some(5),
             withdrawal: None,
         });
@@ -349,12 +334,7 @@ async fn pending_steer_blocks_dispatch_until_steering_applied() {
             draft: crate::widgets::prompt::PromptState::from_text("排队内容".into()),
             mode: None,
         });
-    crate::queue::dispatch(&mut app, &connection);
-    assert_eq!(
-        app.queues[&session].len(),
-        1,
-        "pending steering 必须挡住下一条提示"
-    );
+    assert_eq!(app.queues[&session].len(), 1, "补充和独立提示分别投影");
     apply_update_and_refresh(
         &mut app,
         &connection,
@@ -375,10 +355,10 @@ async fn pending_steer_blocks_dispatch_until_steering_applied() {
         .collect();
     assert_eq!(
         users,
-        vec!["补充内容", "排队内容"],
-        "用户块必须按注入顺序落地"
+        vec!["补充内容"],
+        "补充事件不能消费或乐观回显独立提示"
     );
-    assert!(app.queues[&session].is_empty());
+    assert_eq!(app.queues[&session].len(), 1);
     connection.shutdown().await;
     core.shutdown().await;
 }

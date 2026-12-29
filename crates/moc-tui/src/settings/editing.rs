@@ -137,6 +137,9 @@ impl SettingsPanel {
             }
             Control::Select(picks) => {
                 let mut select = SelectEditor::new(picks, &value);
+                if field.path.as_slice() == ["sandbox", "default_mode"] {
+                    select.workspace_switch(&value);
+                }
                 select.executable = if is_bash_shell(&field.path) {
                     Some(ExecutableKind::Shell)
                 } else if is_browser_executable(&field.path) {
@@ -278,6 +281,9 @@ impl SettingsPanel {
             return false;
         }
         let field = &self.fields[index];
+        if field.path.as_slice() == ["sandbox", "default_mode"] {
+            return false;
+        }
         // 尚未发现候选时，空格打开选择器，避免直接跳进自定义输入。
         if (is_bash_shell(&field.path) || is_browser_executable(&field.path)) && picks.len() == 2 {
             return false;

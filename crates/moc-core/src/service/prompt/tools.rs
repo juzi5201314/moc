@@ -218,6 +218,8 @@ async fn commit_outcome_with_scope(
     anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
     mut recovery: Option<ToolRecovery>,
 ) -> Result<CommittedTool, CoreError> {
+    use crate::goal::progress::ToolSignal;
+    let goal_signal;
     let observation = if ctx.config.limits.loop_detection {
         Some(super::guard::observe_tool(ctx, call, &outcome).await?)
     } else {
@@ -235,6 +237,7 @@ async fn commit_outcome_with_scope(
         .await
         {
             Ok(mut prepared) => {
+                goal_signal = ToolSignal::capture(ctx, call, &outcome, &prepared, observation);
                 if let Some(delivery) = &ctx.delivery {
                     (reduced, grants) = prepared
                         .project(delivery, &call.name, &outcome, &ctx.artifact_store())
@@ -256,6 +259,7 @@ async fn commit_outcome_with_scope(
                 (prepared.content, prepared.display, truncated)
             }
             Err(error) => {
+                goal_signal = ToolSignal::Incomplete;
                 if let Some(scope) = anchor_scope {
                     revoked = scope.retain_visible(&[]);
                 }
@@ -318,6 +322,26 @@ async fn commit_outcome_with_scope(
     };
     // EndTurn 工具（yield/exit_plan）的结果带上正常结束标记，供历史回放和重试判断。
     let finish_reason = (outcome.control == ToolControl::EndTurn).then_some(FinishReason::Stop);
+    let turn = if ctx.subagent
+        && finish_reason.is_some()
+        && !outcome.is_error
+        && status == ToolStatus::Completed
+    {
+        crate::agents::delivery::candidate(inner, &ctx.session_id, true, true).await?
+    } else if !outcome.is_error
+        && status == ToolStatus::Completed
+        && matches!(call.name.as_str(), "plan" | "exit_plan")
+    {
+        crate::tools::plan::review_commit(ctx, call).await?
+    } else if call.name == "execute"
+        && finish_reason.is_some()
+        && !outcome.is_error
+        && status == ToolStatus::Completed
+    {
+        crate::tools::ptc::review::exit_commit(ctx).await?
+    } else {
+        None
+    };
     let clear_ptc_journal = call.name == "execute"
         && recovery.is_none()
         && !outcome
@@ -341,8 +365,11 @@ async fn commit_outcome_with_scope(
             },
             finish_reason,
             recovery,
+            outcome.evidence,
+            turn,
         )
         .await?;
+    goal_signal.commit(ctx);
     if clear_ptc_journal {
         crate::tools::ptc::clear_tool_journal(ctx).await;
     }
@@ -354,7 +381,7 @@ async fn commit_outcome_with_scope(
         display,
         end_turn: outcome.control == ToolControl::EndTurn,
         suspend_turn,
-        observation,
+        observation: observation.map(|o| o.cycle),
         protocol_fault: None,
         result,
         reduced,
@@ -390,6 +417,7 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
 /// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
 fn has_shell_exec_options(args: &Value) -> bool {
     args.get("async").and_then(Value::as_bool) == Some(true)
+        || args.get("additional_directory").is_some()
         || args.get("pty").and_then(Value::as_bool) == Some(true)
         || args.get("lifecycle").and_then(Value::as_str) == Some("persistent")
         || args
@@ -514,6 +542,16 @@ async fn run_forwarded_suggestion(
     if hooks && let Some(outcome) = apply_before_tool_hooks(ctx, name, &mut sub_args).await {
         return Ok(outcome);
     }
+    if name == "bash"
+        && let Err(error) = crate::tools::bash::validate_env(&sub_args)
+    {
+        return Ok(error.into_outcome());
+    }
+    let checked = match ctx.checked() {
+        Ok(checked) => checked,
+        Err(error) => return Ok(error.into_outcome()),
+    };
+    let ctx = &checked;
     let execution = match authorize(ctx, call_id, name, &sub_args).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
@@ -527,6 +565,9 @@ async fn run_forwarded_suggestion(
     }
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+    }
+    if let Err(error) = execution.validate() {
+        return Ok(error.into_outcome());
     }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
@@ -736,6 +777,7 @@ async fn forward_to_builtins(
     }
     content.push_str(&notice);
     Ok(ToolOutcome {
+        evidence: None,
         content: ToolOutput::Verbatim(content),
         is_error: any_error,
         structured_content: None,
@@ -771,7 +813,7 @@ fn stricter(
     mode: moc_protocol::SessionPermission,
     previous: moc_protocol::SessionPermission,
 ) -> bool {
-    mode.width() < previous.width()
+    previous.covers(mode) && !mode.covers(previous)
         || (previous == moc_protocol::SessionPermission::Yolo
             && mode == moc_protocol::SessionPermission::Full)
 }
@@ -838,7 +880,7 @@ async fn checked_tool(
     }
     // 统一发现与执行授权：原生调用与 execute（PTC）嵌套调用共用同一份 ToolScope 门禁，
     // 防止主会话或其他角色直接经 execute 绕过展示白名单调用受限工具（如 browser_*）。
-    if !ctx.catalog.scope_permits(name) {
+    if !ctx.catalog.permits_tool(tool.as_ref()) {
         if crate::tools::browser::BROWSER_TOOLS.contains(&name) {
             return Err(ToolOutcome::failure(
                 "E_TOOL_DISABLED",
@@ -857,11 +899,12 @@ async fn checked_tool(
         ));
     }
     if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+        && tool.origin() != crate::tools::ToolOrigin::Mcp
         && !crate::agents::plan_review::permitted_path(ctx, name, arguments).await
     {
         return Err(ToolOutcome::failure(
             "E_ACCESS",
-            "Only workspace files and the supplied review resources are available.",
+            "Reviewers may only inspect permitted evidence, run foreground probes and yield directly.",
         ));
     }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {
@@ -897,10 +940,12 @@ async fn checked_tool(
         inner.ask_available_for_caps(&caps, ctx.state.lock().await.session.autonomy),
         config,
     ) {
-        return Err(ToolOutcome::failure(
-            "E_TOOL_DISABLED",
-            "This tool is disabled",
-        ));
+        let mut outcome = ToolOutcome::failure("E_TOOL_DISABLED", "This tool is disabled");
+        if name == "ask" && !caps.ask_requests {
+            // 前端能力门禁早于 run_ask；仍沿用原有禁用错误和权限检查。
+            outcome.evidence = crate::tools::ask::unavailable(arguments);
+        }
+        return Err(outcome);
     }
     Ok(tool)
 }
@@ -911,11 +956,25 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
     if checked_tool(&ctx.core, ctx, &call).await.is_err() {
         return false;
     }
+    if name == "bash" && args.get("additional_directory").is_some() {
+        let Ok(Some(grant)) = crate::tools::bash::requested_directory(args, &ctx.cwd) else {
+            return false;
+        };
+        if ctx
+            .sandbox_policy()
+            .path_decision(&grant.directory.resolved, grant.access, true)
+            != crate::sandbox::Decision::Allow
+        {
+            return false;
+        }
+    }
     if name == "bash"
         && ctx.permission != moc_protocol::SessionPermission::Yolo
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell).ok();
+        let Ok(shell) = ctx.command_shell() else {
+            return false;
+        };
         let cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         return matches!(
@@ -923,7 +982,7 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
                 ctx,
                 None,
                 command,
-                shell.as_ref().map(|s| s.kind),
+                Some(shell.kind),
                 cwd.as_deref().unwrap_or(&ctx.cwd),
                 args
             )
@@ -970,8 +1029,11 @@ async fn execute_tool(
     let mut active = std::borrow::Cow::Borrowed(ctx);
     if ctx.permission_epoch.changed.is_cancelled() {
         refresh_permission(active.to_mut()).await?;
-        // 已排队的原生命令只收紧，不因放宽权限或开启 YOLO 自动升级。
-        if !ctx.nested && name == "bash" && stricter(ctx.permission, active.permission) {
+        if !active.permission.covers(ctx.permission) && !ctx.permission.covers(active.permission) {
+            return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+        }
+        // 已排队的调用只收紧，嵌套调用也不能借切换放宽。
+        if stricter(ctx.permission, active.permission) {
             active.to_mut().permission = ctx.permission;
         }
     }
@@ -1013,6 +1075,21 @@ async fn run_authorized(
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(None);
     }
+    if call.name == "bash"
+        && let Err(error) = crate::tools::bash::validate_env(args)
+    {
+        return Ok(Some(error.into_outcome()));
+    }
+    if call.name == "bash"
+        && let Err(error) = crate::tools::bash::requested_directory(args, &ctx.cwd)
+    {
+        return Ok(Some(error.into_outcome()));
+    }
+    let checked = match ctx.checked() {
+        Ok(checked) => checked,
+        Err(error) => return Ok(Some(error.into_outcome())),
+    };
+    let ctx = &checked;
     let config = &ctx.config;
     let name = call.name.as_str();
     let mut args = std::borrow::Cow::Borrowed(args);
@@ -1021,7 +1098,13 @@ async fn run_authorized(
     if name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
+        let active_shell = match ctx.command_shell() {
+            Ok(shell) => Some(shell),
+            Err(error) if cfg!(windows) && !ctx.permission.is_unsandboxed() => {
+                return Ok(Some(error.into_outcome()));
+            }
+            Err(_) => None,
+        };
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         if ctx.permission != moc_protocol::SessionPermission::Yolo
@@ -1140,6 +1223,9 @@ async fn run_authorized(
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(None);
     }
+    if let Err(error) = execution.validate() {
+        return Ok(Some(error.into_outcome()));
+    }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
@@ -1236,7 +1322,10 @@ pub(crate) async fn execute_nested_tool(
     nested.delivery = None;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
-    nested.permission = ctx.permission_epoch.mode;
+    nested.approval = None;
+    if !ctx.permission_epoch.mode.covers(ctx.permission) {
+        nested.permission = ctx.permission_epoch.mode;
+    }
     execute_tool(
         inner,
         &nested,
@@ -1288,6 +1377,13 @@ async fn apply_before_tool_hooks(
         .await
     {
         moc_plugin::BeforeToolCall::Allow(rewritten) => {
+            if ctx.goal_round.is_some()
+                && name == "bash"
+                && *args != rewritten
+                && crate::goal::progress::ToolSignal::target_changed(args, &rewritten)
+            {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             *args = rewritten;
             None
         }
@@ -1314,13 +1410,23 @@ enum Authorization {
 struct AllowedExecution {
     permission: moc_protocol::SessionPermission,
     call_grants: crate::sandbox::SandboxGrants,
+    policy: Option<std::sync::Arc<crate::service::permissions::LaunchPolicy>>,
 }
 
 impl AllowedExecution {
+    fn validate(&self) -> Result<(), crate::tools::ToolError> {
+        if let Some(policy) = &self.policy {
+            policy
+                .validate(self.permission)
+                .map_err(crate::service::permissions::unavailable)?;
+        }
+        Ok(())
+    }
     fn current(ctx: &ToolCtx) -> Self {
         Self {
             permission: ctx.permission,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            policy: ctx.launch_policy(),
         }
     }
 }
@@ -1356,6 +1462,7 @@ pub(super) async fn persist_tool_result(
         status,
         duration_ms,
         recovery,
+        None,
     )
     .await
 }
@@ -1420,6 +1527,7 @@ pub(super) async fn persist_tool_result_with_images(
     status: ToolStatus,
     duration_ms: u64,
     recovery: Option<crate::session::entries::ToolRecovery>,
+    evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 ) -> Result<crate::session::entries::Entry, CoreError> {
     sanitize_tool_images(&inner.client, &mut content, None, &mut images).await;
     inner
@@ -1445,6 +1553,8 @@ pub(super) async fn persist_tool_result_with_images(
             },
             None,
             recovery,
+            evidence,
+            None,
         )
         .await
 }
@@ -1478,14 +1588,18 @@ pub(super) async fn repair_pending_calls(
         {
             match entry.message.role {
                 Role::Assistant => {
-                    pending.extend(
-                        entry
-                            .message
-                            .content
-                            .tool_call_ids()
-                            .filter(|id| !results.contains(id))
-                            .map(str::to_owned),
-                    );
+                    for call in entry
+                        .message
+                        .tool_calls()
+                        .filter(|call| !results.contains(call.id.as_str()))
+                    {
+                        let wait = if call.name == "execute" {
+                            crate::tools::ptc::review::interrupted(&state, &entry.id, &call.id)
+                        } else {
+                            None
+                        };
+                        pending.push((call.id.clone(), wait));
+                    }
                     break;
                 }
                 Role::User if entry.agent.is_none() && entry.agent_result.is_none() => break,
@@ -1495,9 +1609,18 @@ pub(super) async fn repair_pending_calls(
         }
         pending
     };
-    for id in pending {
-        let ToolOutput::Text(content) = unknown_outcome(&id).content else {
-            unreachable!("未知结果必须是文本");
+    for (id, wait) in pending {
+        use crate::session::entries::ToolRecovery;
+        let (content, recovery) = if let Some(wait) = wait {
+            (
+                "[E_SUSPENDED] Interrupted revision. Retry will verify recorded calls.".to_owned(),
+                ToolRecovery::Suspended { wait },
+            )
+        } else {
+            let ToolOutput::Text(content) = unknown_outcome(&id).content else {
+                unreachable!("未知结果必须是文本")
+            };
+            (content, ToolRecovery::OutcomeUnknown)
         };
         let repaired = persist_tool_result(
             inner,
@@ -1507,7 +1630,7 @@ pub(super) async fn repair_pending_calls(
             true,
             ToolStatus::Cancelled,
             0,
-            Some(crate::session::entries::ToolRecovery::OutcomeUnknown),
+            Some(recovery),
         )
         .await?;
         if let crate::session::entries::Entry::Message { message, .. } = repaired {

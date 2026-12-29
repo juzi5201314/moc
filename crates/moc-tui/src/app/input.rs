@@ -1,4 +1,5 @@
 use super::App;
+use crate::history::{HistoryScope, InputHistory};
 use crate::widgets::completion::CompletionState;
 
 impl App {
@@ -32,13 +33,17 @@ impl App {
 
     /// 挂载持久化输入历史，并按当前展示范围填充输入框。
     pub fn load_input_history(&mut self, home: &std::path::Path) {
-        self.history = crate::history::InputHistory::load(home);
+        self.history = if self.preferences.history_scope == HistoryScope::Off {
+            InputHistory::default()
+        } else {
+            InputHistory::load(home)
+        };
         self.refresh_input_history();
     }
 
     /// 把一条已提交文本写进持久化历史；内存历史由输入框在提交时维护。
     pub fn record_input_history(&mut self, text: &str) {
-        if text.trim().is_empty() {
+        if self.preferences.history_scope == HistoryScope::Off || text.trim().is_empty() {
             return;
         }
         let project = self.history_project();
@@ -48,9 +53,9 @@ impl App {
 
     /// 按当前偏好与项目重新填充输入历史；切换范围或会话时调用。
     pub fn refresh_input_history(&mut self) {
-        let entries = self
-            .history
-            .handles(self.preferences.history_scope, &self.history_project());
-        self.prompt.seed_history_handles(entries);
+        let scope = self.preferences.history_scope;
+        let entries = self.history.handles(scope, &self.history_project());
+        self.prompt
+            .seed_history_handles(entries, scope == HistoryScope::Off);
     }
 }

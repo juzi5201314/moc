@@ -1,3 +1,4 @@
+import { enqueue } from "@/store/queue";
 // Composer 斜杠命令：内置命令元数据来自后端注册表（/commands.json，
 // 存 useConnection.commands），插件命令经 plugin/list 并入（同名时内置优先）。
 // 命令只在整条输入以 `/名字` 开头时生效；不认识的 `/xxx` 按普通提示发送。
@@ -13,7 +14,9 @@ import {
 } from "@/lib/command-params";
 import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
+import { randomId } from "@/lib/random-id";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
+import { findNote } from "@/lib/transcript-notes";
 import { rpc } from "@/protocol/client";
 import type {
   CommandExecutionKind,
@@ -53,11 +56,13 @@ import {
   setSessionAutonomy,
   setSessionGrill,
   setSessionPermission,
+  shakeMedia,
   togglePlanMode,
   triggerSessionCompact,
 } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePanel } from "@/store/panel";
+import { draftPermission, permissionKey, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
@@ -137,6 +142,7 @@ export function sessionCommandContext(sessionId: string): CommandContext {
   const view = useTranscript.getState().bySession[sessionId];
   const info = view?.info;
   const draft = isDraft ? useSessions.getState().draftSession : undefined;
+  const policy = usePermissions.getState().byKey[permissionKey(sessionId, draft?.cwd)]?.options;
   const swarm = view?.swarm;
   const swarmPresent = Boolean(swarm);
   const swarmActive = Boolean(swarm && swarm.phase !== "off");
@@ -162,7 +168,7 @@ export function sessionCommandContext(sessionId: string): CommandContext {
   );
   return {
     isDraft,
-    promptRunning: Boolean(view?.running),
+    promptRunning: Boolean(view?.running || view?.mainOperationId || view?.activeOperationId),
     skillsWorking: Boolean(useUi.getState().skillsWorking),
     readOnly: Boolean(view?.readOnly),
     swarmActive,
@@ -179,9 +185,13 @@ export function sessionCommandContext(sessionId: string): CommandContext {
     goalResumable,
     fusionPending: Boolean(view?.fusionPending),
     engineLocked: Boolean(info?.engine_locked),
-    activeWork: Boolean(view?.running || activeAgents),
+    activeWork: Boolean(
+      view?.running || view?.mainOperationId || view?.activeOperationId || activeAgents,
+    ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
-    permission: isDraft ? (draft?.permission ?? info?.permission) : info?.permission,
+    permission: isDraft ? draftPermission(draft, policy) : info?.permission,
+    permissionModes:
+      policy?.modes.filter((option) => option.available).map((option) => option.mode) ?? [],
   };
 }
 
@@ -211,7 +221,7 @@ export async function runInspectionNote(
   sessionId: string,
   command: "debuginfo" | "session",
 ): Promise<void> {
-  const noteId = `${command}-${crypto.randomUUID()}`;
+  const noteId = `${command}-${randomId()}`;
   useTranscript.getState().mutate(sessionId, (current) => {
     current.blocks.push({
       kind: "note",
@@ -229,8 +239,8 @@ export async function runInspectionNote(
         session_id: sessionId,
       });
       useTranscript.getState().mutate(sessionId, (current) => {
-        const block = current.blocks.find((item) => item.id === noteId);
-        if (block?.kind === "note") {
+        const block = findNote(current, noteId);
+        if (block) {
           block.loading = false;
           block.text = data.text;
           block.body = { kind: "debug-info", data };
@@ -241,8 +251,8 @@ export async function runInspectionNote(
         session_id: sessionId,
       });
       useTranscript.getState().mutate(sessionId, (current) => {
-        const block = current.blocks.find((item) => item.id === noteId);
-        if (block?.kind === "note") {
+        const block = findNote(current, noteId);
+        if (block) {
           block.loading = false;
           block.text = data.text;
           block.body = { kind: "session-inspect", data };
@@ -252,8 +262,8 @@ export async function runInspectionNote(
   } catch (error) {
     const message = t("slash.exec_failed", { name: command, error: errorText(error) });
     useTranscript.getState().mutate(sessionId, (current) => {
-      const block = current.blocks.find((item) => item.id === noteId);
-      if (block?.kind !== "note") return;
+      const block = findNote(current, noteId);
+      if (!block) return;
       block.loading = false;
       block.tone = "error";
       block.text = message;
@@ -274,7 +284,7 @@ export function runSlash(
   commands: SlashCommand[],
   features?: Record<string, boolean>,
   attachments?: SlashAttachments,
-  options?: { preserveDraft?: boolean },
+  options?: { preserveDraft?: boolean; onSubmit?: (text: string) => void },
 ): boolean {
   const view = useTranscript.getState().bySession[sessionId];
   const composer = useComposer.getState();
@@ -443,6 +453,18 @@ export function runSlash(
 
   // 所有前置校验通过后再清理草稿，避免任何错误清空用户输入；
   // 就地触发的只读/切换类命令（preserveDraft）保留原草稿与附件不动。
+  // 校验失败和旁路问答不进入主输入历史。
+  if (command.name !== "btw") options?.onSubmit?.(text);
+  const target = view?.mainOperationId ?? view?.activeOperationId;
+  if (command.name === "ask" && (view?.running || target)) {
+    void enqueue(
+      sessionId,
+      target,
+      { input: toInput(invocation.promptText, sendingImages, sendingFiles), mode: "ask" },
+      options?.preserveDraft ? undefined : composer.drafts[sessionId],
+    );
+    return true;
+  }
   if (!options?.preserveDraft) {
     if (attachments) {
       composer.restore(sessionId, attachments.keepDraft);
@@ -471,7 +493,7 @@ export function runSlash(
           useTranscript.getState().mutate(sessionId, (current) => {
             current.blocks.push({
               kind: "note",
-              id: `plugin-${crypto.randomUUID()}`,
+              id: `plugin-${randomId()}`,
               command: `/${command.name}`,
               tone: "info",
               text: output,
@@ -554,16 +576,19 @@ export function runSlash(
       );
       break;
     case "plan": {
+      const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+      const grill = ctx.planActive ? undefined : submitted?.planGrill;
       if (invocation.promptText || hasAttachments) {
-        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        if (submitted) stashSubmittedDraft(sessionId, submitted);
         void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
           enterPlan: true,
+          grill,
           ...uploadOpts,
         });
         break;
       }
       const active = !ctx.planActive;
-      void togglePlanMode(sessionId, active)
+      void togglePlanMode(sessionId, active, grill)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })
@@ -618,7 +643,11 @@ export function runSlash(
     case "permission": {
       if (!permissionAction) break;
       if (permissionAction.kind === "show") {
-        const current = ctx.permission ?? "full";
+        const current = ctx.permission;
+        if (!current || !ctx.permissionModes?.includes(current)) {
+          toast(t("perm.unavailable"));
+          break;
+        }
         toast(
           t("slash.perm_current", {
             label: t(PERMISSION_LABEL[current]),
@@ -640,25 +669,21 @@ export function runSlash(
       break;
     }
     case "ask":
-      if (view?.running) {
-        composer.pushPending(sessionId, {
-          key: crypto.randomUUID(),
-          kind: "queue",
-          text: invocation.promptText,
-          images: sendingImages,
-          files: sendingFiles,
-          mode: "ask",
-        });
-      } else {
-        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
-        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
-          mode: "ask",
-          ...uploadOpts,
-        });
-      }
+      if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+      void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        mode: "ask",
+        ...uploadOpts,
+      });
       break;
     case "retry":
       void retrySession(sessionId);
+      break;
+    case "shake":
+      if (args.trim() !== "media") {
+        toast.error(t("slash.usage", { usage: "/shake media" }));
+        break;
+      }
+      void shakeMedia(sessionId).catch((error) => toast.error(errorText(error)));
       break;
     case "compact": {
       const trimmed = args.trim();

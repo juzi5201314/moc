@@ -13,6 +13,7 @@ use wiremock::{
     matchers::{method, path},
 };
 
+mod media;
 #[cfg(unix)]
 mod recovery;
 async fn terminal_record(h: &Harness, id: &str) -> Value {

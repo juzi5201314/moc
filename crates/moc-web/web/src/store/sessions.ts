@@ -28,7 +28,7 @@ export type DraftWorktreeConfig = {
   carryDirty: boolean;
 };
 
-/** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
+/** 首次发送前的本地会话参数。 */
 export type DraftSession = {
   cwd: string;
   model?: string;
@@ -37,11 +37,10 @@ export type DraftSession = {
   plan: boolean;
   grill?: GrillIntensity;
   fast: boolean;
-  permission: SessionPermission;
-  /** 本草稿是否已被用户显式切过权限；未切过时随 web.toml 读回同步更新。 */
-  permissionTouched?: boolean;
   /** 选择「在新工作树中打开」时的目标基线与分支参数。 */
   worktree?: DraftWorktreeConfig;
+  /** 仅记录本草稿在当前目录的明确选择；未选择时使用该目录的 sandbox.default_mode。 */
+  permission?: SessionPermission;
 };
 
 export type Workspace = {

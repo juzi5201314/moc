@@ -144,12 +144,23 @@ impl NormalizedPath {
         matches!(compare_paths(self, base), PathRel::StrictDescendant)
     }
 
+    /// Windows 工作区中，`/cygdrive/c` 也可能被归一化为当前盘上的绝对路径。
+    fn is_cygdrive_root(&self) -> bool {
+        let [base, rest @ ..] = self.segments.as_slice() else {
+            return false;
+        };
+        matches!(self.root, PathRoot::Posix | PathRoot::WindowsCurrentDrive)
+            && base.eq_ignore_ascii_case("cygdrive")
+            && (rest.is_empty()
+                || matches!(rest, [s] if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic()))
+    }
+
     /// 该目录是否可作为会话级“目录子树授权”（`DeleteWithin` / 越界读写父目录）的安全根。
     ///
     /// 禁止放宽到盘根、`/`、家目录自身或顶层系统目录；`/tmp`、`/var/tmp`（及 macOS `/private/tmp`、
     /// `/private/var/tmp`）允许作为 `DeleteWithin` / 目录读写根（删除时仅匹配其严格子项，永不放行删自身）。
     pub fn is_safe_grant_dir(&self) -> bool {
-        if self.escaped_root || self.segments.is_empty() {
+        if self.is_root_or_escaped() || self.is_cygdrive_root() {
             return false;
         }
         match &self.root {
@@ -534,7 +545,7 @@ pub fn classify_within_dir(parent: &NormalizedPath, workspace: &Path) -> TargetR
 
 /// 判定 `parent` 下的直接子项是否触及系统高危边界。
 pub fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
-    if parent.escaped_root || parent.segments.is_empty() {
+    if parent.is_root_or_escaped() || parent.is_cygdrive_root() {
         return true;
     }
     // Git Bash 单字母盘根 `/c` 与 WSL 挂载盘根 `/mnt/c` 的直接子项可能是 `Windows`/`Users` 等系统目录。
@@ -963,12 +974,7 @@ pub fn map_literal_segment_spans(
 /// - `dynamic`: 词法层已知该词含未静态解析的变量或命令替换。
 /// - `workspace`: 会话工作区根目录。
 /// - `cwd`: 当前 bash 调用的有效工作目录。
-pub fn classify_target(
-    raw: &str,
-    dynamic: bool,
-    workspace: &Path,
-    cwd: &Path,
-) -> TargetRisk {
+pub fn classify_target(raw: &str, dynamic: bool, workspace: &Path, cwd: &Path) -> TargetRisk {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return TargetRisk::Dynamic;
@@ -1196,7 +1202,13 @@ fn is_drive_root_str(s: &str) -> bool {
 }
 
 fn parse_absolute(raw: &str) -> Option<NormalizedPath> {
-    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let unc;
+    let raw = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        unc = format!(r"\\{rest}");
+        &unc
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(raw)
+    };
     let bytes = raw.as_bytes();
 
     // Windows 盘符路径：`C:`、`C:\foo`、`C:/foo`
@@ -1276,7 +1288,7 @@ fn resolve_relative(base: &NormalizedPath, rel: &str) -> NormalizedPath {
 }
 
 fn is_critical_normalized(path: &NormalizedPath) -> bool {
-    if path.escaped_root || path.segments.is_empty() {
+    if path.is_root_or_escaped() || path.is_cygdrive_root() {
         return true;
     }
     match &path.root {

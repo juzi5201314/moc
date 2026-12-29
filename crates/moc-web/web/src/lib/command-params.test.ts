@@ -24,6 +24,7 @@ const BASE_CTX: CommandContext = {
   skillsWorking: false,
   autonomy: "dont_ask",
   permission: "workspace",
+  permissionModes: ["full", "yolo", "workspace", "workspace_only"],
   mcpServers: [
     {
       name: "github",
@@ -257,6 +258,14 @@ describe("command-params 结构化参数引擎", () => {
     expect(searched[0].titleMatches).toEqual([1, 2]);
   });
 
+  it("权限快照加载中不展示固定候选或未知的当前值", () => {
+    for (const permissionModes of [undefined, []]) {
+      const ctx: CommandContext = { ...BASE_CTX, permission: "landlock", permissionModes };
+      const entries = buildSubmenuItems(COMMANDS[4], ctx).flat;
+      expect(entries.map((item) => item.fillText)).toEqual(["/permission", "/permission clear"]);
+      expect(commandTrailing(COMMANDS[4], ctx)).not.toMatchObject({ currentValue: "Landlock" });
+    }
+  });
   it("一级行尾仅对子命令展示箭头，状态类附可读当前值，不展示 Required/Optional", () => {
     expect(commandTrailing(COMMANDS[1], BASE_CTX)).toBeNull();
     expect(commandTrailing(COMMANDS[0], BASE_CTX)).toBeNull();
@@ -846,8 +855,9 @@ describe("command-params 结构化参数引擎", () => {
     );
     expect(stage2Boundary?.kind).toBe("choices");
     if (stage2Boundary?.kind === "choices") {
-      // 名称词边界子串命中的 `workspace_only` 排首位，描述含 `only` 的 `workspace` 排其后。
-      expect(stage2Boundary.items[0].value).toBe("workspace_only");
+      // 优先匹配命令名中的单词，补全使用命令拼写而不是协议枚举值。
+      expect(stage2Boundary.items[0].value).toBe("workspace-only");
+      expect(stage2Boundary.items[0].fillText).toBe("/permission workspace-only");
       expect(stage2Boundary.items[0].matches).toEqual([10, 11, 12, 13]);
       const descHit = stage2Boundary.items.find((item) => item.value === "workspace");
       if (descHit) {
