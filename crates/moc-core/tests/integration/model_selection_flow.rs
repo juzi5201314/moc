@@ -210,16 +210,16 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     );
     assert_eq!(create(&tui, None, false).await.model, latest.model);
 
-    // 子代理持久会话通过普通模型接口切换，也不能污染主会话偏好。
+    // 子代理继承已落盘父会话的权限；切换它的模型不能污染主会话偏好。
     let table = moc_core::session::SessionTable::new(root.path().join("sessions"), true);
     let child = table
         .create(
             &cwd,
             "p/a:low",
             SessionEngine::Standard,
-            SessionPermission::Full,
+            resumed.session.permission,
             None,
-            moc_core::session::entries::SessionOrigin::spawned(latest.id.clone(), 1, None),
+            moc_core::session::entries::SessionOrigin::spawned(resumed.session.id, 1, None),
             false,
         )
         .await
