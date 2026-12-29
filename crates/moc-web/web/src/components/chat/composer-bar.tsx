@@ -2537,7 +2537,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   if (event.target === event.currentTarget) editorRef.current?.focus();
                 }}
                 className={cn(
-                  "relative rounded-[16px] bg-card transition-shadow",
+                  "@container/composer relative rounded-[16px] bg-card transition-shadow",
                   bashMode && "ring-1 ring-inset ring-warn/50",
                 )}
               >
@@ -2686,8 +2686,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
                 <div
                   className={cn(
-                    "flex flex-wrap items-center gap-1 px-2.5 sm:px-3",
-                    askExpanded ? "min-h-11 pb-1.5" : "min-h-12 pb-2",
+                    "flex items-center gap-1 px-2.5 sm:px-3",
+                    askExpanded
+                      ? "min-h-11 flex-wrap pb-1.5"
+                      : "min-h-12 pb-2 @max-xs/composer:gap-0 @max-xs/composer:px-1.5",
                   )}
                 >
                   <input
@@ -2722,7 +2724,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     </>
                   )}
 
-                  <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
+                  <div
+                    className={cn(
+                      "flex min-w-0 items-center justify-end gap-1",
+                      askExpanded ? "ml-auto max-w-full" : "flex-1 @max-xs/composer:gap-0",
+                    )}
+                  >
                     {askExpanded && activeAsk ? (
                       <>
                         {activeAsk.questions.length > 1 && (
@@ -2817,20 +2824,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       </>
                     ) : (
                       <>
-                        {context && context.context_window > 0 && (
-                          <ContextRing sessionId={sessionId} context={context} />
-                        )}
-                        <ModelPicker sessionId={sessionId} />
+                        {/* 以操作按钮占位后的剩余宽度决定模型信息的详略。 */}
+                        <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
+                          {context && context.context_window > 0 && (
+                            <ContextRing sessionId={sessionId} context={context} />
+                          )}
+                          <ModelPicker sessionId={sessionId} />
+                        </div>
                         {running && !canSend ? null : running && !bashMode ? (
                           // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
-                          <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
+                          <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <Button
                                   variant="secondary"
                                   size="icon-sm"
                                   onClick={() => send(false, "queue")}
-                                  className="w-9 rounded-full pl-1 motion-safe:active:scale-95"
+                                  className="rounded-full pl-1 motion-safe:active:scale-95 @min-xs/composer:w-9"
                                   aria-label={t("cb.queue_send")}
                                 >
                                   <ListPlusIcon className="size-4" />
@@ -2845,7 +2855,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 <Button
                                   size="icon-sm"
                                   onClick={() => send(false, "active")}
-                                  className="w-9 rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95"
+                                  className="rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95 @min-xs/composer:w-9"
                                   aria-label={
                                     runningEnter === "interrupt"
                                       ? t("cb.interrupt_send")
