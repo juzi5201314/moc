@@ -311,7 +311,12 @@ impl JobManager {
             let mut diagnostics = String::new();
             if let Ok(exit) = &mut waited {
                 exit.killed = killed;
-                job.denial = exit.denial;
+                job.denial = exit.append_sandbox(
+                    &mut diagnostics,
+                    ctx.permission,
+                    ctx.config.sandbox.on_denied,
+                    ctx.config.sandbox.allow_unsandboxed,
+                );
                 exit.append_diagnostics(&mut diagnostics);
             }
             let exit_code = match &waited {
@@ -417,9 +422,7 @@ impl JobManager {
                         Some(StopOrigin::UserKill) => {
                             // 用户主动停止：写通知供下次对话同步上下文与历史回放，但不入 unreported、不主动唤醒。
                             let mut notice = user_killed_notice(&info, &log);
-                            if let Ok(exit) = &waited {
-                                exit.append_diagnostics(&mut notice);
-                            }
+                            notice.push_str(&diagnostics);
                             let mut state = ctx.state.lock().await;
                             let prefix = notice_prefix(id);
                             state
@@ -435,9 +438,7 @@ impl JobManager {
                         Some(StopOrigin::Shutdown) => false,
                         None | Some(StopOrigin::LoopGuard) | Some(StopOrigin::Cancel) => {
                             let mut notice = finished_notice(&info, &log, stop_origin);
-                            if let Ok(exit) = &waited {
-                                exit.append_diagnostics(&mut notice);
-                            }
+                            notice.push_str(&diagnostics);
                             let mut state = ctx.state.lock().await;
                             let prefix = notice_prefix(id);
                             state

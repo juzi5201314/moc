@@ -535,27 +535,7 @@ fn exit_outcome(
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    // 日志里的权限字样可能来自先前的警告；信号终止、取消和超时不是越界证据。
-    if result.denial.is_some()
-        && !permission.is_unsandboxed()
-        && !result.timed_out
-        && !result.killed
-        && code.is_some_and(|code| code != 0 && code != 137)
-    {
-        suffix.push_str(&format!(
-            "\n\n[sandbox: possible access denial under {} mode]",
-            permission.as_str()
-        ));
-        if allow_unsandboxed && on_denied == crate::config::OnDenied::Ask {
-            suffix.push_str(
-                "\n[sandbox: verify the denied resource. For a specific directory request additional_directory with justification. Use sandbox_permissions only if a wider mode is necessary. Never retry automatically.]",
-            );
-        } else {
-            suffix.push_str(
-                "\n[sandbox: escalation disabled by policy; adjust sandbox settings or use a permitted path]",
-            );
-        }
-    }
+    result.append_sandbox(&mut suffix, permission, on_denied, allow_unsandboxed);
     result.append_diagnostics(&mut suffix);
     let mut outcome = ToolOutcome::success(ToolOutput::File {
         path: output_path,

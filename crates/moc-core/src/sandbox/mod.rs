@@ -15,6 +15,8 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
+mod denial;
+pub(crate) use denial::Denial;
 mod host;
 mod paths;
 pub(crate) use host::HostPaths;
@@ -447,19 +449,6 @@ pub(crate) fn runtime_read_roots() -> &'static [&'static str] {
     {
         &[]
     }
-}
-
-/// 从 stderr 尾部识别沙盒拒绝；只用于给模型追加提示，不改变退出码。
-pub(crate) fn denial_marker(text: &str) -> Option<&'static str> {
-    const MARKERS: &[&str] = &[
-        "read-only file system",
-        "operation not permitted",
-        "permission denied",
-        "network is unreachable",
-        "access is denied",
-    ];
-    let text = text.to_ascii_lowercase();
-    MARKERS.iter().copied().find(|marker| text.contains(marker))
 }
 
 /// runner 包装后的命令；`Process` 持有 scratch/workdir，保证后台任务期间目录不消失。

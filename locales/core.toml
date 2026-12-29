@@ -104,6 +104,10 @@ grok_build = { zh = "Grok Build", en = "Grok Build" }
 eocc = { zh = "EoCC", en = "EoCC" }
 
 [core.sandbox]
+denial_path = { zh = "可能是文件权限问题", en = "Possible file access denial" }
+denial_network = { zh = "可能是网络限制", en = "Possible network restriction" }
+denial_isolation = { zh = "可能是系统隔离限制", en = "Possible OS isolation restriction" }
+denial_unknown = { zh = "疑似权限不足，原因未明", en = "Possible access denial, cause unknown" }
 workspace = { zh = "工作区写保护 · 支持禁网：%{offline}", en = "Workspace write protection · network isolation: %{offline}" }
 overlay = { zh = "HOME 写时复制：%{overlay}", en = "HOME overlay: %{overlay}" }
 worker_legacy = { zh = "系统缺少进程隔离，内置 Worker 仅使用 QuickJS 限制", en = "Process isolation unavailable on this system; built-in Worker uses QuickJS restrictions only" }
