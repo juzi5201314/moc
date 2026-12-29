@@ -1,7 +1,7 @@
 //! 受限命令的宿主执行阶段。目标环境只通过子进程专用 FD 传输。
 use super::{
     SandboxPolicy, SessionPermission as Mode, WrappedCommand,
-    handshake::{Control, ENTRY, MOUNT, Request},
+    handshake::{Control, ENTRY, Request},
     rules::{Identity, Policy},
     unavailable,
 };
@@ -215,11 +215,10 @@ impl Launch {
         if policy.landlock_abi >= 3 {
             let executable = executable().map_err(io_error)?;
             let handle = executable.try_clone().map_err(io_error)?;
-            let fd = handle.as_raw_fd();
+            let launcher = fd_path(&handle);
             pass.push(handle.into());
             let request = Request {
                 executable: Identity::of(executable).map_err(io_error)?,
-                mounted,
                 policy: Policy {
                     abi: policy.landlock_abi,
                     profile: moc_shared::sandbox::LandlockProfile::for_mode(
@@ -241,15 +240,11 @@ impl Launch {
             };
             let (parent, child) = Control::new(request).map_err(io_error)?;
             if mounted {
-                args.extend([
-                    "--ro-bind-fd".into(),
-                    fd.to_string().into(),
-                    MOUNT.into(),
-                    "--".into(),
-                    MOUNT.into(),
-                ]);
+                // --ro-bind-fd 会重新解析宿主路径，重编译后旧文件已没有路径。
+                // 让 bwrap 在私有 /proc 中直接执行继承的句柄。
+                args.extend(["--".into(), launcher]);
             } else {
-                program = format!("/proc/self/fd/{fd}").into();
+                program = launcher;
             }
             args.extend([ENTRY.into(), child.as_raw_fd().to_string().into()]);
             control = Some(parent);

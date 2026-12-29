@@ -245,3 +245,42 @@ pub(super) fn output(
     stdout.take(65536).read_to_end(&mut data).map_err(err)?;
     Ok(data)
 }
+
+#[cfg(test)]
+#[test]
+fn kernel_launch_after_executable_replacement() {
+    use std::fs;
+
+    let Some(bin) = std::env::var_os("MOC_TEST_BIN") else {
+        return;
+    };
+    let Ok(abi @ 3..) = rules::abi() else { return };
+    // 启动器在进程内只登记一次，替换测试不能与其他测试共用这份句柄。
+    if std::env::var_os("MOC_TEST_REPLACE_LAUNCHER").is_none() {
+        // 只用基础隔离判断平台能力，不能把启动器本身的失败当作不支持。
+        if !launch::bwrap().is_ok_and(|runner| runner.bind_fd)
+            || probe(Mode::Workspace, true, false, 0, None).is_err()
+        {
+            return;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .arg("kernel_launch_after_executable_replacement")
+            .env("MOC_TEST_REPLACE_LAUNCHER", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    // 只替换临时目录里的硬链接，不复制或改写构建产物。
+    let bin = fs::canonicalize(bin).unwrap();
+    let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
+    let installed = dir.path().join("moc");
+    fs::hard_link(bin, &installed).unwrap();
+    launch::register_test_launcher(&installed);
+    probe(Mode::Workspace, true, false, abi, None).expect("替换前启动");
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, b"").unwrap();
+    fs::rename(replacement, installed).unwrap();
+    probe(Mode::Workspace, true, false, abi, None).expect("替换后仍能启动原版本");
+}

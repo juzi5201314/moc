@@ -192,7 +192,7 @@ impl Tree {
     }
 
     pub(super) fn masks<'a>(&self, policy: &'a SandboxPolicy) -> Result<Vec<Mask<'a>>, String> {
-        // /dev 是受信入口所在的私有挂载；晚挂载不能静默吞掉用户指定的工作区或例外。
+        // 保留私有设备树和启动器依赖的 /proc/self/fd，不能与工作区或例外挂载重叠。
         let reserved = |path: &Path| path.starts_with("/dev") || path.starts_with("/proc");
         if reserved(&policy.workspace) {
             return Err("workspace conflicts with private /dev or /proc".into());

@@ -156,7 +156,7 @@ async fn kernel_launch_socket_scope_and_mounts() {
             run.network = !offline;
             let strict = mode == Mode::WorkspaceOnly || offline;
             let script = format!(
-                r#"/usr/bin/python3 -c 'import socket as s, os, tempfile
+                r#"exec /usr/bin/python3 -c 'import socket as s, os, tempfile
 with tempfile.TemporaryDirectory(dir=".") as tmp:
     a=tmp+"/a"; b=tmp+"/b"; os.mkdir(a); os.mkdir(b)
     open(a+"/source","w").close()
@@ -164,6 +164,8 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     os.link(b+"/moved", a+"/linked")
     assert os.path.samefile(b+"/moved", a+"/linked")
 if {mounted}:
+    assert not os.access("/proc/%s/exe" % os.getppid(), os.R_OK)
+    assert not any(os.path.isfile("/proc/self/fd/" + fd) for fd in os.listdir("/proc/self/fd") if int(fd) > 2)
     master,slave=os.openpty(); os.close(master); os.close(slave)
 new=lambda:s.socket(s.AF_UNIX)
 def reachable(address):
@@ -233,7 +235,7 @@ with new() as server:
                     cwd,
                     run,
                     false,
-                    "test -x /dev/.moc-launch",
+                    "test ! -e /dev/.moc-launch",
                     support.landlock_abi,
                 )
                 .await

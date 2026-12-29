@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{FromRawFd, OwnedFd},
         unix::{ffi::OsStringExt, net::UnixStream, process::ExitStatusExt},
     },
     process::Command,
@@ -16,7 +16,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const ENTRY: &str = "--moc-landlock";
-pub(super) const MOUNT: &str = "/dev/.moc-launch";
 const VERSION: u8 = 1;
 const MAX_FRAME: usize = 12 * 1024 * 1024;
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,7 +25,6 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(2);
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub executable: Identity,
-    pub mounted: bool,
     pub policy: Policy,
     pub argv: Vec<Vec<u8>>,
     pub env: Vec<(Vec<u8>, Vec<u8>)>,
@@ -137,19 +135,9 @@ fn prepare(stream: &mut UnixStream) -> anyhow::Result<(Command, Reply)> {
         Identity::of(&exe)? == request.executable,
         "launcher identity changed"
     );
-    if request.mounted {
-        let mounted = File::open(MOUNT)?;
-        anyhow::ensure!(
-            Identity::of(&mounted)? == request.executable,
-            "unexpected launcher mount"
-        );
-        let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-        // 通过已打开对象检查最终挂载状态，不重新解析宿主程序路径。
-        anyhow::ensure!(unsafe { libc::fstatvfs(mounted.as_raw_fd(), info.as_mut_ptr()) } == 0);
-        anyhow::ensure!(
-            unsafe { info.assume_init().f_flag } & libc::ST_RDONLY != 0,
-            "writable launcher"
-        );
+    // 启动器等待命令退出期间，禁止目标通过 /proc/<父进程>/exe 重新打开宿主文件。
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0_usize, 0_usize, 0_usize, 0_usize) } != 0 {
+        return Err(io::Error::last_os_error().into());
     }
     request.policy.apply()?;
     let mut argv = request.argv.into_iter().map(OsString::from_vec);
