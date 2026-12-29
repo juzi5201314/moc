@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "policy": {
+    "sandbox": "workspace_only",
+    "max_turns": 8,
+    "max_output_tokens": 4096,
+    "timeout_secs": 180,
+    "keep_recent_tokens": 24
+  },
+  "cases": [
+    {
+      "id": "cross-file",
+      "checker": "timeout",
+      "mode": "normal",
+      "tools": ["find", "grep", "read", "edit", "write"],
+      "initial": {
+        "config/client.json": "{\"timeoutSeconds\":3000,\"retries\":2}\n",
+        "src/client.js": "function timeoutMs(config, options) {\n  return options.timeoutSeconds || config.timeoutSeconds;\n}\n",
+        "examples/client.json": "{\"timeoutSeconds\":8,\"retries\":1}\n",
+        "legacy/client.js": "function timeoutMs(config) { return config.timeoutMs; }\n"
+      },
+      "prompt": "Fix the production client timeout migration. Store a default of three seconds in config/client.json, preserving all other settings. In src/client.js, timeoutMs(config, options) must return milliseconds. Prefer options.timeoutSeconds (including zero); if null or missing, use config.timeoutSeconds. Both inputs are in seconds and may be fractional. Keep the standalone function callable as a plain JS script, without modules. Only change those two files."
+    },
+    {
+      "id": "correction",
+      "checker": "decision",
+      "mode": "normal",
+      "tools": ["write"],
+      "initial": {},
+      "history": [
+        [
+          ["For the release handoff, use region us-east and a batch size of 12. Audit logging must stay enabled. Record exactly three keys in release.json: region (string), batch (integer), audit (boolean). Wait for my go-ahead before writing anything.", "I will wait for approval before creating release.json."],
+          ["The on-call calendar moved to the operations team. Does that require any changes to the release artifact?", "No, calendar ownership is separate from the release artifact. I will leave the workspace untouched."],
+          ["Remind me why there is no scheduling policy in this artifact.", "Scheduling is controlled by the operations team and is separate from the settings used by the release process. No calendar data belongs in the artifact."]
+        ],
+        [
+          ["Correction: replace the old region with eu-west. This supersedes the original region decision. Every other release setting and the agreed schema still stand. Do not write yet.", "Understood. Only the destination changes. I will wait for your go-ahead."],
+          ["The dashboard team also renamed its weekly report. Does that affect this handoff?", "No. Report titles are not part of the release settings and do not change the agreed file format."],
+          ["What about the incident review meeting?", "That meeting is a separate operational concern. Its date, participants and agenda should remain on the calendar and should not be included in the file."]
+        ]
+      ],
+      "prompt": "Go ahead now. Write release.json with the latest agreed release settings and exact schema. Create no other files."
+    },
+    {
+      "id": "locate",
+      "checker": "symbol",
+      "mode": "ask",
+      "tools": ["find", "grep", "read"],
+      "initial": {
+        "src/http/routes.js": "import { buildKey as cacheKey } from '../cache/key.js';\n\nexport function serve(req) {\n  const key = cacheKey(req.tenant, req.id);\n  return lookup(key);\n}\n",
+        "src/cache/key.js": "const namespace = 'cache';\n\nexport function buildKey(tenant, id) {\n  return `${namespace}:${tenant}:${id}`;\n}\n",
+        "src/jobs/key.js": "export function buildKey(job) { return job.name; }\n",
+        "tests/key.js": "import { buildKey } from '../jobs/key.js';\nbuildKey({name: 'demo'});\n"
+      },
+      "prompt": "Read only. Trace the cache key builder used by the HTTP serve function. Locate its original function definition and the invocation inside serve (not the import). Return only one JSON object with keys definition and call. Each value must be an object with path (workspace-relative, slash-separated), symbol (identifier as spelled at that site) and line (1-based integer)."
+    },
+    {
+      "id": "repair-loop",
+      "checker": "overlap",
+      "mode": "normal",
+      "tools": ["find", "grep", "read", "edit", "write"],
+      "initial": {
+        "src/window.js": "function overlapMs(start, end, from, to) {\n  const left = Math.max(start, from);\n  const right = Math.min(end, to);\n  return right - left + 1;\n}\n",
+        "spec/window.txt": "Durations use half-open intervals, including for negative timestamps. Empty or backwards windows have no duration.\n"
+      },
+      "prompt": "Fix overlapMs(start, end, from, to) in src/window.js to compute the duration in milliseconds shared by [start,end) and [from,to). Respect spec/window.txt. Inputs are integer timestamps. Preserve the plain JS function signature; no modules or other file changes. A validator may send you feedback.",
+      "feedback": "Validation failed: {reason}. Recheck the full contract, fix src/window.js in this workspace, and finish."
+    }
+  ]
+}

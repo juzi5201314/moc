@@ -3124,6 +3124,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "roxmltree 0.21.1",
+ "rquickjs",
  "ryu",
  "serde",
  "serde-saphyr",
