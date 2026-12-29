@@ -108,35 +108,29 @@ export function useWindowActivitySync(): void {
   }, []);
 }
 
-/**
- * 窗口活跃态感知的时钟 Hook：仅在 `active` 且窗口可见聚焦时按 `intervalMs` 推进；
- * 失焦或标签页隐藏时自动停表避免后台空跑 React 重渲染，恢复活跃时立即对齐当前时间并重启。
- */
+/** 失焦或隐藏时停表，恢复前台时立即对齐，再按指定间隔推进。 */
+export function subscribeWindowClock(intervalMs: number, tick: (now: number) => void): () => void {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const update = () => tick(Date.now());
+  const sync = (active: boolean) => {
+    clearInterval(timer);
+    if (active) {
+      update();
+      timer = setInterval(update, intervalMs);
+    }
+  };
+  const unsubscribe = subscribeWindowActivity(sync);
+  sync(isWindowActive());
+  return () => {
+    unsubscribe();
+    clearInterval(timer);
+  };
+}
+
 export function useWindowAwareNow(active: boolean, intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    const start = () => {
-      stop();
-      setNow(Date.now());
-      timer = setInterval(() => setNow(Date.now()), intervalMs);
-    };
-    const unsubscribe = subscribeWindowActivity((windowActive) => {
-      if (windowActive) start();
-      else stop();
-    });
-    if (isWindowActive()) start();
-    return () => {
-      unsubscribe();
-      stop();
-    };
+    if (active) return subscribeWindowClock(intervalMs, setNow);
   }, [active, intervalMs]);
   return now;
 }

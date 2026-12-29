@@ -84,6 +84,7 @@ import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
+import { SessionTime } from "./session-time";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
 const VISIBLE_SESSIONS = 6;
@@ -1384,7 +1385,7 @@ function SessionRow({
 
   const buttonTitle = resolved.detail
     ? `${title}\n${resolved.label} — ${resolved.detail}`
-    : resolved.category !== "idle" && resolved.category !== "unread"
+    : resolved.label
       ? `${title}\n${resolved.label}`
       : title;
 
@@ -1447,7 +1448,7 @@ function SessionRow({
                         : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
               )}
             >
-              {resolved.label}
+              {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
             </span>
           </span>
           <div

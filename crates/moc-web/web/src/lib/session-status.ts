@@ -2,7 +2,6 @@
 // 侧栏会话行、折叠工作区组头、左侧 AppRail 徽标、浏览器标题/Favicon 与跨会话桌面通知
 // 共用同一套优先级与语义映射，避免多处各自拼接条件导致口径分裂。
 
-import { relativeTime } from "@/lib/format";
 import { t as defaultTranslate } from "@/lib/i18n";
 import {
   finishReasonKey,
@@ -55,14 +54,12 @@ export type SessionStatusCategory =
 
 export type SessionStatusTone = "warn" | "destructive" | "brand" | "muted" | "neutral";
 
+/** 空闲、未读的时间由侧栏时间标签计算，不在全量状态聚合时格式化。 */
 export type ResolvedSessionStatus = {
   kind: SessionDisplayKind;
-  category: SessionStatusCategory;
   tone: SessionStatusTone;
   /** 数值越大越优先（用于工作区聚合与全局最高状态裁决）。 */
   priority: number;
-  /** 侧栏次行短标签（空闲/未读时为相对时间）。 */
-  label: string;
   /** 悬停 Tooltip 补充信息（如报错首行、多待办数量、持锁进程等）。 */
   detail?: string;
   /** 当前终态指纹；已读或手动消隐只作用于当次异常。 */
@@ -85,7 +82,10 @@ export type ResolvedSessionStatus = {
   canMarkDone: boolean;
   /** 空闲待审计划可通过「标为已完成」转为不执行。 */
   canDismissPlans?: boolean;
-};
+} & (
+  | { category: "idle" | "unread"; label?: never }
+  | { category: Exclude<SessionStatusCategory, "idle" | "unread">; label: string }
+);
 
 /** 活跃会话的本地实时补充（与全局 `SessionStatusSummary` 互补，兼顾单测与低延迟切换）。 */
 export type ActiveSessionSignals = {
@@ -864,7 +864,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       category: "unread",
       tone: "brand",
       priority: 20,
-      label: relativeTime(session.updated_at_ms),
       dismissible: activeDismissible,
       hasUndismissedAlert,
       isTodo: false,
@@ -882,7 +881,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     category: "idle",
     tone: "neutral",
     priority: 0,
-    label: relativeTime(session.updated_at_ms),
     dismissible: activeDismissible,
     hasUndismissedAlert,
     isTodo: false,

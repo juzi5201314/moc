@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import * as format from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
 import { applyUpdate } from "@/lib/transcript-model";
@@ -27,8 +28,28 @@ import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 
+type VisibilityEntry = Pick<IntersectionObserverEntry, "target" | "isIntersecting">;
+const observedTimes = new Map<Element, (visible: boolean) => void>();
+
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe: (target: Element) => void;
+      constructor(notify: (entries: VisibilityEntry[]) => void) {
+        this.observe = (target) => {
+          observedTimes.set(target, (isIntersecting) => notify([{ target, isIntersecting }]));
+        };
+      }
+      unobserve(target: Element) {
+        observedTimes.delete(target);
+      }
+      disconnect() {
+        observedTimes.clear();
+      }
+    },
+  );
 });
 
 const initialSettings = useUi.getState().settings;
@@ -41,6 +62,7 @@ const initialPrefs = usePrefs.getState();
 const initialConnection = useConnection.getState();
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(SESSION_UNREAD_KEY);
   localStorage.removeItem(SESSION_TODO_KEY);
@@ -232,8 +254,8 @@ it("新建草稿会话不在左侧工作区列表占位，真正创建会话后�
   );
 });
 
-it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
-  const sessions: SessionInfo[] = Array.from({ length: 60 }, (_, index) => ({
+function sidebarSessions(count: number): SessionInfo[] {
+  return Array.from({ length: count }, (_, index) => ({
     id: `s-${index}`,
     title: `会话 ${index + 1}`,
     cwd: "/repo/moc",
@@ -247,6 +269,68 @@ it("超长会话列表按段增量展开，展开多次后可从吸顶头或底�
     created_at_ms: 1000 - index,
     updated_at_ms: 1000 - index,
   }));
+}
+
+it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对齐", () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(1000);
+  const formatted = vi.spyOn(format, "relativeTime");
+  try {
+    useSessions.setState({ list: sidebarSessions(300) });
+    useSessionMeta.getState().markUnread("s-1");
+    useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+    const sidebar = render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+    const [first, unread, below] = sidebar.getAllByText("just now");
+    const show = (label: Element, visible: boolean) =>
+      act(() => observedTimes.get(label)?.(visible));
+    const advance = (minutes: number) => {
+      act(() => {
+        vi.advanceTimersByTime(minutes * 60_000);
+      });
+    };
+    expect(observedTimes.size).toBe(6);
+    show(first, true);
+    show(unread, true);
+    expect(vi.getTimerCount()).toBe(1);
+    formatted.mockClear();
+    advance(1);
+    const refreshed = new Set(formatted.mock.calls.map(([atMs]) => atMs));
+    expect(refreshed).toEqual(new Set([1000, 999]));
+    expect(first.textContent).toBe("1m ago");
+    expect(unread.textContent).toBe("1m ago");
+    expect(below.textContent).toBe("just now");
+
+    show(first, false);
+    show(below, true);
+    expect(below.textContent).toBe("1m ago");
+    fireEvent(window, new Event("blur"));
+    expect(vi.getTimerCount()).toBe(0);
+    advance(4);
+    expect(unread.textContent).toBe("1m ago");
+    fireEvent(window, new Event("focus"));
+    expect(below.textContent).toBe("5m ago");
+    expect(first.textContent).toBe("1m ago");
+
+    show(unread, false);
+    show(below, false);
+    expect(vi.getTimerCount()).toBe(0);
+    show(first, true);
+    expect(first.textContent).toBe("5m ago");
+    sidebar.unmount();
+    expect(observedTimes.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    formatted.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
+  const sessions = sidebarSessions(60);
   useSessions.setState({ list: sessions, extra: {}, draftSession: null });
 
   const sidebar = render(
