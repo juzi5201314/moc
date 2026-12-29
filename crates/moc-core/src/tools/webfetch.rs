@@ -88,6 +88,7 @@ impl Tool for WebFetchTool {
             };
             let mut response = crate::webfetch::extract_urls(
                 &ctx.config.web_fetch,
+                &ctx.core.config(),
                 &request,
                 &ctx.cancel,
                 &ctx.paths.sidecar,

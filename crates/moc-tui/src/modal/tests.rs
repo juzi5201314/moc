@@ -20,34 +20,36 @@ fn fusion_selector_round_trip() {
     assert_eq!(parse_fusion("fusion:test/lead"), None, "没有 + 不算组合");
 }
 
-/// 等级默认用候选里最高的那个；手动值仍在候选内时优先，掉了就回退最高。
 #[test]
-fn level_state_defaults_to_highest_and_keeps_supported_manual_choice() {
+fn level_state_defaults_to_first_and_keeps_supported_manual_choice() {
     let levels = |list: &[&str]| {
         list.iter()
             .map(|level| (*level).to_owned())
             .collect::<Vec<_>>()
     };
     let full = levels(&["off", "low", "medium", "high", "xhigh", "max"]);
-    let narrow = levels(&["off", "low"]);
+    let narrow = levels(&["low", "high"]);
 
     let mut state = LevelState::default();
-    assert_eq!(state.resolve(&full).as_deref(), Some("max"));
+    assert_eq!(state.resolve(&full).as_deref(), Some("off"));
     assert!(state.resolve(&[]).is_none(), "没有候选就没有等级");
 
     // 手动选的等级在候选内时保持不变：切到同样支持 max 的模型不会被降级。
     state.manual = Some("max".into());
     assert_eq!(state.resolve(&full).as_deref(), Some("max"));
-    // 目标模型装不下手动值时回退到它自己的最高等级。
+    // 手动值不可用时按目标模型首项选择。
     assert_eq!(state.resolve(&narrow).as_deref(), Some("low"));
 
-    // 尚未调整的模型仍取最高档，不改变默认策略。
     state.manual = None;
+    state.prefer_off = true;
     assert_eq!(state.resolve(&narrow).as_deref(), Some("low"));
-    // 不认识的名字排在 off 之后，不会成为默认等级。
     assert_eq!(
-        super::default_level(&["strange".into(), "high".into()]).as_deref(),
-        Some("high")
+        state.resolve(&levels(&["high", "off"])).as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        super::default_level(&levels(&["ultra", "high"])).as_deref(),
+        Some("ultra")
     );
 }
 
@@ -242,6 +244,7 @@ fn rewind_navigation_moves_within_turns_and_between_users() {
         job_notice: None,
         swarm_wake: None,
         response: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,
@@ -286,6 +289,7 @@ fn test_rewind_omp_style_navigation_and_filtering() {
         job_notice: None,
         swarm_wake: None,
         response: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

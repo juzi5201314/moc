@@ -460,7 +460,8 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
         .and_then(Value::as_str)
         .unwrap_or_default();
     // 与 moc-core 的 preset 名同形：小写字母开头的小写字母/数字/连字符。
-    if !(1..=64).contains(&name.len())
+    if name == "plan-reviewer"
+        || !(1..=64).contains(&name.len())
         || !name.as_bytes()[0].is_ascii_lowercase()
         || !name
             .bytes()

@@ -225,8 +225,8 @@ pub(super) fn group_completed<'a>(
     for id in state.transcript[index].message.content.tool_call_ids() {
         if !pending.insert(id)
             || state
-                .children_of(id)
-                .any(|c| c.status != ToolStatus::Completed)
+                .children_of(index, id)
+                .any(|(_, c)| c.status != ToolStatus::Completed)
         {
             return false;
         }
@@ -265,11 +265,11 @@ pub(super) fn project_parts(
 }
 
 /// 从当前重置边界之后取真实用户消息；不把压缩摘要、计划注入或手动命令当成用户要求。
-pub(super) fn latest_user_request(state: &SessionState, end: usize) -> Option<(usize, &Message)> {
+pub(super) fn latest_user_request(state: &SessionState, end: usize) -> Option<(usize, Message)> {
     context_entries(state, state.reset_start..end)
         .rev()
         .find(|(index, _)| user_request(state, *index))
-        .map(|(index, entry)| (index, &entry.message))
+        .and_then(|(index, _)| state.context_message(index).map(|message| (index, message)))
 }
 
 /// 只在用户消息已移出保留尾部时注入一次；长请求的省略必须在摘录中明确标记。
@@ -282,7 +282,7 @@ pub(super) fn pinned_user_request(
     if index >= start {
         return None;
     }
-    Some(user_request_excerpt(request))
+    Some(user_request_excerpt(&request))
 }
 
 /// 短请求完整保留内容块；长粘贴只留首尾意图和归档指针，不能把数十万 token 重新塞回摘要后。
@@ -367,7 +367,7 @@ pub(crate) struct MessageSource {
 }
 
 /// 检查窗口按构造来源标记消息；发送路径传 None，不额外分配标记。
-pub(crate) fn model_messages_traced(
+pub(super) fn model_messages_traced(
     state: &SessionState,
     system: Option<&[Message]>,
     model: Option<&crate::ResolvedModel>,
@@ -581,6 +581,73 @@ mod tests {
     use super::*;
     use crate::session::entries::{EntryPayload, SessionOrigin};
     use crate::session::state::SessionState;
+
+    #[test]
+    fn media_boundary_keeps_text_and_tool_pairs_across_summary_reinjection() {
+        use moc_llm::{ContentPart, ImageSource};
+        let header = Entry::header(
+            "ses_shake_media".into(),
+            "/tmp".into(),
+            "p/m".into(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "test".into(),
+            0,
+        );
+        let mut state = SessionState::new(header).unwrap();
+        let source = ImageSource::Url("https://example.invalid/a.png".into());
+        let mut user = Message::user_text("检查 a.mp4 和 b.wav");
+        user.content.push(ContentPart::Image {
+            source: source.clone(),
+            detail: None,
+        });
+        for name in ["a.mp4", "b.wav"] {
+            user.content
+                .push(ContentPart::Media(Box::new(moc_llm::media::Media {
+                    path: name.into(),
+                    size: 1024,
+                    sha256: "unused".into(),
+                })));
+        }
+        let tool = Message::tool_result_with_images("call", "截图正文", false, vec![source]);
+        for message in [user, tool] {
+            state.apply_entry(Entry::from_payload(
+                EntryPayload::Message {
+                    message,
+                    tool: None,
+                    finish_reason: None,
+                    agent: None,
+                    goal: None,
+                },
+                state.last_entry_id.clone(),
+                1,
+            ));
+        }
+        assert_eq!(crate::compact::images::pending_media(&state), 4);
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::MediaBoundary,
+            state.last_entry_id.clone(),
+            2,
+        ));
+        let state = SessionState::from_entries(state.log_entries()).unwrap();
+        let replay = model_messages(&state, None, None);
+        let result = replay[1].tool_results().next().unwrap();
+        assert_eq!(result.tool_call_id, "call");
+        assert!(result.content.contains("截图正文") && result.images.is_empty());
+        let end = state.transcript.len();
+        for msg in [
+            replay[0].clone(),
+            pinned_user_request(&state, end, end).unwrap(),
+            crate::compact::grok_build::pending_last_query(&state).unwrap(),
+            crate::compact::eocc::task_message(&state, end).unwrap(),
+        ] {
+            assert!(msg.text().contains("检查 a.mp4 和 b.wav"));
+            assert!(!msg.content.has_media() && !msg.content.has_images());
+        }
+        assert!(state.transcript[0].message.content.has_media());
+        assert!(state.transcript[1].message.content.has_images());
+    }
 
     #[test]
     fn repeated_checkpoints_replay_only_the_latest_host_snapshot() {

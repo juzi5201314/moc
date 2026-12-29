@@ -1,0 +1,36 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import MocLogo from '../components/brand/MocLogo.astro';
+import { DEFAULT_LOCALE, getDictionary, localePath } from '../i18n';
+
+const t = getDictionary(DEFAULT_LOCALE);
+---
+
+<SiteLayout
+  locale={DEFAULT_LOCALE}
+  title={`${t.notFound.code} · moc`}
+  description={t.notFound.description}
+>
+  <main class="flex min-h-screen flex-col items-center justify-center px-4 text-center">
+    <MocLogo class="mb-5 size-9" />
+    <div class="font-mono text-[13px]" style="color: var(--moc-brand);">{t.notFound.code}</div>
+    <h1 class="mt-2 text-[26px] font-semibold">{t.notFound.title}</h1>
+    <p class="mt-2 max-w-md text-[14.5px]" style="color: var(--moc-muted-fg);">
+      {t.notFound.description}
+    </p>
+    <div class="mt-6 flex items-center gap-3">
+      <a
+        href={localePath('/', DEFAULT_LOCALE)}
+        class="moc-btn-primary inline-flex h-9 items-center rounded-xl px-4 text-[13.5px] font-medium no-underline"
+      >
+        {t.notFound.backHome}
+      </a>
+      <a
+        href={localePath('/docs/', DEFAULT_LOCALE)}
+        class="moc-btn-secondary inline-flex h-9 items-center rounded-xl px-4 text-[13.5px] font-medium no-underline"
+      >
+        {t.notFound.openDocs}
+      </a>
+    </div>
+  </main>
+</SiteLayout>

@@ -255,6 +255,8 @@ impl<B: Backend> Bridge<B> {
         }
         let info = self
             .moc_call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: Some(req.cwd.to_string_lossy().into_owned()),
                 model: self.options().model.clone(),
                 title: None,
@@ -262,6 +264,7 @@ impl<B: Backend> Bridge<B> {
                 plan_active: self.options().plan,
                 grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .map_err(|e| rpc_err(&e, None))?;
@@ -408,6 +411,7 @@ impl<B: Backend> Bridge<B> {
         let session_id = req.session_id.0.to_string();
         self.moc_call::<SessionDelete>(SessionDeleteParams {
             session_id: session_id.clone(),
+            worktree_action: Default::default(),
         })
         .await
         .map_err(|e| rpc_err(&e, Some(&session_id)))?;
@@ -511,6 +515,7 @@ impl<B: Backend> Bridge<B> {
                 input,
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -603,6 +608,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         }
     }
 
@@ -629,6 +635,7 @@ mod tests {
             job_notice: None,
             swarm_wake: None,
             response: None,
+            degradation: None,
             finish_reason: None,
             failure: None,
             error: None,
@@ -643,6 +650,8 @@ mod tests {
             read_only: false,
             snapshot: SessionAttachSnapshotPayload::Inline {
                 snapshot: Box::new(SessionSnapshot {
+                    queue: None,
+                    main_operation_id: None,
                     swarm: None,
                     session: session_info(id),
                     read_only: false,
@@ -657,6 +666,7 @@ mod tests {
                     skills_compact: None,
                     recoverable: None,
                     grill_decisions: Vec::new(),
+                    plan_reviews: Vec::new(),
                     context_usage: None,
                     plugins: None,
                     mcp_status: None,

@@ -13,6 +13,7 @@ mod patterns;
 mod posix;
 mod sandbox;
 mod script;
+mod shared_cache;
 mod windows;
 
 #[cfg(test)]
@@ -342,6 +343,27 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
     Ok(GuardVerdict::Allow)
 }
 
+/// 在标准护栏基础上追加对受管工作树外部共享缓存目录的防误清保护（含全局 `cargo clean` 与清空共享缓存根）。
+pub fn evaluate_with_protected_caches(
+    command: &str,
+    ctx: &GuardContext<'_>,
+    protected_cache_roots: &[std::path::PathBuf],
+) -> Result<GuardVerdict, GuardError> {
+    let verdict = evaluate(command, ctx)?;
+    if !matches!(verdict, GuardVerdict::Allow)
+        || !ctx.safety_guard
+        || protected_cache_roots.is_empty()
+    {
+        return Ok(verdict);
+    }
+    if let Some(finding) = shared_cache::inspect(command, ctx, protected_cache_roots)
+        && !is_finding_exempted(&finding, command, ctx)
+    {
+        return Ok(GuardVerdict::Confirm(finding));
+    }
+    Ok(GuardVerdict::Allow)
+}
+
 /// 判断单条 `DangerFinding` 是否被会话豁免规则或持久化允许目录/命令规则覆盖。
 /// 铁律：
 /// - `!finding.allow_session`（Critical 路径/毁灭性命令）永远不可豁免；
@@ -586,16 +608,7 @@ pub(super) fn byte_span_to_char_span(
     start: usize,
     end: usize,
 ) -> Option<(usize, usize)> {
-    if start > end
-        || end > source.len()
-        || !source.is_char_boundary(start)
-        || !source.is_char_boundary(end)
-    {
-        return None;
-    }
-    let char_start = source[..start].chars().count();
-    let char_end = char_start + source[start..end].chars().count();
-    Some((char_start, char_end))
+    crate::syntax::CharCursor::new(source).span(start, end)
 }
 
 /// 按路径分级构造一致的 `DangerFinding`。

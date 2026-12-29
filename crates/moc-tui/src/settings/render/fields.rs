@@ -93,6 +93,7 @@ pub(super) fn draw_fields(
                 "providers" => t!("tui.settings.empty_providers").into_owned(),
                 "mcp" => t!("tui.settings.empty_mcp").into_owned(),
                 "plugins" => t!("tui.settings.empty_plugins").into_owned(),
+                "network" => t!("tui.settings.network_global").into_owned(),
                 _ => t!("tui.settings.empty_page").into_owned(),
             }
         };

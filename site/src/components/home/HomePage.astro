@@ -1,0 +1,677 @@
+---
+import MocLogo from '../brand/MocLogo.astro';
+import MocWordmark from '../brand/MocWordmark.astro';
+import TuiShowcase from './TuiShowcase.astro';
+import WebShowcase from './WebShowcase.astro';
+import {
+  DEFAULT_LOCALE,
+  ENABLED_LOCALES,
+  LOCALES,
+  getDictionary,
+  localePath,
+  type Locale,
+} from '../../i18n';
+
+interface Props {
+  locale?: Locale;
+}
+
+const { locale = DEFAULT_LOCALE } = Astro.props;
+const t = getDictionary(locale);
+const REPO_URL = 'https://github.com/juzi5201314/moc';
+const docsHome = localePath('/docs/', locale);
+const gettingStarted = localePath('/docs/getting-started/', locale);
+---
+
+<div class="min-h-screen" style="background: var(--moc-bg); color: var(--moc-fg);">
+  {/* 顶栏 */}
+  <header
+    class="sticky top-0 z-40 backdrop-blur-md"
+    style="background: color-mix(in srgb, var(--moc-bg) 88%, transparent); border-bottom: 1px solid var(--moc-border-subtle);"
+  >
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+      <a
+        href={localePath('/', locale)}
+        class="inline-flex items-center gap-2 no-underline"
+        style="color: var(--moc-fg);"
+        aria-label="moc"
+      >
+        <MocLogo class="size-6" />
+        <MocWordmark class="h-4 w-auto" />
+      </a>
+
+      <nav class="hidden items-center gap-1 text-[13.5px] md:flex">
+        <a href="#interfaces" class="moc-btn-ghost rounded-lg px-3 py-1.5 no-underline">
+          {t.nav.interfaces}
+        </a>
+        <a href="#features" class="moc-btn-ghost rounded-lg px-3 py-1.5 no-underline">
+          {t.nav.features}
+        </a>
+        <a href="#quickstart" class="moc-btn-ghost rounded-lg px-3 py-1.5 no-underline">
+          {t.nav.quickstart}
+        </a>
+        <a href={docsHome} class="moc-btn-ghost rounded-lg px-3 py-1.5 no-underline">
+          {t.nav.docs}
+        </a>
+      </nav>
+
+      <div class="flex items-center gap-1.5">
+        {ENABLED_LOCALES.length > 1 && (
+          <div class="flex items-center rounded-lg p-0.5 text-[12px]" style="background: var(--moc-accent);">
+            {ENABLED_LOCALES.map((code) => (
+              <a
+                href={localePath('/', code)}
+                class="rounded-md px-2 py-1 no-underline"
+                style={
+                  code === locale
+                    ? 'background: var(--moc-card); color: var(--moc-fg);'
+                    : 'color: var(--moc-muted-fg);'
+                }
+              >
+                {LOCALES[code].label}
+              </a>
+            ))}
+          </div>
+        )}
+
+        <a
+          href={docsHome}
+          class="moc-btn-ghost rounded-lg px-2.5 py-1.5 text-[13px] no-underline md:hidden"
+        >
+          {t.nav.docs}
+        </a>
+
+        <a
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="moc-btn-ghost flex size-8 items-center justify-center rounded-lg no-underline"
+          aria-label={t.nav.github}
+        >
+          <svg class="size-[18px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.38-1.33-1.75-1.33-1.75-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.23 1.84 1.23 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z" />
+          </svg>
+        </a>
+
+        <button
+          type="button"
+          id="moc-theme-toggle"
+          class="moc-btn-ghost flex size-8 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent"
+          aria-label={t.nav.themeToggle}
+        >
+          <svg
+            class="moc-icon-moon size-[17px]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+          <svg
+            class="moc-icon-sun size-[17px]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    {/* Hero + 直达双端交互舞台：去掉冗余静态图，首屏更紧致、有辨识度 */}
+    <section class="relative overflow-x-clip">
+      <div class="moc-hero-grid pointer-events-none absolute inset-x-0 top-0 h-[420px] opacity-40" aria-hidden="true"></div>
+
+      <div class="relative mx-auto max-w-6xl px-4 pt-12 pb-10 sm:px-6 sm:pt-16 sm:pb-12">
+        <div class="mx-auto max-w-3xl text-center">
+          <div
+            class="mb-4 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-medium"
+            style="background: var(--moc-panel); color: var(--moc-muted-fg); box-shadow: inset 0 0 0 1px var(--moc-border);"
+          >
+            <span class="size-1.5 shrink-0 rounded-full" style="background: var(--moc-brand);"></span>
+            <span>{t.hero.eyebrow}</span>
+          </div>
+
+          <h1
+            class="m-0 text-[28px] font-semibold tracking-[-0.025em] leading-[1.18] sm:text-[44px]"
+            style="color: var(--moc-fg); text-wrap: balance;"
+          >
+            {t.hero.headline}
+          </h1>
+
+          <p
+            class="mx-auto mt-3.5 max-w-2xl text-[14.5px] leading-relaxed sm:text-[16px]"
+            style="color: var(--moc-muted-fg);"
+          >
+            {t.hero.description}
+          </p>
+
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={gettingStarted}
+              class="moc-btn-primary inline-flex h-10 items-center gap-2 rounded-xl px-5 text-[14px] font-medium no-underline"
+            >
+              <span>{t.hero.primaryCta}</span>
+              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M5 12h14m-6-6 6 6-6 6" />
+              </svg>
+            </a>
+            <a
+              href={docsHome}
+              class="moc-btn-secondary inline-flex h-10 items-center rounded-xl px-5 text-[14px] font-medium no-underline"
+            >
+              {t.hero.secondaryCta}
+            </a>
+          </div>
+
+          {/* 唯一紧凑安装条：整合 Linux/macOS、Windows 与自更新，避免页内重复堆砌 */}
+          <div
+            class="mx-auto mt-7 max-w-2xl rounded-2xl p-1.5 text-left"
+            style="background: var(--moc-composer-tray);"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 px-2 pb-1.5 pt-0.5 text-[11.5px]">
+              <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label={t.hero.quickInstallLabel}>
+                {t.hero.installTabs.map((tab, idx) => (
+                  <button
+                    type="button"
+                    class="hero-os-tab cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-medium"
+                    data-hero-cmd={tab.command}
+                    data-hero-note={tab.sourceNote}
+                    data-active={idx === 0 ? 'true' : 'false'}
+                    role="tab"
+                    aria-selected={idx === 0 ? 'true' : 'false'}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <span
+                id="hero-install-note"
+                class="hidden font-mono text-[11px] sm:inline"
+                style="color: var(--moc-tertiary);"
+              >
+                {t.hero.installTabs[0].sourceNote}
+              </span>
+            </div>
+
+            <div
+              class="flex min-w-0 items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 sm:px-3.5"
+              style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+            >
+              <code
+                id="hero-install-code"
+                class="moc-code-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[12px] sm:text-[13px]"
+                style="color: var(--moc-fg);"
+              >
+                {t.hero.installTabs[0].command}
+              </code>
+              <button
+                type="button"
+                class="copy-btn moc-btn-secondary shrink-0 cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[12px] font-medium"
+                data-copy-target="hero-install-code"
+                data-label-copy={t.hero.copy}
+                data-label-copied={t.hero.copied}
+              >
+                {t.hero.copy}
+              </button>
+            </div>
+          </div>
+
+          <p class="mx-auto mt-3 max-w-2xl text-[12px] leading-relaxed" style="color: var(--moc-tertiary);">
+            {t.hero.platformNote}
+          </p>
+        </div>
+      </div>
+    </section>
+
+    {/* 双端交互展示舞台：紧接 Hero，桌面首屏即可见顶部 */}
+    <section id="interfaces" class="pb-14 pt-2 sm:pb-18">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="max-w-2xl">
+            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
+              {t.showcase.eyebrow}
+            </div>
+            <h2 class="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] sm:text-[28px]">
+              {t.showcase.title}
+            </h2>
+            <p class="mt-1.5 mb-0 text-[14px]" style="color: var(--moc-muted-fg);">
+              {t.showcase.subtitle}
+            </p>
+          </div>
+
+          {/* 界面切换分段控件 */}
+          <div
+            class="inline-flex flex-wrap gap-1 rounded-xl p-1"
+            style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+            role="tablist"
+            aria-label={t.showcase.eyebrow}
+          >
+            {(
+              [
+                ['tui', t.showcase.tabs.tui],
+                ['web', t.showcase.tabs.web],
+              ] as const
+            ).map(([id, tab], idx) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                data-showcase-tab={id}
+                data-active={idx === 0 ? 'true' : 'false'}
+                class="showcase-tab cursor-pointer rounded-lg border-0 px-3 py-1.5 text-left text-[12.5px] transition-colors sm:px-3.5 sm:text-[13px]"
+              >
+                <span class="font-medium">{tab.label}</span>
+                <span class="ml-1.5 hidden font-mono text-[11px] opacity-70 sm:inline">
+                  {tab.command}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 展示面板 */}
+        <div class="mt-4">
+          <div data-showcase-panel="tui" class="space-y-2.5">
+            <TuiShowcase />
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]" style="color: var(--moc-muted-fg);">
+              <span>{t.showcase.tabs.tui.caption}</span>
+              <a
+                href={localePath('/docs/tui/', locale)}
+                class="shrink-0 font-medium no-underline hover:underline"
+                style="color: var(--moc-brand);"
+              >
+                {t.showcase.tabs.tui.docLabel} →
+              </a>
+            </div>
+          </div>
+
+          <div data-showcase-panel="web" class="hidden space-y-2.5">
+            <WebShowcase />
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]" style="color: var(--moc-muted-fg);">
+              <span>{t.showcase.tabs.web.caption}</span>
+              <a
+                href={localePath('/docs/web/', locale)}
+                class="shrink-0 font-medium no-underline hover:underline"
+                style="color: var(--moc-brand);"
+              >
+                {t.showcase.tabs.web.docLabel} →
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    {/* 差异化机制（先一语带过主流基础能力，再详列 moc 独有设计与代价） */}
+    <section
+      id="features"
+      class="py-14 sm:py-18"
+      style="border-top: 1px solid var(--moc-border-subtle);"
+    >
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        {/* 通用基础能力一语带过条 */}
+        <div
+          class="mb-10 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 text-[12.5px]"
+          style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+        >
+          <span class="shrink-0 font-medium" style="color: var(--moc-fg);">
+            {t.baseline.label}
+          </span>
+          <span class="hidden sm:inline" style="color: var(--moc-border-strong);">|</span>
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1" style="color: var(--moc-muted-fg);">
+            {t.baseline.items.map((item, idx) => (
+              <span class="inline-flex items-center gap-2">
+                {idx > 0 && <span aria-hidden="true" style="color: var(--moc-tertiary);">·</span>}
+                <span>{item}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div class="max-w-2xl">
+          <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
+            {t.features.eyebrow}
+          </div>
+          <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
+            {t.features.title}
+          </h2>
+          <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
+            {t.features.subtitle}
+          </p>
+        </div>
+
+        <div class="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {t.features.items.map((item) => (
+            <article
+              class="flex min-w-0 flex-col justify-between rounded-xl p-5"
+              style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border);"
+            >
+              <div>
+                <span
+                  class="inline-block rounded-md px-2 py-0.5 text-[11px] font-medium"
+                  style="background: var(--moc-accent); color: var(--moc-muted-fg);"
+                >
+                  {item.tag}
+                </span>
+                <h3 class="mt-3 mb-0 text-[15.5px] font-semibold leading-snug" style="color: var(--moc-fg);">
+                  {item.title}
+                </h3>
+                <p class="mt-2 mb-0 text-[13.5px] leading-relaxed" style="color: var(--moc-muted-fg);">
+                  {item.summary}
+                </p>
+                <p
+                  class="mt-3 mb-0 rounded-lg px-2.5 py-2 text-[12px] leading-relaxed"
+                  style="background: var(--moc-panel); color: var(--moc-tertiary);"
+                >
+                  <strong class="font-medium" style="color: var(--moc-muted-fg);">{t.features.caveatPrefix}</strong>
+                  {item.caveat}
+                </p>
+              </div>
+
+              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 pt-3" style="border-top: 1px solid var(--moc-border-subtle);">
+                <a
+                  href={localePath(`/docs/${item.docSlug}/`, locale)}
+                  class="inline-flex items-center gap-1 text-[13px] font-medium no-underline hover:underline"
+                  style="color: var(--moc-brand);"
+                >
+                  <span>{item.docLabel}</span>
+                  <span aria-hidden="true">→</span>
+                </a>
+                {item.secondarySlug && item.secondaryLabel && (
+                  <a
+                    href={localePath(`/docs/${item.secondarySlug}/`, locale)}
+                    class="inline-flex items-center gap-1 text-[13px] font-medium no-underline hover:underline"
+                    style="color: var(--moc-muted-fg);"
+                  >
+                    <span>{item.secondaryLabel}</span>
+                    <span aria-hidden="true">→</span>
+                  </a>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    {/* 三步起步：真正有用的安装后接入指导 */}
+    <section
+      id="quickstart"
+      class="py-14 sm:py-18"
+      style="border-top: 1px solid var(--moc-border-subtle);"
+    >
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="max-w-2xl">
+            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
+              {t.quickstart.eyebrow}
+            </div>
+            <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
+              {t.quickstart.title}
+            </h2>
+            <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
+              {t.quickstart.subtitle}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-[13px]">
+            <a
+              href={gettingStarted}
+              class="font-medium no-underline hover:underline"
+              style="color: var(--moc-brand);"
+            >
+              {t.quickstart.guideLink} →
+            </a>
+            <a
+              href={localePath('/docs/release/', locale)}
+              class="no-underline hover:underline"
+              style="color: var(--moc-muted-fg);"
+            >
+              {t.quickstart.releaseLink} →
+            </a>
+            <a
+              href={`${REPO_URL}/releases`}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="no-underline hover:underline"
+              style="color: var(--moc-muted-fg);"
+            >
+              {t.quickstart.githubReleasesLink} ↗
+            </a>
+          </div>
+        </div>
+
+        <div class="mt-7 grid gap-4 lg:grid-cols-3">
+          {t.quickstart.steps.map((step) => (
+            <div
+              class="flex min-w-0 flex-col justify-between rounded-xl p-5"
+              style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+            >
+              <div class="min-w-0">
+                <div class="font-mono text-[12px] font-medium" style="color: var(--moc-brand);">
+                  {step.step}
+                </div>
+                <h3 class="mt-1.5 mb-0 text-[16px] font-semibold" style="color: var(--moc-fg);">
+                  {step.title}
+                </h3>
+                <p class="mt-2 mb-0 text-[13.5px] leading-relaxed" style="color: var(--moc-muted-fg);">
+                  {step.description}
+                </p>
+                {step.code && (
+                  <pre
+                    class="moc-code-scroll mt-3 mb-0 overflow-x-auto rounded-lg p-3 text-[11.5px] leading-relaxed"
+                    style="background: var(--moc-code-bg); color: var(--moc-fg); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+                  ><code>{step.code}</code></pre>
+                )}
+              </div>
+              {step.note && (
+                <p class="mt-3.5 mb-0 pt-3 text-[12px] leading-relaxed" style="border-top: 1px solid var(--moc-border-subtle); color: var(--moc-tertiary);">
+                  {step.note}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    {/* 完整文档导航目录 */}
+    <section
+      class="py-14 sm:py-18"
+      style="border-top: 1px solid var(--moc-border-subtle);"
+    >
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="max-w-2xl">
+            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
+              {t.docsDirectory.eyebrow}
+            </div>
+            <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
+              {t.docsDirectory.title}
+            </h2>
+            <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
+              {t.docsDirectory.subtitle}
+            </p>
+          </div>
+          <a
+            href={docsHome}
+            class="moc-btn-secondary inline-flex h-9 items-center rounded-lg px-4 text-[13px] font-medium no-underline"
+          >
+            {t.docsDirectory.allDocsCta} →
+          </a>
+        </div>
+
+        <div class="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {t.docsDirectory.groups.map((group) => (
+            <div
+              class="min-w-0 rounded-xl p-4"
+              style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+            >
+              <h3
+                class="m-0 mb-3 text-[12px] font-semibold tracking-[0.02em]"
+                style="color: var(--moc-tertiary);"
+              >
+                {group.title}
+              </h3>
+              <ul class="m-0 list-none space-y-2 p-0">
+                {group.items.map((item) => (
+                  <li>
+                    <a
+                      href={localePath(`/docs/${item.slug}/`, locale)}
+                      class="group block rounded-lg px-2 py-1.5 no-underline transition-colors"
+                      style="color: var(--moc-fg);"
+                    >
+                      <div class="text-[13.5px] font-medium group-hover:underline">
+                        {item.label}
+                      </div>
+                      <div class="mt-0.5 text-[12px] leading-snug" style="color: var(--moc-muted-fg);">
+                        {item.summary}
+                      </div>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  </main>
+
+  {/* 页脚 */}
+  <footer style="border-top: 1px solid var(--moc-border-subtle);">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-8 text-[13px] sm:px-6">
+      <div class="flex items-center gap-2.5" style="color: var(--moc-muted-fg);">
+        <MocLogo class="size-5" />
+        <span>{t.footer.tagline}</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2" style="color: var(--moc-muted-fg);">
+        <a href={gettingStarted} class="no-underline hover:underline" style="color: inherit;">
+          {t.footer.gettingStarted}
+        </a>
+        <a href={docsHome} class="no-underline hover:underline" style="color: inherit;">
+          {t.footer.docs}
+        </a>
+        <a href="/install" class="no-underline hover:underline" style="color: inherit;">
+          {t.footer.installUnix}
+        </a>
+        <a href="/install.ps1" class="no-underline hover:underline" style="color: inherit;">
+          {t.footer.installWindows}
+        </a>
+        <a
+          href={`${REPO_URL}/releases`}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="no-underline hover:underline"
+          style="color: inherit;"
+        >
+          {t.footer.releases}
+        </a>
+        <a
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="no-underline hover:underline"
+          style="color: inherit;"
+        >
+          {t.footer.github}
+        </a>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<style>
+  .hero-os-tab,
+  .showcase-tab {
+    background: transparent;
+    color: var(--moc-muted-fg);
+  }
+
+  .hero-os-tab[data-active='true'],
+  .showcase-tab[data-active='true'] {
+    background: var(--moc-card);
+    color: var(--moc-fg);
+    box-shadow: inset 0 0 0 1px var(--moc-border-subtle);
+  }
+</style>
+
+<script>
+  // 主题切换（与 Starlight 文档站共用 starlight-theme）
+  const themeBtn = document.getElementById('moc-theme-toggle');
+  themeBtn?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('starlight-theme', next);
+    } catch {
+      // 隐私模式下忽略存储失败
+    }
+  });
+
+  // Hero 快捷安装平台切换
+  const heroCode = document.getElementById('hero-install-code');
+  const heroNote = document.getElementById('hero-install-note');
+  const heroTabs = document.querySelectorAll<HTMLButtonElement>('.hero-os-tab');
+  heroTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cmd = btn.dataset.heroCmd;
+      const note = btn.dataset.heroNote;
+      if (heroCode && cmd) heroCode.textContent = cmd;
+      if (heroNote && note) heroNote.textContent = note;
+      heroTabs.forEach((other) => {
+        const active = other === btn;
+        other.dataset.active = String(active);
+        other.setAttribute('aria-selected', String(active));
+      });
+    });
+  });
+
+  // 双端界面展示区切换
+  const showcaseTabs = document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]');
+  const showcasePanels = document.querySelectorAll<HTMLElement>('[data-showcase-panel]');
+  showcaseTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.showcaseTab;
+      showcaseTabs.forEach((other) => {
+        const active = other === btn;
+        other.dataset.active = String(active);
+        other.setAttribute('aria-selected', String(active));
+      });
+      showcasePanels.forEach((panel) => {
+        panel.classList.toggle('hidden', panel.dataset.showcasePanel !== target);
+      });
+    });
+  });
+
+  // 统一复制按钮逻辑
+  document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.dataset.copyTarget;
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      const text = targetEl?.textContent?.trim();
+      if (!text) return;
+
+      try {
+        await navigator.clipboard.writeText(text);
+        const copied = btn.dataset.labelCopied ?? '已复制';
+        const copy = btn.dataset.labelCopy ?? '复制';
+        btn.textContent = copied;
+        window.setTimeout(() => {
+          btn.textContent = copy;
+        }, 1600);
+      } catch {
+        // 剪贴板权限受限时保留文本供手动复制
+      }
+    });
+  });
+</script>

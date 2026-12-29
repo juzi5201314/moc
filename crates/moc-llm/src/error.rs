@@ -172,8 +172,17 @@ impl LlmError {
     }
 
     pub(crate) fn with_inference_url(self, cfg: &crate::LlmConfig, url: &str) -> Self {
+        self.with_request_url(RequestStage::Inference, cfg, url)
+    }
+
+    pub(crate) fn with_request_url(
+        self,
+        stage: RequestStage,
+        cfg: &crate::LlmConfig,
+        url: &str,
+    ) -> Self {
         match reqwest::Url::parse(url) {
-            Ok(url) => self.with_context(RequestStage::Inference.context(cfg, &url)),
+            Ok(url) => self.with_context(stage.context(cfg, &url)),
             Err(_) => self,
         }
     }
@@ -398,7 +407,17 @@ impl ApiError {
 
     /// 是否值得重放（额度耗尽不重试，等待不会改变结果）。
     pub fn is_retryable(&self) -> bool {
-        // 明确的 HTTP 拒绝不能被错误体里的笼统限流/服务错误覆盖。
+        if self.kind == ApiErrorKind::Unknown && self.is_image_limit() {
+            return false;
+        }
+        // 明确的 HTTP 拒绝不能被错误体里的笼统限流/服务错误覆盖；
+        // 但代理网关把服务端缓冲/容量耗尽误包装为 400/404/422 且正文明确要求稍后重试时，允许按过载重试。
+        if matches!(self.status, Some(400 | 404 | 422))
+            && self.kind == ApiErrorKind::Overloaded
+            && is_explicit_transient_overload(&self.message.to_ascii_lowercase())
+        {
+            return true;
+        }
         !matches!(
             self.status,
             Some(400..=407 | 410..=417 | 422..=426 | 428 | 431 | 451 | 501 | 505 | 511)
@@ -474,7 +493,9 @@ impl ApiError {
         {
             use RequestStage::*;
             let hint = match request.stage {
-                Inference => return status::explanation(self.status, self.kind),
+                Inference | WebSocket | VideoRead => {
+                    return status::explanation(self.status, self.kind);
+                }
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
                 FinishUpload | FileStatus => t!("llm.request.file_status_hint"),
@@ -483,6 +504,16 @@ impl ApiError {
                 Models | Probe => t!("llm.request.models_hint"),
             };
             return (t!("llm.request.not_found"), hint);
+        }
+        if self.is_image_limit()
+            && self.request.as_ref().is_some_and(|r| {
+                matches!(r.stage, RequestStage::Inference | RequestStage::WebSocket)
+            })
+        {
+            return (
+                status::explanation(self.status, self.kind).0,
+                t!("llm.img.limit_hint"),
+            );
         }
         status::explanation(self.status, self.kind)
     }
@@ -730,6 +761,34 @@ impl ApiErrorKind {
         if FILTER.iter().any(|needle| haystack.contains(needle)) {
             return ApiErrorKind::ContentFilter;
         }
+        // 鉴权、权限与计费错误不可被正文中的过载/重试字样覆盖。
+        let auth_or_billing = match code_lower.as_str() {
+            "invalid_api_key"
+            | "authentication_error"
+            | "unauthorized"
+            | "unauthenticated"
+            | "api_key_invalid" => Some(Self::Auth),
+            "permission_denied" | "permission_error" | "access_denied" => Some(Self::Permission),
+            "billing_error" | "payment_required" => Some(Self::Billing),
+            _ => None,
+        };
+        if let Some(kind) = auth_or_billing {
+            return kind;
+        }
+        // 某些代理网关会把服务端缓冲/容量枯竭误包装进 `model_not_found` / `invalid_request_error`，
+        // 当正文明确指出服务端瞬态容量耗尽且要求稍后重试时，优先识别为可重试过载。
+        if !matches!(
+            self,
+            Self::Auth
+                | Self::Permission
+                | Self::Billing
+                | Self::QuotaExceeded
+                | Self::RequestTooLarge
+                | Self::ContentFilter
+        ) && is_explicit_transient_overload(&message.to_ascii_lowercase())
+        {
+            return Self::Overloaded;
+        }
         // 具体业务代号优先；只在没有明确不可恢复分类时接受暂时性信号。
         if let Ok(status @ 400..=599) = code_lower.parse::<u16>() {
             let kind = Self::from_status(status);
@@ -742,13 +801,6 @@ impl ApiErrorKind {
             }
         }
         let coded = match code_lower.as_str() {
-            "invalid_api_key"
-            | "authentication_error"
-            | "unauthorized"
-            | "unauthenticated"
-            | "api_key_invalid" => Some(Self::Auth),
-            "permission_denied" | "permission_error" | "access_denied" => Some(Self::Permission),
-            "billing_error" | "payment_required" => Some(Self::Billing),
             "model_not_found" | "deploymentnotfound" | "not_found_error" | "not_found" => {
                 Some(Self::NotFound)
             }
@@ -793,6 +845,34 @@ impl ApiErrorKind {
             _ => self,
         }
     }
+}
+
+/// 识别明确指向服务端缓冲/容量枯竭且提示稍后重试的瞬态过载正文，
+/// 避免代理网关把这类瞬态故障误包进 `model_not_found` 或 400/404/422 后阻断自动重试。
+fn is_explicit_transient_overload(message_lower: &str) -> bool {
+    const PHRASES: [&str; 9] = [
+        "buffering capacity is exhausted",
+        "capacity is exhausted",
+        "capacity exhausted",
+        "temporarily overloaded",
+        "temporarily unavailable",
+        "server is overloaded",
+        "service is overloaded",
+        "overloaded, please try again",
+        "too busy, please try again",
+    ];
+    if PHRASES.iter().any(|needle| message_lower.contains(needle)) {
+        return true;
+    }
+    let retry_hint = message_lower.contains("retry later")
+        || message_lower.contains("try again later")
+        || message_lower.contains("please retry");
+    let capacity_cue = message_lower.contains("capacity")
+        || message_lower.contains("overload")
+        || message_lower.contains("buffering")
+        || message_lower.contains("busy")
+        || message_lower.contains("congest");
+    retry_hint && capacity_cue
 }
 
 fn is_thinking_signature_invalid(haystack: &str) -> bool {
@@ -1000,6 +1080,31 @@ mod tests {
         assert_eq!(
             ApiErrorKind::InvalidRequest.refine(Some("bad_param"), "温度超范围"),
             ApiErrorKind::InvalidRequest
+        );
+        // 网关把服务端缓冲容量枯竭误包装在 model_not_found / 400/404/422 中时应识别为可重试过载。
+        let msg = "Request body buffering capacity is exhausted; retry later";
+        for status in [None, Some(400), Some(404), Some(422), Some(503)] {
+            let base = status.map_or(ApiErrorKind::Unknown, ApiErrorKind::from_status);
+            let kind = base.refine(Some("model_not_found"), msg);
+            assert_eq!(kind, ApiErrorKind::Overloaded, "status={status:?}");
+            let err = ApiError::new(status, kind, msg, "");
+            assert!(err.is_retryable(), "status={status:?} 应可重试");
+            assert!(err.is_rate_limit(), "status={status:?} 应按过载/限流处理");
+        }
+        // 鉴权/配额错误不得被过载正文覆盖为可重试。
+        assert_eq!(
+            ApiErrorKind::Auth.refine(Some("invalid_api_key"), msg),
+            ApiErrorKind::Auth
+        );
+        assert!(
+            !ApiError::new(Some(401), ApiErrorKind::Overloaded, msg, "").is_retryable()
+        );
+        assert_eq!(
+            ApiErrorKind::RateLimit.refine(
+                Some("insufficient_quota"),
+                "insufficient_quota; capacity is exhausted; retry later"
+            ),
+            ApiErrorKind::QuotaExceeded
         );
     }
 

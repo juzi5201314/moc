@@ -157,6 +157,8 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
     let session = harness
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -164,6 +166,7 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -229,6 +232,8 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
     let created = harness
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -236,6 +241,7 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create plan session");

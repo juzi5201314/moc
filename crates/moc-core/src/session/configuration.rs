@@ -39,8 +39,15 @@ impl SessionTable {
         if title.is_empty() {
             return Err(CoreError::Session(t!("core.err.title_empty").into_owned()));
         }
-        self.append(session_id, EntryPayload::TitleChange { title })
-            .await
+        self.append(
+            session_id,
+            EntryPayload::TitleChange {
+                title,
+                provisional: false,
+                automatic: false,
+            },
+        )
+        .await
     }
 
     /// 记录会话引擎的变更。
@@ -172,5 +179,63 @@ impl SessionTable {
         let mut session = record.state.lock().await.session_info();
         session.lock = self.external_lock(session_id, &record);
         Ok(session)
+    }
+
+    /// 更新会话的工作目录与受管工作树状态，并追加可重放的 `WorktreeChange` 记录。
+    pub async fn update_worktree(
+        &self,
+        session_id: &str,
+        cwd: String,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    ) -> Result<SessionInfo, CoreError> {
+        let record = self.get(session_id).await?;
+        self.append(session_id, EntryPayload::WorktreeChange { cwd, worktree })
+            .await?;
+        let mut session = record.state.lock().await.session_info();
+        session.lock = self.external_lock(session_id, &record);
+        Ok(session)
+    }
+
+    /// 持久化一条疑似降智提醒（首次命中或同波升级证据）。
+    pub async fn record_degradation_notice(
+        &self,
+        session_id: &str,
+        notice: moc_protocol::DegradationNoticeInfo,
+    ) -> Result<(String, u64), CoreError> {
+        let entry = self
+            .append(
+                session_id,
+                EntryPayload::DegradationNotice {
+                    notice: Box::new(notice),
+                },
+            )
+            .await?;
+        Ok((entry.id().to_owned(), entry.at_ms()))
+    }
+
+    /// 持久化静音某一波疑似降智提醒；已静音时幂等返回 `false`。
+    pub async fn dismiss_degradation(
+        &self,
+        session_id: &str,
+        wave_id: &str,
+    ) -> Result<bool, CoreError> {
+        let record = self.get(session_id).await?;
+        let already = record
+            .state
+            .lock()
+            .await
+            .dismissed_degradation_waves
+            .contains(wave_id);
+        if already {
+            return Ok(false);
+        }
+        self.append(
+            session_id,
+            EntryPayload::DegradationDismiss {
+                wave_id: wave_id.to_owned(),
+            },
+        )
+        .await?;
+        Ok(true)
     }
 }

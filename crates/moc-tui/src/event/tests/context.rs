@@ -175,6 +175,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -182,48 +184,78 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
     let id = session.id.clone();
-    super::bootstrap::attach_session(&connection.client, &id, false)
+    let attached = super::bootstrap::attach_session(&connection.client, &id, false)
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
     app.session = Some(session);
+    let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("应返回内联快照");
+    };
+    crate::queue::attached(
+        &mut app,
+        &connection,
+        &id,
+        snapshot.queue,
+        snapshot.main_operation_id,
+    );
     app.tool_detail = DetailLevel::Full;
     // 长粘贴经 chip 展开，再作为多行 Bash 脚本执行。
     app.prompt.insert_str_raw("!");
-    app.prompt.insert_text("printf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'");
+    app.prompt.insert_text("printf 'TUI_PUBLIC\\n'\nprintf 'TUI_SECOND\\n'\nprintf 'TUI_THIRD\\n'\nprintf 'TUI_FOURTH\\n'\nuntil test -f tui-release; do sleep 0.02; done");
     assert!(app.prompt.text.contains("[paste#"));
     commit_prompt(&mut app, &connection);
-    // 命令在运行时再次提交 `!!` 必须排队，不能作为 steering 注入模型。
-    app.prompt
-        .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
-    commit_prompt(&mut app, &connection);
-    assert_eq!(app.queues[&id].len(), 1);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // 第一条命令保持运行，直到第二条命令已在 Core 入队。
+        loop {
+            let crate::protocol::UiUpdate::Session(update) = connection.updates.recv().await.unwrap();
+            let started = matches!(update.update, SessionUpdate::BashStarted { .. });
+            apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+            if started {
+                break;
+            }
+        }
+        app.prompt
+            .insert_text("!!printf TUI_PRIVATE\nprintf done > tui-marker\n:\n:");
+        commit_prompt(&mut app, &connection);
+        assert!(app.queue_views[&id].saving, "运行中的命令必须排队");
+        while app.queue_views[&id].saving {
+            if let event @ AppEvent::Queue(_) = receiver.recv().await.unwrap() {
+                crate::interaction::handle_event(&mut app, &connection, event);
+            }
+        }
+        assert_eq!(app.queues[&id].len(), 1, "排队回执：{:?}", app.notice);
+        assert!(app.queue_views[&id].snapshot.items[0].shell);
+        std::fs::write(root.path().join("tui-release"), "").unwrap();
+
+        // 只有直接提交的命令返回 RPC 回执，排队命令由 Core 驱动。
+        let mut returned = false;
         let mut completed = 0;
-        while completed < 2 {
-            let event = receiver.recv().await.unwrap();
-            if let AppEvent::PromptReturned { result, .. } = &event {
-                result.as_ref().unwrap();
-                completed += 1;
-            }
-            while let Ok(update) = connection.updates.try_recv() {
-                let crate::protocol::UiUpdate::Session(update) = update;
-                apply_update(&mut app, update.update);
-            }
-            if let event @ (AppEvent::PromptReturned { .. } | AppEvent::SteerReturned { .. }) =
-                event
-            {
-                crate::interaction::handle_event(&mut app, &connection, event)
+        while !returned || completed < 2 || app.queue_views[&id].operation.is_some() {
+            tokio::select! {
+                Some(crate::protocol::UiUpdate::Session(update)) = connection.updates.recv() => {
+                    if matches!(update.update, SessionUpdate::ToolFinished { .. }) {
+                        completed += 1;
+                    }
+                    apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
+                }
+                Some(event) = receiver.recv() => {
+                    if let AppEvent::PromptReturned { result, .. } = &event {
+                        result.as_ref().unwrap();
+                        returned = true;
+                    } else if !matches!(event, AppEvent::Queue(_)) {
+                        continue;
+                    }
+                    crate::interaction::handle_event(&mut app, &connection, event);
+                }
             }
         }
-        while let Ok(update) = connection.updates.try_recv() {
-            let crate::protocol::UiUpdate::Session(update) = update;
-            apply_update(&mut app, update.update);
-        }
+        assert!(app.queues[&id].is_empty());
     })
     .await
     .unwrap();

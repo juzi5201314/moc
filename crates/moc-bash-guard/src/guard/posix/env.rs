@@ -369,7 +369,7 @@ pub(super) enum PositionalLookup<'a> {
 /// 当前作用域（顶层脚本或函数调用帧）的位置参数快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PositionalArgs {
-    /// 未知位置参数（顶层脚本或未调用函数的兜底扫描）。
+    /// 未知位置参数（顶层脚本或未调用函数的保底扫描）。
     Unknown,
     /// 已知位置参数前缀（0-based 存储对应 `$1..$n`）；
     /// `exact_len == true` 时越界索引确定为空串 `""`，否则为未知。

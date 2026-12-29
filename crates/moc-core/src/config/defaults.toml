@@ -3,6 +3,20 @@
 # 用户界面语言：auto 跟随系统环境（LC_ALL/LANG），可显式 zh/en
 language = "auto"
 
+# 仅全局配置或 --config：system、direct 或 HTTP(S)/SOCKS5 URL。各组件默认继承。
+[network]
+default = "system"
+models = "inherit"
+web_fetch = "inherit"
+mcp = "inherit"
+bash = "inherit"
+terminal = "inherit"
+browser = "inherit"
+git = "inherit"
+pricing = "inherit"
+update = "inherit"
+no_proxy = []
+
 # 特性开关覆盖：只接受注册表自有键（clm、ptc）。plugins/mcp/skills/
 # web_fetch/browser/report 等特性由各自配置段的 enabled 控制（见 /features 一览），
 # 误写进本段会被校验拒绝并提示正确路径。
@@ -19,8 +33,14 @@ recent = 5
 [models.roles]
 explore = "inherit"
 title = "inherit"
+# 标题模型重试后仍失败时，改用当前会话的主模型生成标题
+title_fallback_to_main = false
 browser = "inherit"
+plan_reviewer = "inherit"
 image_gen = "none"
+
+[plan.review]
+mode = "manual"
 
 # Fusion：Lead 主导并复核，Sidekick 按需执行。两侧分别使用 供应商/模型[:等级]；
 # 都配置后才能用 fusion 别名，也可直接指定 fusion:<lead>+<sidekick>。见 docs/fusion.md。
@@ -35,7 +55,7 @@ auto = true
 refresh_interval_hours = 24
 # 按优先级依次匹配的在线价格源：内置支持 models.dev、litellm、openrouter，也可直接填写自定义 HTTP(S) JSON 地址
 sources = ["models.dev", "litellm", "openrouter"]
-# 模型价格别名映射：将私有变体（如 "cpa-cx/deepseek-v4.1-flash-wb"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
+# 模型价格别名映射：将私有变体（如 "gateway/custom-model"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
 aliases = {}
 
 [swarm]
@@ -54,20 +74,26 @@ browser = "inherit"
 monitor = "inherit"
 
 [providers]
-# 供应商与模型字段在 /config 的供应商页维护；逐模型 compat 字段以 src/config/catalog.rs
+# 供应商与模型字段在 /config 的供应商页维护；逐模型 compat 字段以 crates/moc-shared/src/catalog.rs
 # 的模型模板为准。
 
 [sandbox]
-# 新会话默认模式：full（不隔离）、workspace（工作区可写、外部只读）、workspace_only（外部不可读写）
-default_mode = "full"
+# 新会话：full（不隔离）、workspace、workspace-only（限制外部读取）、landlock（Linux 写保护）
+default_mode = "workspace"
 # 仅约束沙盒内 bash；web_fetch/MCP 不受影响
 network = true
 # ask：越界时向用户申请；deny：直接拒绝
 on_denied = "ask"
 # 是否允许模型申请 full（沙盒外）执行一次
 allow_unsandboxed = true
-# Linux：把 $HOME 挂成会话级 copy-on-write 层，包管理器缓存可写但不落盘
-overlay_home = true
+# Linux 普通工作区可选 HOME 写时复制；共享路径仍写回宿主
+overlay_home = false
+# 所有受限模式共享宿主 /tmp 和有效的 TMPDIR
+share_host_tmp = true
+# 普通工作区和 Landlock 复用缓存和工具链；限制外部读取时只挂载运行所需文件
+share_tool_paths = true
+# 永久只读目录批准，目录缺失或被替换时自动停用
+allowed_read_dirs = []
 # 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 ~ 与 re: 正则
 allowed_dirs = []
 # 默认免确认放行的单段命令前缀或 re: 正则（永不绕过 Critical 毁灭命令与语法硬拒）
@@ -161,7 +187,7 @@ cpu_cores = 4
 # 内存软限（字节）：超过就节流、明显变慢，但尽量不失败；0 表示不节流。仅 Linux 生效。
 # 宿主没有 swap 时该值会被自动忽略，避免进程无限期停等。
 memory_high_bytes = 8589934592
-# 内存硬顶（字节）：兜底，超过按 OOM 终止；0 表示不设。仅 Linux 生效。
+# 内存硬顶（字节）：超过按 OOM 终止；0 表示不设。仅 Linux 生效。
 memory_max_bytes = 12884901888
 # swap 预算（字节）：0 表示不限制。仅 Linux 生效。
 memory_swap_bytes = 4294967296
@@ -191,7 +217,10 @@ line_max_chars = 200
 output_bytes = 131072
 context_before = 0
 context_after = 0
+# 目录扫描中的每个文件及内部资源。
 max_file_bytes = 4194304
+# 显式指定本地单文件时的搜索上限，仍受 tools.output.max_file_bytes 限制。超过 4 MiB 只读。
+max_single_file_bytes = 67108864
 timeout_ms = 30000
 max_candidate_files = 20000
 
@@ -234,7 +263,7 @@ deny_domains = []
 [tools.report]
 # 总开关（默认关闭）；开启后在所有模式、子代理与 PTC 下向模型暴露 `report` 工具，
 # 用于上报 moc 工具缺陷/摩擦与改进建议。报告经脱敏、去重计数后以 zstd 压缩 JSONL
-# 按月落盘在 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（仅本地存储）。
+# 按月保存在 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（仅本地存储）。
 enabled = false
 
 [compaction]
@@ -265,6 +294,34 @@ append = ""
 [git]
 # 开启后，创建 git commit 时自动添加 moc 为 Co-authored-by 协作者
 co_author = false
+
+[worktree]
+# 受管工作树根目录；留空表示默认 ~/.moc/worktrees
+base_dir = ""
+# 自动生成分支名前缀
+branch_prefix = "moc/"
+# Rust Cargo target/ 缓存复用策略：shared_main | cow_or_shared | shared_pool | isolated
+cargo_target = "shared_main"
+# 支持 CoW Reflink 的文件系统优先写时复制克隆常见大依赖目录（node_modules/.venv/vendor 等）
+cow_clone_deps = true
+# 不支持 CoW 的系统（如 ext4/NTFS）按锁文件自动执行离线快速装配（pnpm/uv/bun）
+offline_install_fallback = true
+# 默认复制（优先 CoW）到新工作树的本地忽略文件/glob
+copy_ignored = [".env", ".env.local", ".env.*.local"]
+# 显式建立符号链接/目录联接到主仓库的相对路径列表
+symlink = []
+# 可选高级项：创建工作树后执行的自定义初始化命令
+setup = []
+# 零风险自动回收开关（仅已合并或零提交 + 工作区干净 + 无活跃锁）
+auto_gc_enabled = true
+# 零风险自动回收宽限小时数
+auto_gc_grace_hours = 24
+# 单仓库活跃受管工作树数量提醒阈值（0 表示关闭）
+warn_max_per_repo = 5
+# 全局受管工作树磁盘占用提醒阈值（MiB，0 表示关闭）
+warn_max_disk_mib = 2048
+
+[worktree.env]
 
 [context_files]
 enabled = true
@@ -333,7 +390,7 @@ disable = []
 max_plugins = 32
 memory_limit_bytes = 67108864
 load_timeout_ms = 5000
-# 单次调用超时；超时的插件在本进程内禁用，需要重启 moc 恢复。
+# 单次调用超时；超时的插件在本进程内停用，可通过 /plugins reload 或重启 moc 恢复。
 call_timeout_ms = 5000
 # 全部插件提示词贡献的总字符上限。
 max_prompt_chars = 4000

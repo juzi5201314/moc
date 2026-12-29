@@ -12,12 +12,19 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 entry,
                 parent_id,
                 user_input,
+                turn,
                 context_anchor,
+                recovery,
+                evidence,
             } => {
                 let mut size = message_storage_bytes(&entry.message)
                     .saturating_add(entry.id.len())
                     .saturating_add(parent_id.as_ref().map_or(0, String::len))
+                    .saturating_add(evidence.as_ref().map_or(0, serialized_bytes))
                     .saturating_add(entry.error.as_ref().map_or(0, String::len));
+                if let Some(turn) = turn {
+                    size = size.saturating_add(serialized_bytes(turn));
+                }
                 if let Some(tool) = &entry.tool {
                     size = size
                         .saturating_add(tool.tool_call_id.len())
@@ -45,6 +52,27 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 if let Some(wake) = &entry.swarm_wake {
                     size = size.saturating_add(wake.swarm_id.len());
                 }
+                if let Some(recovery) = recovery.as_deref() {
+                    size = size.saturating_add(std::mem::size_of_val(recovery));
+                }
+                if let Some(super::entries::ToolRecovery::Suspended { wait }) = recovery.as_deref()
+                {
+                    use super::entries::{FusionWait, ToolWait};
+                    let handoff = |wait: &FusionWait| {
+                        wait.agent_id.len() + wait.handoff_id.as_ref().map_or(0, String::len)
+                    };
+                    size = size.saturating_add(match wait {
+                        ToolWait::Execute { arguments, .. } => {
+                            arguments.as_ref().map_or(0, String::len)
+                        }
+                        ToolWait::Agents { agent_ids, fusion } => {
+                            std::mem::size_of_val(agent_ids.as_slice())
+                                + agent_ids.iter().map(String::len).sum::<usize>()
+                                + fusion.as_ref().map_or(0, handoff)
+                        }
+                        ToolWait::Sidekick(wait) => handoff(wait),
+                    });
+                }
                 if let Some(input) = user_input {
                     match input {
                         super::entries::UserInput::PlanExecution(text)
@@ -71,13 +99,12 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
 
 fn tool_diff_bytes(diff: &moc_protocol::ToolDiff) -> usize {
     diff.files.iter().fold(0usize, |acc, file| {
-        acc.saturating_add(file.path.len()).saturating_add(
-            file.hunks.iter().fold(0usize, |hunk_acc, hunk| {
+        acc.saturating_add(file.path.len())
+            .saturating_add(file.hunks.iter().fold(0usize, |hunk_acc, hunk| {
                 hunk_acc.saturating_add(hunk.lines.iter().fold(0usize, |line_acc, line| {
                     line_acc.saturating_add(line.text.len()).saturating_add(32)
                 }))
-            }),
-        )
+            }))
     })
 }
 
@@ -85,7 +112,8 @@ fn json_value_bytes(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::String(s) => s.len(),
         serde_json::Value::Array(items) => items.iter().fold(0usize, |acc, item| {
-            acc.saturating_add(json_value_bytes(item)).saturating_add(24)
+            acc.saturating_add(json_value_bytes(item))
+                .saturating_add(24)
         }),
         serde_json::Value::Object(map) => map.iter().fold(0usize, |acc, (key, item)| {
             acc.saturating_add(key.len())
@@ -135,12 +163,15 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             title,
             path,
             markdown,
+            review,
             ..
         } => title
             .len()
             .saturating_add(path.len())
             .saturating_add(markdown.len())
+            .saturating_add(review.as_ref().map_or(0, serialized_bytes))
             .saturating_add(128),
+        Entry::PlanReview { checkpoint, .. } => serialized_bytes(checkpoint),
         Entry::PlanFeedback {
             annotations, note, ..
         } => annotations
@@ -150,13 +181,20 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
                     .saturating_add(item.quote.len())
                     .saturating_add(48)
             }),
-        Entry::ChildTool { call, .. } => call
+        Entry::ChildTool {
+            call,
+            review,
+            evidence,
+            ..
+        } => call
             .name
             .len()
             .saturating_add(call.arguments.len())
             .saturating_add(call.result.len())
             .saturating_add(call.display.as_ref().map_or(0, String::len))
             .saturating_add(call.diff.as_ref().map_or(0, tool_diff_bytes))
+            .saturating_add(review.as_ref().map_or(0, serialized_bytes))
+            .saturating_add(evidence.as_ref().map_or(0, serialized_bytes))
             .saturating_add(96),
         Entry::PtcState { change, .. } => match change {
             super::entries::PtcStateChange::Put { key, value } => key
@@ -166,6 +204,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             super::entries::PtcStateChange::Delete { key } => key.len().saturating_add(48),
         },
         Entry::ClmContext { content, .. } => content.len().saturating_add(64),
+        Entry::AgentDelivery { candidate, .. } => candidate.len().saturating_add(64),
         Entry::AgentYield {
             report,
             result,
@@ -182,14 +221,13 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             .as_ref()
             .map_or(32, |item| item.objective.len().saturating_add(96)),
         Entry::Todos { phases, .. } => phases.iter().fold(64usize, |acc, phase| {
-            acc.saturating_add(phase.phase.len()).saturating_add(
-                phase.items.iter().fold(0usize, |task_acc, item| {
+            acc.saturating_add(phase.phase.len())
+                .saturating_add(phase.items.iter().fold(0usize, |task_acc, item| {
                     task_acc
                         .saturating_add(item.task.len())
                         .saturating_add(item.reason.as_ref().map_or(0, String::len))
                         .saturating_add(48)
-                }),
-            )
+                }))
         }),
         Entry::FusionHandoff { context, .. } => {
             context.as_ref().map_or(64, String::len).saturating_add(64)
@@ -198,12 +236,23 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             detail,
             terminated_jobs,
             ..
-        } => detail
-            .as_ref()
-            .map_or(64, String::len)
-            .saturating_add(terminated_jobs.iter().fold(0usize, |acc, job| {
+        } => detail.as_ref().map_or(64, String::len).saturating_add(
+            terminated_jobs.iter().fold(0usize, |acc, job| {
                 acc.saturating_add(job.len()).saturating_add(24)
-            })),
+            }),
+        ),
+        Entry::DegradationNotice { notice, .. } => notice
+            .wave_id
+            .len()
+            .saturating_add(notice.model.len())
+            .saturating_add(notice.summary.len())
+            .saturating_add(
+                notice
+                    .evidence
+                    .iter()
+                    .fold(64usize, |acc, line| acc.saturating_add(line.len())),
+            ),
+        Entry::DegradationDismiss { wave_id, .. } => wave_id.len().saturating_add(64),
         Entry::Usage { model, .. } | Entry::ModelChange { model, .. } => {
             model.len().saturating_add(96)
         }
@@ -221,8 +270,10 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
         | Entry::AutonomyChange { .. }
         | Entry::PermissionChange { .. }
         | Entry::FastModeChange { .. }
+        | Entry::WorktreeChange { .. }
         | Entry::ResetBoundary { .. }
         | Entry::ReasoningBoundary { .. }
+        | Entry::MediaBoundary { .. }
         | Entry::FusionAnchor { .. }
         | Entry::FusionPending { .. } => 96,
     }

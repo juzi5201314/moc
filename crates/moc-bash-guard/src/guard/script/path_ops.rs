@@ -179,7 +179,7 @@ pub(super) fn expanduser(rp: ResolvedPath, home: Option<Option<&paths::Normalize
                     None => match home {
                         // `HOME` 已被污染/动态覆盖/清空：保守退化为动态未知，避免回退误放行。
                         Some(None) => Value::Unknown,
-                        // 沿用宿主环境但宿主无 `HOME`：保留 `~` 命中 Critical。
+                        // 继承宿主环境但宿主无 `HOME`：保留 `~` 命中 Critical。
                         _ => Value::Exact(s),
                     },
                 };

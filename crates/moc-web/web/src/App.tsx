@@ -6,9 +6,13 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { WorktreeBanner } from "@/components/chat/worktree-banner";
+import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
+import { DirectNotice } from "@/components/direct-notice";
+import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { settingsDialog } from "@/components/settings/settings-entry";
@@ -17,6 +21,7 @@ import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorktreeNotice } from "@/components/worktrees/worktree-notice";
 import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
@@ -25,9 +30,11 @@ import { useWindowActivitySync } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
+import { connectRemote, useRemote } from "@/store/remote";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
+import { connectUpdates, useUpdates } from "@/store/updates";
 import "@/store/browser";
 import "@/store/composer-persist";
 import "@/store/connection";
@@ -62,8 +69,13 @@ const FeaturesDialog = lazy(() =>
 const DoctorDialog = lazy(() =>
   import("@/components/dialogs/doctor-dialog").then((m) => ({ default: m.DoctorDialog })),
 );
+const UpdateDialog = lazy(() => import("@/components/dialogs/update-dialog"));
+const RemoteDialog = lazy(() => import("@/components/dialogs/remote-dialog"));
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
+);
+const WorktreesDialog = lazy(() =>
+  import("@/components/worktrees/worktrees-dialog").then((m) => ({ default: m.WorktreesDialog })),
 );
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
@@ -126,7 +138,10 @@ export function App() {
   const quickOpen = useUi((state) => state.quickOpen);
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
+  const updateOpen = useUpdates((state) => state.open);
+  const remoteOpen = useRemote((state) => state.open);
   const monitorOpen = useUi((state) => state.monitor);
+  const worktreesOpen = useUi((state) => state.worktrees.open);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
@@ -145,6 +160,10 @@ export function App() {
   const stage = useTranscript((state) => {
     const view = state.bySession[sessionId];
     if (!view) return sessionId === "draft-session" ? "welcome" : "loading";
+    // 首条消息尚未入库时也要让用户能处理准备失败或恢复历史。
+    const status = view.info.worktree?.status;
+    if (status === "prepare_failed" || status === "preparing" || status === "cleaned")
+      return "chat";
     return view.blocks.length === 0 && !view.running && !view.hasMore ? "welcome" : "chat";
   });
   const showStageSpinner = useDelayedFlag(stage === "loading", 150);
@@ -154,6 +173,9 @@ export function App() {
     rpc.connect();
     return () => rpc.dispose();
   }, []);
+
+  useEffect(connectUpdates, []);
+  useEffect(connectRemote, []);
 
   useEffect(() => {
     if (!active && needsDraft) createQuickSession(undefined, "init");
@@ -255,16 +277,18 @@ export function App() {
                       key={`agent:${focusedAgentId}`}
                       className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
                     >
-                      <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
-                      {focusedReady ? (
-                        <ChatThread sessionId={focusedAgentId} />
-                      ) : (
-                        <div className="flex flex-1 items-center justify-center">
-                          {showFocusedSpinner && (
-                            <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
-                          )}
-                        </div>
-                      )}
+                      <ChatOutlineProvider>
+                        <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                        {focusedReady ? (
+                          <ChatThread sessionId={focusedAgentId} />
+                        ) : (
+                          <div className="flex flex-1 items-center justify-center">
+                            {showFocusedSpinner && (
+                              <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                            )}
+                          </div>
+                        )}
+                      </ChatOutlineProvider>
                       <SubagentComposer
                         parentSessionId={focusedParentId}
                         agentId={focusedAgentId}
@@ -274,6 +298,7 @@ export function App() {
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <WorktreeNotice sessionId={sessionId} />
                       <WelcomeView sessionId={sessionId} />
                     </div>
                   ) : stage === "loading" ? (
@@ -284,8 +309,14 @@ export function App() {
                     </div>
                   ) : (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                      <SessionHeader sessionId={sessionId} />
-                      <ChatThread sessionId={sessionId} />
+                      <ChatOutlineProvider>
+                        <SessionHeader sessionId={sessionId} />
+                        <div className="shrink-0 px-4 empty:hidden">
+                          <WorktreeBanner sessionId={sessionId} />
+                          <WorktreeNotice sessionId={sessionId} />
+                        </div>
+                        <ChatThread sessionId={sessionId} />
+                      </ChatOutlineProvider>
                       <BrowserWaitingBar sessionId={sessionId} />
                       <ComposerBar sessionId={sessionId} />
                     </div>
@@ -312,6 +343,7 @@ export function App() {
               <LazyModal active={quickOpen}>
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
+              <FileCloseConfirm sessionId={sessionId} />
               <DeleteSessionDialog />
               <DeleteWorkspaceDialog />
               <LazyModal active={toolsSession !== null}>
@@ -329,6 +361,9 @@ export function App() {
               <LazyModal active={monitorOpen}>
                 <MonitorDialog />
               </LazyModal>
+              <LazyModal active={worktreesOpen}>
+                <WorktreesDialog />
+              </LazyModal>
               <LazyModal active={contextDialogOpen}>
                 <ContextDialog />
               </LazyModal>
@@ -341,9 +376,16 @@ export function App() {
               </SettingsContent>
             </SettingsFrame>
           </LazyModal>
+          <LazyModal active={updateOpen}>
+            <UpdateDialog />
+          </LazyModal>
+          <LazyModal active={remoteOpen}>
+            <RemoteDialog />
+          </LazyModal>
           <SessionAlertSyncHost />
           <SketchModalHost />
           <Toaster />
+          <DirectNotice />
         </TooltipProvider>
       </LazyMotion>
     </MotionConfig>

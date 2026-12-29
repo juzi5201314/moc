@@ -17,6 +17,7 @@ use crate::hashline::{numbered_line, served::read_snapshot, tag_text};
 use crate::resources::{ResourceBacking, ResourceRouter};
 
 mod partial;
+mod projection;
 mod query;
 mod stream;
 pub(super) use stream::line_ref;
@@ -39,7 +40,7 @@ impl Tool for ReadTool {
         "read"
     }
     fn description(&self) -> &'static str {
-        "Read files, images, directories or internal resources. For very large files use grep first, then read a precise byte range; for JSON/JSONL use query with from_line/to_line/limit in one call instead of looping line-by-line. Per-file and prompt budgets include execute. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
+        "Read files, images, directories or internal resources. For large files, grep the specific path first if within its search limit, then read a precise byte range; for JSON/JSONL use query with from_line/to_line/limit in one call instead of looping line-by-line. Per-file and prompt budgets include execute. Complete local lines include [path#TAG] and N│text for edit. history://transcript indexes history; history://raw contains JSONL."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -238,9 +239,9 @@ fn read_text(
         text,
         args.offset,
         args.limit,
-        config.default_limit,
+        config,
         cap,
-        config.line_max_bytes,
+        ctx.delivery.as_deref(),
     );
     if output.len() > cap {
         return Err(ToolError::new(
@@ -265,7 +266,7 @@ fn preview(line_no: usize, line: &str, total: usize) -> String {
         end -= 1;
     }
     format!(
-        "[Line {line_no} is {} KB; content omitted; read-only preview after this notice; continue with offset={line_no}, limit=1, byte_offset={end}, or grep this path to locate text] {}…",
+        "[Line {line_no} is {} KB; content omitted; read-only preview after this notice; continue with offset={line_no}, limit=1, byte_offset={end}] {}…",
         total.div_ceil(1024),
         &line[..end],
     )
@@ -276,14 +277,17 @@ fn render_text_resource(
     text: &str,
     offset: Option<i64>,
     limit: Option<usize>,
-    default_limit: usize,
+    config: &crate::config::ReadConfig,
     cap: usize,
-    max_line: usize,
+    delivery: Option<&super::output::Delivery>,
 ) -> String {
     let total = text.lines().count();
-    let effective = limit.unwrap_or(default_limit).max(1);
+    let effective = limit.unwrap_or(config.default_limit).max(1);
+    let max_line = config.line_max_bytes;
     let start = page_start(offset, total);
     let mut output = format!("[{uri}]\n");
+    let header = output.len();
+    let mut before_long = None;
     if total == 0 {
         output.push_str("(empty resource)");
     } else {
@@ -291,6 +295,7 @@ fn render_text_resource(
         for line in text.lines().skip(start).take(effective) {
             let preview;
             let shown = if line.len() > max_line {
+                before_long.get_or_insert(output.len());
                 preview = placeholder_line(end + 1, line);
                 &preview
             } else {
@@ -306,7 +311,41 @@ fn render_text_resource(
             output.push_str(shown);
             end += 1;
         }
+        let complete_end = before_long.unwrap_or(output.len());
         output.push_str(&page_footer(start + 1, end, total, limit, effective));
+        if let Some(delivery) = delivery {
+            let lines = projection::Lines {
+                header,
+                complete_end,
+                start,
+                total,
+            };
+            if let Some((visible, _)) = lines.project(delivery.budget, &output, "", || {
+                let line = text.lines().nth(start)?;
+                let version = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(line.as_bytes()));
+                let max = if line.len() > max_line {
+                    PLACEHOLDER_PREVIEW_BYTES
+                } else {
+                    max_line
+                };
+                let end = line.floor_char_boundary(max.min(config.chunk_bytes));
+                projection::first_chunk(
+                    delivery.budget,
+                    uri,
+                    start + 1,
+                    &line[..end],
+                    line.len(),
+                    &version,
+                    effective > 1 && start + 1 < total,
+                )
+            }) && visible.len() <= cap
+            {
+                delivery.stage(super::output::Page {
+                    visible: Some(visible),
+                    ..Default::default()
+                });
+            }
+        }
     }
     output
 }
@@ -333,11 +372,15 @@ fn page_footer(
             end + 1
         )
     } else {
-        format!(
-            "\n[Showing lines {start}-{end} of {total}. Use offset={} to continue.]",
-            end + 1
-        )
+        continuation(start, end, total)
     }
+}
+
+fn continuation(start: usize, end: usize, total: usize) -> String {
+    format!(
+        "\n[Showing lines {start}-{end} of {total}. Use offset={} to continue.]",
+        end + 1
+    )
 }
 
 fn resolve_path(cwd: &Path, value: &str) -> Result<PathBuf, ToolError> {
@@ -720,9 +763,13 @@ mod tests {
             "a\nb\nc\nd\n",
             Some(-2),
             Some(50),
-            300,
+            &crate::config::ReadConfig {
+                default_limit: 300,
+                line_max_bytes: 4096,
+                ..Default::default()
+            },
             4096,
-            4096,
+            None,
         );
         assert_eq!(output, "[local://x.md]\nc\nd");
     }

@@ -16,46 +16,45 @@ fn defaults_table() -> &'static toml::Value {
     })
 }
 
-fn read_optional_toml(path: &Path) -> Result<Option<toml::Value>, CoreError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(path).map_err(|error| {
-        CoreError::Config(
-            t!(
-                "core.err.read_config",
-                path = path.display().to_string(),
-                error = error
-            )
-            .into_owned(),
-        )
-    })?;
-    parse(&text).map(Some)
+use super::policy::{
+    Layers, optional as read_optional_toml, overlays as read_overlays, same_config,
+};
+
+/// 嵌入方提供的全局值只供合并项目配置，禁止通过设置或永久授权把它写入磁盘。
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub(crate) boot: &'a CoreConfig,
+    pub(crate) injected: Option<&'a toml::Value>,
 }
 
-fn read_overlays(overlays: &[PathBuf]) -> Result<Vec<toml::Value>, CoreError> {
-    overlays
-        .iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).map_err(|error| {
-                CoreError::Config(
-                    t!(
-                        "core.err.read_config",
-                        path = path.display().to_string(),
-                        error = error
-                    )
-                    .into_owned(),
-                )
-            })?;
-            parse(&text)
-        })
-        .collect()
+impl<'a> From<&'a CoreConfig> for Source<'a> {
+    fn from(boot: &'a CoreConfig) -> Self {
+        Self {
+            boot,
+            injected: None,
+        }
+    }
+}
+
+impl Source<'_> {
+    fn target(self, scope: ConfigScope, cwd: &Path) -> Result<PathBuf, CoreError> {
+        let home = super::expand_home_path(&self.boot.home);
+        if self.injected.is_some() && (scope == ConfigScope::Global || same_config(&home, cwd)) {
+            return Err(CoreError::Config(
+                t!("core.err.sandbox_global_memory").into_owned(),
+            ));
+        }
+        Ok(path(&home, cwd, scope))
+    }
 }
 
 /// 读取目标范围配置文件并做旧字段归一化，不展开字段目录或合并其它层。
-pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Result<Json, CoreError> {
-    let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+pub fn read_document<'a>(
+    source: impl Into<Source<'a>>,
+    scope: ConfigScope,
+    cwd: &Path,
+) -> Result<Json, CoreError> {
+    let target = source.into().target(scope, cwd)?;
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
@@ -63,19 +62,21 @@ pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Resul
     serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
 }
 
+pub(super) fn effective_project_root(cwd: &Path) -> PathBuf {
+    crate::worktree::hydrate::worktree_and_main_root(cwd)
+        .map(|(_, repo)| repo)
+        .unwrap_or_else(|| cwd.to_owned())
+}
+
 fn path(home: &Path, cwd: &Path, scope: ConfigScope) -> PathBuf {
     match scope {
         ConfigScope::Global => home.join("config.toml"),
-        ConfigScope::Project => cwd.join(".moc/config.toml"),
+        ConfigScope::Project => effective_project_root(cwd).join(".moc/config.toml"),
     }
 }
 
 pub(crate) fn contents(path: &Path) -> Result<String, CoreError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error.into()),
-    }
+    Ok(super::policy::optional_text(path)?.unwrap_or_default())
 }
 
 pub(crate) fn revision(text: &str) -> String {
@@ -115,6 +116,7 @@ pub(crate) fn write_atomic(target: &Path, text: &str) -> Result<(), CoreError> {
 }
 
 struct MergedLayers {
+    policy: Layers,
     base: toml::Value,
     core_raw: toml::Value,
     effective: toml::Value,
@@ -124,25 +126,51 @@ struct MergedLayers {
 }
 
 fn build_layers(
-    boot: &CoreConfig,
+    source: Source<'_>,
     scope: ConfigScope,
     cwd: &Path,
     document: &toml::Value,
     need_inherited: bool,
 ) -> Result<MergedLayers, CoreError> {
+    let boot = source.boot;
     let home = super::expand_home_path(&boot.home);
     let defaults = defaults_table();
     let overlays = read_overlays(&boot.overlays)?;
     let other_path = match scope {
-        ConfigScope::Global => cwd.join(".moc/config.toml"),
+        ConfigScope::Global => effective_project_root(cwd).join(".moc/config.toml"),
         ConfigScope::Project => home.join("config.toml"),
     };
-    let other_raw = read_optional_toml(&other_path)?;
+    // 在用户主目录打开设置时，Project 路径可能和 Global 指向同一个文件。
+    let same_file = same_config(&home, cwd);
+    let other_raw = if same_file && scope == ConfigScope::Global {
+        None
+    } else if let Some(global) = source.injected {
+        Some(global.clone())
+    } else {
+        read_optional_toml(&other_path)?
+    };
+    match scope {
+        ConfigScope::Global => {
+            if let Some(project) = &other_raw {
+                super::network::reject_project(project)?;
+            }
+        }
+        ConfigScope::Project if same_file => {
+            if document.get("network") != other_raw.as_ref().and_then(|other| other.get("network"))
+            {
+                return Err(CoreError::Config(
+                    t!("core.config.network_global_only").into_owned(),
+                ));
+            }
+        }
+        ConfigScope::Project => super::network::reject_project(document)?,
+    }
 
     let mut base = defaults.clone();
     super::use_bash_rule_defaults(&mut base);
     match scope {
         ConfigScope::Global => merge_value(&mut base, document.clone()),
+        ConfigScope::Project if same_file => merge_value(&mut base, document.clone()),
         ConfigScope::Project => {
             if let Some(global) = &other_raw {
                 merge_value(&mut base, global.clone());
@@ -165,7 +193,9 @@ fn build_layers(
 
     let effective_matches_core = match scope {
         ConfigScope::Global => other_raw.is_none(),
-        ConfigScope::Project => document.as_table().is_some_and(toml::map::Map::is_empty),
+        ConfigScope::Project => {
+            same_file || document.as_table().is_some_and(toml::map::Map::is_empty)
+        }
     };
 
     let effective = if effective_matches_core {
@@ -202,6 +232,15 @@ fn build_layers(
     };
 
     Ok(MergedLayers {
+        policy: Layers::new(
+            source.injected.is_some(),
+            if scope == ConfigScope::Global || same_file {
+                Some(document)
+            } else {
+                other_raw.as_ref()
+            },
+            &overlays,
+        ),
         base,
         core_raw,
         effective,
@@ -212,6 +251,8 @@ fn build_layers(
 }
 
 fn build_view(
+    cwd: &Path,
+    scope: ConfigScope,
     target: &Path,
     text: &str,
     document: toml::Value,
@@ -245,12 +286,54 @@ fn build_view(
     let mut effective =
         serde_json::to_value(effective).map_err(|error| CoreError::Config(error.to_string()))?;
     catalog::complete_view(&mut effective);
+    let mut fields = catalog::fields(&effective);
+    #[cfg(not(target_os = "linux"))]
+    fields.retain(|field| field.path.as_slice() != ["sandbox", "overlay_home"]);
+    if let Some(field) = fields
+        .iter_mut()
+        .find(|f| f.path.as_slice() == ["sandbox", "default_mode"])
+        && let moc_protocol::FieldKind::Choice(options) = &mut field.kind
+        && let Some(section) = effective.get("sandbox")
+        && let Ok(raw) = serde_json::from_value::<super::SandboxConfig>(section.clone())
+        && let Ok(config) = super::resolve_sandbox(&raw)
+    {
+        let support = moc_shared::sandbox::detect();
+        let limits = effective
+            .pointer("/tools/bash/limits/enabled")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        options.retain(|item| {
+            serde_json::from_value::<moc_protocol::SessionPermission>(Json::String(
+                item.value.clone(),
+            ))
+            .is_ok_and(|mode| {
+                crate::sandbox::option(&support, mode, cwd, &config, limits).available
+            })
+        });
+        if let Some(field) = fields
+            .iter_mut()
+            .find(|f| f.path.as_slice() == ["sandbox", "allowed_read_dirs"])
+        {
+            for entry in config.allowed_read_dirs.iter().filter(|d| !d.active()) {
+                field.description.push_str(&format!(
+                    " {}",
+                    t!(
+                        "core.sandbox.inactive",
+                        path = entry.path.display().to_string()
+                    )
+                ));
+            }
+        }
+    }
+    if scope == ConfigScope::Project {
+        fields.retain(|field| !field.path.first().is_some_and(|key| key == "network"));
+    }
     Ok(SettingsDocument {
         path: target.to_string_lossy().into_owned(),
         revision: revision(text),
         document: serde_json::to_value(document)
             .map_err(|error| CoreError::Config(error.to_string()))?,
-        fields: catalog::fields(&effective),
+        fields,
         effective,
         inherited: serde_json::to_value(inherited)
             .map_err(|error| CoreError::Config(error.to_string()))?,
@@ -261,19 +344,27 @@ fn build_view(
     })
 }
 
-pub fn inspect(
-    boot: &CoreConfig,
+pub fn inspect<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
 ) -> Result<SettingsDocument, CoreError> {
-    let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+    let source = source.into();
+    let target = source.target(scope, cwd)?;
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
     super::remove_deprecated_keys(&mut document);
-    let layers = build_layers(boot, scope, cwd, &document, true)?;
-    build_view(&target, &text, document, layers.inherited, layers.effective)
+    let layers = build_layers(source, scope, cwd, &document, true)?;
+    build_view(
+        cwd,
+        scope,
+        &target,
+        &text,
+        document,
+        layers.inherited,
+        layers.effective,
+    )
 }
 
 /// 原子保存配置后连同变更前后文档与最新视图一并返回，省去二次读盘与重复解析。
@@ -284,15 +375,15 @@ pub struct SaveOutcome {
     pub view: SettingsDocument,
 }
 
-pub fn save(
-    boot: &CoreConfig,
+pub fn save<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
     document: Json,
     expected: &str,
 ) -> Result<ResolvedConfig, CoreError> {
     save_inner(
-        boot,
+        source.into(),
         scope,
         cwd,
         document,
@@ -304,15 +395,23 @@ pub fn save(
 }
 
 /// 原子保存配置、在文件锁内执行调用方附加校验，并直接基于内存合并层生成最新 [`SettingsDocument`]。
-pub fn save_with_view(
-    boot: &CoreConfig,
+pub fn save_with_view<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
     document: Json,
     expected: &str,
     validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
 ) -> Result<SaveOutcome, CoreError> {
-    let outcome = save_inner(boot, scope, cwd, document, expected, true, validate)?;
+    let outcome = save_inner(
+        source.into(),
+        scope,
+        cwd,
+        document,
+        expected,
+        true,
+        validate,
+    )?;
     Ok(SaveOutcome {
         resolved: outcome.resolved,
         previous_document: outcome.previous_document,
@@ -329,7 +428,7 @@ struct SaveInnerOutcome {
 }
 
 fn save_inner(
-    boot: &CoreConfig,
+    source: Source<'_>,
     scope: ConfigScope,
     cwd: &Path,
     mut document: Json,
@@ -337,8 +436,9 @@ fn save_inner(
     with_view: bool,
     validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
 ) -> Result<SaveInnerOutcome, CoreError> {
+    let boot = source.boot;
     let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+    let target = source.target(scope, cwd)?;
     let parent = target.parent().expect("配置文件父目录");
     std::fs::create_dir_all(parent)?;
     let _guard =
@@ -369,7 +469,12 @@ fn save_inner(
     let saved_document = serde_json::to_value(&round_tripped)
         .map_err(|error| CoreError::Config(error.to_string()))?;
 
-    let layers = build_layers(boot, scope, cwd, &round_tripped, with_view)?;
+    let layers = build_layers(source, scope, cwd, &round_tripped, with_view)?;
+    if scope == ConfigScope::Global
+        && previous_document.get("network") != saved_document.get("network")
+    {
+        moc_network::Route::refresh_system();
+    }
     let user_home = boot.user_home.clone().or_else(crate::paths::home_dir);
     let boot_cwd = boot.cwd.canonicalize()?;
 
@@ -382,6 +487,7 @@ fn save_inner(
             cwd.to_owned(),
             user_home.clone(),
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
     }
 
@@ -395,8 +501,9 @@ fn save_inner(
             boot_cwd,
             user_home,
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
-        super::validate_sandbox_boundaries(&resolved.sandbox, cwd)?;
+        super::validate_sandbox_boundaries(&resolved.sandbox, cwd, &resolved.worktree_dir)?;
         resolved
     } else {
         ResolvedConfig::from_merged(
@@ -406,6 +513,7 @@ fn save_inner(
             cwd.to_owned(),
             user_home.clone(),
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
         ResolvedConfig::from_merged(
             layers.core_raw,
@@ -414,6 +522,7 @@ fn save_inner(
             boot_cwd,
             user_home,
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?
     };
     if let Some(directory) = &boot.session_dir {
@@ -422,6 +531,8 @@ fn save_inner(
     write_atomic(&target, &text)?;
     let view = if with_view {
         Some(build_view(
+            cwd,
+            scope,
             &target,
             &text,
             round_tripped,

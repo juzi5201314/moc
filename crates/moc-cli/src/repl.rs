@@ -1,4 +1,4 @@
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ pub async fn run(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     // json / stream-json 约定 stdout 始终可解析：提示前的任何失败（配置、
     // 会话建立、stdin 为空等）也落一行错误汇总；CliExit 的结果对象已在
     // finish_print 输出过，不重复。
@@ -59,7 +59,7 @@ async fn run_inner(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     if frontend == crate::Frontend::Acp {
         validate_acp_args(&args)?;
     }
@@ -71,9 +71,26 @@ async fn run_inner(
                 model.selector, model.display_name, model.context_window
             );
         }
-        return Ok(());
+        return Ok(None);
     }
+    #[cfg(any(target_os = "macos", windows))]
+    tokio::task::spawn_blocking(moc_core::sandbox::detect).await?;
     let core = Core::new(config).context(t!("cli.repl.core_init_failed").to_string())?;
+    // 每个 CLI 进程只启动一个内核。平台辅助命令没有会话上下文，启动时再取最新全局策略。
+    let weak = Arc::downgrade(&core);
+    use moc_shared::shell::ChildKind;
+    ChildKind::register(move |kind, command| {
+        if let Some(core) = weak.upgrade() {
+            let config = core.config_snapshot();
+            let route = match kind {
+                ChildKind::Helper => &config.network.default,
+                ChildKind::Git => &config.network.git,
+                ChildKind::Browser => &config.network.browser,
+                ChildKind::Shell => &config.network.bash,
+            };
+            route.apply(command);
+        }
+    });
     core.start_pricing_sync();
     // 配置语言生效：覆盖进程入口的 auto 探测，core 与前端产出的用户面消息随配置语言走。
     moc_core::i18n::init(&core.language());
@@ -82,9 +99,10 @@ async fn run_inner(
     // 保证 raw mode 与 MCP 子进程都不因信号退出而丢失。
     let result = tokio::select! {
         result = run_frontend(Arc::clone(&core), args, frontend, web_log_path) => result,
-        signal = termination_signal() => {
+        // Web 自己接收退出信号，必须先回收正在运行的隧道，再关闭 Core。
+        signal = termination_signal(), if frontend != crate::Frontend::Web => {
             eprintln!("{}", t!("cli.repl.signal_exit", signal = signal));
-            Ok(())
+            Ok(None)
         }
     };
     core.shutdown().await;
@@ -124,6 +142,9 @@ fn validate_acp_args(args: &CliArgs) -> anyhow::Result<()> {
     if args.port.is_some() || args.token.is_some() || args.no_open {
         bad.push(t!("cli.repl.web_opts").into_owned());
     }
+    if args.worktree.is_some() {
+        bad.push("--worktree".to_owned());
+    }
     anyhow::ensure!(
         bad.is_empty(),
         "{}",
@@ -141,7 +162,7 @@ async fn run_frontend(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     if frontend == crate::Frontend::Acp {
         #[cfg(feature = "acp")]
         {
@@ -153,7 +174,8 @@ async fn run_frontend(
                     plan: args.plan,
                 },
             )
-            .await;
+            .await
+            .map(|()| None);
         }
         #[cfg(not(feature = "acp"))]
         {
@@ -164,25 +186,51 @@ async fn run_frontend(
     if frontend == crate::Frontend::Web {
         #[cfg(feature = "web")]
         {
-            let token = args
-                .token
-                .map(|value| value.unwrap_or_else(moc_web::generate_token));
+            let mut args = args;
+            // 恢复会把随机令牌写回 args；下一次重启仍须通过管道交接它。
+            let generated = args.token.as_ref().is_none_or(Option::is_none);
+            if std::env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == crate::restart::ENTRY)
+            {
+                crate::restart::restore(&mut args, std::io::stdin().lock())?;
+            }
+            let token = match args.token {
+                None => moc_web::local_token(&core.config_home())?,
+                Some(None) => moc_web::generate_token(),
+                Some(Some(token)) => token,
+            };
+            // Linux 替换后 current_exe 可能带 (deleted)，必须在启动时就记下原路径。
+            let exe = std::env::current_exe()?;
+            let updates = crate::update::Service::start(core.config_home(), exe.clone());
             let (port, fallback) = match args.port {
                 Some(port) => (port, false),
                 None => (moc_web::DEFAULT_PORT, true),
             };
             let open_browser = !args.no_open;
-            return moc_web::run(
+            let cwd = core.config_snapshot().cwd.clone();
+            let Some(port) = moc_web::run(
                 core,
                 moc_web::WebOptions {
                     port,
                     fallback,
-                    token,
+                    cwd,
+                    token: token.clone(),
                     open_browser,
                     log_path: web_log_path,
                 },
+                Arc::new(updates),
+                web_shutdown(),
             )
-            .await;
+            .await?
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(crate::restart::Restart {
+                exe,
+                port,
+                generated_token: generated.then_some(token),
+            }));
         }
         #[cfg(not(feature = "web"))]
         {
@@ -193,11 +241,23 @@ async fn run_frontend(
     let _ = web_log_path;
     #[cfg(feature = "tui")]
     if use_tui(&args) {
-        return moc_tui::run(core, tui_options(&args)).await;
+        use moc_shared::update::UpdateService;
+        let updates = crate::update::Service::start(core.config_home(), std::env::current_exe()?);
+        let mut opts = tui_options(&args);
+        opts.updates = Some(updates.subscribe());
+        return moc_tui::run(core, opts).await.map(|()| None);
     }
-    run_embedded(core, args).await
+    run_embedded(core, args).await.map(|()| None)
 }
 
+#[cfg(feature = "web")]
+async fn web_shutdown() {
+    let signal = tokio::select! {
+        signal = termination_signal() => signal,
+        Ok(()) = tokio::signal::ctrl_c() => "Ctrl+C",
+    };
+    eprintln!("{}", t!("cli.repl.signal_exit", signal = signal));
+}
 /// 等 SIGTERM / SIGHUP 到来，返回信号名（清理由调用方负责）。
 #[cfg(unix)]
 fn termination_signal() -> impl std::future::Future<Output = &'static str> {
@@ -234,7 +294,6 @@ pub(crate) fn use_tui(args: &CliArgs) -> bool {
         if args.print || args.list || args.repl {
             return false;
         }
-        use std::io::IsTerminal as _;
         std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
     }
 }
@@ -264,6 +323,8 @@ fn tui_options(args: &CliArgs) -> moc_tui::TuiOptions {
         resume,
         initial_prompt: args.prompt.clone(),
         detail: args.detail.map(Into::into),
+        worktree: args.worktree_spec(),
+        updates: None,
     }
 }
 
@@ -288,10 +349,7 @@ fn make_core_config(args: &CliArgs) -> anyhow::Result<CoreConfig> {
             .session_dir
             .as_ref()
             .map(|path| absolute_path(path, &cwd)),
-        ptc_worker: Some(PtcWorkerCommand {
-            program: worker,
-            args: vec!["--ptc-worker".into()],
-        }),
+        ptc_worker: Some(PtcWorkerCommand::builtin(worker)),
         ..CoreConfig::default()
     })
 }
@@ -351,6 +409,13 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
         version: crate::VERSION.into(),
         frontend: if args.print { "print" } else { "tui" }.into(),
     })
+    .request_startup_tip(
+        !args.print
+            && !args.list
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal(),
+    )
     .capabilities(ClientCapabilities {
         // print 默认弹不出权限询问；给了 --allow-tools 或 --allow-dangerous 就换成非交互自动应答。
         permission_requests: !args.print || !args.allow_tools.is_empty() || args.allow_dangerous,
@@ -565,14 +630,31 @@ async fn run_repl(
             .call::<SessionList>(SessionListParams {})
             .await?
             .sessions;
+        let cwd_str = cwd.to_string_lossy();
         sessions
             .into_iter()
-            .filter(|session| session.cwd == cwd.to_string_lossy())
+            .filter(|session| {
+                session.cwd == cwd_str.as_ref()
+                    || session
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|wt| wt.repo_root == cwd_str.as_ref())
+            })
             .max_by_key(|session| session.updated_at_ms)
             .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.repl.no_resumable")))?
     } else {
-        client
+        let options = client
+            .call::<moc_protocol::SessionPermissionOptions>(
+                moc_protocol::SessionPermissionOptionsParams {
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                    session_id: None,
+                },
+            )
+            .await?;
+        let created = client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: Some(cwd.to_string_lossy().into_owned()),
                 model: args.model.clone(),
                 title: None,
@@ -580,8 +662,21 @@ async fn run_repl(
                 plan_active: args.plan,
                 grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
+                worktree: args.worktree_spec(),
             })
-            .await?
+            .await?;
+        if let Some(wt) = &created.worktree
+            && wt.status == moc_protocol::methods::SessionWorktreeStatus::PrepareFailed
+        {
+            eprintln!(
+                "{}",
+                t!(
+                    "cli.cmd.worktree_prepare_failed_hint",
+                    err = wt.prepare_error.as_deref().unwrap_or("")
+                )
+            );
+        }
+        created
     };
     // 订阅当前会话实时事件流（含 `--print` 模式，确保 `stream-json` 与权限/提问交互可达）。
     let mut attached_subscription = Some((
@@ -625,6 +720,19 @@ async fn run_repl(
         return Ok(());
     }
 
+    let options = client
+        .call::<moc_protocol::SessionPermissionOptions>(
+            moc_protocol::SessionPermissionOptionsParams {
+                session_id: Some(session.id.clone()),
+                cwd: None,
+            },
+        )
+        .await;
+    let permission = if options.is_ok_and(|o| o.available(session.permission)) {
+        std::borrow::Cow::Borrowed(session.permission.as_str())
+    } else {
+        t!("core.err.permission_unavailable")
+    };
     println!(
         "{}",
         t!(
@@ -633,9 +741,16 @@ async fn run_repl(
             model = moc_shared::model::conversation_label(&session.model),
             state = state_label(&session),
             cwd = session.cwd,
-            permission = session.permission.as_str()
+            permission = permission
         )
     );
+    if let Some(tip) = &client.server().startup_tip {
+        let target = match tip.action {
+            moc_protocol::StartupTipAction::InstallGitBash => "https://gitforwindows.org/",
+            moc_protocol::StartupTipAction::OpenShellSettings => "tools.bash.shell",
+        };
+        eprintln!("{}  {target}", tip.message);
+    }
     // 特性快照与 TUI 同一来源：config/get 返回的 FeatureStates；拉取失败按默认处理。
     let registry = crate::commands::registry();
     let (features, models) = client

@@ -139,7 +139,7 @@ settings_title = { zh = "Swarm", en = "Swarm" }
 send = { zh = "Send message", en = "Send message" }
 queue = { zh = "Queue message", en = "Queue message" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 help = { zh = "Shortcuts", en = "Shortcuts" }
 thinking = { zh = "Cycle Thinking Detail", en = "Cycle Thinking Detail" }
 tools = { zh = "Cycle Tool Detail", en = "Cycle Tool Detail" }
@@ -173,7 +173,7 @@ active_submit_desc = { zh = "运行中按 Enter 的行为：steer 补充引导�
 queue_on_enter = { zh = "Queue on Enter", en = "Queue on Enter" }
 queue_on_enter_desc = { zh = "运行中按 Enter 排队消息，按 Ctrl+Enter 执行补充或中断。", en = "While running, Enter queues the message and Ctrl+Enter steers or interrupts." }
 history_scope = { zh = "History Scope", en = "History Scope" }
-history_scope_desc = { zh = "↑/↓ 召回输入历史的范围：global 全局共享，project 仅限当前项目。", en = "Scope of ↑/↓ input history: global across projects, or current project only." }
+history_scope_desc = { zh = "↑/↓ 浏览历史：global 跨项目，project 仅当前项目。off 停止记录和召回，保留已有历史。", en = "Browse inputs with ↑/↓ across projects (global) or in this project (project). Off stops recording and recall without deleting history." }
 statusline = { zh = "Statusline", en = "Statusline" }
 statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}、{branch}、{cost} 等占位符（完整见 docs/tui.md）。", en = "Custom statusline template with placeholders like {status}, {workdir}, {branch}, {cost} (see docs/tui.md)." }
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
@@ -184,11 +184,12 @@ role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subag
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
 role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
-role_title_inherit = { zh = "继承当前会话主模型（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
+role_title_inherit = { zh = "继承当前会话主模型，支持时关闭思考", en = "Inherit the session's main model and disable thinking when supported" }
 role_title_local = { zh = "本地规则生成（不调用模型）", en = "Local rules (no model call)" }
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
 opt_interrupt = { zh = "interrupt", en = "interrupt" }
+opt_off = { zh = "off", en = "off" }
 opt_global = { zh = "global", en = "global" }
 opt_project = { zh = "project", en = "project" }
 loading = { zh = "正在加载设置…", en = "Loading settings…" }
@@ -198,6 +199,7 @@ empty_models = { zh = "暂无可用模型，请先到 Providers 页添加，或�
 empty_providers = { zh = "尚未配置任何 provider。", en = "No providers configured yet." }
 empty_mcp = { zh = "尚未配置任何 MCP 服务，按 A 添加。", en = "No MCP servers yet; press A to add one." }
 empty_plugins = { zh = "当前没有可配置的插件项。", en = "No configurable plugin settings." }
+network_global = { zh = "网络设置对所有项目生效。按 s 切换到 Global 后编辑。", en = "Network settings apply to all projects. Press s to edit them in Global." }
 empty_page = { zh = "当前页面暂无可配置项。", en = "Nothing configurable on this tab yet." }
 model_id_prefix = { zh = "Model ID: ", en = "Model ID: " }
 model_id_hint = { zh = "输入模型 ID（可包含 /）", en = "Enter a model ID (may contain /)" }
@@ -313,7 +315,6 @@ max = { zh = "max", en = "max" }
 [tui.ctrl]
 empty_content = { zh = "内容不能为空。", en = "Content cannot be empty." }
 one_per_line = { zh = "每项仅限单行，不能包含换行。", en = "Each item must be a single line." }
-off_always = { zh = "off 始终内置可用，无需单独加入列表。", en = "off is always available; no need to list it." }
 keep_one_modality = { zh = "至少保留一种输入模态。", en = "Keep at least one input modality." }
 default = { zh = "Default", en = "Default" }
 default_inherit = { zh = "Default / Inherit", en = "Default / Inherit" }
@@ -401,6 +402,8 @@ no_session = { zh = "当前没有活动的会话。", en = "No active session." 
 
 [tui.cmd]
 exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path}" }
+forked = { zh = "已分叉为新会话：%{title}", en = "Forked into new session: %{title}" }
+fork_failed_fmt = { zh = "分叉会话失败：%{err}", en = "Fork failed: %{err}" }
 skills_busy = { zh = "正在维护 skills 摘要，请等待完成或按 Esc 取消。", en = "Skills summary maintenance is running; wait for it to finish or press Esc to cancel." }
 flag_disabled_fmt = { zh = "/%{cmd} 依赖的特性 %{flag} 已禁用（见 /features）。", en = "/%{cmd} requires feature %{flag}, which is disabled (see /features)." }
 focused_fmt = { zh = "聚焦子代理时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
@@ -462,9 +465,6 @@ perm_cleared = { zh = "已清空当前会话的沙盒授权。", en = "Cleared s
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
 yolo_save_failed = { zh = "当前权限已切换，无法保存 YOLO 偏好：%{err}", en = "Permission changed, but the YOLO preference could not be saved: %{err}" }
 sessions_failed_fmt = { zh = "加载会话列表失败：%{err}", en = "Failed to load session list: %{err}" }
-paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
-nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
-pause_failed_fmt = { zh = "暂停会话失败：%{err}", en = "Failed to pause session: %{err}" }
 
 [tui.hint]
 apply = { zh = "Apply", en = "Apply" }
@@ -483,6 +483,9 @@ add = { zh = "Add", en = "Add" }
 add_key = { zh = "Add key", en = "Add key" }
 remove = { zh = "Remove", en = "Remove" }
 perm_scope = { zh = "Scope", en = "Scope" }
+perm_reason = { zh = "模型理由", en = "Model reason" }
+perm_previous = { zh = "上次执行", en = "Previous run" }
+perm_access = { zh = "授予范围", en = "Access scope" }
 clear = { zh = "Clear", en = "Clear" }
 edit = { zh = "Edit", en = "Edit" }
 back = { zh = "Back", en = "Back" }
@@ -769,9 +772,10 @@ empty_svg = { zh = "SVG 内容为空", en = "SVG content is empty" }
 debuginfo.desc = { zh = "查看工具调用统计、成功率与上下文压缩次数", en = "Tool call stats, success rates, and compaction count" }
 export.desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
-new.desc = { zh = "新建会话", en = "Start a new session" }
+new.desc = { zh = "新建会话（支持 --worktree [base]）", en = "Start a new session (supports --worktree [base])" }
+worktree.desc = { zh = "管理受管 Git Worktree：查看占用、回收或清理工作树", en = "Manage Git worktrees: inspect disk usage, clean, or remove" }
+fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
-pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
@@ -793,6 +797,7 @@ retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the
 compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "手动压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Manually compact context, optionally using a specific model and thinking level" }
+shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
 tools.desc = { zh = "查看下一轮请求实际开放的工具列表", en = "Show the tools exposed in the next request" }
 context.desc = { zh = "查看上下文 token 占用与来源正文", en = "Show context token usage and source content" }
 usage.desc = { zh = "查看当前会话各模型的用量与速度统计", en = "Show current session model usage and speed stats" }
@@ -849,6 +854,24 @@ thinking = { zh = "Thinking", en = "Thinking" }
 sep = { zh = " · ", en = " · " }
 
 [tui.queue]
+saving = { zh = "正在保存待发消息…", en = "Saving queued message…" }
+unsupported = { zh = "当前 Core 不支持持久队列，输入已保留。", en = "This Core does not support durable queues. Your input was kept." }
+unsynced = { zh = "尚未确认前置任务，已保留输入，请核对后再提交。", en = "Waiting for task identity. Check your draft before submitting again." }
+unknown = { zh = "发送结果未确认，请核对历史和队列后再决定是否取回草稿。", en = "Delivery unknown. Check history and the queue before retrieving the draft." }
+draft = { zh = "草稿 · ", en = "Draft · " }
+unconfirmed = { zh = "未确认 · ", en = "Unconfirmed · " }
+send_now = { zh = "立即发送", en = "Send now" }
+invalid = { zh = "无法无损取回这条消息，原项已保留。", en = "Cannot restore the complete draft. The queued item was kept." }
+recovered = { zh = "已取回草稿，未自动发送。", en = "Draft recovered. Nothing was sent." }
+missing = { zh = "暂停：未恢复临时命令", en = "Paused: shell command not restored" }
+interrupted = { zh = "暂停：请恢复原任务", en = "Paused: resume the original task" }
+failed = { zh = "暂停：前置任务失败", en = "Paused: previous task failed" }
+review = { zh = "暂停：等待计划执行", en = "Paused: awaiting plan execution" }
+impossible = { zh = "暂停：目标不可实现，未执行计划", en = "Paused: impossible goal, plan not executed" }
+invalid_input = { zh = "暂停：请检查输入或附件", en = "Paused: check input or attachments" }
+unverified = { zh = "暂停：无法确认前置任务", en = "Paused: preceding task unverified" }
+storage = { zh = "暂停：请检查队列存储", en = "Paused: check queue storage" }
+submitting = { zh = "正在提交", en = "Submitting" }
 skills_busy = { zh = "正在维护 skills 摘要，完成或取消后才能发送消息。", en = "Skills summary maintenance is running; messages can be sent once it finishes or is cancelled." }
 read_only = { zh = "当前会话只读：另一个 moc 进程正在写入，关闭后即可操作。", en = "Session is read-only: another moc process holds the edit lock; close it to continue." }
 no_images = { zh = "bash 命令不支持附带图片，请先移除图片。", en = "Bash commands do not support images; remove them first." }
@@ -913,6 +936,7 @@ vertex_hint = { zh = "输入 project/location，例如 my-project/global 或 my-
 vertex_invalid = { zh = "请按 project/location 格式填写，两侧均须非空且无空白或斜杠。", en = "Use project/location format with non-empty segments and no whitespace or extra slashes." }
 title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
 title_lang_custom_invalid = { zh = "语言须为非空单行，不含控制字符。", en = "Language must be a non-empty single line without control characters." }
+proxy_hint = { zh = "输入不含凭据的代理 URL，如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080", en = "Enter a proxy URL without credentials, e.g. http://127.0.0.1:7890 or socks5h://127.0.0.1:1080" }
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
@@ -995,6 +1019,9 @@ select_each = { zh = "↑↓/jk Select", en = "↑↓/jk Select" }
 jump_user = { zh = "←→/hl Prompts", en = "←→/hl Prompts" }
 search_key = { zh = "f / Search", en = "f / Search" }
 redo_answer = { zh = "R Re-answer", en = "R Re-answer" }
+fork_here = { zh = "b Fork", en = "b Fork" }
+fork_future = { zh = "无法在已回退的未来条目上分叉。", en = "Cannot fork from a rewound future entry." }
+fork_failed_fmt = { zh = "分叉失败：%{err}", en = "Fork failed: %{err}" }
 esc_cancel = { zh = "Esc Cancel", en = "Esc Cancel" }
 enter_redo = { zh = "Enter Redo", en = "Enter Redo" }
 enter_rewind = { zh = "Enter Rewind", en = "Enter Rewind" }
@@ -1019,6 +1046,50 @@ not_annotatable = { zh = "当前版本不可添加批注。", en = "This version
 annotation_empty = { zh = "批注正文不能为空。", en = "Annotation body cannot be empty." }
 tab_diff = { zh = "Changes", en = "Changes" }
 tab_plan = { zh = "Plan", en = "Plan" }
+tab_review = { zh = "审查", en = "Review" }
+review_hint = { zh = "Enter 开始或停止 · m 模型 · f 重点 · v 子代理 · h 历史 · [ ] 轮次 · g 定位 · d 差异", en = "Enter start/stop · m model · f focus · v reviewer · h history · [ ] round · g jump · d diff" }
+review_model = { zh = "审查模型", en = "Review model" }
+review_default = { zh = "角色默认", en = "Role default" }
+review_usage_pending = { zh = "等待上游返回用量", en = "Waiting for token usage" }
+review_usage_unknown = { zh = "未收到用量", en = "Usage unavailable" }
+review_focus = { zh = "审查重点", en = "Focus" }
+review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
+review_start = { zh = "开始审查", en = "Start review" }
+review_cancel = { zh = "停止审查", en = "Stop review" }
+review_access = { zh = "审查与仲裁使用 Full（非 YOLO），可联网，运行 Bash 及已启用的 Fetch、MCP，可读写本机或远程数据。", en = "Review and arbitration use Full (not YOLO), networking, Bash and enabled Fetch and MCP tools. Local and remote data can be read or modified." }
+review_input = { zh = "需要补充信息", en = "Needs input" }
+review_next = { zh = "请在计划审查页按 Enter 补充材料，按 n 重新审查（另计用量），或按 r 返回计划修订或确认风险执行。", en = "In Review, press Enter to supply evidence, n for a separately billed review, or r to revise or accept risk and run." }
+review_continue = { zh = "补充并继续", en = "Supply and continue" }
+review_confirm = { zh = "仍有未核实的风险。按 Y 接受风险并按所选方式执行，Esc 取消。审查结论不变。", en = "Unverified risks remain. Press Y to accept risk and run as selected, or Esc to cancel. The verdict is unchanged." }
+review_confirm_short = { zh = "确认风险并执行", en = "Accept risk and run" }
+review_supply = { zh = "补充材料（Enter 提交，Esc 取消）", en = "Additional information (Enter submit, Esc cancel)" }
+check_pending = { zh = "待补证", en = "Pending evidence" }
+check_verified = { zh = "已核实", en = "Verified" }
+check_acceptance = { zh = "实施后验收", en = "Verify after implementation" }
+review_attempts = { zh = "已尝试", en = "Already tried" }
+review_legacy = { zh = "旧审查仍有验证限制，请重新审查。", en = "Legacy review has verification gaps. Start a new review." }
+review_child = { zh = "最后一轮从审查子会话恢复。", en = "Final round recovered from the review session." }
+review_unavailable = { zh = "最后一轮详情不可用，计数仅代表已核实的历史。请重新审查。", en = "Final round unavailable. Counts only cover verified history. Start a new review." }
+review_resume = { zh = "退出面板后用 /retry 恢复原审查；按 Enter 会另开审查并重新计费。", en = "Close this panel and use /retry to resume. Enter starts a separately billed review." }
+review_restart = { zh = "请查看失败原因并修订，或按 Enter 重新审查（另计用量）。", en = "Inspect the failure and revise, or press Enter for a separately billed review." }
+review_open = { zh = "待解决", en = "Open" }
+review_dismissed = { zh = "已排除", en = "Dismissed" }
+review_reviewing = { zh = "审查中", en = "Reviewing" }
+review_revising = { zh = "修订中", en = "Revising" }
+review_verifying = { zh = "复核中", en = "Verifying" }
+review_checkingimpossibility = { zh = "核验可行性", en = "Checking feasibility" }
+review_passed = { zh = "审查通过", en = "Passed" }
+review_cancelled = { zh = "已取消", en = "Cancelled" }
+review_failed = { zh = "审查失败", en = "Review failed" }
+review_suspended = { zh = "已挂起", en = "Suspended" }
+review_resolved = { zh = "已处理", en = "Settled" }
+review_optional = { zh = "建议", en = "Suggestions" }
+arbitration = { zh = "独立仲裁", en = "Arbitration" }
+response = { zh = "主代理答复", en = "Planner response" }
+history = { zh = "历史", en = "History" }
+round = { zh = "轮次", en = "Round" }
+impossible = { zh = "目标无法实现", en = "Impossible goal" }
+review_drafts = { zh = "请先提交或清除批注草稿，以免修订后丢失。", en = "Submit or remove draft annotations before reviewing." }
 tab_source = { zh = "Source", en = "Source" }
 chip_model = { zh = "Model", en = "Model" }
 chip_new_model = { zh = "New-session model", en = "New-session model" }
@@ -1079,7 +1150,7 @@ queue = { zh = "Queue message", en = "Queue message" }
 send_queue = { zh = "Send message · queue while running", en = "Send message · queue while running" }
 send_active = { zh = "Steer / interrupt while running", en = "Steer / interrupt while running" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 focus = { zh = "Switch focus", en = "Switch focus" }
 clear = { zh = "Clear input", en = "Clear input" }
 line_start = { zh = "Line start", en = "Line start" }
@@ -1273,6 +1344,7 @@ no_exit_code = { zh = "no exit code", en = "no exit code" }
 exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 
 [tui.event]
+new_version = { zh = "发现 moc 新版本 %{tag}，运行 moc update 即可更新", en = "moc %{tag} is available. Run moc update to install it." }
 unattended_approved = { zh = "无人值守模式：已自动批准计划并开始压缩执行。", en = "Unattended: plan auto-approved (compact & run)." }
 compacted_fmt = { zh = "已压缩：%{chain}", en = "Compacted: %{chain}" }
 compacted_with_model_fmt = { zh = "已压缩（%{model}）：%{chain}", en = "Compacted (%{model}): %{chain}" }
@@ -1289,6 +1361,8 @@ job_no_exit_code = { zh = "（无退出码）", en = " (no exit code)" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
 incomplete_error = { zh = "任务因错误中断", en = "Task stopped due to an error" }
+degradation_note = { zh = "疑似上游路由异常或模型降智（实验性）：%{summary}", en = "Suspected upstream routing anomaly or model degradation (experimental): %{summary}" }
+degradation_warn = { zh = "疑似降智：%{summary}", en = "Suspected degradation: %{summary}" }
 failure_cat_transport = { zh = "网络传输错误", en = "Transport error" }
 failure_cat_api = { zh = "上游 API 错误", en = "Upstream API error" }
 failure_cat_stream = { zh = "响应流中断或异常", en = "Stream interrupted or invalid" }
@@ -1329,7 +1403,6 @@ subagent_op_failed_fmt = { zh = "子代理操作失败：%{err}", en = "Subagent
 other_process = { zh = "另一个 moc 进程", en = "another moc process" }
 locked_readonly_fmt = { zh = "该会话正被 %{holder} 占用，已按只读模式打开。", en = "Session is held by %{holder}; opened read-only." }
 no_subagents = { zh = "当前没有子代理。", en = "No subagents." }
-stopping_quit = { zh = "正在停止… 再次按 Ctrl+C 退出", en = "Stopping… press Ctrl+C again to quit" }
 ctrl_c_clear = { zh = "再次按 Ctrl+C 清空输入", en = "Press Ctrl+C again to clear input" }
 ctrl_c_quit = { zh = "再次按 Ctrl+C 退出", en = "Press Ctrl+C again to quit" }
 esc_clear = { zh = "再次按 Esc 清空输入", en = "Press Esc again to clear input" }
@@ -1424,8 +1497,11 @@ engine_ptc = { zh = "通过脚本批量调用工具，减少来回轮次", en = 
 engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en = "Lets the model manage its working context (experimental)" }
 perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
-perm_workspace = { zh = "可读取本机文件，仅允许修改工作区与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
-perm_workspace_only = { zh = "仅限访问当前工作区与临时目录，隔离最强", en = "Only workspace and temp dirs are visible; strongest isolation" }
+perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
+perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
+perm_landlock = { zh = "工作区写权限，共用宿主网络与 HOME，无挂载隔离", en = "Workspace write scope, host network and HOME, no mount isolation" }
+perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
+perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 
 [tui.monitor]
 too_narrow = { zh = "终端宽度不足", en = "Terminal too narrow" }
@@ -1468,3 +1544,49 @@ scale = { zh = "Scale", en = "Scale" }
 scale_log = { zh = "Log scale", en = "Log scale" }
 log_note = { zh = "Log scale", en = "Log scale" }
 scaled_per_panel = { zh = "Scaled per panel", en = "Scaled per panel" }
+
+[tui.worktree]
+title_repo = { zh = "工作树（当前仓库）", en = "Worktrees (Current repo)" }
+title_all = { zh = "工作树（全部仓库）", en = "Worktrees (All repos)" }
+loading = { zh = "正在扫描受管工作树…", en = "Loading managed worktrees…" }
+empty = { zh = "当前没有受管工作树。可使用 /new --worktree [base] 创建。", en = "No managed worktrees. Create one with /new --worktree [base]." }
+cow_supported = { zh = "CoW Reflink 可用", en = "CoW Reflink" }
+cow_fallback = { zh = "无 CoW（离线硬链接降级）", en = "No CoW (offline fallback)" }
+summary_fmt = { zh = "共 %{count} 个工作树 · 占用 %{size} · %{cow}", en = "%{count} worktree(s) · %{size} · %{cow}" }
+warn_count_fmt = { zh = "⚠ 活跃工作树已达 %{n} 个（上限提醒 %{limit}）", en = "⚠ %{n} active worktrees (warn threshold %{limit})" }
+warn_disk_fmt = { zh = "⚠ 总占用 %{size} 超过提醒阈值", en = "⚠ Disk usage %{size} exceeds threshold" }
+warn_orphans_fmt = { zh = "⚠ 发现 %{n} 个孤儿工作树", en = "⚠ %{n} orphan worktree(s)" }
+prepare_failed_banner_fmt = { zh = "当前工作树准备失败：%{err}（[r] 重试 / [i] 忽略继续 / [x] 回滚删除）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] rollback)" }
+cleaned_banner = { zh = "当前工作树已清理（历史只读）：[r] 重建工作树 / [m] 切回主仓库", en = "Worktree cleaned (read-only history): [r] recreate / [m] switch to main" }
+confirm_remove_fmt = { zh = "确认强制移除工作树 %{branch}？[d] 仅删目录 / [D] 连同删未合并分支 / [esc] 取消", en = "Force remove worktree %{branch}? [d] remove dir / [D] also delete branch (-D) / [esc] cancel" }
+blocked_prepare_failed = { zh = "当前工作树准备失败，无法发送消息；输入 /worktree 重试、忽略或回滚。", en = "Worktree preparation failed; run /worktree to retry, ignore, or rollback." }
+blocked_cleaned = { zh = "当前工作树已清理（只读）；输入 /worktree 重建工作树或切回主仓库。", en = "Worktree was cleaned (read-only); run /worktree to recreate or switch to main repo." }
+blocked_preparing = { zh = "工作树仍在准备中，请稍候完成。", en = "Worktree is still preparing; please wait." }
+status_preparing_fmt = { zh = "正在准备工作树（%{stage}）：%{msg}", en = "Preparing worktree (%{stage}): %{msg}" }
+cleaned_notice = { zh = "工作树已清理，会话历史已保留。", en = "Worktree cleaned; session history preserved." }
+recreated_notice = { zh = "工作树已重建并就绪。", en = "Worktree recreated and ready." }
+switched_main_notice = { zh = "已切换到主仓库继续对话。", en = "Switched session to main repository." }
+removed_notice = { zh = "已移除工作树。", en = "Worktree removed." }
+gc_done_fmt = { zh = "已安全回收 %{cleaned} 个工作树，释放 %{freed}。", en = "Cleaned %{cleaned} worktree(s), freed %{freed}." }
+gc_none = { zh = "没有可安全自动回收的工作树。", en = "No eligible worktrees to clean." }
+no_linked_session = { zh = "该孤儿工作树没有关联会话。", en = "Orphan worktree has no linked session." }
+no_active_worktree = { zh = "当前会话未绑定受管工作树。", en = "Current session is not in a managed worktree." }
+action_failed_fmt = { zh = "工作树操作失败：%{err}", en = "Worktree action failed: %{err}" }
+new_usage = { zh = "用法：/new [--worktree [base]] [--branch <name>] [--carry-dirty]", en = "Usage: /new [--worktree [base]] [--branch <name>] [--carry-dirty]" }
+cmd_usage = { zh = "用法：/worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]" }
+preview_fmt = { zh = "仅预览：可回收 %{cleaned} 个工作树，约 %{freed}。未删除文件。", en = "Preview: %{cleaned} eligible worktree(s), about %{freed}. Nothing deleted." }
+merged_fmt = { zh = "已合并 · 离开后自动释放约 %{size} · /worktree → c 立即释放，p 保留", en = "Merged · free ~%{size} on leave · /worktree → c release, p keep" }
+inspect = { zh = "工作树需要检查 · /worktree 查看详情", en = "Worktree needs attention · /worktree for details" }
+pressure_fmt = { zh = "%{n} 个工作树 · 占用 %{size} · 可释放 %{freed} · /worktree list --all → g", en = "%{n} worktree(s) · %{size} used · %{freed} available · /worktree list --all → g" }
+hint_keep = { zh = "保留/取消", en = "pin/unpin" }
+hint_release = { zh = "释放并保留分支", en = "free, keep branch" }
+policy_saved = { zh = "已更新工作树保留策略。", en = "Worktree retention updated." }
+kept = { zh = "已保留", en = "kept" }
+hint_scope = { zh = "切换范围", en = "scope" }
+hint_open = { zh = "打开会话", en = "open" }
+hint_clean = { zh = "清理当前", en = "clean" }
+hint_remove = { zh = "移除", en = "remove" }
+hint_gc = { zh = "回收", en = "gc" }
+hint_refresh = { zh = "刷新", en = "refresh" }
+hint_recover = { zh = "r重试 i忽略 x回滚", en = "r retry / i ignore / x rollback" }
+hint_cleaned = { zh = "r重建 m切主仓库", en = "r recreate / m main" }

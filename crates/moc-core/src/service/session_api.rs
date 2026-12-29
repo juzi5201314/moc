@@ -10,6 +10,7 @@ use super::plugin_events;
 use super::prompt;
 use crate::error::CoreError;
 use crate::paths::default_workspace;
+use crate::worktree::{gc,git_ops,lifecycle,registry::{RepoGuard,Registration}};
 use crate::service::invalid_params;
 use crate::service::to_rpc;
 use crate::session::TranscriptEntryId;
@@ -23,11 +24,11 @@ use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::{
     Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PromptParams, SessionAttachMode,
     SessionAttachParams, SessionAttachResult, SessionDeleteParams, SessionDetachParams,
-    SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
-    SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
-    SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
-    SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
+    SessionForkParams, SessionForkResult, SessionInfo, SessionInteractionReplyParams,
+    SessionInteractionReplyResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams,
+    SessionRewindParams, SessionSnapshot, SessionUnloadParams, SessionUnlockParams, SessionUpdate,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,13 @@ pub(super) async fn session_new(
     ctx: RequestContext,
     params: SessionNewParams,
 ) -> Result<SessionInfo, RpcError> {
+    if ctx.client().frontend == "webui"
+        && (params.permission.is_none() || params.policy_version.is_none())
+    {
+        return Err(invalid_params(
+            t!("core.err.sandbox_refresh_web").into_owned(),
+        ));
+    }
     let config = core.inner.config();
     let default_workspace = config.user_home.as_deref().map(default_workspace);
     let cwd = params
@@ -52,14 +60,29 @@ pub(super) async fn session_new(
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| config.cwd.clone());
+    let mut version = params.policy_version;
+    let creating = default_workspace.as_deref() == Some(&cwd)
+        && cwd
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if creating {
+        core.inner
+            .select_permission(&cwd, params.permission, version.as_deref())?;
+    }
     ensure_default_workspace(&cwd, default_workspace.as_deref())
         .map_err(CoreError::Io)
         .map_err(to_rpc)?;
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| invalid_params(t!("core.err.cwd_invalid", error = error).into_owned()))?;
-    let config = core.inner.project_config(&cwd).map_err(to_rpc)?;
+    if creating && let Some(previous) = version.as_deref() {
+        version = Some(core.inner.created_workspace_version(&cwd, previous)?);
+    }
+    let permission = core
+        .inner
+        .select_permission(&cwd, params.permission, version.as_deref())?;
+    let source_config = core.inner.project_config(&cwd).map_err(to_rpc)?;
     if let Some(flag) = flag_for_engine(params.engine)
-        && !config.feature_enabled(flag)
+        && !source_config.feature_enabled(flag)
     {
         return Err(invalid_params(
             t!(
@@ -74,11 +97,11 @@ pub(super) async fn session_new(
         ));
     }
     let model = match params.model.as_deref() {
-        Some(selector) => config.resolve_model(selector),
-        None => config.require_last_model(),
+        Some(selector) => source_config.resolve_model(selector),
+        None => source_config.require_last_model(),
     }
     .map_err(|error| {
-        let selectors: Vec<String> = config
+        let selectors: Vec<String> = source_config
             .available_models()
             .into_iter()
             .map(|model| model.selector)
@@ -89,16 +112,9 @@ pub(super) async fn session_new(
             "available_models": selectors,
         }))
     })?;
-    let permission = config.sandbox.default_mode;
-    if !core.inner.sandbox_support.supports(permission) {
-        return Err(invalid_params(
-            t!(
-                "core.err.sandbox_mode_unavailable_short",
-                mode = permission.as_str()
-            )
-            .into_owned(),
-        ));
-    }
+    core.inner
+        .check_session_policy("", &source_config, permission)
+        .map_err(to_rpc)?;
     if params.grill.is_active() {
         if !params.plan_active {
             return Err(invalid_params(
@@ -114,10 +130,55 @@ pub(super) async fn session_new(
             ));
         }
     }
+    core.inner
+        .select_permission(&cwd, Some(permission), version.as_deref())?;
+
+    let mut creating = None;
+    let (cwd, config, worktree_meta) = if let Some(wt_spec) = params.worktree.as_ref() {
+        let repo = git_ops::resolve_main_repo_root(&cwd)
+            .await
+            .map_err(to_rpc)?;
+        gc::revisit(&core.inner, &repo.to_string_lossy()).await;
+        let guard = RepoGuard::acquire(&source_config.home, &repo)
+            .await
+            .map_err(to_rpc)?;
+        let mut created = git_ops::create_worktree(&guard, &source_config, wt_spec, None)
+            .await
+            .map_err(to_rpc)?;
+        let wt_config = core
+            .inner
+            .project_config(&created.path)
+            .unwrap_or_else(|_| Arc::clone(&source_config));
+        let hydrate_res =
+            crate::worktree::hydrate::hydrate_worktree(&guard, &mut created, &wt_config, |_| {})
+                .await;
+        let (status, prepare_error) = match hydrate_res {
+            Ok(()) => (moc_protocol::SessionWorktreeStatus::Active, None),
+            Err(err) => (
+                moc_protocol::SessionWorktreeStatus::PrepareFailed,
+                Some(err.to_string()),
+            ),
+        };
+        let meta = moc_protocol::SessionWorktreeMeta {
+            id: created.manifest.id.clone(),
+            repo_root: created.manifest.repo_root.clone(),
+            path: created.path.to_string_lossy().into_owned(),
+            base_branch: created.manifest.base_branch.clone(),
+            branch: created.manifest.branch.clone(),
+            managed: true,
+            status,
+            prepare_error,
+        };
+        let path = created.path.clone();
+        creating = Some((guard, created));
+        (path, wt_config, Some(meta))
+    } else {
+        (cwd, source_config, None)
+    };
     let mut info = core
         .inner
         .sessions
-        .create(
+        .create_with_worktree(
             &cwd,
             &model.selector,
             params.engine,
@@ -125,6 +186,7 @@ pub(super) async fn session_new(
             params.title.as_deref(),
             SessionOrigin::root(),
             config.session.compress,
+            worktree_meta,
         )
         .await
         .map_err(to_rpc)?;
@@ -134,6 +196,10 @@ pub(super) async fn session_new(
         .ensure_write_lease(&info.id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &info.id, &record, error))?;
+    if let Some((guard, mut row)) = creating {
+        row.creator_lock = Some(record.paths.lock_file(&info.id));
+        row.save(&config.home, &guard).map_err(to_rpc)?;
+    }
     core.inner.warm_mcp(&cwd).await;
     if params.plan_active {
         info = core
@@ -159,7 +225,6 @@ pub(super) async fn session_new(
             .await
             .map_err(to_rpc)?;
     }
-    info.permission = core.inner.effective_permission(info.permission);
     if let Some(host) = plugin_events::host_for(&core.inner, std::path::Path::new(&info.cwd)).await
     {
         let context = plugin_events::context_from_info(&info);
@@ -206,6 +271,9 @@ pub(super) async fn session_load(
             .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+        crate::agents::delivery::recover(&core.inner, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
     }
     let mut result = core
         .inner
@@ -227,7 +295,11 @@ pub(super) async fn session_load(
         )
         .await
         .map_err(to_rpc)?;
-    result.session.permission = core.inner.effective_permission(result.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut result.session)
+        .await
+        .map_err(to_rpc)?;
     if result.goal.is_some() {
         result.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -263,7 +335,11 @@ pub(super) async fn session_load_page(
         )
         .await
         .map_err(to_rpc)?;
-    result.session.permission = core.inner.effective_permission(result.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut result.session)
+        .await
+        .map_err(to_rpc)?;
     if result.goal.is_some() {
         let record = core
             .inner
@@ -359,6 +435,7 @@ pub(super) async fn session_rewind(
         .await
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let change = record.permission_change.lock().await;
     let mut loaded = core
         .inner
         .sessions
@@ -370,6 +447,7 @@ pub(super) async fn session_rewind(
         )
         .await
         .map_err(to_rpc)?;
+    drop(change);
     let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
     emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
     // 历史回退可能切回旧目标状态：统一摘除内存武装，由用户显式续跑或编辑。
@@ -392,11 +470,59 @@ pub(super) async fn session_rewind(
         .await
         .map_err(to_rpc)?;
     loaded.session.lock = None;
-    loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut loaded.session)
+        .await
+        .map_err(to_rpc)?;
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
     Ok(loaded)
+}
+
+pub(super) async fn session_fork(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionForkParams,
+) -> Result<SessionForkResult, RpcError> {
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let source=record.state.lock().await.session_info();
+    let _worktree=if let Some(wt)=source.worktree.as_ref().filter(|wt|wt.managed && matches!(wt.status,moc_protocol::SessionWorktreeStatus::Active|moc_protocol::SessionWorktreeStatus::PrepareFailed)) {
+        Some(lifecycle::lock_session(&core.inner,wt).await.map_err(to_rpc)?)
+    } else {None};
+    let cwd = source.cwd;
+    let config = core.inner.project_config(Path::new(&cwd)).map_err(to_rpc)?;
+    let (mut info, restored_user) = core
+        .inner
+        .sessions
+        .fork(
+            &params.session_id,
+            params.entry_id.as_deref(),
+            params.title.as_deref(),
+            config.session.compress,
+        )
+        .await
+        .map_err(to_rpc)?;
+    let fork_record = core.inner.sessions.get(&info.id).await.map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&info.id, &fork_record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &info.id, &fork_record, error))?;
+    core.inner.warm_mcp(Path::new(&info.cwd)).await;
+    info.lock = None;
+    Ok(SessionForkResult {
+        session: info,
+        restored_user,
+    })
 }
 
 pub(super) async fn session_attach<T: Send + 'static>(
@@ -405,6 +531,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
     params: SessionAttachParams,
     inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
 ) -> Result<SessionAttachResult<T>, RpcError> {
+    let attached_id=params.session_id.clone();
     let (hub, subscription_id, epoch, seq, read_only, snapshot) =
         attach_snapshot(core, &ctx, params).await?;
     let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
@@ -414,6 +541,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             return Err(error);
         }
     };
+    core.inner.worktree_departures.lock().remove(&attached_id);
     Ok(SessionAttachResult {
         subscription_id,
         epoch,
@@ -463,8 +591,21 @@ async fn attach_snapshot(
         }
     };
     let runtime = core.inner.runtime(&params.session_id).await;
-    let hub = core.inner.session_hub(&params.session_id);
+    let source = core
+        .inner
+        .sessions
+        .permission_source(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    let permission_root_id = if !Arc::ptr_eq(&source, &record) {
+        Some(source.state.lock().await.session.id.clone())
+    } else {
+        None
+    };
     if !read_only {
+        crate::agents::delivery::recover(&core.inner, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
         let caps = core
             .inner
             .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
@@ -491,18 +632,23 @@ async fn attach_snapshot(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
+    // 延迟至冻结前再创建 hub，避免在漫长 I/O 期间向并发 `session/list` 暴露空壳摘要。
+    let hub = core.inner.session_hub(&params.session_id);
+    if let Some(root_id) = permission_root_id {
+        let _ = hub.permission_root.set(root_id);
+    }
     let (
         mut session_info,
         lock_file_path,
         frozen_page_refs,
         frozen_hub,
         prompt_state_for_recovery,
+        plan_reviews,
         grill_decisions,
         fusion_pending,
     ) = {
         let state = record.state.lock().await;
-        let mut info = state.session_info();
-        info.permission = core.inner.effective_permission(info.permission);
+        let info = state.session_info();
         let page_refs = params.include_history.then(|| {
             crate::session::SessionTable::freeze_page_refs(
                 &record,
@@ -511,6 +657,10 @@ async fn attach_snapshot(
                 runtime.goal_armed.is_armed(),
             )
         });
+        let cold_swarm = super::events::cold_swarm_status(
+            crate::session::root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
+            false,
+        );
         let frozen_hub = hub.attach_and_freeze(
             ctx.connection_id(),
             effective_mode,
@@ -521,9 +671,14 @@ async fn attach_snapshot(
             Some(info.updated_at_ms),
             info.pending_plans,
             state.last_finish_reason.clone(),
+            state.last_finish_at_ms,
+            cold_swarm,
         );
         let has_prompt = state.prompt_sequence > 0;
-        let prompt_suspended = has_prompt
+        let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
+            cp.summary.phase.running()
+                || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
+        }) || has_prompt
             && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
                 || state.last_finish_reason.is_none());
         let goal_paused = state
@@ -546,11 +701,14 @@ async fn attach_snapshot(
                 last_suspend_reason,
                 crash_prompt,
             ),
+            std::sync::Arc::clone(&state.reviews),
             grill_decisions,
             fusion_pending,
         )
     };
 
+    // 先订阅再读取根权限，避免子代理在附着期间错过权限变更通知。
+    session_info.permission = source.permission_snapshot().mode;
     let page_result = if let Some(refs) = frozen_page_refs {
         let refs = if unified {
             refs.display(&core.inner.sessions, Some(&agents))
@@ -577,7 +735,7 @@ async fn attach_snapshot(
         .await
         {
             Ok(Ok(mut page)) => {
-                page.session.permission = core.inner.effective_permission(page.session.permission);
+                page.session.permission = session_info.permission;
                 session_info = page.session.clone();
                 Some(Box::new(page))
             }
@@ -673,6 +831,30 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        main_operation_id: core
+            .inner
+            .operations
+            .active_main_operation_id(&params.session_id),
+        queue: if core.inner.sessions.locking_enabled() && !read_only {
+            Some(record.lease_gate.lock().await.snapshot())
+        } else {
+            None
+        },
+        plan_reviews: plan_reviews
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                if frozen_hub.active_operation.is_none() && r.phase.running() {
+                    r.phase = moc_protocol::PlanReviewPhase::Suspended;
+                } else if let Some(live) = &frozen_hub.live_review
+                    && live.review_id == r.review_id
+                    && r.phase.running()
+                {
+                    r.clone_from(live);
+                }
+                r
+            })
+            .collect(),
         session: session_info,
         read_only,
         history: page_result,
@@ -708,7 +890,24 @@ pub(super) async fn session_detach(
     params: SessionDetachParams,
 ) -> Result<Empty, RpcError> {
     if let Some(hub) = core.inner.session_hub_if_present(&params.session_id) {
-        hub.detach(ctx.connection_id(), &params.subscription_id);
+        if hub.detach(ctx.connection_id(), &params.subscription_id)
+            && !hub.has_subscribers()
+            && let Some((_, record)) = core
+                .inner
+                .sessions
+                .loaded_records()
+                .into_iter()
+                .find(|(id, _)| id == &params.session_id)
+        {
+            let info = record.state.lock().await.session_info();
+            if let Some(wt) = info.worktree.filter(|wt| wt.managed) {
+                core.inner
+                    .worktree_departures
+                    .lock()
+                    .insert(params.session_id.clone());
+                gc::schedule(&core.inner, wt.repo_root);
+            }
+        }
     }
     Ok(Empty {})
 }
@@ -758,6 +957,9 @@ pub(super) async fn session_reask(
                 .map_err(|error| {
                     write_lease_error(&core_cloned, &params.session_id, &record, error)
                 })?;
+            crate::agents::before_reask(&inner, &record)
+                .await
+                .map_err(to_rpc)?;
             crate::swarm::stop_runtime(&inner, &params.session_id).await;
             op.emit(SessionUpdate::OperationStarted {
                 operation_id: op.operation_id.clone(),
@@ -777,13 +979,21 @@ pub(super) async fn session_reask(
                     .lock_fusion_sidekicks(&inner, &record, &op.capabilities.frontend)
                     .await
                     .map_err(to_rpc)?;
+                let change = record.permission_change.lock().await;
                 let call = inner
                     .sessions
                     .prepare_reask(&params.session_id, &params.tool_call_id)
                     .await
                     .map_err(to_rpc)?;
+                drop(change);
+                // 重答新分支不继承已截掉的报告、自动恢复标志和等待快照。
+                if let Some(agent) = inner.agents.lock().await.items.remove(&params.session_id) {
+                    inner.supervisor.remove(&params.session_id);
+                    agent.notify.notify_waiters();
+                }
                 // 截断完成立即同步并释放搭档锁，避免在交互问答期间长时间持有搭档提示锁。
-                let sync_res = sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
+                let sync_res =
+                    sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
                 emit_fusion_pending_if_changed(
                     &core_cloned,
                     &params.session_id,
@@ -834,7 +1044,11 @@ pub(super) async fn session_reask(
                 .await
                 .map_err(to_rpc)?;
             loaded.session.lock = None;
-            loaded.session.permission = inner.effective_permission(loaded.session.permission);
+            inner
+                .sessions
+                .project_permission(&mut loaded.session)
+                .await
+                .map_err(to_rpc)?;
             inner
                 .runtime(&params.session_id)
                 .await
@@ -867,32 +1081,33 @@ pub(super) async fn session_reask(
                     &inner.shutdown,
                 )
             {
-                    let effective_caps = inner
-                        .effective_session_capabilities(&params.session_id, &op.capabilities)
-                        .await;
-                    let next_op = OperationContext::new(
-                        next_guard.operation_id.clone(),
-                        params.session_id.clone(),
-                        next_guard.cancel.clone(),
-                        effective_caps,
-                        Arc::clone(&op.events),
-                    );
-                    super::CoreInner::spawn_detached_prompt(
-                        &inner,
-                        next_op,
-                        next_guard,
-                        PromptParams {
-                            session_id: params.session_id,
-                            input: Vec::new(),
-                            mode: None,
-                            enter_plan: false,
-                            grill: None,
-                            agent_message: None,
-                            goal_round: None,
-                            max_turns: None,
-                        },
-                        record,
-                        prompt_lock,
+                let effective_caps = inner
+                    .effective_session_capabilities(&params.session_id, &op.capabilities)
+                    .await;
+                let next_op = OperationContext::new(
+                    next_guard.operation_id.clone(),
+                    params.session_id.clone(),
+                    next_guard.cancel.clone(),
+                    effective_caps,
+                    Arc::clone(&op.events),
+                );
+                super::CoreInner::spawn_detached_prompt(
+                    &inner,
+                    next_op,
+                    next_guard,
+                    PromptParams {
+                        session_id: params.session_id,
+                        input: Vec::new(),
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        agent_message: None,
+                        goal_round: None,
+                        max_turns: None,
+                    },
+                    record,
+                    prompt_lock,
                     prompt::PromptRun::Retry,
                 )
                 .await;
@@ -943,6 +1158,7 @@ pub(super) async fn session_redo(
         .await
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let change = record.permission_change.lock().await;
     let mut loaded = core
         .inner
         .sessions
@@ -954,6 +1170,7 @@ pub(super) async fn session_redo(
         )
         .await
         .map_err(to_rpc)?;
+    drop(change);
     let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
     emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
     core.inner
@@ -973,7 +1190,11 @@ pub(super) async fn session_redo(
         .await
         .map_err(to_rpc)?;
     loaded.session.lock = None;
-    loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut loaded.session)
+        .await
+        .map_err(to_rpc)?;
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -1014,6 +1235,13 @@ pub(super) async fn session_unload(
     // unload_locked 要求调用方持有提示锁：进行中的提示会因运行时状态被移除而 panic 或写入失败，
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner
+        .sessions
+        .check_record(&params.session_id, &record)
+        .map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
@@ -1039,12 +1267,24 @@ pub(super) async fn session_unload(
     core.inner.sessions.cache_record_listing(&record).await;
     core.inner
         .sessions
-        .unload_locked(&params.session_id, &record);
+        .unload_locked(&params.session_id, &record, &mut gate);
     core.inner
         .context_views
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+    core.inner
+        .worktree_departures
+        .lock()
+        .remove(&params.session_id);
+    drop(gate);
+    drop(_closing);
+    drop(_prompt);
+    drop(_change);
+    drop(record);
+    if let Some(wt) = state.session.worktree.filter(|wt| wt.managed) {
+        gc::revisit(&core.inner, &wt.repo_root).await;
+    }
     Ok(Empty {})
 }
 
@@ -1069,7 +1309,11 @@ pub(super) async fn session_rename(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     Ok(info)
 }
 
@@ -1098,6 +1342,15 @@ pub(super) async fn session_delete(
     ctx: RequestContext,
     params: SessionDeleteParams,
 ) -> Result<Empty, RpcError> {
+    delete_session(core, ctx, params, false).await
+}
+
+pub(super) async fn delete_session(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDeleteParams,
+    rollback: bool,
+) -> Result<Empty, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     if core.inner.operations.is_session_busy(&params.session_id)
@@ -1115,14 +1368,65 @@ pub(super) async fn session_delete(
         .await
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
     let runtime = core.inner.runtime(&params.session_id).await;
     core.inner
         .sessions
-        .ensure_storage_lease(&params.session_id, &record, "moc-core")
+        .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
-    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+
     let state = record.state.lock().await.metadata();
+
+    let managed = state.session.worktree.as_ref().filter(|wt| {
+        !state.session.is_subagent()
+            && wt.managed
+            && !matches!(
+                wt.status,
+                moc_protocol::SessionWorktreeStatus::Cleaned
+                    | moc_protocol::SessionWorktreeStatus::DetachedMain
+            )
+    });
+    if rollback
+        && managed.is_none_or(|wt| wt.status != moc_protocol::SessionWorktreeStatus::PrepareFailed)
+    {
+        return Err(RpcError::of(RpcErrorCode::InvalidRequest));
+    }
+    crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let mut worktree_to_remove = None;
+    let mut worktree_guard = None;
+    if let Some(wt) = managed {
+        let home = &core.inner.config().home;
+        let guard = RepoGuard::acquire(home, Path::new(&wt.repo_root))
+            .await
+            .map_err(to_rpc)?;
+        let mut row = Registration::for_session(home, wt).map_err(to_rpc)?;
+        let remaining = lifecycle::other_references(&core.inner, &row, &params.session_id)
+            .await
+            .map_err(to_rpc)?;
+        if matches!(
+            params.worktree_action,
+            moc_protocol::WorktreeDeleteAction::Keep
+        ) {
+            row.keep = true;
+            row.save(home, &guard).map_err(to_rpc)?;
+        } else if remaining == 0
+            && (!row.keep || params.worktree_action != moc_protocol::WorktreeDeleteAction::Default)
+        {
+            let policy = lifecycle::RemovePolicy {
+                force: params.worktree_action != moc_protocol::WorktreeDeleteAction::Default,
+                delete_branch: params.worktree_action
+                    == moc_protocol::WorktreeDeleteAction::ForceRemoveWithBranch,
+                preserve_branch: false,
+            };
+            lifecycle::confirm(&row, policy, "worktree_delete_confirm").await?;
+            worktree_to_remove = Some((row, policy));
+        }
+        worktree_guard = Some(guard);
+    }
+
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
     {
@@ -1141,10 +1445,14 @@ pub(super) async fn session_delete(
     if !state.session.is_subagent() {
         core.inner.browser.close_session(&params.session_id).await;
     }
+    if let (Some(guard), Some((row, policy))) = (&worktree_guard, &mut worktree_to_remove) {
+        lifecycle::remove_for_session(&core.inner, guard, row, *policy, "worktree_delete_confirm")
+            .await?;
+    }
     core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
-        .delete_locked(&params.session_id, &record)
+        .delete_locked(&params.session_id, &record, &mut gate)
         .await
         .map_err(to_rpc)?;
     core.inner
@@ -1152,17 +1460,32 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+    if let (Some(guard), Some((row, _))) = (&worktree_guard, &worktree_to_remove) {
+        row.forget(&core.inner.config().home, guard)
+            .map_err(to_rpc)?;
+    }
+    core.inner
+        .worktree_departures
+        .lock()
+        .remove(&params.session_id);
+    drop(worktree_guard);
+    if let Some(wt) = managed {
+        gc::schedule(&core.inner, wt.repo_root.clone());
+    }
+    super::management::prune_deleted_session_meta(&core.inner, &params.session_id).await;
     Ok(Empty {})
 }
 
 pub(super) async fn session_unlock(
     core: &Core,
-    _ctx: RequestContext,
+    ctx: RequestContext,
     params: SessionUnlockParams,
 ) -> Result<Empty, RpcError> {
     if !core.inner.sessions.locking_enabled() {
         return Err(RpcError::of(RpcErrorCode::NotSupported));
     }
+    core.inner
+        .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let record = core
         .inner
         .sessions
@@ -1175,7 +1498,15 @@ pub(super) async fn session_unlock(
         super::control::SessionAction::Unlock,
     )
     .await?;
-    if !core.inner.sessions.release_lease(&record)
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner
+        .sessions
+        .check_record(&params.session_id, &record)
+        .map_err(to_rpc)?;
+    if !core.inner.sessions.release_locked(&record, &mut gate)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {
         return Err(RpcError::new(
@@ -1201,12 +1532,9 @@ pub(super) async fn session_plan_approve(
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let session_id = params.session_id.clone();
     let inner = Arc::clone(&core.inner);
-    core.run_admitted_operation(
-        &ctx,
-        &session_id,
-        OperationAdmission::Main,
-        |op, guard| mode::run_plan_approve(inner, op, guard, params),
-    )
+    core.run_admitted_operation(&ctx, &session_id, OperationAdmission::Main, |op, guard| {
+        mode::run_plan_approve(inner, op, guard, params)
+    })
     .await
 }
 

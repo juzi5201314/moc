@@ -26,6 +26,7 @@ fn session(id: &str) -> SessionInfo {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     }
 }
 

@@ -14,7 +14,9 @@ use moc_protocol::SessionPermission;
 pub(super) struct ConfigDocument {
     /// 用户界面语言：auto 跟随系统环境，或显式 zh/en。
     pub language: String,
+    pub network: super::network::NetworkConfig,
     pub models: ModelCatalog,
+    pub plan: PlanConfig,
     pub providers: BTreeMap<String, super::model::ProviderDocument>,
     pub tools: ToolsConfig,
     pub sandbox: SandboxConfig,
@@ -22,6 +24,7 @@ pub(super) struct ConfigDocument {
     pub limits: LimitsConfig,
     pub system_prompt: SystemPromptConfig,
     pub git: GitConfig,
+    pub worktree: WorktreeConfig,
     pub context_files: ContextFilesConfig,
     pub workspace: WorkspaceConfig,
     pub session: SessionDocument,
@@ -32,6 +35,26 @@ pub(super) struct ConfigDocument {
     pub agents: AgentsConfig,
     pub swarm: SwarmConfig,
     pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlanConfig {
+    pub review: ReviewConfig,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewConfig {
+    pub mode: ReviewMode,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    #[default]
+    Manual,
+    Auto,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -187,7 +210,7 @@ pub enum OnDenied {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
-    /// 新会话的默认模式；`full` 表示不隔离。
+    /// 新会话的初始权限，默认使用工作区沙盒。
     pub default_mode: SessionPermission,
     /// 沙盒内 bash 是否允许网络。关闭后 Linux 使用独立网络命名空间，macOS 拒绝所有网络。
     pub network: bool,
@@ -197,6 +220,9 @@ pub struct SandboxConfig {
     pub allow_unsandboxed: bool,
     /// Linux 下是否把 `$HOME` 挂成会话级 copy-on-write 层。
     pub overlay_home: bool,
+    pub share_host_tmp: bool,
+    pub share_tool_paths: bool,
+    pub(crate) allowed_read_dirs: Vec<crate::sandbox::Directory>,
     /// 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 `~` 与 `re:` 正则，目录暂不存在亦合法。
     pub allowed_dirs: Vec<String>,
     /// 默认免确认放行的单段命令前缀或 `re:` 正则（永不绕过 Critical 毁灭命令与语法硬拒）。
@@ -214,11 +240,14 @@ pub struct SandboxConfig {
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
-            default_mode: SessionPermission::Full,
+            default_mode: SessionPermission::Workspace,
             network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
-            overlay_home: true,
+            overlay_home: false,
+            share_host_tmp: true,
+            share_tool_paths: true,
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -496,6 +525,112 @@ pub struct SystemPromptConfig {
 pub struct GitConfig {
     /// 开启后，创建 git commit 时追加 `Co-authored-by: myowncode-agent[bot]` 协作者 trailer。
     pub co_author: bool,
+}
+
+/// Rust Cargo `target/` 缓存复用策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoTargetStrategy {
+    /// 注入 `CARGO_TARGET_DIR` 指向主仓库 `target/`（0ms、零增量空间、并发由 Cargo 锁串行）。
+    #[default]
+    SharedMain,
+    /// 支持 CoW 的文件系统克隆主仓库 `target/`，不支持时自动降级为 `SharedMain`。
+    CowOrShared,
+    /// 注入 `CARGO_TARGET_DIR` 指向 `~/.moc/worktrees/<repo>/.shared-target` 独立公共池。
+    SharedPool,
+    /// 不共享，每个工作树使用独立 `target/`。
+    Isolated,
+}
+
+/// `[worktree]` 受管工作树与分层缓存配置。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorktreeConfig {
+    /// 受管工作树根目录；为空时默认 `~/.moc/worktrees`。
+    pub base_dir: String,
+    /// 自动生成分支名前缀（默认 `moc/`）。
+    pub branch_prefix: String,
+    /// Rust Cargo `target/` 复用策略。
+    pub cargo_target: CargoTargetStrategy,
+    /// 支持 CoW Reflink 时优先写时复制克隆常见大依赖目录（`node_modules`/`.venv`/`vendor` 等）。
+    pub cow_clone_deps: bool,
+    /// 不支持 CoW 时按锁文件自动执行离线快速装配（`pnpm`/`uv`/`bun`）。
+    pub offline_install_fallback: bool,
+    /// 默认复制（优先 CoW）到新工作树的本地忽略文件/glob。
+    pub copy_ignored: Vec<String>,
+    /// 显式建立符号链接/目录联接到主仓库的相对路径列表。
+    pub symlink: Vec<String>,
+    /// 注入到工作树会话（Agent Bash、`!cmd`、WebUI 终端）的额外环境变量。
+    pub env: BTreeMap<String, String>,
+    /// 可选高级项：创建工作树后按序执行的自定义初始化命令。
+    pub setup: Vec<String>,
+    /// 零风险自动回收开关（仅已合并或零提交 + 工作区干净 + 无活跃锁）。
+    pub auto_gc_enabled: bool,
+    /// 零风险自动回收宽限小时数。
+    pub auto_gc_grace_hours: u64,
+    /// 单仓库活跃受管工作树数量提醒阈值（0 表示关闭）。
+    pub warn_max_per_repo: u32,
+    /// 全局受管工作树磁盘占用提醒阈值（MiB，0 表示关闭）。
+    pub warn_max_disk_mib: u64,
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self {
+            base_dir: String::new(),
+            branch_prefix: "moc/".into(),
+            cargo_target: CargoTargetStrategy::SharedMain,
+            cow_clone_deps: true,
+            offline_install_fallback: true,
+            copy_ignored: vec![
+                ".env".into(),
+                ".env.local".into(),
+                ".env.*.local".into(),
+            ],
+            symlink: Vec::new(),
+            env: BTreeMap::new(),
+            setup: Vec::new(),
+            auto_gc_enabled: true,
+            auto_gc_grace_hours: 24,
+            warn_max_per_repo: 5,
+            warn_max_disk_mib: 2048,
+        }
+    }
+}
+
+pub(super) fn validate_worktree(config: &WorktreeConfig) -> Result<(), CoreError> {
+    let prefix = config.branch_prefix.trim();
+    if prefix.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        || prefix.contains("..")
+        || prefix.starts_with('/')
+        || prefix.contains('\\')
+    {
+        return Err(CoreError::Config(
+            t!("core.worktree.err_invalid_branch_prefix", prefix = prefix).into_owned(),
+        ));
+    }
+    for entry in &config.symlink {
+        let trimmed = entry.trim();
+        let path = std::path::Path::new(trimmed);
+        if trimmed.is_empty()
+            || path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(CoreError::Config(
+                t!("core.worktree.err_invalid_relative_path", path = entry).into_owned(),
+            ));
+        }
+    }
+    for key in config.env.keys() {
+        if key.trim().is_empty() || key.contains('=') || key.chars().any(char::is_control) {
+            return Err(CoreError::Config(
+                t!("core.worktree.err_invalid_env_key", key = key).into_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]

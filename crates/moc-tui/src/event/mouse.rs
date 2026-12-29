@@ -8,7 +8,6 @@ use super::completion::handle_completion_mouse;
 use super::context::handle_context_content_mouse;
 use super::context::open_context;
 use super::keyboard::handle_key;
-use super::keyboard::request_stop;
 use super::legend::handle_legend_menu_mouse;
 use super::modal_key::handle_modal_key;
 use super::plan::handle_plan_mouse;
@@ -104,11 +103,11 @@ pub(super) fn handle_mouse_with_connection(
         {
             let pos: ratatui::layout::Position = position.into();
             match app.modal.as_mut() {
-                Some(
-                    Modal::Sessions { picker, .. }
-                    | Modal::Subagents { picker, .. },
-                ) => picker.pointer = Some(pos),
+                Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
+                    picker.pointer = Some(pos)
+                }
                 Some(Modal::Jobs { pointer, .. }) => *pointer = Some(pos),
+                Some(Modal::Worktrees { state }) => state.pointer = Some(pos),
                 _ => {}
             }
         }
@@ -139,15 +138,16 @@ pub(super) fn handle_mouse_with_connection(
                 let delta: isize = if up { -3 } else { 3 };
                 // 列表/面板类模态：滚轮只滚 viewport，不移动选中项，也不滚背后的转写。
                 let scrolled = match app.modal.as_mut() {
-                    Some(
-                        Modal::Sessions { picker, .. }
-                        | Modal::Subagents { picker, .. },
-                    ) => {
+                    Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
                         picker.scroll.scroll_by(&mut picker.offset, delta);
                         true
                     }
                     Some(Modal::Jobs { offset, scroll, .. }) => {
                         scroll.scroll_by(offset, delta);
+                        true
+                    }
+                    Some(Modal::Worktrees { state }) => {
+                        state.scroll.scroll_by(&mut state.offset, delta);
                         true
                     }
                     // 占用窗与监控没有可滚内容，也不该滚背后的转写。
@@ -248,16 +248,14 @@ pub(super) fn handle_mouse_with_connection(
             return;
         }
         if app.modal.is_none() && app.permission_tag_area.contains(position.into()) {
-            app.open_permission_menu();
+            super::commands::refresh_permissions(app, connection, true);
             return;
         }
-        // 输入框图例左端：运行中是「停止」（有输入时是「排队」），空闲是「快捷键」，点中与对应按键同义。
+        // 图例仅提供排队和快捷键帮助，停止提示不响应点击。
         if app.legend_tip_area.contains(position.into()) {
             if crate::render::queue_legend(app).is_some() {
                 crate::queue::submit(app, connection, true);
-            } else if app.prompt_running {
-                request_stop(app, connection);
-            } else {
+            } else if !app.prompt_running {
                 app.set_modal(Some(Modal::Help { scroll: 0 }));
             }
             return;
@@ -266,7 +264,7 @@ pub(super) fn handle_mouse_with_connection(
             leave_focus(app, connection);
             return;
         }
-        if let Some((id, _, cancel)) = app
+        if let Some((id, row, cancel)) = app
             .queue_hits
             .iter()
             .find(|(_, row, cancel)| {
@@ -276,6 +274,15 @@ pub(super) fn handle_mouse_with_connection(
         {
             if cancel.contains(position.into()) {
                 crate::queue::remove(app, connection, id);
+            } else if row.width >= 20
+                && position.0 >= cancel.x.saturating_sub(9)
+                && app
+                    .session
+                    .as_ref()
+                    .and_then(|s| app.queue_views.get(&s.id))
+                    .is_some_and(|v| v.remote.contains_key(&id))
+            {
+                crate::queue::send_now(app, connection, id);
             } else {
                 crate::queue::edit(app, connection, id);
             }
@@ -317,6 +324,7 @@ pub(super) fn modal_dismissable(modal: &Modal) -> bool {
             | Modal::Model { .. }
             | Modal::Sessions { .. }
             | Modal::Jobs { .. }
+            | Modal::Worktrees { .. }
             | Modal::Subagents { .. }
             | Modal::Rewind { .. }
             | Modal::Monitor
@@ -362,6 +370,12 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
                 job_kill = jobs.get(index).map(|job| job.job_id.clone());
             }
             false
+        }
+        Some(Modal::Worktrees { state }) => {
+            let again = state.selected == index;
+            state.selected = index;
+            state.pending_remove = None;
+            again
         }
         _ => false,
     };

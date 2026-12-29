@@ -84,20 +84,34 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
         }
         let loaded = match &opts.resume {
             None => {
-                let info = crate::protocol::new_session(
-                    client,
-                    app.preferences.yolo,
-                    SessionNewParams {
-                        cwd: opts.cwd.clone(),
-                        model: opts.model.clone(),
-                        title: None,
-                        engine: opts.engine,
-                        plan_active: opts.plan,
-                        grill: moc_protocol::GrillIntensity::Off,
-                        fast_mode: false,
-                    },
-                )
-                .await?;
+                let options = client
+                    .call::<moc_protocol::SessionPermissionOptions>(
+                        moc_protocol::SessionPermissionOptionsParams {
+                            cwd: opts.cwd.clone(),
+                            session_id: None,
+                        },
+                    )
+                    .await?;
+                let default = options.default_mode;
+                let mut params = SessionNewParams {
+                    cwd: opts.cwd.clone(),
+                    model: opts.model.clone(),
+                    engine: opts.engine,
+                    plan_active: opts.plan,
+                    policy_version: Some(options.version.clone()),
+                    permission: Some(default),
+                    worktree: opts.worktree.clone(),
+                    ..Default::default()
+                };
+                if !options.available(default) {
+                    app.choose_initial_permission(params, options);
+                    return Ok(None);
+                }
+                if default == moc_protocol::SessionPermission::Full && app.preferences.yolo {
+                    params.permission = Some(moc_protocol::SessionPermission::Yolo);
+                }
+                let info =
+                    crate::protocol::new_session(client, app.preferences.yolo, params).await?;
                 (info, Vec::new(), false, None)
             }
             Some(session_id) => {
@@ -107,7 +121,13 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                         let list = client.call::<SessionList>(SessionListParams {}).await?;
                         list.sessions
                             .into_iter()
-                            .find(|session| session.cwd == config.cwd)
+                            .find(|session| {
+                                session.cwd == config.cwd
+                                    || session
+                                        .worktree
+                                        .as_ref()
+                                        .is_some_and(|wt| wt.repo_root == config.cwd)
+                            })
                             .map(|session| session.id)
                             .context(t!("tui.event.no_restorable"))?
                     }
@@ -138,35 +158,68 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, recoverable, swarm, last_outcome, grill_decisions, fusion_pending) =
-                    match attached.snapshot {
-                        SessionAttachSnapshotPayload::Inline { snapshot } => (
-                            snapshot.pending_interactions,
-                            snapshot.recoverable,
-                            snapshot.swarm,
-                            snapshot.last_outcome,
-                            snapshot.grill_decisions,
-                            snapshot.fusion_pending,
-                        ),
-                        SessionAttachSnapshotPayload::Chunk { .. } => {
-                            (Vec::new(), None, None, None, Vec::new(), false)
-                        }
-                    };
+                let (
+                    pending,
+                    recoverable,
+                    swarm,
+                    last_outcome,
+                    grill_decisions,
+                    last_review,
+                    fusion_pending,
+                    queue,
+                    main_operation_id,
+                ) = match attached.snapshot {
+                    SessionAttachSnapshotPayload::Inline { snapshot } => (
+                        snapshot.pending_interactions,
+                        snapshot.recoverable,
+                        snapshot.swarm,
+                        snapshot.last_outcome,
+                        snapshot.grill_decisions,
+                        snapshot.plan_reviews.into_iter().last().map(Box::new),
+                        snapshot.fusion_pending,
+                        snapshot.queue,
+                        snapshot.main_operation_id,
+                    ),
+                    SessionAttachSnapshotPayload::Chunk { .. } => (
+                        Vec::new(),
+                        None,
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                        false,
+                        None,
+                        None,
+                    ),
+                };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
                     subscription_id: attached.subscription_id.clone(),
+                    queue,
+                    main_operation_id,
                     pending_interactions: pending,
                     recoverable,
                     swarm,
                     last_outcome,
                     grill_decisions,
+                    last_review,
                     fusion_pending,
                 });
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
             }
+            let prepare_failed_err = info.worktree.as_ref().and_then(|wt| {
+                (wt.status == moc_protocol::methods::SessionWorktreeStatus::PrepareFailed)
+                    .then(|| wt.prepare_error.clone().unwrap_or_default())
+            });
             refresh_git_branch(app, &info.cwd);
             app.switch_session(info, blocks);
+            if let Some(err) = prepare_failed_err {
+                app.push_note(
+                    t!("tui.worktree.prepare_failed_banner_fmt", err = err).into_owned(),
+                    crate::transcript::NoteTone::Error,
+                );
+            }
             load_context(client, app).await;
             load_subagents_for_parent(
                 app,
@@ -216,28 +269,51 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, recoverable, swarm, last_outcome, grill_decisions, fusion_pending) =
-        match attached.snapshot {
-            SessionAttachSnapshotPayload::Inline { snapshot } => (
-                snapshot.pending_interactions,
-                snapshot.recoverable,
-                snapshot.swarm,
-                snapshot.last_outcome,
-                snapshot.grill_decisions,
-                snapshot.fusion_pending,
-            ),
-            SessionAttachSnapshotPayload::Chunk { .. } => {
-                (Vec::new(), None, None, None, Vec::new(), false)
-            }
-        };
-    let _ = events.send(AppEvent::SessionAttached {
-        session_id: session_id.to_owned(),
-        subscription_id: attached.subscription_id,
+    let (
         pending_interactions,
         recoverable,
         swarm,
         last_outcome,
         grill_decisions,
+        last_review,
+        fusion_pending,
+        queue,
+        main_operation_id,
+    ) = match attached.snapshot {
+        SessionAttachSnapshotPayload::Inline { snapshot } => (
+            snapshot.pending_interactions,
+            snapshot.recoverable,
+            snapshot.swarm,
+            snapshot.last_outcome,
+            snapshot.grill_decisions,
+            snapshot.plan_reviews.into_iter().last().map(Box::new),
+            snapshot.fusion_pending,
+            snapshot.queue,
+            snapshot.main_operation_id,
+        ),
+        SessionAttachSnapshotPayload::Chunk { .. } => (
+            Vec::new(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            None,
+            None,
+        ),
+    };
+    let _ = events.send(AppEvent::SessionAttached {
+        session_id: session_id.to_owned(),
+        subscription_id: attached.subscription_id,
+        queue,
+        main_operation_id,
+        pending_interactions,
+        recoverable,
+        swarm,
+        last_outcome,
+        grill_decisions,
+        last_review,
         fusion_pending,
     });
     Ok(())
@@ -380,11 +456,12 @@ pub(super) fn refresh_git_branch(app: &App, cwd: &str) {
     let events = app.events.clone();
     let cwd = cwd.to_owned();
     moc_shared::task::spawn(async move {
-        let Ok(output) = tokio::process::Command::new("git")
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(&cwd)
-            .output()
-            .await
+        let Ok(output) =
+            tokio::process::Command::from(moc_shared::shell::ChildKind::Git.command("git"))
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(&cwd)
+                .output()
+                .await
         else {
             return;
         };

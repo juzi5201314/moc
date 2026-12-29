@@ -5,6 +5,7 @@ import type { FsDirEntry } from "@/protocol/types";
 
 export type SettingsSection =
   | "general"
+  | "network"
   | "providers"
   | "roles"
   | "pricing"
@@ -14,6 +15,7 @@ export type SettingsSection =
   | "tools"
   | "browser"
   | "sandbox"
+  | "worktrees"
   | "context"
   | "session"
   | "mcp"
@@ -35,6 +37,8 @@ export type UiState = {
     onPickFiles?: (files: FsDirEntry[]) => void;
   };
   settings: { open: boolean; section?: SettingsSection };
+  /** 受管工作树管理器弹窗（`/worktree` 与侧栏入口）。 */
+  worktrees: { open: boolean; cwd?: string };
   palette: boolean;
   /** Ctrl+P 工作区文件快速打开浮层。 */
   quickOpen: boolean;
@@ -53,8 +57,8 @@ export type UiState = {
   /** 进程资源监控（/monitor）。 */
   monitor: boolean;
   focusComposer: number;
-  /** 旁路输入框聚焦请求计数。 */
-  focusBtw: number;
+  /** 旁路输入框挂载时由目标会话消费聚焦请求。 */
+  focusBtw: string | null;
   /** 会话状态单浮层（总览及 Usage / MCP / Skills / /agents 原地子视图）。 */
   statusPopover: {
     sessionId: string;
@@ -74,6 +78,7 @@ export const useUi = create<UiState>()((set) => ({
   compactingSessions: {},
   folderPicker: { open: false },
   settings: { open: false },
+  worktrees: { open: false },
   palette: false,
   quickOpen: false,
   modelPicker: null,
@@ -84,7 +89,7 @@ export const useUi = create<UiState>()((set) => ({
   doctor: false,
   monitor: false,
   focusComposer: 0,
-  focusBtw: 0,
+  focusBtw: null,
   statusPopover: null,
   contextDialog: null,
   overviewOpen: false,
@@ -137,11 +142,6 @@ export function popSubagentFocus(rootSessionId: string, toIndex?: number): void 
 /** 清除某根会话的主舞台子代理聚焦态。 */
 export function clearSubagentFocus(rootSessionId: string): void {
   popSubagentFocus(rootSessionId, -1);
-}
-
-/** 有模态浮层打开时暂停队列派发（设置）。 */
-export function dispatchPaused(state: UiState): boolean {
-  return state.settings.open || state.skillsWorking !== null;
 }
 
 export function requestComposerFocus(): void {

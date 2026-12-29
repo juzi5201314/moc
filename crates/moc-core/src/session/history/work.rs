@@ -18,6 +18,7 @@ pub(in crate::session) struct TurnMark {
     pub(super) start: usize,
     fold: OnceLock<Option<Arc<Fold>>>,
     outline: OnceLock<Option<Arc<TurnOutline>>>,
+    changes: OnceLock<Arc<[HistoryWorkChange]>>,
 }
 
 impl TurnMark {
@@ -26,6 +27,7 @@ impl TurnMark {
             start,
             fold: OnceLock::new(),
             outline: OnceLock::new(),
+            changes: OnceLock::new(),
         })
     }
 }
@@ -114,6 +116,62 @@ fn collect_changes(
     }
 }
 
+fn change_results(entries: &[Arc<TranscriptEntry>]) -> HashMap<&str, (&str, &ToolDiff)> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let tool = entry.tool.as_ref()?;
+            let diff = tool.diff.as_ref()?;
+            Some((tool.tool_call_id.as_str(), (entry.id.as_str(), diff)))
+        })
+        .collect()
+}
+
+/// 仅索引首屏未包含的前缀；已封闭的整轮可复用，末轮和截断轮不缓存。
+pub(super) fn earlier_changes(frozen: &FrozenPageRefs, cursor: usize) -> Vec<HistoryWorkChange> {
+    let mut changes = Vec::new();
+    for (index, mark) in frozen.turns.iter().enumerate() {
+        if mark.start >= cursor {
+            break;
+        }
+        let next = frozen.turns.get(index + 1);
+        let end = next.map_or(cursor, |mark| mark.start.min(cursor));
+        let collect = || {
+            let entries = &frozen.transcript[mark.start..end];
+            let mut diffs = change_results(entries);
+            let mut records = Vec::new();
+            for entry in entries {
+                // 归档消息的调用 ID 常驻内存；没有改动的调用无需还原参数和正文。
+                if !entry.message.content.tool_call_ids().any(|id| {
+                    diffs.contains_key(id) || frozen.child_calls_by_parent.contains_key(id)
+                }) {
+                    continue;
+                }
+                entry.message.content.with_parts(|parts| {
+                    for part in parts {
+                        if let ContentPart::ToolCall(call) = part {
+                            collect_changes(
+                                frozen,
+                                call,
+                                entry.at_ms,
+                                diffs.remove(call.id.as_str()),
+                                &mut records,
+                            );
+                        }
+                    }
+                });
+            }
+            records
+        };
+        if next.is_some_and(|next| next.start <= cursor) {
+            changes.extend_from_slice(mark.changes.get_or_init(|| collect().into()));
+        } else {
+            changes.extend(collect());
+        }
+    }
+    changes
+}
+
 pub(super) fn before_reply(
     frozen: &FrozenPageRefs,
     end: usize,
@@ -188,20 +246,32 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
         page_starts: Vec::new(),
         changes: Vec::new(),
     };
-    let mut diffs: HashMap<_, _> = range
-        .iter()
-        .filter_map(|entry| {
-            let tool = entry.tool.as_ref()?;
-            let diff = tool.diff.as_ref()?;
-            Some((tool.tool_call_id.as_str(), (entry.id.as_str(), diff)))
-        })
-        .collect();
+    let mut diffs = change_results(range);
     let mut visible = false;
     let mut skipped_texts = 0;
     let mut reply_index = 0;
     let mut page_start = 0;
+    let mut legacy_reply = false;
     for (position, entry) in frozen.transcript[start..=end].iter().enumerate() {
         if entry.message.role != Role::Assistant {
+            // 旧记录没有结束原因，明确的唤醒才足以确认上一条正文已交付。
+            if legacy_reply
+                && (entry.goal_round.is_some()
+                    || entry.swarm_wake.is_some()
+                    || entry.agent.as_ref().is_some_and(|meta| {
+                        meta.delivery == moc_protocol::AgentMessageOutcome::Woken
+                    }))
+            {
+                return None;
+            }
+            // 未静音的疑似降智提醒必须常显在时间线上，不能被收入折叠工作段。
+            if entry
+                .degradation
+                .as_ref()
+                .is_some_and(|notice| !notice.dismissed)
+            {
+                return None;
+            }
             visible |= entry.compaction.is_some()
                 || entry.agent.is_some()
                 || entry.agent_result.is_some()
@@ -210,6 +280,20 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
             continue;
         }
         let is_reply = position == range.len();
+        // 摘要只有一个最终正文槽，不能吞掉同一条提问下先前的正式答复。
+        if !is_reply {
+            let text_only = entry.message.content.has_text()
+                && entry.message.content.tool_call_ids().next().is_none();
+            if text_only
+                && matches!(
+                    entry.finish_reason,
+                    Some(FinishReason::Stop | FinishReason::StopSequence)
+                )
+            {
+                return None;
+            }
+            legacy_reply = text_only && entry.finish_reason.is_none();
+        }
         // 在下一次模型响应之前分页，单次并行调用对应的结果不会落到另一页。
         if !is_reply && position - page_start >= 24 {
             summary.page_starts.push(position.try_into().ok()?);
@@ -313,9 +397,7 @@ fn extract_user_prompt(entry: &TranscriptEntry) -> String {
                             && let Some(att) = moc_shared::attach::parse_attachment(text)
                             && let Some(label) = att.reference.or_else(|| {
                                 att.path.map(|path| {
-                                    path.rsplit('/')
-                                        .find(|seg| !seg.is_empty())
-                                        .unwrap_or(path)
+                                    path.rsplit('/').find(|seg| !seg.is_empty()).unwrap_or(path)
                                 })
                             })
                         {
@@ -385,10 +467,7 @@ fn compact_preview(raw: &str, max_chars: usize, strip_md: bool) -> String {
     }
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("```")
-            || trimmed.starts_with("~~~")
-        {
+        if trimmed.is_empty() || trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             continue;
         }
         let cleaned = strip_line_prefix(trimmed);

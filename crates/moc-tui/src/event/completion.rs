@@ -257,7 +257,7 @@ pub(super) fn accept_completion(
             at_start,
             preceded_by_newline,
         );
-        // 方案 A：无参只读/弹窗/配置类命令就地执行并保留原草稿与光标。
+        // 无参只读/弹窗/配置类命令就地执行并保留原草稿与光标。
         let is_instant = app
             .commands
             .builtin(&chosen.value)

@@ -173,9 +173,21 @@ pathlib.Path(args[args.index("-o") + 1]).write_bytes(data)
                     self.assertNotEqual(damaged.returncode, 0)
                     self.assertEqual((destination / "moc").read_bytes(), before)
                     self.assertEqual(list(destination.glob(".moc-install.*")), [])
+                    abandoned = destination / ".moc-install.1234abcd"
+                    live = destination / f".moc-install.{os.getpid()}.1234abcd"
+                    recent = destination / ".moc-install.abc12345"
+                    for folder in (abandoned, live, recent):
+                        folder.mkdir()
+                        (folder / "moc").write_bytes(b"partial")
+                    for folder in (abandoned, live):
+                        os.utime(folder, (1, 1))
+                    (destination / ".moc-install.12345678").symlink_to(live, target_is_directory=True)
                     updated = subprocess.run(command, env=env, capture_output=True, text=True)
                     self.assertEqual(updated.returncode, 0, updated.stderr)
                     self.assertIn("已调用更新", updated.stdout)
+                    self.assertFalse(abandoned.exists())
+                    self.assertTrue((live / "moc").is_file())
+                    self.assertTrue((recent / "moc").is_file())
 
 
     def test_installer_channel_arguments_are_mutually_exclusive(self):

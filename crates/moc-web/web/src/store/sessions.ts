@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import { notifyStatusTransition } from "@/lib/session-notify";
+import { swarmAlertKeyOf } from "@/lib/session-status";
 import { rpc } from "@/protocol/client";
 import type {
   GrillIntensity,
@@ -14,10 +15,20 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { pruneComposerDrafts } from "./composer-persist";
-import { applyStoredOrder, useSessionMeta } from "./session-meta";
+import { useConnection } from "./connection";
+import { usePrefs } from "./prefs";
+import { applyStoredOrder, useSessionMeta, waitForSessionMeta, workspaceKey } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
-/** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
+/** 本地草稿会话的 Worktree 意图：首条消息发送时才向 core 实际创建工作树。 */
+export type DraftWorktreeConfig = {
+  baseBranch: string;
+  remote: boolean;
+  branch?: string;
+  carryDirty: boolean;
+};
+
+/** 首次发送前的本地会话参数。 */
 export type DraftSession = {
   cwd: string;
   model?: string;
@@ -26,9 +37,10 @@ export type DraftSession = {
   plan: boolean;
   grill?: GrillIntensity;
   fast: boolean;
-  permission: SessionPermission;
-  /** 本草稿是否已被用户显式切过权限；未切过时随 web.toml 读回同步更新。 */
-  permissionTouched?: boolean;
+  /** 选择「在新工作树中打开」时的目标基线与分支参数。 */
+  worktree?: DraftWorktreeConfig;
+  /** 仅记录本草稿在当前目录的明确选择；未选择时使用该目录的 sandbox.default_mode。 */
+  permission?: SessionPermission;
 };
 
 export type Workspace = {
@@ -106,6 +118,25 @@ function findSession(
   return state.extra[id] ?? state.list.find((session) => session.id === id);
 }
 
+/** 各一次性提醒维度离开提醒态时清理旧消隐记录，确保后续新提醒能够重新显现。 */
+function syncDismissedAlerts(
+  sessionId: string,
+  summary: SessionStatusSummary | undefined,
+  fallbackPendingPlans: number,
+): void {
+  const clearOutcome = !summary?.last_outcome;
+  const clearSwarm = !swarmAlertKeyOf(summary?.swarm);
+  const effectivePlans = summary?.pending_plans ?? fallbackPendingPlans;
+  const clearPlan = effectivePlans <= 0 && summary?.waiting_kind !== "plan";
+  if (clearOutcome || clearSwarm || clearPlan) {
+    useSessionMeta.getState().clearDismissedAlerts(sessionId, {
+      outcome: clearOutcome,
+      swarm: clearSwarm,
+      plan: clearPlan,
+    });
+  }
+}
+
 function recordWorkFinished(
   session: SessionInfo | undefined,
   previous: SessionStatusSummary | undefined,
@@ -126,7 +157,7 @@ function recordWorkFinished(
 
   // 全局摘要也覆盖已离开或从未打开的顶层会话。
   const meta = useSessionMeta.getState();
-  meta.bumpSession(session.cwd, session.id);
+  meta.bumpSession(workspaceKey(session), session.id);
   if (!isViewingSession(session.id)) meta.markUnread(session.id);
 }
 
@@ -139,7 +170,10 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   refresh: async () => {
     const seq = ++refreshSeq;
     const epoch = statusEpoch;
-    const result = await rpc.call<SessionListResult>("session/list", {});
+    const [result] = await Promise.all([
+      rpc.call<SessionListResult>("session/list", {}),
+      waitForSessionMeta(),
+    ]);
     if (seq !== refreshSeq || epoch !== statusEpoch) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
@@ -149,9 +183,20 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
+    const defaultWorkspace = useConnection.getState().config?.default_workspace;
+    const prefs = usePrefs.getState();
+    const keepWorkspaces = prefs.loaded
+      ? [...(prefs.workspaces ?? []), ...(defaultWorkspace ? [defaultWorkspace] : [])]
+      : undefined;
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
-    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
+    meta.prune(
+      new Map(sessions.map((session) => [session.id, workspaceKey(session)])),
+      keepWorkspaces,
+    );
     meta.trackSessions(sessions);
+    for (const session of sessions) {
+      syncDismissedAlerts(session.id, statuses[session.id], session.pending_plans ?? 0);
+    }
     pruneComposerDrafts(new Set(sessions.map((session) => session.id)));
     set({ list: result.sessions, extra, statuses });
     // 重连时，列表响应也能补上已经观察到开始的工作终态。
@@ -187,10 +232,8 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     });
     const listed = list.find((session) => session.id === summary.session_id);
     const known = listed ?? extra[summary.session_id];
-    // 旁路活动可能保留原终态，不应因此重新提醒已经看过的失败。
-    if (summary.state === "running" && !summary.last_outcome) {
-      useSessionMeta.getState().clearDismissedOutcome(summary.session_id);
-    }
+    // 旁路活动可能保留原终态；仅当各维度确实离开提醒态时清理对应已读记录。
+    syncDismissedAlerts(summary.session_id, summary, known?.pending_plans ?? 0);
     recordWorkFinished(known, existing, summary, epochChanged);
     notifyStatusTransition(known, existing, summary, epochChanged);
     if (listed) {
@@ -219,7 +262,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     if (info.parent_session_id) return;
     const { list, extra } = get();
     const existing = findSession({ list, extra }, info.id);
-    if (existing?.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (!existing || workspaceKey(existing) !== workspaceKey(info)) {
+      useSessionMeta.getState().trackSessions([info]);
+    }
     if (existing && !extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
@@ -230,7 +275,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   bumpSession: (id) => {
     const session = findSession(get(), id);
     if (session && !session.parent_session_id) {
-      useSessionMeta.getState().bumpSession(session.cwd, id);
+      useSessionMeta.getState().bumpSession(workspaceKey(session), id);
     }
   },
 
@@ -239,7 +284,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const { list, extra } = get();
     const existing = findSession({ list, extra }, info.id);
     if (!existing) return;
-    if (existing.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (workspaceKey(existing) !== workspaceKey(info)) {
+      useSessionMeta.getState().trackSessions([info]);
+    }
     if (!extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
@@ -259,6 +306,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   },
 
   patchPendingPlans: (id, pendingPlans) => {
+    if (pendingPlans <= 0) {
+      useSessionMeta.getState().clearDismissedAlerts(id, { plan: true });
+    }
     const { list, extra } = get();
     if (list.some((session) => session.id === id)) {
       set({
@@ -326,10 +376,8 @@ export function pinTodoSessions(
 }
 
 /**
- * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
- * 搜索时只保留标题或路径命中的会话。会话和工作区按侧栏记录的顺序排列；
- * 手动标记为 Todo 的会话始终置顶于组内顶部，其余会话保持正常排序；
- * 会话活动仅调整组内顺序，工作区保持原位，新工作区追加到末尾。
+ * 按所属主仓库 / 工作目录分组（受管工作树会话归并到主仓库 `worktree.repo_root` 下）。
+ * 手动添加的目录即使还没有会话也列出；搜索时保留标题、路径或工作树分支命中的会话。
  */
 export function groupWorkspaces(
   sessions: SessionInfo[],
@@ -354,14 +402,17 @@ export function groupWorkspaces(
   for (const cwd of extraDirs) if (cwd) ensure(cwd);
   for (const session of sessions) {
     if (session.parent_session_id) continue;
+    const key = workspaceKey(session);
     if (
       needle &&
       !session.title.toLowerCase().includes(needle) &&
-      !session.cwd.toLowerCase().includes(needle)
+      !session.cwd.toLowerCase().includes(needle) &&
+      !key.toLowerCase().includes(needle) &&
+      !(session.worktree?.branch?.toLowerCase().includes(needle) ?? false)
     ) {
       continue;
     }
-    const group = ensure(session.cwd);
+    const group = ensure(key);
     group.sessions.push(session);
   }
 
@@ -385,3 +436,5 @@ export function groupWorkspaces(
 export function workspaceName(cwd: string): string {
   return cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd;
 }
+
+export { workspaceKey };

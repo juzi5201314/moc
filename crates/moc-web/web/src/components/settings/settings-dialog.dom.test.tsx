@@ -6,6 +6,7 @@ import { createView } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { browseInputHistory, recordInputHistory } from "@/store/input-history";
 import { usePrefs } from "@/store/prefs";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -83,6 +84,21 @@ it("首次打开等待分包后聚焦搜索，关闭后焦点回到入口", asyn
   } finally {
     entry.remove();
   }
+});
+
+it("输入历史默认按工作区，允许切换范围和确认清空本浏览器记录", () => {
+  const view = openDialog();
+  const group = within(view.getByRole("group", { name: "Input history" }));
+  expect(group.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(group.getByRole("button", { name: "Global" }));
+  expect(usePrefs.getState().historyScope).toBe("global");
+  recordInputHistory("global", "/repo", "已提交");
+  fireEvent.click(group.getByRole("button", { name: "Off" }));
+  expect(usePrefs.getState().historyScope).toBe("off");
+  fireEvent.click(view.getByRole("button", { name: "Clear" }));
+  expect(view.getByText(/清除本浏览器所有工作区/)).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Confirm" }));
+  expect(browseInputHistory("test", "global", "/repo", "up", 0)).toBeUndefined();
 });
 
 it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧栏布局", () => {
@@ -265,6 +281,7 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
               timeout_secs: 120,
               context_window: 400000,
               reasoning: true,
+              websocket: false,
               thinking_levels: ["low", "high"],
             },
           },
@@ -325,6 +342,14 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
       },
       {
         tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "websocket"],
+        label: "WebSocket",
+        description: "Codex Responses WebSocket v2",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+      {
+        tab: "providers",
         path: ["providers", "acme", "models", "gpt-5", "pricing"],
         label: "pricing",
         description: "Pricing",
@@ -343,9 +368,28 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
           "reasoning",
           "summary",
         ],
-        label: "summary",
+        label: "reasoning.summary",
         description: "Reasoning summary",
-        kind: { type: "text" },
+        kind: {
+          type: "choice",
+          options: ["auto", "concise", "detailed"].map((value) => ({ value, label: value })),
+        },
+        advanced: true,
+      },
+      {
+        tab: "providers",
+        path: [
+          "providers",
+          "acme",
+          "models",
+          "gpt-5",
+          "compat",
+          "extra_body",
+          "parallel_tool_calls",
+        ],
+        label: "parallel_tool_calls",
+        description: "Parallel tool calls",
+        kind: { type: "optional_bool" },
         advanced: true,
       },
     ],
@@ -357,6 +401,15 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "gpt-5" } });
   fireEvent.click(view.getByRole("button", { name: /acme \/ gpt-5/ }));
   expect(await view.findByRole("heading", { name: "gpt-5" })).toBeTruthy();
+  const websocket = view.getByRole("switch", { name: "WebSocket" });
+  expect(websocket.getAttribute("aria-checked")).toBe("false");
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    fireEvent.click(websocket);
+    expect(save).toHaveBeenCalledWith(["providers", "acme", "models", "gpt-5", "websocket"], true);
+  } finally {
+    save.mockRestore();
+  }
   // 定价结构化 4 格输入存在，不再是 JSON 文本框
   expect(view.getByLabelText("pricing input")).toBeTruthy();
   // 思考等级芯片可见（已选展示为芯片，未选内置等级可点击添加）
@@ -371,14 +424,54 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   expect(view.getByLabelText("Max Concurrency").getAttribute("placeholder")).toBe("0");
   expect(view.getByLabelText("Request Timeout (s)").getAttribute("placeholder")).toBe("120");
 
-  // 切到 Params 子页：未配置参数默认折叠，点击 Add parameter 后可在列表中找到
+  // 常用参数直接显示，其他未配置的参数仍按需添加。
   fireEvent.click(view.getByRole("button", { name: "Params & Headers" }));
-  expect(view.queryByText("Reasoning summary")).toBeNull();
-  expect(view.getByRole("button", { name: /Add parameter/ })).toBeTruthy();
+  expect(view.getByText("Reasoning summary")).toBeTruthy();
+  expect(view.getByRole("button", { name: "auto", pressed: true })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Default" })).toBeNull();
+  expect(view.queryByText("Parallel tool calls")).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Add parameter" }));
+  fireEvent.click(screen.getByRole("button", { name: /parallel_tool_calls/ }));
+  expect(view.getByRole("group", { name: "parallel_tool_calls" })).toBeTruthy();
 
   // 切到通配默认规则视图可见已有规则
   fireEvent.click(view.getByRole("button", { name: /Defaults/ }));
   expect(view.getByText("gpt-*")).toBeTruthy();
+});
+
+it("off 可作为默认思考等级，也可以从候选中移除", async () => {
+  const path = ["providers", "acme", "models", "chat", "thinking_levels"];
+  const editor = (explicit?: string[]) => (
+    <ThinkingLevelsEditor
+      path={path}
+      responses={false}
+      explicit={explicit}
+      fallback={undefined}
+      onError={() => undefined}
+    />
+  );
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    const view = render(editor());
+    const off = () => view.getByRole("button", { name: "off" });
+    expect(off().getAttribute("aria-pressed")).toBe("true");
+    expect(view.getByRole("combobox").textContent).toBe("low");
+    view.rerender(editor(["high", "off"]));
+    fireEvent.keyDown(view.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "off" }));
+    expect(save).toHaveBeenLastCalledWith(path, ["off", "high"]);
+    view.rerender(editor(["off", "high"]));
+    fireEvent.click(off());
+    expect(save).toHaveBeenLastCalledWith(path, ["high"]);
+    view.rerender(editor(["high"]));
+    expect(off().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(off());
+    expect(save).toHaveBeenLastCalledWith(path, ["high", "off"]);
+  } finally {
+    save.mockRestore();
+    restore();
+  }
 });
 
 it("所有 Responses 模型均可手动添加和取消 persistent，默认不选", () => {
@@ -626,6 +719,55 @@ it("通配默认规则支持在列表与详情中重命名并保留原配置，�
   }
 });
 
+it("从项目设置进入 Network 只写全局，非法代理地址不会发出保存请求", async () => {
+  const path = ["network", "mcp"];
+  const global: SettingsDocument = {
+    ...doc,
+    inherited: { network: { mcp: "inherit" } },
+    fields: [
+      {
+        tab: "Network",
+        path,
+        label: "MCP",
+        description: "MCP 服务代理",
+        advanced: false,
+        kind: {
+          type: "choice",
+          options: [
+            { value: "inherit", label: "跟随全局" },
+            { value: "system", label: "系统代理" },
+            { value: "direct", label: "直连" },
+          ],
+        },
+      },
+    ],
+  };
+  useSettings.setState({ scope: "project", docs: { global, project: doc } });
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    const view = openDialog();
+    fireEvent.click(view.getByRole("button", { name: "Network" }));
+    const trigger = view.getByRole("combobox", { name: "MCP" });
+    expect(trigger.textContent).toContain("跟随全局");
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "固定代理…" }));
+    const input = view.getByLabelText("MCP 代理 URL");
+    fireEvent.change(input, { target: { value: "http://user:password@proxy.test:8080" } });
+    fireEvent.blur(input);
+    expect(save).not.toHaveBeenCalled();
+    expect(view.getByText(/请输入不含凭据/)).toBeTruthy();
+    const url = "socks5h://127.0.0.1:1080";
+    fireEvent.change(input, { target: { value: url } });
+    fireEvent.blur(input);
+    expect(save).toHaveBeenCalledWith(path, url, "global");
+    expect(useSettings.getState().scope).toBe("project");
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
 it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，并在选择后当场检测可用性", async () => {
   const shellDoc: SettingsDocument = {
     ...doc,
@@ -814,6 +956,50 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   }
 });
 
+it("Roles 在标题模型下方显示主模型回退开关并保存布尔值", () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const path = ["models", "roles", "title_fallback_to_main"];
+  const defaults = { models: { roles: { title: "inherit", title_fallback_to_main: false } } };
+  const global: SettingsDocument = {
+    ...doc,
+    defaults,
+    inherited: defaults,
+    effective: defaults,
+    fields: [
+      {
+        tab: "Models",
+        path: ["models", "roles", "title"],
+        label: "Session Title",
+        description: "",
+        kind: { type: "text" },
+        advanced: false,
+      },
+      {
+        tab: "Models",
+        path,
+        label: "Title Fallback",
+        description: "",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { global }, scope: "global" });
+  useUi.setState({ settings: { open: true, section: "roles" } });
+  try {
+    const view = openDialog();
+    const picker = view.getByRole("button", { name: "Session Title" });
+    const toggle = view.getByRole("switch", { name: "Title Fallback" });
+    expect(picker.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(save).toHaveBeenCalledWith(path, true);
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
 it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
   const restore = stubModelPicker();
   const browserDoc: SettingsDocument = {

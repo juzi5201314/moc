@@ -291,18 +291,11 @@ struct Runner {
 fn runner() -> Option<&'static Runner> {
     static RUNNER: LazyLock<Option<Runner>> = LazyLock::new(|| {
         // 探测与执行绑定宿主 PATH 中同一个绝对路径，不再由工具 env.PATH 选启动器。
-        let program =
-            crate::shell::find_in_path("systemd-run", std::env::var_os("PATH").as_deref())?
-                .canonicalize()
-                .ok()?;
-        let version = std::process::Command::new(&program)
-            .arg("--version")
-            .output()
-            .ok()?;
-        if !version.status.success() {
-            return None;
-        }
-        let version = std::str::from_utf8(&version.stdout)
+        let program = crate::sandbox::linux::host_program("systemd-run")?;
+        let mut command = crate::shell::ChildKind::Shell.command(&program);
+        command.arg("--version");
+        let version = crate::sandbox::linux::probe_program(command).ok()?;
+        let version = std::str::from_utf8(&version)
             .ok()?
             .split_whitespace()
             .nth(1)?
@@ -320,9 +313,7 @@ fn runner() -> Option<&'static Runner> {
 
 #[cfg(target_os = "linux")]
 fn probe(runner: &Runner) -> bool {
-    use std::process::Stdio;
-
-    let mut command = std::process::Command::new(&runner.program);
+    let mut command = crate::shell::ChildKind::Shell.command(&runner.program);
     command.args([
         "--user",
         "--scope",
@@ -336,13 +327,8 @@ fn probe(runner: &Runner) -> bool {
     if runner.expand_environment_option {
         command.arg("--expand-environment=no");
     }
-    command
-        .args(["--", "/bin/true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    command.args(["--", "/bin/true"]);
+    crate::sandbox::linux::probe_program(command).is_ok()
 }
 
 #[cfg(target_os = "linux")]

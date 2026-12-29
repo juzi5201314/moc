@@ -1604,7 +1604,16 @@ async fn require_approval_false_starts_running_and_launches_on_add_immediately()
     );
     let h = Harness::for_frontend("webui", &upstream.uri(), &extra).await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
-    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    // 用户在原话中明确指定 model://other/alt:off，require_approval=false 下应直接以该模型启动。
+    h.client
+        .call::<SwarmStart>(SwarmStartParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "Ship the fix using model://other/alt:off".into(),
+            }],
+        })
+        .await
+        .unwrap();
 
     let live = wait_for(&h, &id, |b| {
         b.summary.phase == SwarmPhase::Running
@@ -1616,5 +1625,269 @@ async fn require_approval_false_starts_running_and_launches_on_add_immediately()
     assert_eq!(live.summary.phase, SwarmPhase::Running);
     assert_eq!(live.members[1].model, "other/alt:off");
     assert_eq!(live.members[1].source, "member");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn unauthorized_model_on_add_parks_for_confirmation_until_user_decides() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream, move |body| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => call(
+                "add-unauth",
+                "swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker",
+                    "kind": "execute",
+                    "group": "g",
+                    "model": "other/alt:off",
+                    "summary": "Unauthorized alt model",
+                    "task": "Report done to coordinator",
+                }),
+            ),
+            1 => text_response("waiting for model confirmation"),
+            2 => {
+                // 用户拒绝提案后应以配置推导模型 gpt-test 启动，绝不用未经授权的 alt 模型。
+                assert_eq!(body["model"], "gpt-test");
+                call(
+                    "done",
+                    "post_message",
+                    json!({"text": "@coordinator [done] finished on default"}),
+                )
+            }
+            _ => call("wait", "swarm_wait", json!({})),
+        }
+    })
+    .await;
+
+    let extra = format!(
+        "[providers.other]\napi='openai_chat'\nbase_url='{}/v1'\n\
+         [providers.other.models.alt]\n\
+         [swarm]\nrequire_approval=false\n",
+        upstream.uri()
+    );
+    let h = Harness::for_frontend("webui", &upstream.uri(), &extra).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+
+    let parked = board(&h, &id).await;
+    assert_eq!(parked.members.len(), 2);
+    assert_eq!(parked.members[1].session_id, None, "未确认前不得创建并启动子会话");
+    assert_eq!(parked.members[1].model, "test/gpt-test:off");
+    assert_eq!(
+        parked.members[1].proposed_model.as_deref(),
+        Some("other/alt:off")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "未确认前不得发起工蜂上游请求");
+
+    // 用户点击拒绝：清除 proposed_model 并按配置默认模型立即启动工蜂。
+    h.client
+        .call::<SwarmControl>(control(
+            &parked,
+            SwarmAction::DecideModel {
+                name: "worker".into(),
+                accept: false,
+            },
+        ))
+        .await
+        .unwrap();
+    let done = wait_for(&h, &id, |b| {
+        b.members[1].session_id.is_some()
+            && b.members[1].done
+            && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(done.members[1].model, "test/gpt-test:off");
+    assert_eq!(done.members[1].proposed_model, None);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn swarm_worker_auto_recovers_buffering_capacity_error_without_waking_coordinator() {
+    let upstream = MockServer::start().await;
+    let lead_calls = Arc::new(AtomicUsize::new(0));
+    let worker_calls = Arc::new(AtomicUsize::new(0));
+    let lc = lead_calls.clone();
+    let wc = worker_calls.clone();
+    mount_router(&upstream, move |body| {
+        match body["model"].as_str().unwrap() {
+            "gpt-test" => match lc.fetch_add(1, Ordering::SeqCst) {
+                0 => call(
+                    "add-worker",
+                    "swarm",
+                    json!({
+                        "action": "add",
+                        "name": "worker",
+                        "kind": "execute",
+                        "group": "g",
+                        "summary": "Run worker",
+                        "task": "Finish task",
+                    }),
+                ),
+                1 => text_response("started"),
+                // 收到工蜂 [done] 后收尾。
+                _ => text_response("all done"),
+            },
+            "worker-model" => {
+                // 前 2 次（耗尽单轮 max_attempts=2）返回网关误包成 model_not_found 的缓冲容量枯竭错误，
+                // 触发 AgentSupervisor 后台静默自动恢复；第 3 次（监督器探针唤醒）发帖完工，第 4 次停轮。
+                match wc.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => ResponseTemplate::new(400).set_body_json(json!({
+                        "error": {
+                            "code": "model_not_found",
+                            "message": "Request body buffering capacity is exhausted; retry later",
+                            "type": "invalid_request_error"
+                        }
+                    })),
+                    2 => call(
+                        "finish",
+                        "post_message",
+                        json!({"text": "@coordinator [done] recovered automatically"}),
+                    ),
+                    _ => call("park", "swarm_wait", json!({})),
+                }
+            }
+            other => panic!("unexpected model {other}"),
+        }
+    })
+    .await;
+
+    let extra = format!(
+        "[providers.workerp]\napi='openai_chat'\nbase_url='{}/v1'\n\
+         retry={{max_attempts=2, initial_backoff_secs=0.01, max_backoff_secs=0.05, jitter=false}}\n\
+         [providers.workerp.models.worker-model]\n\
+         [agents]\nauto_resume_window_secs=30\n\
+         [swarm]\nrequire_approval=false\n\
+         [swarm.models]\nexecute='workerp/worker-model:off'\n",
+        upstream.uri()
+    );
+    let h = Harness::for_frontend("webui", &upstream.uri(), &extra).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+
+    let done = wait_for(&h, &id, |b| {
+        b.members.len() == 2
+            && b.members[1].done
+            && b.members[1].status == SwarmStatus::Waiting
+            && !b.members[1].suspended
+            && b.summary.pulse.working == 0
+    })
+    .await;
+    assert_eq!(done.summary.pulse.interrupted, 0);
+    assert!(
+        done.recent
+            .iter()
+            .any(|ev| ev.text.contains("recovered automatically")),
+        "工蜂应通过 AgentSupervisor 后台自动恢复并完成发帖: {:?}",
+        done.recent
+    );
+    assert_eq!(
+        worker_calls.load(Ordering::SeqCst),
+        4,
+        "2 次缓冲容量枯竭 + 1 次监督器探针唤醒发帖 + 1 次工具后收尾"
+    );
+    // 协调者仅在开群（2 次调用）与收到 [done] 后唤醒一次（第 3 次），自动恢复期间零额外唤醒。
+    assert_eq!(
+        lead_calls.load(Ordering::SeqCst),
+        3,
+        "瞬态故障自动恢复期间绝不应唤醒协调者"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn swarm_permanent_failure_notifies_coordinator_once_per_model_and_blocks_switch() {
+    let upstream = MockServer::start().await;
+    let lead_calls = Arc::new(AtomicUsize::new(0));
+    let wake_messages = Arc::new(Mutex::new(Vec::<String>::new()));
+    let lc = lead_calls.clone();
+    let wm = wake_messages.clone();
+    mount_router(&upstream, move |body| {
+        match body["model"].as_str().unwrap() {
+            "gpt-test" => {
+                let n = lc.fetch_add(1, Ordering::SeqCst);
+                if n >= 2 {
+                    if let Some(last) = body["messages"]
+                        .as_array()
+                        .and_then(|arr| arr.last())
+                        .and_then(|m| m["content"].as_str())
+                    {
+                        wm.lock().push(last.to_owned());
+                    }
+                }
+                match n {
+                    0 => call(
+                        "add-two",
+                        "swarm",
+                        json!({
+                            "action": "add",
+                            "name": "broken",
+                            "kind": "execute",
+                            "group": "g",
+                            "tasks": ["part 1", "part 2"],
+                            "summaries": ["Part 1", "Part 2"],
+                        }),
+                    ),
+                    1 => text_response("launched two workers"),
+                    // 收到一次性故障通知后，即便模型试图擅自切模也会被拦进 proposed_model。
+                    2 => call(
+                        "try-switch",
+                        "swarm",
+                        json!({
+                            "action": "model",
+                            "name": "broken-1",
+                            "model": "test/gpt-test:off",
+                        }),
+                    ),
+                    _ => text_response("reported unhealthy model to user and parked"),
+                }
+            }
+            "dead-model" => ResponseTemplate::new(404).set_body_json(json!({
+                "error": {
+                    "code": "model_not_found",
+                    "message": "The model `dead-model` does not exist",
+                    "type": "invalid_request_error"
+                }
+            })),
+            other => panic!("unexpected model {other}"),
+        }
+    })
+    .await;
+
+    let extra = format!(
+        "[providers.badp]\napi='openai_chat'\nbase_url='{}/v1'\n\
+         retry={{max_attempts=1}}\n\
+         [providers.badp.models.dead-model]\n\
+         [swarm]\nrequire_approval=false\n\
+         [swarm.models]\nexecute='badp/dead-model:off'\n",
+        upstream.uri()
+    );
+    let h = Harness::for_frontend("webui", &upstream.uri(), &extra).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+
+    let failed = wait_for(&h, &id, |b| {
+        b.members.len() == 3
+            && b.summary.pulse.interrupted == 2
+            && b.summary.pulse.working == 0
+            && b.summary.pulse.queued == 0
+            && b.members[1].proposed_model.as_deref() == Some("test/gpt-test:off")
+    })
+    .await;
+    // 两个同模型工蜂失败，协调者只被唤醒一次（开群 2 次 + 单次故障汇报轮 2 次 = 4 次）。
+    assert_eq!(lead_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(failed.members[1].next_model, None, "擅自换模绝不能直接生效");
+    assert_eq!(
+        failed.members[1].proposed_model.as_deref(),
+        Some("test/gpt-test:off")
+    );
+    let wakes = wake_messages.lock().clone();
+    assert!(
+        wakes.iter().any(|msg| msg.contains("do NOT call swarm(action=\"resume\") or swarm(action=\"model\")")),
+        "故障通知应明确禁止自主重试与换模: {wakes:?}"
+    );
     h.close().await;
 }

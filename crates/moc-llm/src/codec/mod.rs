@@ -257,9 +257,19 @@ pub(crate) fn decode_error(
     headers: &HeaderMap,
     body: &[u8],
 ) -> ApiError {
+    decode_protocol_error(cfg.protocol, status, headers, body)
+}
+
+/// WebSocket 错误帧携带的状态码和响应头与 HTTP 使用同一套错误分类及退避逻辑。
+pub(crate) fn decode_protocol_error(
+    protocol: Protocol,
+    status: u16,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> ApiError {
     let raw = String::from_utf8_lossy(body).into_owned().into_boxed_str();
     let kind = ApiErrorKind::from_status(status);
-    let parsed = match cfg.protocol {
+    let parsed = match protocol {
         Protocol::AnthropicMessages => anthropic::parse_error_body(body).map(|fields| {
             let refined = kind.refine(fields.code.as_deref(), &fields.message);
             (fields, refined)

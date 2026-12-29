@@ -14,6 +14,14 @@ use crate::transport::{CdpTransport, CdpTransportTasks};
 
 /// 默认单条 CDP 命令超时。
 const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(30);
+/// 每个事件至少占一格；按原始帧大小向上取整，所有可靠订阅共享 64 MiB 预算。
+const EVENT_SLOT_BYTES: usize = 64 * 1024;
+const EVENT_SLOTS: usize = crate::transport::MAX_CDP_FRAME_BYTES / EVENT_SLOT_BYTES;
+
+struct QueuedEvent {
+    event: Arc<CdpEvent>,
+    _budget: tokio::sync::OwnedSemaphorePermit,
+}
 
 /// 来自浏览器的 CDP 事件（含扁平化 `sessionId` 路由标识）。
 #[derive(Debug, Clone)]
@@ -25,26 +33,37 @@ pub struct CdpEvent {
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>;
 
+/// 调用方取消 future 时也要撤销应答槽位，不能依赖浏览器最终回复。
+struct PendingCall<'a> {
+    map: &'a PendingMap,
+    id: u64,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        self.map.lock().remove(&self.id);
+    }
+}
+
 struct ReliableSub {
     id: u64,
-    tx: mpsc::UnboundedSender<Arc<CdpEvent>>,
+    tx: mpsc::Sender<Arc<QueuedEvent>>,
     /// 跳过高带宽 `Page.screencastFrame` 事件，避免不消费视频流的路由任务被反复唤醒。
     skip_screencast: bool,
 }
 
 type ReliableSubList = Mutex<Vec<ReliableSub>>;
 
-/// 可靠无界 CDP 事件订阅：面向 `Fetch.requestPaused`、`Target.attachedToTarget` 等
-/// 关键控制事件，永不因广播队列溢出（Lagged）丢失；Drop 时自动反注册。
+/// 可靠订阅不会因 Lagged 丢失控制事件。消费者积压时，背压沿传输层传到浏览器。
 pub struct ReliableEventSubscription {
     id: u64,
-    rx: mpsc::UnboundedReceiver<Arc<CdpEvent>>,
+    rx: mpsc::Receiver<Arc<QueuedEvent>>,
     subs: Weak<ReliableSubList>,
 }
 
 impl ReliableEventSubscription {
     pub async fn recv(&mut self) -> Option<Arc<CdpEvent>> {
-        self.rx.recv().await
+        self.rx.recv().await.map(|queued| Arc::clone(&queued.event))
     }
 }
 
@@ -66,7 +85,7 @@ struct CdpClientInner {
     next_id: AtomicU64,
     next_sub_id: AtomicU64,
     alive: AtomicBool,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
     pending: Arc<PendingMap>,
     events: broadcast::Sender<Arc<CdpEvent>>,
     reliable_subs: Arc<ReliableSubList>,
@@ -110,9 +129,14 @@ impl CdpClient {
         let reader_reliable = Arc::clone(&reliable_subs);
 
         let reader_task = tokio::spawn(async move {
+            let budget = Arc::new(tokio::sync::Semaphore::new(EVENT_SLOTS));
             while let Some(frame) = rx.recv().await {
                 match frame {
                     Ok(raw) => {
+                        if raw.len() > crate::transport::MAX_CDP_FRAME_BYTES {
+                            tracing::warn!("CDP 帧超过容量上限，关闭连接");
+                            break;
+                        }
                         let Ok(mut msg) = serde_json::from_str::<Value>(&raw) else {
                             tracing::debug!("忽略非法 CDP JSON 帧");
                             continue;
@@ -150,15 +174,32 @@ impl CdpClient {
                                 method,
                                 params,
                             });
-                            // 先投递给可靠无界订阅者，保证控制类事件永不因队列溢出丢失；
-                            // 共享 Arc 避免对大体积视频帧重复深拷贝 Value，并跳过不关心视频流的订阅者。
+                            // 所有订阅取走同一个事件后才退还额度。等额度时不能持有订阅锁，
+                            // 否则慢订阅即使被释放也无法唤醒投递者。
+                            let slots = raw.len().div_ceil(EVENT_SLOT_BYTES);
+                            debug_assert!((1..=EVENT_SLOTS).contains(&slots));
+                            let Ok(Ok(permit)) = tokio::time::timeout(
+                                DEFAULT_CDP_TIMEOUT,
+                                Arc::clone(&budget).acquire_many_owned(slots as u32),
+                            )
+                            .await
+                            else {
+                                tracing::warn!("CDP 事件消费停滞，关闭连接以释放挂起请求");
+                                break;
+                            };
+                            let queued = Arc::new(QueuedEvent {
+                                event: Arc::clone(&event),
+                                _budget: permit,
+                            });
                             {
                                 let mut subs = reader_reliable.lock();
                                 subs.retain(|sub| {
                                     if is_screencast && sub.skip_screencast {
                                         !sub.tx.is_closed()
                                     } else {
-                                        sub.tx.send(Arc::clone(&event)).is_ok()
+                                        // 每个排队事件至少持有一格，取得新额度后队列必有空位。
+                                        debug_assert!(sub.tx.capacity() > 0 || sub.tx.is_closed());
+                                        sub.tx.try_send(Arc::clone(&queued)).is_ok()
                                     }
                                 });
                             }
@@ -201,7 +242,7 @@ impl CdpClient {
         self.inner.events.subscribe()
     }
 
-    /// 建立可靠无界 CDP 事件订阅（永不 Lag 丢事件；包含 `Page.screencastFrame`）。
+    /// 建立可靠 CDP 事件订阅（包含 `Page.screencastFrame`）。
     pub fn subscribe_reliable(&self) -> ReliableEventSubscription {
         self.subscribe_reliable_inner(false)
     }
@@ -213,7 +254,7 @@ impl CdpClient {
 
     fn subscribe_reliable_inner(&self, skip_screencast: bool) -> ReliableEventSubscription {
         let id = self.inner.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(EVENT_SLOTS);
         {
             // 持锁期间再检查 alive，避免与连接关闭清空 reliable_subs 竞态导致泄漏未关闭通道。
             let mut subs = self.inner.reliable_subs.lock();
@@ -293,6 +334,16 @@ impl CdpClient {
         let encoded = serde_json::to_string(&payload)
             .map_err(|err| BrowserError::Transport(err.to_string()))?;
 
+        if encoded.len() > crate::transport::MAX_CDP_FRAME_BYTES {
+            return Err(BrowserError::InvalidArgument(
+                "CDP command exceeds frame size limit".into(),
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        let slot = tokio::time::timeout_at(deadline, self.inner.tx.reserve())
+            .await
+            .map_err(|_| BrowserError::Timeout(format!("CDP `{method}` send timed out")))?
+            .map_err(|_| BrowserError::Transport("CDP outbound channel closed".into()))?;
         let (tx, rx) = oneshot::channel();
         {
             // 持 pending 锁复检 alive，与 reader_task / disconnect 的清理严格线性化，消除断连 TOCTOU。
@@ -302,26 +353,20 @@ impl CdpClient {
             }
             pending.insert(id, tx);
         }
-        if self.inner.tx.send(encoded).is_err() {
-            self.inner.pending.lock().remove(&id);
-            self.inner.alive.store(false, Ordering::Release);
-            return Err(BrowserError::Transport(
-                "CDP outbound channel closed".into(),
-            ));
-        }
-
-        match tokio::time::timeout(timeout, rx).await {
+        let _pending = PendingCall {
+            map: &self.inner.pending,
+            id,
+        };
+        slot.send(encoded);
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(BrowserError::Transport(
                 "CDP response channel closed".into(),
             )),
-            Err(_) => {
-                self.inner.pending.lock().remove(&id);
-                Err(BrowserError::Timeout(format!(
-                    "CDP `{method}` timed out after {}ms",
-                    timeout.as_millis()
-                )))
-            }
+            Err(_) => Err(BrowserError::Timeout(format!(
+                "CDP `{method}` timed out after {}ms",
+                timeout.as_millis()
+            ))),
         }
     }
 
@@ -355,6 +400,37 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     #[tokio::test]
+    async fn reliable_backpressure_preserves_order_and_releases_on_drop() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (sr, sw) = tokio::io::split(server_io);
+        let client = CdpClient::new(CdpTransport::from_nul_pipe(cr, cw));
+        let server = CdpTransport::from_nul_pipe(sr, sw);
+        let mut reader = client.subscribe_reliable();
+        let slow = client.subscribe_reliable_control();
+        let send = tokio::spawn(async move {
+            for i in 0..=EVENT_SLOTS {
+                server
+                    .tx
+                    .send(json!({"method":"Fetch.requestPaused","params":{"i":i}}).to_string())
+                    .await
+                    .unwrap();
+            }
+            server
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for i in 0..EVENT_SLOTS {
+                assert_eq!(reader.recv().await.unwrap().params["i"], i);
+            }
+            let _server = send.await.unwrap();
+            assert!(reader.rx.is_empty());
+            drop(slow);
+            assert_eq!(reader.recv().await.unwrap().params["i"], EVENT_SLOTS);
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
     async fn cdp_client_multiplexes_requests_sessions_and_events_over_pipe() {
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);
         let (cr, cw) = tokio::io::split(client_io);
@@ -374,7 +450,7 @@ mod tests {
                     ("Browser.getVersion", None) => {
                         server
                             .tx
-                            .send(
+                            .try_send(
                                 json!({"id": id, "result": {"product": "MockChrome/136"}})
                                     .to_string(),
                             )
@@ -383,7 +459,7 @@ mod tests {
                     ("Page.navigate", Some("sess-1")) => {
                         server
                             .tx
-                            .send(
+                            .try_send(
                                 json!({
                                     "method": "Page.loadEventFired",
                                     "sessionId": "sess-1",
@@ -394,13 +470,13 @@ mod tests {
                             .unwrap();
                         server
                             .tx
-                            .send(json!({"id": id, "result": {"frameId": "F1"}}).to_string())
+                            .try_send(json!({"id": id, "result": {"frameId": "F1"}}).to_string())
                             .unwrap();
                     }
                     _ => {
                         server
                             .tx
-                            .send(
+                            .try_send(
                                 json!({"id": id, "error": {"code": -32601, "message": "not found"}})
                                     .to_string(),
                             )
@@ -476,7 +552,7 @@ mod tests {
 
         server
             .tx
-            .send(
+            .try_send(
                 json!({
                     "method": "Page.screencastFrame",
                     "sessionId": "cdp-1",
@@ -487,7 +563,7 @@ mod tests {
             .unwrap();
         server
             .tx
-            .send(
+            .try_send(
                 json!({
                     "method": "Fetch.requestPaused",
                     "sessionId": "cdp-1",

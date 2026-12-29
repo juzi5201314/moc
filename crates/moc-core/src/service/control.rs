@@ -1,7 +1,7 @@
 //! 会话级编排与模式的统一控制面：单源冲突矩阵、自动续跑门控与非提示操作收尾续接。
 //!
 //! 将原先分散在 `swarm`、`goal`、`mode`、`protocol`、`reminders` 与 `lifecycle` 中的
-//! 模式互斥、成员锁与自动续跑条件收口到本模块：
+//! 模式互斥、成员锁与自动续跑条件集中在本模块：
 //! - **顶层编排所有权**：活跃 `Swarm`、持久 `Plan` 与活跃 `Goal`
 //!   三者互斥；蜂群成员子会话拒绝一切直接外部控制。
 //! - **动作准入矩阵（[`check_action`]）**：所有会改写会话状态或切换模式的 RPC 与工具
@@ -42,8 +42,12 @@ pub(crate) enum GoalMutation {
 /// 统一裁决的会话控制动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionAction {
-    /// 发起单次提示（支持原子 `enter_plan` 与单次只读 `ask`）。
-    Prompt { enter_plan: bool, ask: bool },
+    /// 发起单次提示（支持原子 `enter_plan`、`enter_goal` 与单次只读 `ask`）。
+    Prompt {
+        enter_plan: bool,
+        enter_goal: bool,
+        ask: bool,
+    },
     /// 原地重试 / 恢复。
     Retry,
     /// 手动 `!bash` 命令。
@@ -167,7 +171,7 @@ pub(crate) enum ControlConflict {
     GoalActive(TopLevelFeature),
     /// 存在未收回的 Fusion 搭档交接时禁止启动 Swarm。
     FusionPending,
-    /// 同一条 `session/prompt` 同时声明 `enter_plan` 与 `mode = ask`。
+    /// 同一条 `session/prompt` 声明了互斥的模式选项（`enter_plan` / `enter_goal` / `mode = ask` / 活跃 `grill`）。
     PromptModeConflict,
 }
 
@@ -237,8 +241,12 @@ pub(crate) fn check_action(
     }
 
     match action {
-        SessionAction::Prompt { enter_plan, ask } => {
-            if enter_plan && ask {
+        SessionAction::Prompt {
+            enter_plan,
+            enter_goal,
+            ask,
+        } => {
+            if (enter_plan && ask) || (enter_goal && (ask || enter_plan)) {
                 return Err(ControlConflict::PromptModeConflict);
             }
             if enter_plan {
@@ -250,6 +258,17 @@ pub(crate) fn check_action(
                 }
                 if snapshot.goal_active() {
                     return Err(ControlConflict::GoalActive(TopLevelFeature::Plan));
+                }
+            }
+            if enter_goal {
+                if snapshot.is_subagent {
+                    return Err(ControlConflict::SubagentUnsupported(TopLevelFeature::Goal));
+                }
+                if snapshot.swarm_active() {
+                    return Err(ControlConflict::SwarmActive);
+                }
+                if snapshot.plan_active {
+                    return Err(ControlConflict::PlanActive(TopLevelFeature::Goal));
                 }
             }
             Ok(())
@@ -409,6 +428,7 @@ mod tests {
                 &in_goal,
                 SessionAction::Prompt {
                     enter_plan: true,
+                    enter_goal: false,
                     ask: false,
                 }
             ),
@@ -421,6 +441,7 @@ mod tests {
                 &in_goal,
                 SessionAction::Prompt {
                     enter_plan: false,
+                    enter_goal: false,
                     ask: true,
                 }
             )
@@ -464,6 +485,7 @@ mod tests {
         for action in [
             SessionAction::Prompt {
                 enter_plan: false,
+                enter_goal: false,
                 ask: false,
             },
             SessionAction::Retry,
@@ -489,16 +511,54 @@ mod tests {
     }
 
     #[test]
-    fn prompt_rejects_enter_plan_combined_with_ask() {
+    fn prompt_rejects_conflicting_mode_flags() {
         assert_eq!(
             check_action(
                 &standard(),
                 SessionAction::Prompt {
                     enter_plan: true,
+                    enter_goal: false,
                     ask: true,
                 }
             ),
             Err(ControlConflict::PromptModeConflict)
+        );
+        assert_eq!(
+            check_action(
+                &standard(),
+                SessionAction::Prompt {
+                    enter_plan: false,
+                    enter_goal: true,
+                    ask: true,
+                }
+            ),
+            Err(ControlConflict::PromptModeConflict)
+        );
+        assert_eq!(
+            check_action(
+                &standard(),
+                SessionAction::Prompt {
+                    enter_plan: true,
+                    enter_goal: true,
+                    ask: false,
+                }
+            ),
+            Err(ControlConflict::PromptModeConflict)
+        );
+        let in_plan = SessionControlSnapshot {
+            plan_active: true,
+            ..standard()
+        };
+        assert_eq!(
+            check_action(
+                &in_plan,
+                SessionAction::Prompt {
+                    enter_plan: false,
+                    enter_goal: true,
+                    ask: false,
+                }
+            ),
+            Err(ControlConflict::PlanActive(TopLevelFeature::Goal))
         );
     }
 

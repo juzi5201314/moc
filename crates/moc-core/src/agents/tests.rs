@@ -6,6 +6,7 @@ use crate::agents::waiting::wait_snapshot;
 use moc_protocol::methods::AgentStatus;
 
 mod finishing;
+mod recovery;
 #[path = "../../tests/integration/support/mod.rs"]
 mod support;
 
@@ -47,6 +48,7 @@ fn explore_model_inherits_parent_and_never_updates_last_selection() {
 /// 与 `spawn` 登记的运行态一致，只保留等待语义需要的字段。
 fn running_agent(notify: Arc<Notify>) -> AgentRuntime {
     AgentRuntime {
+        operation_id: String::new(),
         info: AgentInfo {
             id: "ses_agent00001".into(),
             parent_id: "ses_parent0001".into(),
@@ -99,6 +101,7 @@ fn target(id: &str) -> SessionInfo {
         created_at_ms: 1,
         updated_at_ms: 1,
         lock: None,
+        worktree: None,
     }
 }
 

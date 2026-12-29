@@ -23,10 +23,11 @@ platforms = [
     "x86_64-pc-windows-msvc",
 ]
 
-# 显式排除零外部依赖的轻量基础库，避免单独执行 `cargo test -p moc-chart` 或
-# `cargo test -p moc-i18n` 时因挂载 workspace-hack 拉长冷启动编译时间。
+# 显式排除零外部依赖的轻量基础库，避免单独执行 `cargo test -p moc-chart`、
+# `cargo test -p moc-env-types` 或 `cargo test -p moc-i18n` 时因挂载 workspace-hack 拉长冷启动编译时间。
 [final-excludes]
 workspace-members = [
     "moc-chart",
+    "moc-env-types",
     "moc-i18n",
 ]

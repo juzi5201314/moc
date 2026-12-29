@@ -90,6 +90,7 @@ async fn sessions_wheel_and_hover_preserve_selection() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     };
     app.modal = Some(Modal::Sessions {
         sessions: (0..30).map(session).collect(),
@@ -231,6 +232,7 @@ async fn rewind_wheel_scrolls_timeline_not_selection() {
         job_notice: None,
         swarm_wake: None,
         response: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

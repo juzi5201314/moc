@@ -114,7 +114,7 @@ export function HistoryLoader({
   }, [cursor, failed, load, loading, prefetch, scrollRef, syncing]);
 
   return (
-    <div ref={sentinel} className="flex h-7 items-center justify-center">
+    <div ref={sentinel} data-history-gap="" className="flex h-7 items-center justify-center">
       {loading || syncing ? (
         <div role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />

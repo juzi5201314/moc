@@ -26,20 +26,23 @@ pub use moc_shared::catalog;
 pub mod discovery;
 pub mod editor;
 pub mod model;
+pub mod network;
+pub(crate) mod policy;
 pub(crate) use moc_shared::parameters;
 pub use moc_shared::presets;
 mod schema;
 pub mod selection;
 pub mod web;
+pub mod web_session_meta;
 
 pub use model::{ModelCapabilities, ROLE_INHERIT, ROLE_LOCAL, ThinkingLevel};
 pub use schema::{
-    BashConfig, BrowserProfileMode, BrowserToolConfig, CompactionConfig, CompactionMethod,
-    CompactionThreshold, ContextFilesConfig, EditConfig, FeaturesConfig, FindConfig, GitConfig,
-    GrepConfig, HOST_PLUGIN_KEYS, JobConfig, JobOverflow, LimitsConfig, OnDenied, OutputConfig,
-    PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig, ShakeTarget, SkillsConfig,
-    SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig, WorkspaceConfig,
-    WriteConfig, is_plugin_key,
+    BashConfig, BrowserProfileMode, BrowserToolConfig, CargoTargetStrategy, CompactionConfig,
+    CompactionMethod, CompactionThreshold, ContextFilesConfig, EditConfig, FeaturesConfig,
+    FindConfig, GitConfig, GrepConfig, HOST_PLUGIN_KEYS, JobConfig, JobOverflow, LimitsConfig,
+    OnDenied, OutputConfig, PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig,
+    ShakeTarget, SkillsConfig, SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig,
+    WorkspaceConfig, WorktreeConfig, WriteConfig, is_plugin_key,
 };
 
 /// 会话文件与保留策略；跨进程锁始终启用。
@@ -68,6 +71,8 @@ pub struct ResolvedSandboxConfig {
     pub on_denied: OnDenied,
     pub allow_unsandboxed: bool,
     pub overlay_home: bool,
+    pub(crate) host: std::sync::Arc<crate::sandbox::HostPaths>,
+    pub(crate) allowed_read_dirs: Vec<crate::sandbox::Directory>,
     pub allowed_dirs: Vec<crate::sandbox::AllowedDirRule>,
     pub allowed_commands: Vec<crate::sandbox::AllowedCommandRule>,
     pub extra_read_paths: Vec<PathBuf>,
@@ -97,7 +102,10 @@ pub struct ResolvedConfig {
     /// `.agents` 用户级约定（`~/.agents/mcp.json`、`~/.agents/skills`）的挂靠
     /// 目录；来自 [`CoreConfig::user_home`]，未配置时取真实用户主目录。
     pub user_home: Option<PathBuf>,
+    pub network: std::sync::Arc<network::Network>,
+    pub(crate) fetch_pool: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
     pub roles: ModelRoles,
+    pub auto_plan_review: bool,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
     pub fusion: FusionDefaults,
     /// `[models.pricing]`：在线模型价格自动匹配与定时更新配置。
@@ -106,10 +114,14 @@ pub struct ResolvedConfig {
     pub recent_limit: usize,
     pub tools: ToolsConfig,
     pub sandbox: ResolvedSandboxConfig,
+    pub(crate) policy: policy::PolicySnapshot,
     pub compaction: CompactionConfig,
     pub limits: LimitsConfig,
     pub system_prompt: SystemPromptConfig,
     pub git: GitConfig,
+    pub worktree: WorktreeConfig,
+    /// 已展开的受管工作树根目录（默认 `~/.moc/worktrees`）。
+    pub worktree_dir: PathBuf,
     pub context_files: ContextFilesConfig,
     pub workspace: WorkspaceConfig,
     pub session: SessionSettings,
@@ -137,6 +149,12 @@ fn use_bash_rule_defaults(defaults: &mut Value) {
 }
 
 impl ResolvedConfig {
+    pub(crate) fn browser_config(&self) -> moc_browser::BrowserConfig {
+        self.tools
+            .browser
+            .to_runtime_config(&self.home, &self.network.browser)
+    }
+
     /// 读取内置默认、全局配置与命令行覆盖层。
     pub fn load(config: &CoreConfig) -> Result<Self, CoreError> {
         Self::load_with_settings(config, None)
@@ -152,10 +170,15 @@ impl ResolvedConfig {
                 CoreError::Config(t!("core.err.defaults_invalid", error = error).into_owned())
             })?;
         use_bash_rule_defaults(&mut base_raw);
-        if let Some(settings) = settings {
-            merge_value(&mut base_raw, settings);
-        } else {
-            merge_optional_file(&mut base_raw, &home.join("config.toml"))?;
+        let memory = settings.is_some();
+        let global = match settings {
+            Some(value) => Some(value),
+            None => policy::optional(&home.join("config.toml"))?,
+        };
+        let overrides = policy::overlays(&config.overlays)?;
+        let layers = policy::Layers::new(memory, global.as_ref(), &overrides);
+        if let Some(global) = global {
+            merge_value(&mut base_raw, global);
         }
         let legacy_model = base_raw
             .get("models")
@@ -165,8 +188,8 @@ impl ResolvedConfig {
             .filter(|selector| !selector.is_empty())
             .map(str::to_owned);
         let mut raw = base_raw.clone();
-        for overlay in &config.overlays {
-            merge_required_file(&mut raw, overlay)?;
+        for overlay in overrides {
+            merge_value(&mut raw, overlay);
         }
         let resolved = Self::from_merged(
             raw,
@@ -175,6 +198,7 @@ impl ResolvedConfig {
             expand_home_path(&config.cwd),
             config.user_home.clone().or_else(crate::paths::home_dir),
             config.overlays.clone(),
+            layers,
         )?;
         if let Some(selector) = legacy_model
             && let Ok(model) = resolved.resolve_model(&selector)
@@ -186,15 +210,10 @@ impl ResolvedConfig {
 
     /// 以项目配置覆盖全局配置，再按原顺序合并 CLI 覆盖层。
     ///
-    /// 项目级 `.moc/config.toml` 始终参与合并；项目配置中的 `!命令` 仍按统一配置
-    /// 解析规则执行，使用项目配置前应确认仓库可信。
+    /// 受管工作树沿用主仓库的项目层，不执行新检出分支提供的本地配置。
     pub fn for_project(&self, cwd: impl AsRef<Path>) -> Result<Self, CoreError> {
         let cwd = expand_home_path(cwd.as_ref());
-        let mut raw = self.base_raw.clone();
-        merge_optional_file(&mut raw, &cwd.join(".moc").join("config.toml"))?;
-        for overlay in &self.overlays {
-            merge_required_file(&mut raw, overlay)?;
-        }
+        let (raw, layers) = self.project_layers(&cwd)?;
         Self::from_merged(
             raw,
             self.base_raw.clone(),
@@ -202,6 +221,7 @@ impl ResolvedConfig {
             cwd,
             self.user_home.clone(),
             self.overlays.clone(),
+            layers,
         )
     }
 
@@ -210,7 +230,7 @@ impl ResolvedConfig {
         resolve_selector(&self.providers, &self.fusion, selector)
     }
 
-    /// 解析会话标题生成模型；`local` 返回 `None`，未显式指定思考等级时关闭思考。
+    /// 解析会话标题生成模型；`local` 返回 `None`，未指定等级时优先用模型支持的 `off`。
     pub fn resolve_title_model(
         &self,
         session_selector: &str,
@@ -221,6 +241,26 @@ impl ResolvedConfig {
             &self.roles.title,
             session_selector,
         )
+    }
+
+    /// 仅在专用标题模型失败后解析，继承主模型的规则与 `title = "inherit"` 一致。
+    pub(crate) fn resolve_title_fallback(
+        &self,
+        session_selector: &str,
+        primary: &ResolvedModel,
+    ) -> Result<Option<ResolvedModel>, CoreError> {
+        if !self.roles.title_fallback_to_main
+            || matches!(self.roles.title.as_str(), ROLE_INHERIT | ROLE_LOCAL)
+        {
+            return Ok(None);
+        }
+        let main = resolve_title_model(
+            &self.providers,
+            &self.fusion,
+            ROLE_INHERIT,
+            session_selector,
+        )?;
+        Ok(main.filter(|model| model.id != primary.id && model.capabilities.text))
     }
 
     /// 每次从共享文件读取，保证不同前端进程能看到最新选择。
@@ -426,6 +466,7 @@ impl ResolvedConfig {
         cwd: PathBuf,
         user_home: Option<PathBuf>,
         overlays: Vec<PathBuf>,
+        layers: policy::Layers,
     ) -> Result<Self, CoreError> {
         selection::remove_legacy_roles(&mut raw);
         remove_deprecated_keys(&mut raw);
@@ -439,7 +480,8 @@ impl ResolvedConfig {
         })?;
         document.tools.bash.explicit_deny_patterns = explicit_deny_patterns;
         crate::pricing::validate_pricing_config(&document.models.pricing)?;
-        let providers = resolve_catalog(&document.providers)?;
+        let network = document.network.resolve()?;
+        let providers = resolve_catalog(&document.providers, &network.models)?;
         validate_models(&document.models, &providers)?;
         if document.swarm.max_members == 0 {
             return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
@@ -478,6 +520,7 @@ impl ResolvedConfig {
         schema::validate_ptc(&document.tools.ptc)?;
         schema::validate_agents(&document.agents)?;
         schema::validate_limits(&document.limits)?;
+        schema::validate_worktree(&document.worktree)?;
         let features = resolve_features(&document)?;
         if document.tools.job.max_running == 0 || document.tools.job.max_wait_secs == 0 {
             return Err(CoreError::Config(
@@ -485,13 +528,29 @@ impl ResolvedConfig {
             ));
         }
         let session_dir = expand_config_path(&document.session.dir, &home)?;
+        let worktree_dir = if document.worktree.base_dir.trim().is_empty() {
+            home.join("worktrees")
+        } else {
+            expand_config_path(document.worktree.base_dir.trim(), &home)?
+        };
         let sandbox = resolve_sandbox(&document.sandbox)?;
-        validate_sandbox_boundaries(&sandbox, &cwd)?;
+        validate_sandbox_boundaries(&sandbox, &cwd, &worktree_dir)?;
         Ok(Self {
+            policy: policy::PolicySnapshot::new(
+                layers,
+                &cwd,
+                &sandbox,
+                &document.sandbox,
+                #[cfg(windows)]
+                &document.tools.bash.shell,
+            ),
             home,
             cwd,
             user_home,
+            network: std::sync::Arc::new(network),
+            fetch_pool: Default::default(),
             roles: document.models.roles,
+            auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,
             fusion: document.models.fusion,
             pricing: document.models.pricing,
@@ -502,6 +561,8 @@ impl ResolvedConfig {
             limits: document.limits,
             system_prompt: document.system_prompt,
             git: document.git,
+            worktree: document.worktree,
+            worktree_dir,
             context_files: document.context_files,
             workspace: document.workspace,
             session: SessionSettings {
@@ -698,6 +759,11 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
         on_denied: config.on_denied,
         allow_unsandboxed: config.allow_unsandboxed,
         overlay_home: config.overlay_home,
+        host: std::sync::Arc::new(crate::sandbox::HostPaths::discover(
+            config.share_host_tmp,
+            config.share_tool_paths,
+        )),
+        allowed_read_dirs: config.allowed_read_dirs.clone(),
         allowed_dirs: crate::sandbox::rules::parse_allowed_dirs(&config.allowed_dirs)?,
         allowed_commands: crate::sandbox::rules::parse_allowed_commands(&config.allowed_commands)?,
         extra_read_paths: resolve_sandbox_paths(
@@ -726,13 +792,26 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
 fn validate_sandbox_boundaries(
     sandbox: &ResolvedSandboxConfig,
     cwd: &Path,
+    worktree_dir: &Path,
 ) -> Result<(), CoreError> {
     let workspace = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let canonical_wt =
+        std::fs::canonicalize(worktree_dir).unwrap_or_else(|_| worktree_dir.to_path_buf());
+    let in_managed_worktree =
+        workspace != canonical_wt && crate::sandbox::is_within(&workspace, &canonical_wt);
     for (field, paths) in [
         ("sandbox.deny_read_paths", &sandbox.deny_read_paths),
         ("sandbox.deny_write_paths", &sandbox.deny_write_paths),
     ] {
         for path in paths {
+            // 若用户将 `~/.moc` 加入拒绝列表，不阻断其下受管工作树会话的加载；
+            // 沙盒挂载阶段会继续遮蔽 `~/.moc` 其余目录，仅精确放行当前 worktree 工作区。
+            if in_managed_worktree
+                && path != &workspace
+                && (path == &canonical_wt || crate::sandbox::is_within(&canonical_wt, path))
+            {
+                continue;
+            }
             if path == &workspace || crate::sandbox::is_within(&workspace, path) {
                 return Err(CoreError::Config(
                     t!(
@@ -772,7 +851,15 @@ fn resolve_sandbox_paths(
                 .into_owned(),
             ));
         }
-        let canonical = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+        #[cfg(windows)]
+        let canonical = crate::sandbox::windows::landing(&expanded)
+            .map_err(|e| CoreError::Config(format!("{field}: {e}")))?;
+        #[cfg(not(windows))]
+        let canonical = crate::sandbox::resolve_access_path(&expanded).ok_or_else(|| {
+            CoreError::Config(
+                t!("core.err.sandbox_path_abs", field = field, value = value).into_owned(),
+            )
+        })?;
         if !paths.contains(&canonical) {
             paths.push(canonical);
         }
@@ -782,34 +869,9 @@ fn resolve_sandbox_paths(
 }
 
 fn merge_optional_file(target: &mut Value, path: &Path) -> Result<(), CoreError> {
-    if path.exists() {
-        merge_required_file(target, path)?;
+    if let Some(overlay) = policy::optional(path)? {
+        merge_value(target, overlay);
     }
-    Ok(())
-}
-
-fn merge_required_file(target: &mut Value, path: &Path) -> Result<(), CoreError> {
-    let text = fs::read_to_string(path).map_err(|error| {
-        CoreError::Config(
-            t!(
-                "core.err.read_config",
-                path = path.display().to_string(),
-                error = error
-            )
-            .into_owned(),
-        )
-    })?;
-    let overlay: Value = toml::from_str(&text).map_err(|error| {
-        CoreError::Config(
-            t!(
-                "core.err.parse_config",
-                path = path.display().to_string(),
-                error = error
-            )
-            .into_owned(),
-        )
-    })?;
-    merge_value(target, overlay);
     Ok(())
 }
 
