@@ -417,16 +417,9 @@ fn model_role(path: &[String]) -> Option<&str> {
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
-                && matches!(
-                    role.as_str(),
-                    "explore"
-                        | "title"
-                        | "browser"
-                        | "plan_reviewer"
-                        | "boost_worker"
-                        | "boost_improver"
-                        | "approval"
-                ) =>
+                && moc_shared::model::CHAT_ROLES
+                    .iter()
+                    .any(|(key, _)| role == key) =>
         {
             Some(role)
         }

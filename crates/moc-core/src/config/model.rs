@@ -153,6 +153,52 @@ impl Default for ModelRoles {
     }
 }
 
+fn role_selector<'a>(roles: &'a toml::Table, key: &str) -> Result<Option<&'a str>, CoreError> {
+    let lookup = |name: &str| roles.get(name).and_then(toml::Value::as_str);
+    let Some(reference) = lookup(key).filter(|s| s.starts_with("role:") && !s.contains('/')) else {
+        return Ok(None);
+    };
+    moc_shared::model::resolve_role_reference(key, reference, lookup)
+        .map(Some)
+        .map_err(CoreError::Config)
+}
+
+/// 仅展开运行时副本，保留原始引用供设置编辑和项目覆盖后重新解析。
+pub(super) fn expand_role_references(raw: &mut toml::Value) -> Result<(), CoreError> {
+    if let Some(roles) = raw
+        .get_mut("models")
+        .and_then(|models| models.get_mut("roles"))
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (key, _) in moc_shared::model::CHAT_ROLES {
+            if let Some(selector) = role_selector(roles, key)? {
+                roles[key] = toml::Value::String(selector.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 审批模型只读全局层，项目改动被引用的角色也不能改派审批。
+pub(super) fn pin_project_approval(
+    project: &mut toml::Value,
+    global: &toml::Value,
+) -> Result<(), CoreError> {
+    if let Some(roles) = global
+        .get("models")
+        .and_then(|m| m.get("roles"))
+        .and_then(toml::Value::as_table)
+        && let Some(selector) = role_selector(roles, "approval")?
+        && let Some(approval) = project
+            .get_mut("models")
+            .and_then(|m| m.get_mut("roles"))
+            .and_then(|r| r.get_mut("approval"))
+    {
+        *approval = toml::Value::String(selector.into());
+    }
+    Ok(())
+}
+
 impl ModelRoles {
     /// 设置校验与看板共用同一份可选角色，只允许单个对话模型或继承协调者。
     pub(crate) fn swarm_roles(&self) -> impl Iterator<Item = (&'static str, &str)> {

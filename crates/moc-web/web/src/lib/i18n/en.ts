@@ -2497,6 +2497,7 @@ export const en: Record<MsgKey, string> = {
   "ss.tool_display": "Tool Detail",
   "ss.tool_display_desc": "Default preview level for tool calls (Ctrl+O to toggle).",
   "ss.use_parent": "Follow parent model",
+  "ss.follow_role": "Follow {role}",
   "ss.widgets": "Interactive Widgets",
   "ss.widgets_desc": "Render interactive HTML widgets inline in replies.",
   "ss.work_collapse": "Collapse Work",

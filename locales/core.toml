@@ -17,6 +17,8 @@ exit_first = { zh = "请先用 /swarm off 退出蜂群，再切换工作模式",
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
 network_global_only = { zh = "[network] 只能写入全局配置或 --config 指定的文件", en = "[network] is only allowed in global settings or an explicit --config file" }
 approval_global_only = { zh = "审批模型只能在全局设置中配置", en = "The approval model is global only" }
+role_cycle = { zh = "models.roles 存在循环引用：%{chain}", en = "Circular reference in models.roles: %{chain}" }
+invalid_role_reference = { zh = "models.roles.%{source} 不能引用 %{role}，请指定可用的对话模型。", en = "models.roles.%{source} cannot reference %{role}. Choose an available chat model." }
 invalid_network = { zh = "network.{key} 应为 system、direct 或不含凭据的 HTTP(S)、SOCKS5、SOCKS5H 代理 URL；组件还可选 inherit", en = "network.{key} expects system, direct, or an HTTP(S), SOCKS5 or SOCKS5H proxy URL without credentials. Components also accept inherit." }
 invalid_no_proxy = { zh = "network.no_proxy 每项应为一个域名、IP 或 CIDR 网段", en = "Each network.no_proxy entry must be a single domain, IP address or CIDR range" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }

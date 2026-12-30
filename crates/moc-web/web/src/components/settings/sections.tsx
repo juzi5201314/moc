@@ -704,6 +704,41 @@ export function ModelSelectorRow({
   return <ChatModelSelectorRow field={field} doc={doc} label={label} />;
 }
 
+const CHAT_ROLES = [
+  "explore",
+  "browser",
+  "title",
+  "plan_reviewer",
+  "boost_worker",
+  "boost_improver",
+  "approval",
+];
+
+/** 从候选目标出发，只有走回当前角色的边会闭环。带斜杠的是普通模型 ID。 */
+function canFollowRole(doc: SettingsDocument, source: string, reference: string, global = false) {
+  const seen = [source];
+  let selector = reference;
+  while (selector.startsWith("role:") && !selector.includes("/")) {
+    const key = selector.slice(5);
+    if (!CHAT_ROLES.includes(key) || seen.includes(key)) return false;
+    seen.push(key);
+    const path = ["models", "roles", key];
+    const effective = getPath(doc.effective, path);
+    const next = global
+      ? (getPath(doc.document, path) ?? getPath(doc.defaults, path) ?? effective)
+      : effective;
+    if (typeof next !== "string") return false;
+    selector = next;
+  }
+  return (
+    selector !== "none" &&
+    selector !== "local" &&
+    selector !== "fusion" &&
+    !selector.startsWith("fusion:") &&
+    !(source === "approval" && selector === "inherit")
+  );
+}
+
 function ChatModelSelectorRow({
   field,
   doc,
@@ -730,29 +765,40 @@ function ChatModelSelectorRow({
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
   const isFusion = field.path[1] === "fusion";
   const swarm = field.path[0] === "swarm";
-  const swarmOptions: SpecialModelOption[] = swarm
-    ? [
-        {
-          value: "inherit",
-          label: t("sw.inherit_coordinator"),
-          keywords: ["inherit", "coordinator"],
-        },
-        ...swarmRoleOptions().filter(({ key }) => {
-          const model = getPath(doc.effective, ["models", "roles", key]);
-          return (
-            model !== "none" &&
-            model !== "local" &&
-            model !== "fusion" &&
-            !(typeof model === "string" && model.startsWith("fusion:"))
-          );
-        }),
-      ]
-    : [];
-  const swarmFallback = swarmOptions.find((option) => option.value === fallbackText);
-  const swarmSelection = swarmOptions.find((option) => option.value === selector);
+  const source = swarm ? "swarm" : field.path[2];
+  const references = swarm
+    ? swarmRoleOptions()
+    : doc.fields
+        .filter(
+          ({ path }) => path[0] === "models" && path[1] === "roles" && CHAT_ROLES.includes(path[2]),
+        )
+        .map(({ path, label }) => ({
+          value: `role:${path[2]}`,
+          label: t("ss.follow_role", { role: label }),
+          keywords: ["role", path[2]],
+        }));
+  // 项目覆盖不能掩盖全局配置自身的循环。
+  const roleOptions: SpecialModelOption[] = isFusion
+    ? []
+    : references.filter(
+        ({ value }) =>
+          canFollowRole(doc, source, value) &&
+          (scope !== "global" || canFollowRole(doc, source, value, true)),
+      );
+  if (swarm) {
+    roleOptions.unshift({
+      value: "inherit",
+      label: t("sw.inherit_coordinator"),
+      keywords: ["inherit", "coordinator"],
+    });
+  }
+  const roleFallback = roleOptions.find((option) => option.value === fallbackText);
+  const roleSelection = roleOptions.find((option) => option.value === selector);
+  const canReset =
+    !fallbackText.startsWith("role:") || fallbackText.includes("/") || !!roleFallback;
 
   let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if (swarmFallback) fallbackLabel = swarmFallback.label;
+  if (roleFallback) fallbackLabel = roleFallback.label;
   else if ((explorer || browserRole || inheritOnly) && fallbackText === "inherit")
     fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
@@ -762,12 +808,11 @@ function ChatModelSelectorRow({
   else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
   else if (fallbackText) fallbackLabel = modelName(fallbackText);
 
-  const specials: SpecialModelOption[] = [
-    { value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] },
-  ];
-  if (swarm) {
-    specials.push(...swarmOptions.filter((option) => option !== swarmFallback));
-  } else if (explorer || inheritOnly) {
+  const specials: SpecialModelOption[] = [];
+  if (canReset) {
+    specials.push({ value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] });
+  }
+  if (explorer || inheritOnly) {
     if (fallbackText !== "inherit") {
       specials.push({
         value: "inherit",
@@ -813,16 +858,17 @@ function ChatModelSelectorRow({
       });
     }
   }
+  specials.push(...roleOptions.filter((option) => option !== roleFallback));
 
   let displayLabel: string;
   let displayLevel: string | undefined;
   if (!selector) {
     displayLabel = fallbackLabel;
-  } else if (swarmSelection) {
-    displayLabel = swarmSelection.label;
+  } else if (roleSelection) {
+    displayLabel = roleSelection.label;
   } else if (approval && selector === "none") {
     displayLabel = t("common.off");
-  } else if ((explorer || browserRole) && selector === "inherit") {
+  } else if ((explorer || browserRole || inheritOnly) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {
     displayLabel = t("ss.disable_explorer");
@@ -853,7 +899,7 @@ function ChatModelSelectorRow({
       description={field.description}
       title={field.path.join(".")}
       overridden={overridden}
-      onReset={() => write("")}
+      onReset={canReset ? () => write("") : undefined}
     >
       <RoleModelPicker
         value={selector}

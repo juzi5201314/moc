@@ -970,6 +970,50 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   }
 });
 
+it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用而非展开的模型", async () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const roles = {
+    explore: "role:browser",
+    browser: "role:plan_reviewer",
+    plan_reviewer: "inherit",
+    title: "local",
+    boost_worker: "role:boost_improver",
+    boost_improver: "p/m:high",
+    image_gen: "p/image",
+  };
+  const global: SettingsDocument = {
+    ...doc,
+    document: { models: { roles } },
+    // 项目覆盖了 Explore，但写入全局层仍不能让它闭环。
+    effective: { models: { roles: { ...roles, explore: "p/m:low" } } },
+    fields: Object.keys(roles).map((key) => ({
+      tab: "Models",
+      path: ["models", "roles", key],
+      label: key,
+      description: "",
+      kind: { type: "text" },
+      advanced: false,
+    })),
+  };
+  useSettings.setState({ docs: { global }, scope: "global", cwd: "/work" });
+  useUi.setState({ settings: { open: true, section: "roles" } });
+  try {
+    const view = openDialog();
+    expect(view.getByRole("button", { name: "explore" }).textContent).toContain("跟随 browser");
+    fireEvent.click(view.getByRole("button", { name: "plan_reviewer" }));
+    const worker = await screen.findByRole("option", { name: "跟随 boost_worker" });
+    for (const key of ["plan_reviewer", "explore", "browser", "title", "image_gen"]) {
+      expect(screen.queryByRole("option", { name: `跟随 ${key}` })).toBeNull();
+    }
+    fireEvent.click(worker);
+    expect(save).toHaveBeenCalledWith(["models", "roles", "plan_reviewer"], "role:boost_worker");
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
 it("Roles 在标题模型下方显示主模型回退开关并保存布尔值", () => {
   const restore = stubModelPicker();
   const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);

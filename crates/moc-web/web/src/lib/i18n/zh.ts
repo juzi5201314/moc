@@ -2398,6 +2398,7 @@ export const zh = {
   "ss.tool_display": "Tool Detail",
   "ss.tool_display_desc": "工具调用的默认预览程度（Ctrl+O 快速切换）。",
   "ss.use_parent": "跟随父会话模型",
+  "ss.follow_role": "跟随 {role}",
   "ss.widgets": "Interactive Widgets",
   "ss.widgets_desc": "在回复中内嵌渲染交互式 HTML 组件。",
   "ss.work_collapse": "Collapse Work",

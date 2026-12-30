@@ -483,6 +483,7 @@ impl ResolvedConfig {
         selection::remove_legacy_roles(&mut raw);
         remove_deprecated_keys(&mut raw);
         apply_model_defaults(&mut raw)?;
+        model::expand_role_references(&mut raw)?;
         let explicit_deny_patterns = raw
             .get("tools")
             .and_then(|t| t.get("bash"))

@@ -180,6 +180,7 @@ keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）�
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
+role_follow = { zh = "跟随 %{role}", en = "Follow %{role}" }
 role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
 role_approval_none = { zh = "不使用审批模型", en = "No approval model" }
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }

@@ -31,7 +31,9 @@ ptc = true
 recent = 5
 
 [models.roles]
-# 全局权限审批，仅接受单个对话模型。
+# 对话角色可用 role:角色名 跟随其他角色（如 browser = "role:explore"）。可多级引用，不能成环。
+# 引用链须落到单个对话模型或 inherit；image_gen 不参与引用。
+# 全局权限审批只读取全局引用链，须指定单个对话模型，不能继承会话。
 approval = "none"
 explore = "inherit"
 title = "inherit"
