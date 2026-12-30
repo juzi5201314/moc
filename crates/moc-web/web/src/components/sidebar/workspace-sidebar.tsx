@@ -78,7 +78,13 @@ import {
   moveSessionIdInGroup,
   useSessionMeta,
 } from "@/store/session-meta";
-import { filterWorkspaces, groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
+import {
+  filterWorkspaces,
+  groupWorkspaces,
+  pinTodoSessions,
+  prioritizeActiveSessions,
+  useSessions,
+} from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -355,14 +361,6 @@ export function WorkspaceSidebar() {
       ),
     [list, extra, workspaces, defaultWorkspace, orderByCwd, workspaceOrder, recentWorkspaces],
   );
-  const allGroups = useMemo(
-    () =>
-      baseGroups.map((group) => {
-        const sessions = pinTodoSessions(group.sessions, todos);
-        return sessions === group.sessions ? group : { ...group, sessions };
-      }),
-    [baseGroups, todos],
-  );
   const resolvedById = useMemo(() => {
     const map = new Map<string, ResolvedSessionStatus>();
     for (const session of [...Object.values(extra), ...list]) {
@@ -379,13 +377,22 @@ export function WorkspaceSidebar() {
   useEffect(() => {
     if (attentionOnly && attentionCount === 0) setAttentionOnly(false);
   }, [attentionOnly, attentionCount]);
-  const baseIdsByCwd = useMemo(
-    () =>
-      new Map(
-        baseGroups.map((group) => [group.cwd, group.sessions.map((item) => item.id)] as const),
-      ),
-    [baseGroups],
-  );
+  const { allGroups, baseIdsByCwd } = useMemo(() => {
+    const baseIdsByCwd = new Map<string, string[]>();
+    const allGroups = baseGroups.map((group) => {
+      const ordered = orderByCwd[group.cwd]?.manual
+        ? group.sessions
+        : prioritizeActiveSessions(group.sessions, resolvedById);
+      // 拖动从当前显示顺序出发，但不把 Todo 置顶写入手动顺序。
+      baseIdsByCwd.set(
+        group.cwd,
+        ordered.map((session) => session.id),
+      );
+      const sessions = pinTodoSessions(ordered, todos);
+      return sessions === group.sessions ? group : { ...group, sessions };
+    });
+    return { allGroups, baseIdsByCwd };
+  }, [baseGroups, orderByCwd, resolvedById, todos]);
   const groups = useMemo(() => {
     const matches = filterWorkspaces(allGroups, query);
     if (!attentionOnly) return matches;

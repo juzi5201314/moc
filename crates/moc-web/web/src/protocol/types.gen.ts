@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c7e3804c8a9bec05
+// schema sha256: 8791a381b9bf3b73
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -7791,6 +7791,10 @@ export interface SessionListResult {
 export interface SessionStatusSummary {
   active_operation_id?: string | null;
   active_operation_kind?: OperationKind | null;
+  /**
+   * 当前主操作的开始时间，运行中的进度更新不改变此值。
+   */
+  active_operation_started_at_ms?: number | null;
   /**
    * 运行态下的细分子阶段（重试中 / 压缩中 / 常规工作）。
    */

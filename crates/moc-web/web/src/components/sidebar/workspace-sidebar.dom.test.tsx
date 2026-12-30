@@ -321,6 +321,106 @@ it("未拖拽时按最近更新排序，列表刷新和后台更新不固化会�
   }
 });
 
+it("Working 与未读结果按时间混排，已读结果排在两者之后", async () => {
+  const now = Date.now();
+  const [active, result, background] = sidebarSessions(3).map((session, index) => ({
+    ...session,
+    updated_at_ms: now - [2, 28, 40][index] * 60_000,
+  }));
+  useLayout.setState({ expandedWorkspaces: { [active.cwd]: true } });
+  useSessions.setState({ list: [active, result, background] });
+  useTabs.setState({ active: active.id });
+  useTranscript.setState({ activity: { [active.id]: { running: true } } });
+  const running = {
+    session_id: background.id,
+    state: "running",
+    active_operation_kind: "prompt",
+    active_operation_id: "op",
+    active_operation_started_at_ms: background.updated_at_ms,
+  } as const;
+  // 浏览器时钟快于服务端，收到开工时间后不能继续用本地发送时间排序。
+  useSessions.getState().bumpSession(background.id);
+  useSessions.getState().applyStatus({ ...running, version: 1 });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const titles = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .map((row) => row.getAttribute("aria-label"));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+  expect(sidebar.getAllByText("Working")).toHaveLength(2);
+  expect(sidebar.getByText("28m ago")).toBeTruthy();
+
+  act(() => useSessionMeta.getState().markUnread(result.id));
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+  act(() => {
+    useSessions.getState().applyStatus({ ...running, version: 2, updated_at_ms: now });
+  });
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+
+  // 重新加载时，后台会话的进度时间比另外两条都新，仍应按本轮开工时间排序。
+  const call = vi.spyOn(rpc, "call").mockResolvedValueOnce({
+    sessions: [{ ...background, updated_at_ms: now }, active, result],
+    statuses: [{ ...running, version: 2, updated_at_ms: now }],
+  });
+  try {
+    await act(async () => {
+      useSessions.setState({ list: [], statuses: {} });
+      await useSessions.getState().refresh();
+    });
+  } finally {
+    call.mockRestore();
+  }
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+  act(() => useSessionMeta.getState().markRead(result.id));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+
+  // 后台完成时以完成时间参与混排，读完后即使时间最新也让位给仍在工作的会话。
+  act(() => {
+    useSessions.getState().applyStatus({ session_id: background.id, version: 3, state: "idle" });
+  });
+  expect(titles()).toEqual([background.title, active.title, result.title]);
+  act(() => useSessionMeta.getState().markRead(background.id));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+});
+
+it("折叠区内的活动会话上移后，拖动以可见顺序为准，手动排序不受已读变化影响", () => {
+  const sessions = sidebarSessions(8);
+  const [todo, recent] = sessions;
+  const [working, unread] = sessions.slice(-2);
+  useLayout.setState({ expandedWorkspaces: { [todo.cwd]: true } });
+  useSessions.setState({ list: sessions });
+  useSessionMeta.getState().markTodo(todo.id);
+  useSessionMeta.getState().markUnread(unread.id);
+  useSessions.getState().applyStatus({ session_id: working.id, version: 1, state: "running" });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const top = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .slice(0, 4)
+      .map((row) => row.getAttribute("aria-label"));
+  expect(top()).toEqual([todo.title, working.title, unread.title, recent.title]);
+  const source = sidebar.getByRole("button", { name: recent.title }).parentElement;
+  const target = sidebar.getByRole("button", { name: working.title }).parentElement;
+  if (!source || !target) throw new Error("会话行缺失");
+  fireEvent.dragStart(source);
+  fireEvent(target, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: -1 }));
+  fireEvent.drop(target);
+  expect(top()).toEqual([todo.title, recent.title, working.title, unread.title]);
+  act(() => useSessionMeta.getState().markRead(unread.id));
+  expect(top()).toEqual([todo.title, recent.title, working.title, unread.title]);
+  act(() => useSessionMeta.getState().resetSessionOrder(todo.cwd));
+  expect(top()).toEqual([todo.title, working.title, recent.title, sessions[2].title]);
+});
+
 it("旧版顺序不自动生效，可在工作区菜单恢复并切回按最近更新排序", async () => {
   const [recent, middle, old, oldest] = sidebarSessions(4);
   const cwd = recent.cwd;

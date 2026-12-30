@@ -1267,6 +1267,7 @@ impl AgentService for Core {
                             state: moc_protocol::methods::SessionRunState::Idle,
                             active_operation_id: None,
                             active_operation_kind: None,
+                            active_operation_started_at_ms: None,
                             pending_interactions: 0,
                             pending_plans: session.pending_plans,
                             waiting_kind,

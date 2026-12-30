@@ -13252,6 +13252,15 @@
             }
           ]
         },
+        "active_operation_started_at_ms": {
+          "description": "当前主操作的开始时间，运行中的进度更新不改变此值。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "activity_kind": {
           "anyOf": [
             {

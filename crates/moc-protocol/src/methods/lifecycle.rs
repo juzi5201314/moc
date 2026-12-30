@@ -752,6 +752,9 @@ pub struct SessionStatusSummary {
     pub active_operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation_kind: Option<OperationKind>,
+    /// 当前主操作的开始时间，运行中的进度更新不改变此值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_started_at_ms: Option<u64>,
     #[serde(default)]
     pub pending_interactions: u32,
     #[serde(default)]

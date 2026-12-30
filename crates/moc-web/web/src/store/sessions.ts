@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 import { notifyStatusTransition } from "@/lib/session-notify";
-import { swarmAlertKeyOf } from "@/lib/session-status";
+import { type ResolvedSessionStatus, swarmAlertKeyOf } from "@/lib/session-status";
 import { rpc } from "@/protocol/client";
 import type {
   GrillIntensity,
@@ -63,8 +63,8 @@ type PendingSend = {
 };
 
 type ListedSession = SessionInfo & {
-  /** 后台进度不改变开工时的位置，结束通知也不能覆盖开工后的拖动。 */
-  runningOrder?: { atMs: number; order?: OrderByCwd[string] };
+  /** 同一轮按开始时间排序，结束通知也不能覆盖开工后的拖动。 */
+  runningOrder?: { operationId?: string | null; atMs: number; order?: OrderByCwd[string] };
   /** 发送按最新在前排列，共享同一个 Core 时间；失败只撤回对应的那一次。 */
   optimistic?: { confirmedAtMs: number; sends: PendingSend[]; keepThroughRefresh: number };
 };
@@ -203,10 +203,17 @@ function mergeActivity(
   }
   const updated_at_ms = optimistic?.sends[0].atMs ?? confirmedAtMs;
   let runningOrder = previous?.runningOrder;
-  if (!running) runningOrder = undefined;
-  else if (!runningOrder || (bump && !optimistic)) {
+  // 拿到开工时间就按服务端时间定位；尚未确认的发送不能把浏览器时间固定为本轮时间。
+  if (!running || (optimistic && status.active_operation_started_at_ms == null)) {
+    runningOrder = undefined;
+  } else if (
+    !runningOrder ||
+    runningOrder.operationId !== status.active_operation_id ||
+    (bump && !optimistic)
+  ) {
     runningOrder = {
-      atMs: previous && !bump ? confirmedAt(previous) : confirmedAtMs,
+      operationId: status.active_operation_id,
+      atMs: status.active_operation_started_at_ms ?? confirmedAtMs,
       order: send ? send.order : useSessionMeta.getState().orderByCwd[workspaceKey(info)],
     };
   }
@@ -490,7 +497,6 @@ function compareRecent(a: SessionInfo, b: SessionInfo): number {
 }
 
 function sidebarTime(session: ListedSession): number {
-  if (session.optimistic) return session.updated_at_ms;
   return session.runningOrder?.atMs ?? session.updated_at_ms;
 }
 
@@ -505,26 +511,42 @@ export function allSessions(state: Pick<SessionsState, "list" | "extra">): Sessi
     .sort(compareRecent);
 }
 
+/** 在已有顺序上稳定分区，状态变化不需要重新按时间排序。 */
+function putFirst(
+  sessions: ListedSession[],
+  matches: (session: ListedSession) => boolean,
+): ListedSession[] {
+  const first = sessions.findIndex(matches);
+  if (first < 0) return sessions;
+  const front = [sessions[first]];
+  const rest = sessions.slice(0, first);
+  for (let i = first + 1; i < sessions.length; i++) {
+    const session = sessions[i];
+    if (matches(session)) front.push(session);
+    else rest.push(session);
+  }
+  return front.concat(rest);
+}
+
+/** 自动排序时，进行中和未读结果共用一个时间序列。等待用户操作仍属进行中。 */
+export function prioritizeActiveSessions(
+  sessions: SessionInfo[],
+  statuses: ReadonlyMap<string, ResolvedSessionStatus>,
+): SessionInfo[] {
+  return putFirst(sessions, (session) => {
+    const status = statuses.get(session.id);
+    return Boolean(
+      session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread,
+    );
+  });
+}
+
 /** 把手动标记为 Todo 的会话稳定置顶，其余会话保持既有顺序。 */
 export function pinTodoSessions(
   sessions: SessionInfo[],
   todos: Readonly<Record<string, true>>,
 ): SessionInfo[] {
-  let hasTodo = false;
-  for (const session of sessions) {
-    if (todos[session.id]) {
-      hasTodo = true;
-      break;
-    }
-  }
-  if (!hasTodo) return sessions;
-  const pinned: SessionInfo[] = [];
-  const rest: SessionInfo[] = [];
-  for (const session of sessions) {
-    if (todos[session.id]) pinned.push(session);
-    else rest.push(session);
-  }
-  return [...pinned, ...rest];
+  return putFirst(sessions, (session) => Boolean(todos[session.id]));
 }
 
 /**
