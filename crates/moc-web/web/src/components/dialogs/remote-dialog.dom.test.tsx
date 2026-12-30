@@ -15,6 +15,7 @@ const status: RemoteStatus = {
   platform: "linux",
   standard: false,
   profile: null,
+  route: null,
   devices: [],
   pending: [],
   ticket: null,
@@ -189,33 +190,84 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("默认 Quick；Standard 复制实际监听地址，保存 Token 须主动勾选", async () => {
+it("Standard 先用 Token 连接，添加路由后验证，失败时可在同一条隧道修改域名", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-  const request = vi.fn().mockResolvedValue(Response.json({ started: 1, pairing: null }));
+  const request = vi.fn().mockImplementation(async () => Response.json({ started: null }));
+  request.mockResolvedValueOnce(Response.json({ started: 1 }));
   vi.stubGlobal("fetch", request);
+  const { sockets, disconnect } = watchRemote();
+  const connected = { ...status, standard: true, id: 1 };
+  const send = (next: RemoteStatus) => act(() => sockets[0].sendStatus(next));
+  const route = { domain: "wrong.example.org", auto_start: true };
+  try {
+    render(<RemoteDialog />);
+    expect(screen.getByText(t("remote.quick"))).toBeTruthy();
+    fireEvent.click(screen.getByText("Standard"));
+    expect(screen.getByRole("link").getAttribute("href")).toBe(
+      "https://dash.cloudflare.com/?to=/:account/tunnels",
+    );
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.queryByLabelText(t("remote.domain"))).toBeNull();
+    expect(screen.queryByText(status.origin_url)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Tunnel Token"), { target: { value: "fixture" } });
+    await act(async () => fireEvent.click(screen.getByText(t("remote.connect"))));
+    expect(useRemote.getState().started).toBe(1);
+    expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({
+      action: "start_standard",
+      token: "fixture",
+    });
+    send({ ...connected, phase: "starting" });
+    expect(screen.queryByLabelText(t("remote.domain"))).toBeNull();
+    send({ ...connected, phase: "awaiting_route" });
+    expect(screen.queryByLabelText("Tunnel Token")).toBeNull();
+    expect(screen.getByText(status.origin_url)).toBeTruthy();
+    fireEvent.click(screen.getByText(t("remote.copy_origin")));
+    expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:38001");
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText(t("remote.domain")), {
+      target: { value: route.domain },
+    });
+    await act(async () => fireEvent.click(screen.getByText(t("remote.verify"))));
+    send({ ...connected, phase: "verifying", route });
+    expect(screen.getByText(t("remote.verify")).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByText(t("remote.scan"))).toBeNull();
+    send({ ...connected, phase: "awaiting_route", route, error: "origin" });
+    expect(screen.getByText(t("remote.error.origin"))).toBeTruthy();
+    expect(screen.getByDisplayValue(route.domain)).toBeTruthy();
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(screen.getByLabelText(t("remote.domain")), {
+      target: { value: "moc.example.org" },
+    });
+    await act(async () => fireEvent.click(screen.getByText(t("remote.verify"))));
+    expect(request.mock.calls.slice(1).map(([, options]) => JSON.parse(options.body))).toEqual([
+      { action: "verify_standard", id: 1, ...route },
+      { action: "verify_standard", id: 1, ...route, domain: "moc.example.org" },
+    ]);
+    send({ ...connected, phase: "running", url: "https://moc.example.org/" });
+    expect(screen.getByText(t("remote.scan"))).toBeTruthy();
+    expect(screen.queryByText(t("remote.verify"))).toBeNull();
+  } finally {
+    disconnect?.();
+  }
+});
+
+it("已配置的 Standard 可直接启动，也可换用新的 Tunnel Token", async () => {
+  const request = vi.fn().mockImplementation(async () => Response.json({ started: 2 }));
+  vi.stubGlobal("fetch", request);
+  const profile = { domain: "demo.example.org", auto_start: true };
+  useRemote.setState({ status: { ...status, profile } });
   render(<RemoteDialog />);
-  expect(screen.getByText(t("remote.quick"))).toBeTruthy();
-  fireEvent.click(screen.getByText("Standard"));
-  expect(screen.getByRole("link").getAttribute("href")).toBe(
-    "https://dash.cloudflare.com/?to=/:account/tunnels",
-  );
-  expect(screen.queryByRole("spinbutton")).toBeNull();
-  expect(screen.getByText(status.origin_url)).toBeTruthy();
-  fireEvent.click(screen.getByText(t("remote.copy_origin")));
-  expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:38001");
-  expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
-  fireEvent.change(screen.getByLabelText(t("remote.domain")), {
-    target: { value: "moc.example.org" },
-  });
-  fireEvent.change(screen.getByLabelText("Tunnel Token"), { target: { value: "fixture" } });
-  fireEvent.click(screen.getByText("Start"));
-  await waitFor(() => expect(useRemote.getState().started).toBe(1));
+  expect(screen.getByDisplayValue(profile.domain)).toBeTruthy();
+  fireEvent.click(screen.getByText(t("remote.change_tunnel")));
+  expect(screen.getByLabelText("Tunnel Token")).toBeTruthy();
+  expect(screen.queryByDisplayValue(profile.domain)).toBeNull();
+  fireEvent.click(screen.getByText(t("remote.use_saved")));
+  await act(async () => fireEvent.click(screen.getByText(t("remote.start"))));
   expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({
     action: "start_standard",
-    domain: "moc.example.org",
-    token: "fixture",
-    auto_start: false,
+    ...profile,
   });
 });
 

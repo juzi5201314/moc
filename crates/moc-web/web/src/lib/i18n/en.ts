@@ -1586,11 +1586,14 @@ export const en: Record<MsgKey, string> = {
   "remote.downloads": "Installation guide",
   "remote.detect": "Check again",
   "remote.dashboard": "Open Cloudflare Tunnels",
+  "remote.create_tunnel":
+    "Create a dedicated tunnel and copy the Tunnel Token from the install command. moc will start the connector.",
   "remote.route":
-    "Route the hostname’s root path to the service URL below. Preserve the original Host.",
+    "Under Routes → Add route, choose Published application. Point the hostname to the service URL below and keep the original Host.",
   "remote.copy_origin": "Copy service URL",
   "remote.domain": "Hostname",
-  "remote.keep_token": "Leave blank to reuse the configured token",
+  "remote.change_tunnel": "Change tunnel",
+  "remote.use_saved": "Use existing settings",
   "remote.auto_start": "Save the Tunnel Token and connect when moc web starts in this directory",
   "remote.auto_on": "Auto-connect on",
   "remote.auto_off": "Auto-connect off",
@@ -1600,6 +1603,8 @@ export const en: Record<MsgKey, string> = {
   "remote.quick":
     "No Cloudflare account needed. Each new tunnel gets a temporary hostname and requires devices to pair again.",
   "remote.start": "Start",
+  "remote.connect": "Connect",
+  "remote.verify": "Verify",
   "remote.stop": "Stop",
   "remote.stop_title": "Stop the {mode} tunnel?",
   "remote.stop_quick":
@@ -1608,7 +1613,9 @@ export const en: Record<MsgKey, string> = {
     "The tunnel will disconnect and auto-connect will turn off. The private link and device authorizations will be kept.",
   "remote.active": "Running",
   "remote.running": "Remote is on",
-  "remote.starting": "Connecting and checking the origin…",
+  "remote.starting": "Connecting…",
+  "remote.awaiting_route": "Connected, awaiting hostname verification",
+  "remote.verifying": "Verifying hostname…",
   "remote.stopping": "Disconnecting…",
   "remote.stopped": "Stopped",
   "remote.connecting": "Connecting to the local service…",

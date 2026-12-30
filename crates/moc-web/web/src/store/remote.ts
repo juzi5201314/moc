@@ -32,15 +32,17 @@ export type DirectStatus = {
   pending: Approval[];
   error: Failure | null;
 };
+type Route = { domain: string; auto_start: boolean };
 export type RemoteStatus = {
   platform: string;
   installed: boolean | null;
-  phase: "stopped" | "starting" | "running" | "stopping";
+  phase: "stopped" | "starting" | "awaiting_route" | "verifying" | "running" | "stopping";
   id: number | null;
   standard: boolean;
   url: string | null;
   origin_url: string;
-  profile: { domain: string; auto_start: boolean } | null;
+  profile: Route | null;
+  route: Route | null;
   ticket: string | null;
   devices: Device[];
   pending: Approval[];
@@ -50,7 +52,9 @@ export type RemoteStatus = {
 
 type Action =
   | { action: "inspect" | "start_quick" | "forget" }
-  | { action: "start_standard"; domain: string; token?: string; auto_start: boolean }
+  | { action: "start_standard"; token: string }
+  | ({ action: "start_standard" } & Route)
+  | ({ action: "verify_standard"; id: number } & Route)
   | { action: "stop"; id: number }
   | { action: "tunnel_decide"; id: string; allow: boolean }
   | { action: "pair"; id: number }

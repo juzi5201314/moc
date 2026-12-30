@@ -57,33 +57,122 @@ function Install({ platform }: { platform: string }) {
   );
 }
 
+function DashboardHint({ step }: { step: "create_tunnel" | "route" }) {
+  const t = useT();
+  return (
+    <p className="text-muted-foreground">
+      <a
+        className="text-brand"
+        href="https://dash.cloudflare.com/?to=/:account/tunnels"
+        target="_blank"
+        rel="noreferrer"
+      >
+        {t("remote.dashboard")}
+      </a>{" "}
+      {t(`remote.${step}`)}
+    </p>
+  );
+}
+
+function RouteForm({ status, onReplace }: { status: RemoteStatus; onReplace?: () => void }) {
+  const { id, phase } = status;
+  const route = id === null ? status.profile : status.route;
+  const t = useT();
+  const { pending, act } = useRemote();
+  const [autoStart, setAutoStart] = useState(route?.auto_start ?? false);
+  const verifying = phase === "verifying";
+  return (
+    <form
+      className="flex min-w-0 flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (verifying) return;
+        const domain = String(new FormData(event.currentTarget).get("domain")).trim();
+        const settings = { domain, auto_start: autoStart };
+        if (id === null) void act({ action: "start_standard", ...settings });
+        else void act({ action: "verify_standard", id, ...settings });
+      }}
+    >
+      {id !== null && <DashboardHint step="route" />}
+      <Address value={status.origin_url} label={t("remote.copy_origin")} />
+      <label htmlFor="remote-domain" className="flex min-w-0 flex-col gap-1.5">
+        {t("remote.domain")}
+        <Input
+          id="remote-domain"
+          name="domain"
+          autoCapitalize="none"
+          autoComplete="off"
+          placeholder="moc.example.com"
+          defaultValue={route?.domain}
+          disabled={verifying}
+          required
+        />
+      </label>
+      <label htmlFor="remote-save" className="flex items-start gap-2">
+        <Checkbox
+          id="remote-save"
+          className="mt-0.5"
+          checked={autoStart}
+          onCheckedChange={(value) => setAutoStart(value === true)}
+          disabled={verifying}
+        />
+        {t("remote.auto_start")}
+      </label>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {onReplace && (
+          <Button type="button" variant="ghost" disabled={!!pending} onClick={onReplace}>
+            {t("remote.change_tunnel")}
+          </Button>
+        )}
+        <Button type="submit" disabled={!!pending || verifying}>
+          {t(id === null ? "remote.start" : "remote.verify")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ConnectForm({ onBack }: { onBack?: () => void }) {
+  const t = useT();
+  const { pending, act } = useRemote();
+  return (
+    <form
+      className="flex min-w-0 flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const token = String(new FormData(event.currentTarget).get("tunnelToken")).trim();
+        void act({ action: "start_standard", token });
+      }}
+    >
+      <DashboardHint step="create_tunnel" />
+      <label htmlFor="remote-token" className="flex flex-col gap-1.5">
+        Tunnel Token
+        <Input id="remote-token" name="tunnelToken" type="password" required autoComplete="off" />
+      </label>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {onBack && (
+          <Button type="button" variant="ghost" disabled={!!pending} onClick={onBack}>
+            {t("remote.use_saved")}
+          </Button>
+        )}
+        <Button type="submit" disabled={!!pending}>
+          {t("remote.connect")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function Setup({ status }: { status: RemoteStatus }) {
   const { profile } = status;
   const t = useT();
   const { pending, act } = useRemote();
-  const [mode, setMode] = useState<"quick" | "standard">(profile ? "standard" : "quick");
-  const [domain, setDomain] = useState(profile?.domain ?? "");
-  const [autoStart, setAutoStart] = useState(profile?.auto_start ?? false);
-  const standard = mode === "standard";
+  const [mode, setMode] = useState<"quick" | "standard">(
+    profile || status.error === "token" ? "standard" : "quick",
+  );
+  const [replace, setReplace] = useState(status.error === "token");
   return (
-    <form
-      className="flex min-w-0 flex-col gap-3 text-ui"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!standard) {
-          void act({ action: "start_quick" });
-          return;
-        }
-        const data = new FormData(event.currentTarget);
-        const token = String(data.get("tunnelToken") ?? "").trim();
-        void act({
-          action: "start_standard",
-          domain,
-          token: token || undefined,
-          auto_start: autoStart,
-        });
-      }}
-    >
+    <div className="flex min-w-0 flex-col gap-3 text-ui">
       <SegmentedControl
         value={mode}
         onChange={setMode}
@@ -93,62 +182,25 @@ function Setup({ status }: { status: RemoteStatus }) {
           { value: "standard", label: "Standard" },
         ]}
       />
-      {standard ? (
+      {mode === "quick" && (
         <>
-          <p className="text-muted-foreground">
-            <a
-              className="text-brand"
-              href="https://dash.cloudflare.com/?to=/:account/tunnels"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("remote.dashboard")}
-            </a>{" "}
-            {t("remote.route")}
-          </p>
-          <label htmlFor="remote-domain" className="flex min-w-0 flex-col gap-1.5">
-            {t("remote.domain")}
-            <Input
-              id="remote-domain"
-              autoCapitalize="none"
-              autoComplete="off"
-              placeholder="moc.example.com"
-              value={domain}
-              onChange={(e) => setDomain(e.target.value)}
-              required
-            />
-          </label>
-          <Address value={status.origin_url} label={t("remote.copy_origin")} />
-          <label htmlFor="remote-token" className="flex flex-col gap-1.5">
-            Tunnel Token
-            <Input
-              id="remote-token"
-              name="tunnelToken"
-              type="password"
-              required={!profile}
-              autoComplete="off"
-              placeholder={profile ? t("remote.keep_token") : ""}
-            />
-          </label>
-          <label htmlFor="remote-save" className="flex items-start gap-2">
-            <Checkbox
-              id="remote-save"
-              className="mt-0.5"
-              checked={autoStart}
-              onCheckedChange={(value) => setAutoStart(value === true)}
-            />
-            {t("remote.auto_start")}
-          </label>
+          <p className="text-muted-foreground">{t("remote.quick")}</p>
+          <Button
+            className="self-end"
+            disabled={!!pending}
+            onClick={() => act({ action: "start_quick" })}
+          >
+            {t("remote.start")}
+          </Button>
         </>
-      ) : (
-        <p className="text-muted-foreground">{t("remote.quick")}</p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button type="submit" disabled={!!pending}>
-          {t("remote.start")}
-        </Button>
-      </div>
-    </form>
+      {mode === "standard" &&
+        (profile && !replace ? (
+          <RouteForm status={status} onReplace={() => setReplace(true)} />
+        ) : (
+          <ConnectForm onBack={profile ? () => setReplace(false) : undefined} />
+        ))}
+    </div>
   );
 }
 
@@ -237,7 +289,9 @@ function Tunnel({ status }: { status: RemoteStatus }) {
   const mode = standard ? "Standard" : "Quick";
   const error = failure ?? status.error;
   const ready = phase === "running" && id !== null;
-  const hasSettings = standard || status.devices.length > 0 || (id === null && !!status.profile);
+  const hasSettings = standard
+    ? ready
+    : status.devices.length > 0 || (id === null && !!status.profile);
   const state = phase === "running" ? t("remote.active") : t(`remote.${phase}`);
   return (
     <RemoteEntry
@@ -260,6 +314,9 @@ function Tunnel({ status }: { status: RemoteStatus }) {
       login={ready && <TunnelLogin status={status} id={id} />}
     >
       {id === null && <TunnelSetup status={status} />}
+      {(phase === "awaiting_route" || phase === "verifying") && (
+        <RouteForm key={`${id}:${JSON.stringify(status.route)}`} status={status} />
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{t(`remote.error.${error}`)}</AlertDescription>

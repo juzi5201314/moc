@@ -35,6 +35,8 @@ async fn fixture(home: &std::path::Path, standard: bool, port: u16) -> Remote {
     inner.active = Some(Active {
         id: 1,
         stop: remote.shutdown.child_token(),
+        route: None,
+        submit: None,
         gateway: Some(Gateway::new(HOST.to_owned())),
         url: Some(format!("{ORIGIN}/")),
         access: Access::default(),

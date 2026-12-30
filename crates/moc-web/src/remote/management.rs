@@ -44,8 +44,14 @@ enum Action {
     Inspect,
     StartQuick,
     StartStandard {
-        domain: String,
+        domain: Option<String>,
         token: Option<String>,
+        #[serde(default)]
+        auto_start: bool,
+    },
+    VerifyStandard {
+        id: u64,
+        domain: String,
         auto_start: bool,
     },
     Stop {
@@ -134,6 +140,13 @@ async fn act(
                     })
                     .await?,
             );
+        }
+        Action::VerifyStandard {
+            id,
+            domain,
+            auto_start,
+        } => {
+            remote.verify_standard(id, &domain, auto_start).await?;
         }
         Action::Stop { id } => remote.stop(id).await?,
         Action::Pair { id } => reply.pairing = Some(remote.pair(id).await?),
