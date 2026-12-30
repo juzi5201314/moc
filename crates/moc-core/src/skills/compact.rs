@@ -7,16 +7,15 @@ use moc_protocol::methods::{
     SkillsCompactStatePhase,
 };
 use serde::Deserialize;
-use serde_json::json;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    SkillIndex,
-    cache::{Cache, Entry, PROMPT, Writer, fingerprint, valid_hint},
+    SkillIndex, SkillMeta,
+    cache::{Cache, Entry, PROMPT, RoutingInput, Writer, valid_hint},
 };
 use crate::{
-    CoreError,
+    CoreError, ResolvedConfig, ResolvedModel,
     compact::estimate_tokens,
     service::{
         CoreInner,
@@ -30,9 +29,6 @@ pub(crate) async fn run(
     guard: OperationGuard,
     params: SkillsCompactParams,
 ) -> Result<SkillsCompactResult, CoreError> {
-    let op_id = guard.operation_id.clone();
-    let cancel = guard.cancel.clone();
-    let session_id = params.session_id.clone();
     let action = params.action;
     let initial_phase = match action {
         SkillsCompactAction::Cleanup | SkillsCompactAction::Clear => {
@@ -42,9 +38,9 @@ pub(crate) async fn run(
             SkillsCompactStatePhase::Preparing
         }
     };
-    inner.broadcast_skills_progress(SkillsCompactSnapshot {
-        operation_id: op_id.clone(),
-        session_id: session_id.clone(),
+    let mut progress = SkillsCompactSnapshot {
+        operation_id: guard.operation_id.clone(),
+        session_id: params.session_id.clone(),
         action,
         phase: initial_phase,
         completed: 0,
@@ -52,58 +48,30 @@ pub(crate) async fn run(
         skipped: 0,
         result: None,
         error: None,
-    });
-    let outcome = run_inner(Arc::clone(&inner), &op_id, &cancel, params).await;
-    match &outcome {
+    };
+    inner.broadcast_skills_progress(progress.clone());
+    let outcome = run_inner(&inner, &guard.cancel, params, &mut progress).await;
+    progress.phase = match &outcome {
         Ok(result) => {
-            inner.broadcast_skills_progress(SkillsCompactSnapshot {
-                operation_id: op_id,
-                session_id,
-                action,
-                phase: SkillsCompactStatePhase::Done,
-                completed: result.compressed,
-                total: result.compressed,
-                skipped: result.skipped,
-                result: Some(result.clone()),
-                error: None,
-            });
+            progress.result = Some(result.clone());
+            SkillsCompactStatePhase::Done
         }
-        Err(CoreError::Cancelled) => {
-            inner.broadcast_skills_progress(SkillsCompactSnapshot {
-                operation_id: op_id,
-                session_id,
-                action,
-                phase: SkillsCompactStatePhase::Cancelled,
-                completed: 0,
-                total: 0,
-                skipped: 0,
-                result: None,
-                error: None,
-            });
-        }
+        Err(CoreError::Cancelled) => SkillsCompactStatePhase::Cancelled,
         Err(error) => {
-            inner.broadcast_skills_progress(SkillsCompactSnapshot {
-                operation_id: op_id,
-                session_id,
-                action,
-                phase: SkillsCompactStatePhase::Failed,
-                completed: 0,
-                total: 0,
-                skipped: 0,
-                result: None,
-                error: Some(error.to_string()),
-            });
+            progress.error = Some(error.to_string());
+            SkillsCompactStatePhase::Failed
         }
-    }
+    };
+    inner.broadcast_skills_progress(progress);
     drop(guard);
     outcome
 }
 
 async fn run_inner(
-    inner: Arc<CoreInner>,
-    op_id: &str,
+    inner: &CoreInner,
     cancel: &CancellationToken,
     params: SkillsCompactParams,
+    progress: &mut SkillsCompactSnapshot,
 ) -> Result<SkillsCompactResult, CoreError> {
     let _epoch = inner.config_epoch.read().await;
     let record = match params.session_id.as_deref() {
@@ -137,206 +105,145 @@ async fn run_inner(
     };
     let cwd = Path::new(&cwd);
     let config = inner.project_config(cwd)?;
+    check_cancel(cancel)?;
+    // 写租约覆盖读取、筛选、生成与发布，避免并发命令为同一批技能重复付费。
+    let writer = Writer::acquire(&config.home)?;
+    let (mut cache, invalid) = match Cache::load(&config.home) {
+        Ok(cache) => (cache, None),
+        Err(CoreError::Config(error)) if params.action == SkillsCompactAction::Clear => {
+            (Cache::default(), Some(error))
+        }
+        Err(error) => return Err(error),
+    };
+    let mut index = discover(cwd, &config).await?;
+    check_cancel(cancel)?;
+    cache.apply(&mut index);
+    let mut candidates = Vec::new();
+    let (removed, warnings) = match params.action {
+        SkillsCompactAction::Cleanup => cache.cleanup(&index),
+        SkillsCompactAction::Clear => {
+            let count = cache.entries.len();
+            cache.entries.clear();
+            (count, Vec::new())
+        }
+        SkillsCompactAction::Missing | SkillsCompactAction::Force => {
+            let force = params.action == SkillsCompactAction::Force;
+            for skill in index.list().filter(|skill| skill.model_invocable) {
+                if force || !index.hints.contains_key(&skill.name) {
+                    candidates.push(skill);
+                } else {
+                    progress.skipped += 1;
+                }
+            }
+            Cache::check_capacity(candidates.len() + progress.skipped)?;
+            (0, Vec::new())
+        }
+    };
+    // 本地操作只用模型窗口估算目录预算，已移除的模型不应妨碍命中或清理。
     let model = match selector {
-        Some(selector) => Some(config.resolve_model(&selector)?),
-        None => config.last_model()?,
+        Some(selector) => config.resolve_model(&selector).map(Some),
+        None => config.last_model(),
+    };
+    let model = if candidates.is_empty() {
+        model.unwrap_or_default()
+    } else {
+        model?
     };
     let context_window = model.as_ref().map_or(0, |model| model.context_window);
-    check_cancel(cancel)?;
-    // 这个文件锁是缓存操作的写租约，不占用会话状态锁；普通读取一直看到旧快照。
-    let writer = Writer::acquire(&config.home)?;
-    let mut cache = Cache::load(&config.home)?;
-    let mut index = discover(cwd, &config).await?;
-    cache.apply(&mut index);
     let before = tokens(&index, &config, context_window);
     let mut result = SkillsCompactResult {
-        compressed: 0,
-        skipped: 0,
-        removed: 0,
+        compressed: candidates.len(),
+        skipped: progress.skipped,
+        removed,
         tokens_before: before,
         tokens_after: before,
         message: String::new(),
-        warnings: Vec::new(),
+        warnings,
     };
-    let session_id_ref = params.session_id.as_deref();
-    let candidates = match params.action {
-        SkillsCompactAction::Cleanup => {
-            (result.removed, result.warnings) = cache.cleanup();
-            Vec::new()
-        }
-        SkillsCompactAction::Clear => {
-            result.removed = cache.entries.len();
-            cache.entries.clear();
-            Vec::new()
-        }
-        SkillsCompactAction::Missing | SkillsCompactAction::Force => {
-            let candidates: Vec<_> = index
-                .list()
-                .filter(|skill| skill.model_invocable)
-                .filter(|skill| {
-                    params.action == SkillsCompactAction::Force || cache.hint(skill).is_none()
-                })
-                .collect();
-            result.skipped =
-                index.list().filter(|skill| skill.model_invocable).count() - candidates.len();
-            push_progress(
-                &inner,
-                op_id,
-                session_id_ref,
-                params.action,
-                cancel,
-                SkillsCompactStatePhase::Generating,
-                0,
-                candidates.len(),
-                result.skipped,
-            )?;
-            let mut start = 0;
-            while start < candidates.len() {
-                let model = model.as_ref().ok_or_else(|| {
-                    CoreError::Config(t!("core.err.skills_no_model").into_owned())
-                })?;
-                // 输入和输出都预留空间；分批生成，但整次命令只提交一次。
-                let output_budget = model.max_output_tokens.min(4096);
-                let batch_limit = (output_budget as usize / 192).clamp(1, 32);
-                let input_budget = model
-                    .context_window
-                    .saturating_sub(estimate_tokens(PROMPT) + u64::from(output_budget) + 256)
-                    / 2;
-                check_cancel(cancel)?;
-                let mut batch = BTreeMap::new();
-                let mut cost = 0;
-                let mut end = start;
-                while end < candidates.len() && end - start < batch_limit {
-                    let skill = candidates[end];
-                    let value = json!({"name": skill.name, "description": skill.description,
-                        "when_to_use": skill.when_to_use, "paths": skill.globs});
-                    let item_cost = estimate_tokens(&value.to_string()) + 12;
-                    if cost + item_cost > input_budget {
-                        break;
-                    }
-                    cost += item_cost;
-                    batch.insert(end.to_string(), value);
-                    end += 1;
-                }
-                if end == start {
-                    return Err(CoreError::Config(
-                        t!(
-                            "core.err.skills_ctx_insufficient",
-                            name = candidates[start].name
-                        )
-                        .into_owned(),
-                    ));
-                }
-                let mut request = build_request(
-                    model,
-                    &config,
-                    vec![Message::user_text(format!(
-                        "{PROMPT}\n\n{}",
-                        serde_json::to_string(&batch).expect("技能可序列化")
-                    ))],
-                    Vec::new(),
-                    "skills-compact",
-                    CacheAnchors::default(),
-                );
-                request.max_output_tokens = Some(output_budget);
-                let mut permit = inner.provider_permit(model, cancel).await?;
-                let response = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-                    response = inner.client.complete(&model.llm, &request) => match response {
-                        Ok(response) => {
-                            permit.report_success();
-                            response
-                        }
-                        Err(error) => {
-                            permit.report_llm_error(&error, &model.llm.retry);
-                            return Err(error.into());
-                        }
-                    },
-                };
-                drop(permit);
-                if !matches!(
-                    response.finish_reason,
-                    FinishReason::Stop | FinishReason::StopSequence
-                ) {
-                    return Err(CoreError::Config(
-                        t!("core.err.skills_incomplete").into_owned(),
-                    ));
-                }
-                let hints = parse_hints(&response.message.text(), start, end)?;
-                for (id, hint) in hints {
-                    let skill = candidates[id];
-                    cache.entries.insert(
-                        skill.skill_file(),
-                        Entry {
-                            name: skill.name.clone(),
-                            fingerprint: fingerprint(skill),
-                            hint,
-                            model: model.actual_selector().to_owned(),
-                            created_at_ms: crate::session::store::now_ms(),
-                        },
-                    );
-                }
-                start = end;
-                push_progress(
-                    &inner,
-                    op_id,
-                    session_id_ref,
-                    params.action,
-                    cancel,
-                    SkillsCompactStatePhase::Generating,
-                    start,
-                    candidates.len(),
-                    result.skipped,
-                )?;
+    let mut updated = 0;
+    if !candidates.is_empty() {
+        let model = model
+            .as_ref()
+            .ok_or_else(|| CoreError::Config(t!("core.err.skills_no_model").into_owned()))?;
+        updated = generate(
+            inner,
+            cancel,
+            &config,
+            model,
+            &candidates,
+            &mut cache,
+            progress,
+        )
+        .await?;
+        // 只在等待过模型响应后复扫。技能可能被删除、覆盖或改成仅手动调用。
+        let current = discover(cwd, &config).await?;
+        for original in candidates {
+            let unchanged = current.get(&original.name).is_some_and(|skill| {
+                skill.model_invocable
+                    && skill.base_dir == original.base_dir
+                    && RoutingInput::new(skill) == RoutingInput::new(original)
+            });
+            if !unchanged {
+                return Err(CoreError::Config(
+                    t!("core.err.skills_changed", name = original.name).into_owned(),
+                ));
             }
-            result.compressed = candidates.len();
-            candidates
-        }
-    };
-    // 以提交前的同一份新索引校验候选并发布；校验之后不再等待磁盘扫描。
-    let mut project_index = discover(cwd, &config).await?;
-    for original in candidates {
-        let unchanged = project_index.get(&original.name).is_some_and(|skill| {
-            skill.skill_file() == original.skill_file()
-                && fingerprint(skill) == fingerprint(original)
-        });
-        if !unchanged {
-            return Err(CoreError::Config(
-                t!("core.err.skills_changed", name = original.name).into_owned(),
-            ));
         }
     }
-    push_progress(
-        &inner,
-        op_id,
-        session_id_ref,
-        params.action,
-        cancel,
-        SkillsCompactStatePhase::Committing,
-        result.compressed,
-        result.compressed,
-        result.skipped,
-    )?;
     check_cancel(cancel)?;
-    if result.compressed > 0 || result.removed > 0 {
-        // 同步发布区间不再检查取消：rename 完成意味着提交成功，不能随后报告回滚。
-        result.removed += cache.trim()?;
+    if result.compressed > 0 || result.removed > 0 || invalid.is_some() {
+        progress.phase = SkillsCompactStatePhase::Committing;
+        inner.broadcast_skills_progress(progress.clone());
+        result.removed += cache.trim(&index)?;
+        check_cancel(cancel)?;
+        // rename 后不再响应取消。由首次读取在注册监听后建索引，避免漏掉这段时间的更新。
         writer.commit(&cache)?;
-    }
-    cache.apply(&mut index);
-    result.tokens_after = tokens(&index, &config, context_window);
-    cache.apply(&mut project_index);
-    {
-        let configs = inner.project_configs.read();
+        inner.skill_indexes.write().clear();
+        cache.apply(&mut index);
+        result.tokens_after = tokens(&index, &config, context_window);
+    } else {
+        // 其它进程可能已发布新摘要；只让与磁盘不一致的当前项目重新建索引。
         let mut indexes = inner.skill_indexes.write();
-        indexes.clear();
-        if configs
+        if indexes
             .get(&config.cwd)
-            .is_some_and(|current| Arc::ptr_eq(current, &config))
+            .is_some_and(|old| old.hints != index.hints)
         {
-            indexes.insert(config.cwd.clone(), Arc::new(project_index));
+            indexes.remove(&config.cwd);
         }
+    }
+    if let Some(error) = invalid {
+        result.warnings.push(error);
+        result.message = t!("core.err.skills_reset").into_owned();
+    } else {
+        result.message = summary(params.action, &result, updated);
+    }
+    Ok(result)
+}
+
+fn summary(action: SkillsCompactAction, result: &SkillsCompactResult, updated: usize) -> String {
+    if matches!(
+        action,
+        SkillsCompactAction::Cleanup | SkillsCompactAction::Clear
+    ) {
+        return t!(
+            "core.err.skills_cleaned",
+            removed = result.removed,
+            before = result.tokens_before,
+            after = result.tokens_after
+        )
+        .into_owned();
+    }
+    if result.compressed == 0 {
+        return if result.skipped == 0 {
+            t!("core.err.skills_empty").into_owned()
+        } else {
+            t!(
+                "core.err.skills_current",
+                cached = result.skipped,
+                tokens = result.tokens_before
+            )
+            .into_owned()
+        };
     }
     let delta = i128::from(result.tokens_before) - i128::from(result.tokens_after);
     let percent = if result.tokens_before == 0 {
@@ -344,14 +251,17 @@ async fn run_inner(
     } else {
         delta as f64 * 100.0 / result.tokens_before as f64
     };
-    result.message = t!(
+    t!(
         "core.err.skills_summary_fmt",
-        compacted = result.compressed,
+        added = result.compressed - updated,
+        updated = updated,
         cached = result.skipped,
         removed = result.removed,
         before = result.tokens_before,
         after = result.tokens_after,
-        direction = if delta >= 0 {
+        direction = if delta == 0 {
+            std::borrow::Cow::Borrowed("")
+        } else if delta > 0 {
             t!("core.err.skills_decrease")
         } else {
             t!("core.err.skills_increase")
@@ -360,42 +270,124 @@ async fn run_inner(
         delta = delta.abs(),
         pct = format!("{:.1}", percent.abs())
     )
-    .into_owned();
-    Ok(result)
+    .into_owned()
 }
 
-/// 通知发生在发布之前；同步更新全局槽并广播给所有在线前端，单个前端断连不中断压缩。
-#[allow(clippy::too_many_arguments)]
-fn push_progress(
-    inner: &CoreInner,
-    operation_id: &str,
-    session_id: Option<&str>,
-    action: SkillsCompactAction,
+/// 先检查所有输入；单项超出上下文时，在发出第一批请求前报错。
+fn batch_ranges(
+    candidates: &[&SkillMeta],
+    context_window: u64,
+    output_budget: u32,
     cancel: &CancellationToken,
-    phase: SkillsCompactStatePhase,
-    completed: usize,
-    total: usize,
-    skipped: usize,
-) -> Result<(), CoreError> {
-    check_cancel(cancel)?;
-    inner.broadcast_skills_progress(SkillsCompactSnapshot {
-        operation_id: operation_id.to_owned(),
-        session_id: session_id.map(str::to_owned),
-        action,
-        phase,
-        completed,
-        total,
-        skipped,
-        result: None,
-        error: None,
-    });
-    Ok(())
+) -> Result<Vec<Range<usize>>, CoreError> {
+    let batch_limit = (output_budget as usize / 192).clamp(1, 32);
+    let input_budget =
+        context_window.saturating_sub(estimate_tokens(PROMPT) + u64::from(output_budget) + 256) / 2;
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    let mut cost = 0;
+    for (id, skill) in candidates.iter().enumerate() {
+        check_cancel(cancel)?;
+        let input = serde_json::to_string(&RoutingInput::new(skill)).expect("技能可序列化");
+        let item_cost = estimate_tokens(&input) + 12;
+        if item_cost > input_budget {
+            return Err(CoreError::Config(
+                t!("core.err.skills_ctx_insufficient", name = skill.name).into_owned(),
+            ));
+        }
+        if id - start == batch_limit || cost + item_cost > input_budget {
+            ranges.push(start..id);
+            start = id;
+            cost = 0;
+        }
+        cost += item_cost;
+    }
+    if start < candidates.len() {
+        ranges.push(start..candidates.len());
+    }
+    Ok(ranges)
 }
 
-async fn discover(
-    cwd: &Path,
-    config: &Arc<crate::config::ResolvedConfig>,
-) -> Result<SkillIndex, CoreError> {
+async fn generate(
+    inner: &CoreInner,
+    cancel: &CancellationToken,
+    config: &ResolvedConfig,
+    model: &ResolvedModel,
+    candidates: &[&SkillMeta],
+    cache: &mut Cache,
+    progress: &mut SkillsCompactSnapshot,
+) -> Result<usize, CoreError> {
+    let output_budget = model.max_output_tokens.min(4096);
+    let ranges = batch_ranges(candidates, model.context_window, output_budget, cancel)?;
+    check_cancel(cancel)?;
+    progress.phase = SkillsCompactStatePhase::Generating;
+    progress.total = candidates.len();
+    inner.broadcast_skills_progress(progress.clone());
+    let mut updated = 0;
+    for range in ranges {
+        check_cancel(cancel)?;
+        let batch: BTreeMap<_, _> = range
+            .clone()
+            .map(|id| (id, RoutingInput::new(candidates[id])))
+            .collect();
+        let mut request = build_request(
+            model,
+            config,
+            vec![Message::user_text(format!(
+                "{PROMPT}\n\n{}",
+                serde_json::to_string(&batch).expect("技能可序列化")
+            ))],
+            Vec::new(),
+            "skills-compact",
+            CacheAnchors::default(),
+        );
+        request.max_output_tokens = Some(output_budget);
+        let mut permit = inner.provider_permit(model, cancel).await?;
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            response = inner.client.complete(&model.llm, &request) => match response {
+                Ok(response) => {
+                    permit.report_success();
+                    response
+                }
+                Err(error) => {
+                    permit.report_llm_error(&error, &model.llm.retry);
+                    return Err(error.into());
+                }
+            },
+        };
+        drop(permit);
+        if !matches!(
+            response.finish_reason,
+            FinishReason::Stop | FinishReason::StopSequence
+        ) {
+            return Err(CoreError::Config(
+                t!("core.err.skills_incomplete").into_owned(),
+            ));
+        }
+        let hints = parse_hints(&response.message.text(), range.start, range.end)?;
+        for (id, hint) in hints {
+            let skill = candidates[id];
+            let entry = Entry {
+                name: skill.name.clone(),
+                fingerprint: batch[&id].fingerprint(),
+                hint,
+                model: model.actual_selector().to_owned(),
+                created_at_ms: crate::session::store::now_ms(),
+            };
+            if cache.entries.insert(skill.skill_file(), entry).is_some() {
+                updated += 1;
+            }
+        }
+        check_cancel(cancel)?;
+        progress.completed = range.end;
+        inner.broadcast_skills_progress(progress.clone());
+    }
+    Ok(updated)
+}
+
+async fn discover(cwd: &Path, config: &Arc<ResolvedConfig>) -> Result<SkillIndex, CoreError> {
     let cwd = cwd.to_owned();
     let config = Arc::clone(config);
     moc_shared::task::spawn_blocking(move || {
@@ -410,7 +402,7 @@ async fn discover(
     .map_err(|error| CoreError::Session(error.to_string()))
 }
 
-fn tokens(index: &SkillIndex, config: &crate::config::ResolvedConfig, window: u64) -> u64 {
+fn tokens(index: &SkillIndex, config: &ResolvedConfig, window: u64) -> u64 {
     super::catalog::render(index, &config.skills, window)
         .as_deref()
         .map_or(0, estimate_tokens)

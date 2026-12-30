@@ -62,7 +62,10 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 
 - **AGENTS.md**：按配置加载用户全局与工作区指令文件；`@路径` 导入限定在同一指令根内展开（单文件 ≤ 1 MiB、单入口累计 ≤ 4 MiB、默认深度 5 层、总预算默认 16,000 tokens）。
 - **技能（Skills）**：按优先级从 `.moc/skills`、`.agents/skills`、`$MOC_HOME/skills`、`~/.agents/skills` 及 `skills.dirs` 发现，同名按优先级遮蔽，正文通过 `skill` 工具按需读取。常驻目录预算取上下文窗口 `skills.catalog_budget_percent`（默认 1%）与 `skills.catalog_budget_min_tokens`（默认 8,000）的较大值，采用最大最小公平份额分配描述长度。
-- **`/compact-skills`**：支持 `compact`（默认，增量压缩）、`force`（全量重压）、`cleanup`（清理失效来源缓存）与 `cleanup all`（清空缓存）。使用当前模型生成单行 ≤ 160 字符的英文触发摘要，经跨进程独占锁与全量校验后原子写入 `$MOC_HOME/cache/skill-descriptions.json`。
+- **`/compact-skills`**：手动为模型可调用的技能生成单行英文触发摘要（≤ 160 字符）。默认只处理缺失或过期的摘要。全部命中时不调用模型，也不改写缓存。
+  - 按技能真实路径隔离缓存。技能名、描述、`when-to-use`、`paths`（或 `globs`）和压缩提示词参与指纹。描述和触发提示忽略首尾空白。只改正文、参考文件或切换模型可复用摘要；想用当前模型全部重写时运行 `/compact-skills force`。
+  - `/compact-skills cleanup` 删除来源已不存在的摘要，以及当前项目中触发信息已变化的可调用技能摘要。`/compact-skills cleanup all` 清空所有项目的缓存，也可重置损坏的缓存。
+  - 压缩期间持有跨进程写锁。所有批次通过校验且待压缩技能的来源、触发信息与可调用状态仍有效时，才原子写入 `$MOC_HOME/cache/skill-descriptions.json`。
 
 ## 工具、执行编排与扩展
 

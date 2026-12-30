@@ -1641,7 +1641,7 @@ impl SkillDiscovery {
         project: &ProjectPaths,
         config: &ResolvedConfig,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
-        // 技能压缩也会预填索引；首次读取即使命中，也要注册目录监听。
+        // 先注册监听，再读取索引，覆盖首次扫描期间的目录变更。
         self.watch_skill_dirs(project, config);
         if let Some(index) = self.skill_indexes.read().get(&config.cwd).cloned() {
             return Ok(index);

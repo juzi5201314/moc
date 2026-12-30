@@ -1552,6 +1552,8 @@ skills_cache_invalid = { zh = "Skill 摘要缓存无效：%{error}", en = "Inval
 skills_cache_version = { zh = "Skill 摘要缓存版本或内容无效", en = "Skills summary cache version or content is invalid" }
 skills_busy = { zh = "SESSION_BUSY: 已有 Skill 缓存操作正在进行", en = "SESSION_BUSY: a skills cache operation is already running" }
 skills_cache_serialize = { zh = "Skill 摘要缓存序列化失败：%{error}", en = "Failed to serialize skills summary cache: %{error}" }
+skills_cache_count = { zh = "当前有 %{count} 个可调用技能，摘要缓存最多容纳 %{limit} 个。请先在 [skills] 中缩小扫描范围。", en = "Found %{count} model-invocable skills, exceeding the summary cache limit of %{limit}. Narrow the search in [skills]." }
+skills_cache_size = { zh = "当前技能的摘要超出缓存容量，未保存。请在 [skills] 中缩小扫描范围。", en = "Skill summaries exceed the cache size limit. Nothing was saved. Narrow the search in [skills]." }
 skills_no_model = { zh = "请先选择用于 Skill 压缩的模型", en = "Select a model for skills compaction first" }
 skills_json_invalid = { zh = "Skill 摘要 JSON 无效，未保存缓存：%{error}", en = "Skills summary JSON is invalid; cache not saved: %{error}" }
 skills_unknown_id = { zh = "Skill 摘要包含未知 ID，未保存缓存", en = "Skills summary contains unknown IDs; cache not saved" }
@@ -1561,7 +1563,11 @@ skills_incomplete = { zh = "Skill 摘要未完成，未保存缓存", en = "Skil
 skills_changed = { zh = "Skill %{name} 在压缩期间已变化，未保存缓存", en = "Skill %{name} changed during compaction; cache not saved" }
 skills_dup = { zh = "Skill 摘要存在重复、空项或超长条目，未保存缓存", en = "Skills summary has duplicate, empty, or over-length entries; cache not saved" }
 skills_keep = { zh = "保留 %{path}：%{error}", en = "Keeping %{path}: %{error}" }
-skills_summary_fmt = { zh = "Skill 摘要完成：压缩 %{compacted}，缓存 %{cached}，清理 %{removed}；目录约 %{before} → %{after} tokens（%{direction}%{delta}，%{pct}%）", en = "Skills summary: %{compacted} compacted, %{cached} cached, %{removed} removed; ~%{before} → %{after} tokens (%{direction}%{delta}, %{pct}%)" }
+skills_empty = { zh = "当前没有可供模型调用的技能，无需压缩。", en = "No model-invocable skills to compact." }
+skills_current = { zh = "%{cached} 条技能摘要均为最新，未调用模型。目录约 %{tokens} tokens。", en = "All %{cached} skill summaries are up to date. No model calls. Catalog: ~%{tokens} tokens." }
+skills_reset = { zh = "已清空无效的技能摘要缓存。", en = "Cleared the invalid skill summary cache." }
+skills_cleaned = { zh = "已清理 %{removed} 条技能摘要，目录约 %{before} → %{after} tokens。", en = "Removed %{removed} skill summaries. Catalog: ~%{before} → %{after} tokens." }
+skills_summary_fmt = { zh = "技能摘要：新增 %{added}，更新 %{updated}，复用 %{cached}，清理 %{removed}；目录约 %{before} → %{after} tokens（%{direction}%{delta}，%{pct}%）", en = "Skill summaries: %{added} new, %{updated} updated, %{cached} reused, %{removed} removed. Catalog: ~%{before} → %{after} tokens (%{direction}%{delta}, %{pct}%)" }
 skills_decrease = { zh = "-", en = "-" }
 skills_increase = { zh = "+", en = "+" }
 
