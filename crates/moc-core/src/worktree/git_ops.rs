@@ -181,7 +181,7 @@ async fn branch_exists(repo: &Path, branch: &str) -> Result<bool, CoreError> {
     }
 }
 
-async fn baseline(
+pub(super) async fn baseline(
     repo: &Path,
     spec: &SessionNewWorktreeSpec,
 ) -> Result<(String, String, String), CoreError> {
@@ -244,11 +244,22 @@ pub(crate) async fn create_worktree(
     spec: &SessionNewWorktreeSpec,
     restore: Option<&SessionWorktreeMeta>,
 ) -> Result<Registration, CoreError> {
+    let base = baseline(&guard.repo, spec).await?;
+    create_at(guard, config, spec, restore, base).await
+}
+
+/// 使用已经核对过的提交，避免预览后再次解析被其他会话推进的分支。
+pub(super) async fn create_at(
+    guard: &RepoGuard,
+    config: &ResolvedConfig,
+    spec: &SessionNewWorktreeSpec,
+    restore: Option<&SessionWorktreeMeta>,
+    (base_branch, base_ref, start_oid): (String, String, String),
+) -> Result<Registration, CoreError> {
     let repo = &guard.repo;
     if repo.canonicalize()? != *repo || repo.join(".git").canonicalize()? != repo.join(".git") {
         return Err(invalid());
     }
-    let (base_branch, base_ref, start_oid) = baseline(repo, spec).await?;
     let id = restore
         .map(|wt| wt.id.clone())
         .unwrap_or_else(crate::ids::worktree_id);

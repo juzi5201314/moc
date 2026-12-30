@@ -41,6 +41,8 @@ pub enum LlmError {
     Api(Box<ApiError>),
     /// 流式响应异常（SSE 帧结构错误、流中断等）。
     Stream(String),
+    /// 上游的帧协议拒绝该消息；应切换 HTTP，不属于模型上下文超限。
+    WebsocketMessageTooLarge,
     /// 本地循环保护停止；不得作为传输失败重试。
     Guard(crate::LoopViolation),
     /// 重试预算耗尽。
@@ -67,6 +69,7 @@ impl fmt::Display for LlmError {
             }
             Self::Api(error) => error.fmt(f),
             Self::Stream(detail) => write!(f, "{}", t!("llm.err.stream", detail = detail)),
+            Self::WebsocketMessageTooLarge => f.write_str(&t!("llm.err.ws_peer_limit")),
             Self::Guard(violation) => violation.fmt(f),
             Self::RetriesExhausted { attempts, last } => {
                 let full = last.to_string();
@@ -118,6 +121,15 @@ impl From<crate::LoopViolation> for LlmError {
 }
 
 impl LlmError {
+    pub(crate) fn timeout(message: String) -> Self {
+        Self::Api(Box::new(ApiError::new(
+            None,
+            ApiErrorKind::Timeout,
+            message,
+            "",
+        )))
+    }
+
     /// 只有实际字节超限或上游确认的容量拒绝，才值得缩小输入后重试。
     pub fn is_capacity_error(&self) -> bool {
         match self {
@@ -140,6 +152,7 @@ impl LlmError {
             LlmError::Transport(err) => err.is_retryable(),
             LlmError::Api(err) => err.is_retryable(),
             LlmError::Decode { .. } | LlmError::Stream(_) => true,
+            LlmError::WebsocketMessageTooLarge => true,
             LlmError::RetriesExhausted { .. } | LlmError::Encode(_) | LlmError::Guard(_) => false,
             LlmError::Persistent(_) | LlmError::RequestTooLarge(_) => false,
         }
@@ -241,6 +254,7 @@ impl LlmError {
             }
             Self::Api(error) => error.summary(),
             Self::Stream(detail) => t!("llm.err.stream", detail = first_line(detail)).into_owned(),
+            Self::WebsocketMessageTooLarge => self.to_string(),
             Self::Guard(violation) => violation.to_string(),
             Self::RetriesExhausted { attempts, last } => t!(
                 "llm.err.retries_exhausted",
@@ -374,6 +388,8 @@ pub struct ApiError {
     pub request_id: Option<String>,
     /// 上游要求的等待时长（`retry-after` 头）。
     pub retry_after: Option<Duration>,
+    /// Responses 以收到服务端建议的时刻为准，避免错误处理耗时叠加到等待上。
+    pub(crate) retry_at: Option<tokio::time::Instant>,
     /// 原始错误响应体。
     pub raw_body: Box<str>,
     /// 失败请求的实测体积与图片数量；不包含请求内容。
@@ -398,6 +414,7 @@ impl ApiError {
             code: None,
             request_id: None,
             retry_after: None,
+            retry_at: None,
             raw_body: raw_body.into(),
             request_diagnostics: None,
             gateway_id: None,
@@ -494,6 +511,7 @@ impl ApiError {
             use RequestStage::*;
             let hint = match request.stage {
                 Inference | WebSocket => return status::explanation(self.status, self.kind),
+                Decision => t!("llm.decision.not_found"),
                 VideoView => t!("llm.request.video_view_hint"),
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
@@ -1095,9 +1113,7 @@ mod tests {
             ApiErrorKind::Auth.refine(Some("invalid_api_key"), msg),
             ApiErrorKind::Auth
         );
-        assert!(
-            !ApiError::new(Some(401), ApiErrorKind::Overloaded, msg, "").is_retryable()
-        );
+        assert!(!ApiError::new(Some(401), ApiErrorKind::Overloaded, msg, "").is_retryable());
         assert_eq!(
             ApiErrorKind::RateLimit.refine(
                 Some("insufficient_quota"),

@@ -450,6 +450,7 @@ pub struct Simple {
 /// 一个词参数。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arg {
+    pub raw: String,
     /// 静态值；含展开（变量、命令替换、波浪号等）时为 `None`。
     pub value: Option<String>,
     /// 未加引号的 Text 片段含 `*`、`?`、`[` 或 `{`。
@@ -594,6 +595,7 @@ fn rich_simple(simple: &ast::SimpleCommand, options: &ParserOptions) -> Simple {
 
 fn rich_arg(word: &ast::Word, options: &ParserOptions) -> Arg {
     Arg {
+        raw: word.value.clone(),
         value: static_value(word, options),
         glob: unquoted_glob(word, options),
     }

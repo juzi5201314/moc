@@ -1,4 +1,4 @@
-// 计划审阅执行组合主按钮：主按钮触发 Approve & run，下拉浮层提供 Compact & run 与新会话执行配置。
+// 计划审阅主按钮复用上次执行方式；新会话的模型和引擎只在本次审阅中覆盖。
 
 import { ChevronDownIcon, Loader2Icon, Minimize2Icon, PlayIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
@@ -24,8 +24,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { type MsgKey, useT } from "@/lib/i18n";
-import type { PlanAction, PlanReview, PlanReviewAction, SessionEngine } from "@/protocol/types";
+import type { PlanReview, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { selectFeatures, useConnection } from "@/store/connection";
+import { type PlanExecutionAction, usePlanReview } from "@/store/plan-review";
 import { ReviewRisks } from "./review-evidence";
 
 const ALL_ENGINES: {
@@ -46,7 +47,7 @@ type Props = {
   disabledTitle?: string;
   risk?: PlanReview;
   onExecute: (
-    action: PlanAction,
+    action: PlanExecutionAction,
     engine?: SessionEngine,
     model?: string,
     acceptRisk?: PlanReviewAction,
@@ -64,9 +65,10 @@ export function PlanExecuteMenu({
 }: Props) {
   const t = useT();
   const features = useConnection(selectFeatures);
+  const primaryAction = usePlanReview((state) => state.lastExecution);
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{
-    action: PlanAction;
+    action: PlanExecutionAction;
     engine?: SessionEngine;
     model?: string;
     token: PlanReviewAction;
@@ -84,7 +86,14 @@ export function PlanExecuteMenu({
       : sourceEngine;
   const effectiveModel = modelOverride ?? sourceModel;
 
-  const trigger = (action: PlanAction, engine?: SessionEngine, model?: string) => {
+  const labels: Record<PlanExecutionAction, MsgKey> = {
+    execute: risk ? "pr.accept_run" : "pr.approve_run",
+    execute_compacted: risk ? "pr.accept_compact_run" : "pr.compact_run",
+    execute_new_session: risk ? "pr.accept_run_new" : "pr.run_new_title",
+  };
+  const trigger = (action: PlanExecutionAction) => {
+    const engine = action === "execute_new_session" ? effectiveEngine : undefined;
+    const model = action === "execute_new_session" ? modelOverride : undefined;
     setOpen(false);
     if (risk?.action) setConfirmation({ action, engine, model, token: risk.action });
     else onExecute(action, engine, model);
@@ -96,12 +105,12 @@ export function PlanExecuteMenu({
         <Button
           size="sm"
           className="text-ui"
-          onClick={() => trigger("execute")}
+          onClick={() => trigger(primaryAction)}
           disabled={disabled}
           title={disabledTitle}
         >
           {busy && <Loader2Icon className="animate-spin" />}
-          {t(risk ? "pr.accept_run" : "pr.approve_run")}
+          {t(labels[primaryAction])}
         </Button>
         <span aria-hidden className="w-px self-stretch bg-primary-foreground/20" />
         <Popover open={open} onOpenChange={setOpen}>
@@ -127,7 +136,7 @@ export function PlanExecuteMenu({
                 <PlayIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-ui font-medium text-foreground">
-                    {t(risk ? "pr.accept_run" : "pr.approve_run")}
+                    {t(labels.execute)}
                   </span>
                   <span className="block text-xs text-text-tertiary">{t("pr.run_here_desc")}</span>
                 </span>
@@ -142,7 +151,7 @@ export function PlanExecuteMenu({
                 <Minimize2Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-ui font-medium text-foreground">
-                    {t("pr.compact_run")}
+                    {t(labels.execute_compacted)}
                   </span>
                   <span className="block text-xs text-text-tertiary">
                     {t("pr.compact_run_desc")}
@@ -202,10 +211,10 @@ export function PlanExecuteMenu({
                 variant="secondary"
                 className="w-full text-ui"
                 disabled={disabled}
-                onClick={() => trigger("execute_new_session", effectiveEngine, modelOverride)}
+                onClick={() => trigger("execute_new_session")}
               >
                 <PlusIcon />
-                {t("pr.run_new_title")}
+                {t(labels.execute_new_session)}
               </Button>
             </div>
           </PopoverContent>

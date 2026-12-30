@@ -663,6 +663,7 @@ async fn attach_snapshot(
         grill_decisions,
         fusion_pending,
         boost,
+        turbo,
     ) = {
         let state = record.state.lock().await;
         let info = state.session_info();
@@ -693,6 +694,7 @@ async fn attach_snapshot(
         );
         let has_prompt = state.prompt_sequence > 0;
         let prompt_suspended = state.boost.is_some()
+            || state.turbo_active()
             || state.review.as_ref().is_some_and(|cp| {
                 cp.summary.phase.running()
                     || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
@@ -724,6 +726,7 @@ async fn attach_snapshot(
             grill_decisions,
             fusion_pending,
             state.boost.as_ref().map(|cp| cp.summary.clone()),
+            state.turbo.as_deref().cloned(),
         )
     };
 
@@ -851,6 +854,12 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        turbo: turbo.map(|mut t| {
+            if frozen_hub.active_operation.is_none() && t.phase.active() {
+                t.phase = moc_protocol::TurboPhase::Paused;
+            }
+            t
+        }),
         boost: boost.map(|mut summary| {
             if frozen_hub.active_operation.is_none() && summary.suspended.is_none() {
                 summary.suspended = Some("interrupted".into());
@@ -952,7 +961,9 @@ pub(super) async fn session_interaction_reply(
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     }
-    core.inner.interactions.reply(params)
+    core.inner
+        .interactions
+        .reply(&core.inner, ctx.connection_id(), params)
 }
 
 pub(super) async fn session_reask(

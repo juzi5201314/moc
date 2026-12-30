@@ -312,6 +312,11 @@ impl JobManager {
             let mut diagnostics = String::new();
             if let Ok(exit) = &mut waited {
                 exit.killed = killed;
+                if !ctx.permission.is_unsandboxed()
+                    && let Some(diagnostic) = &mut exit.denial
+                {
+                    diagnostic.backend = ctx.sandbox_support.workspace_runner;
+                }
                 job.denial = exit.append_sandbox(
                     &mut diagnostics,
                     ctx.permission,

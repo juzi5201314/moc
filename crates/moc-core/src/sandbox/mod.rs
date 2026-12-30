@@ -15,7 +15,7 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
-mod denial;
+pub(crate) mod denial;
 pub(crate) use denial::Denial;
 mod host;
 mod paths;
@@ -229,7 +229,7 @@ pub(crate) struct SandboxPolicy {
     /// 只读 Shell 可复用的既有 Cargo 构建目录，启动时复核目录身份。
     pub read_only_target: Option<Directory>,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
-    pub landlock_abi: u32,
+    pub landlock: moc_shared::sandbox::LandlockProfile,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub cancel: Option<tokio_util::sync::CancellationToken>,
@@ -245,6 +245,7 @@ pub(crate) struct SandboxPolicy {
     pub extra_write: Vec<PathBuf>,
     /// 受管/链接工作树自动放行的外部可写挂载（主仓库 `.git`、外部共享缓存目录）。
     pub worktree_write: Vec<PathBuf>,
+    pub turbo: bool,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
     pub grant_read: Vec<PathBuf>,
@@ -308,7 +309,7 @@ impl SandboxPolicy {
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: SessionPermission::Full,
             read_only: false,
             read_only_target: None,
@@ -325,6 +326,7 @@ impl SandboxPolicy {
             extra_read: Vec::new(),
             extra_write: Vec::new(),
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             grant_read: Vec::new(),
@@ -343,7 +345,7 @@ impl SandboxPolicy {
     ) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: mode.sandbox_mode(),
             read_only: false,
             read_only_target: None,
@@ -371,6 +373,7 @@ impl SandboxPolicy {
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read: config.deny_read_paths.clone(),
             deny_write: config.deny_write_paths.clone(),
             grant_read: merge_paths(&session.read_paths, &call.read_paths),

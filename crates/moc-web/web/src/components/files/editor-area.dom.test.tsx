@@ -293,6 +293,12 @@ it("计划审阅支持内联批注跨卸载保留、整体意见一并提交、�
           }),
         ),
       );
+      await waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/prompt", {
+          session_id: "plan-inline-session",
+          input: [{ type: "text", text: "Revise plan prompt" }],
+        }),
+      );
     } finally {
       reopened.unmount();
     }

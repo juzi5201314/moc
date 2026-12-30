@@ -445,6 +445,7 @@ fn ask_answers_follow_log_order_not_reused_ids_or_display_text() {
             EntryPayload::ToolMessage {
                 message: Message::tool_result("reused", "改写后的展示文本", false),
                 tool: moc_protocol::ToolExecution {
+                    approval: None,
                     tool_call_id: "reused".into(),
                     status: moc_protocol::ToolStatus::Completed,
                     duration_ms: None,
@@ -502,6 +503,7 @@ fn checkpoint_uses_actual_diff_unknown_exit_and_agent_terminal_status() {
         EntryPayload::ToolMessage {
             message: Message::tool_result("call_0_edit", "OK", false),
             tool: moc_protocol::ToolExecution {
+                approval: None,
                 tool_call_id: "call_0_edit".into(),
                 status: moc_protocol::ToolStatus::Completed,
                 duration_ms: None,

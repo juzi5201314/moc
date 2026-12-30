@@ -29,6 +29,7 @@ pub(crate) use guard::{
     evaluate_with_protected_caches as guard_command_with_protected_caches,
 };
 mod process;
+pub(crate) mod rerun;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -49,6 +50,18 @@ pub(crate) use directory::{has_directory_request, requested_directories};
 
 /// 在插件改写和危险命令确认之前检查声明，改写后及重放时再按相同规则检查。
 pub(crate) fn validate_scope(ctx: &ToolCtx, args: &Value) -> Result<(), ToolError> {
+    if ctx.turbo.is_some()
+        && (args.get("sandbox_permissions").is_some()
+            || args.get("additional_directory").is_some()
+            || args.get("additional_directories").is_some()
+            || args["async"] == true
+            || args["lifecycle"] == "persistent")
+    {
+        return Err(ToolError::new(
+            "E_MODE",
+            "Turbo requires a foreground command within the assigned workspace",
+        ));
+    }
     if ctx.read_only_sandbox()
         && (args.get("sandbox_permissions").is_some()
             || args
@@ -253,6 +266,7 @@ impl Tool for BashTool {
         let description = description_for(crate::shell::detect());
         let directory = serde_json::json!({
             "type":"object", "additionalProperties":false,
+            "description":"Request an existing directory relative to cwd with justification, before execution or after a failure. No automatic prompt is not a refusal; no repeat failure is needed.",
             "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
             "required":["path","access"],
         });
@@ -277,7 +291,7 @@ impl Tool for BashTool {
                     "sandbox_permissions":{
                         "type":"string",
                         "enum":["workspace","full"],
-                        "description":"Request a wider sandbox mode after a denial. Must be paired with justification and is only honored with user approval."
+                        "description":"Request a wider mode with justification only if directory grants cannot suffice and policy permits. Requires approval."
                     },
                     "justification":{
                         "type":"string",
@@ -319,6 +333,14 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
+            let _turbo_slot = if let Some(boundary) = &ctx.turbo {
+                if !cwd.starts_with(&boundary.root) {
+                    return Err(ToolError::new("E_BASH_CWD", "Outside the Turbo workspace"));
+                }
+                Some(boundary.acquire(ctx).await?)
+            } else {
+                None
+            };
             let shell = ctx.command_shell()?;
             let job_available = !ctx.boost_foreground()
                 && ctx.config.tools.job.enabled
@@ -362,7 +384,17 @@ impl Tool for BashTool {
             };
             let limits = ctx.config.tools.bash.limits.resolve();
             let live_config = ctx.live_config();
-            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config);
+            let wt_env = if let Some(boundary) = &ctx.turbo {
+                if let Some(cache) = &boundary.cache {
+                    args.env.get_or_insert_with(BTreeMap::new).insert(
+                        "CARGO_TARGET_DIR".into(),
+                        cache.to_string_lossy().into_owned(),
+                    );
+                }
+                Vec::new()
+            } else {
+                crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config)
+            };
             if !wt_env.is_empty() {
                 let env_map = args.env.get_or_insert_with(BTreeMap::new);
                 for (key, value) in wt_env {
@@ -373,6 +405,7 @@ impl Tool for BashTool {
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
             policy.cancel = Some(ctx.cancel.clone());
             args.proxy = ctx.core.config().network.bash.clone();
+            let snapshot = rerun::before_launch(ctx, &args, &cwd, &shell, &policy)?;
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
@@ -396,14 +429,12 @@ impl Tool for BashTool {
                     if ctx.goal_round.is_some() && log.output_elided() {
                         ctx.guard.goal_evidence.lock().interrupt();
                     }
-                    let mut outcome = exit_outcome(
+                    let mut outcome = rerun::foreground_exit(
+                        ctx,
+                        snapshot,
                         output_path,
                         result?,
                         timeout.map_or(0, |value| value.as_secs()),
-                        ctx.permission,
-                        ctx.config.sandbox.on_denied,
-                        ctx.config.sandbox.allow_unsandboxed,
-                        ctx.read_only_sandbox(),
                     );
                     if foreground.slots_full
                         && let ToolOutput::File { suffix, .. } = &mut outcome.content
@@ -816,6 +847,7 @@ mod tests {
                 timed_out,
                 "permission denied",
                 true,
+                true,
             );
             let outcome = exit_outcome(
                 "out.log".into(),
@@ -846,6 +878,7 @@ mod tests {
             std::process::ExitStatus::from_raw(libc::SIGTERM),
             false,
             "",
+            true,
             false,
         );
         killed.killed = true;
@@ -863,8 +896,13 @@ mod tests {
         assert_eq!(outcome.error_code.as_deref(), Some("E_KILLED"));
 
         // 普通非零退出保持 is_error=true + E_BASH_EXIT，确保 PTC 异常控制流不断。
-        let nonzero =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(7 << 8), false, "", false);
+        let nonzero = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(7 << 8),
+            false,
+            "",
+            true,
+            false,
+        );
         let outcome = exit_outcome(
             path,
             nonzero,

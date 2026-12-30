@@ -77,6 +77,7 @@ pub(super) async fn request(
     let options = path_options_with_scopes(planned.iter().map(|p| p.scope.clone()).collect());
     let answer = ask_permission(
         ctx,
+        crate::service::approval::Scope::Directories(&grants),
         call_id,
         "bash",
         heading,
@@ -88,6 +89,7 @@ pub(super) async fn request(
     )
     .await?;
     let option = match answer {
+        PermissionAnswer::ModelDenied => return Ok(Authorization::ModelDenied),
         PermissionAnswer::Unavailable => return Ok(Authorization::Unavailable),
         PermissionAnswer::Dismissed => return Ok(Authorization::Denied),
         PermissionAnswer::Interrupted => return Ok(Authorization::Interrupted),

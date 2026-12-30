@@ -44,6 +44,8 @@ pub(crate) struct Claim {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Item {
+    #[serde(default)]
+    pub review_origin: bool,
     pub info: QueueItem,
     pub preview: String,
     pub bytes: usize,
@@ -166,6 +168,7 @@ impl Manifest {
             })
             .unwrap_or_default();
         self.items.push(Item {
+            review_origin: false,
             info: QueueItem {
                 item_id: id.clone(),
                 mode: prompt.and_then(|p| p.mode),

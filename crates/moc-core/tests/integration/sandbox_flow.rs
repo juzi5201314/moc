@@ -481,8 +481,8 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
         .expect_err("默认工作区模式不可用时不能自动切到 Full");
     assert!(error.to_string().contains("workspace"));
     for permission in [
+        SessionPermission::Workspace,
         SessionPermission::WorkspaceOnly,
-        SessionPermission::Landlock,
     ] {
         let error = harness
             .client
@@ -492,11 +492,7 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
             })
             .await
             .expect_err("不能用 Full 代替不可用的权限模式");
-        if cfg!(target_os = "linux") || permission != SessionPermission::Landlock {
-            assert!(error.to_string().contains(permission.as_str()));
-        } else {
-            assert!(!error.to_string().contains("landlock"));
-        }
+        assert!(error.to_string().contains(permission.as_str()));
     }
     harness.close().await;
 }
@@ -582,9 +578,8 @@ async fn web_must_commit_initial_mode_and_version_together() {
     h.close().await;
 }
 
-#[cfg(not(target_os = "linux"))]
 #[tokio::test]
-async fn foreign_default_is_preserved_but_not_selectable() {
+async fn legacy_write_filter_requires_a_working_workspace() {
     use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
     let h = Harness::with_sandbox_support(
         "http://127.0.0.1:1",
@@ -592,7 +587,7 @@ async fn foreign_default_is_preserved_but_not_selectable() {
         "test/gpt-test:off",
         "test/gpt-test:off",
         "[sandbox]\ndefault_mode='landlock'",
-        all_modes(),
+        SandboxSupport::full_only(),
     )
     .await;
     let options = h
@@ -600,8 +595,8 @@ async fn foreign_default_is_preserved_but_not_selectable() {
         .call::<SessionPermissionOptions>(Default::default())
         .await
         .unwrap();
-    assert_eq!(options.current, SessionPermission::Landlock);
-    assert!(!options.modes.iter().any(|m| m.mode == options.current));
+    assert_eq!(options.current, SessionPermission::Workspace);
+    assert!(!options.available(options.current));
     for permission in [None, Some(options.current)] {
         h.client
             .call::<SessionNew>(SessionNewParams {
@@ -609,7 +604,7 @@ async fn foreign_default_is_preserved_but_not_selectable() {
                 ..Default::default()
             })
             .await
-            .expect_err("跨平台配置不能隐式放行");
+            .expect_err("旧配置不能在工作区不可用时隐式放行");
     }
     full_session(&h).await;
     h.close().await;
@@ -621,10 +616,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
     use moc_protocol::{
         SessionNew, SessionNewParams, SessionPermissionOptions, SessionPermissionOptionsParams,
     };
-    let mut support = all_modes();
-    support.modes.push(SessionPermission::Landlock);
-    support.landlock_abi = 7;
-    let h = harness_with(support).await;
+    let h = harness_with(all_modes()).await;
     let cwd = h.root.path().join("cold");
     let config = cwd.join(".moc/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -647,7 +639,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
         .call::<SessionPermissionOptions>(params.clone())
         .await
         .unwrap();
-    assert_eq!(options.default_mode, SessionPermission::Landlock);
+    assert_eq!(options.default_mode, SessionPermission::Workspace);
     assert!(!marker.exists());
     assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 1);
     std::fs::write(&config, policy).unwrap();
@@ -656,7 +648,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
         ..Default::default()
     };
     let created = h.client.call::<SessionNew>(create.clone()).await.unwrap();
-    assert_eq!(created.permission, SessionPermission::Landlock);
+    assert_eq!(created.permission, SessionPermission::Workspace);
     let mtime = config.metadata().unwrap().modified().unwrap();
     std::fs::write(&config, policy.replace("true", "false")).unwrap();
     std::fs::File::open(&config)

@@ -116,7 +116,7 @@ fn rejects_invalid_targets_and_stale_approval_handles() {
         assert_eq!(direct.address(Some(url), None), Err(Error::Invalid));
     }
     let route = phone(&direct, 7432);
-    let request = direct.request(&route, &HeaderMap::new());
+    let request = direct.approvals.request(&route.origin, &HeaderMap::new());
     let mut headers = HeaderMap::new();
     headers.insert(
         header::COOKIE,
@@ -124,15 +124,18 @@ fn rejects_invalid_targets_and_stale_approval_handles() {
     );
     let pending = serde_json::to_value(direct.status()).unwrap();
     let id = pending["pending"][0]["id"].as_str().unwrap();
-    direct.decide(id, false).unwrap();
-    assert_eq!(direct.decide(id, true), Err(Error::Invalid));
-    assert_eq!(direct.claim(&route, &headers), Err(StatusCode::FORBIDDEN));
-    let _ = direct.request(&route, &HeaderMap::new());
-    direct.requests[0].deadline = tokio::time::Instant::now();
-    direct.expire();
-    assert!(direct.requests.is_empty());
-    let _ = direct.request(&route, &HeaderMap::new());
+    direct.approvals.decide(id, false).unwrap();
+    assert_eq!(direct.approvals.decide(id, true), Err(Error::Invalid));
+    assert_eq!(
+        direct.approvals.approved_name(&route.origin, &headers),
+        Err(StatusCode::FORBIDDEN)
+    );
+    let _ = direct.approvals.request(&route.origin, &HeaderMap::new());
+    let deadline = direct.approvals.next_deadline().unwrap();
+    direct.approvals.expire_at(deadline);
+    assert!(direct.approvals.next_deadline().is_none());
+    let _ = direct.approvals.request(&route.origin, &HeaderMap::new());
     direct.revoke(None).unwrap();
-    assert!(direct.requests.is_empty());
+    assert!(direct.approvals.next_deadline().is_none());
     assert!(route.stop.is_cancelled());
 }

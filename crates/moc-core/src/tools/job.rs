@@ -356,13 +356,15 @@ fn truncate_to_lines(text: String, max_lines: usize) -> (String, u64) {
 pub(crate) async fn copy_output<R: AsyncRead + Unpin>(
     mut reader: R,
     log: JobLog,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
+    let mut nonempty = false;
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
-            return Ok(());
+            return Ok(nonempty);
         }
+        nonempty = true;
         log.append(&buffer[..read])?;
     }
 }

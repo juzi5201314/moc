@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use moc_i18n::t;
 
@@ -425,9 +426,24 @@ enum Source {
     Closed,
 }
 
+struct StreamIdle {
+    duration: Duration,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl StreamIdle {
+    fn restart(&mut self) {
+        self.deadline
+            .as_mut()
+            .reset(tokio::time::Instant::now() + self.duration);
+    }
+}
+
 /// 两种传输共享事件累加、循环保护和中断语义。只有 `finish` 成功后才归还连接。
 pub struct ChatStream {
     source: Source,
+    /// 只对 Responses WS 及其 HTTP 降级计时，完整事件才重置时限。
+    idle: Option<StreamIdle>,
     /// 待交付事件。
     queue: VecDeque<Result<StreamEvent, LlmError>>,
     /// 解码暂存缓冲，跨帧复用以免每帧分配。
@@ -479,6 +495,7 @@ impl ChatStream {
     fn from_source(source: Source, cfg: &LlmConfig, req: &ChatRequest) -> Self {
         ChatStream {
             source,
+            idle: None,
             queue: VecDeque::new(),
             pending: Vec::new(),
             accumulator: Accumulator::default(),
@@ -514,6 +531,13 @@ impl ChatStream {
                 }
             })
             .collect()
+    }
+
+    pub(crate) fn set_idle_timeout(&mut self, duration: Duration) {
+        self.idle = Some(StreamIdle {
+            duration,
+            deadline: Box::pin(tokio::time::sleep(duration)),
+        });
     }
 
     pub(crate) fn set_response_headers(
@@ -626,10 +650,33 @@ impl ChatStream {
 
     /// 解码一条 WebSocket 消息或一批已缓冲的 SSE 帧。
     fn pump(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let result = self.poll_source(cx);
+        if result.is_pending()
+            && let Some(idle) = &mut self.idle
+            && idle.deadline.as_mut().poll(cx).is_ready()
+        {
+            let transport = if matches!(self.source, Source::WebSocket(_)) {
+                "WebSocket"
+            } else {
+                "SSE"
+            };
+            let secs = idle.duration.as_secs_f64();
+            self.stop_with(LlmError::timeout(
+                t!("llm.err.responses_idle", transport = transport, secs = secs).into_owned(),
+            ));
+            return Poll::Ready(());
+        }
+        result
+    }
+
+    fn poll_source(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         match &mut self.source {
             Source::WebSocket(stream) => {
                 match std::task::ready!(stream.poll_decode(cx, &mut self.pending)) {
                     Ok(terminal) => {
+                        if let Some(idle) = &mut self.idle {
+                            idle.restart();
+                        }
                         self.flush_pending();
                         if terminal {
                             self.terminal_seen = true;
@@ -680,6 +727,9 @@ impl ChatStream {
                 }
                 return;
             };
+            if let Some(idle) = &mut self.idle {
+                idle.restart();
+            }
             decoder.decode(frame, &mut self.pending);
             let terminal = decoder.is_terminated();
             self.flush_pending();
@@ -764,7 +814,7 @@ impl ChatStream {
 
     fn enqueue(&mut self, mut event: Result<StreamEvent, LlmError>) -> bool {
         if let Err(LlmError::Api(api)) = &mut event {
-            api.retry_after = self.retry_after.or(api.retry_after);
+            api.retry_after = api.retry_after.or(self.retry_after);
             if self.request_id.is_some() {
                 api.request_id.clone_from(&self.request_id);
             }

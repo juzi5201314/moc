@@ -151,6 +151,7 @@ mod tests {
     fn projected_commands_exclude_unsupported_variants() {
         let unsupported = [
             CommandId::Boost,
+            CommandId::Turbo,
             CommandId::Btw,
             CommandId::Close,
             CommandId::Config,

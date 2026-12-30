@@ -17,6 +17,7 @@ export type TabRef =
   | { kind: "btw" }
   | { kind: "jobs" }
   | { kind: "swarm" }
+  | { kind: "turbo" }
   | { kind: "agent"; agentId: string };
 
 export type PanelTab = {
@@ -80,6 +81,8 @@ export function tabKey(ref: TabRef): string {
       return "jobs";
     case "swarm":
       return "swarm";
+    case "turbo":
+      return "turbo";
     case "agent":
       return `agent:${ref.agentId}`;
   }
@@ -273,6 +276,7 @@ function isValidRef(value: unknown): value is TabRef {
     case "btw":
     case "jobs":
     case "swarm":
+    case "turbo":
       return true;
     default:
       return false;
@@ -470,7 +474,7 @@ export type PanelState = {
   cycleTab: (sessionId: string, delta: 1 | -1) => void;
   activateTabByIndex: (sessionId: string, index: number) => void;
 
-  remapFilePaths: (remap: (path: string) => string) => void;
+  remapFilePaths: (remap: (path: string) => string, worktreeSessionId?: string) => void;
   focusSwarmPost: (sessionId: string, seq: number, swarmId?: string) => void;
   clearSwarmFocus: (sessionId: string) => void;
   migrateDraft: (newSessionId: string) => void;
@@ -1108,16 +1112,23 @@ export const usePanel = create<PanelState>()((set, get) => {
         };
       }),
 
-    remapFilePaths: (remap) => {
+    remapFilePaths: (remap, worktreeSessionId) => {
+      // 文件改名会改变所有引用；切换工作树时历史 diff 仍属于原路径。
+      const mapRef = (ref: TabRef) =>
+        worktreeSessionId && ref.kind === "diff" ? ref : remapRef(ref, remap);
       const current = get().bySession;
       let changed = false;
       const nextBySession: Record<string, SessionPanel> = {};
       for (const [id, panel] of Object.entries(current)) {
+        if (worktreeSessionId && id !== worktreeSessionId) {
+          nextBySession[id] = panel;
+          continue;
+        }
         let sessionChanged = false;
         const remapGroup = (grp: PanelGroup): PanelGroup => {
           const keyMap = new Map<string, string>();
           const tabs = grp.tabs.map((item) => {
-            const nextRef = remapRef(item.ref, remap);
+            const nextRef = mapRef(item.ref);
             if (nextRef === item.ref) return item;
             sessionChanged = true;
             const nextKey = tabKey(nextRef);
@@ -1135,7 +1146,7 @@ export const usePanel = create<PanelState>()((set, get) => {
         const primary = remapGroup(panel.groups.primary);
         const secondary = remapGroup(panel.groups.secondary);
         const closed = panel.closed.map((ref) => {
-          const next = remapRef(ref, remap);
+          const next = mapRef(ref);
           if (next !== ref) sessionChanged = true;
           return next;
         });

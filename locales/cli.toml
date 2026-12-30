@@ -167,7 +167,7 @@ desc = { zh = "仅本条消息按只读问答处理", en = "Handle this message 
 desc = { zh = "基于当前上下文继续执行", en = "Continue with the existing context" }
 
 [cli.commands.compact_skills]
-desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clear the summary cache" }
+desc = { zh = "为新增或变更的技能生成摘要，或清理缓存", en = "Summarize new or changed skills, or clean the cache" }
 
 [cli.commands.compact]
 desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally specifying a compaction model and thinking level" }

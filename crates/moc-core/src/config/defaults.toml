@@ -31,6 +31,10 @@ ptc = true
 recent = 5
 
 [models.roles]
+# 对话角色可用 role:角色名 跟随其他角色（如 browser = "role:explore"）。可多级引用，不能成环。
+# 引用链须落到单个对话模型或 inherit；image_gen 不参与引用。
+# 全局权限审批只读取全局引用链，须指定单个对话模型，不能继承会话。
+approval = "none"
 explore = "inherit"
 title = "inherit"
 # 标题模型重试后仍失败时，改用当前会话的主模型生成标题
@@ -60,6 +64,13 @@ sources = ["models.dev", "litellm", "openrouter"]
 # 模型价格别名映射：将私有变体（如 "gateway/custom-model"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
 aliases = {}
 
+[turbo]
+max_helpers = 6
+max_worktrees = 3
+max_verifications = 1
+selection = "best"
+models = ["inherit"]
+strategy = "auto"
 [boost]
 # 0 不限制轮数。每轮依次运行两名工作者，主代理独立验收。
 max_rounds = 0
@@ -83,7 +94,7 @@ monitor = "inherit"
 # 的模型模板为准。
 
 [sandbox]
-# 新会话：full（不隔离）、workspace、workspace-only（限制外部读取）、landlock（Linux 写保护）
+# 新会话：full（不隔离）、workspace、workspace_only（限制外部读取）
 default_mode = "workspace"
 # 仅约束沙盒内 bash；web_fetch/MCP 不受影响
 network = true
@@ -97,7 +108,7 @@ allow_unsandboxed = true
 overlay_home = false
 # 所有受限模式共享宿主 /tmp 和有效的 TMPDIR
 share_host_tmp = true
-# 普通工作区和 Landlock 复用缓存和工具链；限制外部读取时只挂载运行所需文件
+# 普通工作区复用缓存和工具链；限制外部读取时只挂载运行所需文件
 share_tool_paths = true
 # 永久只读目录批准，目录缺失或被替换时自动停用
 allowed_read_dirs = []

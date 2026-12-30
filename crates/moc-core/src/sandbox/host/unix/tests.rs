@@ -55,7 +55,7 @@ fn read_only_agents_share_temp_and_caches_but_not_toolchains() {
     let home = host.home.as_ref().unwrap();
     let temp = outer.root().join("temp");
     let session = Arc::new(SandboxScratch::new().unwrap());
-    for mode in [Mode::WorkspaceOnly, Mode::Workspace, Mode::Landlock] {
+    for mode in [Mode::WorkspaceOnly, Mode::Workspace] {
         let mut p = policy(mode, &host, true, &session);
         p.restrict_writes(None);
         p.prepare_paths().unwrap();
@@ -181,16 +181,14 @@ fn shared_paths_follow_mode_and_identity_not_environment_overrides() {
     let runtime = outer.root().join("runtime");
     let lock = runtime.join(format!("pnpm-store-operation-locks-{}", uid()));
     let cargo = home.join(".cargo/bin/cargo");
-    for mode in [Mode::WorkspaceOnly, Mode::Workspace, Mode::Landlock] {
+    for mode in [Mode::WorkspaceOnly, Mode::Workspace] {
         let session = Arc::new(SandboxScratch::new().unwrap());
         let policy = policy(mode, &host, true, &session);
         let preview = policy.cache_diagnostics();
         if mode == Mode::WorkspaceOnly {
             assert_eq!(preview, moc_i18n::t!("core.sandbox.cache_private"));
         }
-        if mode != Mode::Landlock {
-            assert!(!cache.exists());
-        }
+        assert!(!cache.exists());
         policy.prepare_paths().unwrap();
         if mode == Mode::Workspace {
             assert_ne!(policy.cache_diagnostics(), preview);

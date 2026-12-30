@@ -44,7 +44,7 @@ afterEach(() => {
   });
 });
 
-it("活动仅上提工作区内会话，保持工作区位置并支持增量补丁合并写入 Core", async () => {
+it("活动只改写明确手动排序的工作区，旧快照和工作区位置保持不变", async () => {
   const calls: Array<{ method: string; params: unknown }> = [];
   vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
     calls.push({ method, params });
@@ -52,6 +52,7 @@ it("活动仅上提工作区内会话，保持工作区位置并支持增量补�
       return makeDoc(
         {
           order_by_cwd: { "/repo/a": ["s-1", "s-2", "s-3"], "/repo/b": ["s-4", "s-5"] },
+          manual_order_cwds: ["/repo/a"],
           recent_workspaces: ["/repo/b", "/repo/a"],
         },
         { revision: "rev-init", exists: true },
@@ -62,9 +63,10 @@ it("活动仅上提工作区内会话，保持工作区位置并支持增量补�
       return makeDoc(
         {
           order_by_cwd: {
-            "/repo/a": patch.set_order_by_cwd?.["/repo/a"] ?? ["s-1", "s-2", "s-3"],
+            "/repo/a": patch.set_manual_order_by_cwd?.["/repo/a"] ?? ["s-1", "s-2", "s-3"],
             "/repo/b": ["s-4", "s-5"],
           },
+          manual_order_cwds: ["/repo/a"],
           recent_workspaces: ["/repo/b", "/repo/a"],
         },
         { revision: "rev-2", exists: true },
@@ -83,9 +85,10 @@ it("活动仅上提工作区内会话，保持工作区位置并支持增量补�
 
   const workspaces = useSessionMeta.getState().recentWorkspaces;
   useSessionMeta.getState().bumpSession("/repo/a", "s-3");
+  useSessionMeta.getState().bumpSession("/repo/b", "s-5");
   expect(useSessionMeta.getState().orderByCwd).toEqual({
-    "/repo/a": ["s-3", "s-1", "s-2"],
-    "/repo/b": ["s-4", "s-5"],
+    "/repo/a": { ids: ["s-3", "s-1", "s-2"], manual: true },
+    "/repo/b": { ids: ["s-4", "s-5"], manual: false },
   });
   expect(useSessionMeta.getState().recentWorkspaces).toBe(workspaces);
 
@@ -94,10 +97,29 @@ it("活动仅上提工作区内会话，保持工作区位置并支持增量补�
   expect(useSessionMeta.getState()).toBe(before);
 
   await flushSessionMetaSync();
+  // Core 回显未改动的顺序时，在途发送仍应认得它；后续拖动才会换掉这个引用。
+  expect(useSessionMeta.getState().orderByCwd["/repo/a"]).toBe(before.orderByCwd["/repo/a"]);
   const patches = calls.filter((c) => c.method === "web/session_meta_patch");
   expect(patches).toHaveLength(1);
   expect(patches[0].params).toEqual({
-    set_order_by_cwd: { "/repo/a": ["s-3", "s-1", "s-2"] },
+    set_manual_order_by_cwd: { "/repo/a": ["s-3", "s-1", "s-2"] },
+  });
+
+  // 旧会话清理与新会话排序可能落入同一批，较早的存活列表不能裁掉后来拖入的 ID。
+  const meta = useSessionMeta.getState();
+  meta.prune(
+    new Map([
+      ["s-1", "/repo/a"],
+      ["s-2", "/repo/a"],
+    ]),
+  );
+  const undo = meta.bumpSession("/repo/a", "s-2");
+  meta.reorder("/repo/a", ["new", "s-1", "s-2"], "new", "s-2", "after");
+  undo?.(); // 迟到的发送失败不能撤销后续拖动。
+  await flushSessionMetaSync();
+  expect(calls.at(-1)?.params).toMatchObject({
+    set_manual_order_by_cwd: { "/repo/a": ["s-1", "s-2", "new"] },
+    prune_live_cwd_by_id: { new: "/repo/a" },
   });
 });
 
@@ -193,6 +215,7 @@ it("已读按维度独立消隐当次一次性提醒，手动标记 Todo 与 Don
 });
 
 it("Core 文件尚未存在时一次性迁移旧 localStorage 数据（含旧版中断指纹），成功后清理本地旧键", async () => {
+  localStorage.setItem(SESSION_ORDER_KEY, JSON.stringify({ "/repo/b": ["b", "a"] }));
   localStorage.setItem(SESSION_TODO_KEY, JSON.stringify(["s-todo"]));
   localStorage.setItem(
     SESSION_DISMISSED_OUTCOME_KEY,
@@ -214,6 +237,7 @@ it("Core 文件尚未存在时一次性迁移旧 localStorage 数据（含旧版
       return makeDoc(
         {
           todos: ["s-todo"],
+          order_by_cwd: { "/repo/b": ["b", "a"] },
           workspace_order: ["/repo/b", "/repo/a"],
           dismissed_alerts: {
             "s-legacy": { outcome: "outcome:failed:error:op-old" },
@@ -236,6 +260,7 @@ it("Core 文件尚未存在时一次性迁移旧 localStorage 数据（含旧版
 
   expect(patches).toHaveLength(1);
   expect(patches[0]).toEqual({
+    set_order_by_cwd: { "/repo/b": ["b", "a"] },
     set_workspace_order: ["/repo/b", "/repo/a"],
     set_todos: { "s-todo": true },
     merge_dismissed_alerts: {
@@ -243,11 +268,16 @@ it("Core 文件尚未存在时一次性迁移旧 localStorage 数据（含旧版
       "s-swarm-legacy": { swarm: "swarm:interrupted:2" },
     },
   });
+  expect(useSessionMeta.getState().orderByCwd["/repo/b"]).toEqual({
+    ids: ["b", "a"],
+    manual: false,
+  });
   expect(useSessionMeta.getState().todos["s-todo"]).toBe(true);
   expect(useSessionMeta.getState().dismissedAlerts["s-swarm-legacy"]).toEqual({
     swarm: "swarm:interrupted:2",
   });
   // 迁移成功后清理旧 localStorage 键
+  expect(localStorage.getItem(SESSION_ORDER_KEY)).toBeNull();
   expect(localStorage.getItem(SESSION_TODO_KEY)).toBeNull();
   expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toBeNull();
   expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
@@ -293,7 +323,7 @@ it("worktree 会话按 repo_root 归入主仓库分组并支持按工作树分�
   const groups = groupWorkspaces([baseSession, wtSession], []);
   expect(groups).toHaveLength(1);
   expect(groups[0].cwd).toBe("/repos/moc");
-  expect(groups[0].sessions.map((s) => s.id)).toEqual(["ses_main", "ses_wt"]);
+  expect(groups[0].sessions.map((s) => s.id)).toEqual(["ses_wt", "ses_main"]);
 
   const filtered = groupWorkspaces([baseSession, wtSession], [], "cool-wt");
   expect(filtered).toHaveLength(1);

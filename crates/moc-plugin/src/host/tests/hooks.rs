@@ -146,6 +146,29 @@ async fn permission_hook_can_answer_once_but_not_grant_a_session() {
     );
 }
 
+#[tokio::test]
+async fn rejected_plugin_allow_does_not_hide_a_later_veto() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, option) in [("a-allow", "allow_once"), ("b-veto", "reject_once")] {
+        install(
+            temp.path(),
+            name,
+            &format!(
+                "export default {{hooks: {{permissionRequested() {{ return {{option: '{option}'}}; }} }} }};"
+            ),
+        );
+    }
+    let host = PluginHost::start(temp.path(), temp.path(), &settings(), &[]).await;
+    let event = serde_json::json!({"tool":"bash", "options":[
+        {"id":"reject_once", "label":"拒绝", "kind":"reject_once"}
+    ]});
+    assert_eq!(
+        host.permission_requested(&event, &context())
+            .await
+            .as_deref(),
+        Some("reject_once")
+    );
+}
 /// `agentStarted` 可以改写子代理任务；空串被忽略。
 #[tokio::test]
 async fn agent_started_can_rewrite_the_task() {

@@ -79,11 +79,11 @@ impl ReadScope {
 
 #[cfg(test)]
 #[test]
-fn replay_does_not_cross_incomparable_sandboxes() {
+fn replay_respects_tighter_workspace_and_read_only_permissions() {
     let mut policy = SandboxPolicy::full(PathBuf::from("/work"));
     policy.mode = SessionPermission::Workspace;
     let scope = ReadScope::capture(policy.clone(), true);
-    policy.mode = SessionPermission::Landlock;
+    policy.mode = SessionPermission::WorkspaceOnly;
     assert!(!scope.still_readable(&policy));
     assert!(ReadScope::capture(policy.clone(), true).still_readable(&policy));
     let writable = ReadScope::capture(policy.clone(), true);

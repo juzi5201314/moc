@@ -43,7 +43,9 @@ vi.mock("./prefs", () => ({
 }));
 
 import { clientListeners, rpc } from "@/protocol/client";
-import { sendPrompt } from "./actions";
+import { ErrorCode, RpcError } from "@/protocol/errors";
+import { RpcClient } from "@/protocol/rpc";
+import { runBash, sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { readHistoryView } from "./history-view";
@@ -68,7 +70,7 @@ import {
 } from "./permissions";
 import { attachQueue } from "./queue";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
-import { allSessions, useSessions } from "./sessions";
+import { allSessions, groupWorkspaces, useSessions } from "./sessions";
 import { resetSubscriptionsForTest } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
@@ -198,6 +200,14 @@ it("新草稿默认使用 MocProject，并保留活动会话和手动工作区�
   expect(createQuickSession().cwd).toBe(previous.cwd);
 });
 
+function sidebarIds(): string[] {
+  const { list, extra } = useSessions.getState();
+  const { orderByCwd } = useSessionMeta.getState();
+  return groupWorkspaces([...Object.values(extra), ...list], [], "", orderByCwd)[0].sessions.map(
+    (session) => session.id,
+  );
+}
+
 it("侧栏在手动发送时上提会话，自动生成的提示保持原位", async () => {
   const newer = { ...previous, id: "newer", updated_at_ms: 10 };
   vi.mocked(rpc.call).mockImplementation(async (method) => {
@@ -208,12 +218,242 @@ it("侧栏在手动发送时上提会话，自动生成的提示保持原位", a
   });
   await useSessions.getState().refresh();
   useTranscript.getState().ensureView(previous);
-  const order = () => useSessionMeta.getState().orderByCwd[previous.cwd];
 
   await sendPrompt(previous.id, [{ type: "text", text: "自动执行计划" }], { automatic: true });
-  expect(order()).toEqual([newer.id, previous.id]);
+  expect(sidebarIds()).toEqual([newer.id, previous.id]);
   await sendPrompt(previous.id, [{ type: "text", text: "新的手动消息" }]);
-  expect(order()).toEqual([previous.id, newer.id]);
+  expect(sidebarIds()).toEqual([previous.id, newer.id]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+
+  // 浏览器时钟快于 Core 时，服务端确认的时间仍应替换临时上提时间。
+  useSessions.getState().applyStatus({
+    session_id: previous.id,
+    active_operation_id: "op",
+    active_operation_kind: "prompt",
+    version: 1,
+    state: "running",
+  });
+  useSessions.getState().applyStatus({
+    session_id: previous.id,
+    version: 2,
+    state: "idle",
+    updated_at_ms: 20,
+  });
+  useSessions.getState().upsert({ ...newer, updated_at_ms: 30 });
+  await useSessions.getState().refresh();
+  expect(sidebarIds()).toEqual([newer.id, previous.id]);
+  expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, 20]);
+
+  // 浏览器时钟落后时，刚发送的会话也应先上提，不能被已知的服务端时间压住。
+  const ahead = { ...newer, updated_at_ms: Date.now() + 60_000 };
+  useSessions.getState().upsert(ahead);
+  await sendPrompt(previous.id, [{ type: "text", text: "再发一条" }]);
+  expect(sidebarIds()).toEqual([previous.id, newer.id]);
+});
+
+it("发送在开始前被拒绝，不把临时上提时间当成一次真实更新", async () => {
+  const newer = { ...previous, id: "newer", updated_at_ms: 10 };
+  useSessions.setState({ list: [newer, previous] });
+  const manual = { ids: [newer.id, previous.id], manual: true };
+  useSessionMeta.setState({ orderByCwd: { [previous.cwd]: manual } });
+  useTranscript.getState().ensureView(previous);
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/prompt") throw new RpcError(ErrorCode.SessionBusy, "busy");
+    if (method === "session/list") return { sessions: [newer, previous] };
+    return { type: "page", page: { entries: [] } };
+  });
+  await sendPrompt(previous.id, [{ type: "text", text: "未送达" }]);
+  expect(allSessions(useSessions.getState())).toEqual([newer, previous]);
+  expect(useSessionMeta.getState().orderByCwd[previous.cwd]).toEqual(manual);
+  expect(useTranscript.getState().bySession[previous.id].info.updated_at_ms).toBe(0);
+});
+
+const a = { ...previous, id: "a", updated_at_ms: 10 };
+const b = { ...previous, id: "b", updated_at_ms: 20 };
+
+it.each(["session/prompt", "session/bash"])("%s 在写入前断线，不留下临时上提", async (method) => {
+  useSessions.setState({ list: [b, a] });
+  useTranscript.getState().ensureView(a);
+  const offline = new RpcClient({ url: "ws://localhost", clientVersion: "test" });
+  vi.mocked(rpc.call).mockImplementation((name, params) => {
+    if (name === "session/list") {
+      return Promise.resolve({ sessions: [a, { ...b, updated_at_ms: 30 }] });
+    }
+    return offline.call(name, params);
+  });
+  if (method === "session/bash") await runBash(a.id, "pwd", false);
+  else await sendPrompt(a.id, [{ type: "text", text: "未送达" }]);
+  expect(rpc.call).toHaveBeenCalledWith(method, expect.objectContaining({ session_id: a.id }));
+  expect.soft(sidebarIds()).toEqual([b.id, a.id]);
+  for (const listener of clientListeners.status) listener("offline");
+  await useSessions.getState().refresh();
+  useSessions.getState().upsert(a);
+  expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, 10]);
+  expect(sidebarIds()).toEqual([b.id, a.id]);
+});
+
+it("同一会话的两次发送都未写入时，后一次失败不能恢复前一次的临时位置", async () => {
+  useSessions.setState({ list: [b, a] });
+  useTranscript.getState().ensureView(a);
+  const offline = new RpcClient({ url: "ws://localhost", clientVersion: "test" });
+  vi.mocked(rpc.call).mockImplementation((name, params) => offline.call(name, params));
+  await Promise.all([
+    sendPrompt(a.id, [{ type: "text", text: "未送达" }]),
+    runBash(a.id, "pwd", false),
+  ]);
+  expect(allSessions(useSessions.getState())).toEqual([b, a]);
+});
+
+it.each(["session/prompt", "session/bash"])(
+  "%s 返回后，新的空闲列表确认时间未变，不能永久保留浏览器时间",
+  async (method) => {
+    useSessions.setState({ list: [b, a] });
+    useTranscript.getState().ensureView(a);
+    const sent = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    vi.mocked(rpc.call).mockImplementation(async (name) => {
+      if (name === method) {
+        sent.resolve();
+        return reply.promise;
+      }
+      if (name === "session/history") return { type: "page", page: { entries: [] } };
+      return {
+        sessions: [a, { ...b, updated_at_ms: 30 }],
+        statuses: [{ session_id: a.id, version: 1, state: "idle", updated_at_ms: 10 }],
+      };
+    });
+    const sending =
+      method === "session/bash"
+        ? runBash(a.id, "pwd", false)
+        : sendPrompt(a.id, [{ type: "text", text: "发送" }]);
+    await sent.promise;
+    await useSessions.getState().refresh();
+    expect(sidebarIds()).toEqual([a.id, b.id]);
+    reply.resolve({});
+    await sending;
+    await useSessions.getState().refresh();
+    expect(sidebarIds()).toEqual([b.id, a.id]);
+    expect(allSessions(useSessions.getState())[1].updated_at_ms).toBe(10);
+  },
+);
+
+it("发送前请求的列表只更新历史时间，不能替在途消息确认手动顺序", async () => {
+  useSessions.setState({ list: [b, a] });
+  const manual = { manual: true, ids: [b.id, a.id] };
+  useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
+  const updated = { ...a, updated_at_ms: 15 };
+  vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [b, updated] });
+  const stale = useSessions.getState().refresh();
+  const settleSend = useSessions.getState().bumpSession(a.id);
+  await stale;
+  expect(sidebarIds()).toEqual([a.id, b.id]);
+  expect(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+  settleSend?.("failed");
+  expect(allSessions(useSessions.getState())).toEqual([b, updated]);
+  expect(sidebarIds()).toEqual([b.id, a.id]);
+});
+
+it("同一连接的旧列表不能撤销发送，重连快照只撤回没有活动的临时位置", async () => {
+  useSessions.setState({ list: [b, a] });
+  const sessions = useSessions.getState();
+  vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [a, { ...b, updated_at_ms: 30 }] });
+  const stale = sessions.refresh();
+  sessions.bumpSession(a.id);
+  await stale;
+  expect(sidebarIds()).toEqual([a.id, b.id]);
+  // 旧连接的运行摘要可能晚于新连接的 attach 才被列表刷新替换。
+  sessions.applyStatus({ session_id: a.id, version: 1, state: "running" });
+  for (const listener of clientListeners.status) listener("offline");
+  vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [b, a] });
+  const reconnectList = sessions.refresh();
+  sessions.upsert(a, true);
+  // 重连时列表和 attach 并发，较早请求的列表不能撤销新快照里仍在运行的发送。
+  await reconnectList;
+  expect(sidebarIds()).toEqual([a.id, b.id]);
+  sessions.upsert(a, false);
+  expect(sidebarIds()).toEqual([b.id, a.id]);
+  expect(allSessions(useSessions.getState())[1]).toEqual(a);
+});
+
+it.each([10, 25])("断线丢失回执，重连后按实际活动决定是否写入手动顺序（A=%i）", async (at) => {
+  useSessions.setState({ list: [b, a] });
+  const manual = { manual: true, ids: [b.id, a.id] };
+  useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
+  const list = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<unknown>();
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "session/list") return list.promise;
+    sent.resolve();
+    return reply.promise;
+  });
+  const stale = useSessions.getState().refresh();
+  const sending = runBash(a.id, "pwd", false);
+  await sent.promise;
+  list.resolve({ sessions: [b, a] });
+  await stale;
+  useSessions.getState().upsert(a);
+  expect(sidebarIds()).toEqual([a.id, b.id]);
+  // 暂时上提只影响本页，不能提前把未确认的顺序同步给其他端。
+  expect.soft(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+  for (const listener of clientListeners.status) listener("offline");
+  reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
+  await sending;
+  // 工作树等局部补丁可能沿用旧视图的时间，不能替代重连后的列表或快照。
+  useSessions.getState().patch({ ...a, title: "更新标题" });
+  expect.soft(sidebarIds()).toEqual([a.id, b.id]);
+  vi.mocked(rpc.call).mockResolvedValueOnce({
+    sessions: [
+      { ...a, updated_at_ms: at },
+      { ...b, updated_at_ms: 30 },
+    ],
+  });
+  await useSessions.getState().refresh();
+  const expected = at === 10 ? [b.id, a.id] : [a.id, b.id];
+  expect(sidebarIds()).toEqual(expected);
+  expect(useSessionMeta.getState().orderByCwd[a.cwd].ids).toEqual(expected);
+  expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, at]);
+});
+
+it("后续拖动和 Core 已确认的时间均不被迟到的发送失败撤回", async () => {
+  useSessions.setState({ list: [b, a] });
+  useSessionMeta.setState({ orderByCwd: { [a.cwd]: { manual: true, ids: [b.id, a.id] } } });
+  useTranscript.getState().ensureView(a);
+  vi.mocked(rpc.call).mockImplementation(async () => {
+    useSessionMeta.getState().reorder(a.cwd, sidebarIds(), b.id, a.id, "before");
+    useSessions
+      .getState()
+      .applyStatus({ session_id: a.id, version: 1, state: "idle", updated_at_ms: 40 });
+    throw new RpcError(ErrorCode.ConnectionClosed, "断线");
+  });
+  await sendPrompt(a.id, [{ type: "text", text: "已收到" }]);
+  expect(sidebarIds()).toEqual([b.id, a.id]);
+  expect(allSessions(useSessions.getState())[0].updated_at_ms).toBe(40);
+});
+
+it.each(["推送", "重连列表"])("发送后的拖动优先于%s补到的工作终态", async (source) => {
+  useSessions.setState({ list: [b, a] });
+  const sessions = useSessions.getState();
+  sessions.bumpSession(a.id);
+  sessions.applyStatus({
+    session_id: a.id,
+    version: 1,
+    state: "running",
+    active_operation_id: "prompt-1",
+    active_operation_kind: "prompt",
+    updated_at_ms: 25,
+  });
+  useSessionMeta.getState().reorder(a.cwd, sidebarIds(), b.id, a.id, "before");
+  const idle = { session_id: a.id, version: 2, state: "idle", updated_at_ms: 40 } as const;
+  if (source === "重连列表") {
+    for (const listener of clientListeners.status) listener("offline");
+    vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [b, a], statuses: [idle] });
+    await sessions.refresh();
+  } else {
+    sessions.applyStatus(idle);
+  }
+  expect(allSessions(useSessions.getState())[0].updated_at_ms).toBe(40);
+  expect(sidebarIds()).toEqual([b.id, a.id]);
 });
 
 it("回退编辑保留图片及文件引用，重发时仍包含附件", async () => {
@@ -275,31 +515,31 @@ it("历史窗口回退先读原条目，恢复不在实时数组中的图片", a
 const permissionOptions = {
   version: "test-policy",
   default_mode: "full",
-  modes: ["full", "yolo", "workspace", "workspace_only", "landlock"].map((mode) => ({
+  modes: ["full", "yolo", "workspace", "workspace_only"].map((mode) => ({
     mode,
     available: true,
     protections: [],
   })),
 };
 
-it("草稿首发不接受服务端以 Full 替换所选的 Landlock", async () => {
+it("草稿首发不接受服务端以 Full 替换所选的工作区权限", async () => {
   vi.mocked(rpc.call).mockImplementation(async (method) => {
     if (method === "session/permission_options") return permissionOptions;
     if (method === "session/new") return previous;
     return {};
   });
   const draft = createQuickSession();
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace");
   await sendPrompt(draft.id, [{ type: "text", text: "保留草稿" }]);
   expect(rpc.call).toHaveBeenCalledWith(
     "session/new",
     expect.objectContaining({
-      permission: "landlock",
+      permission: "workspace",
       policy_version: permissionOptions.version,
     }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
-  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
 it("不可用的默认权限和过期响应不能创建或启动蜂群", async () => {
@@ -315,16 +555,16 @@ it("不可用的默认权限和过期响应不能创建或启动蜂群", async (
   vi.mocked(rpc.call).mockResolvedValueOnce(options);
   await sendPrompt(draft.id, [{ type: "text", text: "只保留草稿" }], { swarm: true });
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace");
   vi.mocked(rpc.call).mockRejectedValueOnce(new Error("stale"));
   await sendPrompt(draft.id, [{ type: "text", text: "明确选择后策略变化" }], { swarm: true });
   expect(rpc.call).toHaveBeenCalledWith(
     "session/new",
-    expect.objectContaining({ permission: "landlock", policy_version: options.version }),
+    expect.objectContaining({ permission: "workspace", policy_version: options.version }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("swarm/start", expect.anything());
   expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
-  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
 it("重连前的权限查询不能覆盖新连接的同目录结果", async () => {
@@ -516,7 +756,7 @@ it("草稿的手动权限只在本次有效，新建和切换目录都使用目�
   expect(useSessions.getState().draftSession?.permission).toBe("yolo");
   createQuickSession("/repo");
   expect(useSessions.getState().draftSession?.permission).toBeUndefined();
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace_only");
   setDraftCwd("/project");
   expect(useSessions.getState().draftSession?.permission).toBeUndefined();
   expect(useTranscript.getState().bySession[draft.id].info.permission).toBeUndefined();

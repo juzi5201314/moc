@@ -33,16 +33,18 @@ fn valid_name(name: &str) -> bool {
         && !name.contains("--")
 }
 
-/// 从 cwd 向上（含 git root 本身）收集目录；越近越靠前。
-fn project_dirs(cwd: &Path, git_root: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for dir in cwd.ancestors() {
-        dirs.push(dir.to_owned());
+/// 发现和监听共用从 cwd 到 Git 根目录（含）的遍历顺序。
+pub(crate) fn project_dirs<'a>(
+    cwd: &'a Path,
+    git_root: Option<&'a Path>,
+) -> impl Iterator<Item = &'a Path> {
+    std::iter::successors(Some(cwd), move |&dir| {
         if Some(dir) == git_root {
-            break;
+            None
+        } else {
+            dir.parent()
         }
-    }
-    dirs
+    })
 }
 
 /// 构建当前项目的 skill 索引。
@@ -73,7 +75,7 @@ pub(crate) fn discover_project_index(
     } else {
         None
     };
-    for (depth, dir) in project_dirs(&project.cwd, git_root).into_iter().enumerate() {
+    for (depth, dir) in project_dirs(&project.cwd, git_root).enumerate() {
         let depth = depth as u32;
         if config.moc_project {
             roots.push((
@@ -120,7 +122,10 @@ pub(crate) fn discover_project_index(
     }
     roots.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
 
-    let mut index = SkillIndex::empty();
+    let mut index = SkillIndex {
+        description_max_chars: config.description_max_chars,
+        ..SkillIndex::empty()
+    };
     let mut seen: HashSet<PathBuf> = HashSet::new();
     for (_rank, root, source) in &roots {
         if !root.is_dir() {

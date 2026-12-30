@@ -46,7 +46,20 @@ pub(super) async fn prepare(
     run: &PromptRun,
 ) -> Result<Prepared, RpcError> {
     let boost = record.state.lock().await.boost.is_some();
-    if *run == PromptRun::Boost {
+    let turbo = record.state.lock().await.turbo_active();
+    if *run == PromptRun::Turbo {
+        crate::service::control::check_session_action(
+            inner,
+            &params.session_id,
+            crate::service::control::SessionAction::TurboStart,
+        )
+        .await?;
+    } else if turbo {
+        if *run != PromptRun::Retry {
+            return Err(crate::service::control::ControlConflict::TurboConflict.into_rpc());
+        }
+        crate::turbo::resume(inner, op, record).await?;
+    } else if *run == PromptRun::Boost {
         crate::service::control::check_session_action(
             inner,
             &params.session_id,
@@ -118,7 +131,7 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
         }
     }
-    let (mut state_snapshot, title_snapshot, has_plan, plan_execution) = {
+    let (mut state_snapshot, title_snapshot, has_plan, plan_execution, hidden_execution) = {
         let state = record.state.lock().await;
         // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
         let plan_execution = match (run, params.input.as_slice()) {
@@ -127,11 +140,15 @@ pub(super) async fn prepare(
             }
             _ => None,
         };
+        let hidden_execution = plan_execution
+            .as_deref()
+            .is_some_and(|id| !state.is_opening_plan(id));
         (
             state.metadata(),
             super::title::auto_snapshot(record, &state),
             !state.plans.is_empty(),
             plan_execution,
+            hidden_execution,
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -163,12 +180,14 @@ pub(super) async fn prepare(
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
+    let original = crate::service::approval::direct_text(&params.input);
+    let executing = plan_execution.is_some();
     let swarm_wake = match run {
         PromptRun::SwarmWake(meta) => meta.clone(),
         _ => None,
     };
     let user_message = match run {
-        PromptRun::Normal if op.boost_input.is_some() => op.boost_input.as_deref().cloned(),
+        PromptRun::Normal if op.managed_input.is_some() => op.managed_input.as_deref().cloned(),
         // 审查材料是冻结的证据，不得按用户输入解析其中的 @路径 或展开附件。
         PromptRun::Normal if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) => {
             let Some(InputPart::Text { text }) = params.input.pop() else {
@@ -178,6 +197,7 @@ pub(super) async fn prepare(
         }
         PromptRun::Normal
         | PromptRun::Boost
+        | PromptRun::Turbo
         | PromptRun::AgentUserWake
         | PromptRun::Swarm
         | PromptRun::SwarmWake(Some(_)) => {
@@ -218,6 +238,7 @@ pub(super) async fn prepare(
             // PromptStarted 和 MCP 宽限等待之后再启动，防止快速失败导致 replay_calls 损坏。
             if *run == PromptRun::Retry
                 && !boost
+                && !turbo
                 && !state_snapshot.session.is_subagent()
                 && state_snapshot.swarm.is_none()
                 && effective_mode == crate::service::mode::Mode::Default
@@ -299,9 +320,10 @@ pub(super) async fn prepare(
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
             let resumed = if boost
+                || turbo
                 || *run == PromptRun::SwarmRetry
                 || op.review.is_some()
-                || crate::agents::boost::managed(state_snapshot.session.agent_preset.as_deref())
+                || crate::agents::managed::managed(state_snapshot.session.agent_preset.as_deref())
             {
                 Vec::new()
             } else {
@@ -448,7 +470,7 @@ pub(super) async fn prepare(
         ));
     }
     let user_message = match user_message {
-        Some(message) if op.boost_input.is_some() => {
+        Some(message) if op.managed_input.is_some() => {
             user_input = UserInput::Generated;
             Some(message)
         }
@@ -502,7 +524,10 @@ pub(super) async fn prepare(
                 && !params.enter_goal
                 && !matches!(
                     run,
-                    PromptRun::Boost | PromptRun::Swarm | PromptRun::SwarmWake(_)
+                    PromptRun::Boost
+                        | PromptRun::Turbo
+                        | PromptRun::Swarm
+                        | PromptRun::SwarmWake(_)
                 )
                 && message.text().starts_with("/skill:")
             {
@@ -537,11 +562,13 @@ pub(super) async fn prepare(
         run,
         PromptRun::Normal
             | PromptRun::Boost
+            | PromptRun::Turbo
             | PromptRun::AgentUserWake
             | PromptRun::Swarm
             | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
+    let direct = !matches!(user_input, UserInput::Generated) && op.managed_input.is_none();
     if params.enter_goal && user_message.is_none() {
         return Err(crate::service::invalid_params(format!(
             "GOAL_INVALID_OBJECTIVE: {}",
@@ -615,7 +642,20 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
-                if *run == PromptRun::Boost {
+                if *run == PromptRun::Turbo {
+                    user_entry_id = Some(
+                        crate::turbo::start(
+                            inner,
+                            record,
+                            op,
+                            project_config,
+                            user_message.clone(),
+                            user_input,
+                        )
+                        .await?,
+                    );
+                    state_snapshot.turbo_root = true;
+                } else if *run == PromptRun::Boost {
                     user_entry_id = Some(
                         super::boost::start(
                             inner,
@@ -682,7 +722,6 @@ pub(super) async fn prepare(
                     };
                     op.emit(SessionUpdate::GoalChanged { goal: current });
                 } else {
-                    let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
                     let entry = if state_snapshot.session.is_subagent() {
                         inner
                             .sessions
@@ -713,7 +752,7 @@ pub(super) async fn prepare(
                             .await
                             .map_err(to_rpc)?
                     };
-                    user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
+                    user_entry_id = (!hidden_execution).then(|| entry.id().to_owned());
                     if *run == PromptRun::AgentUserWake {
                         op.emit(SessionUpdate::SteeringApplied {
                             id: 0,
@@ -723,6 +762,14 @@ pub(super) async fn prepare(
                     }
                 }
             }
+        }
+        if !state_snapshot.session.is_subagent() && !executing && direct {
+            let runtime = inner.runtime(&params.session_id).await;
+            runtime.approval.lock().start(
+                original,
+                user_entry_id.clone(),
+                op.capabilities.review_origin,
+            );
         }
         if *run == PromptRun::Swarm {
             crate::swarm::start(inner, op, user_message.text(), project_config)

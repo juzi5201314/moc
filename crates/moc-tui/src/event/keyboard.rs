@@ -594,7 +594,7 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
             super::swarm::submit(app, connection);
             return;
         }
-        if name == "/boost"
+        if matches!(name, "/boost" | "/turbo")
             || (name == "/plan" && app.prompt.plan_grill.is_active())
             || (matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
                 && app.prompt.has_attached_images())

@@ -405,7 +405,10 @@ fn copy_ignored_and_symlinks(
 }
 
 /// 查找主仓库中可复用的依赖目录，跳过显式链接。
-fn discover_existing_dep_dirs(repo_root: &Path, explicit_symlinks: &[String]) -> Vec<PathBuf> {
+pub(super) fn discover_existing_dep_dirs(
+    repo_root: &Path,
+    explicit_symlinks: &[String],
+) -> Vec<PathBuf> {
     let symlink_set: HashSet<String> = explicit_symlinks
         .iter()
         .map(|s| s.trim().trim_end_matches('/').replace('\\', "/"))

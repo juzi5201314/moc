@@ -42,72 +42,64 @@ impl Tree {
             });
         };
         let scratch = policy.scratch.as_deref();
-        if policy.mode == Mode::Landlock {
-            if let Some(scratch) = scratch {
-                add(&scratch.tmp, Kind::Write, None);
+        if policy.mode == Mode::Workspace {
+            add(Path::new("/"), Kind::Read, None);
+            if let Some(home) = overlay_home(policy) {
+                add(&home, Kind::Overlay, None);
             }
         } else {
-            if policy.mode == Mode::Workspace {
-                add(Path::new("/"), Kind::Read, None);
-                if let Some(home) = overlay_home(policy) {
-                    add(&home, Kind::Overlay, None);
+            for root in runtime_read_roots() {
+                let dest = Path::new(root);
+                if dest == Path::new("/dev") {
+                    continue;
                 }
-            } else {
-                for root in runtime_read_roots() {
-                    let dest = Path::new(root);
-                    if dest == Path::new("/dev") {
-                        continue;
-                    }
-                    let Ok(real) = dest.canonicalize() else {
-                        continue;
-                    };
-                    let alias =
-                        real != dest && runtime_read_roots().iter().any(|p| real.starts_with(p));
-                    add(
-                        dest,
-                        if alias { Kind::Alias } else { Kind::Read },
-                        Some(&real),
-                    );
-                }
-                for (entry, real) in &policy.host.aliases {
-                    if !policy.denied(entry, crate::sandbox::Access::Read)
-                        && !policy.denied(real, crate::sandbox::Access::Read)
-                    {
-                        add(entry, Kind::Alias, Some(real));
-                    }
-                }
-            }
-            if policy.host.tmp.is_none() {
+                let Ok(real) = dest.canonicalize() else {
+                    continue;
+                };
+                let alias =
+                    real != dest && runtime_read_roots().iter().any(|p| real.starts_with(p));
                 add(
-                    Path::new("/tmp"),
-                    Kind::Scratch,
-                    scratch.map(|s| s.tmp.as_path()),
+                    dest,
+                    if alias { Kind::Alias } else { Kind::Read },
+                    Some(&real),
                 );
-            } else if let Some(scratch) = scratch {
-                add(&scratch.tmp, Kind::Scratch, Some(&scratch.tmp));
             }
+            for (entry, real) in &policy.host.aliases {
+                if !policy.denied(entry, crate::sandbox::Access::Read)
+                    && !policy.denied(real, crate::sandbox::Access::Read)
+                {
+                    add(entry, Kind::Alias, Some(real));
+                }
+            }
+        }
+        if policy.host_tmp().is_none() {
             add(
-                Path::new("/var/tmp"),
+                Path::new("/tmp"),
                 Kind::Scratch,
-                scratch.map(|s| s.var_tmp.as_path()),
+                scratch.map(|s| s.tmp.as_path()),
             );
-            if policy.mode == Mode::WorkspaceOnly
-                && let Some(scratch) = scratch
-            {
-                add(&scratch.home, Kind::Scratch, Some(&scratch.home));
-            }
+        } else if let Some(scratch) = scratch {
+            add(&scratch.tmp, Kind::Scratch, Some(&scratch.tmp));
+        }
+        add(
+            Path::new("/var/tmp"),
+            Kind::Scratch,
+            scratch.map(|s| s.var_tmp.as_path()),
+        );
+        if policy.mode == Mode::WorkspaceOnly
+            && let Some(scratch) = scratch
+        {
+            add(&scratch.home, Kind::Scratch, Some(&scratch.home));
         }
         for root in policy.roots(true) {
             if root.access == crate::sandbox::Access::Write {
                 add(root.path, Kind::Write, None);
-            } else if policy.mode != Mode::Landlock {
+            } else {
                 add(root.path, Kind::Read, None);
             }
         }
-        if policy.mode != Mode::Landlock {
-            add(Path::new("/dev"), Kind::Private, None);
-            add(Path::new("/proc"), Kind::Private, None);
-        }
+        add(Path::new("/dev"), Kind::Private, None);
+        add(Path::new("/proc"), Kind::Private, None);
         mounts.sort_by(|a, b| {
             a.dest
                 .cmp(&b.dest)

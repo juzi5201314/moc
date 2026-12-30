@@ -296,8 +296,9 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             plan_id: Some(plans[0].plan_id.clone()),
         })
         .await
-        .unwrap()
-        .reviews;
+        .unwrap();
+    assert_eq!(reviews.reviewer_model.as_deref(), Some("inherit"));
+    let reviews = reviews.reviews;
     assert_eq!(
         reviews[0].summary.phase,
         moc_protocol::PlanReviewPhase::Passed
@@ -398,9 +399,20 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         "[providers.test.models.auditor]\ncontext_window=200000\nmax_output_tokens=4096",
     )
     .await;
+    let project = h.root.path().join("work/.moc");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("config.toml"),
+        "[models.roles]\nplan_reviewer='test/inspector'\n\
+         [providers.test.models.inspector]\nthinking_levels=['high']",
+    )
+    .unwrap();
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "写计划").await;
-    let plan = h.load(&id).await.plans.pop().unwrap();
+    let (plan, root_permission) = {
+        let mut root = h.load(&id).await;
+        (root.plans.pop().unwrap(), root.session.permission)
+    };
     let request = SessionPlanReviewParams {
         session_id: id.clone(),
         plan_id: plan.plan_id.clone(),
@@ -455,17 +467,19 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         SessionUpdate::PlanReviewUpdated { review } if review.review_id == first.review_id
             && review.phase.running() && review.tokens == 23 && review.round == 0
     )));
-    let current = h
+    let mut reviews = h
         .client
         .call::<SessionPlanReviews>(SessionPlanReviewsParams {
             session_id: id.clone(),
             plan_id: Some(plan.plan_id.clone()),
         })
         .await
-        .unwrap()
-        .reviews
-        .pop()
         .unwrap();
+    assert_eq!(
+        reviews.reviewer_model.as_deref(),
+        Some("test/inspector:high")
+    );
+    let current = reviews.reviews.pop().unwrap();
     assert_eq!(current.summary.tokens, 23);
     assert_eq!(current.summary.agent_id.as_ref(), Some(&reviewer.id));
     let reconnect = support::attach_control(&h.client, &id).await;
@@ -521,7 +535,6 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     };
     assert!(snapshot.active_operation.is_some());
     assert_eq!(snapshot.session.model, "test/auditor:off");
-    let root_permission = h.load(&id).await.session.permission;
     assert_eq!(snapshot.session.permission, root_permission);
     h.client
         .call::<SessionDetach>(SessionDetachParams {

@@ -22,10 +22,11 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **WebUI**：`moc web` 默认监听 `127.0.0.1:7432`，复用私有文件 `web-token` 中的本机令牌并自动登录；`--token` 临时生成，`--token <值>` 指定本机令牌（见 `docs/web.md`）。
 - **WebUI 远程访问**：本机 `Remote` 面板管理 Direct 与 Cloudflare，共用工作台端口，保留外部 Host。Direct 按启动目录恢复，默认走回环转发，显式选局域网并重启才监听 `0.0.0.0`。手机可在电脑确认或用 Direct Token 登录。Quick / Standard 使用 `cloudflared`（PATH 或 `CLOUDFLARED_PATH`），回源地址不带凭据。Quick 临时配对；Standard 使用私人链接，可按目录自动连接。
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
-- **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
+- **执行权限**：`/permission` 选择 Full（YOLO 开关）或工作区（限制外部读取对应 `workspace-only`）。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。Linux 工作区依赖 bwrap，Landlock 仅作可选加固。工作区不可用时不自动切换到 Full（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
 - **Boost（TUI / WebUI）**：`/boost <任务>` 在同一工作目录依次派两名直接子代理初做和改进，由主代理验收。默认不限轮数；配置、权限和恢复见 `docs/boost.md`。
-- **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
+- **Turbo（TUI / WebUI）**：`/turbo <任务>` 在独立工作树并行实现，按同一组验收条件择优回写。`/turbo` 查看候选，`/turbo off` 终止并保留历史；并发和模型池配置见 [Turbo](docs/turbo.md)。
+- **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。WebUI 会话顶栏可让空闲会话在新工作树中继续，按文件确认复制改动，原目录不变。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
@@ -55,8 +56,8 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `crates/moc-browser` — Chromium 探测、CDP 1.3 双模传输、跨帧 ARIA 快照、QuickJS Playwright Facade 与 Screencast 推流（见 `docs/browser.md`）
 - `crates/moc-i18n` — 全工作区本地化目录（构建期解析 `locales/*.toml`，零运行时依赖）
 - `crates/moc-tok` — 多家族离线分词计数（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
-- `crates/moc-llm-types` — 消息、归档正文、媒体、工具、用量与模型协议配置类型，以及进程级 HTTP 流量计数器，不依赖 HTTP 客户端或异步运行时
-- `crates/moc-llm` — 上游模型传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
+- `crates/moc-llm-types` — 消息、归档正文、媒体、工具、决策问答、用量与模型协议配置类型，以及进程级 HTTP 流量计数器，不依赖 HTTP 客户端或异步运行时
+- `crates/moc-llm` — 上游模型传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关），含独立决策协议（`src/decision/`）
 - `crates/moc-protocol` — JSON-RPC 协议层与按需 `schema` 特性
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）

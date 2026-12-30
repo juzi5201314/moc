@@ -1,6 +1,10 @@
 // 只有本次浏览器的 HttpOnly Cookie 能领取授权。确认码仅供两端核对。
 export type ApprovalState = "waiting" | "denied" | "expired" | "failed" | "busy" | "granted";
 
+export function formatCode(code: string) {
+  return `${code.slice(0, 3)} ${code.slice(3)}`;
+}
+
 export function requestApproval(update: (state: ApprovalState, code?: string) => void) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout>;

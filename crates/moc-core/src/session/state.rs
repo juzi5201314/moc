@@ -190,6 +190,7 @@ pub(crate) struct SessionMetadata {
     pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub read_only_agent: bool,
     pub boost_root: bool,
+    pub turbo_root: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
     pub review_revision: bool,
@@ -280,6 +281,7 @@ pub struct SessionState {
     pub(crate) reviews: Arc<Vec<moc_protocol::PlanReviewSummary>>,
     pub(crate) review: Option<Arc<super::entries::ReviewCheckpoint>>,
     pub(crate) boost: Option<Arc<super::entries::BoostCheckpoint>>,
+    pub(crate) turbo: Option<Arc<moc_protocol::TurboSummary>>,
     pub(crate) boost_ended: bool,
     pub(crate) boost_media: Option<(String, Box<super::entries::BoostMedia>)>,
     pub(crate) review_turn: Option<ReviewTurn>,
@@ -370,6 +372,9 @@ pub struct SessionState {
 use super::entries::ReviewTurn;
 
 impl SessionState {
+    pub(crate) fn turbo_active(&self) -> bool {
+        self.turbo.as_ref().is_some_and(|s| s.phase.active())
+    }
     pub(crate) fn count_tool_call_for_todo(&mut self) {
         self.tool_calls_since_todo = self.tool_calls_since_todo.saturating_add(1);
     }
@@ -473,6 +478,10 @@ impl SessionState {
         None
     }
 
+    pub(crate) fn is_opening_plan(&self, id: &str) -> bool {
+        super::stored::opening_plan(&self.entries).is_some_and(|(plan_id, ..)| plan_id == id)
+    }
+
     pub(crate) fn executing_plan(&self) -> Option<(&PlanInfo, usize)> {
         let (plan, index) = self.plan_execution?;
         debug_assert!(plan < self.plans.len() && self.transcript[index].plan_execution);
@@ -571,6 +580,7 @@ impl SessionState {
             swarm: self.swarm_role(),
             read_only_agent: self.read_only_agent(),
             boost_root: self.boost.is_some(),
+            turbo_root: self.turbo_active(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),
             tool_policy: self
@@ -657,6 +667,7 @@ impl SessionState {
             reviews: Arc::default(),
             review: None,
             boost: None,
+            turbo: None,
             boost_ended: false,
             boost_media: None,
             review_turn: None,
@@ -822,6 +833,13 @@ impl SessionState {
         let entry_at_ms = entry.at_ms();
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry_at_ms);
         let mut projected = entry.transcript_entry().map(|mut projected| {
+            if let Entry::Message {
+                user_input: Some(UserInput::PlanExecution(id)),
+                ..
+            } = &entry
+            {
+                projected.plan_execution_start = self.is_opening_plan(id);
+            }
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
             }
@@ -874,6 +892,11 @@ impl SessionState {
                         }))
                 {
                     self.boost = Some(Arc::new((**checkpoint).clone()));
+                }
+                if let Some(TurnCommit::Turbo { summary }) = turn.as_deref()
+                    && summary.task_id == *id
+                {
+                    self.turbo = Some(Arc::new((**summary).clone()));
                 }
                 // 提醒是模型内部状态，不是用户提示：算进 `prompt_sequence` 会让 prompt ID 错位。
                 // goal 续跑轮与蜂群系统唤醒都是完整提示（需要独立 prompt_id 并清空上轮终态），照常计数。
@@ -1092,6 +1115,7 @@ impl SessionState {
                 self.fusion_handoff = None;
                 self.swarm = None;
                 self.boost = None;
+                self.turbo = None;
                 self.boost_ended = false;
                 self.boost_media = None;
                 self.swarm_usage.clear();
@@ -1127,6 +1151,15 @@ impl SessionState {
                     }
                 }
             },
+            Entry::Turbo { summary, .. } => {
+                if self.turbo.as_ref().is_some_and(|s| {
+                    s.task_id == summary.task_id
+                        && s.version <= summary.version
+                        && (s.phase.active() || s.phase == summary.phase)
+                }) {
+                    self.turbo = Some(Arc::new((**summary).clone()));
+                }
+            }
             Entry::MediaBoundary { id, boost, .. } => {
                 self.boost_media = boost.clone().map(|marker| (id.clone(), marker));
                 self.media_start = self.transcript.len();
