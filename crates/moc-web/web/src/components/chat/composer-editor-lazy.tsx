@@ -20,6 +20,7 @@ import type {
   ComposerEditorProps,
   handleInputHistory as ComposerHandleInputHistory,
 } from "./composer-editor";
+import { editorMaxHeight } from "./composer-layout";
 
 type EditorComponent = ComponentType<ComposerEditorProps>;
 type EditorLoader = () => Promise<{ default: EditorComponent }>;
@@ -132,18 +133,31 @@ function ComposerEditorFallback({
     onKeyDown(event.nativeEvent, null);
   };
 
+  const { enterkeyhint, ...textareaAttributes } = attributes;
+
   return (
     <textarea
       ref={textareaRef}
       value={value}
       placeholder={placeholder.replaceAll("`", "")}
       rows={1}
-      style={{ minHeight: `${minHeight}px`, maxHeight: `${maxHeight}px` }}
+      style={{ minHeight: `${minHeight}px`, maxHeight: editorMaxHeight(maxHeight) }}
       className={cn(
-        "block w-full resize-none overflow-y-auto bg-transparent px-4 pt-4 pb-1.5 text-foreground caret-foreground outline-none placeholder:text-text-tertiary",
+        "moc-composer-input block w-full resize-none overflow-y-auto bg-transparent px-4 pt-4 pb-1.5 text-foreground caret-foreground outline-none placeholder:text-text-tertiary",
         className,
       )}
-      {...attributes}
+      {...textareaAttributes}
+      enterKeyHint={
+        enterkeyhint as
+          | "enter"
+          | "done"
+          | "go"
+          | "next"
+          | "previous"
+          | "search"
+          | "send"
+          | undefined
+      }
       onFocus={(event) => {
         handoffRef.current.focused = true;
         handoffRef.current.caret =

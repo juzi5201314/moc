@@ -1,5 +1,6 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { PlanReview } from "@/components/plan/plan-review";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MessageResponse } from "./message";
 import { peekMermaid, renderMermaid } from "./mermaid-render";
@@ -57,6 +58,53 @@ it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源�
   fireEvent.click(within(dialog).getByRole("button", { name: "Copy source" }));
   expect(writeText).toHaveBeenCalledTimes(1);
   expect(String(writeText.mock.calls[0]?.at(0)).trim()).toBe(SOURCE);
+});
+
+it("计划审阅只渲染 Mermaid 围栏，保留块级批注行号和 Source 原文", async () => {
+  const code = "flowchart TD\n  A[检查权限] -->|允许| B[执行]";
+  const plan = {
+    plan_id: "plan-diagram",
+    title: "权限检查",
+    path: "local://plan-diagram.md",
+    markdown: [
+      "# 权限检查",
+      "",
+      "```mermaid",
+      code,
+      "```",
+      "",
+      "```text",
+      "flowchart TD",
+      "```",
+    ].join("\n"),
+    version: 1,
+    status: "submitted" as const,
+  };
+  const view = render(
+    <PlanReview
+      sessionId="diagram"
+      plan={plan}
+      onAction={vi.fn()}
+      busy={false}
+      actionError={null}
+    />,
+    { wrapper: TooltipProvider },
+  );
+
+  const block = view
+    .getByRole("button", { name: "Annotate lines 3-6" })
+    .closest(".moc-plan-block");
+  await waitFor(() => {
+    expect(block?.querySelector('[data-streamdown="mermaid"] svg')).toBeTruthy();
+  });
+  expect(renderMock).toHaveBeenCalledWith(expect.any(String), code);
+  expect(view.container.querySelector("pre")?.textContent).toBe("flowchart TD");
+
+  fireEvent.click(view.getByRole("button", { name: "Source" }));
+  expect(view.container.querySelector('[data-streamdown="mermaid"]')).toBeNull();
+  expect(view.getByText("```mermaid")).toBeTruthy();
+  expect(view.getByText("A[检查权限] -->|允许| B[执行]")).toBeTruthy();
+  view.unmount();
 });
 
 it("mermaid 渲染失败与流式输出回退为无行号源码块，不画红框", async () => {

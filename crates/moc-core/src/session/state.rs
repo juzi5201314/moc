@@ -188,6 +188,8 @@ pub(crate) struct SessionMetadata {
     pub prompt_sequence: u64,
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
+    pub read_only_agent: bool,
+    pub boost_root: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
     pub review_revision: bool,
@@ -277,6 +279,9 @@ pub struct SessionState {
     pub plans: Arc<Vec<PlanInfo>>,
     pub(crate) reviews: Arc<Vec<moc_protocol::PlanReviewSummary>>,
     pub(crate) review: Option<Arc<super::entries::ReviewCheckpoint>>,
+    pub(crate) boost: Option<Arc<super::entries::BoostCheckpoint>>,
+    pub(crate) boost_ended: bool,
+    pub(crate) boost_media: Option<(String, Box<super::entries::BoostMedia>)>,
     pub(crate) review_turn: Option<ReviewTurn>,
     /// 本会话实际执行的计划下标及其指令在 transcript 中的位置。计划原位更新，
     /// 用户消息不参与工具结果重排，回退或派生会话时随日志重建。
@@ -425,6 +430,9 @@ impl SessionState {
             ask.then_some(moc_protocol::PromptMode::Ask),
         )
     }
+    pub(crate) fn read_only_agent(&self) -> bool {
+        self.agent.as_ref().is_some_and(|meta| meta.is_read_only())
+    }
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -561,6 +569,8 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            read_only_agent: self.read_only_agent(),
+            boost_root: self.boost.is_some(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),
             tool_policy: self
@@ -646,6 +656,9 @@ impl SessionState {
             plans: Arc::new(Vec::new()),
             reviews: Arc::default(),
             review: None,
+            boost: None,
+            boost_ended: false,
+            boost_media: None,
             review_turn: None,
             plan_execution: None,
             child_calls: Arc::new(Vec::new()),
@@ -819,6 +832,7 @@ impl SessionState {
         match &entry {
             Entry::Header { .. } => {}
             Entry::Message {
+                id,
                 message,
                 tool,
                 finish_reason,
@@ -851,6 +865,15 @@ impl SessionState {
                     )
                 ) {
                     self.review = None;
+                    self.boost_ended = false;
+                }
+                if let Some(TurnCommit::Boost { checkpoint }) = turn.as_deref()
+                    && (checkpoint.summary.task_id == *id
+                        || self.boost.as_ref().is_some_and(|active| {
+                            active.summary.task_id == checkpoint.summary.task_id
+                        }))
+                {
+                    self.boost = Some(Arc::new((**checkpoint).clone()));
                 }
                 // 提醒是模型内部状态，不是用户提示：算进 `prompt_sequence` 会让 prompt ID 错位。
                 // goal 续跑轮与蜂群系统唤醒都是完整提示（需要独立 prompt_id 并清空上轮终态），照常计数。
@@ -885,6 +908,18 @@ impl SessionState {
                     } else {
                         self.last_finish_reason = Some(reason.clone());
                         self.last_finish_at_ms = Some(entry_at_ms);
+                        // 最终答复落盘后若进程未及写入 End，冷加载也不能再发一次。
+                        if self.replaying
+                            && message.role == Role::Assistant
+                            && matches!(reason, FinishReason::Stop | FinishReason::StopSequence)
+                            && message.tool_calls().next().is_none()
+                            && self.boost.as_ref().is_some_and(|cp| {
+                                cp.summary.phase == moc_protocol::BoostPhase::Answer
+                            })
+                        {
+                            self.boost = None;
+                            self.boost_ended = true;
+                        }
                     }
                 }
                 if matches!(turn.as_deref(), Some(TurnCommit::Candidate { .. })) {
@@ -1056,6 +1091,9 @@ impl SessionState {
                 self.pending_sidekick = None;
                 self.fusion_handoff = None;
                 self.swarm = None;
+                self.boost = None;
+                self.boost_ended = false;
+                self.boost_media = None;
                 self.swarm_usage.clear();
                 self.pending_agent_result_notices.clear();
             }
@@ -1064,7 +1102,33 @@ impl SessionState {
                 // 剥离旧思考块会改变下一轮实际重放的历史负载，作废旧上游锚点。
                 self.anchor = None;
             }
-            Entry::MediaBoundary { .. } => {
+            Entry::Boost { change, .. } => match change {
+                super::entries::BoostChange::Advance(cp) => {
+                    if self
+                        .boost
+                        .as_ref()
+                        .is_some_and(|active| active.summary.task_id == cp.summary.task_id)
+                    {
+                        self.boost = Some(Arc::new((**cp).clone()));
+                    }
+                }
+                super::entries::BoostChange::End { task, abandoned } => {
+                    if self
+                        .boost
+                        .as_ref()
+                        .is_some_and(|cp| cp.summary.task_id == *task)
+                    {
+                        self.boost = None;
+                        self.boost_ended = true;
+                        if *abandoned {
+                            self.last_finish_reason = Some(FinishReason::Cancelled);
+                            self.last_suspend = None;
+                        }
+                    }
+                }
+            },
+            Entry::MediaBoundary { id, boost, .. } => {
+                self.boost_media = boost.clone().map(|marker| (id.clone(), marker));
                 self.media_start = self.transcript.len();
                 self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
                 self.anchor = None;

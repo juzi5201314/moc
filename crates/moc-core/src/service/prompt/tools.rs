@@ -329,6 +329,13 @@ async fn commit_outcome_with_scope(
     {
         crate::agents::delivery::candidate(inner, &ctx.session_id, true, true).await?
     } else if !outcome.is_error
+        && recovery.is_none()
+        && status == ToolStatus::Completed
+        && ctx.catalog.scope_permits("boost")
+        && matches!(call.name.as_str(), "execute" | "boost")
+    {
+        crate::tools::boost::commit(ctx, call, &result.content).await
+    } else if !outcome.is_error
         && status == ToolStatus::Completed
         && matches!(call.name.as_str(), "plan" | "exit_plan")
     {
@@ -417,7 +424,7 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
 /// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
 fn has_shell_exec_options(args: &Value) -> bool {
     args.get("async").and_then(Value::as_bool) == Some(true)
-        || args.get("additional_directory").is_some()
+        || crate::tools::bash::has_directory_request(args)
         || args.get("pty").and_then(Value::as_bool) == Some(true)
         || args.get("lifecycle").and_then(Value::as_str) == Some("persistent")
         || args
@@ -848,6 +855,21 @@ async fn checked_tool(
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
     let config = &ctx.config;
+    if ctx.catalog.scope_permits("boost") {
+        let phase = ctx
+            .state
+            .lock()
+            .await
+            .boost
+            .as_ref()
+            .map(|cp| cp.summary.phase);
+        if !phase.is_some_and(|phase| super::boost::permits(phase, name)) {
+            return Err(ToolOutcome::failure(
+                "E_BOOST_PHASE",
+                "Tool not available at this Boost stage.",
+            ));
+        }
+    }
     if !ctx.nested && name.starts_with("mcp__") {
         return Err(ToolOutcome::failure(
             "E_MODE",
@@ -922,7 +944,7 @@ async fn checked_tool(
             return Err(ToolOutcome::failure("E_MODE", message));
         }
     }
-    if ctx.mode.read_only()
+    if ctx.read_only()
         && name == "image_gen"
         && !crate::tools::image_gen::is_session_artifact_only(arguments)
     {
@@ -956,15 +978,18 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
     if checked_tool(&ctx.core, ctx, &call).await.is_err() {
         return false;
     }
-    if name == "bash" && args.get("additional_directory").is_some() {
-        let Ok(Some(grant)) = crate::tools::bash::requested_directory(args, &ctx.cwd) else {
+    if name == "bash" && crate::tools::bash::validate_scope(ctx, args).is_err() {
+        return false;
+    }
+    if name == "bash" && crate::tools::bash::has_directory_request(args) {
+        let Ok(Some(grants)) = crate::tools::bash::requested_directories(args, &ctx.cwd) else {
             return false;
         };
-        if ctx
-            .sandbox_policy()
-            .path_decision(&grant.directory.resolved, grant.access, true)
-            != crate::sandbox::Decision::Allow
-        {
+        let policy = ctx.sandbox_policy();
+        if grants.iter().any(|grant| {
+            policy.path_decision(&grant.directory.resolved, grant.access, true)
+                != crate::sandbox::Decision::Allow
+        }) {
             return false;
         }
     }
@@ -1037,6 +1062,11 @@ async fn execute_tool(
             active.to_mut().permission = ctx.permission;
         }
     }
+    if name == "bash"
+        && let Err(error) = crate::tools::bash::validate_scope(&active, &args)
+    {
+        return Ok(error.into_outcome());
+    }
     // 改写后的参数才是沙盒、规则和工具真正看到的那份。
     if hooks && let Some(outcome) = apply_before_tool_hooks(&active, name, &mut args).await {
         return Ok(outcome);
@@ -1076,12 +1106,13 @@ async fn run_authorized(
         return Ok(None);
     }
     if call.name == "bash"
-        && let Err(error) = crate::tools::bash::validate_env(args)
+        && let Err(error) = crate::tools::bash::validate_scope(ctx, args)
+            .and_then(|_| crate::tools::bash::validate_env(args))
     {
         return Ok(Some(error.into_outcome()));
     }
     if call.name == "bash"
-        && let Err(error) = crate::tools::bash::requested_directory(args, &ctx.cwd)
+        && let Err(error) = crate::tools::bash::requested_directories(args, &ctx.cwd)
     {
         return Ok(Some(error.into_outcome()));
     }

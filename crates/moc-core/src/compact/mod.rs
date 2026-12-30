@@ -513,6 +513,8 @@ pub(crate) async fn model_context(
         inner,
         config,
         &metadata,
+        model,
+        mode,
         plugins.as_deref(),
         crate::service::prompt::persistent::CodexTurn::new(model),
         if reviewing && !metadata.evidence_reviewer {
@@ -521,8 +523,7 @@ pub(crate) async fn model_context(
             inner.prompt_mcp(&project).await?
         },
         inner.ask_available_for_caps(&effective_caps, state.session.autonomy),
-    )?
-    .for_turn(state.session.is_subagent(), mode);
+    )?;
     let context_files = project.context_files().await?;
     let plugin_prompt = match plugins {
         Some(host) => {

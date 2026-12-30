@@ -1497,6 +1497,7 @@ mod tests {
         let sandbox_cfg = crate::config::ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::WorkspaceOnly,
             network: false,
+            external_network: true,
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: false,
             overlay_home: false,

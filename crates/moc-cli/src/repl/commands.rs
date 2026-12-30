@@ -48,6 +48,7 @@ use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionNew;
 use moc_protocol::methods::SessionNewParams;
+use moc_protocol::methods::SessionNewWorktreeSpec;
 use moc_protocol::methods::SessionPlanMode;
 use moc_protocol::methods::SessionPlanModeParams;
 use moc_protocol::methods::SessionSetAutonomy;
@@ -58,7 +59,6 @@ use moc_protocol::methods::SessionSetModel;
 use moc_protocol::methods::SessionSetModelParams;
 use moc_protocol::methods::SessionSetPermission;
 use moc_protocol::methods::SessionSetPermissionParams;
-use moc_protocol::methods::SessionNewWorktreeSpec;
 use moc_protocol::methods::SessionUsage;
 use moc_protocol::methods::SessionUsageParams;
 use moc_protocol::methods::SessionWorktreeStatus;
@@ -120,6 +120,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Resume
         | CommandId::Settings
         | CommandId::Swarm
+        | CommandId::Boost
         | CommandId::Tools => false,
     }
 }
@@ -684,6 +685,7 @@ pub(super) async fn run_command(
         | CommandId::Resume
         | CommandId::Settings
         | CommandId::Swarm
+        | CommandId::Boost
         | CommandId::Tools => print_unknown_command(spec.name),
     }
     Ok(CommandResult::Continue)

@@ -24,10 +24,13 @@ pub(crate) struct PromptTools {
 }
 
 impl PromptTools {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         inner: &CoreInner,
         config: &ResolvedConfig,
         state: &SessionMetadata,
+        model: &ResolvedModel,
+        mode: crate::service::mode::Mode,
         plugins: Option<&PluginHost>,
         codex: Option<CodexTurn>,
         mcp: Arc<moc_mcp::McpManager>,
@@ -43,10 +46,13 @@ impl PromptTools {
             plugins,
             state.session.agent_preset.as_deref(),
         );
-        let scope = ToolScope::for_metadata(state, config, roles);
+        let mut scope = ToolScope::for_metadata(state, config, roles);
+        let read_only_turn = scope.subagent && mode.read_only();
+        scope.read_only_turn = read_only_turn;
         let mut extra = plugins
             .map(crate::service::plugin_tools_of)
             .unwrap_or_default();
+        super::video::register(model, &mut extra);
         if let Some(turn) = codex {
             turn.register(&mut extra);
         }
@@ -54,26 +60,21 @@ impl PromptTools {
             .tools
             .catalog(&mcp.snapshot_now(), mcp, extra.clone(), scope.clone())
             .map_err(|error| CoreError::Tool(error.to_string()))?;
-        let surface = catalog.surface(state.engine, ask_supported, config);
-        let definitions =
+        let mut surface = catalog.surface(state.engine, ask_supported, config);
+        let mut definitions =
             inner
                 .tools
                 .definitions(state.engine, ask_supported, config, scope, &extra);
+        // 子代理问答无需 yield；根会话不因临时 /ask 改写工具前缀。
+        if read_only_turn {
+            surface = surface.in_mode(mode);
+            definitions.retain(|tool| surface.has(&tool.name));
+        }
         Ok(Self {
             catalog: Arc::new(catalog),
             surface,
             definitions,
         })
-    }
-
-    /// 子代理只读回合没有 yield 义务，工具定义和前缀都不得再声明该能力。
-    /// 根会话仍按引擎固定前缀，以免临时 /ask 破坏主对话缓存。
-    pub fn for_turn(mut self, subagent: bool, mode: crate::service::mode::Mode) -> Self {
-        if subagent && mode.read_only() {
-            self.surface = self.surface.in_mode(mode);
-            self.definitions.retain(|tool| self.surface.has(&tool.name));
-        }
-        self
     }
     #[allow(clippy::too_many_arguments)]
     pub fn pieces(

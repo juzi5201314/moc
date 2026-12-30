@@ -5,7 +5,7 @@
 //!
 //! - **客户端请求（C→S）**：握手与保活（[`initialize`]）、会话管理与配置（[`session`] /
 //!   [`config`] / [`management`] / [`lifecycle`]）、提示与旁路（[`prompt`] / [`btw`] /
-//!   [`bash`] / [`plan`]）、代理与蜂群（[`agent`] / [`swarm`] / [`job`]）、工具与外部资源
+//!   [`bash`] / [`plan`]）、代理编排（[`agent`] / [`boost`] / [`swarm`] / [`job`]）、工具与外部资源
 //!   （[`fs`] / [`resources`] / [`workspace`] / [`mcp`] / [`plugin`] / [`skills`] /
 //!   [`browser`] / [`chart`] / [`history`] / [`web`]）。
 //! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
@@ -20,6 +20,8 @@
 pub mod agent;
 pub mod ask;
 pub mod bash;
+pub mod boost;
+pub use boost::*;
 pub mod browser;
 pub mod btw;
 pub mod chart;

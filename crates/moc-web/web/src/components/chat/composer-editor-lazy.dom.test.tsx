@@ -3,6 +3,7 @@ import { createRef, type RefObject, useImperativeHandle, useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerEditorHandle, ComposerEditorProps } from "./composer-editor";
 import { LazyComposerEditor } from "./composer-editor-lazy";
+import { editorMaxHeight } from "./composer-layout";
 
 const fakeEditorCallbacks = {
   focus: vi.fn(),
@@ -101,7 +102,7 @@ describe("LazyComposerEditor 懒加载与无损交接", () => {
     const textarea = view.getByRole("textbox", { name: "Message input" }) as HTMLTextAreaElement;
     expect(textarea.tagName).toBe("TEXTAREA");
     expect(textarea.style.minHeight).toBe("64px");
-    expect(textarea.style.maxHeight).toBe("320px");
+    expect(textarea.style.maxHeight).toBe(editorMaxHeight(320));
     expect(textarea.placeholder).toBe("Ask anything (Ctrl+Enter to queue)");
 
     // 2. 用户在加载完成前聚焦、键入文本并调整光标位置，按 Enter 可触发提交回调

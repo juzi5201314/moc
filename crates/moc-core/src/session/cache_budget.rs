@@ -172,6 +172,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             .saturating_add(review.as_ref().map_or(0, serialized_bytes))
             .saturating_add(128),
         Entry::PlanReview { checkpoint, .. } => serialized_bytes(checkpoint),
+        Entry::Boost { change, .. } => serialized_bytes(change),
         Entry::PlanFeedback {
             annotations, note, ..
         } => annotations

@@ -14,6 +14,7 @@ pub mod grep;
 pub mod image_gen;
 mod scope;
 pub(crate) use scope::{normalized, resolve_scan_root};
+pub(crate) mod boost;
 pub(crate) mod clm;
 pub mod job;
 pub(crate) mod job_log;
@@ -316,6 +317,19 @@ pub struct ToolCtx {
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
 impl ToolCtx {
+    pub(crate) fn boost_foreground(&self) -> bool {
+        self.catalog.scope.boost_root || self.catalog.scope.boost_worker
+    }
+    pub(crate) fn read_only(&self) -> bool {
+        self.mode.read_only() || self.catalog.scope.read_only_agent
+    }
+
+    /// 主会话的计划与问答模式只限制工具，不改变 Bash 的沙盒策略。
+    pub(crate) fn read_only_sandbox(&self) -> bool {
+        (self.subagent || self.catalog.scope.boost_root)
+            && self.read_only()
+            && !self.permission.is_unsandboxed()
+    }
     pub(crate) fn started(&self) -> bool {
         self.execution_started
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -370,18 +384,23 @@ impl ToolCtx {
             self.sandbox_scratch.clone(),
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
+        let mut shared_target = None;
         if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
             policy.add_worktree_write(main.join(".git"));
             for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
                 if dir.canonicalize().is_ok_and(|p| p == dir) {
-                    policy.add_worktree_write(dir);
+                    policy.add_worktree_write(dir.clone());
+                    shared_target = Some(dir);
                 }
             }
+        }
+        if self.read_only_sandbox() {
+            policy.restrict_writes(shared_target);
         }
         policy.launch_policy = self.launch_policy();
         if self
             .sandbox_support
-            .profile(self.permission, policy.network)
+            .profile(self.permission, policy.network.external())
             != Default::default()
             || self.permission == moc_protocol::SessionPermission::Landlock
         {
@@ -441,7 +460,7 @@ impl ToolCtx {
             permission: self.permission.as_str().to_owned(),
             model: self.model.clone(),
             is_subagent: self.subagent,
-            writable: !self.mode.read_only(),
+            writable: !self.read_only(),
         }
     }
 }
@@ -491,6 +510,10 @@ pub trait Tool: Send + Sync {
 pub struct ToolScope {
     plan_reviewer: bool,
     evidence_reviewer: bool,
+    read_only_agent: bool,
+    pub(crate) boost_root: bool,
+    pub(crate) boost_worker: bool,
+    pub(crate) read_only_turn: bool,
     review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
@@ -515,6 +538,10 @@ impl ToolScope {
         Self {
             plan_reviewer: false,
             evidence_reviewer: false,
+            read_only_agent: false,
+            boost_root: false,
+            boost_worker: false,
+            read_only_turn: false,
             review_revision: false,
             control_agents: true,
             swarm: None,
@@ -550,8 +577,13 @@ impl ToolScope {
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER),
             evidence_reviewer: state.evidence_reviewer,
+            boost_root: state.boost_root,
+            boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
+            read_only_agent: state.read_only_agent || state.boost_root,
+            read_only_turn: false,
             review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
+                && !state.boost_root
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
                     state.session.agent_preset.as_deref(),
@@ -559,6 +591,7 @@ impl ToolScope {
                 ),
             subagent: state.session.is_subagent(),
             fusion: state.swarm.is_none()
+                && !state.boost_root
                 && !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),
             policy: state.tool_policy.clone(),
@@ -576,6 +609,26 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "boost" {
+            return self.boost_root;
+        }
+        if self.boost_root
+            && (matches!(
+                name,
+                "plan"
+                    | "exit_plan"
+                    | "ask"
+                    | "job"
+                    | "list_agents"
+                    | "message_agent"
+                    | "image_gen"
+            ) || ToolRegistry::is_goal_tool(name))
+        {
+            return false;
+        }
+        if self.read_only_agent && matches!(name, "write" | "edit") {
+            return false;
+        }
         if self.review_revision && name == "ask" {
             return false;
         }
@@ -708,6 +761,7 @@ impl ToolScope {
                         "lifecycle",
                         "sandbox_permissions",
                         "additional_directory",
+                        "additional_directories",
                         "justification",
                     ] {
                         properties.remove(key);
@@ -715,6 +769,16 @@ impl ToolScope {
                 }
             } else {
                 definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+                if self.read_only_agent || self.read_only_turn {
+                    bash::restrict_definition(&mut definition);
+                }
+            }
+        }
+        if (self.read_only_agent || self.read_only_turn) && tool.name() == "image_gen" {
+            definition.description =
+                Some("Generate or edit images in this session's artifact://images/ only.".into());
+            if let Some(properties) = definition.parameters["properties"].as_object_mut() {
+                properties.remove("output_path");
             }
         }
         if tool.name() == "yield"
@@ -764,6 +828,7 @@ impl ToolRegistry {
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),
                 Arc::new(plan::PlanTool),
+                Arc::new(boost::BoostTool),
                 Arc::new(plan::ExitPlanTool),
                 Arc::new(clm::ClmContextTool),
                 Arc::new(crate::tools::ptc::ExecuteTool),

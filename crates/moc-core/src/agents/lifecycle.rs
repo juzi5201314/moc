@@ -206,6 +206,8 @@ async fn finish(
     }
     let suspend_meta = inner.runtime(&agent_id).await.pending_suspend.lock().take();
     let reviewing = agent_id.starts_with(crate::ids::REVIEW_PREFIX);
+    let managed = reviewing
+        || super::boost::managed(record.state.lock().await.session.agent_preset.as_deref());
     let swarm = record.state.lock().await.swarm_member().is_some();
     let user_cancelled = {
         let registry = inner.agents.lock().await;
@@ -286,11 +288,11 @@ async fn finish(
             let mut auto_recovering = false;
             let mut retry_at_ms = None;
             // 审查的恢复单位是父计划检查点，不能由子代理监督器单独续跑。
-            if reviewing {
+            if managed {
                 *inner.runtime(&parent_id).await.pending_suspend.lock() = suspend_meta.clone();
             }
 
-            if !reviewing
+            if !managed
                 && !hibernating
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
@@ -776,6 +778,7 @@ pub(crate) async fn resume_suspended_descendants(
             if orphans.contains(&session.id)
                 || status == AgentStatus::Stopped
                 || session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER)
+                || super::boost::managed(session.agent_preset.as_deref())
                 || super::roles::is_sidekick(session.agent_preset.as_deref())
             {
                 continue;
@@ -886,7 +889,9 @@ pub(crate) async fn count_recoverable_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status, reason, auto_recovering) in children {
-            if session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER) {
+            if session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER)
+                || super::boost::managed(session.agent_preset.as_deref())
+            {
                 continue;
             }
             if super::roles::is_sidekick(session.agent_preset.as_deref())

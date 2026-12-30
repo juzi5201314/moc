@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c152f7923b3497a3
+// schema sha256: 640c8c75816f6ca5
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -265,6 +265,16 @@ export type AssistantDelta =
  * via the `definition` "ToolStatus".
  */
 export type ToolStatus = "completed" | "error" | "denied" | "cancelled";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostKind".
+ */
+export type BoostKind = "code" | "investigate";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostPhase".
+ */
+export type BoostPhase = "route" | "work" | "improve" | "verify" | "answer";
 /**
  * 浏览器 AI 光标动画状态。
  *
@@ -1740,6 +1750,10 @@ export type SessionUpdate =
       type: "goal_changed";
     }
   | {
+      boost?: BoostSummary | null;
+      type: "boost_changed";
+    }
+  | {
       /**
        * 写入会话的正文。
        */
@@ -2171,7 +2185,7 @@ export type WorkspaceGitSwitchResult =
       reason: GitSwitchBlockReason;
     };
 /**
- * 依赖复原或 setup 失败后的用户处置决策。
+ * 工作树准备失败后的处理方式。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorktreePrepareDecision".
@@ -2718,6 +2732,38 @@ export interface BashResult {
   duration_ms: number;
   result: ToolResult;
   status: ToolStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostAbandonParams".
+ */
+export interface BoostAbandonParams {
+  session_id: string;
+  task_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostStartParams".
+ */
+export interface BoostStartParams {
+  input: InputPart[];
+  session_id: string;
+}
+/**
+ * 只展示当前轮次，报告和模型上下文不随每次更新重复发送。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BoostSummary".
+ */
+export interface BoostSummary {
+  improver?: string | null;
+  kind?: BoostKind | null;
+  max_rounds: number;
+  phase: BoostPhase;
+  round: number;
+  suspended?: string | null;
+  task_id: string;
+  worker?: string | null;
 }
 /**
  * 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
@@ -6801,6 +6847,7 @@ export interface SessionAttachResult {
 export interface SessionSnapshot {
   active_operation?: LiveOperationSnapshot | null;
   agents?: AgentInfo[];
+  boost?: BoostSummary | null;
   btw_turns?: BtwTurnSnapshot[];
   /**
    * 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
@@ -7021,7 +7068,7 @@ export interface SessionWorktreeMeta {
    */
   branch: string;
   /**
-   * 受管 worktree 唯一标识（如 `wt_7f3a9c`）。
+   * 受管工作树标识（如 `wt_7f3a9c`）。
    */
   id: string;
   /**
@@ -9408,6 +9455,10 @@ export interface SessionUpdateParams {
         type: "goal_changed";
       }
     | {
+        boost?: BoostSummary | null;
+        type: "boost_changed";
+      }
+    | {
         /**
          * 写入会话的正文。
          */
@@ -10577,7 +10628,7 @@ export interface WorkspaceWorktreeGcParams {
    */
   dry_run?: boolean;
   /**
-   * 为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。
+   * 为 `true` 时也包括未过宽限期的空工作树，其他回收条件不变。
    */
   include_unexpired_clean?: boolean;
 }
@@ -10623,7 +10674,7 @@ export interface WorkspaceWorktreeListResult {
   worktrees?: WorktreeEntry[];
 }
 /**
- * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ * 工作树数量、磁盘占用和可回收空间。
  */
 export interface WorktreeWarnings {
   attention_count?: number;
@@ -10652,7 +10703,7 @@ export interface WorktreeEntry {
    */
   ahead: number;
   /**
-   * 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
+   * 工作树干净、空闲、未标记保留，且已合并或没有领先基线的提交。此项不检查宽限期。
    */
   auto_clean_eligible: boolean;
   auto_gc?: boolean;
@@ -10680,15 +10731,15 @@ export interface WorktreeEntry {
   kept?: boolean;
   last_active_ms: number;
   /**
-   * 是否存在会话正持有写租约或运行任务。
+   * 是否有会话或其他进程占用工作树。
    */
   locked: boolean;
   /**
-   * 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
+   * 创建后有新提交，且已确认合入基线。
    */
   merged: boolean;
   /**
-   * 是否为孤儿工作树（没有任何活跃或历史会话引用）。
+   * 是否没有关联会话。
    */
   orphan: boolean;
   path: string;
@@ -10795,7 +10846,7 @@ export interface WorkspaceWorktreeRemoveResult {
   removed_dir: boolean;
 }
 /**
- * 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+ * 工作树数量、磁盘占用和可回收空间。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorktreeWarnings".

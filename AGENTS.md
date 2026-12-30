@@ -15,6 +15,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
+- **Agent 效果评测**：`cargo test --locked -p moc-core --example agent_lab` 跑离线测试。`cargo run --locked -p moc-core --example agent_lab -- offline --case all --output <仓库外新目录>` 校验四题全链路；`run` 须显式指定 `--model`，会消耗真实用量。复算与对照见 [docs/agent-lab.md](docs/agent-lab.md)。
 
 ## 运行与发布要点
 
@@ -23,7 +24,8 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
-- **受管 Git Worktree（TUI / WebUI / CLI）**：支持从分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 在受管工作树启动会话，内置 `CARGO_TARGET_DIR` 共享/CoW 写时复制/离线硬链接缓存复用。已合并且干净的工作树在空闲时自动回收，聊天历史保留；`/worktree` 打开管理面板，`/worktree gc --dry-run` 预览可回收项，全部配置可在 WebUI `Settings → Worktrees` 与 TUI `/config → Worktrees` 编辑（见 `docs/worktree.md`）。
+- **Boost（TUI / WebUI）**：`/boost <任务>` 在同一工作目录依次派两名直接子代理初做和改进，由主代理验收。默认不限轮数；配置、权限和恢复见 `docs/boost.md`。
+- **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
@@ -61,6 +63,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
+- `crates/moc-core/examples/agent_lab/` — Agent 研发测量、独立判分与版本对照
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
 - `distribution/` / `deploy/` / `site/` — 安装脚本、Cloudflare Workers Static Assets 部署配置与基于 Astro + Starlight 的官网和 `/docs` 文档站（统一发布到 `moc.harnes.si`）
 - `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化、`pr-review-merge/` PR 审查修复与合并清理）

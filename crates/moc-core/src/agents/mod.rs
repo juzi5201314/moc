@@ -189,6 +189,7 @@ async fn parent_snapshot(
     Ok(record.state.lock().await.clone())
 }
 
+pub(crate) mod boost;
 pub(crate) mod plan_review;
 mod spawn;
 pub(crate) use spawn::spawn;
@@ -248,6 +249,10 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
+    Boost {
+        model: String,
+        owner: crate::session::entries::BoostOwner,
+    },
     PlanReviewer {
         model: Option<String>,
         contract: crate::session::entries::ReviewContract,

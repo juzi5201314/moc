@@ -301,7 +301,7 @@ export function GitBranchPicker({
           : (worktreePillText ?? t("git.switch_branch", { branch: label }))
       }
       className={cn(
-        "group/git-branch inline-flex min-w-0 items-center transition-colors disabled:pointer-events-none",
+        "group/git-branch inline-flex min-w-0 items-center transition-colors disabled:pointer-events-none @max-sm/welcome:px-1",
         draftWorktree
           ? "h-8 gap-1.5 rounded-lg bg-brand/10 px-2 text-brand hover:bg-brand/15 data-[state=open]:bg-brand/15"
           : variant === "welcome"
@@ -318,7 +318,7 @@ export function GitBranchPicker({
       )}
       <span className="max-w-[200px] truncate font-mono text-xs">{worktreePillText ?? label}</span>
       {!disabled && (
-        <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/git-branch:rotate-180" />
+        <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/git-branch:rotate-180 @max-sm/welcome:hidden" />
       )}
     </button>
   );

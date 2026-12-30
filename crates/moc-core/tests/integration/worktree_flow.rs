@@ -1,5 +1,4 @@
-//! 受管 Git Worktree 端到端集成测试：创建、缓存复用、carry_dirty、setup 失败决策、
-//! 分叉引用计数、清理保留会话与重建、脏/未合并确认拦截以及零风险 GC 边界。
+//! 受管 Git 工作树的创建、恢复、共享与回收。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -283,7 +282,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
     let repo = h.root.path().join("work");
     init_rust_repo(&repo);
 
-    // 1. 创建干净的受管工作树会话并写入一条手动 bash 使其落盘
+    // 先执行一条命令，确保分叉前已有会话日志。
     let s1 = h
         .client
         .call::<SessionNew>(SessionNewParams {
@@ -318,7 +317,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
         .await
         .unwrap();
 
-    // 2. 分叉会话共享同一工作树：删除 s1 时目录受引用计数保护不被删
+    // 分叉会话仍引用工作树，删除原会话应保留目录。
     let forked = h
         .client
         .call::<SessionFork>(SessionForkParams {
@@ -343,7 +342,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
         .expect("删除 s1 应成功");
     assert!(wt_dir.is_dir(), "fork 会话仍引用该工作树，目录绝不可被删除");
 
-    // 3. 清理工作树但保留 fork 会话历史，随后验证阻断执行并可重建
+    // 清理目录后，历史只读，重建工作树后可继续执行。
     attach_control(&h.client, &forked.session.id).await;
     let cleaned = h
         .client
@@ -390,7 +389,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
     let new_wt_dir = PathBuf::from(&recreated.session.cwd);
     assert!(new_wt_dir.is_dir());
 
-    // 4. 在重建的工作树里产生未合并提交并写脏文件：默认删除触发 worktree_delete_confirm
+    // 未合并提交和未提交改动都需要删除确认。
     std::fs::write(new_wt_dir.join("feature.txt"), "unmerged work\n").unwrap();
     git(&new_wt_dir, &["add", "feature.txt"]);
     git(&new_wt_dir, &["commit", "-m", "unmerged feature"]);
@@ -422,7 +421,7 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
     );
     assert_eq!(err_data.get("ahead").and_then(|v| v.as_u64()), Some(1));
 
-    // 5. 选择 Keep 删除会话后，该脏/未合并工作树变为孤儿；零风险 GC 绝不能删它
+    // 选择 Keep 后，即使没有关联会话，回收也应跳过该工作树。
     h.client
         .call::<SessionDelete>(SessionDeleteParams {
             session_id: forked.session.id.clone(),
@@ -464,11 +463,11 @@ async fn worktree_fork_refcount_clean_recreate_and_zero_risk_gc() {
         .expect("gc 应成功");
     assert!(
         !gc.removed_ids.contains(&rec_wt.id),
-        "零风险 GC 绝不可删除脏或未合并的工作树"
+        "回收应保留含未提交改动或未合并提交的工作树"
     );
     assert!(new_wt_dir.is_dir());
 
-    // 6. 显式 force 移除目录但保留未合并分支
+    // 强制移除目录与删除未合并分支是两个独立选项。
     let removed = h
         .client
         .call::<WorkspaceWorktreeRemove>(WorkspaceWorktreeRemoveParams {

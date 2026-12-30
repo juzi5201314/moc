@@ -32,6 +32,18 @@ pub(crate) async fn append_input(
     source: UserInput,
     mode: Option<PromptMode>,
 ) -> Result<Entry, RpcError> {
+    append_task(inner, record, op, message, source, mode, None).await
+}
+
+pub(crate) async fn append_task(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    op: &OperationContext,
+    message: moc_llm::Message,
+    source: UserInput,
+    mode: Option<PromptMode>,
+    boost: Option<Box<crate::session::entries::BoostCheckpoint>>,
+) -> Result<Entry, RpcError> {
     let sid = &op.session_id;
     let mut gate = record.lease_gate.lock().await;
     let reserved = gate
@@ -52,6 +64,18 @@ pub(crate) async fn append_input(
         inner
             .sessions
             .append_queued_input(sid, message, source, id)
+            .await
+    } else if let Some(checkpoint) = boost {
+        use crate::session::entries::{EntryPayload, TurnCommit};
+        let id = checkpoint.summary.task_id.clone();
+        inner
+            .sessions
+            .append_reserved(
+                sid,
+                EntryPayload::UserInput { message, source },
+                Some(id),
+                Some(TurnCommit::Boost { checkpoint }),
+            )
             .await
     } else {
         inner.sessions.append_user_input(sid, message, source).await

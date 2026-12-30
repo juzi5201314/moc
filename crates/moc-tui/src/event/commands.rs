@@ -572,6 +572,7 @@ pub(super) fn dispatch_command(
         CommandId::Grill => grill_command(app, connection, rest),
         CommandId::Goal => goal_command(app, connection, rest),
         CommandId::Swarm => super::swarm::command(app, connection, rest),
+        CommandId::Boost => super::boost::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
         CommandId::Retry => retry(app, connection),
         CommandId::Model => app.open_model_picker(),
@@ -672,6 +673,10 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     let mut strip_end = text.len() - after_cmd.trim_start().len();
     let rest = after_cmd.trim();
 
+    if spec.id == CommandId::Boost && (rest.is_empty() || app.read_only || app.boost().is_some()) {
+        super::boost::command(app, connection, &rest.to_owned());
+        return;
+    }
     let mut grill_intensity: Option<GrillIntensity> = None;
     if spec.id == CommandId::Grill {
         let (first, tail) = rest
@@ -726,6 +731,7 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     draft.replace_range(0..strip_end, "", false);
 
     match spec.id {
+        CommandId::Boost => super::boost::submit(app, connection, draft),
         CommandId::Ask => {
             crate::queue::submit_with_mode(
                 app,

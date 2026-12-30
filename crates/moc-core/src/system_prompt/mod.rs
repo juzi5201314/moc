@@ -563,7 +563,12 @@ pub fn mode_reminder(mode: crate::service::mode::Mode) -> Option<String> {
 /// 当前沙盒模式的事实提醒正文。
 ///
 /// 这里只写模型需要据此调整行为的边界与升级方式，不重复配置项的逐字段说明。
-pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxConfig) -> String {
+pub fn sandbox_contract(
+    permission: SessionPermission,
+    config: &ResolvedSandboxConfig,
+    read_only_agent: bool,
+    reviewer: bool,
+) -> String {
     let filesystem = match permission {
         SessionPermission::Full | SessionPermission::Yolo => {
             "Commands run directly on the host without filesystem isolation."
@@ -583,7 +588,7 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
         }
     };
     let mut sharing = String::new();
-    if !permission.is_unsandboxed() {
+    if !permission.is_unsandboxed() && !read_only_agent {
         sharing.push_str(if config.host.tmp.is_some() {
             if cfg!(windows) {
                 " The configured host temp directory is shared and writable."
@@ -603,11 +608,31 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             });
         }
     }
-    let network = if config.network || permission.is_unsandboxed() {
+    let network = if permission.is_unsandboxed() || config.shell_network().external() {
         "Shell network access is enabled."
-    } else {
+    } else if !config.network {
         "Shell network access is blocked; web tools unaffected."
+    } else if cfg!(target_os = "linux") {
+        "Only private loopback within one Shell command tree is available. Start local services and clients in the same command."
+    } else {
+        "Shell network access is limited to loopback. Host-local services may be reachable."
     };
+    if read_only_agent && !permission.is_unsandboxed() {
+        let approval = if reviewer || config.on_denied == crate::config::OnDenied::Deny {
+            "No interactive approvals are available."
+        } else {
+            "Only read access to existing directories can be requested, with justification."
+        };
+        let caches = if config.host.tools && permission != SessionPermission::WorkspaceOnly {
+            "Checks may write to sandbox-selected shared development caches."
+        } else {
+            "Use private caches."
+        };
+        return format!(
+            "Sandbox mode: {}. Keep project files, toolchains and previously approved directories read-only. Use TMPDIR for logs and scratch files. {caches} Report any other required write to the parent agent instead of escalating. {network} {approval}",
+            permission.as_str()
+        );
+    }
     let approval = if permission == SessionPermission::Yolo {
         "Bash safety checks and execution permission prompts are disabled."
     } else if permission == SessionPermission::Full {
@@ -615,19 +640,19 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "For an existing directory request additional_directory {path, access: read|write} with justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Never auto-retry."
+        "Request an existing directory with additional_directory {path, access: read|write}, or up to 8 together with additional_directories, plus justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Check network and OS restrictions separately. Never auto-retry or escalate an unavailable sandbox."
     };
     let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
         (SessionPermission::Full | SessionPermission::Yolo, _, _)
         | (_, crate::config::OnDenied::Deny, _) => "",
         (SessionPermission::WorkspaceOnly, _, true) => {
-            "For access denials request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
+            "Only if directory grants are insufficient, request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
         }
         (SessionPermission::WorkspaceOnly, _, false) => {
             "For access denials only sandbox_permissions=workspace is available. Escalation to full is disabled."
         }
         (_, _, true) => {
-            "For access denials request sandbox_permissions=full with justification. Never escalate an unavailable sandbox."
+            "Request sandbox_permissions=full with justification only when narrower access cannot suffice."
         }
         (_, _, false) => "Escalation to full is disabled.",
     };
@@ -1211,6 +1236,7 @@ mod tests {
         let config = ResolvedSandboxConfig {
             default_mode: SessionPermission::WorkspaceOnly,
             network: false,
+            external_network: true,
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
@@ -1223,7 +1249,14 @@ mod tests {
             deny_read_paths: Vec::new(),
             deny_write_paths: Vec::new(),
         };
-        let text = sandbox_contract(SessionPermission::WorkspaceOnly, &config);
+        let text = sandbox_contract(SessionPermission::WorkspaceOnly, &config, false, false);
+        let reader = sandbox_contract(SessionPermission::WorkspaceOnly, &config, true, false);
+        assert!(reader.contains("TMPDIR") && reader.contains("private caches"));
+        assert!(reader.contains("parent agent") && !reader.contains("sandbox_permissions"));
+        assert!(
+            sandbox_contract(SessionPermission::Workspace, &config, true, true)
+                .contains("No interactive approvals")
+        );
         assert!(text.starts_with("Sandbox mode: workspace-only."), "{text}");
         assert!(text.contains("synthetic HOME") && text.contains("additional_directory"));
         assert!(text.contains("Shell network access is blocked"));
@@ -1231,7 +1264,7 @@ mod tests {
         assert!(text.contains("justification"));
         assert!(text.contains("SIGKILL, exit 137 and timeouts alone do not justify escalation"));
 
-        let yolo = sandbox_contract(SessionPermission::Yolo, &config);
+        let yolo = sandbox_contract(SessionPermission::Yolo, &config, true, true);
         assert!(yolo.contains("Shell network access is enabled"));
         assert!(yolo.contains("Bash safety checks and execution permission prompts are disabled"));
         assert!(!yolo.contains("sandbox_permissions"));

@@ -28,6 +28,7 @@ import { createPortal } from "react-dom";
 import { KBD } from "@/components/common/icon-button";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
 import { cn } from "@/lib/utils";
+import { editorMaxHeight, observeEditorShrink } from "./composer-layout";
 
 export type EditorChip = { from: number; to: number; chip: RefChipData };
 
@@ -225,7 +226,10 @@ const baseTheme = EditorView.theme({
 function sizeTheme(minHeight: number, maxHeight: number): Extension {
   return EditorView.theme({
     "&": { minHeight: `${minHeight}px` },
-    ".cm-scroller": { maxHeight: `${maxHeight}px`, overflowY: "auto" },
+    ".cm-scroller": {
+      maxHeight: editorMaxHeight(maxHeight),
+      overflowY: "auto",
+    },
   });
 }
 
@@ -356,7 +360,13 @@ export function ComposerEditor({
       }),
     });
     viewRef.current = view;
+    const disconnect = observeEditorShrink(view.scrollDOM, () => {
+      if (view.hasFocus) {
+        view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+      }
+    });
     return () => {
+      disconnect?.();
       view.destroy();
       viewRef.current = null;
     };
@@ -451,7 +461,7 @@ export function ComposerEditor({
   );
 
   return (
-    <div ref={hostRef} className={cn("w-full", className)}>
+    <div ref={hostRef} className={cn("moc-composer-input w-full", className)}>
       {[...slots].map(([element, entry]) =>
         createPortal(
           <RefChip

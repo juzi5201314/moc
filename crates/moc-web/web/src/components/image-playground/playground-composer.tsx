@@ -34,7 +34,15 @@ import {
   AttachmentRemove,
   Attachments,
 } from "@/components/ai-elements/attachments";
-import { CHIP } from "@/components/chat/composer-parts";
+import {
+  CHIP,
+  COMPOSER_ACTIONS,
+  COMPOSER_TOOLBAR,
+  ComposerDock,
+  editorMaxHeight,
+  OPTION_CHIP,
+  observeEditorShrink,
+} from "@/components/chat/composer-layout";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import type { SketchDocument } from "@/components/sketch/types";
 import {
@@ -70,6 +78,7 @@ import {
   type ImageModelRow,
   pgImageUrl,
 } from "@/lib/image-playground-api";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { type DraftUpload, useImagePlayground } from "@/store/image-playground";
 import { openSketch } from "@/store/sketch";
@@ -128,7 +137,17 @@ export function PlaygroundComposer({
   inline?: boolean;
 }) {
   const t = useT();
+  const touch = useTouchInput();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const input = textareaRef.current;
+    if (!input) return;
+    return observeEditorShrink(input, () => {
+      if (document.activeElement === input && input.selectionStart === input.value.length) {
+        input.scrollTop = input.scrollHeight;
+      }
+    });
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<
@@ -174,7 +193,7 @@ export function PlaygroundComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (touch || event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       onSend();
@@ -279,7 +298,7 @@ export function PlaygroundComposer({
         onClick={(e) => {
           if (e.target === e.currentTarget) textareaRef.current?.focus();
         }}
-        className="relative rounded-[16px] bg-card transition-shadow"
+        className="@container/composer relative rounded-[16px] bg-card transition-shadow"
       >
         {/* 附件预览条：已选收藏/历史参考图 + 本次本地上传图 */}
         {totalRefs > 0 && (
@@ -398,6 +417,7 @@ export function PlaygroundComposer({
           ref={textareaRef}
           value={prompt}
           rows={1}
+          enterKeyHint={touch ? "enter" : undefined}
           onChange={(e) => {
             updateDraft(sessionId, (prev) => ({ ...prev, prompt: e.target.value }));
             e.currentTarget.style.height = "auto";
@@ -408,13 +428,13 @@ export function PlaygroundComposer({
           placeholder={totalRefs > 0 ? t("ip.ph_edit") : t("ip.ph_generate")}
           aria-label={t("ip.prompt")}
           className={cn(
-            "block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-chat leading-6 text-foreground outline-none placeholder:text-text-tertiary",
+            "moc-composer-input block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-chat leading-6 text-foreground outline-none placeholder:text-text-tertiary",
             inline ? "min-h-[72px]" : "min-h-[60px]",
           )}
-          style={{ maxHeight: MAX_HEIGHT }}
+          style={{ maxHeight: editorMaxHeight(MAX_HEIGHT) }}
         />
 
-        <div className="flex min-h-11 flex-wrap items-center gap-1 px-2.5 pb-1.5 sm:px-3">
+        <div className={cn(COMPOSER_TOOLBAR, "min-h-11 pb-1.5")}>
           <input
             ref={fileInputRef}
             type="file"
@@ -485,7 +505,7 @@ export function PlaygroundComposer({
             </Tooltip>
           )}
 
-          <div className="ml-auto flex min-w-0 items-center gap-1">
+          <div className={COMPOSER_ACTIONS}>
             <ImageModelPicker models={models} value={selectedModel} onChange={setSelectedModel} />
 
             {/* 与发送按钮平行的浮动收藏按钮：点击展开收藏列表，支持按文件夹浏览、附带参考图或一键应用提示词组合 */}
@@ -550,13 +570,7 @@ export function PlaygroundComposer({
     </div>
   );
 
-  if (inline) return <div className="w-full">{card}</div>;
-  return (
-    <div className="moc-chat-pane relative shrink-0 bg-background">
-      <div className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent" />
-      <div className="moc-chat-column pt-1 pb-5">{card}</div>
-    </div>
-  );
+  return <ComposerDock inline={inline}>{card}</ComposerDock>;
 }
 
 /** 浮动收藏选择器：与发送按钮平行，支持文件夹筛选、点击图片附带参考图、点击提示词/组合一键填入提示词与多张参考图。 */
@@ -866,7 +880,12 @@ function ImageModelPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className={CHIP} aria-label={t("ip.pick_model")}>
+        <button
+          type="button"
+          className={cn(CHIP, "@max-xs/composer:px-1")}
+          aria-label={t("ip.pick_model")}
+          title={current?.name}
+        >
           <span className="max-w-[180px] truncate">
             {current ? current.name : t("ip.no_model")}
           </span>
@@ -1065,7 +1084,12 @@ function ParamsPopover({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className={CHIP} aria-label={t("ip.params")}>
+        <button
+          type="button"
+          className={cn(OPTION_CHIP, activeCount > 0 && "@max-lg/composer:text-brand")}
+          aria-label={t("ip.params")}
+          title={t("ip.params")}
+        >
           <SlidersHorizontalIcon className="size-3.5" />
           <span>{t("ip.params")}</span>
           {activeCount > 0 && (

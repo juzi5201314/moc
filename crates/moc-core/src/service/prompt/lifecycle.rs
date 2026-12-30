@@ -55,6 +55,9 @@ pub(crate) async fn wake_for_jobs(
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
     };
+    if record.state.lock().await.boost.is_some() {
+        return;
+    }
     let hub = inner.session_hub(&session_id);
     let op_ctx = OperationContext::new(
         guard.operation_id.clone(),
@@ -259,6 +262,8 @@ async fn run_owned(
     guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
+    let is_boost = run == PromptRun::Boost
+        || (run == PromptRun::Retry && record.state.lock().await.boost.is_some());
     let sequence_before = record.state.lock().await.prompt_sequence;
     let mut result = Box::pin(super::review::run(&inner, &scoped_op, &record, params, run)).await;
     if !op_ctx.cancel.is_cancelled() {
@@ -475,6 +480,9 @@ async fn run_owned(
             .await
             .map_err(to_rpc)?;
     }
+    if is_boost && prompt_started {
+        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?;
+    }
     let result = result.map_err(|error| {
         if prompt_started {
             error.rpc
@@ -511,7 +519,7 @@ async fn run_owned(
         )
         .await
     {
-        let context = crate::service::plugin_events::context(
+        let mut context = crate::service::plugin_events::context(
             &session_id,
             &plugin_state.session.cwd,
             plugin_state.engine,
@@ -520,6 +528,7 @@ async fn run_owned(
             &plugin_state.model,
             plugin_state.session.is_subagent(),
         );
+        context.writable &= !plugin_state.read_only_agent;
         let (prompt_id, finish_reason_opt, usage, error) = match &result {
             Ok(outcome) => (
                 outcome.prompt_id.clone(),
@@ -757,6 +766,7 @@ async fn run_owned(
     if finished_normally
         && !is_subagent
         && runtime.jobs.wants_wake()
+        && record.state.lock().await.boost.is_none()
         && let Ok(next_guard) =
             inner
                 .operations

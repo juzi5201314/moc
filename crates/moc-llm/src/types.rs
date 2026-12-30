@@ -98,6 +98,9 @@ pub struct RequestOptions {
     /// 上游拒收后仅应用于本次发送的图片限制，不从外部反序列化。
     #[serde(skip)]
     pub image_limits: crate::ImageLimits,
+    /// 仅将会话内可见的远程视频页交给 Responses 编码器，不通过请求参数导入或导出媒体。
+    #[serde(skip)]
+    pub video_outputs: crate::media::video::VideoOutputs,
     /// 覆盖 [`crate::LlmConfig::headers`] 中的同名请求头。
     pub headers: BTreeMap<String, String>,
 }
@@ -114,6 +117,7 @@ impl Default for RequestOptions {
             connect_deadline_secs: 900,
             max_request_bytes: None,
             image_limits: Default::default(),
+            video_outputs: Default::default(),
             headers: BTreeMap::new(),
         }
     }

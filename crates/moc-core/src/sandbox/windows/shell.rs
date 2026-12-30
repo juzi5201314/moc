@@ -105,9 +105,8 @@ pub(in crate::sandbox) fn wrap(
     envs.push(("SystemRoot".into(), system.clone().into()));
     envs.push(("WINDIR".into(), system.into()));
     envs.push(("COMSPEC".into(), system_cmd().map_err(unavailable)?.into()));
-    let local =
-        std::env::var_os("LOCALAPPDATA").ok_or_else(|| unavailable("LOCALAPPDATA unavailable"))?;
-    envs.push(("LOCALAPPDATA".into(), local));
+    // 子进程及其内层 moc 使用自己的本地状态目录，漫游配置仍由宿主提供。
+    envs.push(("LOCALAPPDATA".into(), local_app_data(&scratch)?.into()));
     if policy.mode == moc_protocol::SessionPermission::WorkspaceOnly {
         let mut vars = BTreeMap::new();
         private_environment(&scratch, &mut vars)?;
@@ -124,6 +123,9 @@ pub(in crate::sandbox) fn wrap(
     })
 }
 
+pub(in crate::sandbox) fn local_app_data(scratch: &SandboxScratch) -> Result<String, ToolError> {
+    dos(&scratch.home.join("AppData/Local")).map_err(unavailable)
+}
 pub(in crate::sandbox) fn private_environment(
     scratch: &SandboxScratch,
     env: &mut BTreeMap<String, String>,

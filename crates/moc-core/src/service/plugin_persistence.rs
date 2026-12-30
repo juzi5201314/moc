@@ -87,6 +87,29 @@ impl PersistenceBridge for Bridge {
         op: PersistenceOp,
     ) -> Pin<Box<dyn Future<Output = moc_plugin::Result<Value>> + Send + 'a>> {
         Box::pin(async move {
+            // 会话级钩子也能走到持久化桥，不能仅依赖工具调用时生成的上下文。
+            if let Some(ctx) = context.filter(|ctx| ctx.is_subagent)
+                && matches!(
+                    op,
+                    PersistenceOp::ConfigSet { .. }
+                        | PersistenceOp::StateSet { .. }
+                        | PersistenceOp::StateDelete { .. }
+                )
+                && self
+                    .sessions
+                    .get(&ctx.session_id)
+                    .await
+                    .map_err(config_error)?
+                    .state
+                    .lock()
+                    .await
+                    .read_only_agent()
+            {
+                return Err(PluginError::new(
+                    "E_PLUGIN_STATE",
+                    t!("plugin.err.state_write_denied"),
+                ));
+            }
             match op {
                 PersistenceOp::ConfigSnapshot => {
                     snapshot(&self.boot, &self.cwd, config_path, plugin)

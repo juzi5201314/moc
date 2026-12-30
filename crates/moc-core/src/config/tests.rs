@@ -119,6 +119,15 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     let global = ResolvedConfig::load(&boot).unwrap();
     let view = editor::inspect(&boot, ConfigScope::Global, &project).unwrap();
     assert_eq!(view.defaults["sandbox"]["default_mode"], "workspace");
+    assert_eq!(view.defaults["sandbox"]["external_network"], true);
+    let fields = moc_shared::catalog::fields(&view.defaults);
+    assert!(fields.windows(2).any(|pair| {
+        pair[0].path == ["sandbox", "network"] && pair[1].path == ["sandbox", "external_network"]
+    }));
+    assert_eq!(
+        global.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Open
+    );
     assert_eq!(
         SandboxConfig::default().default_mode,
         SessionPermission::Workspace
@@ -135,11 +144,15 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
     fs::write(
         project.join(".moc/config.toml"),
-        "[sandbox]\ndefault_mode='workspace_only'\n",
+        "[sandbox]\ndefault_mode='workspace_only'\nexternal_network=false\n",
     )
     .unwrap();
     let local = global.for_project(&project).unwrap();
     assert_eq!(local.sandbox.default_mode, SessionPermission::WorkspaceOnly);
+    assert_eq!(
+        local.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Loopback
+    );
 }
 
 #[test]
@@ -200,6 +213,10 @@ fn sandbox_paths_are_expanded_and_allow_paths_must_exist() {
         SessionPermission::WorkspaceOnly
     );
     assert!(!config.sandbox.network);
+    assert_eq!(
+        config.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Off
+    );
     assert_eq!(config.sandbox.on_denied, OnDenied::Deny);
     assert_eq!(
         config.sandbox.extra_read_paths,

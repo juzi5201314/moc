@@ -28,7 +28,7 @@ static EXECUTABLE: OnceLock<File> = OnceLock::new();
 static BWRAP: OnceLock<Result<Bwrap, String>> = OnceLock::new();
 
 pub(super) struct Bwrap {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     file: File,
     pub bind_fd: bool,
 }
@@ -223,7 +223,7 @@ impl Launch {
                     abi: policy.landlock_abi,
                     profile: moc_shared::sandbox::LandlockProfile::for_mode(
                         policy.mode,
-                        policy.network,
+                        policy.network.external(),
                         policy.landlock_abi,
                     ),
                     host_pts: (policy.mode == Mode::WorkspaceOnly)

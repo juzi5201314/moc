@@ -97,6 +97,26 @@ pub(crate) struct Root<'a> {
 }
 
 impl SandboxPolicy {
+    /// 仅复用已核实的工作树缓存或 Cargo 默认目录，命令参数和环境变量不能扩大写入范围。
+    pub(crate) fn restrict_writes(&mut self, shared_target: Option<PathBuf>) {
+        self.read_only = true;
+        self.overlay_home = false;
+        if !self.host.tools || self.mode == Mode::WorkspaceOnly {
+            return;
+        }
+        let target = shared_target.or_else(|| {
+            self.workspace
+                .join("Cargo.toml")
+                .is_file()
+                .then(|| self.workspace.join("target"))
+        });
+        if let Some(path) = target
+            && !is_within(&self.workspace, &path)
+            && !self.denied(&path, Access::Write)
+        {
+            self.read_only_target = Directory::capture(&path).filter(|dir| dir.resolved == path);
+        }
+    }
     /// 返回宿主真实路径。仅 Shell 使用系统挂载和 Shell 目录批准；正则和文件工具临时批准不进入挂载表。
     pub(crate) fn roots(&self, shell: bool) -> Vec<Root<'_>> {
         use Access::{Read, Write};
@@ -136,7 +156,6 @@ impl SandboxPolicy {
                     source: Source::Remembered,
                 }),
         );
-        roots.extend(self.host.roots(self));
         if shell {
             roots.extend(
                 self.shell
@@ -149,11 +168,25 @@ impl SandboxPolicy {
                     }),
             );
         }
+        // 项目和已有授权只提供读取。临时目录、工具缓存与构建目录独立授权，不继承目录写权限。
+        if self.read_only {
+            for root in &mut roots {
+                root.access = Read;
+            }
+            if shell && let Some(target) = &self.read_only_target {
+                roots.push(Root {
+                    path: &target.resolved,
+                    access: Write,
+                    source: Source::Cache,
+                });
+            }
+        }
+        roots.extend(self.host.roots(self));
         roots.retain_mut(|root| {
             if self.denied(root.path, Read) {
                 return false;
             }
-            if self.denied(root.path, Write) {
+            if (self.read_only && !shell) || self.denied(root.path, Write) {
                 root.access = Read;
             }
             true
@@ -175,7 +208,10 @@ impl SandboxPolicy {
                     && self.workspace.starts_with(root)
                     && !self.worktree_write.is_empty()
                     && (is_within(path, &self.workspace)
-                        || self.worktree_write.iter().any(|p| p != root && p.starts_with(root) && is_within(path, p))))
+                        || self
+                            .worktree_write
+                            .iter()
+                            .any(|p| p != root && p.starts_with(root) && is_within(path, p))))
         };
         self.deny_read.iter().any(denies)
             || (access == Access::Write && self.deny_write.iter().any(denies))
@@ -186,11 +222,14 @@ impl SandboxPolicy {
     }
 
     pub(crate) fn path_decision(&self, path: &Path, access: Access, shell: bool) -> Decision {
+        if self.read_only && access == Access::Write && !shell {
+            return Decision::Deny;
+        }
         if self.mode.is_unsandboxed() {
             return Decision::Allow;
         }
         let Some(path) = resolve_access_path(path) else {
-            return self.outside_decision();
+            return self.outside_decision(access);
         };
         #[cfg(windows)]
         if super::windows::landing(&path).is_err() {
@@ -200,7 +239,7 @@ impl SandboxPolicy {
             return Decision::Deny;
         }
         // 仓库内的逐文件检查不必反复遍历工具目录和复核所有宿主身份。
-        if is_within(&path, &self.workspace) {
+        if (!self.read_only || access == Access::Read) && is_within(&path, &self.workspace) {
             return Decision::Allow;
         }
         #[cfg(windows)]
@@ -230,7 +269,7 @@ impl SandboxPolicy {
         }) {
             Decision::Allow
         } else {
-            self.outside_decision()
+            self.outside_decision(access)
         }
     }
 }
