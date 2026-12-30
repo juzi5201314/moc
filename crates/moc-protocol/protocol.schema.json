@@ -3543,7 +3543,7 @@
       "oneOf": [
         {
           "const": "sandbox_mode",
-          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。",
+          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。",
           "type": "string"
         },
         {
@@ -11858,11 +11858,6 @@
         {
           "const": "workspace_only",
           "description": "工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。",
-          "type": "string"
-        },
-        {
-          "const": "landlock",
-          "description": "Linux 文件写保护，不提供挂载视图或网络隔离。",
           "type": "string"
         }
       ]

@@ -275,31 +275,31 @@ it("历史窗口回退先读原条目，恢复不在实时数组中的图片", a
 const permissionOptions = {
   version: "test-policy",
   default_mode: "full",
-  modes: ["full", "yolo", "workspace", "workspace_only", "landlock"].map((mode) => ({
+  modes: ["full", "yolo", "workspace", "workspace_only"].map((mode) => ({
     mode,
     available: true,
     protections: [],
   })),
 };
 
-it("草稿首发不接受服务端以 Full 替换所选的 Landlock", async () => {
+it("草稿首发不接受服务端以 Full 替换所选的工作区权限", async () => {
   vi.mocked(rpc.call).mockImplementation(async (method) => {
     if (method === "session/permission_options") return permissionOptions;
     if (method === "session/new") return previous;
     return {};
   });
   const draft = createQuickSession();
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace");
   await sendPrompt(draft.id, [{ type: "text", text: "保留草稿" }]);
   expect(rpc.call).toHaveBeenCalledWith(
     "session/new",
     expect.objectContaining({
-      permission: "landlock",
+      permission: "workspace",
       policy_version: permissionOptions.version,
     }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
-  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
 it("不可用的默认权限和过期响应不能创建或启动蜂群", async () => {
@@ -315,16 +315,16 @@ it("不可用的默认权限和过期响应不能创建或启动蜂群", async (
   vi.mocked(rpc.call).mockResolvedValueOnce(options);
   await sendPrompt(draft.id, [{ type: "text", text: "只保留草稿" }], { swarm: true });
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace");
   vi.mocked(rpc.call).mockRejectedValueOnce(new Error("stale"));
   await sendPrompt(draft.id, [{ type: "text", text: "明确选择后策略变化" }], { swarm: true });
   expect(rpc.call).toHaveBeenCalledWith(
     "session/new",
-    expect.objectContaining({ permission: "landlock", policy_version: options.version }),
+    expect.objectContaining({ permission: "workspace", policy_version: options.version }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("swarm/start", expect.anything());
   expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
-  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
 it("重连前的权限查询不能覆盖新连接的同目录结果", async () => {
@@ -516,7 +516,7 @@ it("草稿的手动权限只在本次有效，新建和切换目录都使用目�
   expect(useSessions.getState().draftSession?.permission).toBe("yolo");
   createQuickSession("/repo");
   expect(useSessions.getState().draftSession?.permission).toBeUndefined();
-  await setSessionPermission(draft.id, "landlock");
+  await setSessionPermission(draft.id, "workspace_only");
   setDraftCwd("/project");
   expect(useSessions.getState().draftSession?.permission).toBeUndefined();
   expect(useTranscript.getState().bySession[draft.id].info.permission).toBeUndefined();

@@ -583,9 +583,6 @@ pub fn sandbox_contract(
         SessionPermission::WorkspaceOnly => {
             "Restrict external reads. Use the workspace, synthetic HOME, runtime and approved paths."
         }
-        SessionPermission::Landlock => {
-            "Writes are restricted to the workspace and approved paths. Host files remain readable; no private HOME or network isolation."
-        }
     };
     let mut sharing = String::new();
     if !permission.is_unsandboxed() && !read_only_agent {

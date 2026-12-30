@@ -229,7 +229,7 @@ pub(crate) struct SandboxPolicy {
     /// 只读 Shell 可复用的既有 Cargo 构建目录，启动时复核目录身份。
     pub read_only_target: Option<Directory>,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
-    pub landlock_abi: u32,
+    pub landlock: moc_shared::sandbox::LandlockProfile,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub cancel: Option<tokio_util::sync::CancellationToken>,
@@ -308,7 +308,7 @@ impl SandboxPolicy {
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: SessionPermission::Full,
             read_only: false,
             read_only_target: None,
@@ -343,7 +343,7 @@ impl SandboxPolicy {
     ) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: mode.sandbox_mode(),
             read_only: false,
             read_only_target: None,

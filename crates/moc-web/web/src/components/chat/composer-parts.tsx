@@ -12,7 +12,6 @@ import {
   GripVerticalIcon,
   ListChecksIcon,
   Loader2Icon,
-  LockIcon,
   PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -88,9 +87,9 @@ export function ShellModeNotice({
       <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
         <TerminalIcon className="size-3.5 shrink-0" />
         <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-        {(permission === "workspace" ||
-          permission === "workspace_only" ||
-          permission === "landlock") && <span>{t("cb.bash_full_access")}</span>}
+        {(permission === "workspace" || permission === "workspace_only") && (
+          <span>{t("cb.bash_full_access")}</span>
+        )}
       </div>
     </FoldPanel>
   );
@@ -625,12 +624,6 @@ const PERMISSIONS: {
     label: "perm.workspace",
     description: "perm.workspace_desc",
     icon: ShieldCheckIcon,
-  },
-  {
-    id: "landlock",
-    label: "perm.landlock",
-    description: "perm.landlock_desc",
-    icon: LockIcon,
   },
 ];
 

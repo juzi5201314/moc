@@ -142,6 +142,13 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     let global = ResolvedConfig::load(&boot).unwrap();
     let inherited = global.for_project(&project).unwrap();
     assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
+    // 项目旧配置要迁移成显式工作区，而不是删除后继承全局 Full。
+    let config = project.join(".moc/config.toml");
+    let legacy = "[sandbox]\ndefault_mode='landlock'\n";
+    fs::write(&config, legacy).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert_eq!(view.document["sandbox"]["default_mode"], "workspace");
+    assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
     fs::write(
         project.join(".moc/config.toml"),
         "[sandbox]\ndefault_mode='workspace_only'\nexternal_network=false\n",

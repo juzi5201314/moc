@@ -688,7 +688,6 @@ async fn explorer_sandbox_rejects_direct_and_nested_write_escalation() {
     let Some(permission) = [
         SessionPermission::Workspace,
         SessionPermission::WorkspaceOnly,
-        SessionPermission::Landlock,
     ]
     .into_iter()
     .find(|m| support.supports(*m)) else {

@@ -102,10 +102,7 @@ impl SandboxScratch {
     /// 私有临时空间在 bwrap 中覆盖 /tmp，其他情况直接使用私有目录的真实路径。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn private_tmp(&self, policy: &super::SandboxPolicy) -> &Path {
-        if cfg!(target_os = "linux")
-            && policy.mode != moc_protocol::SessionPermission::Landlock
-            && policy.host.tmp.is_none()
-        {
+        if cfg!(target_os = "linux") && policy.host.tmp.is_none() {
             Path::new("/tmp")
         } else {
             &self.tmp
@@ -121,10 +118,10 @@ impl SandboxScratch {
             ("TMP".into(), tmp.into()),
             ("TEMP".into(), tmp.into()),
         ];
-        let state = match policy.mode {
-            moc_protocol::SessionPermission::Landlock => private.join("state"),
-            _ if cfg!(target_os = "linux") => PathBuf::from("/var/tmp/state"),
-            _ => self.var_tmp.join("state"),
+        let state = if cfg!(target_os = "linux") {
+            PathBuf::from("/var/tmp/state")
+        } else {
+            self.var_tmp.join("state")
         };
         vars.push(("XDG_STATE_HOME".into(), state.into()));
         if policy.network == super::ShellNetwork::Loopback {

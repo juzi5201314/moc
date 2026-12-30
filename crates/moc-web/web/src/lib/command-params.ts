@@ -524,7 +524,6 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "yolo", desc: "perm.yolo_desc" },
   { id: "workspace", desc: "perm.workspace_desc" },
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
-  { id: "landlock", desc: "perm.landlock_desc" },
 ];
 
 const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
@@ -538,7 +537,6 @@ export const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   yolo: "perm.yolo",
   workspace: "perm.workspace",
   workspace_only: "perm.workspace_only",
-  landlock: "perm.landlock",
 };
 
 const GRILL_LABEL: Record<GrillIntensity, MsgKey> = {

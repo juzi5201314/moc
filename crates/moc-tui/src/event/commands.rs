@@ -1295,8 +1295,6 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
         }
         "full" => (SessionPermission::Full, false),
         "yolo" => (SessionPermission::Yolo, false),
-        #[cfg(target_os = "linux")]
-        "landlock" => (SessionPermission::Landlock, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
         _ => {

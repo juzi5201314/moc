@@ -113,7 +113,7 @@ pub enum ParamKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicSource {
-    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。
+    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。
     SandboxMode,
     /// 当前工作区的 MCP 服务列表。
     McpServer,
@@ -678,20 +678,8 @@ pub const AUTONOMY_CHOICES: &[&str] = &["default", "dont_ask", "unattended"];
 const ENGINE_CHOICES: &[&str] = &["standard", "ptc", "clm"];
 
 /// CLI 权限命令的静态取值。
-const CLI_PERMISSION_USAGE: &str = if cfg!(target_os = "linux") {
-    "<full|yolo|workspace|workspace-only|landlock|clear>"
-} else {
-    "<full|yolo|workspace|workspace-only|clear>"
-};
-const CLI_PERMISSION_CHOICES: &[&str] = &[
-    "full",
-    "yolo",
-    "workspace",
-    "workspace-only",
-    #[cfg(target_os = "linux")]
-    "landlock",
-    "clear",
-];
+const CLI_PERMISSION_USAGE: &str = "<full|yolo|workspace|workspace-only|clear>";
+const CLI_PERMISSION_CHOICES: &[&str] = &["full", "yolo", "workspace", "workspace-only", "clear"];
 
 /// 内置命令目录投影目标前端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2931,25 +2919,10 @@ mod tests {
 
         // CLI 专属 ArgCompletion::Choices 与 usage。
         let cli_perm = find(FrontendTarget::Cli, BuiltinCommandId::Permission);
-        assert_eq!(
-            cli_perm.usage,
-            if cfg!(target_os = "linux") {
-                "<full|yolo|workspace|workspace-only|landlock|clear>"
-            } else {
-                "<full|yolo|workspace|workspace-only|clear>"
-            }
-        );
+        assert_eq!(cli_perm.usage, "<full|yolo|workspace|workspace-only|clear>");
         assert_eq!(
             cli_perm.args,
-            ArgCompletion::Choices(&[
-                "full",
-                "yolo",
-                "workspace",
-                "workspace-only",
-                #[cfg(target_os = "linux")]
-                "landlock",
-                "clear"
-            ])
+            ArgCompletion::Choices(&["full", "yolo", "workspace", "workspace-only", "clear"])
         );
         let cli_engine = find(FrontendTarget::Cli, BuiltinCommandId::Engine);
         assert_eq!(cli_engine.usage, "<standard|ptc|clm>");

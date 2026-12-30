@@ -655,10 +655,9 @@ pub(super) async fn authorize_bash(
         Err(error) if cfg!(windows) => return Ok(Authorization::SandboxDenied(error.to_string())),
         Err(_) => None,
     };
-    if ctx.permission != moc_protocol::SessionPermission::Landlock
-        && live_config
-            .sandbox
-            .matches_allowed_command(command, active_shell)
+    if live_config
+        .sandbox
+        .matches_allowed_command(command, active_shell)
         || ctx
             .sandbox_grants
             .read()
@@ -672,7 +671,7 @@ pub(super) async fn authorize_bash(
         }));
     }
 
-    let planned = plan_bash_escalation_scopes(command, ctx.permission, target);
+    let planned = plan_bash_escalation_scopes(command, target);
     let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     let body = t!(
         "core.err.perm_bash_body",

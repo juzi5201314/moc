@@ -260,10 +260,10 @@ describe("command-params 结构化参数引擎", () => {
 
   it("权限快照加载中不展示固定候选或未知的当前值", () => {
     for (const permissionModes of [undefined, []]) {
-      const ctx: CommandContext = { ...BASE_CTX, permission: "landlock", permissionModes };
+      const ctx: CommandContext = { ...BASE_CTX, permission: "workspace", permissionModes };
       const entries = buildSubmenuItems(COMMANDS[4], ctx).flat;
       expect(entries.map((item) => item.fillText)).toEqual(["/permission", "/permission clear"]);
-      expect(commandTrailing(COMMANDS[4], ctx)).not.toMatchObject({ currentValue: "Landlock" });
+      expect(commandTrailing(COMMANDS[4], ctx)).not.toMatchObject({ currentValue: "Workspace" });
     }
   });
   it("一级行尾仅对子命令展示箭头，状态类附可读当前值，不展示 Required/Optional", () => {

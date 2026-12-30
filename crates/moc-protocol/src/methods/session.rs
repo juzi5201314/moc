@@ -217,11 +217,11 @@ pub enum SessionPermission {
     Full,
     /// 与 `full` 使用同一宿主环境，但跳过 Bash 安全护栏。只可由用户选择，不能按命令申请。
     Yolo,
+    // 旧配置与会话中的独立写保护迁移到工作区，绝不解析成 Full。
+    #[serde(alias = "landlock")]
     Workspace,
     /// 工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。
     WorkspaceOnly,
-    /// Linux 文件写保护，不提供挂载视图或网络隔离。
-    Landlock,
 }
 
 impl SessionPermission {
@@ -232,7 +232,6 @@ impl SessionPermission {
             Self::Yolo => "yolo",
             Self::Workspace => "workspace",
             Self::WorkspaceOnly => "workspace-only",
-            Self::Landlock => "landlock",
         }
     }
 
@@ -248,7 +247,7 @@ impl SessionPermission {
         matches!(self.sandbox_mode(), Self::Full)
     }
 
-    /// 按执行边界比较；Landlock 与两种工作区都不可比。
+    /// 按执行边界比较，普通工作区覆盖严格工作区。
     pub fn covers(self, other: Self) -> bool {
         self.is_unsandboxed()
             || self == other

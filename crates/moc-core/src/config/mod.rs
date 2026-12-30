@@ -908,6 +908,14 @@ fn remove_deprecated_keys(raw: &mut Value) {
     if let Some(table) = raw.as_table_mut() {
         table.remove("workflow");
     }
+    // 设置页读取原始 TOML，须与会话反序列化的旧权限别名保持一致。
+    if let Some(Value::String(mode)) = raw
+        .get_mut("sandbox")
+        .and_then(|s| s.get_mut("default_mode"))
+        && mode == "landlock"
+    {
+        *mode = "workspace".into();
+    }
     if let Some(todo) = raw
         .get_mut("tools")
         .and_then(|tools| tools.get_mut("todo"))

@@ -17,7 +17,7 @@ lab=target/debug/examples/agent_lab
 
 `offline` 只连接本地固定应答服务，不读个人供应商配置、不使用系统代理。它走真实 Core、RPC、工具、压缩和独立判分，第二次运行的判分应与第一次相同，耗时可以不同。**这不是模型能力分**。单元测试中的协议用例注入测试能力，不能替代命令行对实际隔离环境和子进程的检查。
 
-`offline` 和 `run` 均要求 `workspace_only` 及其禁网组合可用。Linux 需可用的私有沙盒状态目录，且系统允许创建相应命名空间。若提示 `no private sandbox state directory`，检查 `XDG_STATE_HOME` 是否指向可写的私有目录，不能放在共享临时目录中。若提示 `system namespace limit reached`，请在支持嵌套隔离的环境或可直接创建沙盒的宿主终端运行。不要改成 Full 或 Landlock 代跑。见[沙盒说明](sandbox.md)。
+`offline` 和 `run` 均要求 `workspace_only` 及其禁网组合可用。Linux 需可用的私有沙盒状态目录，且系统允许创建相应命名空间。若提示 `no private sandbox state directory`，检查 `XDG_STATE_HOME` 是否指向可写的私有目录，不能放在共享临时目录中。若提示 `system namespace limit reached`，请在支持嵌套隔离的环境或可直接创建沙盒的宿主终端运行。不要改成 Full 代跑。见[沙盒说明](sandbox.md)。
 
 ## 建立真实基线
 

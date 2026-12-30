@@ -51,7 +51,7 @@ it("命令范围只认开头的已知命令、别名和插件命令", () => {
   }
 });
 
-it("当前权限不在服务端候选中时不显示旧平台名称或误选 Full", () => {
+it("当前权限不在服务端候选中时不显示该模式或误选 Full", () => {
   useSessions.setState({
     draftSession: {
       cwd: "/foreign",
@@ -66,8 +66,8 @@ it("当前权限不在服务端候选中时不显示旧平台名称或误选 Ful
       "cwd:/foreign": {
         options: {
           version: "foreign",
-          current: "landlock",
-          default_mode: "landlock",
+          current: "workspace",
+          default_mode: "workspace",
           modes: [{ mode: "full", available: true, protections: [] }],
         },
       },
@@ -76,9 +76,9 @@ it("当前权限不在服务端候选中时不显示旧平台名称或误选 Ful
   try {
     const view = render(<SessionOptions sessionId="draft-session" />);
     const trigger = view.getByRole("button");
-    expect(trigger.textContent).not.toMatch(/Landlock|Full access/);
+    expect(trigger.textContent).not.toMatch(/Workspace|Full access/);
     fireEvent.keyDown(trigger, { key: "Enter" });
-    expect(view.queryByText("Landlock")).toBeNull();
+    expect(view.queryByText("Workspace")).toBeNull();
     expect(view.queryByRole("switch")).toBeNull();
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
   } finally {
@@ -111,9 +111,11 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
             version: "policy",
             default_mode: "workspace",
             current: "workspace",
-            modes: (["full", "yolo", "workspace", "workspace_only", "landlock"] as const).map(
-              (mode) => ({ mode, available: true, protections: [] }),
-            ),
+            modes: (["full", "yolo", "workspace", "workspace_only"] as const).map((mode) => ({
+              mode,
+              available: true,
+              protections: [],
+            })),
           },
         },
       },
@@ -151,7 +153,7 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
     expect(strict.getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
-    expect(view.getByRole("menuitem", { name: /Landlock/ })).toBeTruthy();
+    expect(view.queryByRole("menuitem", { name: /Landlock/ })).toBeNull();
     expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
     fireEvent.keyDown(view.getByRole("menu"), { key: "Escape" });
   } finally {
@@ -176,16 +178,13 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
         "yolo",
         "workspace",
         "workspace_only",
-        "landlock",
       ] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {
           view.rerender(<ShellModeNotice text={text} permission={permission} />);
           await waitFor(() => {
             expect(Boolean(view.queryByText(hint))).toBe(
               text.startsWith("!") &&
-                (permission === "workspace" ||
-                  permission === "workspace_only" ||
-                  permission === "landlock"),
+                (permission === "workspace" || permission === "workspace_only"),
             );
             if (!text.startsWith("!")) expect(view.container.textContent).toBe("");
           });

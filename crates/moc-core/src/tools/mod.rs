@@ -398,14 +398,7 @@ impl ToolCtx {
             policy.restrict_writes(shared_target);
         }
         policy.launch_policy = self.launch_policy();
-        if self
-            .sandbox_support
-            .profile(self.permission, policy.network.external())
-            != Default::default()
-            || self.permission == moc_protocol::SessionPermission::Landlock
-        {
-            policy.landlock_abi = self.sandbox_support.landlock_abi;
-        }
+        policy.landlock = self.sandbox_support.profile(policy.mode, policy.network);
         if self.paths.compressed() {
             policy.inherit_read_denials(
                 &self.paths.transcript,

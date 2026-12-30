@@ -346,8 +346,6 @@ export const zh = {
   "perm.workspace_desc": "宿主可读，默认共享临时目录、开发缓存和部分工具链。",
   "perm.workspace_only": "Workspace only",
   "perm.workspace_only_desc": "限制外部读取，默认共享宿主临时目录，开发工具只读。",
-  "perm.landlock": "Landlock",
-  "perm.landlock_desc": "工作区写权限，共用宿主网络与 HOME，无挂载隔离。",
   "perm.strict": "限制外部读取",
   "perm.locked": "当前环境只支持此读取范围。",
   "perm.refresh": "权限选项已失效，请重新选择。",

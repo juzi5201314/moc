@@ -1507,7 +1507,6 @@ perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No 
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
 perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
 perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
-perm_landlock = { zh = "工作区写权限，共用宿主网络与 HOME，无挂载隔离", en = "Workspace write scope, host network and HOME, no mount isolation" }
 perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
 perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 

@@ -139,19 +139,11 @@ fn load_and_lock_shapes() {
         "workspace_only"
     );
     assert_eq!(SessionPermission::WorkspaceOnly.as_str(), "workspace-only");
-    for mode in [
-        SessionPermission::Workspace,
-        SessionPermission::WorkspaceOnly,
-    ] {
-        assert!(!mode.can_widen_to(SessionPermission::Landlock));
-        assert!(!SessionPermission::Landlock.can_widen_to(mode));
-    }
-    assert!(SessionPermission::Landlock.can_widen_to(SessionPermission::Full));
-    assert!(!SessionPermission::Landlock.can_widen_to(SessionPermission::Yolo));
-    assert_eq!(
-        serde_json::to_string(&SessionPermission::Landlock).unwrap(),
-        r#""landlock""#
-    );
+    let legacy: SessionPermission = serde_json::from_str(r#""landlock""#).unwrap();
+    assert_eq!(legacy, SessionPermission::Workspace);
+    assert_eq!(serde_json::to_value(legacy).unwrap(), "workspace");
+    assert!(SessionPermission::WorkspaceOnly.can_widen_to(SessionPermission::Workspace));
+    assert!(!SessionPermission::Workspace.can_widen_to(SessionPermission::WorkspaceOnly));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Full));
     assert!(!SessionPermission::Full.can_widen_to(SessionPermission::Workspace));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Workspace));
