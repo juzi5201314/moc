@@ -287,7 +287,7 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
     invalid["acceptance"]["line"] = json!(2);
     let mut substituted = accepted.clone();
     substituted["claim"] = json!("无关主张");
-    support::mount_tool_rounds(
+    super::mount(
         &upstream,
         [
             initial(),
@@ -295,18 +295,14 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
             report("pending", vec![], vec![pending]),
             reply("missing", vec![]),
             reply("unchanged", vec![change.clone()]),
-            support::tool_stream(vec![
-                (
-                    "revision",
-                    "plan",
-                    json!({"title":"沙盒","markdown":"执行冒烟测试，预期返回零"}),
-                ),
-                (
-                    "answer",
-                    "exit_plan",
-                    json!({"response":"补充验收","evidence":[change]}),
-                ),
-            ]),
+            super::read_round(),
+            super::edit_round(1, 2, "执行冒烟测试，预期返回零"),
+            super::check_round(),
+            support::tool_stream(vec![(
+                "answer",
+                "exit_plan",
+                json!({"response":"补充验收","evidence":[change]}),
+            )]),
             report("omitted", vec![], vec![]),
             report("bad_line", vec![], vec![invalid]),
             report("other", vec![], vec![substituted]),
@@ -322,7 +318,7 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
     assert_eq!(review.summary.round, 2);
     assert_eq!(review.summary.checks.unwrap().acceptance, 1);
     assert_eq!(h.load(&id).await.plans.len(), 2);
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 10);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 13);
     h.close().await;
 }
 

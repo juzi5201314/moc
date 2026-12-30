@@ -800,7 +800,7 @@ pub fn compose_revision_prompt(
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str(&format!(
-        "Review notes for plan {} (v{}: {}) at {}. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan file for anchors, update with plan(edits) or plan(markdown), then call exit_plan.\n",
+        "Review notes for plan {} (v{}: {}) at {}. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan for anchors and use edit on its URI. Re-read the returned draft as needed, then call exit_plan.\n",
         plan.plan_id, plan.version, plan.title, plan.path
     ));
     let lines: Vec<&str> = plan.markdown.lines().collect();

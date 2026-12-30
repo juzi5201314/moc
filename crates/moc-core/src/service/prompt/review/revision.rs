@@ -45,6 +45,31 @@ fn apply_snapshot(
         {
             return Err(conflict());
         }
+    } else if call.name == "edit" {
+        // 对冻结底版的无变化编辑没有工作副本，不能将其判为丢失快照。
+        let target = match (&turn.draft, &snapshot.draft) {
+            (None, None) => true,
+            (Some(_), None) => false,
+            (prior, Some(draft)) => {
+                let base_id = prior
+                    .as_ref()
+                    .map(|p| &p.plan_id)
+                    .or(draft.previous_plan_id.as_ref());
+                draft.status == PlanStatus::Draft
+                    && draft.version == 0
+                    && prior.as_ref().is_none_or(|p| p.plan_id == draft.plan_id)
+                    && base_id.is_some_and(|id| args["path"] == format!("local://{id}.md"))
+            }
+        };
+        if !target
+            || !crate::tools::plan::is_plan_edit(&call.name, &args)
+            || !args["edits"].is_object()
+            || snapshot.response.is_some()
+            || snapshot.impossible.is_some()
+            || !snapshot.evidence.is_empty()
+        {
+            return Err(conflict());
+        }
     } else if call.name != "plan"
         || snapshot.draft.as_ref().is_none_or(|d| {
             d.status != PlanStatus::Draft
@@ -88,7 +113,7 @@ fn replay(
         {
             let Some(child) = review else {
                 if call.status == ToolStatus::Completed
-                    && matches!(call.name.as_str(), "plan" | "exit_plan")
+                    && crate::tools::plan::review_call(&call.name, &call.arguments)
                 {
                     return Err(conflict());
                 }
@@ -204,7 +229,7 @@ fn replay(
             result.exit = Some(entry.id.clone());
             continue;
         }
-        if !matches!(call.name.as_str(), "plan" | "exit_plan") {
+        if !crate::tools::plan::review_call(&call.name, &call.arguments) {
             continue;
         }
         let mut results = entry.message.tool_results();
@@ -251,13 +276,6 @@ fn replay(
                 return Err(conflict());
             }
             result.exit = Some(entry.id.clone());
-        } else if result
-            .turn
-            .draft
-            .as_ref()
-            .is_none_or(|p| p.status != PlanStatus::Draft)
-        {
-            return Err(conflict());
         }
     }
     if result.exit.is_none() && super::super::retry::stored_turn_completed(tail) {

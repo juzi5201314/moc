@@ -2,6 +2,8 @@ use super::*;
 
 mod evidence;
 mod restart;
+mod rounds;
+use rounds::*;
 
 #[tokio::test]
 async fn rejected_plan_can_be_restored_without_execution_and_survives_reload() {
@@ -231,14 +233,14 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
                 "summary":"需要修订","findings":[finding("open")],"checks":[]
             }}),
         )]),
-        support::tool_stream(vec![
-            (
-                "edit",
-                "plan",
-                json!({"title":"方案","markdown":"修改并测试"}),
-            ),
-            ("submit", "exit_plan", json!({"response":"F1 已补充"})),
-        ]),
+        read_round(),
+        edit_round(1, 1, "修改并测试"),
+        check_round(),
+        support::tool_stream(vec![(
+            "submit",
+            "exit_plan",
+            json!({"response":"F1 已补充"}),
+        )]),
         support::tool_stream(vec![(
             "verify",
             "yield",
@@ -263,10 +265,12 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(move |_: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let index = step.fetch_add(1, Ordering::SeqCst);
-            ResponseTemplate::new(200)
-                .set_body_raw(responses[index.min(5)].clone(), "text/event-stream")
+            ResponseTemplate::new(200).set_body_raw(
+                render_round(request, responses[index.min(responses.len() - 1)].clone()),
+                "text/event-stream",
+            )
         })
         .mount(&upstream)
         .await;
@@ -321,7 +325,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
     let conclusion = reviews[0].summary.impossible.as_ref().unwrap();
     assert_ne!(conclusion.planner.proof, conclusion.reviewer.proof);
     let requests = upstream.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 9);
     let first: serde_json::Value = requests[1].body_json().unwrap();
     assert!(first["messages"].to_string().contains("需要可验证的方案"));
     assert!(!first["messages"].to_string().contains("private_save"));
@@ -348,8 +352,8 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
     ] {
         assert!(!instructions.contains(absent), "审查角色不应收到 {absent}");
     }
-    assert!(String::from_utf8_lossy(&requests[3].body).contains("缺少验证"));
-    assert!(!String::from_utf8_lossy(&requests[5].body).contains("零和一不同"));
+    assert!(String::from_utf8_lossy(&requests[6].body).contains("缺少验证"));
+    assert!(!String::from_utf8_lossy(&requests[8].body).contains("零和一不同"));
     h.close().await;
 }
 
@@ -723,7 +727,6 @@ async fn plan_review_counterexample_and_independent_arbitration() {
 #[tokio::test]
 async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let first_plan = "# 计划\n\n1. 先看代码\n2. 再做修改\n";
     let second_plan = "# 计划\n\n1. 先看 InspectorPanel\n2. 再做修改\n";
@@ -736,29 +739,18 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
             ),
             ("exit_one", "exit_plan", json!({})),
         ]),
-        support::tool_stream(vec![
-            (
-                "save_two",
-                "plan",
-                json!({"title": "改版方案", "markdown": second_plan}),
-            ),
-            ("exit_two", "exit_plan", json!({})),
-        ]),
+        support::tool_stream(vec![(
+            "overwrite",
+            "plan",
+            json!({"title":"改版方案","markdown": second_plan}),
+        )]),
+        read_round(),
+        edit_round(3, 3, "1. 先看 InspectorPanel"),
+        check_round(),
+        support::tool_stream(vec![("exit_two", "exit_plan", json!({}))]),
     ];
-    let response_index = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&response_index);
     let upstream = MockServer::builder().start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(move |_request: &wiremock::Request| {
-            let index = counter.fetch_add(1, Ordering::SeqCst);
-            ResponseTemplate::new(200).set_body_raw(
-                responses[index.min(responses.len() - 1)].clone(),
-                "text/event-stream",
-            )
-        })
-        .mount(&upstream)
-        .await;
+    mount(&upstream, responses).await;
     let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
     let session = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&session, "先出方案").await;
@@ -853,6 +845,8 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     assert_eq!(v2.version, 2);
     assert_eq!(v2.previous_plan_id.as_deref(), Some(v1.plan_id.as_str()));
     assert_eq!(v2.markdown, second_plan);
+    assert!(revised.prompt.contains("use edit"));
+    assert!(!revised.prompt.contains("plan(markdown)"));
 
     let diff = h
         .client
@@ -917,64 +911,12 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     h.close().await;
 }
 
-/// `plan(edits)` 三态：草稿原地修订、已评审版本播种新草稿、审阅中拒绝。
+/// 修订按行进行；可选择回读，也可以直接提交。
 #[tokio::test]
 async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::{Value, json};
-
-    /// 指定工具调用的结果文本；锚点和 URI 只从工具结果里取（系统提示也含 local://）。
-    fn result_text(body: &Value, call_id: &str) -> String {
-        body["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|message| message["tool_call_id"].as_str() == Some(call_id))
-            .map(|message| match &message["content"] {
-                Value::String(text) => text.clone(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|part| part["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => String::new(),
-            })
-            .unwrap_or_default()
-    }
-    /// 修订提示是最后一条 user 消息，里面带底版的 `local://` 路径。
-    fn last_user_text(body: &Value) -> String {
-        body["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|message| message["role"].as_str() == Some("user"))
-            .filter_map(|message| message["content"].as_str())
-            .next_back()
-            .unwrap_or_default()
-            .to_owned()
-    }
-    fn plan_uri(text: &str) -> String {
-        let start = text.find("local://").expect("消息里应有计划 URI");
-        let tail = &text[start..];
-        let end = tail.find(".md").map(|at| at + 3).unwrap_or(tail.len());
-        tail[..end].to_owned()
-    }
-    /// `read` 输出里取目标行的行号（`N│line` 中 `│` 前的数字）。
-    fn line_for(text: &str, needle: &str) -> usize {
-        text.lines()
-            .filter_map(|line| line.split_once('│'))
-            .find(|(_, content)| *content == needle)
-            .and_then(|(number, _)| number.parse().ok())
-            .unwrap_or_else(|| panic!("行 {needle} 应有行号：{text}"))
-    }
-    /// `read` 输出首行 `[path#TAG]` 里的 tag。
-    fn tag_in(text: &str) -> String {
-        let header = text.lines().next().expect("read 输出应有头部");
-        let start = header.rfind('#').expect("头部应带 tag") + 1;
-        let end = header.rfind(']').expect("头部应以 ] 结尾");
-        header[start..end].to_owned()
-    }
 
     let markdown_a = "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n";
     let markdown_b = "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n4. 第四步\n";
@@ -992,14 +934,14 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                     json!({"title": "实施", "markdown": markdown_a}),
                 )]),
                 1 => {
-                    support::tool_stream(vec![("save_b", "plan", json!({"markdown": markdown_b}))])
+                    support::tool_stream(vec![("save_b", "plan", json!({"title":"覆盖", "markdown": markdown_b}))])
                 }
                 2 => {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     support::tool_stream(vec![(
                         "read_draft",
                         "read",
-                        json!({"path": plan_uri(&result_text(&body, "save_b"))}),
+                        json!({"path": plan_uri(&result_text(&body, "save_a"))}),
                     )])
                 }
                 3 => {
@@ -1010,21 +952,20 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                     support::tool_stream(vec![
                         (
                             "patch_draft",
-                            "plan",
-                            json!({"tag": tag, "edits": {"insert": [{"after": after, "text": "2a. 新增的第二步"}]}}),
+                            "edit",
+                            json!({"path":plan_uri(&read_output), "tag": tag, "edits": {"insert": [{"after": after, "text": "2a. 新增的第二步"}, {"after": 4, "text":"4. 第四步"}]}}),
                         ),
-                        ("exit_draft", "exit_plan", json!({})),
+
                     ])
                 }
-                // 审阅中尝试 edits：应在 tag 校验之前就被拒绝。
-                4 => support::tool_stream(vec![(
-                    "blocked",
-                    "plan",
-                    json!({"tag": "0000", "edits": {"replace": [{"from": 1, "to": 1, "text": "篡改"}]}}),
-                )]),
-                5 => text_stream("等审阅结果"),
-                // 批注返回后：读冻结底版 → edits 播种新草稿 → 提交。
+                4 => read_saved(request, "patch_draft", "check_draft"),
+                5 => support::tool_stream(vec![("exit_draft", "exit_plan", json!({}))]),
                 6 => {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    support::tool_stream(vec![("blocked", "edit", json!({"path":plan_uri(&result_text(&body,"exit_draft")), "tag":"0000", "edits":{"replace":[{"from":1,"to":1,"text":"篡改"}]}}))])
+                }
+                7 => text_stream("等审阅结果"),
+                8 => {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     support::tool_stream(vec![(
                         "read_v1",
@@ -1032,7 +973,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                         json!({"path": plan_uri(&last_user_text(&body))}),
                     )])
                 }
-                7 => {
+                9 => {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     let read_output = result_text(&body, "read_v1");
                     let tag = tag_in(&read_output);
@@ -1041,24 +982,26 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                     support::tool_stream(vec![
                         (
                             "seed_draft",
-                            "plan",
-                            json!({"tag": tag, "edits": {"replace": [{"from": from, "to": to, "text": "3. 细化后的第三步\n4. 第四步"}]}}),
+                            "edit",
+                            json!({"path": plan_uri(&read_output), "tag": tag, "edits": {"replace": [{"from": from, "to": to, "text": "3. 细化后的第三步\n4. 第四步"}]}}),
                         ),
                     ])
                 }
                 // 不再读取，直接拿新草稿的 tag 复核刚写入的行。
-                8 => {
+                10 => {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     let tag = tag_in(&result_text(&body, "seed_draft"));
                     support::tool_stream(vec![
                         (
                             "reuse_seed",
-                            "plan",
-                            json!({"tag": tag, "edits": {"replace": [{"from": 5, "to": 5, "text": "3. 细化后的第三步"}]}}),
+                            "edit",
+                            json!({"path":plan_uri(&result_text(&body, "seed_draft")), "tag": tag, "edits": {"replace": [{"from": 5, "to": 5, "text": "3. 细化后的第三步"}]}}),
                         ),
+                        ("overwrite_seed", "plan", json!({"title":"覆盖", "markdown":markdown_b})),
                         ("exit_seed", "exit_plan", json!({})),
                     ])
                 }
+
                 _ => text_stream("修订完成"),
             };
             ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
@@ -1078,7 +1021,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
             .plans()
     };
 
-    // 第一次提示：markdown 两次保存复用同一 plan_id，edits 原地修订后提交。
+    // 首稿拒绝覆盖，edit 原地修订后先回读再提交。
     h.prompt(&session, "起草计划").await;
     let loaded = h.load(&session).await;
     let v1 = loaded
@@ -1138,6 +1081,20 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
     h.prompt(&session, &revised.prompt).await;
 
     let after = h.load(&session).await;
+    for id in ["save_b", "overwrite_seed"] {
+        let result = after
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|r| r.tool_call_id == id)
+            .unwrap();
+        assert!(result.is_error, "{id}: {}", result.content);
+        assert!(
+            result.content.contains("local://"),
+            "{id}: {}",
+            result.content
+        );
+    }
     let old = after
         .plans
         .iter()

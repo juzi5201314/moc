@@ -25,16 +25,18 @@ async fn plan_review_nested_exit_replays_only_the_missing_outer_commit() {
             "initial",
             r#"await tools.plan({title:'方案',markdown:'第一版'}); await tools.exit_plan({});"#,
         );
-        let change = if edit {
-            "await tools.plan({title:'方案',markdown:'第二版'});"
-        } else {
-            ""
-        };
+        let change = execute(
+            "change",
+            r#"const path = '$PLAN';
+            const base = await tools.read({path});
+            const tag = base.content.split('#')[1].slice(0,4);
+            const result = await tools.edit({path,tag,edits:{replace:[{from:1,to:1,text:'第二版'}]}});
+            const draft = result.content.split('#')[0].slice(1);
+            return (await tools.read({path:draft})).content;"#,
+        );
         let revision = execute(
             "revision",
-            &format!(
-                "{change} await tools.exit_plan({{response:'提供独立证据',evidence:[{{id:'P',kind:'probe',method:'读取配置',result:'支持'}}]}});"
-            ),
+            "await tools.exit_plan({response:'提供独立证据',evidence:[{id:'P',kind:'probe',method:'读取配置',result:'支持'}]});",
         );
         let check = |status: &str| {
             paid(vec![(
@@ -43,17 +45,12 @@ async fn plan_review_nested_exit_replays_only_the_missing_outer_commit() {
                 json!({"report":"核验","result":{"summary":"核验前提","findings":[],"checks":[{"id":"P","scope":"fact","claim":"配置支持","impact":"启动失败","status":status,"basis":"核查配置","source":"config.toml:1"}]}}),
             )])
         };
-        support::mount_tool_rounds(
-            &upstream,
-            [
-                first,
-                check("pending"),
-                revision,
-                check("verified"),
-                check("verified"),
-            ],
-        )
-        .await;
+        let mut rounds = vec![first, check("pending")];
+        if edit {
+            rounds.push(change);
+        }
+        rounds.extend([revision, check("verified"), check("verified")]);
+        super::super::mount(&upstream, rounds).await;
         let h = Harness::new(
             &upstream.uri(),
             "openai_chat",
@@ -114,7 +111,10 @@ async fn plan_review_nested_exit_replays_only_the_missing_outer_commit() {
                 .count(),
             1 + usize::from(edit)
         );
-        assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            5 + usize::from(edit)
+        );
         h.close().await;
     }
 }
