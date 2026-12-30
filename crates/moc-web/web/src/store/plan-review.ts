@@ -1,8 +1,20 @@
-// 计划审阅草稿状态：按 (sessionId, planId) 暂存行内批注、整体修订意见与未保存编辑器。
+// 计划审阅：跨会话记住最近的执行方式，按 (sessionId, planId) 暂存批注与修订草稿。
 // 避免在右侧工作台切换查看源码/Diff 标签或收起面板时丢失审阅进度。
 
 import { create } from "zustand";
-import type { PlanAnnotation } from "@/protocol/types";
+import type { PlanAction, PlanAnnotation } from "@/protocol/types";
+
+export type PlanExecutionAction = Exclude<PlanAction, "reject" | "restore">;
+const LAST_EXECUTION_KEY = "moc-web-last-plan-execution";
+
+function lastExecution(): PlanExecutionAction {
+  try {
+    const action = localStorage.getItem(LAST_EXECUTION_KEY);
+    return action === "execute_compacted" || action === "execute_new_session" ? action : "execute";
+  } catch {
+    return "execute";
+  }
+}
 
 export type PlanDraftEditor = {
   /** 正在编辑的已有草稿 id；`undefined` 表示新建。 */
@@ -34,6 +46,8 @@ export function planDraftKey(sessionId: string, planId: string): string {
 }
 
 type PlanReviewStore = {
+  lastExecution: PlanExecutionAction;
+  rememberExecution: (action: PlanExecutionAction) => void;
   byKey: Record<string, PlanReviewDraft>;
   saveAnnotation: (sessionId: string, planId: string, annotation: PlanAnnotation) => void;
   removeAnnotation: (sessionId: string, planId: string, annotationId: string) => void;
@@ -75,6 +89,15 @@ export const usePlanReview = create<PlanReviewStore>()((set) => {
   };
 
   return {
+    lastExecution: lastExecution(),
+    rememberExecution: (action) => {
+      set({ lastExecution: action });
+      try {
+        localStorage.setItem(LAST_EXECUTION_KEY, action);
+      } catch {
+        // 浏览器禁止写入时仍在当前页面记住选择。
+      }
+    },
     byKey: {},
 
     saveAnnotation: (sessionId, planId, annotation) =>

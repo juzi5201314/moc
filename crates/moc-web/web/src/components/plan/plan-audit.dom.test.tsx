@@ -4,8 +4,11 @@ import { t } from "@/lib/i18n";
 import { applyUpdate } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { PlanReviewSummary, SessionInfo } from "@/protocol/types";
+import { approvePlan } from "@/store/actions";
 import { useConnection } from "@/store/connection";
+import * as lifecycle from "@/store/lifecycle";
 import * as panels from "@/store/panel-actions";
+import { usePlanReview } from "@/store/plan-review";
 import { useTranscript } from "@/store/transcript";
 import { PlanAudit } from "./plan-audit";
 import { PlanExecuteMenu } from "./plan-execute-menu";
@@ -31,6 +34,8 @@ const active: PlanReviewSummary = {
 
 afterEach(() => {
   cleanup();
+  usePlanReview.setState(usePlanReview.getInitialState());
+  localStorage.removeItem("moc-web-last-plan-execution");
   vi.restoreAllMocks();
 });
 
@@ -280,4 +285,61 @@ it("补充和风险执行保留原提交标识，执行前必须二次确认", a
   expect(onExecute).not.toHaveBeenCalled();
   fireEvent.click(await ui.findByRole("button", { name: t("pr.confirm_run") }));
   expect(onExecute).toHaveBeenCalledWith("execute", undefined, undefined, action);
+
+  act(() => usePlanReview.setState({ lastExecution: "execute_compacted" }));
+  fireEvent.click(ui.getByRole("button", { name: t("pr.accept_compact_run") }));
+  expect(onExecute).toHaveBeenCalledTimes(1);
+  fireEvent.click(await ui.findByRole("button", { name: t("pr.confirm_run") }));
+  expect(onExecute).toHaveBeenLastCalledWith("execute_compacted", undefined, undefined, action);
+});
+
+it("计划主按钮跨会话沿用上次成功的执行方式，失败、放弃和恢复不覆盖选择", async () => {
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ session_id: "new" });
+  vi.spyOn(lifecycle, "openSession").mockResolvedValue();
+  const menu = (id: string) => (
+    <PlanExecuteMenu
+      key={id}
+      sourceEngine="standard"
+      sourceModel="test/model"
+      disabled={false}
+      busy={false}
+      onExecute={(...args) => approvePlan(id, "plan", ...args)}
+    />
+  );
+  const ui = render(menu("first"));
+  expect(ui.getByRole("button", { name: t("pr.approve_run") })).toBeTruthy();
+  fireEvent.click(ui.getByRole("button", { name: t("pr.more_run") }));
+  const compact = await ui.findByText(t("pr.compact_run"));
+  await act(async () => fireEvent.click(compact));
+  await approvePlan("other", "plan", "reject");
+  await approvePlan("other", "plan", "restore");
+  call.mockRejectedValueOnce(new Error("提交失败"));
+  await expect(approvePlan("other", "plan", "execute")).rejects.toThrow("提交失败");
+
+  ui.rerender(menu("second"));
+  await act(async () => fireEvent.click(ui.getByRole("button", { name: t("pr.compact_run") })));
+  expect(call).toHaveBeenLastCalledWith("session/plan_approve", {
+    session_id: "second",
+    plan_id: "plan",
+    action: "execute_compacted",
+    auto_execute: true,
+  });
+  await act(() => approvePlan("other", "plan", "execute_new_session", "ptc", "test/other"));
+  await act(async () => fireEvent.click(ui.getByRole("button", { name: t("pr.run_new_title") })));
+  expect(call).toHaveBeenLastCalledWith("session/plan_approve", {
+    session_id: "second",
+    plan_id: "plan",
+    action: "execute_new_session",
+    execution_engine: "standard",
+    auto_execute: true,
+  });
+
+  vi.resetModules();
+  const reloaded = await import("@/store/plan-review");
+  expect(reloaded.usePlanReview.getState().lastExecution).toBe("execute_new_session");
+  fireEvent.click(ui.getByRole("button", { name: t("pr.more_run") }));
+  const approve = await ui.findByText(t("pr.approve_run"));
+  await act(async () => fireEvent.click(approve));
+  ui.rerender(menu("third"));
+  expect(ui.getByRole("button", { name: t("pr.approve_run") })).toBeTruthy();
 });

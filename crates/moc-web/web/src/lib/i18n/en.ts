@@ -1826,6 +1826,8 @@ export const en: Record<MsgKey, string> = {
   "pr.full_access":
     "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data.",
   "pr.accept_run": "Accept risk and run",
+  "pr.accept_compact_run": "Accept risk: Compact & run",
+  "pr.accept_run_new": "Accept risk: Run in new session",
   "pr.confirm_risk": "Run v{version} with unverified assumptions?",
   "pr.risk_desc":
     "The following risks remain. Confirm to run as selected without changing the review verdict to passed.",

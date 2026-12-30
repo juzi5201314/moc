@@ -1754,6 +1754,8 @@ export const zh = {
   "pr.full_access":
     "审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。",
   "pr.accept_run": "接受风险并执行",
+  "pr.accept_compact_run": "接受风险，压缩后执行",
+  "pr.accept_run_new": "接受风险，在新会话执行",
   "pr.confirm_risk": "确认按未核实的前提执行 v{version}？",
   "pr.risk_desc": "下列风险尚未排除。确认后将按所选方式执行，审查结论不会变为通过。",
   "pr.confirm_run": "确认风险，继续执行",

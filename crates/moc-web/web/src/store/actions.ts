@@ -33,6 +33,7 @@ import {
 } from "./lifecycle";
 import { usePanel } from "./panel";
 import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
+import { usePlanReview } from "./plan-review";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
@@ -504,6 +505,7 @@ export async function approvePlan(
   executionModel?: string,
   acceptRisk?: PlanReviewAction,
 ): Promise<void> {
+  const execute = action !== "reject" && action !== "restore";
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
@@ -512,8 +514,9 @@ export async function approvePlan(
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
-    auto_execute: action !== "reject" && action !== "restore",
+    auto_execute: execute,
   });
+  if (execute) usePlanReview.getState().rememberExecution(action);
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
     if (!current) return;
