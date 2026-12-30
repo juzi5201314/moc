@@ -127,8 +127,8 @@ pub(in super::super) fn execute_tool_batch<'a>(
             Committed,
         }
         let mut steps = vec![Step::Pending; calls.len()];
-        // 每个并行工具在独立 Tokio 任务中推进：主循环等待 `finish_committed_tool` 等锁时，
-        // 其他并发工具仍会继续被调度，不会把 tokio FIFO Mutex 许可卡死在未轮询的 future 上。
+        // 每个工具由独立任务轮询，避免 Fusion 压缩与主提示循环共用一条深调用栈。
+        // 并行工具也能在主循环等待锁时继续推进，不会卡住 Tokio 的 FIFO 锁队列。
         let mut pending = tokio::task::JoinSet::new();
         let batch_cancel = tool_ctx.cancel.child_token();
         let mut parallel_ctx = tool_ctx.clone();
@@ -203,23 +203,14 @@ pub(in super::super) fn execute_tool_batch<'a>(
             });
             let start = Instant::now();
             let share = budget.map(|batch| batch.share(index));
-            if parallel {
-                let ctx = parallel_ctx.clone();
-                let item = item.clone();
-                pending.spawn(async move {
-                    let committed = run_step(&ctx.core, &ctx, &item, start, share).await;
-                    (index, committed)
-                });
-            } else {
-                match run_step(inner, tool_ctx, item, start, share).await {
-                    Ok(committed) => {
-                        if let Err(error) = finish!(index, committed) {
-                            stop_reason.get_or_insert(error);
-                        }
-                    }
-                    Err(error) => {
-                        stop_reason.get_or_insert(to_rpc(error));
-                    }
+            let ctx = if parallel { &parallel_ctx } else { tool_ctx }.clone();
+            let item = item.clone();
+            pending.spawn(async move { (index, run_step(ctx, &item, start, share).await) });
+            if !parallel {
+                // 调度前已排空并行任务；串行调用提交并收尾后才能派发下一步。
+                let joined = pending.join_next().await.expect("串行任务已派发");
+                if let Err(error) = finish_joined!(joined) {
+                    stop_reason.get_or_insert(error);
                 }
                 if stop_reason.is_some() || end_prompt || suspend_prompt {
                     break 'calls;

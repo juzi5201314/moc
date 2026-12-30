@@ -43,8 +43,7 @@ fn note_protocol_fault(stop_reason: &mut Option<RpcError>, committed: &Committed
 
 /// 执行一次工具并把完成的结果立即提交，只有持久化失败才返回错误。
 async fn run_step(
-    inner: &CoreInner,
-    ctx: &ToolCtx,
+    mut ctx: ToolCtx,
     item: &super::ReplayCall,
     start: Instant,
     budget: Option<crate::tools::output::CallBudget>,
@@ -64,12 +63,11 @@ async fn run_step(
     } else {
         None
     };
-    let mut call_ctx = ctx.clone();
-    call_ctx.tool_call_id.clone_from(&call.id);
-    call_ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
-    call_ctx.execution_started = std::sync::Arc::default();
+    ctx.tool_call_id.clone_from(&call.id);
+    ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
+    ctx.execution_started = std::sync::Arc::default();
     // write 已只返回完整回执；控制协议及其他结构化工具没有可独立裁剪的正文。
-    call_ctx.delivery = budget
+    ctx.delivery = budget
         .filter(|_| {
             matches!(
                 call.name.as_str(),
@@ -77,29 +75,29 @@ async fn run_step(
             )
         })
         .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
-    call_ctx.resume_wait.clone_from(&item.wait);
+    ctx.resume_wait.clone_from(&item.wait);
     let (outcome, protocol_fault) =
-        match execute_tool(inner, &call_ctx, call, item.wait.is_none()).await {
+        match execute_tool(&ctx.core, &ctx, call, item.wait.is_none()).await {
             Ok(outcome) => (outcome, None),
             Err(CoreError::Protocol(message)) => (
-                if call_ctx.started() {
+                if ctx.started() {
                     unknown_outcome(&call.id)
                 } else {
                     ToolOutcome::failure("E_PROTOCOL", message.clone())
                 },
                 Some(message),
             ),
-            Err(error) if call_ctx.started() => {
+            Err(error) if ctx.started() => {
                 tracing::warn!(%error, tool = %call.name, "工具启动后未能提交结果");
                 (unknown_outcome(&call.id), None)
             }
             Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
         };
-    let recovery = outcome.recovery(call_ctx.started(), item.wait.as_ref());
+    let recovery = outcome.recovery(ctx.started(), item.wait.as_ref());
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let mut committed = commit_outcome_with_scope(
-        inner,
-        &call_ctx,
+        &ctx.core,
+        &ctx,
         call,
         outcome,
         duration_ms,
