@@ -4,13 +4,13 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-pub(crate) struct CacheDir<'a> {
+pub struct CacheDir<'a> {
     directory: &'a Path,
     _lock: File,
 }
 
 impl<'a> CacheDir<'a> {
-    pub(crate) fn lock(directory: &'a Path) -> io::Result<Self> {
+    pub fn lock(directory: &'a Path) -> io::Result<Self> {
         fs::create_dir_all(directory)?;
         if !directory.symlink_metadata()?.is_dir() {
             return Err(io::Error::other("缓存目录不能是符号链接"));
@@ -29,7 +29,7 @@ impl<'a> CacheDir<'a> {
     }
 
     /// 只处理调用方识别的普通文件。写者先扣除本批新文件预算，并从候选中排除同名旧文件。
-    pub(crate) fn retain_newest(
+    pub fn retain_newest(
         &self,
         max_files: usize,
         max_bytes: u64,
@@ -69,7 +69,7 @@ impl<'a> CacheDir<'a> {
         Ok(())
     }
 
-    pub(crate) fn publish(&self, target: &Path, data: &[u8]) -> io::Result<()> {
+    pub fn publish(&self, target: &Path, data: &[u8]) -> io::Result<()> {
         debug_assert_eq!(target.parent(), Some(self.directory));
         let mut file = tempfile::Builder::new()
             .prefix(".cache-write-")
@@ -81,7 +81,7 @@ impl<'a> CacheDir<'a> {
 }
 
 /// 调用者已取得该缓存的独占写锁。固定暂存名让反复异常退出也只留下一个半成品。
-pub(crate) fn pending_file(directory: &Path, name: &str) -> io::Result<tempfile::NamedTempFile> {
+pub fn pending_file(directory: &Path, name: &str) -> io::Result<tempfile::NamedTempFile> {
     if let Err(error) = fs::remove_file(directory.join(name))
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -94,14 +94,14 @@ pub(crate) fn pending_file(directory: &Path, name: &str) -> io::Result<tempfile:
 }
 
 /// 在生成缓存的过程中实施上限，避免先写完整个临时文件才发现超限。
-pub(crate) struct LimitedWriter<W> {
-    pub(crate) inner: W,
+pub struct LimitedWriter<W> {
+    pub inner: W,
     remaining: u64,
     message: &'static str,
 }
 
 impl<W: Write> LimitedWriter<W> {
-    pub(crate) fn new(inner: W, remaining: u64, message: &'static str) -> Self {
+    pub fn new(inner: W, remaining: u64, message: &'static str) -> Self {
         Self {
             inner,
             remaining,

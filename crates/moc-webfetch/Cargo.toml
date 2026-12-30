@@ -1,0 +1,33 @@
+[package]
+name = "moc-webfetch"
+version = "0.1.0"
+edition = "2024"
+authors = ["soeur@soeur.dev@gmail.com"]
+
+# 无文档测试；避免 cargo test --workspace 对零用例库重复跑 rustdoc。
+[lib]
+doctest = false
+
+[dependencies]
+moc-workspace-hack.workspace = true
+moc-llm-types.workspace = true
+moc-network.workspace = true
+moc-shared.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+htmd.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+roxmltree.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+xxhash-rust.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true

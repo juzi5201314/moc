@@ -4,12 +4,14 @@
 //! 生产构建时可与 `moc-core` 并行编译。
 
 pub mod attach;
+pub mod cache;
 pub mod catalog;
 pub mod commit_lock;
 pub mod error;
 pub mod fs_path;
 pub mod host;
 pub mod i18n;
+pub mod ids;
 pub mod json_merge;
 pub mod lock;
 pub mod logging;
@@ -27,5 +29,6 @@ pub mod update;
 pub mod version;
 
 pub use error::SharedError;
+pub use ids::{entry_id, short_uuid};
 pub use model::{FUSION_PREFIX, ThinkingLevel};
 pub use version::{set_version, version};

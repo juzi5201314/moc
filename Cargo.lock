@@ -3086,7 +3086,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
- "encoding_rs",
  "flate2",
  "fs4",
  "futures-util",
@@ -3095,7 +3094,6 @@ dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
- "htmd",
  "ignore",
  "jsonschema",
  "landlock",
@@ -3105,16 +3103,19 @@ dependencies = [
  "moc-bash-guard",
  "moc-browser",
  "moc-chart",
+ "moc-hashline",
  "moc-i18n",
  "moc-llm",
  "moc-mcp",
  "moc-network",
  "moc-plugin",
+ "moc-pricing",
  "moc-protocol",
  "moc-ptc-protocol",
  "moc-shared",
  "moc-tok",
  "moc-web-host",
+ "moc-webfetch",
  "moc-workspace-hack",
  "mxc-sdk",
  "notify",
@@ -3123,7 +3124,6 @@ dependencies = [
  "portable-pty",
  "regex-syntax",
  "reqwest",
- "roxmltree 0.21.1",
  "rquickjs",
  "ryu",
  "serde",
@@ -3147,6 +3147,22 @@ dependencies = [
 [[package]]
 name = "moc-env-types"
 version = "0.1.0"
+
+[[package]]
+name = "moc-hashline"
+version = "0.1.0"
+dependencies = [
+ "moc-protocol",
+ "moc-shared",
+ "moc-workspace-hack",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "xxhash-rust",
+]
 
 [[package]]
 name = "moc-i18n"
@@ -3243,6 +3259,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "moc-pricing"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "moc-i18n",
+ "moc-network",
+ "moc-protocol",
+ "moc-shared",
+ "moc-workspace-hack",
+ "parking_lot",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "moc-protocol"
 version = "0.1.0"
 dependencies = [
@@ -3296,6 +3334,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3400,6 +3439,32 @@ dependencies = [
  "moc-shared",
  "moc-workspace-hack",
  "serde_json",
+]
+
+[[package]]
+name = "moc-webfetch"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "futures-util",
+ "htmd",
+ "moc-llm-types",
+ "moc-network",
+ "moc-shared",
+ "moc-workspace-hack",
+ "parking_lot",
+ "reqwest",
+ "roxmltree 0.21.1",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "wiremock",
+ "xxhash-rust",
 ]
 
 [[package]]

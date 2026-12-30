@@ -73,7 +73,7 @@ impl AnchorStore {
             for (path, bytes) in &records {
                 let hash = xxhash_rust::xxh3::xxh3_128(path.as_os_str().as_encoded_bytes());
                 let target = directory.join(format!("{hash:032x}.json"));
-                let temporary = target.with_extension(format!("tmp-{}", crate::ids::entry_id()));
+                let temporary = target.with_extension(format!("tmp-{}", moc_shared::entry_id()));
                 let saved = async {
                     tokio::fs::write(&temporary, bytes).await?;
                     tokio::fs::rename(&temporary, &target).await
@@ -195,15 +195,15 @@ fn load(directory: &Path) -> io::Result<(HashMap<PathBuf, ServedFile>, Vec<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hashline::apply::{EditOp, EditRequest, apply_edit, plan_edit};
-    use crate::hashline::{LineEnding, SnapshotId, served::read_snapshot, tag_text};
+    use crate::apply::{EditOp, EditRequest, apply_edit, plan_edit};
+    use crate::{LineEnding, SnapshotId, served::read_snapshot, tag_text};
 
     #[tokio::test]
     async fn file_limit_evicts_and_removes_persisted_anchor() {
         let directory = tempfile::tempdir().unwrap();
         let store = AnchorStore::new();
         store.restore(directory.path()).await.unwrap();
-        let snapshot = crate::hashline::FileSnapshot {
+        let snapshot = crate::FileSnapshot {
             bytes: b"line\n".to_vec(),
             lines: vec!["line".into()],
             epoch: SnapshotId {

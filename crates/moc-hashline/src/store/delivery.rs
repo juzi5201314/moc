@@ -6,7 +6,7 @@ use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_128;
 
 #[derive(Default)]
-pub(crate) struct Revoked {
+pub struct Revoked {
     pub files: usize,
     pub missing: String,
 }
@@ -39,7 +39,7 @@ impl Revoked {
 }
 
 /// 补读提示也有独立预算，避免交错缺口或长路径把工具输出重新撑大。
-pub(crate) fn append_missing_range(notes: &mut String, path: &str, range: Range<usize>) -> bool {
+pub fn append_missing_range(notes: &mut String, path: &str, range: Range<usize>) -> bool {
     use std::fmt::Write as _;
     const LIMIT: usize = 2048;
     if notes.len() + path.len() + 96 > LIMIT {

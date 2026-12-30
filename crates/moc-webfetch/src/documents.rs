@@ -100,7 +100,7 @@ impl DocumentStore {
     pub async fn save(&self, page: &mut ExtractResult) -> Result<(), WebFetchFailure> {
         let directory = self.root.join("outputs");
         tokio::fs::create_dir_all(&directory).await?;
-        let name = format!("web-{}.md", crate::ids::entry_id());
+        let name = format!("web-{}.md", moc_shared::entry_id());
         tokio::fs::write(directory.join(&name), page.raw_content.as_bytes()).await?;
         page.artifact = Some(format!("artifact://outputs/{name}"));
         let mut indexes = vec![self.index.clone()];
@@ -111,7 +111,7 @@ impl DocumentStore {
         // 索引原子替换；读者要么得到旧快照，要么得到已经完整写入的新快照。
         moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
             let parent = indexes[0].parent().expect("URL 索引有父目录");
-            let cache = crate::cache::CacheDir::lock(parent)?;
+            let cache = moc_shared::cache::CacheDir::lock(parent)?;
             let bytes = metadata.len() as u64 * indexes.len() as u64;
             if bytes > INDEX_BYTES {
                 for index in &indexes {

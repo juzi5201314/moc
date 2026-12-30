@@ -8,8 +8,7 @@ use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 
 use super::served::read_snapshot;
-use crate::error::CoreError;
-use crate::hashline::{
+use crate::{
     AnchorStore, FileSnapshot, ServedFile, TagError, numbered_line, parse_tag, tag_text,
 };
 use moc_protocol::{
@@ -26,8 +25,6 @@ pub enum EditError {
     Tool(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Core(#[from] CoreError),
 }
 
 #[derive(Debug, Clone)]
@@ -914,7 +911,7 @@ fn build_moves(edits: &[VerifiedEdit]) -> Vec<(usize, isize)> {
     moves
 }
 
-pub(crate) fn encode_file(snapshot: &FileSnapshot, lines: &[String]) -> Vec<u8> {
+pub fn encode_file(snapshot: &FileSnapshot, lines: &[String]) -> Vec<u8> {
     let line_ending = snapshot.line_ending.bytes();
     let terminate_last_line = lines.last().is_some_and(String::is_empty)
         || snapshot.bytes.ends_with(b"\n")
@@ -984,14 +981,14 @@ async fn rollback_source(
 }
 
 /// write、edit 与 undo 共用的暂存写入；已有文件保留权限，写入失败清理临时文件。
-pub(crate) async fn stage_file(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+pub async fn stage_file(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let permissions = match tokio::fs::metadata(path).await {
         Ok(metadata) => Some(metadata.permissions()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temp = parent.join(format!(".moc-{}.tmp", crate::ids::entry_id()));
+    let temp = parent.join(format!(".moc-{}.tmp", moc_shared::entry_id()));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     // 已有文件的暂存副本从创建时就不向其他用户开放；随后恢复目标权限。
@@ -1024,7 +1021,7 @@ async fn cleanup_staged(first: PathBuf, second: Option<PathBuf>) {
 }
 
 /// 每个 hunk 只登记它覆盖的新行窗口；纯删除 hunk 没有新行号，不产生窗口。
-pub(crate) fn diff_windows(hunks: &[DiffHunk]) -> Vec<std::ops::Range<usize>> {
+pub fn diff_windows(hunks: &[DiffHunk]) -> Vec<std::ops::Range<usize>> {
     hunks
         .iter()
         .filter_map(|hunk| {

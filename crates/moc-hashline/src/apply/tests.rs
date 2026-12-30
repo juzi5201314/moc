@@ -1,5 +1,5 @@
 use super::*;
-use crate::hashline::{AnchorStore, ServedFile};
+use crate::{AnchorStore, ServedFile};
 
 /// 写文件、整份展示，返回快照、served 状态和 tag 文本。
 fn served_snapshot(path: &Path, text: &str) -> (FileSnapshot, ServedFile, String) {

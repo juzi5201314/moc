@@ -48,6 +48,9 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `crates/moc-shared` — 前后端与内核共用轻量基础库与类型擦除宿主契约（版本、配置目录、预设、路径/Shell/附件/进程监控、`SharedError`、`TuiHost`/`AcpHost`），不依赖 `moc-bash-guard`、`moc-browser` 或 `moc-llm`
 - `crates/moc-web-host` — Web 前端专属宿主契约（`WebHost`/`WebImageModel`/`WebImageRequest`）与浏览器 DTO 映射，隔离 `moc-browser` 与生图重型依赖以免波及 TUI / ACP
 - `crates/moc-chart` — 表格转图表规划层（零外部依赖）
+- `crates/moc-hashline` — 文件快照 tag、行号重映射与原子批量编辑（独立叶子 crate，提前并行编译）
+- `crates/moc-pricing` — 在线模型价格目录、本地持久化缓存、多源匹配与定时更新（独立叶子 crate）
+- `crates/moc-webfetch` — 本地网页抓取、站点 handler（GitHub/docs.rs/MDN/arXiv/npm/PyPI）与有界文档视图（隔离 `htmd`/`encoding_rs`/`roxmltree` 依赖闭包）
 - `crates/moc-workspace-hack` — 内部特性统一占位库，避免切换 `-p` / `build` / `test` 触发重复编译
 - `crates/moc-browser` — Chromium 探测、CDP 1.3 双模传输、跨帧 ARIA 快照、QuickJS Playwright Facade 与 Screencast 推流（见 `docs/browser.md`）
 - `crates/moc-i18n` — 全工作区本地化目录（构建期解析 `locales/*.toml`，零运行时依赖）

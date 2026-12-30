@@ -7,12 +7,17 @@ mod html;
 mod http;
 mod native;
 mod sites;
-pub(crate) mod view;
+pub mod view;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::config::ResolvedWebFetch;
-use crate::tools::ToolError;
+/// 本地网页抓取配置。
+#[derive(Debug, Clone)]
+pub struct WebFetchConfig {
+    pub timeout_secs: u64,
+    pub max_bytes: usize,
+    pub max_chars: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct ExtractRequest {
@@ -20,7 +25,7 @@ pub struct ExtractRequest {
     pub refresh: bool,
 }
 
-/// 单页抓取结果；结果头由 `tools::webfetch` 渲染给模型。
+/// 单页抓取结果；结果头由工具适配层渲染给模型。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExtractResult {
     pub url: String,
@@ -54,7 +59,7 @@ pub struct ExtractResponse {
     pub failed: Vec<ExtractFailed>,
 }
 
-/// 抓取边界上的结构化错误；由工具层转成 [`ToolError`]。
+/// 抓取边界上的结构化错误；由调用方映射到工具错误。
 #[derive(Debug, Clone)]
 pub struct WebFetchError {
     pub code: &'static str,
@@ -68,35 +73,35 @@ impl WebFetchError {
             message: message.into(),
         }
     }
+}
 
-    /// 转为工具边界错误；`E_CANCELLED` 保留原有取消语义。
-    pub fn into_tool_error(self) -> ToolError {
-        ToolError::new(self.code, self.message)
+impl std::fmt::Display for WebFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
     }
 }
 
+impl std::error::Error for WebFetchError {}
+
 /// 本地抓取入口：所有 URL 都走 `NativeFetcher`，站点 handler 在其内部完成。
 pub async fn extract_urls(
-    config: &ResolvedWebFetch,
-    current: &crate::ResolvedConfig,
+    config: &WebFetchConfig,
+    client: reqwest::Client,
     request: &ExtractRequest,
     cancel: &CancellationToken,
     cache_dir: &std::path::Path,
 ) -> Result<ExtractResponse, WebFetchError> {
-    let client = current
-        .fetch_pool
-        .get_or_init(|| client(&current.network.web_fetch));
-    native::NativeFetcher::new(config, cache_dir, client.clone())
+    native::NativeFetcher::new(config, cache_dir, client)
         .extract(request, cancel)
         .await
 }
 
-/// 同一内核的全部网页请求共用连接池，出口变更后为新请求另建。
-fn client(route: &moc_network::Route) -> reqwest::Client {
-    moc_llm::ensure_tls_provider();
+/// 按网络路由构建带统一 User-Agent 与 rustls `ring` 后端的 `reqwest::Client`。
+pub fn build_client(route: &moc_network::Route) -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     route
         .client_builder()
-        .user_agent(format!("moc/{}", crate::version()))
+        .user_agent(format!("moc/{}", moc_shared::version()))
         .build()
         .expect("构建 reqwest 客户端失败")
 }

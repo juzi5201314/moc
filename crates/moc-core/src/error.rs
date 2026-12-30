@@ -81,6 +81,23 @@ impl From<moc_llm::LlmError> for CoreError {
     }
 }
 
+impl From<moc_hashline::apply::EditError> for CoreError {
+    fn from(error: moc_hashline::apply::EditError) -> Self {
+        match error {
+            moc_hashline::apply::EditError::Tool(text) => Self::Tool(text),
+            moc_hashline::apply::EditError::Io(error) => Self::Io(error),
+        }
+    }
+}
+
+impl From<moc_pricing::PricingError> for CoreError {
+    fn from(error: moc_pricing::PricingError) -> Self {
+        match error {
+            moc_pricing::PricingError::Config(text) => Self::Config(text),
+        }
+    }
+}
+
 impl From<moc_shared::SharedError> for CoreError {
     fn from(error: moc_shared::SharedError) -> Self {
         match error {

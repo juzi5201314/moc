@@ -16,21 +16,19 @@ pub fn session_id() -> String {
 }
 
 /// 生成 8 位十六进制的 entry ID。
-pub fn entry_id() -> String {
-    short_uuid()
-}
+pub use moc_shared::ids::entry_id;
 
 pub fn plan_id() -> String {
-    format!("plan_{}", short_uuid())
+    format!("plan_{}", moc_shared::ids::short_uuid())
 }
 
 pub fn goal_id() -> String {
-    format!("goal_{}", short_uuid())
+    format!("goal_{}", moc_shared::ids::short_uuid())
 }
 
 /// 生成受管 Git Worktree 的唯一标识（如 `wt_7f3a9c12`）。
 pub fn worktree_id() -> String {
-    format!("wt_{}", short_uuid())
+    format!("wt_{}", moc_shared::ids::short_uuid())
 }
 
 /// 创建当前会话内单调递增的提示标识。
@@ -41,16 +39,6 @@ pub fn prompt_id(sequence: u64) -> String {
 /// 创建当前会话内单调递增的后台任务标识。
 pub fn job_id(sequence: u64) -> String {
     format!("job_{sequence}")
-}
-
-fn short_uuid() -> String {
-    use std::sync::{
-        LazyLock,
-        atomic::{AtomicU32, Ordering},
-    };
-    static SEQUENCE: LazyLock<AtomicU32> =
-        LazyLock::new(|| AtomicU32::new(Uuid::now_v7().as_u128() as u32));
-    format!("{:08x}", SEQUENCE.fetch_add(1, Ordering::Relaxed))
 }
 
 #[cfg(test)]
