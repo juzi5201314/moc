@@ -2800,7 +2800,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 42);
+        assert_eq!(BuiltinCommandId::ALL.len(), 43);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2834,8 +2834,8 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 38),
-            (FrontendTarget::Web, 37),
+            (FrontendTarget::Tui, 39),
+            (FrontendTarget::Web, 38),
             (FrontendTarget::Cli, 28),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS

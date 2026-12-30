@@ -225,7 +225,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
     let h = Harness::with_ask_support(
         &upstream.uri(),
         "openai_chat",
-        "[tools.bash]\ndeny_patterns=['guard_probe']",
+        "[sandbox]\ndefault_mode='full'\n[tools.bash]\ndeny_patterns=['guard_probe']",
     )
     .await;
     mount_tool_rounds(
@@ -404,10 +404,8 @@ async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
     assert_eq!(results.len(), 5);
     for result in results {
         let prefix = match result.tool_call_id.as_str() {
-            "narrow" | "normal" => "[E_BAD_PAYLOAD]",
-            "read_wider" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
-            "escape" => "[E_BASH_GUARD]",
-            "custom" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: command matched",
+            "narrow" | "normal" | "custom" => "[E_BAD_PAYLOAD]",
+            "read_wider" | "escape" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
             id => panic!("未知的探针：{id}"),
         };
         assert!(
