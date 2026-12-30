@@ -198,7 +198,7 @@ async fn run_inner(
         check_cancel(cancel)?;
         // rename 后不再响应取消。由首次读取在注册监听后建索引，避免漏掉这段时间的更新。
         writer.commit(&cache)?;
-        inner.skill_indexes.write().clear();
+        inner.invalidate_skills();
         cache.apply(&mut index);
         result.tokens_after = tokens(&index, &config, context_window);
     } else {
@@ -209,6 +209,8 @@ async fn run_inner(
             .is_some_and(|old| old.hints != index.hints)
         {
             indexes.remove(&config.cwd);
+            drop(indexes);
+            inner.broadcast_skills_changed();
         }
     }
     if let Some(error) = invalid {

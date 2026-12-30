@@ -560,7 +560,7 @@ pub(super) async fn manage(
             }
 
             if skills_changed {
-                inner.skill_indexes.write().clear();
+                inner.invalidate_skills();
             }
 
             if context_files_changed {

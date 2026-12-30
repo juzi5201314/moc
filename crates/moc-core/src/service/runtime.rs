@@ -263,6 +263,16 @@ impl CoreInner {
         broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
     }
 
+    /// 摘要或技能配置变化时，已打开的技能列表与后续提示共用新索引。
+    pub(crate) fn invalidate_skills(&self) {
+        self.skill_indexes.write().clear();
+        self.broadcast_skills_changed();
+    }
+
+    pub(crate) fn broadcast_skills_changed(&self) {
+        broadcast_skills_changed(&self.global_sinks);
+    }
+
     /// 返回当前内存中所有活跃会话的状态摘要及字段预热标记（供 `session/list` 合并冷扫描兜底字段）。
     pub(crate) fn all_session_statuses_with_hydration(
         &self,
@@ -1671,12 +1681,13 @@ impl SkillDiscovery {
         use notify::Watcher;
         let mut roots = Vec::new();
         if config.skills.moc_project || config.skills.agents_project {
-            let project_root = project.git_root().unwrap_or(&project.cwd);
-            if config.skills.moc_project {
-                roots.push(project_root.join(".moc/skills"));
-            }
-            if config.skills.agents_project {
-                roots.push(project_root.join(".agents/skills"));
+            for dir in crate::skills::discovery::project_dirs(&project.cwd, project.git_root()) {
+                if config.skills.moc_project {
+                    roots.push(dir.join(".moc/skills"));
+                }
+                if config.skills.agents_project {
+                    roots.push(dir.join(".agents/skills"));
+                }
             }
         }
         roots.extend(

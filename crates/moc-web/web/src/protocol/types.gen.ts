@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 96bcd5267c7ce488
+// schema sha256: f888b6da6543c1e8
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10031,10 +10031,25 @@ export interface ModelUsageSummary1 {
   unknown_calls?: number;
 }
 /**
+ * 当前目录采用的触发摘要。按单条目录描述估算，未计入全局预算裁剪。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillCompression".
+ */
+export interface SkillCompression {
+  summary: string;
+  tokens_after: number;
+  tokens_before: number;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillInfo".
  */
 export interface SkillInfo {
+  /**
+   * 只返回与当前触发信息匹配的摘要；description 始终为源文件描述。
+   */
+  compression?: SkillCompression | null;
   description: string;
   /**
    * 正文已加载；目录可用不等于正文已进入上下文。

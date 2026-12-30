@@ -15686,8 +15686,43 @@
       ],
       "type": "object"
     },
+    "SkillCompression": {
+      "description": "当前目录采用的触发摘要。按单条目录描述估算，未计入全局预算裁剪。",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "tokens_after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "summary",
+        "tokens_before",
+        "tokens_after"
+      ],
+      "type": "object"
+    },
     "SkillInfo": {
       "properties": {
+        "compression": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillCompression"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "只返回与当前触发信息匹配的摘要；description 始终为源文件描述。"
+        },
         "description": {
           "type": "string"
         },

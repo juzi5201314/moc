@@ -47,6 +47,8 @@ pub struct SkillIndex {
     skills: BTreeMap<String, SkillMeta>,
     order: Vec<String>,
     pub(crate) hints: BTreeMap<String, String>,
+    /// 与索引同一份项目配置的描述上限，供技能面板按目录口径估算变化量。
+    pub(crate) description_max_chars: usize,
     /// 仅在匹配的蜂群阶段按需展开，退出时随会话索引一起丢弃。
     pub(crate) swarm_instructions: String,
 }
@@ -78,6 +80,7 @@ impl SkillIndex {
 
     /// 内置 skill（不来自磁盘发现）：激活会话的索引按名覆盖插入。
     pub(crate) fn insert_builtin(&mut self, meta: SkillMeta) {
+        self.hints.remove(&meta.name);
         self.insert(meta);
     }
 }

@@ -201,7 +201,7 @@ pub use session::{
     TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
-    SkillInfo, SkillsCancel, SkillsChanged, SkillsChangedMethod, SkillsCompact,
+    SkillCompression, SkillInfo, SkillsCancel, SkillsChanged, SkillsChangedMethod, SkillsCompact,
     SkillsCompactAction, SkillsCompactParams, SkillsCompactResult, SkillsList, SkillsListParams,
     SkillsListResult, SkillsProgress, SkillsProgressParams,
 };

@@ -35,6 +35,13 @@ export function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
+/** token 净变化：减少用 U+2212 减号，与 DiffStat 同符号。 */
+export function formatTokenDelta(before: number, after: number): string {
+  if (after === before) return "0";
+  const magnitude = formatTokens(Math.abs(after - before));
+  return after < before ? `−${magnitude}` : `+${magnitude}`;
+}
+
 const clockFormatters: Partial<Record<"zh" | "en", Intl.DateTimeFormat>> = {};
 
 export function clockTime(atMs: number): string {
