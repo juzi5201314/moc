@@ -83,6 +83,7 @@
 pub mod client;
 pub mod codec;
 pub mod config;
+pub mod decision;
 pub mod error;
 pub mod guard;
 pub mod image_gen;
@@ -99,6 +100,10 @@ pub use config::{
     Auth, CacheConfig, CacheTtl, EndpointStyle, InstructionBlock, LlmConfig, MaxTokensField,
     PersistentProtocol, Protocol, ResponseFormatDialect, ThinkingWire, ToolChoiceDialect,
     ToolSchemaDialect, WireConfig,
+};
+pub use decision::{
+    DecisionAnswer, DecisionConfig, DecisionDialect, DecisionQuestion, DecisionRequest,
+    DecisionResponse, DecisionUsage,
 };
 pub use error::{ApiError, ApiErrorKind, LlmError, TransportError, TransportKind};
 pub use guard::{LoopChannel, LoopViolation, StreamGuardConfig};

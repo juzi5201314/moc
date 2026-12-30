@@ -31,6 +31,7 @@ pub(crate) mod policy;
 pub(crate) use moc_shared::parameters;
 pub use moc_shared::presets;
 mod schema;
+pub use schema::{TurboConfig, TurboStrategy};
 pub mod selection;
 pub mod web;
 pub mod web_session_meta;
@@ -68,6 +69,7 @@ pub struct ResolvedWebFetch {
 pub struct ResolvedSandboxConfig {
     pub default_mode: SessionPermission,
     pub network: bool,
+    pub external_network: bool,
     pub on_denied: OnDenied,
     pub allow_unsandboxed: bool,
     pub overlay_home: bool,
@@ -82,6 +84,14 @@ pub struct ResolvedSandboxConfig {
 }
 
 impl ResolvedSandboxConfig {
+    pub(crate) fn shell_network(&self) -> moc_shared::sandbox::ShellNetwork {
+        use moc_shared::sandbox::ShellNetwork;
+        match (self.network, self.external_network) {
+            (false, _) => ShellNetwork::Off,
+            (true, false) => ShellNetwork::Loopback,
+            (true, true) => ShellNetwork::Open,
+        }
+    }
     /// 判定单条 bash 命令是否命中持久化允许命令规则（前缀或严格单段正则）。
     pub(crate) fn matches_allowed_command(
         &self,
@@ -131,6 +141,8 @@ pub struct ResolvedConfig {
     pub web_fetch: ResolvedWebFetch,
     pub agents: schema::AgentsConfig,
     pub swarm: schema::SwarmConfig,
+    pub boost: schema::BoostConfig,
+    pub turbo: TurboConfig,
     /// 用户界面语言（`auto`/`zh`/`en`）；`auto` 由前端按系统环境解析。
     pub language: String,
     /// 特性开关状态快照：`[features]` 覆盖与各段 `enabled` 合成，加载时定死。
@@ -419,7 +431,7 @@ impl ResolvedConfig {
             .ok_or_else(|| CoreError::Config(t!("core.err.select_model_first").into_owned()))
     }
 
-    /// 列出 provider 配置中的全部模型（不含图片生成模型），顺序按 provider 与模型 ID 稳定排序。
+    /// 列出已启用的对话模型（不含生图和决策模型），按供应商与模型 ID 排序。
     pub fn available_models(&self) -> Vec<ResolvedModel> {
         all_models(&self.providers)
     }
@@ -471,6 +483,7 @@ impl ResolvedConfig {
         selection::remove_legacy_roles(&mut raw);
         remove_deprecated_keys(&mut raw);
         apply_model_defaults(&mut raw)?;
+        model::expand_role_references(&mut raw)?;
         let explicit_deny_patterns = raw
             .get("tools")
             .and_then(|t| t.get("bash"))
@@ -483,6 +496,24 @@ impl ResolvedConfig {
         let network = document.network.resolve()?;
         let providers = resolve_catalog(&document.providers, &network.models)?;
         validate_models(&document.models, &providers)?;
+        let turbo = &document.turbo;
+        if [
+            turbo.max_helpers,
+            turbo.max_worktrees,
+            turbo.max_verifications,
+        ]
+        .into_iter()
+        .any(|n| !(1..=64).contains(&n))
+            || turbo.models.is_empty()
+            || turbo.models.iter().any(|m| m.trim().is_empty())
+        {
+            return Err(CoreError::Config(t!("core.turbo.limits").into_owned()));
+        }
+        if turbo.strategy == TurboStrategy::SameDirection
+            && turbo.models.iter().all(|m| m == &turbo.models[0])
+        {
+            return Err(CoreError::Config(t!("core.turbo.models").into_owned()));
+        }
         if document.swarm.max_members == 0 {
             return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
         }
@@ -552,6 +583,8 @@ impl ResolvedConfig {
             roles: document.models.roles,
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,
+            boost: document.boost,
+            turbo: document.turbo,
             fusion: document.models.fusion,
             pricing: document.models.pricing,
             recent_limit: document.models.recent,
@@ -756,6 +789,7 @@ fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, Core
     Ok(ResolvedSandboxConfig {
         default_mode: config.default_mode,
         network: config.network,
+        external_network: config.external_network,
         on_denied: config.on_denied,
         allow_unsandboxed: config.allow_unsandboxed,
         overlay_home: config.overlay_home,
@@ -895,6 +929,14 @@ fn merge_value(target: &mut Value, overlay: Value) {
 fn remove_deprecated_keys(raw: &mut Value) {
     if let Some(table) = raw.as_table_mut() {
         table.remove("workflow");
+    }
+    // 设置页读取原始 TOML，须与会话反序列化的旧权限别名保持一致。
+    if let Some(Value::String(mode)) = raw
+        .get_mut("sandbox")
+        .and_then(|s| s.get_mut("default_mode"))
+        && mode == "landlock"
+    {
+        *mode = "workspace".into();
     }
     if let Some(todo) = raw
         .get_mut("tools")

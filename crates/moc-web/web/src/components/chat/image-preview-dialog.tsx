@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { useFrozenValue } from "@/components/common/motion";
 import { PreviewAction, ZoomPreviewDialog } from "@/components/common/zoom-preview";
 import { useT } from "@/lib/i18n";
-import type { ImageCommentTarget } from "@/lib/image-attachments";
+import { type ImageCommentTarget, resolvePersistentImageSrc } from "@/lib/image-attachments";
 import { openSessionSketch } from "@/lib/sketch-actions";
 import { cn } from "@/lib/utils";
 import { useTranscript } from "@/store/transcript";
@@ -126,7 +126,10 @@ export function ImagePreviewDialog({
   const annotate = () => {
     if (open) changeOpen(false);
     if (onAnnotate) onAnnotate();
-    else if (target && src) openSessionSketch(target.draftKey, { backgroundImage: { src } });
+    else if (target && src)
+      openSessionSketch(target.draftKey, {
+        backgroundImage: { src: resolvePersistentImageSrc(src) },
+      });
   };
 
   return (

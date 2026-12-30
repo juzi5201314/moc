@@ -1571,6 +1571,7 @@ async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
         goal_round: None,
         reminder: None,
         plan_execution: false,
+        plan_execution_start: false,
         job_notice: None,
         swarm_wake: None,
         response: None,

@@ -178,6 +178,7 @@ pub(super) async fn run_with_lock(
                     command: params.command,
                     output: content.clone(),
                     tool: ToolExecution {
+                        approval: None,
                         tool_call_id: call_id.clone(),
                         status,
                         duration_ms: Some(duration_ms),
@@ -193,6 +194,7 @@ pub(super) async fn run_with_lock(
             runtime.goal_progress.reset();
         }
         op.emit(SessionUpdate::ToolFinished {
+            approval: None,
             prompt_id: call_id.clone(),
             tool_call_id: call_id,
             name: "bash".to_owned(),

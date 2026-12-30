@@ -64,11 +64,11 @@ use crate::methods::{
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
-    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
-    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
-    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams,
-    WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult,
-    WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
+    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
+    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
+    WorkspaceWorktreeListResult, WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult,
     WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
     WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
     WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
@@ -261,6 +261,44 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    fn boost_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn boost_abandon(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostAbandonParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
+    fn turbo_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_view(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<crate::TurboViewResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_control(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
     fn swarm_start(
         &self,
         _ctx: RequestContext,
@@ -732,6 +770,15 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    /// 在新工作树中继续已有会话。只复制明确确认的文件。
+    fn workspace_worktree_open(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
+        not_supported()
+    }
+
     /// 结算 `PrepareFailed` 态工作树会话（重试、忽略继续或回滚删除）。
     fn workspace_worktree_prepare_action(
         &self,
@@ -768,7 +815,7 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
-    /// 执行一次零风险工作树垃圾回收（支持预览与一键清理已合并干净树）。
+    /// 预览或清理符合回收条件的工作树。
     fn workspace_worktree_gc(
         &self,
         _ctx: RequestContext,

@@ -152,6 +152,8 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::TitleChange { .. }
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
+            | Entry::Boost { .. }
+            | Entry::Turbo { .. }
             | Entry::AgentYield { .. }
             | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
@@ -454,7 +456,17 @@ impl SessionTable {
             if should_strip_on_fork(&entry) {
                 continue;
             }
-            if let Entry::Message { message, .. } = &mut entry {
+            if let Entry::MediaBoundary { boost, .. } = &mut entry {
+                *boost = None;
+            }
+            if let Entry::Message { message, turn, .. } = &mut entry {
+                if matches!(
+                    turn.as_deref(),
+                    Some(super::entries::TurnCommit::Boost { .. })
+                        | Some(super::entries::TurnCommit::Turbo { .. })
+                ) {
+                    *turn = None;
+                }
                 has_message = true;
                 rewrite_message_uploads(message, &upload_replacements, &mut uploads);
             }

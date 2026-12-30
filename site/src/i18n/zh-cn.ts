@@ -200,6 +200,7 @@ export const zhCn: SiteDictionary = {
         items: [
           { label: 'Fusion 双模型分工', slug: 'fusion', summary: 'Lead 与 Sidekick 委派、验收与成本核算' },
           { label: '独立计划审查', slug: 'plan-review', summary: '独立只读审稿、僵持仲裁与不可实现核验' },
+          { label: 'Boost 接力（/boost）', slug: 'boost', summary: '两棒接力、独立验收、轮数限制与中断恢复' },
           { label: '蜂群协作（/swarm）', slug: 'swarm', summary: '同工作区分工、看板、并发限流与局部恢复' },
           { label: '浏览器协作与侧栏', slug: 'browser', summary: '共享 Chromium 配置、人工接管与安全限制' },
         ],

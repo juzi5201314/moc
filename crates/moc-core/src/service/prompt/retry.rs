@@ -46,7 +46,7 @@ pub(crate) async fn finish_reask(
         .await
         .map_err(to_rpc)?;
     inner
-        .check_session_policy(session_id, &project_config, epoch.mode)
+        .check_session_policy(&project_config, epoch.mode)
         .map_err(to_rpc)?;
     let grants = runtime.sandbox_grants(&epoch);
     let run_ctx = crate::tools::ask::AskRunContext {
@@ -373,6 +373,9 @@ fn preserve_board(stored: &StoredEntry) -> bool {
     matches!(stored, StoredEntry::Other(entry) if matches!(
         **entry,
         Entry::SwarmCommit { .. }
+            | Entry::Boost { .. }
+            | Entry::Turbo { .. }
+            | Entry::MediaBoundary { .. }
             | Entry::ModelChange { .. }
             | Entry::PermissionChange { .. }
             | Entry::Usage { .. }
@@ -469,6 +472,17 @@ pub(super) async fn trim_failed_tail(
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
     let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent, revision) = {
         let state = record.state.lock().await;
+        if state.turbo_active()
+            || state.boost.as_ref().is_some_and(|cp| {
+                matches!(
+                    cp.summary.phase,
+                    moc_protocol::BoostPhase::Work | moc_protocol::BoostPhase::Improve
+                )
+            })
+        {
+            // 已提交决定之后，主会话没有待重放的工具；由该棒直接接续。
+            return Ok(RetryTrim::Nothing);
+        }
         (
             Arc::clone(&state.entries),
             state.model.clone(),
@@ -718,6 +732,7 @@ mod tests {
             images: Vec::new(),
         };
         let mut tool = moc_protocol::ToolExecution {
+            approval: None,
             tool_call_id: call.id.clone(),
             status: ToolStatus::Cancelled,
             duration_ms: None,

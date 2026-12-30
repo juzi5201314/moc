@@ -25,6 +25,8 @@ pub(crate) struct HostPaths {
     items: Vec<Item>,
     env: BTreeMap<&'static str, OsString>,
     runtime: Option<PathBuf>,
+    #[cfg(windows)]
+    cache_parent: Option<super::Directory>,
     pub(super) aliases: BTreeMap<PathBuf, PathBuf>,
 }
 
@@ -66,16 +68,23 @@ impl Identity {
 }
 
 impl Item {
-    fn access(&self, mode: Mode) -> Option<Access> {
-        match (self.source, mode) {
-            (_, Mode::Full | Mode::Yolo) => None,
-            (Source::Temporary, _) => Some(Access::Write),
-            (Source::Entry, Mode::WorkspaceOnly) => Some(Access::Read),
+    fn access(&self, policy: &SandboxPolicy) -> Option<Access> {
+        match (self.source, policy.mode) {
+            (_, Mode::Full | Mode::Yolo) => return None,
+            (Source::Temporary, _) if policy.turbo => return None,
+            (Source::Temporary, _) => (),
+            (Source::Entry, Mode::WorkspaceOnly) => return Some(Access::Read),
             #[cfg(windows)]
-            (Source::Toolchain, _) => Some(Access::Read),
-            (Source::Entry, _) | (_, Mode::WorkspaceOnly) => None,
-            _ => Some(Access::Write),
+            (Source::Toolchain, _) => return Some(Access::Read),
+            (Source::Entry, _) | (_, Mode::WorkspaceOnly) => return None,
+            _ => (),
         }
+        if policy.read_only
+            && (self.source == Source::Toolchain || policy.overlaps_project(&self.path))
+        {
+            return Some(Access::Read);
+        }
+        Some(Access::Write)
     }
 
     fn active(&self) -> bool {
@@ -124,7 +133,10 @@ impl HostPaths {
                 .into_iter()
                 .all(|source| {
                     self.items.iter().any(|i| {
-                        i.source == source && i.active() && !policy.denied(&i.path, Access::Write)
+                        i.source == source
+                            && i.access(policy) == Some(Access::Write)
+                            && i.active()
+                            && !policy.denied(&i.path, Access::Write)
                     })
                 })
     }
@@ -132,7 +144,7 @@ impl HostPaths {
     pub(super) fn roots<'a>(&'a self, policy: &'a SandboxPolicy) -> impl Iterator<Item = Root<'a>> {
         let shared = self.pnpm_ready(policy);
         self.items.iter().filter_map(move |item| {
-            let access = item.access(policy.mode)?;
+            let access = item.access(policy)?;
             if matches!(
                 item.source,
                 Source::PnpmLock | Source::PnpmStore | Source::PnpmData
@@ -142,7 +154,6 @@ impl HostPaths {
             }
             item.active().then_some(Root {
                 path: &item.path,
-                source: item.source,
                 access,
             })
         })
@@ -150,10 +161,71 @@ impl HostPaths {
 }
 
 impl SandboxPolicy {
+    /// 可写父目录会覆盖只读子目录，反向重叠也不能把项目目录当成宿主缓存。
+    fn overlaps_project(&self, path: &Path) -> bool {
+        let overlaps = |root: &Path| super::is_within(root, path) || super::is_within(path, root);
+        overlaps(&self.workspace)
+            || self
+                .worktree_write
+                .iter()
+                .filter_map(|p| p.parent())
+                .any(overlaps)
+    }
+
+    /// Turbo 的临时空间只属于本次助手或验收，环境变量和挂载表必须采用同一选择。
+    pub(super) fn host_tmp(&self) -> Option<&Path> {
+        self.host.tmp.as_deref().filter(|_| !self.turbo)
+    }
+
+    pub(super) fn shared_tmp(&self) -> Option<&Path> {
+        self.host_tmp().filter(|path| {
+            !self.denied(path, Access::Write) && !(self.read_only && self.overlaps_project(path))
+        })
+    }
+    /// 预览不创建缓存，不把尚未校验身份的候选路径标成已就绪。
+    pub(crate) fn cache_diagnostics(&self) -> String {
+        use moc_i18n::t;
+        if self.mode == Mode::WorkspaceOnly || !self.host.tools {
+            return t!("core.sandbox.cache_private").into_owned();
+        }
+        let (mut ready, mut pending, mut blocked) = (0, 0, 0);
+        let mut pnpm_pending = false;
+        for item in &self.host.items {
+            if item.source != Source::Cache && item.source != Source::PnpmStore {
+                continue;
+            }
+            if self.denied(&item.path, Access::Write) {
+                blocked += 1;
+            } else if item.id.get().is_none() {
+                pending += 1;
+                pnpm_pending |= item.source == Source::PnpmStore;
+            } else if item.active()
+                && (item.source != Source::PnpmStore || self.host.pnpm_ready(self))
+            {
+                ready += 1;
+            } else {
+                blocked += 1;
+            }
+        }
+        let store = if self.host.pnpm_ready(self) {
+            t!("core.sandbox.shared")
+        } else if pnpm_pending {
+            t!("core.sandbox.pending")
+        } else {
+            t!("core.sandbox.private")
+        };
+        t!(
+            "core.sandbox.cache",
+            ready = ready,
+            pending = pending,
+            blocked = blocked,
+            store = store
+        )
+        .into_owned()
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn tool_env(&self, private: &Path, vars: &mut Vec<(OsString, OsString)>) {
-        let strict = self.mode == Mode::WorkspaceOnly;
-        let shared = !strict && self.host.tools;
+        let shared = self.mode != Mode::WorkspaceOnly && self.host.tools;
         let pnpm = self.host.pnpm_ready(self);
         let mut env = if shared {
             self.host.env.clone()
@@ -162,13 +234,19 @@ impl SandboxPolicy {
         };
         env.entry("XDG_CACHE_HOME")
             .or_insert_with(|| private.join("cache").into());
-        if strict {
+        if self.read_only {
+            let target = self
+                .read_only_target
+                .as_ref()
+                .map_or_else(|| private.join("target"), |dir| dir.resolved.clone());
+            env.insert("CARGO_TARGET_DIR", target.into());
+        }
+        if self.mode == Mode::WorkspaceOnly || (self.read_only && !shared) {
             if let Some(rustup) = self.host.env.get("RUSTUP_HOME") {
                 env.insert("RUSTUP_HOME", rustup.clone());
             }
             for (key, leaf) in [
                 ("XDG_DATA_HOME", "data"),
-                ("XDG_STATE_HOME", "state"),
                 ("XDG_CONFIG_HOME", "config"),
                 ("CARGO_HOME", "cargo"),
                 ("PIP_CACHE_DIR", "pip"),
@@ -186,6 +264,33 @@ impl SandboxPolicy {
                 env.insert(key, private.join(leaf).into());
             }
         }
+        #[cfg(windows)]
+        {
+            if shared && let Some(root) = windows::cache(self) {
+                for (key, leaf) in [
+                    ("CARGO_HOME", "cargo"),
+                    ("NUGET_PACKAGES", "nuget/packages"),
+                    ("NUGET_HTTP_CACHE_PATH", "nuget/http"),
+                    ("PNPM_CONFIG_CACHE_DIR", "pnpm"),
+                ] {
+                    env.insert(key, root.join(leaf).into());
+                }
+            }
+            for (key, leaf) in [
+                ("CARGO_HOME", "cargo"),
+                ("NUGET_PACKAGES", "nuget/packages"),
+                ("NUGET_HTTP_CACHE_PATH", "nuget/http"),
+                ("NUGET_SCRATCH", "nuget/tmp"),
+                ("DOTNET_CLI_HOME", "dotnet"),
+                ("NPM_CONFIG_CACHE", "npm"),
+            ] {
+                env.entry(key).or_insert_with(|| private.join(leaf).into());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for key in ["SWIFTPM_MODULECACHE_OVERRIDE", "CLANG_MODULE_CACHE_PATH"] {
+            env.insert(key, private.join("cache/swift-modules").into());
+        }
         if pnpm {
             // 无有效 XDG_RUNTIME_DIR 时强制空值，pnpm 才会使用固定的 /tmp，而不是 TMPDIR。
             env.insert(
@@ -196,7 +301,8 @@ impl SandboxPolicy {
             env.insert("XDG_RUNTIME_DIR", private.join("runtime").into());
             env.insert("PNPM_HOME", private.join("pnpm").into());
             env.insert("PNPM_CONFIG_STORE_DIR", private.join("pnpm/store").into());
-            env.insert("PNPM_CONFIG_CACHE_DIR", private.join("cache/pnpm").into());
+            env.entry("PNPM_CONFIG_CACHE_DIR")
+                .or_insert_with(|| private.join("cache/pnpm").into());
             env.insert("PNPM_CONFIG_STATE_DIR", private.join("pnpm/state").into());
         }
         for (upper, lower) in [
@@ -214,17 +320,10 @@ impl SandboxPolicy {
     pub(super) fn prepare_paths(&self) -> Result<(), crate::tools::ToolError> {
         let _guard = self.begin_launch()?;
         #[cfg(windows)]
-        if self
-            .host
-            .items
-            .iter()
-            .any(|item| item.access(self.mode).is_some() && !item.active())
-        {
-            return Err(crate::tools::ToolError::permission_changed());
-        }
+        windows::prepare(self)?;
         #[cfg(unix)]
         for item in &self.host.items {
-            let Some(access) = item.access(self.mode) else {
+            let Some(access) = item.access(self) else {
                 continue;
             };
             if self.denied(&item.path, access) {
@@ -235,7 +334,8 @@ impl SandboxPolicy {
                 Source::PnpmLock | Source::PnpmStore | Source::PnpmData
             ) && self.host.items.iter().any(|i| {
                 matches!(i.source, Source::PnpmLock | Source::PnpmStore)
-                    && self.denied(&i.path, Access::Write)
+                    && (i.access(self) != Some(Access::Write)
+                        || self.denied(&i.path, Access::Write))
             }) {
                 continue;
             }

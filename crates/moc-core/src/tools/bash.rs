@@ -29,9 +29,10 @@ pub(crate) use guard::{
     evaluate_with_protected_caches as guard_command_with_protected_caches,
 };
 mod process;
+pub(crate) mod rerun;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use process::attach_pty;
 pub(crate) mod urlfs;
 
@@ -45,7 +46,56 @@ enum BashLifecycle {
 }
 
 mod directory;
-pub(crate) use directory::requested_directory;
+pub(crate) use directory::{has_directory_request, requested_directories};
+
+/// 在插件改写和危险命令确认之前检查声明，改写后及重放时再按相同规则检查。
+pub(crate) fn validate_scope(ctx: &ToolCtx, args: &Value) -> Result<(), ToolError> {
+    if ctx.turbo.is_some()
+        && (args.get("sandbox_permissions").is_some()
+            || args.get("additional_directory").is_some()
+            || args.get("additional_directories").is_some()
+            || args["async"] == true
+            || args["lifecycle"] == "persistent")
+    {
+        return Err(ToolError::new(
+            "E_MODE",
+            "Turbo requires a foreground command within the assigned workspace",
+        ));
+    }
+    if ctx.read_only_sandbox()
+        && (args.get("sandbox_permissions").is_some()
+            || args
+                .get("additional_directory")
+                .is_some_and(|dir| dir["access"] != "read")
+            || args
+                .get("additional_directories")
+                .and_then(Value::as_array)
+                .is_some_and(|dirs| dirs.iter().any(|dir| dir["access"] != "read")))
+    {
+        return Err(ToolError::new(
+            "E_DENIED",
+            "Read-only agents cannot request a wider sandbox or writable directories. Report the command, path and reason to the parent agent.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn restrict_definition(def: &mut ToolDef) {
+    let Some(properties) = def.parameters["properties"].as_object_mut() else {
+        return;
+    };
+    properties.remove("sandbox_permissions");
+    if let Some(dir) = properties.get_mut("additional_directory") {
+        dir["properties"]["access"]["enum"] = serde_json::json!(["read"]);
+    }
+    if let Some(dirs) = properties.get_mut("additional_directories") {
+        dirs["description"] = Value::from(
+            "Request read access to existing directories relative to cwd, with justification.",
+        );
+        dirs["items"]["properties"]["access"]["enum"] = serde_json::json!(["read"]);
+    }
+}
+
 /// `description` 参数的模型可见说明。
 const DESCRIPTION_PARAM: &str =
     "Concise 5-10 word active-voice summary shown in the UI (e.g. \"Show working tree status\").";
@@ -70,6 +120,7 @@ struct BashArgs {
     /// 模型申请更宽的执行模式；必须与 `justification` 同时出现。
     sandbox_permissions: Option<moc_protocol::SessionPermission>,
     additional_directory: Option<directory::Request>,
+    additional_directories: Option<Vec<directory::Request>>,
     justification: Option<String>,
     /// 只在 service/prompt/tools.rs 的 prefer_builtin 策略检查里通过 JSON 读取。
     #[serde(default)]
@@ -213,6 +264,12 @@ impl Tool for BashTool {
     }
     fn def(&self) -> ToolDef {
         let description = description_for(crate::shell::detect());
+        let directory = serde_json::json!({
+            "type":"object", "additionalProperties":false,
+            "description":"Request an existing directory relative to cwd with justification, before execution or after a failure. No automatic prompt is not a refusal; no repeat failure is needed.",
+            "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
+            "required":["path","access"],
+        });
         ToolDef::new(
             "bash",
             schema(
@@ -226,16 +283,15 @@ impl Tool for BashTool {
                     "pty":{"type":"boolean"},
                     "stdin":{"type":"string"},
                     "async":{"type":"boolean"},
-                    "additional_directory":{
-                        "type":"object", "additionalProperties":false,
-                        "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
-                        "required":["path","access"],
-                        "description":"Request one existing directory relative to cwd. Write includes read. Requires justification; cannot combine with sandbox_permissions."
+                    "additional_directory":directory,
+                    "additional_directories":{
+                        "type":"array", "items":directory, "minItems":1, "maxItems":directory::MAX,
+                        "description":"Request existing directories together, relative to cwd. Write includes read. Use either directory field with justification, never with sandbox_permissions."
                     },
                     "sandbox_permissions":{
                         "type":"string",
                         "enum":["workspace","full"],
-                        "description":"Request a wider sandbox mode after a denial. Must be paired with justification and is only honored with user approval."
+                        "description":"Request a wider mode with justification only if directory grants cannot suffice and policy permits. Requires approval."
                     },
                     "justification":{
                         "type":"string",
@@ -255,16 +311,16 @@ impl Tool for BashTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
+            validate_scope(ctx, &args)?;
             let invocation = ctx.jobs.invocation(ctx, &args);
             let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
-            if let Some(req) = &args.additional_directory {
-                let grant = req.resolve(&args, &ctx.cwd)?;
-                if ctx
-                    .sandbox_policy()
-                    .path_decision(&grant.directory.resolved, grant.access, true)
-                    != crate::sandbox::Decision::Allow
-                {
+            if args.additional_directory.is_some() || args.additional_directories.is_some() {
+                let policy = ctx.sandbox_policy();
+                if directory::resolve(&args, &ctx.cwd)?.iter().any(|grant| {
+                    policy.path_decision(&grant.directory.resolved, grant.access, true)
+                        != crate::sandbox::Decision::Allow
+                }) {
                     return Err(ToolError::permission_changed());
                 }
             } else {
@@ -277,8 +333,18 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
+            let _turbo_slot = if let Some(boundary) = &ctx.turbo {
+                if !cwd.starts_with(&boundary.root) {
+                    return Err(ToolError::new("E_BASH_CWD", "Outside the Turbo workspace"));
+                }
+                Some(boundary.acquire(ctx).await?)
+            } else {
+                None
+            };
             let shell = ctx.command_shell()?;
-            let job_available = ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
+            let job_available = !ctx.boost_foreground()
+                && ctx.config.tools.job.enabled
+                && ctx.catalog.scope_permits("job");
             if args.asynchronous && !job_available {
                 let message = if ctx.config.tools.job.enabled {
                     "job is unavailable in this role; cannot create a background task"
@@ -318,7 +384,17 @@ impl Tool for BashTool {
             };
             let limits = ctx.config.tools.bash.limits.resolve();
             let live_config = ctx.live_config();
-            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config);
+            let wt_env = if let Some(boundary) = &ctx.turbo {
+                if let Some(cache) = &boundary.cache {
+                    args.env.get_or_insert_with(BTreeMap::new).insert(
+                        "CARGO_TARGET_DIR".into(),
+                        cache.to_string_lossy().into_owned(),
+                    );
+                }
+                Vec::new()
+            } else {
+                crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config)
+            };
             if !wt_env.is_empty() {
                 let env_map = args.env.get_or_insert_with(BTreeMap::new);
                 for (key, value) in wt_env {
@@ -329,6 +405,7 @@ impl Tool for BashTool {
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
             policy.cancel = Some(ctx.cancel.clone());
             args.proxy = ctx.core.config().network.bash.clone();
+            let snapshot = rerun::before_launch(ctx, &args, &cwd, &shell, &policy)?;
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
@@ -352,13 +429,12 @@ impl Tool for BashTool {
                     if ctx.goal_round.is_some() && log.output_elided() {
                         ctx.guard.goal_evidence.lock().interrupt();
                     }
-                    let mut outcome = exit_outcome(
+                    let mut outcome = rerun::foreground_exit(
+                        ctx,
+                        snapshot,
                         output_path,
                         result?,
                         timeout.map_or(0, |value| value.as_secs()),
-                        ctx.permission,
-                        ctx.config.sandbox.on_denied,
-                        ctx.config.sandbox.allow_unsandboxed,
                     );
                     if foreground.slots_full
                         && let ToolOutput::File { suffix, .. } = &mut outcome.content
@@ -489,6 +565,7 @@ pub(crate) async fn run_manual(
         asynchronous: false,
         sandbox_permissions: None,
         additional_directory: None,
+        additional_directories: None,
         justification: None,
         force_bash: false,
     };
@@ -504,6 +581,7 @@ pub(crate) async fn run_manual(
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         )),
         _ = cancel.cancelled() => {
             process.group.terminate_graceful()?;
@@ -527,30 +605,17 @@ fn exit_outcome(
     permission: moc_protocol::SessionPermission,
     on_denied: crate::config::OnDenied,
     allow_unsandboxed: bool,
+    read_only: bool,
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    // 日志里的权限字样可能来自先前的警告；信号终止、取消和超时不是越界证据。
-    if result.denial.is_some()
-        && !permission.is_unsandboxed()
-        && !result.timed_out
-        && !result.killed
-        && code.is_some_and(|code| code != 0 && code != 137)
-    {
-        suffix.push_str(&format!(
-            "\n\n[sandbox: possible access denial under {} mode]",
-            permission.as_str()
-        ));
-        if allow_unsandboxed && on_denied == crate::config::OnDenied::Ask {
-            suffix.push_str(
-                "\n[sandbox: verify the denied resource. For a specific directory request additional_directory with justification. Use sandbox_permissions only if a wider mode is necessary. Never retry automatically.]",
-            );
-        } else {
-            suffix.push_str(
-                "\n[sandbox: escalation disabled by policy; adjust sandbox settings or use a permitted path]",
-            );
-        }
-    }
+    result.append_sandbox(
+        &mut suffix,
+        permission,
+        on_denied,
+        allow_unsandboxed,
+        read_only,
+    );
     result.append_diagnostics(&mut suffix);
     let mut outcome = ToolOutcome::success(ToolOutput::File {
         path: output_path,
@@ -736,6 +801,7 @@ mod tests {
             asynchronous: false,
             sandbox_permissions: Some(moc_protocol::SessionPermission::Full),
             additional_directory: None,
+            additional_directories: None,
             justification: Some("cargo needs the network and host toolchain".into()),
             force_bash: false,
         };
@@ -781,6 +847,7 @@ mod tests {
                 timed_out,
                 "permission denied",
                 true,
+                true,
             );
             let outcome = exit_outcome(
                 "out.log".into(),
@@ -789,6 +856,7 @@ mod tests {
                 moc_protocol::SessionPermission::Workspace,
                 crate::config::OnDenied::Ask,
                 true,
+                false,
             );
             let ToolOutput::File { suffix, .. } = outcome.content else {
                 unreachable!()
@@ -810,6 +878,7 @@ mod tests {
             std::process::ExitStatus::from_raw(libc::SIGTERM),
             false,
             "",
+            true,
             false,
         );
         killed.killed = true;
@@ -820,14 +889,20 @@ mod tests {
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         );
         assert_eq!(outcome.status, Some(moc_protocol::ToolStatus::Cancelled));
         assert!(outcome.is_error);
         assert_eq!(outcome.error_code.as_deref(), Some("E_KILLED"));
 
         // 普通非零退出保持 is_error=true + E_BASH_EXIT，确保 PTC 异常控制流不断。
-        let nonzero =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(7 << 8), false, "", false);
+        let nonzero = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(7 << 8),
+            false,
+            "",
+            true,
+            false,
+        );
         let outcome = exit_outcome(
             path,
             nonzero,
@@ -835,6 +910,7 @@ mod tests {
             moc_protocol::SessionPermission::Full,
             crate::config::OnDenied::Ask,
             true,
+            false,
         );
         assert_eq!(outcome.status, None);
         assert!(outcome.is_error);

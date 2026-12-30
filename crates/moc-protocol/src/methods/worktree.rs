@@ -1,4 +1,4 @@
-//! 受管 Git Worktree 协议契约：列举、准备恢复、回收、重建、删除与安全 GC。
+//! 受管 Git 工作树的会话状态与管理请求。
 
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +14,13 @@ pub enum SessionWorktreeStatus {
     /// 工作树已就绪且可正常执行命令与编辑。
     #[default]
     Active,
-    /// 正在创建工作树、复原依赖或执行初始化命令。
+    /// 正在创建工作树、准备依赖或执行初始化命令。
     Preparing,
-    /// 工作树已拉出但依赖复原或 setup 失败，等待用户选择忽略继续、重试或回滚删树。
+    /// 工作树已创建，准备失败。用户可重试、忽略错误或回滚。
     PrepareFailed,
-    /// 工作树已回收释放磁盘空间，会话保留为只读历史（可一键重建或切回主仓库继续）。
+    /// 会话已与工作树解除关联，历史只读。可重建工作树或切回主仓库。
     Cleaned,
-    /// 已从回收态切换回主仓库目录继续。
+    /// 会话已切回主仓库。
     DetachedMain,
 }
 
@@ -29,7 +29,7 @@ pub enum SessionWorktreeStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionWorktreeMeta {
-    /// 受管 worktree 唯一标识（如 `wt_7f3a9c`）。
+    /// 受管工作树标识（如 `wt_7f3a9c`）。
     pub id: String,
     /// 主仓库工作树根路径（用于侧栏归组、配置继承与回退主目录）。
     pub repo_root: String,
@@ -111,17 +111,17 @@ pub struct WorktreeEntry {
     pub branch: String,
     /// 磁盘工作树目录是否仍存在。
     pub exists: bool,
-    /// 是否为孤儿工作树（没有任何活跃或历史会话引用）。
+    /// 是否没有关联会话。
     pub orphan: bool,
-    /// 是否存在会话正持有写租约或运行任务。
+    /// 是否有会话或其他进程占用工作树。
     pub locked: bool,
-    /// 工作树脏文件计数。
+    /// 按 Git 状态统计的文件改动数。
     pub status: GitWorktreeStatus,
     /// 相对基线分支领先的提交数。
     pub ahead: u32,
     /// 相对基线分支落后的提交数。
     pub behind: u32,
-    /// 相对创建时已有新提交，且有合并证据（不把刚创建的空分支算作已合并）。
+    /// 创建后有新提交，且已确认合入基线。
     pub merged: bool,
     #[serde(default)]
     pub kept: bool,
@@ -132,7 +132,7 @@ pub struct WorktreeEntry {
     pub auto_gc: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_error: Option<String>,
-    /// 是否满足零风险清理条件（已合并或零提交、工作区干净且无锁）。
+    /// 工作树干净、空闲、未标记保留，且已合并或没有领先基线的提交。此项不检查宽限期。
     pub auto_clean_eligible: bool,
     /// 估算磁盘占用字节数（排除外部 symlink 目标）。
     pub disk_bytes: u64,
@@ -142,7 +142,7 @@ pub struct WorktreeEntry {
     pub sessions: Vec<WorktreeSessionRef>,
 }
 
-/// 受管工作树软配额与风险汇总（驱动 UI 轻量提醒徽标）。
+/// 工作树数量、磁盘占用和可回收空间。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -212,14 +212,89 @@ impl Method for WorkspaceWorktreeList {
 
 impl ClientRequest for WorkspaceWorktreeList {}
 
+// ---------- workspace/worktree_open ----------
+
+/// 将空闲会话切到从指定分支创建的独立工作树，源目录保持原样。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkspaceWorktreeOpen;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceWorktreeOpenParams {
+    pub session_id: String,
+    pub base_branch: String,
+    #[serde(default)]
+    pub remote: bool,
+    /// 新分支名，留空时自动命名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<WorktreeOpenConfirmation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeOpenConfirmation {
+    /// 来自最近一次预览；基线或本会话的文件清单变化后须重新确认。
+    pub revision: String,
+    /// 选中文件的 `copy_id`，空列表表示只切换工作树。
+    pub copy_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeOpenFile {
+    pub path: String,
+    /// 本会话的工具记录包含此路径，不表示文件中的所有改动都来自本会话。
+    pub recorded: bool,
+    /// 绑定路径和文件状态。与基线冲突或不支持复制时不提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WorkspaceWorktreeOpenResult {
+    NeedsConfirmation {
+        revision: String,
+        files: Vec<WorktreeOpenFile>,
+    },
+    Opened {
+        session: Box<SessionInfo>,
+    },
+}
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    WorkspaceWorktreeOpenResult,
+    tag = "outcome",
+    deny_unknown = false,
+    variants = [
+        "needs_confirmation" => NeedsConfirmation { revision: req, files: req },
+        "opened" => Opened { session: req },
+    ]
+);
+
+impl Method for WorkspaceWorktreeOpen {
+    const NAME: &'static str = "workspace/worktree_open";
+    type Params = WorkspaceWorktreeOpenParams;
+    type Result = WorkspaceWorktreeOpenResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for WorkspaceWorktreeOpen {}
+
 // ---------- workspace/worktree_prepare_action ----------
 
-/// 依赖复原或 setup 失败后的用户处置决策。
+/// 工作树准备失败后的处理方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreePrepareDecision {
-    /// 重新执行依赖复原与 setup 命令。
+    /// 重新准备依赖并执行 `setup` 命令。
     Retry,
     /// 忽略失败并将工作树标记为 Active，继续对话。
     IgnoreAndContinue,
@@ -227,7 +302,7 @@ pub enum WorktreePrepareDecision {
     RollbackDelete,
 }
 
-/// 结算 `PrepareFailed` 态工作树会话。
+/// 处理工作树准备失败的会话。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkspaceWorktreePrepareAction;
 
@@ -379,7 +454,7 @@ impl ClientRequest for WorkspaceWorktreeRemove {}
 
 // ---------- workspace/worktree_gc ----------
 
-/// 执行一次零风险工作树垃圾回收（仅清理已合并/零提交 + 干净 + 无锁的受管工作树）。
+/// 预览或清理符合回收条件的工作树。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkspaceWorktreeGc;
 
@@ -394,7 +469,7 @@ pub struct WorkspaceWorktreeGcParams {
     /// 为 `true` 时仅预览可回收列表与预计释放字节数，不修改磁盘。
     #[serde(default)]
     pub dry_run: bool,
-    /// 为 `true` 时忽略自动回收宽限期，立即清理所有已合并/零提交且干净无锁的受管工作树。
+    /// 为 `true` 时也包括未过宽限期的空工作树，其他回收条件不变。
     #[serde(default)]
     pub include_unexpired_clean: bool,
 }

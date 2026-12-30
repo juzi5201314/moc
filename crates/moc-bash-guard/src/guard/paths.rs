@@ -264,6 +264,15 @@ impl NormalizedPath {
         is_critical_normalized(self)
     }
 
+    pub(super) fn system_or_home(&self) -> bool {
+        self.segments.is_empty()
+            || self.is_cygdrive_root()
+            || crate::home_dir()
+                .and_then(|h| normalize_absolute_path(&h))
+                .is_some_and(|home| {
+                    self.is_same_or_descendant(&home) && !self.is_strict_descendant(&home)
+                })
+    }
     /// 是否已越界到根之上或位于根目录本身。
     pub fn is_root_or_escaped(&self) -> bool {
         self.escaped_root || self.segments.is_empty()

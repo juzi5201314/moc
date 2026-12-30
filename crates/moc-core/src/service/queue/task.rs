@@ -32,6 +32,18 @@ pub(crate) async fn append_input(
     source: UserInput,
     mode: Option<PromptMode>,
 ) -> Result<Entry, RpcError> {
+    append_task(inner, record, op, message, source, mode, None).await
+}
+
+pub(crate) async fn append_task(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    op: &OperationContext,
+    message: moc_llm::Message,
+    source: UserInput,
+    mode: Option<PromptMode>,
+    managed: Option<(String, crate::session::entries::TurnCommit)>,
+) -> Result<Entry, RpcError> {
     let sid = &op.session_id;
     let mut gate = record.lease_gate.lock().await;
     let reserved = gate
@@ -52,6 +64,17 @@ pub(crate) async fn append_input(
         inner
             .sessions
             .append_queued_input(sid, message, source, id)
+            .await
+    } else if let Some((id, turn)) = managed {
+        use crate::session::entries::EntryPayload;
+        inner
+            .sessions
+            .append_reserved(
+                sid,
+                EntryPayload::UserInput { message, source },
+                Some(id),
+                Some(turn),
+            )
             .await
     } else {
         inner.sessions.append_user_input(sid, message, source).await
@@ -157,6 +180,9 @@ pub(crate) async fn retry(
     record: &SessionRecord,
     op: &OperationContext,
 ) -> Result<Option<PromptMode>, RpcError> {
+    let turbo_tail = crate::turbo::inbox::retry_tail(record)
+        .await
+        .map_err(to_rpc)?;
     let mut gate = record.lease_gate.lock().await;
     if gate.fault {
         return Err(super::storage_error());
@@ -196,7 +222,14 @@ pub(crate) async fn retry(
             matches!(stored, StoredEntry::Message {entry, parent_id, user_input: Some(_), ..}
                 if entry.id == task.entry_id && parent_id.as_deref().unwrap_or_default() == task.parent_id)
         });
-        let matched = anchored && entry.id == task.last_steer.as_deref().unwrap_or(&task.entry_id);
+        let matched = anchored
+            && match &turbo_tail {
+                Some((root, tail)) => task.entry_id == *root && entry.id == *tail,
+                None => entry.id == task.last_steer.as_deref().unwrap_or(&task.entry_id),
+            };
+        if turbo_tail.is_some() && !matched {
+            return Err(super::storage_error());
+        }
         let phase = !task.awaiting_execution
             || state.review.as_ref().is_some_and(|r| {
                 (r.operation == task.operation_id
@@ -214,6 +247,9 @@ pub(crate) async fn retry(
         task.clone()
     };
     task.operation_id.clone_from(&op.operation_id);
+    if let Some((root, tail)) = turbo_tail {
+        task.last_steer = (root != tail).then_some(tail);
+    }
     let mut next = gate.disk.clone();
     next.waiting = Some(task.clone());
     next.paused = None;

@@ -4,6 +4,7 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
@@ -237,7 +238,7 @@ export function SessionSyncBadge({
             )}
           >
             <Loader2Icon className="size-3 animate-spin" />
-            {t("hd.disconnected")}
+            <span className="@max-lg/session:sr-only">{t("hd.disconnected")}</span>
           </span>
         </TooltipTrigger>
         <TooltipContent>{t("hd.disconnected_tip")}</TooltipContent>
@@ -255,7 +256,7 @@ export function SessionSyncBadge({
             )}
           >
             <Loader2Icon className="size-3 animate-spin" />
-            {t("hd.syncing")}
+            <span className="@max-lg/session:sr-only">{t("hd.syncing")}</span>
           </span>
         </TooltipTrigger>
         <TooltipContent>{t("hd.syncing_tip")}</TooltipContent>
@@ -645,18 +646,21 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
     <header className="@container/session flex h-12 shrink-0 items-center gap-2 px-4">
       <SidebarReveal />
 
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1 @lg/session:gap-2.5">
         {parentId && (
-          <div className="flex shrink-0 items-center gap-1 text-sm">
+          <div className="flex min-w-0 max-w-1/3 shrink-0 items-center gap-1 text-sm">
             <button
               type="button"
               onClick={() => void openSession(parentId).catch(() => undefined)}
-              className="max-w-[160px] truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              className="flex h-7 min-w-0 max-w-[160px] items-center justify-center rounded-md px-1 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground @max-lg/session:w-7"
               title={parentTitle || t("ag.back_parent")}
             >
-              {parentTitle || t("ag.back_parent")}
+              <ChevronLeftIcon className="size-4 @lg/session:hidden" />
+              <span className="truncate @max-lg/session:sr-only">
+                {parentTitle || t("ag.back_parent")}
+              </span>
             </button>
-            <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
+            <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary @max-lg/session:hidden" />
           </div>
         )}
         {editing !== null ? (
@@ -676,7 +680,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
               requestAnimationFrame(() => titleButton.current?.focus());
             }}
             onBlur={commitTitle}
-            className="h-7 w-[min(360px,50%)] rounded-md bg-accent px-2 text-sm font-medium outline-none"
+            className="h-7 w-[min(360px,50%)] min-w-0 rounded-md bg-accent px-2 text-sm font-medium outline-none"
           />
         ) : (
           <button
@@ -693,8 +697,8 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         {/* 目录与分支各自封顶宽度且不让位：空间不足时先截断标题，免得两枚 chip 被挤成「m…」。 */}
         <div
           className={cn(
-            "hidden shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
-            meta.swarm ? "md:@min-[34rem]/session:flex" : "md:flex",
+            "hidden max-w-1/2 min-w-0 shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
+            meta.swarm ? "md:@min-[34rem]/session:flex" : "md:@lg/session:flex",
           )}
         >
           <span className="flex min-w-0 items-center gap-1" title={meta.info.cwd}>
@@ -737,11 +741,14 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </HeaderTooltip>
           )}
           <GitBranchPicker
+            key={`${sessionId}:${meta.info.cwd}`}
+            sessionId={isDraft || parentId ? undefined : sessionId}
             cwd={meta.info.cwd}
             variant="header"
             disabled={
               meta.running ||
               meta.readOnly ||
+              meta.info.worktree?.status === "preparing" ||
               meta.info.worktree?.status === "cleaned" ||
               meta.info.worktree?.status === "prepare_failed"
             }
@@ -760,11 +767,13 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         {meta.readOnly && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="flex shrink-0 items-center gap-1 rounded-md bg-warn/12 px-1.5 py-0.5 text-2xs font-medium text-warn">
-                <LockIcon className="size-3" />
-                {meta.holder
-                  ? t("hd.readonly_by", { frontend: meta.holder.frontend })
-                  : t("hd.readonly")}
+              <span className="flex min-w-0 shrink-0 items-center gap-1 rounded-md bg-warn/12 px-1.5 py-1 text-2xs font-medium text-warn @lg/session:max-w-1/3 @lg/session:py-0.5">
+                <LockIcon className="size-3 shrink-0" />
+                <span className="truncate @max-lg/session:sr-only">
+                  {meta.holder
+                    ? t("hd.readonly_by", { frontend: meta.holder.frontend })
+                    : t("hd.readonly")}
+                </span>
               </span>
             </TooltipTrigger>
             <TooltipContent>
@@ -784,7 +793,8 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 text-xs"
+            className="h-7 text-xs @max-[26em]/session:w-7 @max-[26em]/session:px-0"
+            title={t("cb.acquire")}
             onClick={() =>
               reacquire(sessionId).catch((error) =>
                 toast.error(t("cb.acquire_failed", { error: errorText(error) })),
@@ -792,7 +802,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             }
           >
             <UnlockIcon className="size-3.5" />
-            {t("cb.acquire")}
+            <span className="@max-[26em]/session:sr-only">{t("cb.acquire")}</span>
           </Button>
         )}
         {!isDraft && (

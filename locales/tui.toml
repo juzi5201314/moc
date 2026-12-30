@@ -180,7 +180,9 @@ keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）�
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
+role_follow = { zh = "跟随 %{role}", en = "Follow %{role}" }
 role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
+role_approval_none = { zh = "不使用审批模型", en = "No approval model" }
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
 role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
@@ -455,6 +457,21 @@ goal_note_fmt = { zh = "Goal: %{objective}\nStatus: %{phase}%{blocked}Rounds: %{
 goal_cmds = { zh = "\nCommands: /goal edit <objective> | /goal pause | /goal resume | /goal clear", en = "\nCommands: /goal edit <objective> | /goal pause | /goal resume | /goal clear" }
 goal_failed_fmt = { zh = "目标操作失败：%{err}", en = "Goal operation failed: %{err}" }
 ask_usage = { zh = "用法：/ask <question>", en = "Usage: /ask <question>" }
+boost_usage = { zh = "用法：/boost <任务>。每轮两名工作者分别计费，默认不限轮数。", en = "Usage: /boost <task>. Two billable workers per round, unlimited by default." }
+boost_paused = { zh = "%{label} 已挂起，输入 /boost 继续或放弃。", en = "%{label} suspended. Use /boost to resume or abandon." }
+boost_resume = { zh = "继续", en = "Resume" }
+boost_abandon = { zh = "放弃本次 Boost", en = "Abandon Boost" }
+boost_confirm = { zh = "确定要放弃本次 Boost？已完成的修改将保留，后续队列保持暂停。", en = "Abandon this Boost? Changes will remain and the queue will stay paused." }
+boost_cancel = { zh = "取消", en = "Cancel" }
+turbo_usage = { zh = "用法：/turbo <任务>。单独输入 /turbo 比较候选。", en = "Usage: /turbo <task>. Use /turbo alone to compare candidates." }
+turbo_empty = { zh = "当前会话还没有 Turbo 任务。", en = "No Turbo task in this session." }
+turbo_pick = { zh = "选用 %{id}", en = "Choose %{id}" }
+turbo_stop = { zh = "终止本次 Turbo", en = "End this Turbo task" }
+turbo_back = { zh = "返回对比", en = "Back to comparison" }
+turbo_refresh = { zh = "刷新进度", en = "Refresh progress" }
+turbo_close = { zh = "关闭", en = "Close" }
+turbo_metrics = { zh = "总计 %{total}s · 等待 %{wait}s · 验收 %{check}s · %{tokens} tokens", en = "%{total}s elapsed · %{wait}s waiting · %{check}s verifying · %{tokens} tokens" }
+turbo_attempt = { zh = "第 %{n} 次 · %{files} 文件 · %{tests} 项检查", en = "Attempt %{n} · %{files} files · %{tests} checks" }
 retry_busy = { zh = "任务运行中，暂时无法重试。", en = "Cannot retry while a task is running." }
 autonomy_usage = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
 autonomy_failed_fmt = { zh = "切换自主级别失败：%{err}", en = "Failed to switch autonomy: %{err}" }
@@ -793,8 +810,12 @@ permission.usage = { zh = "[<mode>|clear]", en = "[<mode>|clear]" }
 permission.desc = { zh = "切换权限模式，或清空当前会话的沙盒授权", en = "Switch permission mode, or clear this session's sandbox grants" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答模式处理", en = "Handle this message as a read-only Q&A" }
+boost.usage = { zh = "<任务>", en = "<task>" }
+boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
+turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
+turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
 retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the current context" }
-compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
+compact_skills.desc = { zh = "为新增或变更的技能生成摘要，或清理缓存", en = "Summarize new or changed skills, or clean the cache" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "手动压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Manually compact context, optionally using a specific model and thinking level" }
 shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
@@ -1056,7 +1077,7 @@ review_focus = { zh = "审查重点", en = "Focus" }
 review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
 review_start = { zh = "开始审查", en = "Start review" }
 review_cancel = { zh = "停止审查", en = "Stop review" }
-review_access = { zh = "审查与仲裁使用 Full（非 YOLO），可联网，运行 Bash 及已启用的 Fetch、MCP，可读写本机或远程数据。", en = "Review and arbitration use Full (not YOLO), networking, Bash and enabled Fetch and MCP tools. Local and remote data can be read or modified." }
+review_access = { zh = "审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
 review_input = { zh = "需要补充信息", en = "Needs input" }
 review_next = { zh = "请在计划审查页按 Enter 补充材料，按 n 重新审查（另计用量），或按 r 返回计划修订或确认风险执行。", en = "In Review, press Enter to supply evidence, n for a separately billed review, or r to revise or accept risk and run." }
 review_continue = { zh = "补充并继续", en = "Supply and continue" }
@@ -1499,7 +1520,6 @@ perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No 
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
 perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
 perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
-perm_landlock = { zh = "工作区写权限，共用宿主网络与 HOME，无挂载隔离", en = "Workspace write scope, host network and HOME, no mount isolation" }
 perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
 perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 
@@ -1546,47 +1566,47 @@ log_note = { zh = "Log scale", en = "Log scale" }
 scaled_per_panel = { zh = "Scaled per panel", en = "Scaled per panel" }
 
 [tui.worktree]
-title_repo = { zh = "工作树（当前仓库）", en = "Worktrees (Current repo)" }
-title_all = { zh = "工作树（全部仓库）", en = "Worktrees (All repos)" }
-loading = { zh = "正在扫描受管工作树…", en = "Loading managed worktrees…" }
-empty = { zh = "当前没有受管工作树。可使用 /new --worktree [base] 创建。", en = "No managed worktrees. Create one with /new --worktree [base]." }
-cow_supported = { zh = "CoW Reflink 可用", en = "CoW Reflink" }
-cow_fallback = { zh = "无 CoW（离线硬链接降级）", en = "No CoW (offline fallback)" }
-summary_fmt = { zh = "共 %{count} 个工作树 · 占用 %{size} · %{cow}", en = "%{count} worktree(s) · %{size} · %{cow}" }
-warn_count_fmt = { zh = "⚠ 活跃工作树已达 %{n} 个（上限提醒 %{limit}）", en = "⚠ %{n} active worktrees (warn threshold %{limit})" }
+title_repo = { zh = "Worktrees (Current repo)", en = "Worktrees (Current repo)" }
+title_all = { zh = "Worktrees (All repos)", en = "Worktrees (All repos)" }
+loading = { zh = "正在加载工作树…", en = "Loading worktrees…" }
+empty = { zh = "暂无受管工作树。用 /new --worktree [base] 创建。", en = "No managed worktrees. Create one with /new --worktree [base]." }
+cow_supported = { zh = "CoW supported", en = "CoW supported" }
+cow_fallback = { zh = "CoW unavailable", en = "CoW unavailable" }
+summary_fmt = { zh = "%{count} 个工作树 · 约 %{size} · %{cow}", en = "Worktrees: %{count} · ~%{size} · %{cow}" }
+warn_count_fmt = { zh = "⚠ 当前仓库有 %{n} 个工作树，超过提醒阈值 %{limit}", en = "⚠ %{n} worktrees in this repo, above the threshold of %{limit}" }
 warn_disk_fmt = { zh = "⚠ 总占用 %{size} 超过提醒阈值", en = "⚠ Disk usage %{size} exceeds threshold" }
-warn_orphans_fmt = { zh = "⚠ 发现 %{n} 个孤儿工作树", en = "⚠ %{n} orphan worktree(s)" }
-prepare_failed_banner_fmt = { zh = "当前工作树准备失败：%{err}（[r] 重试 / [i] 忽略继续 / [x] 回滚删除）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] rollback)" }
-cleaned_banner = { zh = "当前工作树已清理（历史只读）：[r] 重建工作树 / [m] 切回主仓库", en = "Worktree cleaned (read-only history): [r] recreate / [m] switch to main" }
-confirm_remove_fmt = { zh = "确认强制移除工作树 %{branch}？[d] 仅删目录 / [D] 连同删未合并分支 / [esc] 取消", en = "Force remove worktree %{branch}? [d] remove dir / [D] also delete branch (-D) / [esc] cancel" }
-blocked_prepare_failed = { zh = "当前工作树准备失败，无法发送消息；输入 /worktree 重试、忽略或回滚。", en = "Worktree preparation failed; run /worktree to retry, ignore, or rollback." }
-blocked_cleaned = { zh = "当前工作树已清理（只读）；输入 /worktree 重建工作树或切回主仓库。", en = "Worktree was cleaned (read-only); run /worktree to recreate or switch to main repo." }
-blocked_preparing = { zh = "工作树仍在准备中，请稍候完成。", en = "Worktree is still preparing; please wait." }
+warn_orphans_fmt = { zh = "⚠ 有 %{n} 个工作树未关联会话", en = "⚠ Worktrees with no linked sessions: %{n}" }
+prepare_failed_banner_fmt = { zh = "工作树准备失败：%{err}（[r] 重试 / [i] 忽略 / [x] 删除会话和工作树）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] delete session and worktree)" }
+cleaned_banner = { zh = "会话历史只读：[r] 重建工作树 / [m] 切回主仓库", en = "Read-only session: [r] recreate worktree / [m] switch to main repo" }
+confirm_remove_fmt = { zh = "强制移除 %{branch} 会丢弃未提交的改动。[d] 仅删目录 / [D] 同时删除分支 / [esc] 取消", en = "Force removal of %{branch} discards uncommitted changes. [d] remove directory / [D] also delete branch / [esc] cancel" }
+blocked_prepare_failed = { zh = "工作树准备失败。输入 /worktree 重试、忽略错误或回滚。", en = "Worktree preparation failed. Use /worktree to retry, ignore the error, or roll back." }
+blocked_cleaned = { zh = "当前会话只读。输入 /worktree 重建工作树或切回主仓库。", en = "This session is read-only. Use /worktree to recreate the worktree or switch to the main repo." }
+blocked_preparing = { zh = "正在准备工作树，请稍候。", en = "Preparing the worktree. Please wait." }
 status_preparing_fmt = { zh = "正在准备工作树（%{stage}）：%{msg}", en = "Preparing worktree (%{stage}): %{msg}" }
 cleaned_notice = { zh = "工作树已清理，会话历史已保留。", en = "Worktree cleaned; session history preserved." }
-recreated_notice = { zh = "工作树已重建并就绪。", en = "Worktree recreated and ready." }
-switched_main_notice = { zh = "已切换到主仓库继续对话。", en = "Switched session to main repository." }
+recreated_notice = { zh = "工作树已就绪。", en = "Worktree ready." }
+switched_main_notice = { zh = "已切回主仓库。", en = "Switched to the main repo." }
 removed_notice = { zh = "已移除工作树。", en = "Worktree removed." }
-gc_done_fmt = { zh = "已安全回收 %{cleaned} 个工作树，释放 %{freed}。", en = "Cleaned %{cleaned} worktree(s), freed %{freed}." }
-gc_none = { zh = "没有可安全自动回收的工作树。", en = "No eligible worktrees to clean." }
-no_linked_session = { zh = "该孤儿工作树没有关联会话。", en = "Orphan worktree has no linked session." }
+gc_done_fmt = { zh = "已清理 %{cleaned} 个工作树，释放约 %{freed}。", en = "Worktrees cleaned: %{cleaned}. Estimated space freed: %{freed}." }
+gc_none = { zh = "没有符合清理条件的工作树。", en = "No worktrees are eligible for cleanup." }
+no_linked_session = { zh = "此工作树未关联会话。", en = "No sessions are linked to this worktree." }
 no_active_worktree = { zh = "当前会话未绑定受管工作树。", en = "Current session is not in a managed worktree." }
 action_failed_fmt = { zh = "工作树操作失败：%{err}", en = "Worktree action failed: %{err}" }
 new_usage = { zh = "用法：/new [--worktree [base]] [--branch <name>] [--carry-dirty]", en = "Usage: /new [--worktree [base]] [--branch <name>] [--carry-dirty]" }
-cmd_usage = { zh = "用法：/worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [gc [--all] [--dry-run]|clean [--keep-branch]|recreate|main|retry|ignore|rollback]" }
-preview_fmt = { zh = "仅预览：可回收 %{cleaned} 个工作树，约 %{freed}。未删除文件。", en = "Preview: %{cleaned} eligible worktree(s), about %{freed}. Nothing deleted." }
-merged_fmt = { zh = "已合并 · 离开后自动释放约 %{size} · /worktree → c 立即释放，p 保留", en = "Merged · free ~%{size} on leave · /worktree → c release, p keep" }
+cmd_usage = { zh = "用法：/worktree [list [--all] | clean [--keep-branch | --force [-D]] | gc [--all] [--dry-run] | recreate | main | retry | ignore | rollback]", en = "Usage: /worktree [list [--all] | clean [--keep-branch | --force [-D]] | gc [--all] [--dry-run] | recreate | main | retry | ignore | rollback]" }
+preview_fmt = { zh = "预览：可清理 %{cleaned} 个工作树，预计释放 %{freed}。", en = "Preview: %{cleaned} eligible for cleanup, about %{freed} reclaimable." }
+merged_fmt = { zh = "已合并 · 空闲后可释放约 %{size} · /worktree → c 清理，p 保留", en = "Merged · ~%{size} reclaimable when idle · /worktree → c clean, p keep" }
 inspect = { zh = "工作树需要检查 · /worktree 查看详情", en = "Worktree needs attention · /worktree for details" }
 pressure_fmt = { zh = "%{n} 个工作树 · 占用 %{size} · 可释放 %{freed} · /worktree list --all → g", en = "%{n} worktree(s) · %{size} used · %{freed} available · /worktree list --all → g" }
-hint_keep = { zh = "保留/取消", en = "pin/unpin" }
-hint_release = { zh = "释放并保留分支", en = "free, keep branch" }
-policy_saved = { zh = "已更新工作树保留策略。", en = "Worktree retention updated." }
-kept = { zh = "已保留", en = "kept" }
-hint_scope = { zh = "切换范围", en = "scope" }
-hint_open = { zh = "打开会话", en = "open" }
-hint_clean = { zh = "清理当前", en = "clean" }
-hint_remove = { zh = "移除", en = "remove" }
-hint_gc = { zh = "回收", en = "gc" }
-hint_refresh = { zh = "刷新", en = "refresh" }
-hint_recover = { zh = "r重试 i忽略 x回滚", en = "r retry / i ignore / x rollback" }
-hint_cleaned = { zh = "r重建 m切主仓库", en = "r recreate / m main" }
+hint_keep = { zh = "toggle keep", en = "toggle keep" }
+hint_release = { zh = "remove, keep branch", en = "remove, keep branch" }
+policy_saved = { zh = "已更新工作树清理设置。", en = "Worktree cleanup settings saved." }
+kept = { zh = "kept", en = "kept" }
+hint_scope = { zh = "scope", en = "scope" }
+hint_open = { zh = "open", en = "open" }
+hint_clean = { zh = "clean current", en = "clean current" }
+hint_remove = { zh = "remove", en = "remove" }
+hint_gc = { zh = "clean up", en = "clean up" }
+hint_refresh = { zh = "refresh", en = "refresh" }
+hint_recover = { zh = "r retry / i ignore / x delete", en = "r retry / i ignore / x delete" }
+hint_cleaned = { zh = "r recreate / m main repo", en = "r recreate / m main repo" }

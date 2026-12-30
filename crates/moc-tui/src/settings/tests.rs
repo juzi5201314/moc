@@ -317,6 +317,34 @@ fn pricing_record_allows_single_field() {
     assert_eq!(value, Some(json!({"input": 2.5, "output": 10.0})));
 }
 
+#[test]
+fn model_role_options_only_block_references_that_close_the_chain() {
+    let mut effective = json!({"models": {"roles": {
+        "explore": "role:browser", "browser": "role:plan_reviewer", "plan_reviewer": "inherit",
+        "boost_worker": "role:explore", "boost_improver": "p/m:low", "title": "local", "image_gen": "p/image"
+    }}});
+    let options = |source: &str, doc: &Value| {
+        let field = ConfigField {
+            path: vec!["models".into(), "roles".into(), source.into()],
+            ..model_field(source, FieldKind::Text)
+        };
+        let Control::Model(picks) = controls::control_for(&field, doc) else {
+            panic!()
+        };
+        picks
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        options("plan_reviewer", &effective),
+        ["inherit", "role:boost_improver"]
+    );
+    assert!(options("explore", &effective).contains(&"role:plan_reviewer"));
+    effective["models"]["roles"]["browser"] = json!("p/m");
+    assert!(options("plan_reviewer", &effective).contains(&"role:boost_worker"));
+}
+
 /// 设置保留探索与标题角色的快捷模型选择器，Fusion 不在设置页提供入口。
 #[test]
 fn model_role_fields_carry_their_own_specials() {

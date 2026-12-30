@@ -134,7 +134,9 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
     result
 }
 
+pub(crate) mod boost;
 mod bootstrap;
+pub(crate) mod turbo;
 pub(crate) use bootstrap::attach_and_notify;
 pub(crate) use bootstrap::attach_session;
 pub(crate) use bootstrap::bootstrap;
@@ -795,6 +797,8 @@ async fn event_loop(
                         }
                     }
                     Some(AppEvent::Swarm(reply)) => swarm::apply(app, connection, *reply),
+                    Some(AppEvent::Boost(reply)) => boost::apply(app, connection, *reply),
+                    Some(AppEvent::Turbo(reply)) => turbo::apply(app, connection, *reply),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
                     Some(AppEvent::SessionAttached {
                         session_id,
@@ -803,12 +807,16 @@ async fn event_loop(
                         pending_interactions,
                         recoverable,
                         swarm,
+                        boost,
+                        turbo,
                         last_outcome,
                         grill_decisions,
                         last_review,
                         fusion_pending,
                     }) => {
                         crate::queue::attached(app, connection, &session_id, queue, main_operation_id);
+                        boost::update(app, &session_id, boost);
+                        turbo::update(app,&session_id,turbo);
                         if let Some(old_sub) = app
                             .attached_sessions
                             .insert(session_id.clone(), subscription_id.clone())
@@ -949,6 +957,7 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     if let Some(pending) = app.attached_fusion_pending.remove(&id) {
         app.fusion_pending = pending;
     }
+    boost::hint(app);
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;
     app.read_only = read_only;

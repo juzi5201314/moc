@@ -1,6 +1,6 @@
 //! 通过真实 moc 二进制与本地固定上游验证终端行为。
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{
     Arc,
@@ -287,48 +287,52 @@ async fn repl_model_switch_confirms_before_compacting() {
     assert!(stdout.contains("模型已切换为 p/small:low"), "{stdout}");
 }
 
-async fn wait_file(path: &Path) {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        // 重定向会先把文件建出来再写内容：只看存在性会读到空 pid。
-        while std::fs::read_to_string(path)
-            .map(|text| text.trim().to_owned())
-            .unwrap_or_default()
-            .is_empty()
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("等待子进程明确写出启动标记");
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn sigint_cancels_a_running_shell_and_repl_still_accepts_quit() {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::unix::pipe;
+
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
             call(
                 "shell",
                 "bash",
-                json!({"description":"Record the shell pid and sleep","command":"printf '%s' $$ > shell.pid; exec sleep 300","timeout_secs":3600}),
+                json!({"description":"Signal readiness and sleep","command":"exec sh -c 'printf x; exec sleep 300' > shell.pipe","timeout_secs":3600}),
             ),
             "text/event-stream",
         ))
         .mount(&upstream)
         .await;
     let project = Project::new(&upstream.uri());
+    // 沙盒内的 $$ 可能属于独立 PID 命名空间。让实际命令持有管道写端，退出时由内核关闭。
+    let fifo = project.cwd.join("shell.pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut reader = pipe::OpenOptions::new().open_receiver(&fifo).unwrap();
+    // 命令尚未启动时避免读端提前收到 EOF。
+    let writer = pipe::OpenOptions::new().open_sender(&fifo).unwrap();
     let mut child = project.command().arg("开始执行").spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
-    let pid_file = project.cwd.join("shell.pid");
-    wait_file(&pid_file).await;
-    let shell_pid: i32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+    let timeout = std::time::Duration::from_secs(30);
+    let ready = tokio::time::timeout(timeout, reader.read_u8())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready, b'x');
+    drop(writer);
     let pid = child.id().unwrap() as i32;
     // SAFETY: PID 来自仍由本测试持有的 Child；SIGINT 仅发给该 CLI。
     assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
     input.write_all(b"/quit\n").await.unwrap();
     drop(input);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
         .unwrap()
         .unwrap();
@@ -337,8 +341,11 @@ async fn sigint_cancels_a_running_shell_and_repl_still_accepts_quit() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // SAFETY: 信号 0 仅查询刚刚退出的子进程是否仍存在。
-    assert_eq!(unsafe { libc::kill(shell_pid, 0) }, -1);
+    let bytes = tokio::time::timeout(timeout, reader.read(&mut [0]))
+        .await
+        .expect("取消后命令仍持有管道写端")
+        .unwrap();
+    assert_eq!(bytes, 0, "命令退出后应读到 EOF");
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()

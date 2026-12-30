@@ -40,11 +40,18 @@ async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
+        SpawnProfile::Boost { model, owner } => (model, super::boost::metadata(owner)),
+        SpawnProfile::Turbo { model, boundary } => {
+            (model, super::turbo::metadata(boundary.readonly))
+        }
         SpawnProfile::PlanReviewer { model, contract } => (
             model.unwrap_or_else(|| config.roles.plan_reviewer.clone()),
             super::plan_review::metadata(contract),
         ),
         SpawnProfile::FixedRole(name) => {
+            if parent.boost.is_some() || parent.turbo_active() {
+                return Err(invalid("A managed task owns this session"));
+            }
             if parent
                 .agent
                 .as_ref()
@@ -77,6 +84,7 @@ async fn resolve_profile(
                 AgentSessionMeta {
                     preset: Some(role.name),
                     prompt: Some(role.system_prompt),
+                    read_only: role.read_only,
                     tool_policy: Some(role.tools),
                     ..Default::default()
                 },
@@ -122,20 +130,16 @@ pub(super) async fn create_child(
 > {
     let parent = parent_snapshot(inner, session_id).await?;
     let reviewer = matches!(profile, SpawnProfile::PlanReviewer { .. });
-    let permission = if matches!(
-        profile,
-        SpawnProfile::PlanReviewer {
-            contract: crate::session::entries::ReviewContract::Evidence,
-            ..
+    let turbo = match &profile {
+        SpawnProfile::Turbo { boundary, .. }
+            if parent.turbo_active() && !parent.session.is_subagent() =>
+        {
+            Some(boundary.clone())
         }
-    ) {
-        // TODO：接入独立只读沙盒；当前取证使用 Full，保留危险命令护栏，不继承 YOLO。
-        moc_protocol::SessionPermission::Full
-    } else if reviewer {
-        moc_protocol::SessionPermission::WorkspaceOnly
-    } else {
-        inner.sessions.permission(session_id).await?.mode
+        SpawnProfile::Turbo { .. } => return Err(invalid("Turbo requires a live root task")),
+        _ => None,
     };
+    let permission = inner.sessions.permission(session_id).await?.mode;
     if parent.swarm_role().is_some() {
         return Err(invalid("Use the board to recruit swarm members."));
     }
@@ -147,7 +151,8 @@ pub(super) async fn create_child(
             "max delegation depth {max_depth} reached; cannot spawn subagents"
         )));
     }
-    let (model, agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
+    let (model, mut agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
+    agent_meta.read_only |= parent.read_only_agent();
     // 浏览器与独立审查不继承父会话的 PTC / CLM 引擎。
     let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
         moc_protocol::SessionEngine::Standard
@@ -166,6 +171,9 @@ pub(super) async fn create_child(
             config.session.compress,
         )
         .await?;
+    if let Some(boundary) = turbo {
+        *inner.runtime(&session.id).await.turbo_boundary.write() = Some(boundary);
+    }
     Ok((session, parent))
 }
 

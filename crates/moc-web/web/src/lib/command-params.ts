@@ -524,7 +524,6 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "yolo", desc: "perm.yolo_desc" },
   { id: "workspace", desc: "perm.workspace_desc" },
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
-  { id: "landlock", desc: "perm.landlock_desc" },
 ];
 
 const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
@@ -538,7 +537,6 @@ export const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   yolo: "perm.yolo",
   workspace: "perm.workspace",
   workspace_only: "perm.workspace_only",
-  landlock: "perm.landlock",
 };
 
 const GRILL_LABEL: Record<GrillIntensity, MsgKey> = {
@@ -1036,6 +1034,9 @@ function evaluateCommandTopGate(
           ? t("slash.compact_empty")
           : t("slash.needs_session", { name: command.name }),
     };
+  }
+  if (!command.plugin && command.name === "boost" && ctx.readOnly) {
+    return { kind: "running", reason: t("hd.readonly"), toast: t("hd.readonly") };
   }
   if (command.availableDuringTask === false && ctx.promptRunning) {
     return {
@@ -2203,25 +2204,26 @@ export function resolveCommandInvocation(
       !command.plugin &&
       command.usage?.startsWith("<") &&
       rawArgs === "" &&
-      !hasAttachments
+      (!hasAttachments || command.name === "boost")
     ) {
       missingRequiredParam = command.usage.slice(1, -1);
-    } else if (!command.plugin && command.name === "swarm") {
+    } else if (!command.plugin && (command.name === "swarm" || command.name === "turbo")) {
       if (rawFirst.toLowerCase() === "off") {
         choicePath.push("off");
         branchKind = "choice";
         trailingText = "";
         if (rawTail !== "") {
-          invalidArgsMessage = t("slash.extra_args", { name: "swarm off" });
+          invalidArgsMessage = t("slash.extra_args", { name: `${command.name} off` });
         }
       } else if (rawArgs !== "" || hasAttachments) {
         branchKind = "text";
         trailingText = rawArgs;
+        if (command.name === "turbo" && !rawArgs) missingRequiredParam = "task";
         if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
           gateFailure = {
             kind: "running",
             reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
-            toast: t("sw.idle"),
+            toast: command.name === "turbo" ? t("turbo.idle") : t("sw.idle"),
           };
         }
       }
@@ -2310,10 +2312,12 @@ export function resolveCommandInvocation(
     nestedCommand = findNestedCommand(trailingText, commands);
   }
 
-  // 判定附件兼容性：仅发提示分支（/ask、/plan、/grill [非off]、/swarm [非off]）支持图片/文件。
+  // Boost 可附带文件，但附件不能代替任务正文。
   const acceptsAttachments =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
+      (command.name === "turbo" && choicePath[0] !== "off") ||
       command.name === "plan" ||
       (command.name === "grill" && choicePath[0] !== "off") ||
       (command.name === "swarm" && choicePath[0] !== "off"));
@@ -2321,6 +2325,8 @@ export function resolveCommandInvocation(
   const promptText =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
+      command.name === "turbo" ||
       command.name === "plan" ||
       command.name === "grill" ||
       command.name === "swarm")

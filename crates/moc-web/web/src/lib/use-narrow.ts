@@ -27,3 +27,8 @@ export function useNarrow(): boolean {
 export function useMobile(): boolean {
   return useMediaQuery(`(max-width: ${MOBILE_VIEWPORT - 1}px)`);
 }
+
+/** 根据主输入设备区分触屏与鼠标，避免手机横屏或桌面窄窗改变回车行为。 */
+export function useTouchInput(): boolean {
+  return useMediaQuery("(pointer: coarse)");
+}

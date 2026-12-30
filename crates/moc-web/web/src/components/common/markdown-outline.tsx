@@ -25,6 +25,8 @@ import {
 const PROBE = 88;
 const LANDING = 20;
 const GUTTER = 44;
+// 连续滚屏/缩放期间节流章节探测，避免 60–144Hz 逐帧读取标题几何引发强制同步回流。
+const OUTLINE_THROTTLE_MS = 80;
 
 // 窄屏入口只挂进同一个主舞台的顶栏，避免分屏或切换子代理时跨会话取目录。
 const Slot = createContext<HTMLSpanElement | null>(null);
@@ -49,8 +51,13 @@ type OutlineState = {
   rail: boolean;
 };
 
-function currentDocument(area: ReadingArea, scroll: HTMLElement, locked: ReadingDocument | null) {
-  const { top, bottom } = scroll.getBoundingClientRect();
+function currentDocument(
+  area: ReadingArea,
+  scroll: HTMLElement,
+  scrollRect: DOMRect,
+  locked: ReadingDocument | null,
+) {
+  const { top, bottom } = scrollRect;
   const probe = top + PROBE;
   const atEnd = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 2;
   let best: ReadingDocument | undefined;
@@ -118,8 +125,27 @@ export function MarkdownOutline({
     const content = chatContent?.current;
     const media = window.matchMedia?.("(hover: none), (pointer: coarse)");
     let frame = 0;
+    let throttleTimer: number | null = null;
+    let lastSampleAt = -Infinity;
     const sample = () => {
       frame = 0;
+      lastSampleAt = performance.now();
+      let anyMultiHeading = false;
+      for (const doc of area.documents.values()) {
+        if (doc.headings.length >= 2) {
+          anyMultiHeading = true;
+          break;
+        }
+      }
+      if (!anyMultiHeading) {
+        if (area.pinned && !scroll.contains(area.pinned.node)) area.pinned = null;
+        if (locked.current) {
+          locked.current = null;
+          setOpen(false);
+        }
+        setState((prev) => (prev === null ? prev : null));
+        return;
+      }
       if (
         area.pinned &&
         (!scroll.contains(area.pinned.node) ||
@@ -127,19 +153,19 @@ export function MarkdownOutline({
           area.pinned.node.closest("[data-md-hidden]"))
       )
         area.pinned = null;
+      const rect = scroll.getBoundingClientRect();
       const doc = content
-        ? currentDocument(area, scroll, locked.current)
+        ? currentDocument(area, scroll, rect, locked.current)
         : area.documents.values().next().value;
       if (locked.current && (locked.current !== doc || !doc || doc.headings.length < 2)) {
         locked.current = null;
         setOpen(false);
       }
       if (!doc || doc.headings.length < 2) {
-        setState(null);
+        setState((prev) => (prev === null ? prev : null));
         return;
       }
       const { headings } = doc;
-      const rect = scroll.getBoundingClientRect();
       const rail =
         !!content &&
         !media?.matches &&
@@ -152,13 +178,30 @@ export function MarkdownOutline({
           : { doc, headings, active, rail },
       );
     };
-    const queue = () => {
+    const scheduleImmediate = () => {
+      if (throttleTimer !== null) {
+        window.clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
       if (!frame) frame = requestAnimationFrame(sample);
+    };
+    const queueThrottled = () => {
+      if (frame) return;
+      const elapsed = performance.now() - lastSampleAt;
+      if (elapsed >= OUTLINE_THROTTLE_MS) {
+        scheduleImmediate();
+        return;
+      }
+      if (throttleTimer !== null) return;
+      throttleTimer = window.setTimeout(() => {
+        throttleTimer = null;
+        if (!frame) frame = requestAnimationFrame(sample);
+      }, OUTLINE_THROTTLE_MS - elapsed);
     };
     const unpin = () => {
       if (!area.pinned) return;
       area.pinned = null;
-      queue();
+      scheduleImmediate();
     };
     // 展开父节后虚拟器会在测量帧更新滚动上限，图片加载也可能移动目标。
     const resized = () => {
@@ -171,27 +214,28 @@ export function MarkdownOutline({
       ) {
         alignHeading(area, scroll, pin.node);
       }
-      queue();
+      queueThrottled();
     };
     const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resized) : null;
     resize?.observe(scroll);
     if (content) resize?.observe(content);
     else for (const root of area.documents.keys()) resize?.observe(root);
-    area.update = queue;
+    area.update = scheduleImmediate;
     sample();
-    scroll.addEventListener("scroll", queue, { passive: true });
+    scroll.addEventListener("scroll", queueThrottled, { passive: true });
     scroll.addEventListener("wheel", unpin, { passive: true });
     scroll.addEventListener("touchstart", unpin, { passive: true });
-    media?.addEventListener("change", queue);
+    media?.addEventListener("change", scheduleImmediate);
     return () => {
       area.update = () => {};
       area.pinned = null;
       resize?.disconnect();
+      if (throttleTimer !== null) window.clearTimeout(throttleTimer);
       if (frame) cancelAnimationFrame(frame);
-      scroll.removeEventListener("scroll", queue);
+      scroll.removeEventListener("scroll", queueThrottled);
       scroll.removeEventListener("wheel", unpin);
       scroll.removeEventListener("touchstart", unpin);
-      media?.removeEventListener("change", queue);
+      media?.removeEventListener("change", scheduleImmediate);
     };
   }, [area, chatContent]);
 
@@ -247,7 +291,7 @@ export function MarkdownOutline({
               aria-label={h.title}
               aria-current={active === h ? "location" : undefined}
               tabIndex={h === (active ?? headings[0]) ? 0 : -1}
-              ref={active === h ? keepVisible : undefined}
+              ref={active === h ? keepVisibleDeferred : undefined}
               className={cn(
                 "group flex w-7 items-center justify-end rounded pr-1 outline-none focus-visible:bg-accent",
                 headings.length > 14 ? "h-3" : "h-5",
@@ -296,13 +340,29 @@ export function MarkdownOutline({
   return chatContent ? slot && createPortal(icon, slot) : icon;
 }
 
+let keepVisibleFrame = 0;
+const keepVisibleQueue = new Set<HTMLButtonElement>();
+
 function keepVisible(node: HTMLButtonElement | null) {
   const box = node?.parentElement;
-  if (!node || !box) return;
+  if (!node || !box || !node.isConnected) return;
   const item = node.getBoundingClientRect();
   const rect = box.getBoundingClientRect();
   if (item.top < rect.top || item.bottom > rect.bottom)
     box.scrollTop += item.top - rect.top - box.clientHeight / 2;
+}
+
+/** 推迟到下一动画帧批量对齐目录滚动位置，避免 React commit 阶段同步读布局引发强制回流。 */
+function keepVisibleDeferred(node: HTMLButtonElement | null) {
+  if (!node) return;
+  keepVisibleQueue.add(node);
+  if (keepVisibleFrame) return;
+  keepVisibleFrame = requestAnimationFrame(() => {
+    keepVisibleFrame = 0;
+    const pending = [...keepVisibleQueue];
+    keepVisibleQueue.clear();
+    for (const item of pending) keepVisible(item);
+  });
 }
 
 function moveFocus(event: KeyboardEvent<HTMLButtonElement>) {
@@ -359,7 +419,7 @@ function OutlineList({
             key={h.key}
             type="button"
             title={h.title}
-            ref={h === active ? keepVisible : undefined}
+            ref={h === active ? keepVisibleDeferred : undefined}
             aria-current={h === active ? "location" : undefined}
             onClick={() => jump(h)}
             onKeyDown={moveFocus}

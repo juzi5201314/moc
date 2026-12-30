@@ -68,9 +68,10 @@ async fn load_peers(
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
-    // 审查者只对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
+    // 受管工作者仅对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
     sessions.retain(|s| {
-        s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER)
+        (!super::managed::managed(s.info.agent_preset.as_deref())
+            && s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER))
             || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
     });
     let caller = sessions
@@ -448,6 +449,16 @@ pub(crate) async fn subagent_prompt(
     }
     if let Ok(record) = inner.sessions.get(session_id).await {
         let state = record.state.lock().await;
+        if let Some(meta) = state
+            .agent
+            .as_ref()
+            .filter(|m| super::managed::managed(m.preset.as_deref()))
+        {
+            return Some(SubagentPrompt {
+                block: meta.prompt.clone()?,
+                roster: String::new(),
+            });
+        }
         if let Some(identity) = state.swarm_member()
             && let Some(kind) = identity.kind
         {
@@ -541,6 +552,9 @@ Helpers:\n\
         block.push('\n');
         block.push_str(prompt);
         block.push('\n');
+    }
+    if meta.as_ref().is_some_and(|m| m.is_read_only()) {
+        block.push_str("Keep project files read-only. For checks, use only temporary storage and permitted build caches. Report any other required write to the parent agent with the command, path and reason.\n");
     }
     if can_yield && let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
         block.push_str("\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ");

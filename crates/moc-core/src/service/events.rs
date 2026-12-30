@@ -798,6 +798,7 @@ impl SessionEventHub {
                     state: SessionRunState::Deleted,
                     active_operation_id: None,
                     active_operation_kind: None,
+                    active_operation_started_at_ms: None,
                     pending_interactions: 0,
                     pending_plans: 0,
                     waiting_kind: None,
@@ -1091,6 +1092,7 @@ fn affects_status_summary(session_id: &str, update: &SessionUpdate) -> bool {
         SessionUpdate::OperationStarted { .. }
         | SessionUpdate::OperationFinished { .. }
         | SessionUpdate::GenerationStarted { .. }
+        | SessionUpdate::GenerationDiscarded { .. }
         | SessionUpdate::GenerationRetry { .. }
         | SessionUpdate::ProviderWaiting { .. }
         | SessionUpdate::AssistantDelta { .. }
@@ -1179,6 +1181,7 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
             .as_ref()
             .map(|op| op.operation_id.clone()),
         active_operation_kind: state.active_operation.as_ref().map(|op| op.kind),
+        active_operation_started_at_ms: state.active_operation.as_ref().map(|op| op.started_at_ms),
         pending_interactions: u32::try_from(state.pending_interactions.len()).unwrap_or(u32::MAX),
         pending_plans: state.pending_plans,
         waiting_kind: waiting_kind_of(state),
@@ -1333,14 +1336,7 @@ fn apply_update_to_projection(
                 }
             }
         }
-        SessionUpdate::GenerationRetry {
-            message,
-            retry_in_ms,
-            attempt,
-            max_attempts,
-            reason,
-            ..
-        } => {
+        SessionUpdate::GenerationDiscarded { .. } | SessionUpdate::GenerationRetry { .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.pending_text.clear();
                 op.pending_reasoning.clear();
@@ -1348,14 +1344,27 @@ fn apply_update_to_projection(
                 op.reasoning_started_at_ms = None;
                 op.active_tools.retain(|tool| tool.preview_id.is_none());
                 op.provider_wait = None;
-                op.retry_notice = Some(LiveRetryNotice {
-                    message: message.clone(),
-                    retry_in_ms: *retry_in_ms,
-                    attempt: *attempt,
-                    max_attempts: *max_attempts,
-                    reason: reason.clone(),
-                    at_ms: now_ms(),
-                });
+                if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
+                    op.guard_notice = None;
+                }
+                op.retry_notice = match update {
+                    SessionUpdate::GenerationRetry {
+                        message,
+                        retry_in_ms,
+                        attempt,
+                        max_attempts,
+                        reason,
+                        ..
+                    } => Some(LiveRetryNotice {
+                        message: message.clone(),
+                        retry_in_ms: *retry_in_ms,
+                        attempt: *attempt,
+                        max_attempts: *max_attempts,
+                        reason: reason.clone(),
+                        at_ms: now_ms(),
+                    }),
+                    _ => None,
+                };
             }
         }
         SessionUpdate::McpConnecting { servers, .. } => {
@@ -2038,6 +2047,14 @@ mod tests {
                 .pending_blocks
                 .is_empty()
         );
+        emit(text("r:text:2", "静默重连前的片段"));
+        emit(SessionUpdate::GenerationDiscarded { prompt_id: "p".into() });
+        let state = hub.state.lock();
+        let op = state.active_operation.as_ref().unwrap();
+        assert!(op.retry_notice.is_none());
+        assert!(op.pending_blocks.is_empty());
+        assert!(op.pending_text.is_empty());
+        assert_eq!(op.active_tools[0].sequence, tool);
     }
 
     #[test]
@@ -2055,6 +2072,7 @@ mod tests {
         );
         let summary = hub.status_summary().expect("未卸载会话应返回摘要");
         assert_eq!(summary.state, SessionRunState::Idle);
+        assert_eq!(summary.active_operation_started_at_ms, None);
         assert_eq!(
             summary
                 .last_outcome
@@ -2090,6 +2108,7 @@ mod tests {
         );
         let summary = hub.status_summary().unwrap();
         assert_eq!(summary.state, SessionRunState::Running);
+        assert_eq!(summary.active_operation_started_at_ms, Some(101));
         assert_eq!(summary.activity_kind, Some(SessionActivityKind::Retrying));
         assert_eq!(summary.retry_attempt, Some(2));
         assert_eq!(summary.retry_max_attempts, Some(4));
@@ -2185,6 +2204,7 @@ mod tests {
         );
         let summary = hub.status_summary().unwrap();
         assert_eq!(summary.state, SessionRunState::WaitingInteraction);
+        assert_eq!(summary.active_operation_started_at_ms, Some(101));
         assert_eq!(summary.waiting_kind, Some(SessionWaitingKind::Browser));
         assert!(summary.browser_waiting);
 
@@ -2330,6 +2350,7 @@ mod tests {
             },
         );
         let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.active_operation_started_at_ms, None);
         assert_eq!(
             summary.last_outcome.as_ref().map(|o| o.phase),
             Some(OperationPhase::Failed)

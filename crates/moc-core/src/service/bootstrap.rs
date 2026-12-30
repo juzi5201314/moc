@@ -330,12 +330,31 @@ impl Core {
         if let Ok((sandbox, _, _)) = config.preview_policy(&config.cwd) {
             support.policy_notes.push(
                 moc_i18n::t!(
+                    "core.sandbox.policy",
+                    mode = sandbox.default_mode.as_str(),
+                    network = sandbox.shell_network().label()
+                )
+                .into_owned(),
+            );
+            support.policy_notes.push(
+                moc_i18n::t!(
                     "core.sandbox.sharing",
                     tmp = sandbox.host.tmp.is_some(),
                     tools = sandbox.host.tools
                 )
                 .into_owned(),
             );
+            if !sandbox.default_mode.is_unsandboxed() {
+                let policy = crate::sandbox::SandboxPolicy::new(
+                    sandbox.default_mode,
+                    config.cwd.clone(),
+                    &sandbox,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                );
+                support.policy_notes.push(policy.cache_diagnostics());
+            }
             for dir in sandbox.allowed_read_dirs.iter().filter(|dir| !dir.active()) {
                 support.policy_notes.push(
                     moc_i18n::t!(
@@ -637,13 +656,15 @@ impl Core {
                                     reason: moc_protocol::methods::HistoryResetReason::Compacted,
                                 },
                             );
-                        } else if let Some(te) = entry.transcript_entry() {
+                        } else if let Some(te) =
+                            state.entries.last().and_then(|e| e.message_entry())
+                        {
                             match te.message.role {
-                                moc_llm::Role::User if te.is_plain_user() => {
+                                moc_llm::Role::User if te.is_user_bubble() => {
                                     hub.publish(
                                         active_op,
                                         SessionUpdate::UserMessageCommitted {
-                                            entry: Box::new(te),
+                                            entry: Box::new(te.clone()),
                                         },
                                     );
                                 }
@@ -652,7 +673,7 @@ impl Core {
                                         active_op,
                                         SessionUpdate::AssistantResponseCommitted {
                                             prompt_id: crate::ids::prompt_id(state.prompt_sequence),
-                                            entry: Box::new(te),
+                                            entry: Box::new(te.clone()),
                                         },
                                     );
                                 }

@@ -74,8 +74,10 @@ impl SessionTable {
         origin: SessionOrigin,
         compress: bool,
     ) -> Result<SessionInfo, CoreError> {
-        self.create_with_worktree(cwd, model, engine, permission, title, origin, compress, None)
-            .await
+        self.create_with_worktree(
+            cwd, model, engine, permission, title, origin, compress, None,
+        )
+        .await
     }
 
     /// 创建新会话并可选绑定受管工作树元信息；受管工作树会话按主仓库根分桶，
@@ -94,6 +96,16 @@ impl SessionTable {
     ) -> Result<SessionInfo, CoreError> {
         let cwd = cwd.as_ref();
         let session_id = if origin
+            .agent
+            .as_ref()
+            .is_some_and(|meta| meta.boost.is_some())
+        {
+            format!(
+                "{}{}",
+                ids::BOOST_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else if origin
             .agent
             .as_ref()
             .and_then(|meta| meta.preset.as_deref())
@@ -137,10 +149,13 @@ impl SessionTable {
                     .paths_for_child(&bucket_cwd, parent, &session_id, created_at_ms, compress)
                     .await?
             }
-            None if compress => self
+            None if compress => {
+                self.store
+                    .paths_for_compressed(&bucket_cwd, &session_id, created_at_ms)
+            }
+            None => self
                 .store
-                .paths_for_compressed(&bucket_cwd, &session_id, created_at_ms),
-            None => self.store.paths_for(&bucket_cwd, &session_id, created_at_ms),
+                .paths_for(&bucket_cwd, &session_id, created_at_ms),
         };
         let info = state.session_info();
         self.records.write().insert(

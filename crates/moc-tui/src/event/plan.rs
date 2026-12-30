@@ -1403,6 +1403,14 @@ pub(crate) fn apply_plan_execution_loaded(
                     &loaded.child_calls,
                 ),
             );
+            // 加载期间可能已收到同一条执行指令的提交通知。
+            app.seen_user_entries.extend(
+                loaded
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.plan_execution_start)
+                    .map(|entry| entry.id.clone()),
+            );
             if let Some(pending) = app.attached_fusion_pending.remove(&id) {
                 app.fusion_pending = pending;
             }

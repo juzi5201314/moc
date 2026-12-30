@@ -373,10 +373,6 @@ impl App {
                 },
             );
         }
-        #[cfg(target_os = "linux")]
-        if self.sandbox_modes.contains(&SessionPermission::Landlock) {
-            modes.push(SessionPermission::Landlock);
-        }
         if modes.is_empty() {
             self.set_notice(t!("tui.event.no_perm_modes"));
             return;

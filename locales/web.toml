@@ -8,7 +8,7 @@ export.param.path.placeholder = { zh = "例如 ./notes/session.md（留空使用
 export.param.path.default = { zh = "保存到默认路径并自动下载 Markdown", en = "Export to the default path and download Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
-worktree.desc = { zh = "打开受管 Git Worktree 管理面板", en = "Open the managed Git worktrees manager" }
+worktree.desc = { zh = "管理 Git 工作树", en = "Manage Git worktrees" }
 fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
 fork.param.title.desc = { zh = "新分叉会话的自定义标题", en = "Custom title for the forked session" }
 fork.param.title.placeholder = { zh = "留空则在原标题后附加 (fork)", en = "Leave empty to derive from current title" }
@@ -60,18 +60,24 @@ permission.param.mode.default = { zh = "查看当前生效的权限模式", en =
 permission.choice.clear.desc = { zh = "清空当前会话已记住的沙盒授权", en = "Clear remembered sandbox grants for this session" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答处理", en = "Read-only Q&A for this turn" }
+boost.usage = { zh = "<任务>", en = "<task>" }
+boost.param.task.desc = { zh = "每轮两名工作者分别计费，默认不限轮数。跨供应商时会传递任务、附件及交接报告。", en = "Two billable workers per round, unlimited by default. Tasks, attachments and reports may cross providers." }
+boost.param.task.placeholder = { zh = "描述要实现或调查的任务", en = "Describe what to implement or investigate" }
+boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
+turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
+turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
 ask.param.question.desc = { zh = "只读提问内容", en = "Read-only question" }
 ask.param.question.placeholder = { zh = "输入只读问题…", en = "Ask a read-only question..." }
 retry.desc = { zh = "基于当前上下文重新生成回复", en = "Regenerate from the current context" }
-compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clear summary caches" }
-compact_skills.param.action.desc = { zh = "选择 skills 摘要目录的压缩或清理操作", en = "Choose how to compact or clean up skills summary caches" }
-compact_skills.param.action.default = { zh = "增量压缩尚未生成摘要的 skills（等同 compact）", en = "Incrementally compact skills missing summaries (same as compact)" }
-compact_skills.choice.compact.desc = { zh = "增量压缩尚未生成摘要的 skills", en = "Incrementally compact skills missing summaries" }
-compact_skills.choice.force.desc = { zh = "强制全量重新生成所有 skills 摘要", en = "Force regenerate summaries for all skills" }
-compact_skills.choice.cleanup.desc = { zh = "清理失效或孤立的 skills 摘要缓存", en = "Remove stale or orphaned skills summary caches" }
-compact_skills.param.cleanup_scope.desc = { zh = "可选范围，传入 all 将清空全部摘要缓存", en = "Optional scope; pass all to clear every summary cache" }
-compact_skills.param.cleanup_scope.default = { zh = "仅清理已失效的摘要缓存", en = "Clean up only stale summary caches" }
-compact_skills.choice.all.desc = { zh = "清空全部 skills 摘要缓存", en = "Clear all skills summary caches" }
+compact_skills.desc = { zh = "为新增或变更的技能生成摘要，或清理缓存", en = "Summarize new or changed skills, or clean the cache" }
+compact_skills.param.action.desc = { zh = "生成或清理技能摘要", en = "Generate or remove skill summaries" }
+compact_skills.param.action.default = { zh = "仅生成缺失或过期的摘要（等同 compact）", en = "Generate only missing or outdated summaries (same as compact)" }
+compact_skills.choice.compact.desc = { zh = "补齐缺失的摘要，更新触发条件有变化的摘要", en = "Generate missing summaries and refresh those with changed triggers" }
+compact_skills.choice.force.desc = { zh = "用当前模型重新生成全部可调用技能的摘要", en = "Regenerate all model-invocable skill summaries with the current model" }
+compact_skills.choice.cleanup.desc = { zh = "清理已删除技能和当前目录中过期的摘要", en = "Remove summaries for deleted skills and outdated summaries in this project" }
+compact_skills.param.cleanup_scope.desc = { zh = "传入 all 清空所有项目的摘要缓存", en = "Pass all to clear summaries across all projects" }
+compact_skills.param.cleanup_scope.default = { zh = "仅清理失效的摘要", en = "Remove only stale summaries" }
+compact_skills.choice.all.desc = { zh = "清空所有项目的技能摘要缓存", en = "Clear skill summaries across all projects" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally using a specific model and thinking level" }
 shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }

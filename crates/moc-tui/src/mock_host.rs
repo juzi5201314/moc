@@ -262,6 +262,8 @@ impl AgentService for MockAgentService {
                 skills_compact: None,
                 recoverable: None,
                 swarm: None,
+                boost: None,
+                turbo: None,
                 fusion_pending: false,
                 grill_decisions: Vec::new(),
                 context_usage: None,

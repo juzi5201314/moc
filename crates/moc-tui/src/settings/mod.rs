@@ -167,6 +167,7 @@ pub enum Job {
     Models(u64),
     /// 测试供应商连通性。
     TestProvider(u64),
+    TestDecision(u64),
     /// 仅更新发起请求的选择框，不占用面板读写状态。
     ExecutableChoices(tokio::task::Id),
     /// 检测所选或自定义 bash shell 的可用性，通过后再写入配置。
@@ -418,10 +419,9 @@ fn model_role(path: &[String]) -> Option<&str> {
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
-                && matches!(
-                    role.as_str(),
-                    "explore" | "title" | "browser" | "plan_reviewer"
-                ) =>
+                && moc_shared::model::CHAT_ROLES
+                    .iter()
+                    .any(|(key, _)| role == key) =>
         {
             Some(role)
         }
@@ -450,7 +450,10 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             options.extend(swarm_role_options());
             options
         }
-        "plan_reviewer" => vec![("inherit", t!("tui.settings.role_inherit").into_owned())],
+        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
+        "plan_reviewer" | "boost_worker" | "boost_improver" => {
+            vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
+        }
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),

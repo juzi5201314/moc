@@ -261,6 +261,83 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
     connection.shutdown().await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn turbo_preserves_blocked_input_and_previews_without_starting() {
+    let (_core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    app.prompt.insert_str_raw("/turbo /ask nested");
+    commit_prompt(&mut app, &connection);
+    assert!(!app.prompt_running);
+    assert_eq!(app.prompt_text(), "/turbo /ask nested");
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo 调查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    app.prompt_running = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo");
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.is_empty());
+    assert!(app.turbo_drafts.is_empty());
+}
+#[tokio::test]
+async fn boost_preserves_rejected_drafts_and_offers_id_bound_recovery() {
+    let (core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    let session = app.session.as_ref().unwrap().id.clone();
+    for text in ["/boost", "/boost /ask nested"] {
+        app.prompt.clear();
+        app.prompt.insert_str_raw(text);
+        commit_prompt(&mut app, &connection);
+        assert!(!app.prompt_running && app.modal.is_none());
+        assert_eq!(app.prompt_text(), text);
+    }
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/boost 调查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    app.prompt_running = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.prompt_running = false;
+    app.read_only = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.read_only = false;
+    app.prompt.clear();
+    let summary = moc_protocol::BoostSummary {
+        task_id: "current".into(),
+        kind: Some(moc_protocol::BoostKind::Code),
+        phase: moc_protocol::BoostPhase::Improve,
+        round: 2,
+        max_rounds: 3,
+        worker: None,
+        improver: None,
+        suspended: Some("interrupted".into()),
+    };
+    assert_eq!(
+        crate::event::boost::label(&summary),
+        "Boost · Code · 2/3 · Improve"
+    );
+    crate::event::boost::update(&mut app, &session, Some(summary));
+    app.prompt.insert_str_raw("/boost");
+    commit_prompt(&mut app, &connection);
+    assert!(
+        matches!(app.modal.as_ref(),Some(Modal::Ask {params,..}) if params.prompt_id=="current")
+    );
+    app.set_modal(None);
+    crate::event::boost::apply(
+        &mut app,
+        &connection,
+        crate::event::boost::Reply::Choose {
+            session,
+            task: "obsolete".into(),
+            action: crate::event::boost::Action::Resume,
+        },
+    );
+    assert!(!app.prompt_running);
+    connection.shutdown().await;
+    core.shutdown().await;
+}
 /// `/retry` 只重发上下文：不往转写里塞用户块，但占用提示通道。
 #[tokio::test]
 async fn retry_starts_a_prompt_without_adding_a_user_block() {

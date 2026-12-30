@@ -46,23 +46,47 @@ max_request_bytes = 2097152 # 整份请求上限 2 MiB（含文本、工具定�
 
 | API 协议 | 支持范围与传输方式 |
 |---|---|
-| `openai_responses` | 视频经 Files API 上传后单独分析；小音频走 `input_audio.audio_url`，大音频走文件 ID（音频上限 100 MiB）。上传文件的保留期限由上游决定。 |
+| `openai_responses` | 原视频经 Files API 上传，由主模型通过 `video_view` 按需读取；独立音频较小时走 `input_audio.audio_url`，较大时走文件 ID（上限 100 MiB）。上传文件的保留期限由上游决定。 |
 | `gemini_generate_content` | 短片与音频优先内联；Base64 总量超 16 MiB 或请求预算一半时，经 Gemini Files API 上传并发送 `fileData`（**Vertex AI 仅支持预算内内联**） |
 | `openai_chat` | 仅支持预算内的 MP3、WAV 音频 |
 | `anthropic_messages` | **不支持音视频原文**，仅发送路径 |
 
 识别扩展名：视频 `MP4 / M4V / MOV / WebM / MPEG / MPG / AVI`；音频 `MP3 / WAV / M4A / OGG / OGA / FLAC / AAC`。本地单文件上限 512 MiB。
 
-### Responses 视频分析
+### Responses 远程视频读取
 
-每个视频单独发起一次非流式 `POST /v1/responses`，使用同一模型，只带该视频的 `input_video_reference`、同条消息的提问和服务端 `video_read` 工具。主会话在附件位置接收分析文本，仍可使用 WebSocket、流式输出和其他工具。分析需要额外时间和模型用量，网关须同时支持文件上传与非流式 `video_read`。
+开启 `video` 后，moc 在主请求前通过 `POST /v1/files` 上传整个文件。表单只有 `purpose=user_data` 和 `file`。主模型收到附件引用 `source_ref`，可以用 `video_view` 读取元数据、按时间取帧或听声音。要让模型听到视频中的声音，还需启用 `audio`。不需要本机解码器，也不会单独调用模型生成摘要。
 
-进程内复用相同视频、提问、模型和请求凭据的分析结果，最长 23 小时。分析失败会在主会话发送前报错；重试时可复用已上传的文件。
+**网关需实现以下扩展协议。** `POST /v1/video/view` 不是 OpenAI 标准端点。只支持非流式 `video_read` 的网关无法使用此功能；中转链要能把读取请求转到持有该文件的账号，并将原始媒体返回给 moc。
+
+1. `video_view` 是主会话中的普通函数。`source_ref` 只能匹配当前上下文中的视频附件；moc 将它换成上传所得的 `file_id`。读取请求沿用供应商的鉴权和路由请求头，不包含本地路径、对话正文或工具列表。
+2. 网关接收 JSON，`model` 是当前上游模型名。`start`（含）、`end`（不含）单位为秒，窗口最长 10800 秒。`fps` 范围为 `(0, 60]`，默认 1。`resolution` 可指定短边（默认 360）或 `{ "width": 640, "height": 360 }`，每个值为 16–2048 的整数。`modalities` 默认 `["frames"]`，传 `[]` 仅取元数据。
+
+```json
+{"model":"gpt-6.3-astra","file_id":"file-example","start":1,"end":3,"fps":4,"resolution":360,"modalities":["frames","audio"]}
+```
+
+3. 网关按时间顺序返回 MCP 风格的 `content`，用文本块标注元数据和时间戳，图片和音频的 `data` 为不含 URL 前缀的 Base64。响应不得含上游文件标识、签名地址或其他凭据。每页不超过 16 MiB、256 个块，文字合计不超过 64 KiB。还有下一页时返回 `next_cursor`（1–96 个字符）；模型保持其他参数不变，把它作为下一次请求的 `cursor`。
+
+```json
+{
+  "content": [
+    {"type":"text","text":"1.000s"},
+    {"type":"image","mimeType":"image/jpeg","data":"<Base64>"},
+    {"type":"audio","mimeType":"audio/wav","data":"<Base64>"}
+  ],
+  "next_cursor":"page-2"
+}
+```
+
+4. 主会话的 `function_call_output.output` 直接携带 `input_text`、`input_image`、`input_audio` 数组，保留块的顺序和调用 ID。网关须能在 Responses 流式请求中透传这些块，WebSocket 和 SSE 使用相同格式。接口缺失、返回无效媒体或用纯文本代替所请求的媒体时，工具返回错误。
+
+视频页随工具结果保存在本地会话日志中，重放时不必重新请求片段。前端只显示工具回执，不在回执中嵌入 Base64。`/shake media` 将视频及其已读片段移出模型上下文，不删除原始日志。
 
 ### 音视频副作用与注意事项
 
 - **流量、费用与网关兼容**：原文直传会消耗较高带宽与上游多模态 token；兼容网关必须支持对应 Files API 端点，否则在上传阶段会返回 404 或 4xx。
-- **本地修改原件会报错**：会话仅记录本地路径、大小与 SHA-256（进程内复用上传引用最长 23 小时）；重启、过期或换供应商需要重新读取原文件，若期间本地原件已被修改或删除会报错。
+- **本地修改原件会报错**：附件记录本地路径、大小与 SHA-256。进程内按服务地址、协议、请求头和文件内容等复用上传引用，最长 23 小时。重启、过期或换供应商时需要重新读取原文件，原件已修改或删除会报错。
 - **切换模型行为**：切到不支持音视频的模型时仅重放路径；开启能力前的旧引用仍按路径处理；`/context` 检查只读本地元数据，不触发上传。
 
 ## 413、524 与体积排查

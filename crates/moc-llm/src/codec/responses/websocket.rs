@@ -1,8 +1,8 @@
 //! Codex Responses v2：在同一条连接上，仅当参数和已完成的上下文前缀都相同时才续接。
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-use serde_json::value::{RawValue, to_raw_value};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use super::{Message, ReasoningEchoPlan, encode_assistant_items};
@@ -27,7 +27,12 @@ impl Prefix {
         self.items += 1;
     }
 
-    pub(crate) fn complete(mut self, id: String, message: &Message) -> Option<Previous> {
+    pub(crate) fn complete(
+        mut self,
+        id: String,
+        message: &Message,
+        warmup: bool,
+    ) -> Option<Previous> {
         // 按 moc 回灌历史的形状比较，不把服务端独有的 id、status、annotations 等当作差异。
         let mut output = Vec::new();
         encode_assistant_items(
@@ -38,7 +43,7 @@ impl Prefix {
             &mut output,
         )
         .ok()?;
-        if output.is_empty() {
+        if output.is_empty() && !warmup {
             return None;
         }
         for item in output {
@@ -60,6 +65,8 @@ struct Create<'a> {
     fields: BTreeMap<String, &'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_response_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generate: Option<bool>,
     input: &'a [&'a RawValue],
     client_metadata: BTreeMap<String, String>,
 }
@@ -67,41 +74,14 @@ struct Create<'a> {
 /// 直接借用已压图、已校验的 JSON 片段，增量请求不再复制公共前缀。
 pub(crate) fn create(
     body: &[u8],
-    instructions: Option<&str>,
-    auto_tool_choice: bool,
     metadata: BTreeMap<String, String>,
     previous: Option<&Previous>,
+    warmup: bool,
 ) -> serde_json::Result<(String, Prefix)> {
     let mut fields: BTreeMap<String, &RawValue> = serde_json::from_slice(body)?;
     let items: Vec<&RawValue> =
         serde_json::from_str(fields.remove("input").expect("Responses input").get())?;
     let mut input = items.as_slice();
-    // Codex 将首条系统指令单独放在 instructions，不发送 max_output_tokens。
-    let system;
-    if let Some(text) = instructions
-        && !fields.contains_key("instructions")
-    {
-        system = to_raw_value(text)?;
-        fields.insert("instructions".into(), &system);
-        debug_assert!(!input.is_empty(), "首条系统消息已编码为一个 input 条目");
-        input = &input[1..];
-    }
-    for key in [
-        "type",
-        "previous_response_id",
-        "generate",
-        "max_output_tokens",
-    ] {
-        fields.remove(key);
-    }
-    fields
-        .entry("store".into())
-        .or_insert(serde_json::from_str("false")?);
-    if auto_tool_choice && fields.contains_key("tools") {
-        fields
-            .entry("tool_choice".into())
-            .or_insert(serde_json::from_str(r#""auto""#)?);
-    }
     let mut client_metadata: BTreeMap<String, String> = match fields.remove("client_metadata") {
         Some(raw) => serde_json::from_str(raw.get())?,
         None => BTreeMap::new(),
@@ -121,22 +101,36 @@ pub(crate) fn create(
             prefix.hash.update([0]);
         }
     }
-    let mut previous_response_id = None;
-    for item in input {
-        prefix.append(item.get());
-        if let Some(last) = previous
-            && prefix.items == last.items
-            && <[u8; 32]>::from(prefix.hash.clone().finalize()) == last.digest
-        {
-            previous_response_id = Some(last.id.as_str());
-            input = &input[last.items..];
+    // 预热只上传已有历史，不把本次新用户输入交给 generate=false。
+    if warmup {
+        #[derive(Deserialize)]
+        struct Item<'a> {
+            role: Option<&'a str>,
         }
+        let history = input.iter().rposition(|item| {
+            serde_json::from_str::<Item<'_>>(item.get()).is_ok_and(|item| item.role == Some("user"))
+        });
+        input = &input[..history.unwrap_or(0)];
+    }
+    // 空会话预热也能续接：参数相同且已有前缀长度为零时，首个请求发送全部新条目。
+    let continuation = previous.filter(|last| {
+        if last.items > input.len() {
+            return false;
+        }
+        for item in &input[..last.items] {
+            prefix.append(item.get());
+        }
+        <[u8; 32]>::from(prefix.hash.clone().finalize()) == last.digest
+    });
+    for item in &input[prefix.items..] {
+        prefix.append(item.get());
     }
     let text = serde_json::to_string(&Create {
         kind: "response.create",
         fields,
-        previous_response_id,
-        input,
+        previous_response_id: continuation.map(|last| last.id.as_str()),
+        generate: warmup.then_some(false),
+        input: &input[continuation.map_or(0, |last| last.items)..],
         client_metadata,
     })?;
     Ok((text, prefix))

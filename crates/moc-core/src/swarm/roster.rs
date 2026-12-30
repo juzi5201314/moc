@@ -236,6 +236,16 @@ impl State {
         config: &ResolvedConfig,
         explicit_user_models: &HashSet<String>,
     ) -> Result<Vec<String>, CoreError> {
+        if self
+            .member(actor)?
+            .kind
+            .is_some_and(preset::read_only_member)
+            && !preset::read_only_member(a.kind)
+        {
+            return Err(invalid(
+                "Read-only members may recruit only explore or review helpers. Ask the coordinator to assign other roles.",
+            ));
+        }
         let name = a.name.to_lowercase();
         if !valid_name(&name)
             || matches!(name.as_str(), "coordinator" | "all")
@@ -828,6 +838,7 @@ impl Tx {
             let kind = m.kind.ok_or_else(stale)?;
             let mut meta = AgentSessionMeta {
                 preset: Some(format!("swarm-{}", kind.key())),
+                read_only: preset::read_only_member(kind),
                 swarm: Some(MemberRef {
                     swarm_id: self.state.view.summary.swarm_id.clone(),
                     name: m.name.clone(),
@@ -849,10 +860,6 @@ impl Tx {
                     tools.extend(super::tools::NAMES.map(str::to_owned));
                 }
                 meta.tool_policy = Some(policy);
-            } else if matches!(kind, SwarmKind::Explore | SwarmKind::Review) {
-                // 刻意保留 bash 与 execute 供只读探查和脚本化检索；
-                // ToolPolicy 经 ToolScope 在原生与 PTC 发现/执行双层共用，此处同时禁用原生与 execute.write/edit。
-                meta.tool_policy = Some(ToolPolicy::Deny(["write".into(), "edit".into()].into()));
             }
             let child = self
                 .inner

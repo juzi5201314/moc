@@ -6,13 +6,16 @@ use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_llm::{
-    Auth, EndpointStyle, LlmConfig, MaxTokensField, Protocol, ReasoningEcho,
-    ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect,
-    WireConfig,
+    Auth, DecisionConfig, DecisionDialect, EndpointStyle, LlmConfig, MaxTokensField, Protocol,
+    ReasoningEcho, ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect,
+    ToolSchemaDialect, WireConfig,
 };
 use serde::Deserialize;
 
 use crate::error::CoreError;
+
+mod decision;
+pub use decision::ResolvedDecisionModel;
 
 /// 缓存保留策略；自动遵循协议默认，不进行额外预热请求。
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -29,18 +32,20 @@ pub enum CachePolicy {
 #[serde(rename_all = "snake_case")]
 pub(super) enum ProviderApi {
     OpenaiChat,
+    Decisions,
     OpenaiResponses,
     AnthropicMessages,
     GeminiGenerateContent,
 }
 
 impl ProviderApi {
-    fn protocol(&self) -> Protocol {
+    fn protocol(&self) -> Option<Protocol> {
         match self {
-            Self::OpenaiChat => Protocol::OpenAiChat,
-            Self::OpenaiResponses => Protocol::OpenAiResponses,
-            Self::AnthropicMessages => Protocol::AnthropicMessages,
-            Self::GeminiGenerateContent => Protocol::GeminiGenerateContent,
+            Self::Decisions => None,
+            Self::OpenaiChat => Some(Protocol::OpenAiChat),
+            Self::OpenaiResponses => Some(Protocol::OpenAiResponses),
+            Self::AnthropicMessages => Some(Protocol::AnthropicMessages),
+            Self::GeminiGenerateContent => Some(Protocol::GeminiGenerateContent),
         }
     }
 }
@@ -121,7 +126,10 @@ pub struct FusionModels {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
+    pub approval: String,
     pub plan_reviewer: String,
+    pub boost_worker: String,
+    pub boost_improver: String,
     pub explore: String,
     pub title: String,
     pub title_fallback_to_main: bool,
@@ -132,14 +140,63 @@ pub struct ModelRoles {
 impl Default for ModelRoles {
     fn default() -> Self {
         Self {
+            approval: ROLE_NONE.into(),
             explore: ROLE_INHERIT.into(),
             plan_reviewer: ROLE_INHERIT.into(),
+            boost_worker: ROLE_INHERIT.into(),
+            boost_improver: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
             title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
         }
     }
+}
+
+fn role_selector<'a>(roles: &'a toml::Table, key: &str) -> Result<Option<&'a str>, CoreError> {
+    let lookup = |name: &str| roles.get(name).and_then(toml::Value::as_str);
+    let Some(reference) = lookup(key).filter(|s| s.starts_with("role:") && !s.contains('/')) else {
+        return Ok(None);
+    };
+    moc_shared::model::resolve_role_reference(key, reference, lookup)
+        .map(Some)
+        .map_err(CoreError::Config)
+}
+
+/// 仅展开运行时副本，保留原始引用供设置编辑和项目覆盖后重新解析。
+pub(super) fn expand_role_references(raw: &mut toml::Value) -> Result<(), CoreError> {
+    if let Some(roles) = raw
+        .get_mut("models")
+        .and_then(|models| models.get_mut("roles"))
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (key, _) in moc_shared::model::CHAT_ROLES {
+            if let Some(selector) = role_selector(roles, key)? {
+                roles[key] = toml::Value::String(selector.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 审批模型只读全局层，项目改动被引用的角色也不能改派审批。
+pub(super) fn pin_project_approval(
+    project: &mut toml::Value,
+    global: &toml::Value,
+) -> Result<(), CoreError> {
+    if let Some(roles) = global
+        .get("models")
+        .and_then(|m| m.get("roles"))
+        .and_then(toml::Value::as_table)
+        && let Some(selector) = role_selector(roles, "approval")?
+        && let Some(approval) = project
+            .get_mut("models")
+            .and_then(|m| m.get_mut("roles"))
+            .and_then(|r| r.get_mut("approval"))
+    {
+        *approval = toml::Value::String(selector.into());
+    }
+    Ok(())
 }
 
 impl ModelRoles {
@@ -185,12 +242,16 @@ pub(super) struct ProviderDocument {
     /// 是否启用该供应商；关闭后其下模型不在选择器显示且不可调用，但保留配置。
     pub enabled: bool,
     pub api: Option<ProviderApi>,
+    pub decision_dialect: DecisionDialect,
     pub base_url: String,
     pub api_key: String,
     pub headers: BTreeMap<String, String>,
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     pub timeout_secs: Option<f64>,
     pub connect_timeout_secs: Option<f64>,
+    pub stream_max_retries: Option<u32>,
+    pub websocket_connect_timeout_ms: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
     pub max_concurrency: usize,
     rate_limit_scope: RateLimitScope,
     pub cache: CachePolicy,
@@ -205,12 +266,16 @@ impl Default for ProviderDocument {
         Self {
             enabled: true,
             api: None,
+            decision_dialect: DecisionDialect::default(),
             base_url: String::new(),
             api_key: String::new(),
             headers: BTreeMap::new(),
             extra_body: serde_json::Map::new(),
             timeout_secs: None,
             connect_timeout_secs: Some(20.0),
+            stream_max_retries: None,
+            websocket_connect_timeout_ms: None,
+            stream_idle_timeout_ms: None,
             max_concurrency: 0,
             rate_limit_scope: RateLimitScope::Provider,
             cache: CachePolicy::Auto,
@@ -316,6 +381,8 @@ pub(super) struct ModelDocument {
     pub detect_degradation: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
     pub image_gen: bool,
+    /// 在混合网关下将单个模型划入决策类别。
+    pub decision: bool,
 }
 impl Default for ModelDocument {
     fn default() -> Self {
@@ -337,6 +404,7 @@ impl Default for ModelDocument {
             websocket: false,
             detect_degradation: false,
             image_gen: false,
+            decision: false,
         }
     }
 }
@@ -344,6 +412,7 @@ impl Default for ModelDocument {
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ModelCompat {
+    pub decision_dialect: Option<DecisionDialect>,
     pub max_output_tokens_field: MaxTokensField,
     pub supports_stop: bool,
     pub supports_prompt_cache_key: bool,
@@ -367,6 +436,7 @@ pub(super) struct ModelCompat {
 impl Default for ModelCompat {
     fn default() -> Self {
         Self {
+            decision_dialect: None,
             max_output_tokens_field: MaxTokensField::default(),
             supports_stop: true,
             supports_prompt_cache_key: true,
@@ -498,12 +568,16 @@ impl ResolvedModel {
 pub(super) struct ResolvedProvider {
     enabled: bool,
     api: ProviderApi,
+    decision_dialect: DecisionDialect,
     base_url: String,
     auth: Auth,
     headers: BTreeMap<String, String>,
     extra_body: serde_json::Map<String, serde_json::Value>,
     timeout_secs: Option<f64>,
     connect_timeout_secs: Option<f64>,
+    stream_max_retries: Option<u32>,
+    websocket_connect_timeout_ms: Option<u64>,
+    stream_idle_timeout_ms: Option<u64>,
     max_concurrency: usize,
     rate_limit_scope: RateLimitScope,
     cache: CachePolicy,
@@ -521,16 +595,28 @@ impl ResolvedProvider {
         &self.base_url
     }
 
-    pub(super) fn catalog_config(&self, provider_id: &str) -> LlmConfig {
-        LlmConfig {
-            provider_id: provider_id.to_owned(),
-            protocol: self.api.protocol(),
-            base_url: self.base_url.clone(),
-            auth: self.auth.clone(),
-            headers: self.headers.clone(),
-            endpoint: self.endpoint.clone(),
-            connect_timeout_secs: self.connect_timeout_secs,
-            ..Default::default()
+    pub(super) fn catalog_config(&self, provider_id: &str) -> super::discovery::ProbeConfig {
+        use super::discovery::ProbeConfig;
+        match self.api.protocol() {
+            Some(protocol) => ProbeConfig::Chat(LlmConfig {
+                provider_id: provider_id.to_owned(),
+                protocol,
+                base_url: self.base_url.clone(),
+                auth: self.auth.clone(),
+                headers: self.headers.clone(),
+                endpoint: self.endpoint.clone(),
+                connect_timeout_secs: self.connect_timeout_secs,
+                ..Default::default()
+            }),
+            None => ProbeConfig::Decision(DecisionConfig {
+                provider_id: provider_id.to_owned(),
+                dialect: self.decision_dialect,
+                base_url: self.base_url.clone(),
+                auth: DecisionConfig::auth_for(self.decision_dialect, &self.auth),
+                headers: self.headers.clone(),
+                connect_timeout_secs: self.connect_timeout_secs,
+                ..Default::default()
+            }),
         }
     }
     pub(super) fn from_document(
@@ -547,8 +633,14 @@ impl ResolvedProvider {
                 t!("core.err.provider_base_url", id = id).into_owned(),
             ));
         }
+        let protocol = api.protocol();
+        if protocol.is_none() && document.endpoint != EndpointStyle::Default {
+            return Err(CoreError::Config(
+                t!("core.decision.endpoint", id = id).into_owned(),
+            ));
+        }
         if let EndpointStyle::VertexAi { project, location } = &document.endpoint {
-            if api.protocol() != Protocol::GeminiGenerateContent {
+            if protocol != Some(Protocol::GeminiGenerateContent) {
                 return Err(CoreError::Config(
                     t!("core.err.vertex_endpoint_api", id = id).into_owned(),
                 ));
@@ -570,11 +662,13 @@ impl ResolvedProvider {
                 ));
             }
         }
-        super::parameters::validate(
-            api.protocol(),
-            &document.extra_body,
-            &format!("providers.{id}.extra_body"),
-        )?;
+        if let Some(protocol) = protocol {
+            super::parameters::validate(
+                protocol,
+                &document.extra_body,
+                &format!("providers.{id}.extra_body"),
+            )?;
+        }
         // 上下文窗口为 0 会使压缩阈值饱和为 0，导致每一轮都触发压缩。
         for (model_id, model) in &document.models {
             let valid_duration = |secs| std::time::Duration::try_from_secs_f64(secs).is_ok();
@@ -598,6 +692,31 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
+            if protocol.is_none() || model.decision {
+                let label = format!("providers.{id}.models.{model_id}");
+                if model.image_gen {
+                    return Err(CoreError::Config(
+                        t!("core.decision.conflict", id = label).into_owned(),
+                    ));
+                }
+                if document.endpoint != EndpointStyle::Default {
+                    return Err(CoreError::Config(
+                        t!("core.decision.endpoint", id = label).into_owned(),
+                    ));
+                }
+                if model.max_request_bytes == Some(0) {
+                    return Err(CoreError::Config(
+                        t!(
+                            "core.err.model_req_bytes_positive",
+                            provider = id,
+                            model = model_id
+                        )
+                        .into_owned(),
+                    ));
+                }
+                continue;
+            }
+            let protocol = protocol.expect("非决策模型要求供应商具备聊天协议");
             if model.image_gen {
                 // 图片生成模型不走聊天协议，跳过聊天专属校验，允许 compat.extra_body 携带任意生图参数。
                 continue;
@@ -632,7 +751,7 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
-            if api.protocol() != Protocol::OpenAiResponses
+            if protocol != Protocol::OpenAiResponses
                 && model
                     .thinking_levels
                     .as_ref()
@@ -645,13 +764,13 @@ impl ResolvedProvider {
             let body =
                 super::parameters::merge_body(&document.extra_body, &model.compat.extra_body);
             super::parameters::validate(
-                api.protocol(),
+                protocol,
                 &body,
                 &format!("providers.{id}.models.{model_id}.compat.extra_body"),
             )?;
             if model.reasoning
                 && let Some(level) =
-                    super::parameters::default_effort(api.protocol(), &body, &model.compat.thinking)
+                    super::parameters::default_effort(protocol, &body, &model.compat.thinking)
                 && !effective_thinking_levels(model).contains(&level)
             {
                 return Err(CoreError::Config(
@@ -669,16 +788,18 @@ impl ResolvedProvider {
         // 已停用的供应商跳过密钥环境变量/命令求值，避免停用项阻塞其他配置保存。
         let auth = if document.enabled {
             let key = resolve_secret(&format!("providers.{id}.api_key"), &document.api_key, route)?;
-            match (api.protocol(), &document.endpoint, key) {
+            match (protocol, &document.endpoint, key) {
                 (_, _, None) => Auth::None,
-                (Protocol::AnthropicMessages, _, Some(value)) => Auth::Header {
+                (Some(Protocol::AnthropicMessages), _, Some(value)) => Auth::Header {
                     name: "x-api-key".into(),
                     value,
                 },
-                (Protocol::GeminiGenerateContent, EndpointStyle::VertexAi { .. }, Some(value)) => {
-                    Auth::Bearer(value)
-                }
-                (Protocol::GeminiGenerateContent, _, Some(value)) => Auth::Header {
+                (
+                    Some(Protocol::GeminiGenerateContent),
+                    EndpointStyle::VertexAi { .. },
+                    Some(value),
+                ) => Auth::Bearer(value),
+                (Some(Protocol::GeminiGenerateContent), _, Some(value)) => Auth::Header {
                     name: "x-goog-api-key".into(),
                     value,
                 },
@@ -690,12 +811,16 @@ impl ResolvedProvider {
         Ok(Self {
             enabled: document.enabled,
             api,
+            decision_dialect: document.decision_dialect,
             base_url: document.base_url,
             auth,
             headers: document.headers,
             extra_body: document.extra_body,
             timeout_secs: document.timeout_secs,
             connect_timeout_secs: document.connect_timeout_secs,
+            stream_max_retries: document.stream_max_retries,
+            websocket_connect_timeout_ms: document.websocket_connect_timeout_ms,
+            stream_idle_timeout_ms: document.stream_idle_timeout_ms,
             max_concurrency: document.max_concurrency,
             rate_limit_scope: document.rate_limit_scope,
             cache: document.cache,
@@ -712,15 +837,13 @@ impl ResolvedProvider {
         model: &ModelDocument,
         level: Option<ThinkingLevel>,
     ) -> ResolvedModel {
+        let protocol = self.api.protocol().expect("决策模型不走聊天解析器");
         let mut extra_body =
             super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
         let cache = model.cache.unwrap_or(self.cache);
         if !model.image_gen
             && cache == CachePolicy::Long
-            && matches!(
-                self.api.protocol(),
-                Protocol::OpenAiChat | Protocol::OpenAiResponses
-            )
+            && matches!(protocol, Protocol::OpenAiChat | Protocol::OpenAiResponses)
             && model.compat.supports_prompt_cache_key
         {
             // 24h 是 OpenAI 自动缓存协议的长保留值；只在用户明确选择长缓存时发送。
@@ -743,14 +866,10 @@ impl ResolvedProvider {
             extra_body.remove("cache_control");
         }
         let level = level.unwrap_or_else(|| {
-            super::parameters::default_effort(
-                self.api.protocol(),
-                &extra_body,
-                &model.compat.thinking,
-            )
-            .unwrap_or_else(|| thinking_levels[0].clone())
+            super::parameters::default_effort(protocol, &extra_body, &model.compat.thinking)
+                .unwrap_or_else(|| thinking_levels[0].clone())
         });
-        if self.api.protocol() == Protocol::AnthropicMessages
+        if protocol == Protocol::AnthropicMessages
             && level != ThinkingLevel::Off
             && let Some(thinking) = extra_body
                 .get_mut("thinking")
@@ -759,7 +878,7 @@ impl ResolvedProvider {
         {
             thinking.insert("type".into(), serde_json::json!("adaptive"));
         }
-        if self.api.protocol() == Protocol::GeminiGenerateContent
+        if protocol == Protocol::GeminiGenerateContent
             && level != ThinkingLevel::Off
             && let Some(thinking) = extra_body
                 .get_mut("generationConfig")
@@ -774,19 +893,18 @@ impl ResolvedProvider {
             // 保留预算模式并切回动态思考预算（-1），避免删除后回退发送互斥的 thinkingLevel 导致 Gemini 2.5 报 400。
             thinking.insert("thinkingBudget".into(), serde_json::json!(-1));
         }
-        // HTTP 请求头不区分大小写；先供应商后模型，避免大小写变体打乱覆盖顺序。
-        let headers = self
-            .headers
-            .iter()
-            .chain(&model.compat.headers)
-            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
-            .collect();
+        let headers = self.model_headers(model);
         let llm = LlmConfig {
             provider_id: provider_id.to_owned(),
-            protocol: self.api.protocol(),
-            websocket: model.websocket
-                && !model.image_gen
-                && self.api.protocol() == Protocol::OpenAiResponses,
+            protocol,
+            websocket: model.websocket && !model.image_gen && protocol == Protocol::OpenAiResponses,
+            stream_max_retries: model
+                .retry
+                .max_attempts
+                .map(|n| n - 1)
+                .or(self.stream_max_retries),
+            websocket_connect_timeout_ms: self.websocket_connect_timeout_ms,
+            stream_idle_timeout_ms: self.stream_idle_timeout_ms,
             base_url: self.base_url.clone(),
             model: model_id.to_owned(),
             auth: self.auth.clone(),
@@ -806,18 +924,12 @@ impl ResolvedProvider {
             },
             headers,
             extra_body,
-            timeout_secs: match model.timeout_secs {
-                Some(0.0) => None,
-                value => value.or(self.timeout_secs),
-            },
+            timeout_secs: self.model_timeout(model),
             connect_timeout_secs: self.connect_timeout_secs,
             retry: model.retry.resolve(&self.retry),
         };
         let id = format!("{provider_id}/{model_id}");
-        let rate_scope = match self.rate_limit_scope {
-            RateLimitScope::Provider => crate::concurrency::RateScope::Provider,
-            RateLimitScope::Model => crate::concurrency::RateScope::Model(Arc::from(model_id)),
-        };
+        let rate_scope = self.model_rate_scope(model_id);
         ResolvedModel {
             selector: format!("{id}:{}", level.as_str()),
             display_name: format!("{id} @{}", level.as_str()),
@@ -981,6 +1093,11 @@ pub(super) fn resolve_one(
             .into_owned(),
         ));
     }
+    if provider.is_decision(model) {
+        return Err(CoreError::Config(
+            t!("core.decision.not_chat", id = selector).into_owned(),
+        ));
+    }
     if model.image_gen {
         return Err(CoreError::Config(
             t!("core.err.model_is_image_gen", selector = selector).into_owned(),
@@ -1058,6 +1175,11 @@ pub(super) fn resolve_image_one(
             .into_owned(),
         ));
     }
+    if provider.is_decision(model) {
+        return Err(CoreError::Config(
+            t!("core.decision.not_chat", id = selector).into_owned(),
+        ));
+    }
     if !model.image_gen {
         return Err(CoreError::Config(
             t!("core.err.image_model_not_flagged", selector = selector).into_owned(),
@@ -1126,7 +1248,7 @@ pub(super) fn all_models(providers: &BTreeMap<String, ResolvedProvider>) -> Vec<
             continue;
         }
         for (model_id, model) in &provider.models {
-            if model.enabled && !model.image_gen {
+            if model.enabled && !model.image_gen && !provider.is_decision(model) {
                 result.push(provider.resolve_model(provider_id, model_id, model, None));
             }
         }
@@ -1250,15 +1372,30 @@ pub(super) fn validate_models(
             )
         })?;
     }
-    if catalog.roles.plan_reviewer != ROLE_INHERIT {
-        resolve_one(providers, &catalog.roles.plan_reviewer, None).map_err(|error| {
-            CoreError::Config(format!("models.roles.plan_reviewer: {}", error.detail()))
+    if catalog.roles.approval != ROLE_NONE {
+        resolve_one(providers, &catalog.roles.approval, None).map_err(|error| {
+            CoreError::Config(format!("models.roles.approval: {}", error.detail()))
         })?;
+    }
+    for (role, selector) in [
+        ("plan_reviewer", &catalog.roles.plan_reviewer),
+        ("boost_worker", &catalog.roles.boost_worker),
+        ("boost_improver", &catalog.roles.boost_improver),
+    ] {
+        if selector != ROLE_INHERIT {
+            resolve_one(providers, selector, None).map_err(|error| {
+                CoreError::Config(format!("models.roles.{role}: {}", error.detail()))
+            })?;
+        }
     }
     if catalog.roles.image_gen != ROLE_NONE {
         resolve_image_one(providers, &catalog.roles.image_gen).map_err(|error| {
             CoreError::Config(
-                t!("core.err.image_gen_model_unparsable", detail = error.detail()).into_owned(),
+                t!(
+                    "core.err.image_gen_model_unparsable",
+                    detail = error.detail()
+                )
+                .into_owned(),
             )
         })?;
     }

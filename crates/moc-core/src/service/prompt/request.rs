@@ -445,7 +445,7 @@ pub(crate) fn build_request(
     model: &crate::ResolvedModel,
     config: &crate::ResolvedConfig,
     mut messages: Vec<Message>,
-    tools: Vec<moc_llm::ToolDef>,
+    mut tools: Vec<moc_llm::ToolDef>,
     session_id: &str,
     anchors: CacheAnchors<'_>,
 ) -> ChatRequest {
@@ -463,6 +463,9 @@ pub(crate) fn build_request(
         {
             message.content.retain(supported);
         }
+    }
+    if super::video::supported(model) && super::video::attachments(&messages).next().is_none() {
+        tools.retain(|tool| tool.name != moc_llm::media::video::NAME);
     }
     let echo_reasoning = if model.requires_reasoning_content_for_tool_calls
         || model.requires_reasoning_content_for_all_assistant_turns

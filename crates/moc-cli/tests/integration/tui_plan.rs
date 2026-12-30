@@ -948,11 +948,20 @@ async fn plan_review_approval_loads_new_session() {
         )]
     );
     let restored = moc_tui::transcript_restore::blocks_from_entries(&loaded.entries);
-    assert!(
-        !restored
+    assert!(matches!(
+        &restored[0].block,
+        moc_tui::transcript::Block::User { text } if text == &execution[0]
+    ));
+    assert_eq!(
+        h.app
+            .blocks
             .iter()
-            .any(|entry| matches!(entry.block, moc_tui::transcript::Block::User { .. })),
-        "自动执行计划的子会话没有手动输入"
+            .filter(|entry| matches!(
+                &entry.block, moc_tui::transcript::Block::User { text } if text == &execution[0]
+            ))
+            .count(),
+        1,
+        "切换到新会话时应展示且只展示一次执行指令"
     );
     assert!(!h.app.inflight_prompts.contains(&parent));
     assert_eq!(

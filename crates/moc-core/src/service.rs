@@ -35,8 +35,11 @@ pub(crate) struct SuspendExecutionMeta {
 
 /// 已加载会话的运行时状态，只在内存里，不写入 JSONL。
 pub(crate) struct SessionRuntime {
+    pub approval: parking_lot::Mutex<approval::Task>,
     /// 仅蜂群根会话按需创建；所有成员共用这一把串行提交锁。
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
+    pub turbo: crate::turbo::Runtime,
+    pub turbo_boundary: parking_lot::RwLock<Option<Arc<crate::turbo::Boundary>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
     /// 主对话独占的 Responses 连接；不同会话和子代理不能共享续接状态。
@@ -78,6 +81,7 @@ pub(crate) struct SessionRuntime {
     pub pending_suspend: parking_lot::Mutex<Option<SuspendExecutionMeta>>,
 }
 
+pub(crate) mod approval;
 pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;
@@ -92,6 +96,7 @@ pub(crate) use plugin_support::plugin_tools_of;
 mod bootstrap;
 mod observation;
 pub use observation::{CallOutcome, CallPhase, ModelCall};
+mod decision;
 mod errors;
 mod runtime;
 pub(crate) use errors::invalid_params;
@@ -188,7 +193,7 @@ pub(crate) struct CoreInner {
     pub pricing: Arc<crate::pricing::PricingService>,
     /// 后台在线模型价格定时同步循环是否已启动。
     pub pricing_sync_started: AtomicBool,
-    /// 上次后台自动执行零风险工作树 GC 的 UNIX 毫秒时间戳。
+    /// 上次后台检查工作树回收条件的时间（Unix 毫秒）。
     pub last_worktree_gc_ms: AtomicU64,
     pub worktree_report: parking_lot::Mutex<(u64, u32, u64)>,
     pub worktree_departures: parking_lot::Mutex<std::collections::HashSet<String>>,
@@ -332,7 +337,7 @@ mod btw;
 mod context;
 mod executables;
 mod history;
-mod management;
+pub(crate) mod management;
 pub(crate) mod mode;
 pub(crate) mod model;
 pub(crate) mod prompt;

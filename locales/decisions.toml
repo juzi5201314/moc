@@ -1,0 +1,47 @@
+_version = 2
+
+[llm.decision]
+stage = { zh = "模型决策", en = "Model decision" }
+not_found = { zh = "请检查决策格式、接口根地址与模型 ID。", en = "Check the decision dialect, base URL, and model ID." }
+url = { zh = "决策接口地址无效", en = "Invalid decision endpoint URL" }
+input = { zh = "请提供有效输入和问题，检查问题 ID、指令、2–255 个选项或 2–10 个评分等级。", en = "Provide input and questions with valid IDs, instructions, 2–255 choices or 2–10 score levels." }
+limit = { zh = "决策请求超过 %{limit} 字节", en = "Decision request exceeds %{limit} bytes" }
+image = { zh = "请提供不超过 16 MiB 的静态 PNG 或 JPEG 内联图片，且 MIME 类型须与内容一致。", en = "Supply an inline still PNG or JPEG up to 16 MiB with the correct MIME type." }
+text_only = { zh = "此决策模型未启用图片输入", en = "Image input is disabled for this decision model" }
+dimensions = { zh = "图片尺寸不符合接口要求：Jev 每边 280–1568 像素，SenseNova 每边最多 1568 像素。", en = "Unsupported dimensions: Jev requires 280–1568 pixels per side, SenseNova at most 1568." }
+response = { zh = "决策响应缺少有效答案，或问题 ID、题型、概率分布与请求不匹配。请检查兼容格式。", en = "Missing or invalid decision answers, IDs, types or probabilities. Check the selected dialect." }
+
+[core.decision]
+conflict = { zh = "`%{id}` 不能同时用于决策和生图", en = "`%{id}` cannot be both a decision and an image generation model" }
+not_chat = { zh = "`%{id}` 是决策模型，不能用于对话或生图", en = "`%{id}` is a decision model, not a chat or image generation model" }
+not_enabled = { zh = "`%{id}` 不是已启用的决策模型，请检查供应商和模型设置", en = "`%{id}` is not an enabled decision model. Check the provider and model settings." }
+endpoint = { zh = "`%{id}` 的决策请求不支持 Azure 或 Vertex AI 专用端点，请使用默认端点", en = "Decisions for `%{id}` require a default endpoint, not Azure or Vertex AI" }
+timeout = { zh = "决策模型测试超时", en = "Decision test timed out" }
+
+[core.config.opt.api]
+decisions = { zh = "Decisions", en = "Decisions" }
+
+[core.config.opt.decision]
+system_one = { zh = "System One / Jev", en = "System One / Jev" }
+openrouter = { zh = "OpenRouter", en = "OpenRouter" }
+openai = { zh = "OpenAI Decisions", en = "OpenAI Decisions" }
+google = { zh = "Google Gemini Decisions", en = "Google Gemini Decisions" }
+sensenova = { zh = "SenseNova Decision", en = "SenseNova Decision" }
+vllm = { zh = "vLLM System One", en = "vLLM System One" }
+
+[core.config.keys.decision_dialect]
+label = { zh = "决策兼容格式", en = "Decision dialect" }
+desc = { zh = "决定请求路径、认证和图片格式。模型设置优先于供应商，默认为 System One。", en = "Controls the endpoint, authentication and image format. Model overrides take precedence over the provider. Defaults to System One." }
+
+[core.config.keys.decision]
+label = { zh = "决策模型", en = "Decision model" }
+desc = { zh = "仅用于独立决策，不能同时用作对话或生图模型。", en = "Use only for decisions, not for chat or image generation." }
+
+[tui.decision]
+kind = { zh = "模型类型", en = "Model type" }
+test_text = { zh = "测试文本（可能计费）", en = "Test text (may incur charges)" }
+test_image = { zh = "测试图片（可能计费）", en = "Test image (may incur charges)" }
+test_desc = { zh = "仅发送内置样例，按当前项目的已保存配置调用，可能计费。", en = "Send only a built-in sample using the project's saved settings. Charges may apply." }
+wait = { zh = "请先启用并保存供应商与模型。", en = "Enable and save the provider and model first." }
+refusal = { zh = "拒答", en = "Refused" }
+failed = { zh = "模型测试失败", en = "Model test failed" }
