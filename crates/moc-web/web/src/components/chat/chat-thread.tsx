@@ -1,6 +1,5 @@
 // 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权卡片。
-// 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段默认展开并可点动态标题折叠；
-// 完成的轮次再整体收进外层「工作了」，只露出最后一段正文。
+// 进行中只展开活跃工作段；回复结束后按用户消息划分自动折叠的范围。
 
 import { elementScroll, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -953,6 +952,11 @@ function TranscriptRows({
     () => <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} prefetch={prefetch} />,
     [sessionId, view.loadingOlder, prefetch],
   );
+  // 便签和独立命令也会占一行，但只有用户消息才开始新一轮。
+  const lastUserIndex = useMemo(
+    () => turnIds.findLastIndex((id) => getTurn(sessionId, id)?.user),
+    [sessionId, turnIds],
+  );
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
       case "history":
@@ -976,6 +980,7 @@ function TranscriptRows({
             turnId={row.turnId}
             first={row.index === 0 && !topLoader && !view.historyWindow}
             last={isLastDialogue}
+            inLatestTurn={row.index >= lastUserIndex}
             liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
             historyLoader={
               view.partialUserId &&
@@ -1306,6 +1311,7 @@ function TranscriptRows({
 type TurnProps = {
   first: boolean;
   last: boolean;
+  inLatestTurn?: boolean;
   liveStartedAt?: number;
   historyLoader?: ReactNode;
   context: TurnContext;
@@ -1320,6 +1326,7 @@ const TurnContent = memo(function TurnContent({
   turn,
   first,
   last,
+  inLatestTurn = false,
   liveStartedAt,
   historyLoader,
   context,
@@ -1346,6 +1353,7 @@ const TurnContent = memo(function TurnContent({
     <AssistantTurn
       turn={item}
       last={last}
+      inLatestTurn={inLatestTurn}
       live={live}
       liveStartedAt={liveStartedAt}
       context={context}
@@ -1869,18 +1877,14 @@ function elementEstimate(element: ReactElement): number {
   return typeof text === "string" ? 24 * Math.max(1, Math.ceil(text.length / 80)) : 28;
 }
 
-/**
- * 统一的工作过程折叠组（合并进行中与已完成形态）：
- * - 进行中活跃段默认展开并显示动态 Shimmer 标题；当正文收尾或整轮结束切离活跃态时，
- *   保持同一组件实例不变并将 `open` 同步切为 `false`，使 FoldPanel 原地走完 180ms 平滑收拢动画；
- * - 多段混合轮次刚收尾切入外层总折叠时通过 `autoCollapse` 首帧展开、下一帧平滑收起。
- */
+/** 活跃段和已完成段共用标题按钮，收尾时原地切换标题和展开状态。 */
 function WorkFold({
   id,
   durationMs,
   blocks,
   nested = false,
   active = false,
+  defaultOpen,
   autoCollapse = false,
   sessionId,
   run,
@@ -1892,6 +1896,7 @@ function WorkFold({
   blocks: readonly Block[];
   nested?: boolean;
   active?: boolean;
+  defaultOpen: boolean;
   autoCollapse?: boolean;
   sessionId?: string;
   run?: WorkRun;
@@ -1900,24 +1905,24 @@ function WorkFold({
 }) {
   const t = useT();
   const reducedMotion = useReducedMotion();
-  const [pendingAutoCollapse] = useState(() => autoCollapse && !reducedMotion);
-  const [open, setOpen] = useThreadRowState(`work:${id}:${active}`, active || pendingAutoCollapse);
-  const [prevActive, setPrevActive] = useState(active);
+  const [pendingAutoCollapse, setPendingAutoCollapse] = useState(
+    () => autoCollapse && !reducedMotion,
+  );
+  // 活跃段与已完成段分开记忆手动选择，自动开合随轮次和偏好变化。
+  const [override, setOverride] = useThreadRowState<boolean | "auto">(
+    `work:${id}:${active}`,
+    "auto",
+  );
+  const open = override === "auto" ? defaultOpen || pendingAutoCollapse : override;
   const header = useRef<HTMLDivElement>(null);
   const changes = useMemo(() => turnDiffTotal(blocks), [blocks]);
 
-  if (prevActive !== active) {
-    setPrevActive(active);
-    if (prevActive && !active) {
-      setOpen(false);
-    }
-  }
-
+  // 多段工作合并时外层刚挂载，先展示一帧再播放收起动画。
   useEffect(() => {
     if (!pendingAutoCollapse) return;
-    const frame = requestAnimationFrame(() => setOpen(false));
+    const frame = requestAnimationFrame(() => setPendingAutoCollapse(false));
     return () => cancelAnimationFrame(frame);
-  }, [pendingAutoCollapse, setOpen]);
+  }, [pendingAutoCollapse]);
 
   return (
     <div>
@@ -1928,7 +1933,11 @@ function WorkFold({
       >
         <button
           type="button"
-          onClick={() => toggleKeepingHeader(header.current, open, () => setOpen(!open))}
+          onClick={() =>
+            toggleKeepingHeader(header.current, open, () =>
+              setOverride(open === defaultOpen ? !open : "auto"),
+            )
+          }
           aria-expanded={open}
           className="group/proc flex h-7 max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
         >
@@ -2019,17 +2028,22 @@ function LiveStatusLine({
 function AssistantTurn({
   turn,
   last,
+  inLatestTurn,
   live,
   liveStartedAt,
   context,
 }: {
   turn: Turn;
   last: boolean;
+  inLatestTurn: boolean;
   live: boolean;
   liveStartedAt?: number;
   context: TurnContext;
 }) {
   const t = useT();
+  const workCollapse = usePrefs((state) => state.workCollapse);
+  const expandWork =
+    !live && (workCollapse === "never" || (workCollapse === "previous" && inLatestTurn));
   const segments = turn.segments;
   const { rows, active, errorNotice, hasProcess } = useMemo(
     () => turnTimeline(turn, live),
@@ -2224,6 +2238,7 @@ function AssistantTurn({
       blocks={run.blocks}
       nested={nested}
       active={run === active}
+      defaultOpen={run === active || expandWork}
       sessionId={context.sessionId}
       run={run}
       startedAt={liveStartedAt}
@@ -2237,7 +2252,8 @@ function AssistantTurn({
         <WorkFold
           key={row.id}
           id={row.id}
-          autoCollapse={justFinished}
+          defaultOpen={expandWork}
+          autoCollapse={justFinished && !expandWork}
           durationMs={row.durationMs}
           blocks={row.blocks}
         >

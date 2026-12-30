@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 46321381021e6556
+// schema sha256: 7a5568a6e7c1fc00
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2242,6 +2242,11 @@ export type WebSubmitAction = "steering" | "interrupt";
  * via the `definition` "WebTheme".
  */
 export type WebTheme = "system" | "light" | "dark";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebWorkCollapse".
+ */
+export type WebWorkCollapse = "never" | "previous" | "all";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkspaceGitSwitchResult".
@@ -10675,6 +10680,10 @@ export interface WebState {
    * 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。
    */
   widgets?: boolean;
+  /**
+   * 工作过程的自动折叠范围。`previous` 在发送下一条用户消息时收起当前轮。
+   */
+  work_collapse?: "never" | "previous" | "all";
   /**
    * 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
    */

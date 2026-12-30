@@ -323,6 +323,22 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               options={TOOL_DETAIL_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
             />
           </SettingRow>
+          <SettingRow
+            label={t("ss.work_collapse")}
+            description={t("ss.work_collapse_desc")}
+            compactControl
+          >
+            <SegmentedControl
+              value={prefs.workCollapse}
+              ariaLabel={t("ss.work_collapse")}
+              onChange={(workCollapse) => prefs.set({ workCollapse })}
+              options={[
+                { value: "never", label: t("ss.work_collapse_never") },
+                { value: "previous", label: t("ss.work_collapse_previous") },
+                { value: "all", label: t("ss.work_collapse_all") },
+              ]}
+            />
+          </SettingRow>
           <SettingRow label={t("ss.widgets")} description={t("ss.widgets_desc")} compactControl>
             <Switch
               aria-label={t("ss.widgets")}

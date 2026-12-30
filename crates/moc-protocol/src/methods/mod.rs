@@ -219,7 +219,7 @@ pub use web::{
     WebSessionMetaDocument, WebSessionMetaGet, WebSessionMetaGetParams, WebSessionMetaPatch,
     WebSessionMetaPatchParams, WebSessionMetaUpdated, WebSketchStyle, WebState, WebStateDocument,
     WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams, WebStateUpdated,
-    WebSubmitAction, WebTheme,
+    WebSubmitAction, WebTheme, WebWorkCollapse,
 };
 pub use workspace::{
     GitBranchEntry, GitOperation, GitRemoteBranchEntry, GitSwitchBlockReason, GitSwitchDirtyPolicy,

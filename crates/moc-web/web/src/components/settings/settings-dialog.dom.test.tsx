@@ -101,6 +101,18 @@ it("输入历史默认按工作区，允许切换范围和确认清空本浏览�
   expect(browseInputHistory("test", "global", "/repo", "up", 0)).toBeUndefined();
 });
 
+it("搜索工作流可调整自动折叠范围，默认仅收起之前的轮次", () => {
+  const view = openDialog();
+  fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "工作流" } });
+  fireEvent.click(view.getByRole("button", { name: /Collapse Work/ }));
+  const group = within(view.getByRole("group", { name: "Collapse Work" }));
+  expect(group.getByRole("button", { name: "Previous Turns", pressed: true })).toBeTruthy();
+  fireEvent.click(group.getByRole("button", { name: "Never" }));
+  expect(usePrefs.getState().workCollapse).toBe("never");
+  fireEvent.click(group.getByRole("button", { name: "All Turns" }));
+  expect(usePrefs.getState().workCollapse).toBe("all");
+});
+
 it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧栏布局", () => {
   const view = openDialog();
   const nav = view.getByRole("navigation");

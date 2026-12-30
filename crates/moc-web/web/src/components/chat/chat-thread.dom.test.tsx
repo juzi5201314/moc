@@ -46,8 +46,7 @@ const info: SessionInfo = {
 };
 
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-const toolDetail = usePrefs.getState().toolDetail;
-const widgets = usePrefs.getState().widgets;
+const { toolDetail, widgets, workCollapse } = usePrefs.getState();
 const locale = useI18n.getState().locale;
 
 it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新计划提醒", async () => {
@@ -177,6 +176,7 @@ it("新会话的计划执行指令显示为只读气泡，不能回退或分叉�
 });
 
 it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const plan = {
     plan_id: "plan_2",
@@ -304,6 +304,7 @@ it("同一条提问下审批前后的工作各自折叠，续跑、交付与回�
 });
 
 it("执行、收尾与回放都在常显提醒处切段，延迟的后台异常排在答复后", () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const view = createView(info);
   const notice = {
@@ -461,6 +462,7 @@ it.each([
   [true, 2, false],
   [false, 1, true],
 ] as const)("后台异常折叠：回放=%s，数量=%s，进行中=%s", async (history, issues, live) => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -632,7 +634,7 @@ afterEach(() => {
   vi.useRealTimers();
   useI18n.setState({ locale });
   useTranscript.getState().drop(info.id);
-  usePrefs.setState({ toolDetail, widgets });
+  usePrefs.setState({ toolDetail, widgets, workCollapse });
   if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   vi.restoreAllMocks();
@@ -868,7 +870,7 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
       disconnect() {}
     },
   );
-  usePrefs.setState({ toolDetail: "brief" });
+  usePrefs.setState({ toolDetail: "brief", workCollapse: "all" });
   for (const rows of [0, 2, 80]) {
     const view = createView({ ...info, id: `${info.id}-tool-body-${rows}` });
     view.blocks = [
@@ -1602,7 +1604,7 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
   const meta = { agent_id: "child", title: "探查者", status: "completed" as const };
   const body = `第一段\n\n${"中间段\n\n".repeat(BRIEF_BODY_ROWS)}报告末尾`;
   for (const restored of [false, true]) {
-    usePrefs.setState({ toolDetail: "brief" });
+    usePrefs.setState({ toolDetail: "brief", workCollapse: "all" });
     const view = createView(info);
     view.running = true;
     view.blocks = [{ kind: "reasoning", id: "thinking", text: "已折叠的处理过程" }];
@@ -1674,7 +1676,64 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
   }
 });
 
+it("默认展开最新提问的全部工作段，下一条用户消息才触发折叠", () => {
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "检查", atMs: 0, images: [] },
+    { kind: "reasoning", id: "r1", text: "检查依赖" },
+    { kind: "text", id: "progress", text: "开始构建", startMs: 1000, endMs: 2000 },
+    { kind: "reasoning", id: "r2", text: "检查构建结果" },
+  ];
+  view.running = true;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  expect(thread.getByRole("button", { name: "Worked 1s", expanded: false })).toBeTruthy();
+  mutate((current) => {
+    current.running = false;
+    current.blocks.push(
+      { kind: "text", id: "answer", text: "构建成功", startMs: 4000 },
+      { kind: "footer", id: "f1", atMs: 5000, finishReason: "Stop" },
+    );
+  });
+  const first = thread.getByRole("button", { name: "Worked 4s", expanded: true });
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: true })).toHaveLength(3);
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  mutate((current) => {
+    current.blocks.push(
+      { kind: "note", id: "n", command: "/session", tone: "info", text: "会话信息", atMs: 5100 },
+      { kind: "bash", id: "b", command: "pwd", output: "/tmp", atMs: 5200 },
+    );
+  });
+  expect(first.getAttribute("aria-expanded")).toBe("true");
+  mutate((current) => {
+    current.blocks.push({ kind: "user", id: "u2", text: "测试", images: [], atMs: 6000 });
+  });
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  mutate((current) => {
+    current.blocks.push(
+      { kind: "reasoning", id: "r3", text: "运行测试" },
+      { kind: "footer", id: "f2", atMs: 9000, finishReason: "Stop" },
+    );
+  });
+  const second = thread.getByRole("button", { name: "Worked 3s", expanded: true });
+  act(() => usePrefs.setState({ workCollapse: "never" }));
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: true })).toHaveLength(4);
+  fireEvent.click(second);
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(second);
+  expect(second.getAttribute("aria-expanded")).toBe("true");
+  act(() => usePrefs.setState({ workCollapse: "all" }));
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  thread.unmount();
+});
+
 it("正文把过程切成「工作了」段，完成后整体再折叠一层", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1773,6 +1832,7 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
 });
 
 it("等待和异常收尾保留中间正文，续跑正常交付后才合并工作段", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const view = createView(info);
   view.blocks = entriesToBlocks([
@@ -1923,6 +1983,7 @@ it("widgets 偏好关闭后主对话不再渲染交互组件卡片", async () =>
 });
 
 it("进行中活跃段默认展开并展示实时动态标题，可点标题折叠与展开，收尾后保留 Worked 标题", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -2465,6 +2526,7 @@ it("点击 Resume 立即显示工作状态，回撤期间不重复提交，启�
 
 // 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
 it.each([false, true])("中断原因与恢复入口常显，过程保持折叠，历史回放=%s", async (history) => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -2593,6 +2655,7 @@ it("回合完成后便签仍位于两段工作之间，折叠不改变顺序", a
 it.each(["工具之间", "正文之后", "仅压缩"] as const)(
   "压缩在工作流原位更新并随工作段折叠：%s",
   async (position) => {
+    usePrefs.setState({ workCollapse: "all" });
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -2702,6 +2765,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
 );
 
 it("本地命令 Note 支持结构化视图与折叠，上一轮 Resume 常显、压缩明细随工作流展开", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -3791,6 +3855,7 @@ it("超长单行或多行首行报错自动裁切摘要并在可滚动详情卡�
 });
 
 it("历史终态错误在恢复运行或重连后不再滞留底部，工作流中途告警在原位滚动并随 Worked 折叠", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",

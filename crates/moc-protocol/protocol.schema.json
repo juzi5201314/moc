@@ -18740,6 +18740,11 @@
           "description": "允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。",
           "type": "boolean"
         },
+        "work_collapse": {
+          "$ref": "#/$defs/WebWorkCollapse",
+          "default": "previous",
+          "description": "工作过程的自动折叠范围。`previous` 在发送下一条用户消息时收起当前轮。"
+        },
         "workspaces": {
           "default": [],
           "description": "侧栏「工作区」里用户手动添加的目录，按添加先后排列。",
@@ -18809,6 +18814,14 @@
         "system",
         "light",
         "dark"
+      ],
+      "type": "string"
+    },
+    "WebWorkCollapse": {
+      "enum": [
+        "never",
+        "previous",
+        "all"
       ],
       "type": "string"
     },

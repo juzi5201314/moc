@@ -312,6 +312,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.work_collapse",
+    descKey: "ss.work_collapse_desc",
+    keywords: "worked workflow collapse expand previous turns 工作流 折叠 展开 最新一轮",
+  },
+  {
+    section: "general",
     labelKey: "ss.widgets",
     descKey: "ss.widgets_desc",
     keywords: "interactive widgets html 组件",
