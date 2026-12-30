@@ -1107,6 +1107,78 @@ it("拖到历史中段只取落点附近的窗口，往返命中缓存且不改�
   }
 });
 
+it("历史刻度按已挂载的用户轮次起点定位，页内重排后无需再滚动", async () => {
+  const observers = mockThreadResize();
+  const outline = [0, 1, 2, 3].map((turn_offset) => ({
+    turn_offset,
+    entry_id: `q${turn_offset}`,
+    prompt: `提问 ${turn_offset}`,
+    at_ms: turn_offset + 1,
+  }));
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.historyWindow = { beforeId: "tail", count: 4, outline };
+    view.blocks = [{ kind: "user", id: "tail", text: "尾部消息", atMs: 5, images: [] }];
+  });
+  saveThreadScroll(info.id, false, {
+    atBottom: false,
+    offset: 0,
+    viewportHeight: 640,
+    measurements: [],
+  });
+  const entries = outline.map(({ entry_id, prompt, at_ms }) => ({
+    id: entry_id,
+    at_ms,
+    message: { role: "User", content: [{ Text: prompt }] },
+  }));
+  vi.spyOn(rpc, "call").mockResolvedValue({
+    type: "view",
+    payload: { kind: "turns", entries, chat: {} },
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.dataset.index === "0" ? 1056 : 0;
+  });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const root = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  const first = (await thread.findByText("提问 0")).closest("[data-turn-rail-key]");
+  const page = first?.parentElement;
+  if (!root || !first || !page) throw new Error("缺少滚动容器或历史页");
+  const tops = [0, 700, 850, 980];
+  vi.spyOn(page, "offsetHeight", "get").mockReturnValue(1056);
+  for (const [i, child] of Array.from(page.children).entries()) {
+    vi.spyOn(child, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, tops[i], 760, 100),
+    );
+  }
+  const current = () =>
+    thread.container
+      .querySelector("[data-rail-index][aria-current]")
+      ?.getAttribute("data-rail-index");
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  try {
+    const resize = (target: Element) =>
+      act(() => {
+        observers.notify(target, []);
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersToNextFrame();
+      });
+    // 探针在页内 408px。未测量时暂按均高估算，实测后应原地修正。
+    fireEvent.scroll(root, { target: { scrollTop: 352 } });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(current()).toBe("1");
+    resize(page);
+    expect(current()).toBe("0");
+    tops[1] = 408;
+    resize(first);
+    expect(current()).toBe("1");
+  } finally {
+    thread.unmount();
+  }
+});
+
 it("折叠工作段不占消息分页，展开才读取详情，翻页越过整段", async () => {
   const intersect = mockHistoryIntersection();
   const store = useTranscript.getState();

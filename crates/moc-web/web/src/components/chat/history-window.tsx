@@ -14,6 +14,7 @@ import { PageHeights, prefetchRange, TURNS_PER_PAGE } from "@/lib/history-window
 import { entriesToBlocks, reconcileJobBlocks, type SessionView } from "@/lib/transcript-model";
 import { insertNotes, pageNotes } from "@/lib/transcript-notes";
 import { groupTurns, type Turn } from "@/lib/turn";
+import type { HistoryRail } from "@/lib/turn-rail";
 import { historyLatency, readHistoryView, useHistoryView } from "@/store/history-view";
 import { FALLBACK_VIEWPORT_HEIGHT } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
@@ -25,6 +26,7 @@ type Props = {
   gap: number;
   origin: number;
   initialTop: number;
+  rail?: HistoryRail;
   render: (turn: Turn, first: boolean) => ReactNode;
 };
 
@@ -41,6 +43,7 @@ function HistoryPage({
   history,
   page,
   gap,
+  rail,
   render,
   measure,
   height,
@@ -67,7 +70,19 @@ function HistoryPage({
     const node = content.current;
     if (!turns || !node) return;
     const update = () => {
-      if (node.offsetHeight > 0) measure(page, node.offsetHeight + gap);
+      const height = node.offsetHeight;
+      if (!height) return;
+      if (rail) {
+        const pageTop = node.getBoundingClientRect().top;
+        const anchors = [];
+        for (const child of node.children) {
+          const key = child.getAttribute("data-turn-rail-key");
+          if (key) anchors.push({ key, top: child.getBoundingClientRect().top - pageTop });
+        }
+        rail.pages.set(page, anchors);
+        rail.refresh?.();
+      }
+      measure(page, height + gap);
     };
     let frame: number | null = null;
     // ResizeObserver 回调内同步 setState 会触发 loop error 并迫使浏览器延后外层虚拟行测量。
@@ -80,12 +95,15 @@ function HistoryPage({
     };
     const observer = new ResizeObserver(schedule);
     observer.observe(node);
+    // 一轮展开、另一轮收起时页高可能不变，仍需更新页内起点。
+    if (rail) for (const child of node.children) observer.observe(child);
     update();
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
       observer.disconnect();
+      rail?.pages.delete(page);
     };
-  }, [turns, page, measure, gap]);
+  }, [turns, page, measure, gap, rail]);
   if (!turns) {
     return (
       <div style={{ height: height - gap }}>
@@ -101,7 +119,15 @@ function HistoryPage({
 }
 
 /** 历史区在外层虚拟器中只占一行，实测高度与正文分开保存。 */
-export function HistoryWindow({ sessionId, history, gap, origin, initialTop, render }: Props) {
+export function HistoryWindow({
+  sessionId,
+  history,
+  gap,
+  origin,
+  initialTop,
+  rail,
+  render,
+}: Props) {
   const viewport = useContext(ThreadViewport);
   if (!viewport) throw new Error("历史窗口缺少滚动容器");
   const [heights] = useState(() => {
@@ -222,6 +248,7 @@ export function HistoryWindow({ sessionId, history, gap, origin, initialTop, ren
             sessionId={sessionId}
             history={history}
             gap={gap}
+            rail={rail}
             page={page}
             height={heights.size(page)}
             measure={measure}

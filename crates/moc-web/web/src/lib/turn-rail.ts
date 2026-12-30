@@ -30,6 +30,17 @@ export type LiveTurnRailItem = {
 
 export type TurnRailItem = HistoryTurnRailItem | LiveTurnRailItem;
 
+/** 只保留挂载页的用户轮次起点。页内偏移不受前面各页高度变化影响。 */
+export type HistoryRail = {
+  pages: Map<number, { key: string; top: number }[]>;
+  refresh?: () => void;
+};
+
+export type ResolveRailIndex = (
+  probePx: number,
+  historyIndexAt: (localY: number) => number | null,
+) => number | null;
+
 /** 返回用户轮次在 DOM（`data-turn-rail-key`）与 Turn Rail 条目共用的稳定定位键。 */
 export function turnRailAnchorKey(turn: { id: string; user?: { entryId?: string } }): string {
   return turn.user?.entryId ? `entry:${turn.user.entryId}` : `turn:${turn.id}`;

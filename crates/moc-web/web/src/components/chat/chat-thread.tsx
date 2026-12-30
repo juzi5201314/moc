@@ -116,7 +116,9 @@ import {
 import { assistantTurnForkEntryId, formatDuration, type Segment, type Turn } from "@/lib/turn";
 import {
   findNearestHistoryRailIndex,
+  type HistoryRail,
   mergeTurnRailItems,
+  type ResolveRailIndex,
   type TurnRailItem,
   turnRailAnchorKey,
 } from "@/lib/turn-rail";
@@ -946,6 +948,7 @@ function TranscriptRows({
   };
 
   const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
+  const [historyRail] = useState<HistoryRail>(() => ({ pages: new Map() }));
   const historyLoader = useMemo(
     () => <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} prefetch={prefetch} />,
     [sessionId, view.loadingOlder, prefetch],
@@ -960,6 +963,7 @@ function TranscriptRows({
             gap={gap}
             origin={paddingStart}
             initialTop={scrollRef.current?.scrollTop ?? virtualizer.scrollOffset ?? initialOffset}
+            rail={!compact && row.history.outline?.length ? historyRail : undefined}
             render={(turn, first) => (
               <TurnContent key={turn.id} turn={turn} first={first} last={false} context={context} />
             )}
@@ -1046,26 +1050,20 @@ function TranscriptRows({
     rows,
     railItems,
     turnIdToRailIndex,
-    paddingStart,
-    memory: viewport.memory,
   });
   railLookupRef.current = {
     virtualizer,
     rows,
     railItems,
     turnIdToRailIndex,
-    paddingStart,
-    memory: viewport.memory,
   };
   // 基于虚拟器缓存偏移与行高直接 O(log n) 定位当前轮次，避免滚屏帧内 querySelectorAll 与 getBoundingClientRect 强制回流。
-  const resolveRailActiveIndex = useCallback((probePx: number): number | null => {
+  const resolveRailActiveIndex = useCallback<ResolveRailIndex>((probePx, historyIndexAt) => {
     const {
       virtualizer: v,
       rows: currentRows,
       railItems: items,
       turnIdToRailIndex: byTurn,
-      paddingStart: start,
-      memory,
     } = railLookupRef.current;
     if (items.length <= 1) return items.length - 1;
     const scrollTop = v.scrollOffset;
@@ -1082,19 +1080,8 @@ function TranscriptRows({
     if (!row) return null;
     if (row.kind === "perm") return items.length - 1;
     if (row.kind === "history") {
-      const history = memory.history;
-      if (history && history.heights.total > 0) {
-        const localY = Math.max(0, Math.min(history.heights.total - 1, probeOffset - start));
-        const page = history.heights.at(localY);
-        const pageTop = history.heights.top(page);
-        const pageSize = Math.max(1, history.heights.size(page));
-        const slot = Math.min(
-          TURNS_PER_PAGE - 1,
-          Math.floor(((localY - pageTop) / pageSize) * TURNS_PER_PAGE),
-        );
-        const nearest = findNearestHistoryRailIndex(items, page * TURNS_PER_PAGE + slot);
-        if (nearest >= 0) return nearest;
-      }
+      const measured = historyIndexAt(Math.max(0, probeOffset - hit.start));
+      if (measured !== null) return measured;
       if (row.history.count > 0 && hit.size > 0) {
         const ratio = Math.max(0, Math.min(0.999, (probeOffset - hit.start) / hit.size));
         const nearest = findNearestHistoryRailIndex(items, Math.floor(ratio * row.history.count));
@@ -1244,7 +1231,10 @@ function TranscriptRows({
       gap,
     ],
   );
-  const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
+  const readHistoryMemory = useCallback(() => {
+    const saved = viewport.memory.history;
+    return saved?.beforeId === view.historyWindow?.beforeId ? saved : undefined;
+  }, [viewport.memory, view.historyWindow?.beforeId]);
 
   // 提前于 IntersectionObserver 的 prefetch 触发线挂载顶部哨兵（与 overscan 解耦），确保缩小 overscan 后仍能提前预取历史。
   const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch * 1.5;
@@ -1302,6 +1292,7 @@ function TranscriptRows({
           contentElement={viewport.content}
           historyPaddingStart={paddingStart}
           historyMemory={readHistoryMemory}
+          historyRail={historyRail}
           resolveActiveIndex={resolveRailActiveIndex}
           onJump={jumpToRailItem}
         />
