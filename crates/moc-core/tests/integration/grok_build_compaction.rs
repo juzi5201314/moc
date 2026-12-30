@@ -307,6 +307,7 @@ async fn grok_build_ladder_shrinks_after_context_length() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap()

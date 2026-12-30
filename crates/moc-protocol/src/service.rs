@@ -66,7 +66,12 @@ use crate::methods::{
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
     WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult,
+    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
+    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
+    WorkspaceWorktreeListResult, WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult,
+    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
+    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
+    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -256,6 +261,44 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    fn boost_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn boost_abandon(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::BoostAbandonParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
+    fn turbo_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_view(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<crate::TurboViewResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_control(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
     fn swarm_start(
         &self,
         _ctx: RequestContext,
@@ -715,6 +758,69 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: WorkspaceGitSwitchParams,
     ) -> ServiceFuture<'_, Result<WorkspaceGitSwitchResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 列举受管工作树状态、CoW 能力与软阈值告警。
+    fn workspace_worktree_list(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeListParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeListResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 在新工作树中继续已有会话。只复制明确确认的文件。
+    fn workspace_worktree_open(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 结算 `PrepareFailed` 态工作树会话（重试、忽略继续或回滚删除）。
+    fn workspace_worktree_prepare_action(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreePrepareActionParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreePrepareActionResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 回收会话关联的受管工作树并保留历史聊天记录。
+    fn workspace_worktree_clean(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeCleanParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeCleanResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 为已回收的历史会话重建工作树或切换回主仓库继续。
+    fn workspace_worktree_recreate(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeRecreateParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRecreateResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 从管理面板移除指定受管或孤儿工作树。
+    fn workspace_worktree_remove(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeRemoveParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRemoveResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 预览或清理符合回收条件的工作树。
+    fn workspace_worktree_gc(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeGcParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeGcResult, RpcError>> {
         not_supported()
     }
 

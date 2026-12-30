@@ -36,15 +36,18 @@ export function useThreadRowState<T extends string | boolean | ReadonlySet<strin
   initial: T,
 ) {
   const values = useContext(ThreadViewport)?.memory.values;
-  const [value, setValue] = useState(() => (values?.get(key) as T | undefined) ?? initial);
+  const readRow = () => ({ key, value: (values?.get(key) as T | undefined) ?? initial });
+  const [row, setRow] = useState(readRow);
+  // Working 与 Worked 复用同一行，切换状态键时要像重新挂载一样读取对应的手动选择。
+  if (row.key !== key) setRow(readRow());
   const set = useCallback(
     (next: T) => {
       values?.set(key, next);
-      setValue(next);
+      setRow({ key, value: next });
     },
     [key, values],
   );
-  return [value, set] as const;
+  return [row.value, set] as const;
 }
 
 type RowsProps<T> = {
@@ -105,14 +108,32 @@ function WindowRows<T>({
       if (!scroller || !list) return;
       let lastOrigin: number | undefined;
       let wasNear = true;
-      const update = (top: number, scrolling: boolean) => {
+      let cachedOrigin: number | null = null;
+      let cachedViewportHeight = 0;
+      let cachedListHeight = 0;
+      const measureGeometry = (top: number) => {
         const local =
           scroller.getBoundingClientRect().top +
           scroller.clientTop -
           list.getBoundingClientRect().top;
-        const nextOrigin = Math.round(top - local);
+        cachedOrigin = Math.round(top - local);
+        cachedViewportHeight = scroller.clientHeight;
+        cachedListHeight = list.offsetHeight;
+      };
+      const update = (top: number, scrolling: boolean) => {
+        // 滚屏帧内复用已测得的起点与高度，仅在初始挂载、尺寸变化、滚停或尚未布局时回读 DOM，消除逐帧强制回流。
+        if (
+          !scrolling ||
+          cachedOrigin === null ||
+          cachedViewportHeight === 0 ||
+          cachedListHeight === 0
+        ) {
+          measureGeometry(top);
+        }
+        const nextOrigin = cachedOrigin ?? 0;
+        const local = top - nextOrigin;
         const isNear =
-          local + scroller.clientHeight >= -NEARBY_PX && local <= list.offsetHeight + NEARBY_PX;
+          local + cachedViewportHeight >= -NEARBY_PX && local <= cachedListHeight + NEARBY_PX;
         if (nextOrigin !== lastOrigin) {
           lastOrigin = nextOrigin;
           setOrigin(nextOrigin);
@@ -132,6 +153,7 @@ function WindowRows<T>({
         if (resizeFrame !== null) return;
         resizeFrame = requestAnimationFrame(() => {
           resizeFrame = null;
+          measureGeometry(scroller.scrollTop);
           update(scroller.scrollTop, instance.isScrolling);
         });
       };
@@ -182,6 +204,7 @@ function WindowRows<T>({
     gap,
     indexAttribute: "data-activity-index",
     observeElementOffset: observeOffset,
+    useFlushSync: false,
     // 初始化、销毁和尺寸补偿共用同一个 API；只有实际补偿可以改变主滚动区的位置。
     scrollToFn: (offset, { adjustments }) => {
       if (adjustments) viewport.adjust(offset + adjustments);

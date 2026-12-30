@@ -25,18 +25,20 @@ const DOC_META = {
   web: { sidebar: '浏览器界面（WebUI）', order: 3 },
   fusion: { sidebar: 'Fusion 双模型分工', order: 4 },
   'plan-review': { sidebar: '独立计划审查', order: 5 },
+  boost: { sidebar: 'Boost 接力（/boost）', order: 5.5 },
   swarm: { sidebar: '蜂群协作（/swarm）', order: 6 },
-  browser: { sidebar: '浏览器协作与侧栏', order: 7 },
-  sandbox: { sidebar: '沙盒与路径权限', order: 8 },
-  limits: { sidebar: '命令资源限制与后台任务', order: 9 },
-  compaction: { sidebar: '上下文压缩', order: 10 },
-  plugins: { sidebar: '本地插件系统', order: 11 },
-  'api-parameters': { sidebar: 'API 请求参数与运行并发', order: 12 },
-  images: { sidebar: '图片与音视频输入', order: 13 },
-  'http-errors': { sidebar: '上游错误与自动重试', order: 14 },
-  release: { sidebar: '下载、通道与发布流程', order: 15 },
-  'compaction-lab': { sidebar: '上下文压缩测评', order: 16 },
-  acp: { sidebar: 'ACP 协议服务（非主要目标）', order: 17 },
+  worktree: { sidebar: '受管 Git Worktree（/worktree）', order: 7 },
+  browser: { sidebar: '浏览器协作与侧栏', order: 8 },
+  sandbox: { sidebar: '沙盒与路径权限', order: 9 },
+  limits: { sidebar: '命令资源限制与后台任务', order: 10 },
+  compaction: { sidebar: '上下文压缩', order: 11 },
+  plugins: { sidebar: '本地插件系统', order: 12 },
+  'api-parameters': { sidebar: 'API 请求参数与运行并发', order: 13 },
+  images: { sidebar: '图片与音视频输入', order: 14 },
+  'http-errors': { sidebar: '上游错误与自动重试', order: 15 },
+  release: { sidebar: '下载、通道与发布流程', order: 16 },
+  'compaction-lab': { sidebar: '上下文压缩测评', order: 17 },
+  acp: { sidebar: 'ACP 协议服务（非主要目标）', order: 18 },
 };
 
 /** 仅同步正式用户文档，跳过内部开发计划目录。 */
@@ -163,7 +165,9 @@ moc 是一款用 Rust 编写的本地 AI 编码助手，以终端界面（TUI）
 
 - [Fusion 双模型分工](/docs/fusion/) — Lead 主模型负责架构与验收，Sidekick 执行搭档分担边界清晰的子任务
 - [独立计划审查](/docs/plan-review/) — 用不继承主代理推理历史的只读会话按 P0–P3 审稿，支持僵持仲裁与不可实现目标复核
+- [Boost 接力（/boost）](/docs/boost/) — 两名工作者依次初做、复核和修正，主代理验收
 - [蜂群协作（/swarm）](/docs/swarm/) — 在同一工作区组建多成员与有序消息板协作、互审与看板管理（含计费与无文件锁边界）
+- [受管 Git Worktree（/worktree）](/docs/worktree/) — 在独立受管工作树中开启多分支并行会话，内置编译缓存复用、CoW 依赖复原与零风险自动回收
 - [浏览器协作与侧栏](/docs/browser/) — 共享本机 Chromium 实例、跨帧操作、元素拾取与随时人工接管（Take over）
 
 ## 控制、压缩与扩展

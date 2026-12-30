@@ -108,10 +108,26 @@ pub fn update_route(home: &std::path::Path) -> Result<Route, CoreError> {
 }
 
 pub(super) fn reject_project(document: &toml::Value) -> Result<(), CoreError> {
+    if document
+        .get("models")
+        .and_then(|m| m.get("roles"))
+        .and_then(|r| r.get("approval"))
+        .is_some()
+    {
+        return Err(CoreError::Config(
+            t!("core.config.approval_global_only").into_owned(),
+        ));
+    }
     if document.get("network").is_some() {
         return Err(CoreError::Config(
             t!("core.config.network_global_only").into_owned(),
         ));
     }
     Ok(())
+}
+
+#[test]
+fn approval_role_cannot_be_set_by_a_project() {
+    let doc: toml::Value = toml::from_str("[models.roles]\napproval='none'").unwrap();
+    assert!(reject_project(&doc).is_err());
 }

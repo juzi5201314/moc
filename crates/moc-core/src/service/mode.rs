@@ -325,10 +325,6 @@ pub(crate) async fn run_plan_approve_with_lock(
             }
         } else if let Ok(fork_record) = inner.sessions.get(&target_sid).await {
             super::queue::failed(&inner, &record, &op).await;
-            let _ = inner
-                .sessions
-                .ensure_write_lease(&target_sid, &fork_record, &effective_caps.frontend)
-                .await;
             inner
                 .remember_control_capabilities(&target_sid, effective_caps.clone())
                 .await;
@@ -377,7 +373,7 @@ pub(crate) async fn run_plan_approve_with_lock(
 }
 
 async fn approve_plan_body(
-    inner: &CoreInner,
+    inner: &Arc<CoreInner>,
     op: &OperationContext,
     record: &Arc<crate::session::SessionRecord>,
     params: SessionPlanApproveParams,
@@ -448,14 +444,14 @@ async fn approve_plan_body(
             None => execution_model,
         };
         let fork_engine = params.execution_engine.unwrap_or(state.engine);
-        let fork = inner
+        let mut fork = inner
             .sessions
             .create(
                 &state.session.cwd,
                 &execution_model.selector,
                 fork_engine,
                 state.permission,
-                Some(&plan.title),
+                None,
                 SessionOrigin::forked(params.session_id.clone()),
                 config.session.compress,
             )
@@ -467,6 +463,11 @@ async fn approve_plan_body(
             config.remember_model(&execution_model).map_err(to_rpc)?;
         }
         let fork_record = inner.sessions.get(&fork.id).await.map_err(to_rpc)?;
+        inner
+            .sessions
+            .ensure_write_lease(&fork.id, &fork_record, &op.capabilities.frontend)
+            .await
+            .map_err(to_rpc)?;
         let fork_path = fork_record
             .paths
             .plans()
@@ -484,6 +485,25 @@ async fn approve_plan_body(
             .append(&fork.id, EntryPayload::plan(&plan, PlanStatus::Approved))
             .await
             .map_err(to_rpc)?;
+        // 即使由前端稍后补发执行指令，切到新会话时也已有短标题。
+        let snapshot = {
+            let state = fork_record.state.lock().await;
+            super::prompt::title::auto_snapshot(&fork_record, &state)
+        };
+        if let Some(snapshot) = snapshot {
+            super::prompt::title::apply_and_spawn(
+                inner,
+                &op.capabilities.frontend,
+                &fork.id,
+                &fork_record,
+                snapshot,
+                &fork.model,
+                &config,
+                super::prompt::title::TitleInput::from_plan(&plan.title, &plan.markdown),
+            )
+            .await?;
+            fork = fork_record.state.lock().await.session_info();
+        }
         if let Some(host) =
             crate::service::plugin_events::host_for(inner, std::path::Path::new(&fork.cwd)).await
         {
@@ -575,7 +595,7 @@ async fn approve_plan_body(
 
 /// 单条批注正文的字节上限。
 const MAX_PLAN_ANNOTATION_BODY_BYTES: usize = 16 * 1024;
-/// 选中文本的字节上限（只用于界面回显）。
+/// 选中引文的字节上限。
 const MAX_PLAN_ANNOTATION_QUOTE_BYTES: usize = 4 * 1024;
 /// 整体意见的字节上限。
 const MAX_PLAN_NOTE_BYTES: usize = 8 * 1024;
@@ -771,8 +791,8 @@ fn validate_plan_feedback(
 
 /// 生成发给模型的修订提示。
 ///
-/// 原文取自计划 markdown（而不是前端回显的选中文本），这样行区间与内容永远
-/// 一致；`body` 原样保留，`suggestion` 围栏由模型按 GitHub 语义理解。
+/// 源码行始终从计划读取；另列用户选中的可见文字，区分同一行上的多条批注。
+/// 批注正文原样保留，兼容已有的 `suggestion` 围栏。
 pub fn compose_revision_prompt(
     plan: &PlanInfo,
     annotations: &[PlanAnnotation],
@@ -793,13 +813,22 @@ pub fn compose_revision_prompt(
         ));
         let (excerpt, truncated) =
             excerpt_lines(&lines, annotation.start_line, annotation.end_line);
-        for line in excerpt {
+        for line in &excerpt {
             prompt.push_str("> ");
             prompt.push_str(line);
             prompt.push('\n');
         }
         if truncated {
             prompt.push_str("> … (excerpt truncated; read the plan file for the full text)\n");
+        }
+        let quote = annotation.quote.trim();
+        if !quote.is_empty() && !quote.lines().eq(excerpt.iter().copied()) {
+            prompt.push_str("Selected text:\n");
+            for line in quote.lines() {
+                prompt.push_str("> ");
+                prompt.push_str(line);
+                prompt.push('\n');
+            }
         }
         prompt.push_str("Note:\n");
         prompt.push_str(annotation.body.trim_end());
@@ -912,6 +941,8 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "wait_agent",
             "yield",
             "sidekick",
+            "boost",
+            "turbo",
             "swarm",
             "post_message",
             "read_board",

@@ -217,11 +217,11 @@ pub enum SessionPermission {
     Full,
     /// 与 `full` 使用同一宿主环境，但跳过 Bash 安全护栏。只可由用户选择，不能按命令申请。
     Yolo,
+    // 旧配置与会话中的独立写保护迁移到工作区，绝不解析成 Full。
+    #[serde(alias = "landlock")]
     Workspace,
     /// 工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。
     WorkspaceOnly,
-    /// Linux 文件写保护，不提供挂载视图或网络隔离。
-    Landlock,
 }
 
 impl SessionPermission {
@@ -232,7 +232,6 @@ impl SessionPermission {
             Self::Yolo => "yolo",
             Self::Workspace => "workspace",
             Self::WorkspaceOnly => "workspace-only",
-            Self::Landlock => "landlock",
         }
     }
 
@@ -248,7 +247,7 @@ impl SessionPermission {
         matches!(self.sandbox_mode(), Self::Full)
     }
 
-    /// 按执行边界比较；Landlock 与两种工作区都不可比。
+    /// 按执行边界比较，普通工作区覆盖严格工作区。
     pub fn covers(self, other: Self) -> bool {
         self.is_unsandboxed()
             || self == other
@@ -339,6 +338,7 @@ pub use usage::SessionUsageParams;
 pub use usage::SessionUsageResult;
 pub use usage::UsageSource;
 mod transcript;
+pub use transcript::ApprovalSummary;
 pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
 pub use transcript::DegradationNoticeInfo;
@@ -429,6 +429,9 @@ pub struct SessionNewParams {
     /// 新会话初始 Fast Mode 开关（通常继承上一会话）。
     #[serde(default)]
     pub fast_mode: bool,
+    /// 在新的受管 Git Worktree 中创建会话；`None` 表示直接使用 `cwd`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionNewWorktreeSpec>,
 }
 
 /// 一条会话的元信息。
@@ -482,6 +485,9 @@ pub struct SessionInfo {
     pub delegation_depth: u32,
     /// 工作目录。
     pub cwd: String,
+    /// 受管工作树元信息；普通目录会话为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionWorktreeMeta>,
     /// 创建时间的 UNIX 毫秒时间戳。
     pub created_at_ms: u64,
     /// 最近一次更新的 UNIX 毫秒时间戳。
@@ -777,6 +783,9 @@ pub struct SessionRegenerateTitleParams {
 pub struct SessionDeleteParams {
     /// 目标会话。
     pub session_id: String,
+    /// 目标会话关联受管工作树时的处置策略；缺省为 `Default`。
+    #[serde(default)]
+    pub worktree_action: super::worktree::WorktreeDeleteAction,
 }
 
 /// `session/unlock` 的参数。

@@ -39,14 +39,15 @@ pub(super) struct SessionGrants {
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
         let scratch = support
-            .modes
-            .iter()
-            .any(|mode| !mode.is_unsandboxed())
+            .workspace_runner
+            .is_some()
             .then(|| crate::sandbox::SandboxScratch::new().ok())
             .flatten()
             .map(Arc::new);
         Self {
             swarm: Default::default(),
+            turbo_boundary: Default::default(),
+            turbo: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
             responses: Default::default(),
@@ -58,6 +59,7 @@ impl SessionRuntime {
             ),
             loaded_skills: Arc::new(RwLock::new(std::collections::HashSet::new())),
             steering: Mutex::new(management::Steering::default()),
+            approval: Default::default(),
             agent_inbox: Mutex::new(crate::agents::AgentInbox::default()),
             agent_finishing: AtomicBool::new(false),
             agent_finish_notify: tokio::sync::Notify::new(),
@@ -316,6 +318,21 @@ impl CoreInner {
         broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
     }
 
+    /// 摘要或技能配置变化时，已打开的技能列表与后续提示共用新索引。
+    pub(crate) fn invalidate_skills(&self) {
+        {
+            let mut indexes = self.skill_indexes.write();
+            let mut session_indexes = self.session_skill_indexes.write();
+            indexes.clear();
+            session_indexes.clear();
+        }
+        self.broadcast_skills_changed();
+    }
+
+    pub(crate) fn broadcast_skills_changed(&self) {
+        broadcast_skills_changed(&self.global_sinks);
+    }
+
     /// 返回当前内存中所有活跃会话的状态摘要及字段预热标记（供 `session/list` 合并冷扫描兜底字段）。
     pub(crate) fn all_session_statuses_with_hydration(
         &self,
@@ -341,7 +358,13 @@ impl CoreInner {
         self.context_views.lock().remove_connection(connection_id);
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         for hub in hubs {
+            let was_attached = hub.has_subscribers();
             hub.remove_connection(connection_id);
+            if was_attached && !hub.has_subscribers() {
+                self.worktree_departures
+                    .lock()
+                    .insert(hub.session_id().to_owned());
+            }
         }
         self.operations.clear_connection_holds(connection_id)
     }
@@ -365,6 +388,7 @@ impl CoreInner {
             .unwrap_or_else(|| frontend_fallback.to_owned());
         let web_widgets = frontend == "webui";
         ClientCapabilitySnapshot {
+            review_origin: matches!(frontend.as_str(), "tui" | "webui"),
             ask_requests: caps.ask_requests,
             permission_requests: caps.permission_requests,
             frontend,
@@ -386,6 +410,7 @@ impl CoreInner {
                 let caps_table = self.capabilities.read();
                 let clients_table = self.clients.read();
                 let mut merged = ClientCapabilitySnapshot {
+                    review_origin: fallback.review_origin,
                     ask_requests: false,
                     permission_requests: false,
                     frontend: fallback.frontend.clone(),
@@ -413,7 +438,10 @@ impl CoreInner {
         if let Some(runtime) = self.runtimes.lock().await.get(&root_id).cloned()
             && let Some(cached) = runtime.last_control_caps.lock().clone()
         {
-            return cached;
+            return ClientCapabilitySnapshot {
+                review_origin: fallback.review_origin,
+                ..cached
+            };
         }
         fallback.clone()
     }
@@ -806,6 +834,7 @@ impl CoreInner {
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Ask { params },
+                super::interactions::Reviewer::Standard,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )
@@ -817,15 +846,22 @@ impl CoreInner {
         &self,
         op: &OperationContext,
         params: moc_protocol::methods::PermissionRequestParams,
+        reviewer: super::interactions::Reviewer,
     ) -> super::interactions::InteractionOutcome {
         let root_id = self.root_session_id(&op.session_id).await;
         let target_hub = self.session_hub(&root_id);
+        if reviewer == super::interactions::Reviewer::Personal
+            && !self.personal_control(&target_hub, None)
+        {
+            return super::interactions::InteractionOutcome::Unavailable(None);
+        }
         self.interactions
             .request(
                 target_hub,
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Permission { params },
+                reviewer,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )
@@ -1091,7 +1127,7 @@ impl CoreInner {
 
     /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，以及处于活跃/布防态的蜂群根会话 ID，
     /// 防止空闲回收误卸运行中的代理树或解除蜂群布防。
-    async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
+    pub(super) async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
         let mut protected = {
             let registry = self.agents.lock().await;
             let mut protected = std::collections::HashSet::new();
@@ -1421,6 +1457,20 @@ impl CoreInner {
                 manager.shutdown().await;
             }
         }
+
+        // 5 分钟兜底巡检，与启动、任务结束和离开会话共用同一判定。
+        const WORKTREE_GC_INTERVAL_MS: u64 = 5 * 60 * 1000;
+        {
+            let last_gc = self.last_worktree_gc_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(last_gc) >= WORKTREE_GC_INTERVAL_MS
+                && self
+                    .last_worktree_gc_ms
+                    .compare_exchange(last_gc, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                crate::worktree::gc::maintain(self).await;
+            }
+        }
     }
 
     /// 沿 `parent_session_id` 向上回溯至顶层根会话，让 `browser` 子代理与主会话共享同一浏览器视图。
@@ -1624,6 +1674,7 @@ impl CoreInner {
             watcher.watched_projects.clear();
         }
         self.skill_description_cache.invalidate();
+        self.broadcast_skills_changed();
     }
 
     fn skill_discovery(&self) -> SkillDiscovery {
@@ -1707,7 +1758,7 @@ impl SkillDiscovery {
             .get(&config.cwd)
             .is_some_and(|watched| watched == &config.skills);
         if let Some(index) = cached {
-            // 技能压缩也会预填索引；首次读取即使命中，仍须补注册目录监听。
+            // 首次读取即使命中预填索引，仍须补注册目录监听。
             if !already_watched {
                 self.watch_skill_dirs(project, config);
             }
@@ -1743,12 +1794,13 @@ impl SkillDiscovery {
         use notify::Watcher;
         let mut roots = Vec::new();
         if config.skills.moc_project || config.skills.agents_project {
-            let project_root = project.git_root().unwrap_or(&project.cwd);
-            if config.skills.moc_project {
-                roots.push(project_root.join(".moc/skills"));
-            }
-            if config.skills.agents_project {
-                roots.push(project_root.join(".agents/skills"));
+            for dir in crate::skills::discovery::project_dirs(&project.cwd, project.git_root()) {
+                if config.skills.moc_project {
+                    roots.push(dir.join(".moc/skills"));
+                }
+                if config.skills.agents_project {
+                    roots.push(dir.join(".agents/skills"));
+                }
             }
         }
         roots.extend(

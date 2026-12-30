@@ -48,6 +48,7 @@ use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionNew;
 use moc_protocol::methods::SessionNewParams;
+use moc_protocol::methods::SessionNewWorktreeSpec;
 use moc_protocol::methods::SessionPlanMode;
 use moc_protocol::methods::SessionPlanModeParams;
 use moc_protocol::methods::SessionSetAutonomy;
@@ -60,6 +61,18 @@ use moc_protocol::methods::SessionSetPermission;
 use moc_protocol::methods::SessionSetPermissionParams;
 use moc_protocol::methods::SessionUsage;
 use moc_protocol::methods::SessionUsageParams;
+use moc_protocol::methods::SessionWorktreeStatus;
+use moc_protocol::methods::WorkspaceWorktreeClean;
+use moc_protocol::methods::WorkspaceWorktreeCleanParams;
+use moc_protocol::methods::WorkspaceWorktreeGc;
+use moc_protocol::methods::WorkspaceWorktreeGcParams;
+use moc_protocol::methods::WorkspaceWorktreeList;
+use moc_protocol::methods::WorkspaceWorktreeListParams;
+use moc_protocol::methods::WorkspaceWorktreePrepareAction;
+use moc_protocol::methods::WorkspaceWorktreePrepareActionParams;
+use moc_protocol::methods::WorkspaceWorktreeRecreate;
+use moc_protocol::methods::WorkspaceWorktreeRecreateParams;
+use moc_protocol::methods::WorktreePrepareDecision;
 use moc_protocol::methods::prompt::PromptMode;
 use std::io::Write;
 
@@ -74,6 +87,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Mcp
         | CommandId::Plugins
         | CommandId::New
+        | CommandId::Worktree
         | CommandId::Fork
         | CommandId::Sessions
         | CommandId::Engine
@@ -106,6 +120,8 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Resume
         | CommandId::Settings
         | CommandId::Swarm
+        | CommandId::Boost
+        | CommandId::Turbo
         | CommandId::Tools => false,
     }
 }
@@ -208,10 +224,16 @@ pub(super) async fn run_command(
             _ => bail!("{}", t!("cli.cmd.usage_plugins")),
         },
         CommandId::New => {
+            let worktree = parse_new_worktree_args(argument)?;
+            let base_cwd = session
+                .worktree
+                .as_ref()
+                .map(|wt| wt.repo_root.clone())
+                .unwrap_or_else(|| session.cwd.clone());
             let options = client
                 .call::<moc_protocol::SessionPermissionOptions>(
                     moc_protocol::SessionPermissionOptionsParams {
-                        cwd: Some(session.cwd.clone()),
+                        cwd: Some(base_cwd.clone()),
                         session_id: None,
                     },
                 )
@@ -220,16 +242,36 @@ pub(super) async fn run_command(
                 .call::<SessionNew>(SessionNewParams {
                     permission: Some(options.default_mode),
                     policy_version: Some(options.version),
-                    cwd: Some(session.cwd.clone()),
+                    cwd: Some(base_cwd),
                     model: None,
                     title: None,
                     engine: session.engine,
                     plan_active: false,
                     grill: moc_protocol::GrillIntensity::Off,
                     fast_mode: session.fast_mode,
+                    worktree,
                 })
                 .await?;
             println!("{}", t!("cli.cmd.new_session", id = session.id));
+            if let Some(wt) = &session.worktree {
+                if wt.status == SessionWorktreeStatus::PrepareFailed {
+                    eprintln!(
+                        "{}",
+                        t!(
+                            "cli.cmd.worktree_prepare_failed_hint",
+                            err = wt.prepare_error.as_deref().unwrap_or("")
+                        )
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        t!("cli.cmd.worktree_ready", branch = wt.branch, path = wt.path)
+                    );
+                }
+            }
+        }
+        CommandId::Worktree => {
+            handle_worktree_command(client, session, argument).await?;
         }
         CommandId::Fork => {
             let title = (!argument.is_empty()).then(|| argument.to_owned());
@@ -644,6 +686,8 @@ pub(super) async fn run_command(
         | CommandId::Resume
         | CommandId::Settings
         | CommandId::Swarm
+        | CommandId::Boost
+        | CommandId::Turbo
         | CommandId::Tools => print_unknown_command(spec.name),
     }
     Ok(CommandResult::Continue)
@@ -863,6 +907,251 @@ pub(super) fn print_plugin_list(plugins: &[PluginInfo]) {
 
 pub(super) fn print_unknown_command(name: &str) {
     eprintln!("{}", t!("cli.cmd.unknown", name = name));
+}
+
+fn parse_new_worktree_args(argument: &str) -> anyhow::Result<Option<SessionNewWorktreeSpec>> {
+    let tokens: Vec<&str> = argument.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Ok(None);
+    }
+    let mut enabled = false;
+    let mut base_branch: Option<String> = None;
+    let mut branch: Option<String> = None;
+    let mut carry_dirty = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "--worktree" | "-w" => {
+                enabled = true;
+                if let Some(&next) = tokens.get(i + 1)
+                    && !next.starts_with('-')
+                {
+                    base_branch = Some(next.to_owned());
+                    i += 1;
+                }
+            }
+            "--branch" | "-b" => {
+                enabled = true;
+                let Some(&name) = tokens.get(i + 1) else {
+                    bail!("{}", t!("cli.cmd.usage_new"));
+                };
+                branch = Some(name.to_owned());
+                i += 1;
+            }
+            "--carry-dirty" => {
+                enabled = true;
+                carry_dirty = true;
+            }
+            _ => bail!("{}", t!("cli.cmd.usage_new")),
+        }
+        i += 1;
+    }
+    Ok(enabled.then_some(SessionNewWorktreeSpec {
+        base_branch,
+        remote: false,
+        branch,
+        carry_dirty,
+    }))
+}
+
+fn format_worktree_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+async fn handle_worktree_command(
+    client: &ClientHandle,
+    session: &mut SessionInfo,
+    argument: &str,
+) -> anyhow::Result<()> {
+    let tokens: Vec<&str> = argument.split_whitespace().collect();
+    let base_cwd = session
+        .worktree
+        .as_ref()
+        .map(|wt| wt.repo_root.clone())
+        .unwrap_or_else(|| session.cwd.clone());
+    match tokens.first().copied() {
+        None | Some("list") => {
+            let all_repos = tokens.iter().any(|tok| *tok == "--all");
+            let list = client
+                .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {
+                    cwd: (!all_repos).then_some(base_cwd),
+                    all_repos,
+                })
+                .await?;
+            if list.worktrees.is_empty() {
+                println!("{}", t!("cli.cmd.worktree_empty"));
+                return Ok(());
+            }
+            for wt in &list.worktrees {
+                let dirty = wt.status.staged
+                    + wt.status.unstaged
+                    + wt.status.untracked
+                    + wt.status.conflicted;
+                let mut tags = Vec::new();
+                if wt.locked {
+                    tags.push("active".to_owned());
+                }
+                if wt.orphan {
+                    tags.push("orphan".to_owned());
+                }
+                if wt.merged {
+                    tags.push("merged".to_owned());
+                }
+                if dirty > 0 {
+                    tags.push(format!("{dirty} dirty"));
+                } else {
+                    tags.push("clean".to_owned());
+                }
+                if wt.ahead > 0 {
+                    tags.push(format!("+{}", wt.ahead));
+                }
+                println!(
+                    "- {}  {} (base {})  [{}]  {}  {}",
+                    wt.id,
+                    wt.branch,
+                    wt.base_branch,
+                    tags.join(", "),
+                    format_worktree_bytes(wt.disk_bytes),
+                    wt.path
+                );
+            }
+        }
+        Some("clean") => {
+            let force = tokens.iter().any(|tok| *tok == "--force" || *tok == "-f");
+            let delete_unmerged_branch = tokens
+                .iter()
+                .any(|tok| *tok == "-D" || *tok == "--delete-branch");
+            let result = client
+                .call::<WorkspaceWorktreeClean>(WorkspaceWorktreeCleanParams {
+                    session_id: session.id.clone(),
+                    force,
+                    delete_unmerged_branch,
+                    preserve_branch: tokens.contains(&"--keep-branch"),
+                })
+                .await?;
+            *session = result.session;
+            println!("{}", t!("cli.cmd.worktree_cleaned"));
+        }
+        Some("gc") => {
+            let all_repos = tokens.iter().any(|tok| *tok == "--all");
+            let dry_run = tokens.iter().any(|tok| *tok == "--dry-run");
+            let result = client
+                .call::<WorkspaceWorktreeGc>(WorkspaceWorktreeGcParams {
+                    cwd: (!all_repos).then_some(base_cwd),
+                    all_repos,
+                    dry_run,
+                    include_unexpired_clean: true,
+                })
+                .await?;
+            let freed = format_worktree_bytes(result.freed_bytes);
+            if dry_run {
+                println!(
+                    "{}",
+                    t!(
+                        "cli.cmd.worktree_gc_dry_run",
+                        cleaned = result.removed_ids.len(),
+                        freed = freed,
+                        skipped = result.skipped_count
+                    )
+                );
+            } else {
+                println!(
+                    "{}",
+                    t!(
+                        "cli.cmd.worktree_gc_done",
+                        cleaned = result.removed_ids.len(),
+                        freed = freed,
+                        skipped = result.skipped_count
+                    )
+                );
+            }
+        }
+        Some("recreate") => {
+            let result = client
+                .call::<WorkspaceWorktreeRecreate>(WorkspaceWorktreeRecreateParams {
+                    session_id: session.id.clone(),
+                    switch_to_main: false,
+                })
+                .await?;
+            *session = result.session;
+            println!("{}", t!("cli.cmd.worktree_recreated", path = session.cwd));
+        }
+        Some("main" | "switch-main") => {
+            let result = client
+                .call::<WorkspaceWorktreeRecreate>(WorkspaceWorktreeRecreateParams {
+                    session_id: session.id.clone(),
+                    switch_to_main: true,
+                })
+                .await?;
+            *session = result.session;
+            println!(
+                "{}",
+                t!("cli.cmd.worktree_switched_main", path = session.cwd)
+            );
+        }
+        Some("retry" | "ignore" | "rollback") => {
+            let action = match tokens[0] {
+                "retry" => WorktreePrepareDecision::Retry,
+                "ignore" => WorktreePrepareDecision::IgnoreAndContinue,
+                _ => WorktreePrepareDecision::RollbackDelete,
+            };
+            let result = client
+                .call::<WorkspaceWorktreePrepareAction>(WorkspaceWorktreePrepareActionParams {
+                    session_id: session.id.clone(),
+                    action,
+                })
+                .await?;
+            if let Some(updated) = result.session {
+                *session = updated;
+                if let Some(wt) = &session.worktree {
+                    if wt.status == SessionWorktreeStatus::PrepareFailed {
+                        eprintln!(
+                            "{}",
+                            t!(
+                                "cli.cmd.worktree_prepare_failed_hint",
+                                err = wt.prepare_error.as_deref().unwrap_or("")
+                            )
+                        );
+                    } else {
+                        println!(
+                            "{}",
+                            t!("cli.cmd.worktree_ready", branch = wt.branch, path = wt.path)
+                        );
+                    }
+                }
+            } else if result.deleted {
+                println!("{}", t!("cli.cmd.worktree_rolled_back"));
+                // 回滚删除后新建主仓库会话以保持 REPL 可继续交互。
+                *session = client
+                    .call::<SessionNew>(SessionNewParams {
+                        cwd: Some(base_cwd),
+                        model: None,
+                        title: None,
+                        engine: session.engine,
+                        plan_active: false,
+                        grill: moc_protocol::GrillIntensity::Off,
+                        fast_mode: session.fast_mode,
+                        ..Default::default()
+                    })
+                    .await?;
+                println!("{}", t!("cli.cmd.new_session", id = session.id));
+            }
+        }
+        _ => bail!("{}", t!("cli.cmd.usage_worktree")),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

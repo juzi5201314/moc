@@ -36,7 +36,8 @@ pub(super) struct Attempts {
     /// 插件按轮内真实请求编号，输入重建也不回退。
     pub number: u32,
     pub retry: RetryBudget,
-    pub prepared: Option<moc_llm::PreparedStream>,
+    /// 原始传输开关与对应的请求体。WS 降级复用同一份 Codex 请求，手动切换才重编码。
+    pub prepared: Option<(bool, moc_llm::PreparedStream)>,
     pub images: moc_llm::RequestDiagnostics,
 }
 
@@ -85,28 +86,18 @@ impl Transport<'_> {
             prompt_id,
             ..
         } = *self;
-        if attempts.prepared.is_none() {
-            let prepared = tokio::select! {
+        let prepare = async |llm: &moc_llm::LlmConfig| {
+            tokio::select! {
                 biased;
-                _ = op.cancel.cancelled() => return Err(AttemptError::Cancelled),
-                result = inner.client.prepare_stream(&model.llm, request) => {
-                    result.map_err(|error| AttemptError::Rejected(FailurePhase::Preparation, error))?
+                _ = op.cancel.cancelled() => Err(AttemptError::Cancelled),
+                result = inner.client.prepare_stream(llm, request) => {
+                    result.map(|prepared| (llm.websocket, prepared))
+                        .map_err(|error| AttemptError::Rejected(FailurePhase::Preparation, error))
                 }
-            };
-            for read in prepared.video_reads() {
-                record_model_usage(
-                    inner,
-                    &op.session_id,
-                    model.actual_selector(),
-                    read.usage,
-                    read.active_ms,
-                    None,
-                    CallOutcome::Finished(FinishReason::Stop),
-                )
-                .await?;
-                crate::session::state::add_usage(usage, read.usage);
             }
-            attempts.prepared = Some(prepared);
+        };
+        if attempts.prepared.is_none() {
+            attempts.prepared = Some(prepare(&model.llm).await?);
         }
         // 排队和本地编码不占请求预算，也不产生只有开始、没有结束的插件回调。
         let mut permit = match self.permit(context_tokens).await {
@@ -134,6 +125,20 @@ impl Transport<'_> {
                 }
             }
         }
+        attempts.retry.configure_stream(&llm, self.responses_turn);
+        let cached = attempts.prepared.as_mut().expect("请求体已准备");
+        if cached.0 != llm.websocket {
+            *cached = prepare(&llm).await?;
+        }
+        let prepared = &cached.1;
+        if attempts.number == 0 && llm.websocket {
+            // 预热沿用正式请求的权限、配置和并发许可，取消时立即丢弃在途连接。
+            tokio::select! {
+                biased;
+                _ = op.cancel.cancelled() => return Err(AttemptError::Cancelled),
+                _ = inner.client.prewarm_websocket(&llm, request, prepared, self.responses_turn) => {}
+            }
+        }
         attempts.number += 1;
         plugin_events::before_model_call(
             self.plugins,
@@ -157,7 +162,6 @@ impl Transport<'_> {
             request.max_output_tokens,
             started,
         );
-        let prepared = attempts.prepared.as_ref().expect("请求体已准备");
         attempts.images = prepared.diagnostics();
         if let Some(review) = &op.review {
             review.requesting();
@@ -227,8 +231,6 @@ impl Transport<'_> {
         let outcome = match &failure {
             None | Some((_, LlmError::Guard(_))) => CallOutcome::Cancelled,
             Some((_, error)) => {
-                self.responses_turn
-                    .on_retry(&llm, attempts.retry.attempts() + 1, error);
                 permit.report_llm_error(error, &model.llm.retry);
                 if error.is_capacity_error() {
                     CallOutcome::CapacityRejected

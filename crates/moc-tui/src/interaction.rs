@@ -83,6 +83,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             plan_active,
                             grill: moc_protocol::GrillIntensity::Off,
                             fast_mode: false,
+                            worktree: None,
                         },
                     )
                     .await
@@ -166,6 +167,18 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         AppEvent::Queue(reply) => crate::queue::apply(app, connection, *reply),
         AppEvent::PromptReturned { session, result } => {
             app.inflight_prompts.remove(&session);
+            if let Some(draft) = app.boost_drafts.remove(&session)
+                && result.is_err()
+                && app.session.as_ref().is_some_and(|s| s.id == session)
+            {
+                crate::event::boost::restore(app, draft);
+            }
+            if let Some(draft) = app.turbo_drafts.remove(&session)
+                && result.is_err()
+                && app.session.as_ref().is_some_and(|s| s.id == session)
+            {
+                crate::event::turbo::restore(app, draft);
+            }
             if let Some(path) = app
                 .queue_views
                 .get_mut(&session)

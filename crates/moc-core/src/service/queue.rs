@@ -18,7 +18,7 @@ use crate::session::{
 };
 
 pub(super) use dispatch::{finish, finish_shell};
-pub(super) use task::{append_input, approval, execution, failed, retry};
+pub(crate) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 
 fn conflict() -> RpcError {
@@ -32,6 +32,26 @@ fn storage_error() -> RpcError {
     )
 }
 
+pub(crate) async fn abandon_managed(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    sid: &str,
+    task_id: &str,
+) -> Result<(), RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    if gate
+        .disk
+        .waiting
+        .as_ref()
+        .is_some_and(|task| task.entry_id == task_id)
+    {
+        let mut next = gate.disk.clone();
+        next.waiting = None;
+        next.pause(moc_protocol::QueuePause::Interrupted);
+        publish(inner, sid, record, &mut gate, next, None).await?;
+    }
+    Ok(())
+}
 async fn publish(
     inner: &CoreInner,
     sid: &str,
@@ -264,7 +284,7 @@ async fn write(
                     if task.operation_id == *target_operation_id
                         && active.as_ref() == Some(target_operation_id) =>
                 {
-                    task
+                    Some(task)
                 }
                 None if late
                     && active.is_none()
@@ -274,18 +294,21 @@ async fn write(
                         .is_some_and(|t| t.operation_id == *target_operation_id) =>
                 {
                     start = true;
-                    gate.completed.as_ref().expect("已核对前置任务")
+                    gate.completed.as_ref()
+                }
+                None if matches!(action, QueueAction::Shell { .. })
+                    && gate.direct_shell.as_ref() == Some(target_operation_id)
+                    && active.as_ref() == Some(target_operation_id) =>
+                {
+                    None
                 }
                 _ => return Err(conflict()),
             };
             if next.items.is_empty() {
-                next.waiting = Some(task.clone());
+                next.waiting = task.cloned();
                 next.paused = None;
             } else if next.paused.is_some()
-                || next
-                    .waiting
-                    .as_ref()
-                    .is_none_or(|t| t.operation_id != task.operation_id)
+                || next.waiting.as_ref().map(|t| &t.operation_id) != task.map(|t| &t.operation_id)
             {
                 return Err(conflict());
             }
@@ -294,6 +317,7 @@ async fn write(
                     return Err(conflict());
                 }
                 let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+                next.items.last_mut().unwrap().review_origin = caps.review_origin;
                 payload = bytes.map(|data| (id.clone(), data));
                 (QueueChange::Enqueue, id)
             } else if let QueueAction::Shell { command, .. } = action
@@ -346,6 +370,7 @@ async fn write(
                 return Err(conflict());
             }
             let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+            next.items.last_mut().unwrap().review_origin = caps.review_origin;
             payload = bytes.map(|data| (id.clone(), data));
             next.items.rotate_right(1);
             interrupt = Some(target_operation_id);

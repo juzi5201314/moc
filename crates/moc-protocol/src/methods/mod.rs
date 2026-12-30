@@ -5,7 +5,7 @@
 //!
 //! - **客户端请求（C→S）**：握手与保活（[`initialize`]）、会话管理与配置（[`session`] /
 //!   [`config`] / [`management`] / [`lifecycle`]）、提示与旁路（[`prompt`] / [`btw`] /
-//!   [`bash`] / [`plan`]）、代理与蜂群（[`agent`] / [`swarm`] / [`job`]）、工具与外部资源
+//!   [`bash`] / [`plan`]）、代理编排（[`agent`] / [`boost`] / [`swarm`] / [`job`]）、工具与外部资源
 //!   （[`fs`] / [`resources`] / [`workspace`] / [`mcp`] / [`plugin`] / [`skills`] /
 //!   [`browser`] / [`chart`] / [`history`] / [`web`]）。
 //! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
@@ -20,6 +20,10 @@
 pub mod agent;
 pub mod ask;
 pub mod bash;
+pub mod boost;
+pub use boost::*;
+pub mod turbo;
+pub use turbo::*;
 pub mod browser;
 pub mod btw;
 pub mod chart;
@@ -48,6 +52,8 @@ pub mod todo;
 pub mod update;
 pub mod web;
 pub mod workspace;
+pub mod worktree;
+pub use worktree::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -127,10 +133,10 @@ pub use lifecycle::{
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
-    ExecutableKind, FieldKind, MaintenanceReport, PricingCandidate, PricingCatalogStatus,
-    PricingSourceStatus, PricingUpdated, ProviderTestResult, SessionSteer, SessionUnsteer,
-    SettingsDocument, ShellTestResult, SteerParams, SteerResult, UnpricedModelInfo, UnsteerParams,
-    UnsteerResult,
+    DecisionSample, DecisionTestResult, ExecutableKind, FieldKind, MaintenanceReport,
+    PricingCandidate, PricingCatalogStatus, PricingSourceStatus, PricingUpdated,
+    ProviderTestResult, SessionSteer, SessionUnsteer, SettingsDocument, ShellTestResult,
+    SteerParams, SteerResult, UnpricedModelInfo, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,
@@ -169,19 +175,19 @@ pub use resources::{
 };
 pub use session::ContextCompaction;
 pub use session::{
-    CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
-    ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase,
-    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow,
-    ModelUsageSummary, PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SandboxModeOption,
-    SessionAutonomy, SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,
-    SessionContextCloseParams, SessionContextContent, SessionContextContentParams,
-    SessionContextParams, SessionContextRead, SessionContextReadParams, SessionDelete,
-    SessionDeleteParams, SessionDismissDegradation, SessionDismissDegradationParams,
-    SessionDismissDegradationResult, SessionEngine, SessionFork, SessionForkParams,
-    SessionForkResult, SessionGoal, SessionGoalParams, SessionGoalResult, SessionInfo, SessionList,
-    SessionListParams, SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams,
-    SessionLoadPageResult, SessionLoadParams, SessionLoadResult, SessionLockInfo,
-    SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
+    ApprovalSummary, CompactResult, CompactStage, ContextContentResult, ContextContentSection,
+    ContextReadResult, ContextUsageResult, ContextUsageSection, DegradationNoticeInfo,
+    FailureCategory, FailurePhase, GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView,
+    ModelSwitchOverflow, ModelUsageSummary, PromptFailure, ReminderItem, ReminderStamp,
+    ResponseMeta, SandboxModeOption, SessionAutonomy, SessionCompact, SessionCompactParams,
+    SessionContext, SessionContextClose, SessionContextCloseParams, SessionContextContent,
+    SessionContextContentParams, SessionContextParams, SessionContextRead,
+    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
+    SessionForkParams, SessionForkResult, SessionGoal, SessionGoalParams, SessionGoalResult,
+    SessionInfo, SessionList, SessionListParams, SessionListResult, SessionLoad, SessionLoadPage,
+    SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
+    SessionLockInfo, SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
     SessionPermissionOptions, SessionPermissionOptionsParams, SessionPermissionOptionsResult,
     SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
     SessionRegenerateTitleParams, SessionRename, SessionRenameParams, SessionRewind,
@@ -195,7 +201,7 @@ pub use session::{
     TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
-    SkillInfo, SkillsCancel, SkillsChanged, SkillsChangedMethod, SkillsCompact,
+    SkillCompression, SkillInfo, SkillsCancel, SkillsChanged, SkillsChangedMethod, SkillsCompact,
     SkillsCompactAction, SkillsCompactParams, SkillsCompactResult, SkillsList, SkillsListParams,
     SkillsListResult, SkillsProgress, SkillsProgressParams,
 };
@@ -213,7 +219,7 @@ pub use web::{
     WebSessionMetaDocument, WebSessionMetaGet, WebSessionMetaGetParams, WebSessionMetaPatch,
     WebSessionMetaPatchParams, WebSessionMetaUpdated, WebSketchStyle, WebState, WebStateDocument,
     WebStateGet, WebStateGetParams, WebStateSave, WebStateSaveParams, WebStateUpdated,
-    WebSubmitAction, WebTheme,
+    WebSubmitAction, WebTheme, WebWorkCollapse,
 };
 pub use workspace::{
     GitBranchEntry, GitOperation, GitRemoteBranchEntry, GitSwitchBlockReason, GitSwitchDirtyPolicy,
@@ -347,6 +353,34 @@ mod tests {
                 "workspace/git_branches",
             ),
             (<WorkspaceGitSwitch as Method>::NAME, "workspace/git_switch"),
+            (
+                <WorkspaceWorktreeList as Method>::NAME,
+                "workspace/worktree_list",
+            ),
+            (
+                <WorkspaceWorktreeOpen as Method>::NAME,
+                "workspace/worktree_open",
+            ),
+            (
+                <WorkspaceWorktreePrepareAction as Method>::NAME,
+                "workspace/worktree_prepare_action",
+            ),
+            (
+                <WorkspaceWorktreeClean as Method>::NAME,
+                "workspace/worktree_clean",
+            ),
+            (
+                <WorkspaceWorktreeRecreate as Method>::NAME,
+                "workspace/worktree_recreate",
+            ),
+            (
+                <WorkspaceWorktreeRemove as Method>::NAME,
+                "workspace/worktree_remove",
+            ),
+            (
+                <WorkspaceWorktreeGc as Method>::NAME,
+                "workspace/worktree_gc",
+            ),
             (<WebStateGet as Method>::NAME, "web/state"),
             (<WebStateSave as Method>::NAME, "web/state_save"),
             (<WebSessionMetaGet as Method>::NAME, "web/session_meta"),

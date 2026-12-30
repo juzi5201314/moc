@@ -33,6 +33,8 @@ pub enum AppEvent {
     LayoutReady,
     Queue(Box<crate::queue::Reply>),
     Swarm(Box<crate::event::swarm::Reply>),
+    Boost(Box<crate::event::boost::Reply>),
+    Turbo(Box<crate::event::turbo::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
     /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
@@ -44,6 +46,8 @@ pub enum AppEvent {
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
+        boost: Option<moc_protocol::BoostSummary>,
+        turbo: Option<moc_protocol::TurboSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
         last_review: Option<Box<moc_protocol::PlanReviewSummary>>,
@@ -192,6 +196,20 @@ pub enum AppEvent {
         result: anyhow::Result<String>,
     },
     Sessions(Vec<moc_protocol::SessionInfo>),
+    WorktreesLoaded {
+        all_repos: bool,
+        result: anyhow::Result<moc_protocol::methods::WorkspaceWorktreeListResult>,
+    },
+    WorktreeSessionUpdated {
+        session: moc_protocol::SessionInfo,
+        notice: String,
+    },
+    WorktreeRolledBack {
+        deleted_session_id: String,
+    },
+    WorktreeOverview(Box<moc_protocol::WorkspaceWorktreeListResult>),
+    WorktreeGcCompleted(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeGcResult>),
+    WorktreeRemoved(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeRemoveResult>),
     /// 历史展示页；`prepend=true` 时插入当前转写之前。
     HistoryPageLoaded {
         prepend: bool,

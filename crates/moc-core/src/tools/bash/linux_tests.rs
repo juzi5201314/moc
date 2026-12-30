@@ -1,5 +1,6 @@
 // 需使用同一工作区构建的 MOC_TEST_BIN；测试进程本身不能充当 CLI 隐藏入口。
 use super::*;
+use crate::sandbox::ShellNetwork;
 use moc_protocol::SessionPermission as Mode;
 use std::path::Path;
 
@@ -24,7 +25,8 @@ async fn start(
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .into(),
     );
-    policy.landlock_abi = abi;
+    policy.landlock =
+        moc_shared::sandbox::LandlockProfile::for_mode(policy.mode, policy.network, abi);
     let mut shell = test_shell();
     if script == "missing" {
         shell.program = cwd.join("missing");
@@ -47,10 +49,10 @@ async fn kernel_launch_pipe_and_pty() {
         return;
     };
     eprintln!("实测平台：{support:?}");
-    let abi = support.landlock_abi;
-    if abi >= 3 {
-        assert!(support.supports(Mode::Landlock), "{support:?}");
-    }
+    assert_eq!(
+        support.profile(Mode::Workspace, ShellNetwork::Open),
+        Default::default()
+    );
     let outside = crate::sandbox::SandboxScratch::new().unwrap();
     let parent = tempfile::tempdir_in(outside.root()).unwrap();
     let root = parent.path();
@@ -60,16 +62,12 @@ async fn kernel_launch_pipe_and_pty() {
     fs::write(&external, "keep").unwrap();
     std::os::unix::fs::symlink(&external, cwd.join("link")).unwrap();
     for &mode in support.modes.iter().filter(|mode| !mode.is_unsandboxed()) {
-        let mut levels = vec![if mode == Mode::Landlock { abi } else { 0 }];
-        if mode != Mode::Landlock && support.profile(mode, true) != Default::default() {
-            levels.push(abi);
-        }
+        let abi = support.profile(mode, ShellNetwork::Open).abi;
+        let levels = std::iter::once(0).chain((abi > 0).then_some(abi));
         for level in levels {
             for pty in [false, true] {
                 let terminal = if !pty {
                     "test ! -t 0"
-                } else if mode == Mode::Landlock {
-                    "/usr/bin/python3 -c 'import os; assert os.isatty(0) and os.tcgetpgrp(0)==os.getpgrp()'"
                 } else {
                     "/usr/bin/python3 -c 'import os,errno; assert os.isatty(0)\ntry: os.tcgetpgrp(0)\nexcept OSError as e: assert e.errno==errno.ENOTTY\nelse: raise AssertionError()'"
                 };
@@ -133,9 +131,6 @@ async fn kernel_launch_socket_scope_and_mounts() {
     let Some(support) = crate::sandbox::linux::kernel_test_support() else {
         return;
     };
-    if support.landlock_abi < 6 {
-        return;
-    }
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path();
     let name = format!("moc-test-{}", std::process::id());
@@ -144,17 +139,19 @@ async fn kernel_launch_socket_scope_and_mounts() {
     let _path = UnixListener::bind(cwd.join("external.sock")).unwrap();
     let secret = cwd.join("secret");
     fs::write(&secret, "private").unwrap();
-    for &mode in &support.modes {
-        if support.profile(mode, true) == Default::default() {
-            continue;
-        }
+    for &mode in support.modes.iter().filter(|mode| !mode.is_unsandboxed()) {
+        let online = support.profile(mode, ShellNetwork::Open);
         for offline in [false, true] {
             if offline && !support.offline_modes.contains(&mode) {
                 continue;
             }
             let mut run = policy(mode, cwd);
-            run.network = !offline;
-            let strict = mode == Mode::WorkspaceOnly || offline;
+            run.network = if offline {
+                crate::sandbox::ShellNetwork::Off
+            } else {
+                crate::sandbox::ShellNetwork::Open
+            };
+            let profile = support.profile(mode, run.network);
             let script = format!(
                 r#"exec /usr/bin/python3 -c 'import socket as s, os, tempfile
 with tempfile.TemporaryDirectory(dir=".") as tmp:
@@ -163,10 +160,12 @@ with tempfile.TemporaryDirectory(dir=".") as tmp:
     os.rename(a+"/source", b+"/moved")
     os.link(b+"/moved", a+"/linked")
     assert os.path.samefile(b+"/moved", a+"/linked")
-if {mounted}:
+if {abi}:
     assert not os.access("/proc/%s/exe" % os.getppid(), os.R_OK)
-    assert not any(os.path.isfile("/proc/self/fd/" + fd) for fd in os.listdir("/proc/self/fd") if int(fd) > 2)
-    master,slave=os.openpty(); os.close(master); os.close(slave)
+else:
+    assert os.getppid() == 1
+assert not any(os.path.isfile("/proc/self/fd/" + fd) for fd in os.listdir("/proc/self/fd") if int(fd) > 2)
+master,slave=os.openpty(); os.close(master); os.close(slave)
 new=lambda:s.socket(s.AF_UNIX)
 def reachable(address):
     with new() as client: return client.connect_ex(address)==0
@@ -176,30 +175,26 @@ with new() as server:
     server.bind("\0{name}-inner")
     server.listen()
     assert reachable("\0{name}-inner")'"#,
-                mounted = if mode == Mode::Landlock {
+                // 只有加固路径的父进程是 moc 启动器；普通命令直接由命名空间内的 bwrap 托管。
+                abi = profile.abi,
+                abstract_ok = if offline || profile.abstract_socket {
                     "False"
                 } else {
                     "True"
                 },
-                abstract_ok = if strict { "False" } else { "True" },
-                path_ok = if strict && support.landlock_abi >= 9 {
+                path_ok = if profile.pathname_socket {
                     "False"
                 } else {
                     "True"
                 }
             );
-            let proc = start(cwd, run, false, &script, support.landlock_abi)
-                .await
-                .unwrap();
+            let proc = start(cwd, run, false, &script, profile.abi).await.unwrap();
             assert_eq!(
                 proc.completion.await.unwrap().code(),
                 Some(0),
                 "{mode:?} offline={offline} {:?}",
                 fs::read_to_string(cwd.join("log"))
             );
-        }
-        if mode == Mode::Landlock {
-            continue;
         }
         let mut run = policy(mode, cwd);
         run.deny_read.push(secret.clone());
@@ -208,7 +203,7 @@ with new() as server:
             run,
             false,
             "test ! -s secret && ! ( : > secret )",
-            support.landlock_abi,
+            online.abi,
         )
         .await
         .unwrap();
@@ -223,20 +218,20 @@ with new() as server:
                 format!("printf overlay > \"$HOME/{marker}\""),
                 format!("test -s \"$HOME/{marker}\""),
             ] {
-                let proc = start(cwd, run.clone(), false, &script, support.landlock_abi)
+                let proc = start(cwd, run.clone(), false, &script, online.abi)
                     .await
                     .unwrap();
                 assert_eq!(proc.completion.await.unwrap().code(), Some(0));
                 assert!(!host_path.exists());
             }
-            run.network = false;
+            run.network = crate::sandbox::ShellNetwork::Off;
             if support.offline_modes.contains(&mode) {
                 let proc = start(
                     cwd,
                     run,
                     false,
                     "test ! -e /dev/.moc-launch",
-                    support.landlock_abi,
+                    support.profile(mode, ShellNetwork::Off).abi,
                 )
                 .await
                 .unwrap();

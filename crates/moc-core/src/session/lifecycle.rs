@@ -74,8 +74,38 @@ impl SessionTable {
         origin: SessionOrigin,
         compress: bool,
     ) -> Result<SessionInfo, CoreError> {
+        self.create_with_worktree(
+            cwd, model, engine, permission, title, origin, compress, None,
+        )
+        .await
+    }
+
+    /// 创建新会话并可选绑定受管工作树元信息；受管工作树会话按主仓库根分桶，
+    /// 避免工作树回收后在 sessions 目录下留下单会话碎片目录。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_with_worktree(
+        &self,
+        cwd: impl AsRef<Path>,
+        model: &str,
+        engine: SessionEngine,
+        permission: SessionPermission,
+        title: Option<&str>,
+        origin: SessionOrigin,
+        compress: bool,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    ) -> Result<SessionInfo, CoreError> {
         let cwd = cwd.as_ref();
         let session_id = if origin
+            .agent
+            .as_ref()
+            .is_some_and(|meta| meta.boost.is_some())
+        {
+            format!(
+                "{}{}",
+                ids::BOOST_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else if origin
             .agent
             .as_ref()
             .and_then(|meta| meta.preset.as_deref())
@@ -95,13 +125,19 @@ impl SessionTable {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| t!("core.session.new_title").into_owned());
         let origin_parent = origin.parent_session_id.clone();
-        let header = Entry::header(
+        let bucket_cwd = worktree
+            .as_ref()
+            .filter(|wt| wt.managed)
+            .map(|wt| PathBuf::from(&wt.repo_root))
+            .unwrap_or_else(|| cwd.to_path_buf());
+        let header = Entry::header_with_worktree(
             session_id.clone(),
             cwd.to_string_lossy().into_owned(),
             model.to_owned(),
             engine,
             permission,
             origin,
+            worktree,
             title,
             created_at_ms,
         );
@@ -110,13 +146,16 @@ impl SessionTable {
         let paths = match origin_parent.as_deref() {
             Some(parent) => {
                 self.store
-                    .paths_for_child(cwd, parent, &session_id, created_at_ms, compress)
+                    .paths_for_child(&bucket_cwd, parent, &session_id, created_at_ms, compress)
                     .await?
             }
-            None if compress => self
+            None if compress => {
+                self.store
+                    .paths_for_compressed(&bucket_cwd, &session_id, created_at_ms)
+            }
+            None => self
                 .store
-                .paths_for_compressed(cwd, &session_id, created_at_ms),
-            None => self.store.paths_for(cwd, &session_id, created_at_ms),
+                .paths_for(&bucket_cwd, &session_id, created_at_ms),
         };
         let info = state.session_info();
         self.records.write().insert(

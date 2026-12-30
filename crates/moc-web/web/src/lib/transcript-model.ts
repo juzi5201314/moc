@@ -9,6 +9,7 @@ import type {
   AgentInfo,
   AgentMessageOutcome,
   AgentResultMeta,
+  BoostSummary,
   ChatHistoryPreview,
   CompactionInfo,
   CompactStage,
@@ -58,6 +59,7 @@ import type {
   ToolStatus,
   TranscriptChildCall,
   TranscriptEntry,
+  TurboSummary,
   Usage,
 } from "@/protocol/types";
 
@@ -160,6 +162,8 @@ export type Block =
   | {
       kind: "user";
       history?: HistoryBodyRef;
+      /** 批准后在新会话发出的只读执行指令。 */
+      planExecution?: boolean;
       /** 轻量历史里被截断的正文；只省略图片时不折叠短正文。 */
       textOmitted?: boolean;
       /** 轻量历史里省略的图片数，可见时从完整条目补回。 */
@@ -428,6 +432,9 @@ export type SessionView = {
   /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
+  boost: BoostSummary | null;
+  turbo: TurboSummary | null;
+  boostDismissed: boolean;
   /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
   fusionPending: boolean;
   /** 附着会话时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
@@ -441,6 +448,8 @@ export type SessionView = {
   hasTransientNotice: boolean;
   /** 活动工具的块路径索引（`toolCallId -> [rootIndex, ...childIndices]`），避免热路径递归扫描历史子调用树。 */
   activeToolPaths: Record<string, number[]>;
+  /** 受管工作树准备阶段的实时进度提示（`worktree_prepare_progress`）。 */
+  worktreeProgress?: { phase: string; detail?: string } | null;
   seq: number;
 };
 
@@ -474,6 +483,9 @@ export function createView(info: SessionInfo): SessionView {
     planSubmitted: Boolean(info.pending_plans),
     grillDecisions: [],
     swarm: null,
+    boost: null,
+    turbo: null,
+    boostDismissed: false,
     fusionPending: false,
     recoverable: null,
     swarmRecoveryDismissed: false,
@@ -1259,9 +1271,12 @@ export function entriesToBlocks(
       });
       continue;
     }
-    // 运行时提醒与计划执行上下文只交给模型。
-    if (entry.plan_execution) markPlanResume(blocks, entry.at_ms);
-    if (entry.reminder || entry.plan_execution || message.role === "Custom") {
+    // 原地执行沿用计划卡；新会话没有计划卡，保留开场的执行指令。
+    if (entry.plan_execution && !entry.plan_execution_start) {
+      markPlanResume(blocks, entry.at_ms);
+      continue;
+    }
+    if (entry.reminder || message.role === "Custom") {
       continue;
     }
     switch (message.role) {
@@ -1276,6 +1291,7 @@ export function entriesToBlocks(
             undefined,
           id: nextId(),
           entryId: entry.id,
+          planExecution: entry.plan_execution_start,
           text: messageText(message),
           images: messageImages(message),
           attachments: messageAttachments(message),
@@ -1572,12 +1588,12 @@ export function joinHistoryPages(older: Block[], newer: Block[], current: JobInf
   return prefix.concat(merged.size ? newer.filter((block) => !merged.has(block.id)) : newer);
 }
 
-/** 与轮次分组一致，运行时注入的 User 消息不另起一轮。 */
+/** 与 Core 的历史轮次判定一致。 */
 export function startsHistoryTurn(entry: TranscriptEntry): boolean {
-  return Boolean(entry.bash) || isPlainUserEntry(entry);
+  return Boolean(entry.bash) || isUserBubble(entry);
 }
 
-function isPlainUserEntry(entry: TranscriptEntry): boolean {
+function isUserBubble(entry: TranscriptEntry): boolean {
   return (
     entry.message.role === "User" &&
     !entry.bash &&
@@ -1586,7 +1602,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
     !entry.job_notice &&
     !entry.goal_round &&
     !entry.swarm_wake &&
-    !entry.plan_execution &&
+    (!entry.plan_execution || !!entry.plan_execution_start) &&
     !entry.reminder
   );
 }
@@ -1596,7 +1612,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
  * 即使已通过 `prompt_started` / `steering_applied` 拿到 entry id，也会借此补齐 `@` 附件。
  */
 export function attachEntryIds(blocks: Block[], entries: TranscriptEntry[]): void {
-  backfill(blocks, entries.filter(isPlainUserEntry), "user");
+  backfill(blocks, entries.filter(isUserBubble), "user");
   backfill(
     blocks,
     entries.filter(
@@ -1655,7 +1671,7 @@ function backfill(blocks: Block[], entries: TranscriptEntry[], kind: "user" | "t
   }
 }
 
-// 计划获批后没有新用户气泡。将隐式执行提示的起点记在对应卡片上，不跨过后续工作。
+// 原地执行没有新用户气泡。将执行提示的起点记在对应卡片上，不跨过后续工作。
 function markPlanResume(blocks: Block[], atMs: number): void {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
@@ -2364,7 +2380,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.submittingEntryId = update.queue.submitting_entry_id;
       break;
     case "user_message_committed": {
-      if (!isPlainUserEntry(update.entry)) break;
+      if (!isUserBubble(update.entry)) break;
       const already = view.blocks.some(
         (block) => block.kind === "user" && block.entryId === update.entry.id,
       );
@@ -2514,16 +2530,13 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.previewBatchId = undefined;
       break;
     }
+    case "generation_discarded":
     case "generation_retry": {
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       const live = ensureLive(view, update.prompt_id, now);
       live.providerWait = undefined;
-      live.retryWait = {
-        attempt: update.attempt ?? undefined,
-        maxAttempts: update.max_attempts ?? undefined,
-      };
       live.previewBatchId = undefined;
       if (!live.generationCommitted) {
         const ids = new Set(live.generationBlockIds);
@@ -2542,6 +2555,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         live.usage = undefined;
         live.generationBlockIds = [];
       }
+      if (update.type === "generation_discarded") {
+        live.retryWait = undefined;
+        clearRetryNotice(view, update.prompt_id);
+        break;
+      }
+      live.retryWait = {
+        attempt: update.attempt ?? undefined,
+        maxAttempts: update.max_attempts ?? undefined,
+      };
       const notice = view.hasRetryNotice
         ? view.blocks.find(
             (block) => block.kind === "status" && block.retryWait?.promptId === update.prompt_id,
@@ -3067,6 +3089,21 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "title_changed":
       view.info.title = update.title;
       break;
+    case "worktree_prepare_progress":
+      view.worktreeProgress = {
+        phase: update.phase,
+        detail: update.detail ?? undefined,
+      };
+      break;
+    case "worktree_changed":
+      view.info.worktree = update.worktree ?? undefined;
+      if (update.cwd) {
+        view.info.cwd = update.cwd;
+      }
+      if (update.worktree?.status !== "preparing") {
+        view.worktreeProgress = null;
+      }
+      break;
     case "lock_changed":
       view.holder = update.lock ?? null;
       break;
@@ -3309,6 +3346,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "fusion_pending_changed":
       view.fusionPending = update.pending;
+      break;
+    case "boost_changed":
+      if (view.boost?.suspended && !update.boost) view.recoverable = null;
+      view.boost = update.boost ?? null;
+      view.boostDismissed = false;
+      break;
+    case "turbo_changed":
+      if (view.turbo?.task_id === update.turbo.task_id && view.turbo.version > update.turbo.version)
+        break;
+      view.turbo = update.turbo;
+      if (update.turbo.phase === "abandoned" || update.turbo.phase === "delivered")
+        view.recoverable = null;
       break;
     case "swarm_changed": {
       const prev = view.swarm;

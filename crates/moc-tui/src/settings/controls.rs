@@ -45,7 +45,7 @@ pub enum PickAction {
 }
 
 impl Pick {
-    fn set(value: Value, label: impl Into<String>) -> Self {
+    pub(super) fn set(value: Value, label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             action: PickAction::Set(value),
@@ -389,24 +389,46 @@ pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
     picks
 }
 
-/// 根据生效配置填充生图模型，过滤无法为蜂群提供对话模型的角色。
+/// 根据生效配置填充生图模型和可用的角色引用。
 pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
     if field.path.as_slice() == ["models", "roles", "image_gen"] {
         return Control::Select(image_gen_picks(effective));
     }
     let mut control = control(field);
-    if let Control::Model(options) = &mut control {
-        options.retain(|(value, _)| {
-            let Some(role) = value.strip_prefix("role:") else {
-                return true;
-            };
-            effective["models"]["roles"][role]
-                .as_str()
-                .is_none_or(|model| {
-                    !matches!(model, "none" | "local" | "fusion")
-                        && !model.starts_with(moc_shared::model::FUSION_PREFIX)
-                })
-        });
+    if let [root, id, models, name, key] = field.path.as_slice()
+        && root == "providers"
+        && models == "models"
+        && key == "input"
+        && (effective[root][id]["api"] == "decisions"
+            || effective[root][id][models][name]["decision"] == true)
+        && let Control::List(spec) = &mut control
+    {
+        spec.presets
+            .retain(|(key, _)| matches!(key.as_str(), "text" | "image"));
+    }
+    if let Control::Model(options) = &mut control
+        && let Some(source) = model_role(&field.path)
+    {
+        let available = |reference| {
+            moc_shared::model::resolve_role_reference(source, reference, |key| {
+                effective["models"]["roles"][key].as_str()
+            })
+            .is_ok()
+        };
+        if source == "swarm" {
+            options.retain(|(value, _)| !value.starts_with("role:") || available(value));
+        } else {
+            for (key, reference) in moc_shared::model::CHAT_ROLES {
+                if available(reference) {
+                    let role =
+                        t!(&format!("core.config.fields.models_roles_{key}.label")).into_owned();
+                    options.push((
+                        reference,
+                        t!("tui.settings.role_follow", role = role).into_owned(),
+                    ));
+                }
+            }
+        }
     }
     control
 }
@@ -416,6 +438,23 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
     let mut control = control_for(field, &panel.effective);
     let path = field.path.as_slice();
     match &mut control {
+        // 全局配置还要能独立加载，不能让项目覆盖掩盖全局回环。
+        Control::Model(options)
+            if panel.scope == ConfigScope::Global
+                && let Some(data) = &panel.data
+                && let Some(source) = model_role(path) =>
+        {
+            options.retain(|(value, _)| {
+                !value.starts_with("role:")
+                    || moc_shared::model::resolve_role_reference(source, value, |key| {
+                        data.document["models"]["roles"][key]
+                            .as_str()
+                            .or_else(|| data.defaults["models"]["roles"][key].as_str())
+                            .or_else(|| panel.effective["models"]["roles"][key].as_str())
+                    })
+                    .is_ok()
+            });
+        }
         Control::List(spec)
             if matches!(path, [root, _, _, _, key] if root == "providers" && key == "thinking_levels")
                 && panel

@@ -5,7 +5,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { clockTime } from "@/lib/format";
 import { TURNS_PER_PAGE } from "@/lib/history-window";
 import { useT } from "@/lib/i18n";
-import { findNearestHistoryRailIndex, type TurnRailItem } from "@/lib/turn-rail";
+import {
+  findNearestHistoryRailIndex,
+  type HistoryRail,
+  type ResolveRailIndex,
+  type TurnRailItem,
+} from "@/lib/turn-rail";
 import { cn } from "@/lib/utils";
 import type { ThreadWindowMemory } from "@/store/thread-scroll";
 
@@ -28,6 +33,9 @@ type Props = {
   contentElement: () => HTMLElement | null;
   historyPaddingStart: number;
   historyMemory: () => ThreadWindowMemory["history"];
+  historyRail?: HistoryRail;
+  /** 可选：基于虚拟器缓存偏移直接解析当前轮次下标，免去每帧 DOM 扫描与强制回流。 */
+  resolveActiveIndex?: ResolveRailIndex;
   onJump: (item: TurnRailItem) => void;
 };
 
@@ -37,6 +45,8 @@ export const TurnRail = memo(function TurnRail({
   contentElement,
   historyPaddingStart,
   historyMemory,
+  historyRail,
+  resolveActiveIndex,
   onJump,
 }: Props) {
   const t = useT();
@@ -125,7 +135,33 @@ export const TurnRail = memo(function TurnRail({
     const scroller = scrollElement();
     if (!scroller) return;
 
+    const historyIndexAt = (localY: number) => {
+      const heights = historyMemory()?.heights;
+      if (!heights || localY >= heights.total) return null;
+      const page = heights.at(localY);
+      const y = localY - heights.top(page);
+      const anchors = historyRail?.pages.get(page);
+      if (anchors) {
+        // 便签、独立命令等不一定有刻度，按用户消息键匹配，不能按 DOM 顺序推算轮号。
+        for (let i = anchors.length - 1; i >= 0; i--) {
+          if (anchors[i].top > y) continue;
+          const index = keyToIndex.get(anchors[i].key);
+          if (index !== undefined) return index;
+        }
+        return findNearestHistoryRailIndex(items, page * TURNS_PER_PAGE - 1);
+      }
+      // 仅在快速跨页、目标页尚未测量时估算；测量完成后会重新采样。
+      const slot = Math.floor((y / heights.size(page)) * TURNS_PER_PAGE);
+      return findNearestHistoryRailIndex(items, page * TURNS_PER_PAGE + slot);
+    };
     const sample = () => {
+      if (resolveActiveIndex) {
+        const resolved = resolveActiveIndex(ACTIVE_PROBE_PX, historyIndexAt);
+        if (resolved !== null) {
+          setActiveIndex(resolved);
+          return;
+        }
+      }
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       if (maxScroll > 0 && maxScroll - scroller.scrollTop <= 12) {
         setActiveIndex(items.length - 1);
@@ -161,22 +197,10 @@ export const TurnRail = memo(function TurnRail({
         setActiveIndex(firstVisible);
         return;
       }
-      // 快速跨页滚动落入未挂载历史页时，借助 PageHeights 反推近似轮次下标。
-      const history = historyMemory();
-      if (history && history.heights.total > 0) {
-        const localY = Math.max(0, scroller.scrollTop - historyPaddingStart + ACTIVE_PROBE_PX);
-        if (localY < history.heights.total) {
-          const page = history.heights.at(localY);
-          const pageTop = history.heights.top(page);
-          const pageSize = Math.max(1, history.heights.size(page));
-          const slot = Math.min(
-            TURNS_PER_PAGE - 1,
-            Math.floor(((localY - pageTop) / pageSize) * TURNS_PER_PAGE),
-          );
-          const nearest = findNearestHistoryRailIndex(items, page * TURNS_PER_PAGE + slot);
-          if (nearest >= 0) setActiveIndex(nearest);
-        }
-      }
+      const nearest = historyIndexAt(
+        Math.max(0, scroller.scrollTop - historyPaddingStart + ACTIVE_PROBE_PX),
+      );
+      if (nearest !== null) setActiveIndex(nearest);
     };
 
     let frame: number | null = null;
@@ -188,12 +212,22 @@ export const TurnRail = memo(function TurnRail({
       });
     };
     sample();
+    if (historyRail) historyRail.refresh = onScroll;
     scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      if (historyRail) historyRail.refresh = undefined;
       scroller.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [items, keyToIndex, scrollElement, historyMemory, historyPaddingStart]);
+  }, [
+    items,
+    keyToIndex,
+    scrollElement,
+    historyMemory,
+    historyPaddingStart,
+    historyRail,
+    resolveActiveIndex,
+  ]);
 
   // 轮数减少（如回退）时钳制下标，避免越界。
   const safeActive = items.length === 0 ? -1 : Math.min(Math.max(0, activeIndex), items.length - 1);

@@ -295,6 +295,10 @@ pub enum SessionUpdate {
     GenerationStarted {
         prompt_id: String,
     },
+    /// 只撤销未提交的生成预览，不显示重试通知。
+    GenerationDiscarded {
+        prompt_id: String,
+    },
     /// 丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。
     ///
     /// `message` 是面向人的精简说明（供不解析结构化字段的前端直接展示）；`retry_in_ms`、
@@ -336,6 +340,8 @@ pub enum SessionUpdate {
     },
     /// 一次工具调用结束。
     ToolFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<crate::ApprovalSummary>,
         /// prompt ID。
         prompt_id: String,
         /// 调用 ID。
@@ -461,6 +467,13 @@ pub enum SessionUpdate {
     GoalChanged {
         /// 变更后的当前目标投影。
         goal: Option<super::session::GoalView>,
+    },
+    /// 当前 Boost 的接力进度；结束或放弃时清空。
+    BoostChanged {
+        boost: Option<super::BoostSummary>,
+    },
+    TurboChanged {
+        turbo: super::TurboSummary,
     },
     /// core 自动续跑的一轮 goal round 已写入会话（作为一条带来源标记的用户消息）。
     ///
@@ -679,6 +692,22 @@ pub enum SessionUpdate {
         question: Option<String>,
         update: super::btw::BtwUpdate,
     },
+    /// 工作树创建与依赖复原阶段进度。
+    WorktreePrepareProgress {
+        phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default)]
+        done: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// 会话关联的工作树状态或目录发生变化（就绪、失败结算、回收、重建或切回主仓库）。
+    WorktreeChanged {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<super::worktree::SessionWorktreeMeta>,
+    },
     /// 会话已被显式卸载或删除，旧订阅随之失效。
     SessionUnloaded,
 }
@@ -713,6 +742,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "mcp_connecting" => McpConnecting { prompt_id: req, servers: req },
         "provider_waiting" => ProviderWaiting { prompt_id: req, wait: opt },
         "generation_started" => GenerationStarted { prompt_id: req },
+        "generation_discarded" => GenerationDiscarded { prompt_id: req },
         "generation_retry" => GenerationRetry {
             prompt_id: req,
             message: req,
@@ -730,6 +760,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
             arguments: req,
         },
         "tool_finished" => ToolFinished {
+            approval: opt,
             prompt_id: req,
             tool_call_id: req,
             name: req,
@@ -757,6 +788,8 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "model_changed" => ModelChanged { model: req },
         "fast_mode_changed" => FastModeChanged { enabled: req },
         "goal_changed" => GoalChanged { goal: opt },
+        "boost_changed" => BoostChanged { boost: opt },
+        "turbo_changed" => TurboChanged { turbo: req },
         "goal_round_message" => GoalRoundMessage { meta: req, body: req },
         "todo_changed" => TodoChanged { phases: req },
         "todo_reminder" => TodoReminder { prompt_id: req, open_items: req },
@@ -814,6 +847,16 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
             request_id: req,
             question: opt,
             update: req,
+        },
+        "worktree_prepare_progress" => WorktreePrepareProgress {
+            phase: req,
+            detail: opt,
+            done: opt,
+            error: opt,
+        },
+        "worktree_changed" => WorktreeChanged {
+            cwd: req,
+            worktree: opt,
         },
         "session_unloaded" => SessionUnloaded,
     ]
@@ -1006,6 +1049,7 @@ mod tests {
             ),
             (
                 SessionUpdate::ToolFinished {
+                    approval: None,
                     prompt_id: "prompt_1".into(),
                     tool_call_id: "call_9".into(),
                     name: "bash".into(),
@@ -1027,6 +1071,7 @@ mod tests {
             ),
             (
                 SessionUpdate::ToolFinished {
+                    approval: None,
                     prompt_id: "prompt_1".into(),
                     tool_call_id: "call_9".into(),
                     name: "edit".into(),
@@ -1399,6 +1444,12 @@ mod tests {
                         "at_ms": 1_700_000_000_000u64
                     }
                 }),
+            ),
+            (
+                SessionUpdate::GenerationDiscarded {
+                    prompt_id: "prompt_1".into(),
+                },
+                json!({"type": "generation_discarded", "prompt_id": "prompt_1"}),
             ),
             (
                 SessionUpdate::GenerationRetry {

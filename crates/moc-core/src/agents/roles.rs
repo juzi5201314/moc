@@ -66,6 +66,9 @@ pub(crate) fn fixed_roles_for(
                 | preset::BROWSER_ROLE
                 | preset::SIDEKICK_PRESET
                 | preset::PLAN_REVIEWER
+                | super::boost::WORKER
+                | super::boost::IMPROVER
+                | super::turbo::ROLE
         ) || declaration.model == "none"
         {
             continue;
@@ -79,6 +82,7 @@ pub(crate) fn fixed_roles_for(
             description: declaration.description,
             model: declaration.model,
             system_prompt: declaration.system_prompt,
+            read_only: declaration.read_only,
             tools,
         });
         roles.insert(role.name.clone(), role);
@@ -119,6 +123,9 @@ pub(crate) fn descriptions_for(
                     | preset::BROWSER_ROLE
                     | preset::SIDEKICK_PRESET
                     | preset::PLAN_REVIEWER
+                    | super::boost::WORKER
+                    | super::boost::IMPROVER
+                    | super::turbo::ROLE
             )
         {
             descriptions.insert(role.name, role.description);

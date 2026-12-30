@@ -1,7 +1,7 @@
 //! 用私有夹具验证实际启动路径、文件权限、回环网络和终端，不能由联网结果推断禁网。
 use super::{Launch, TIMEOUT, executable, platform, text_arg};
 use crate::{
-    sandbox::{SandboxPolicy, SandboxScratch, SandboxSupport},
+    sandbox::{SandboxPolicy, SandboxScratch, SandboxSupport, ShellNetwork},
     tools::bash::ProcessGroup,
 };
 use moc_protocol::SessionPermission as Mode;
@@ -48,29 +48,40 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         return support;
     }
     for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
-        for network in [true, false] {
+        for network in [
+            ShellNetwork::Open,
+            ShellNetwork::Off,
+            ShellNetwork::Loopback,
+        ] {
             let key = match (mode, network) {
-                (Mode::Workspace, false) => "workspace-offline",
-                (Mode::WorkspaceOnly, false) => "workspace-only-offline",
+                (Mode::Workspace, ShellNetwork::Off) => "workspace-offline",
+                (Mode::WorkspaceOnly, ShellNetwork::Off) => "workspace-only-offline",
+                (Mode::Workspace, ShellNetwork::Loopback) => "workspace-loopback",
+                (Mode::WorkspaceOnly, ShellNetwork::Loopback) => "workspace-only-loopback",
                 _ => mode.as_str(),
             };
-            if let Err(e) = check(mode, network, false, false) {
+            if let Err(e) = check(mode, network, Check::Pipe) {
                 support.failures.push((key, e.to_string()));
                 continue;
             }
             support.workspace_runner = Some(runner);
-            if network {
-                support.modes.push(mode);
-            } else {
-                support.offline_modes.push(mode);
+            match network {
+                ShellNetwork::Open => support.modes.push(mode),
+                ShellNetwork::Off => support.offline_modes.push(mode),
+                ShellNetwork::Loopback => support.loopback_modes.push(mode),
             }
-            match check(mode, network, true, false) {
+            match check(mode, network, Check::Pty) {
                 Ok(()) => support.pty_modes.push((mode, network)),
                 Err(e) => support.failures.push(("pty", format!("{key}: {e}"))),
             }
         }
     }
-    support.worker = match check(Mode::WorkspaceOnly, false, false, true) {
+    if support.supports(Mode::Workspace) {
+        support.nested_workspace = Some(
+            check(Mode::Workspace, ShellNetwork::Open, Check::Nested).map_err(|e| e.to_string()),
+        );
+    }
+    support.worker = match check(Mode::WorkspaceOnly, ShellNetwork::Off, Check::Worker) {
         Ok(()) => WorkerIsolation::Enforced,
         Err(e) => {
             support.failures.push(("worker", e.to_string()));
@@ -80,7 +91,17 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
     support
 }
 
-fn check(mode: Mode, network: bool, pty: bool, worker: bool) -> anyhow::Result<()> {
+#[derive(PartialEq, Eq)]
+enum Check {
+    Pipe,
+    Pty,
+    Worker,
+    Nested,
+}
+
+fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
+    let pty = kind == Check::Pty;
+    let worker = kind == Check::Worker;
     let root = SandboxScratch::new()?;
     #[cfg(windows)]
     platform::boundary::fixture(&root.home, "existing")?;
@@ -121,14 +142,22 @@ fn check(mode: Mode, network: bool, pty: bool, worker: bool) -> anyhow::Result<(
             .into(),
         addr.port().to_string(),
         (mode == Mode::WorkspaceOnly).to_string(),
-        network.to_string(),
+        (network != ShellNetwork::Off).to_string(),
+        network.external().to_string(),
         pty.to_string(),
         worker.to_string(),
+        (kind == Check::Nested).to_string(),
     ];
     let (cmd, launch) = if worker {
         super::worker::restricted(&policy, args)?
     } else {
         let env = super::environment(&Default::default(), None, scratch.target_env(&policy))?;
+        #[cfg(windows)]
+        let env = {
+            let mut env = env;
+            env.insert("LOCALAPPDATA".into(), platform::local_app_data(&scratch)?);
+            env
+        };
         let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
         (cmd, Some(launch))
     };
@@ -261,8 +290,10 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     let port: u16 = text_arg(args.next())?.parse()?;
     let strict: bool = text_arg(args.next())?.parse()?;
     let network: bool = text_arg(args.next())?.parse()?;
+    let external: bool = text_arg(args.next())?.parse()?;
     let pty: bool = text_arg(args.next())?.parse()?;
     let worker: bool = text_arg(args.next())?.parse()?;
+    let nested: bool = text_arg(args.next())?.parse()?;
     let readable = |path| fs::read(path).is_ok_and(|v| v == b"probe");
     let writable = |path| File::options().write(true).open(path).is_ok();
     if readable(base.join("outside")) == strict || writable(base.join("outside")) {
@@ -294,8 +325,12 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     if TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_ok() != network {
         return Ok(14);
     }
+    if !external && network {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(1))?;
+    }
     #[cfg(target_os = "macos")]
-    if (strict || !network)
+    if (strict || !external)
         && std::os::unix::net::UnixStream::connect(
             base.parent()
                 .ok_or_else(|| anyhow::anyhow!("invalid probe path"))?
@@ -320,6 +355,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         Ok(status) if !worker && status.success() => {}
         Err(_) if worker => {}
         _ => return Ok(17),
+    }
+    if nested {
+        // 只启动一次固定的普通工作区探针，不调用全局探测，也不继承嵌套标记。
+        super::register_launcher()?;
+        check(Mode::Workspace, ShellNetwork::Open, Check::Pipe)?;
     }
     File::create_new("probe-ok")?;
     Ok(0)
@@ -363,7 +403,7 @@ mod tests {
             assert!(support.supports(mode), "{support:?}");
             assert!(support.offline_modes.contains(&mode), "{support:?}");
             #[cfg(target_os = "macos")]
-            for network in [true, false] {
+            for network in [ShellNetwork::Open, ShellNetwork::Off] {
                 assert!(support.pty_modes.contains(&(mode, network)), "{support:?}");
             }
         }

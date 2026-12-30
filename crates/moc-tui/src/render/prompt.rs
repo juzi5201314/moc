@@ -387,7 +387,10 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     let mut model = app.model_display();
     let mut status = app.mode_label();
     let engine_cells = cell_width(&status);
-    let grill = app.grill_level();
+    // 窄屏优先保留模型名，关闭的追问模式随快捷键提示一起折叠。
+    let grill = app
+        .grill_level()
+        .filter(|level| level.is_active() || inner >= 64);
     if let Some(level) = grill {
         status.push_str("·grill:");
         status.push_str(level.as_str());

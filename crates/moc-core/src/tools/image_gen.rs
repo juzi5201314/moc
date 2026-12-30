@@ -246,7 +246,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
         .filter(|s| !s.is_empty());
 
     if let Some(target) = output_path {
-        if ctx.mode.read_only() {
+        if ctx.read_only() {
             return Err(ToolError::new(
                 "E_MODE",
                 "In read-only mode, image_gen cannot write to output_path; omit output_path to save under artifact://images/ instead.",
@@ -372,7 +372,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
         mode,
         &saved_entries,
         ctx.accepts_image,
-        output_path.is_some(),
+        output_path.is_some() || ctx.read_only(),
         transparent_ignored,
     );
     let structured = json!({
@@ -415,7 +415,7 @@ fn render_result_text(
     mode: &str,
     entries: &[SavedImageRecord],
     accepts_image: bool,
-    wrote_workspace: bool,
+    omit_workspace_hint: bool,
     transparent_ignored: bool,
 ) -> String {
     use std::fmt::Write;
@@ -458,7 +458,7 @@ fn render_result_text(
             "Note: current model does not support image input; generated images are saved above.\n",
         );
     }
-    if wrote_workspace {
+    if omit_workspace_hint {
         out.push_str(
             "The generated image is already displayed to the user; do not repeat it as a Markdown image unless embedding it in a document.",
         );
@@ -1284,6 +1284,9 @@ image_gen = true
         let dir = tempfile::tempdir().unwrap();
         let toml = format!(
             r#"
+[sandbox]
+# 测试工作区和越界目标都位于临时目录，不能把父目录共享给工具。
+share_host_tmp = false
 [models.roles]
 image_gen = "oa/gpt-img"
 
@@ -1411,6 +1414,7 @@ image_gen = true
             tool_call_id: "call_1".into(),
             tool_owner: None,
             resume_wait: None,
+            bash_attempt: Default::default(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
             sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -1418,6 +1422,7 @@ image_gen = true
             call_grants: crate::sandbox::SandboxGrants::default(),
             approval: None,
             sandbox_scratch: runtime.sandbox_scratch.clone(),
+            turbo: None,
         };
 
         // 1. Plan 只读模式下：省略 output_path 应正常生成到 artifact://images/，并带回预览图。
@@ -1492,5 +1497,6 @@ image_gen = true
             .await
             .unwrap_err();
         assert_eq!(escape_err.code, "E_SANDBOX_DENIED");
+        assert!(!outside.exists());
     }
 }

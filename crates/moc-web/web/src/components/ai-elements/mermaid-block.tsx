@@ -1,4 +1,4 @@
-// 对话正文里的 ```mermaid 块：内联静态出图，点击图或放大钮打开全屏预览。
+// 对话与计划正文里的 ```mermaid 块：内联静态出图，点击图或放大钮打开全屏预览。
 // 作为 streamdown 的自定义渲染器替换内置 mermaid：内置版恒拦截滚轮、高度受限，
 // 缩放时 will-change 还会让矢量图发糊。
 
@@ -94,9 +94,14 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
   return enabled ? state : null;
 }
 
-export function MermaidBlock({ code, language, isIncomplete }: CustomRendererProps) {
+export function MermaidBlock({
+  code,
+  language,
+  isIncomplete,
+  lineNumbers,
+}: CustomRendererProps & { lineNumbers?: boolean }) {
   const t = useT();
-  const { lineNumbers } = useContext(StreamdownContext);
+  const streamdown = useContext(StreamdownContext);
   const state = useMermaidDiagram(code, !isIncomplete);
   const diagram = state === "error" ? null : state;
   const [open, setOpen] = useState(false);
@@ -110,7 +115,7 @@ export function MermaidBlock({ code, language, isIncomplete }: CustomRendererPro
         code={code}
         language={language}
         isIncomplete={isIncomplete}
-        lineNumbers={lineNumbers}
+        lineNumbers={lineNumbers ?? streamdown.lineNumbers}
         className={state === "error" ? "moc-mermaid-fallback" : undefined}
       >
         <CodeBlockCopyButton />

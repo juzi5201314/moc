@@ -130,6 +130,7 @@ fn text_response(text: &str) -> ResponseTemplate {
 }
 
 mod behavior;
+mod boost;
 mod configuration;
 mod delivery;
 mod fusion;
@@ -137,6 +138,7 @@ mod lifecycle;
 mod messaging;
 mod suspension;
 mod swarm;
+mod turbo;
 mod waiting;
 
 /// 请求体里的工具名，保持上游顺序。

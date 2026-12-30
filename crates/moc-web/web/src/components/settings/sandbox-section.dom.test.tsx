@@ -48,7 +48,7 @@ afterEach(() => {
   useI18n.setState({ locale: initialLocale });
 });
 
-it("默认选中 Workspace，Landlock 只显示名称，工作区读取范围可切换", () => {
+it("默认选中 Workspace，可切换 Full 和工作区读取范围", () => {
   const write = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
   const doc = makeDoc();
   const path = ["sandbox", "default_mode"];
@@ -65,7 +65,6 @@ it("默认选中 Workspace，Landlock 只显示名称，工作区读取范围可
           { value: "full", label: "Full" },
           { value: "workspace", label: "Workspace" },
           { value: "workspace_only", label: "工作区 · 限制外部读取" },
-          { value: "landlock", label: "Landlock" },
         ],
       },
     },
@@ -74,10 +73,7 @@ it("默认选中 Workspace，Landlock 只显示名称，工作区读取范围可
   expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Full" }));
   expect(write).toHaveBeenCalledWith(path, "full");
-  const landlock = view.getByRole("button", { name: "Landlock" });
-  expect(landlock.hasAttribute("title")).toBe(false);
-  fireEvent.click(landlock);
-  expect(write).toHaveBeenCalledWith(path, "landlock");
+  expect(view.queryByRole("button", { name: "Landlock" })).toBeNull();
 
   doc.document = { sandbox: { default_mode: "workspace_only" } };
   view.rerender(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);

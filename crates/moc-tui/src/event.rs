@@ -33,6 +33,8 @@ pub struct TuiOptions {
     pub initial_prompt: Option<String>,
     /// 启动覆盖显示档位；工具的 Full 按简略处理，`None` 用偏好设置。
     pub detail: Option<DetailLevel>,
+    /// 启动时在受管 Git Worktree 中创建新会话（`--worktree`）。
+    pub worktree: Option<moc_protocol::methods::SessionNewWorktreeSpec>,
     /// 来自启动器的产品更新状态，非交互前端不订阅。
     pub updates: Option<tokio::sync::watch::Receiver<moc_shared::update::UpdateStatus>>,
 }
@@ -132,7 +134,9 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
     result
 }
 
+pub(crate) mod boost;
 mod bootstrap;
+pub(crate) mod turbo;
 pub(crate) use bootstrap::attach_and_notify;
 use bootstrap::bootstrap;
 use bootstrap::init_logging;
@@ -194,6 +198,7 @@ mod clipboard;
 mod commands;
 pub(crate) use clipboard::write_osc52;
 mod modal_key;
+mod worktrees;
 
 /// 主循环。
 ///
@@ -218,6 +223,9 @@ async fn event_loop(
     let mut next_marquee_tick = tokio::time::Instant::now() + render::todo_hud::MARQUEE_TICK;
     let mut dirty = true;
     let mut memory = moc_shared::memory::IdleReclaim::new(std::time::Instant::now());
+    let mut worktree_check = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let mut previous_session = None;
+    let mut was_running = false;
     loop {
         crate::btw::flush_cancel(app, connection);
         if app.should_quit {
@@ -226,6 +234,12 @@ async fn event_loop(
         // 覆盖异步结果关闭其他窗口的路径，下一次绘制和输入前接上待答请求。
         dirty |= app.show_next_pending_modal();
         let now = tokio::time::Instant::now();
+        let current = app.session.as_ref().map(|s| s.id.as_str());
+        if previous_session.as_deref() != current || (was_running && !app.prompt_running) {
+            previous_session = current.map(str::to_owned);
+            worktree_check = now + std::time::Duration::from_millis(500);
+        }
+        was_running = app.prompt_running;
         if dirty && now >= next_frame {
             // sixel / iTerm2 的旧图只能靠覆盖像素擦除：先清屏并重置 back buffer，
             // 再让 ratatui 完整重画一帧；剩余图表由 emit 整批重放。
@@ -276,6 +290,10 @@ async fn event_loop(
         };
         tokio::select! {
             biased;
+            _ = tokio::time::sleep_until(worktree_check) => {
+                worktree_check=tokio::time::Instant::now()+std::time::Duration::from_secs(300);
+                worktrees::check(app,connection);
+            }
             _ = tokio::time::sleep_until(memory_deadline.unwrap_or_else(tokio::time::Instant::now)), if memory_deadline.is_some() => {
                 memory.reclaim(std::time::Instant::now());
             }
@@ -498,6 +516,137 @@ async fn event_loop(
                             picker: crate::modal::PickerState::default(),
                         }));
                     }
+                    Some(AppEvent::WorktreeOverview(list)) => worktrees::overview(app,*list),
+                    Some(AppEvent::WorktreesLoaded { all_repos, result }) => {
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut()
+                            && state.all_repos == all_repos
+                        {
+                            state.loading = false;
+                            match result {
+                                Ok(list) => {
+                                    state.error = None;
+                                    state.cow_supported = list.cow_supported;
+                                    state.fs_label = list.fs_label;
+                                    state.entries = list.worktrees;
+                                    state.warnings = Some(list.warnings);
+                                    state.clamp_selection();
+                                }
+                                Err(error) => {
+                                    state.error = Some(error.to_string());
+                                }
+                            }
+                        }
+                    }
+                    Some(AppEvent::WorktreeSessionUpdated { session, notice }) => {
+                        worktrees::check(app,connection);
+                        let cwd = session.cwd.clone();
+                        if app.session.as_ref().is_some_and(|s| s.id == session.id) {
+                            app.session = Some(session);
+                            refresh_git_branch(app, &cwd);
+                        }
+                        app.set_notice(notice);
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
+                    }
+                    Some(AppEvent::WorktreeRolledBack { deleted_session_id }) => {
+                        app.attached_sessions.remove(&deleted_session_id);
+                        app.set_notice(t!("tui.worktree.removed_notice"));
+                        if app
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.id == deleted_session_id)
+                        {
+                            let base_cwd = worktrees::current_repo_cwd(app);
+                            let client = connection.client.clone();
+                            let events = app.events.clone();
+                            let yolo = app.preferences.yolo;
+                            let engine = app.startup_engine;
+                            moc_shared::task::spawn(async move {
+                                if let Ok(info) = crate::protocol::new_session(
+                                    &client,
+                                    yolo,
+                                    moc_protocol::SessionNewParams {
+                                        cwd: Some(base_cwd),
+                                        model: None,
+                                        title: None,
+                                        engine,
+                                        plan_active: false,
+                                        grill: moc_protocol::GrillIntensity::Off,
+                                        fast_mode: false,
+                                        ..Default::default()
+                                    },
+                                )
+                                .await
+                                {
+                                    let _ =
+                                        attach_and_notify(&client, &events, &info.id, false).await;
+                                    let _ = events.send(AppEvent::Loaded(
+                                        info,
+                                        Vec::new(),
+                                        false,
+                                        None,
+                                        Vec::new(),
+                                        false,
+                                        None,
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                    Some(AppEvent::WorktreeGcCompleted(result)) => {
+                        match result {
+                            Ok(gc) => {
+                                if gc.dry_run {
+                                    app.set_notice(t!("tui.worktree.preview_fmt",cleaned=gc.removed_ids.len(),freed=crate::modal::format_worktree_bytes(gc.freed_bytes)).into_owned());
+                                } else if gc.removed_ids.is_empty() {
+                                    app.set_notice(t!("tui.worktree.gc_none"));
+                                } else {
+                                    let freed =
+                                        crate::modal::format_worktree_bytes(gc.freed_bytes);
+                                    app.set_notice(
+                                        t!(
+                                            "tui.worktree.gc_done_fmt",
+                                            cleaned = gc.removed_ids.len(),
+                                            freed = freed
+                                        )
+                                        .into_owned(),
+                                    );
+                                }
+                            }
+                            Err(error) => app.set_error_notice(
+                                t!("tui.worktree.action_failed_fmt", err = error.to_string())
+                                    .into_owned(),
+                            ),
+                        }
+                        worktrees::check(app,connection);
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
+                    }
+                    Some(AppEvent::WorktreeRemoved(result)) => {
+                        match result {
+                            Ok(outcome) if !outcome.removed_dir => app.set_notice(t!("tui.worktree.policy_saved")),
+                            Ok(_) => app.set_notice(t!("tui.worktree.removed_notice")),
+                            Err(error) => app.set_error_notice(
+                                t!("tui.worktree.action_failed_fmt", err = error.to_string())
+                                    .into_owned(),
+                            ),
+                        }
+                        worktrees::check(app,connection);
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
+                    }
                     Some(AppEvent::SubagentsLoaded(result)) => match result {
                         Ok(agents) => {
                             let selected = app.subagent_selected.clone();
@@ -641,6 +790,8 @@ async fn event_loop(
                         }
                     }
                     Some(AppEvent::Swarm(reply)) => swarm::apply(app, connection, *reply),
+                    Some(AppEvent::Boost(reply)) => boost::apply(app, connection, *reply),
+                    Some(AppEvent::Turbo(reply)) => turbo::apply(app, connection, *reply),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
                     Some(AppEvent::SessionAttached {
                         session_id,
@@ -649,12 +800,16 @@ async fn event_loop(
                         pending_interactions,
                         recoverable,
                         swarm,
+                        boost,
+                        turbo,
                         last_outcome,
                         grill_decisions,
                         last_review,
                         fusion_pending,
                     }) => {
                         crate::queue::attached(app, connection, &session_id, queue, main_operation_id);
+                        boost::update(app, &session_id, boost);
+                        turbo::update(app,&session_id,turbo);
                         if let Some(old_sub) = app
                             .attached_sessions
                             .insert(session_id.clone(), subscription_id.clone())
@@ -795,6 +950,7 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     if let Some(pending) = app.attached_fusion_pending.remove(&id) {
         app.fusion_pending = pending;
     }
+    boost::hint(app);
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;
     app.read_only = read_only;

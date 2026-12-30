@@ -69,9 +69,13 @@ pub(crate) enum SessionAction {
     /// 执行插件斜杠命令（`plugin/run_command`）。
     PluginCommand,
     /// 切换持久 Plan 模式。
-    PlanMode { active: bool },
+    PlanMode {
+        active: bool,
+    },
     /// 调整 Plan 模式下的 Grill 访谈强度。
-    Grill { intensity: GrillIntensity },
+    Grill {
+        intensity: GrillIntensity,
+    },
     /// 批准 / 拒绝 / 恢复计划。
     PlanApprove,
     /// 批注修订计划。
@@ -82,6 +86,8 @@ pub(crate) enum SessionAction {
     Unlock,
     /// 启动或续开蜂群任务（`swarm/start`）。
     SwarmStart,
+    BoostStart,
+    TurboStart,
 }
 
 /// 从 [`SessionState`] 提取的轻量级控制面快照；所有裁决逻辑保持无锁纯函数。
@@ -97,6 +103,8 @@ pub(crate) struct SessionControlSnapshot {
     pub has_submitted_plan: bool,
     pub goal_phase: Option<GoalPhase>,
     pub pending_sidekick: bool,
+    pub boost: bool,
+    pub turbo: bool,
 }
 
 impl SessionControlSnapshot {
@@ -123,6 +131,8 @@ impl SessionControlSnapshot {
                 .any(|plan| plan.status == PlanStatus::Submitted),
             goal_phase: state.goal.as_ref().map(|goal| goal.phase),
             pending_sidekick: state.pending_sidekick.is_some(),
+            boost: state.boost.is_some(),
+            turbo: state.turbo_active(),
         }
     }
 
@@ -143,6 +153,8 @@ impl SessionControlSnapshot {
             && !self.swarm_active()
             && !self.plan_active
             && !self.has_submitted_plan
+            && !self.boost
+            && !self.turbo
             && self.goal_active()
     }
 
@@ -150,7 +162,12 @@ impl SessionControlSnapshot {
     ///
     /// 活跃蜂群期间屏蔽历史 `Paused`/`Blocked` 目标的提醒，避免向被禁用 `*_goal` 工具的协调者发出矛盾指引。
     pub(crate) fn should_inject_goal_reminder(&self) -> bool {
-        !self.is_subagent && !self.swarm_member && !self.swarm_active() && self.goal_phase.is_some()
+        !self.is_subagent
+            && !self.swarm_member
+            && !self.swarm_active()
+            && !self.boost
+            && !self.turbo
+            && self.goal_phase.is_some()
     }
 }
 
@@ -173,6 +190,8 @@ pub(crate) enum ControlConflict {
     FusionPending,
     /// 同一条 `session/prompt` 声明了互斥的模式选项（`enter_plan` / `enter_goal` / `mode = ask` / 活跃 `grill`）。
     PromptModeConflict,
+    BoostConflict,
+    TurboConflict,
 }
 
 impl ControlConflict {
@@ -189,6 +208,8 @@ impl ControlConflict {
     /// 面向用户的本地化错误正文。
     pub(crate) fn message(self) -> String {
         match self {
+            Self::BoostConflict => t!("core.boost.conflict").into_owned(),
+            Self::TurboConflict => t!("core.turbo.conflict").into_owned(),
             Self::SwarmMemberLocked => t!("core.swarm.member").into_owned(),
             Self::SwarmActive => t!("core.swarm.exit_first").into_owned(),
             Self::SwarmStale => t!("core.swarm.stale").into_owned(),
@@ -240,7 +261,41 @@ pub(crate) fn check_action(
         return Err(ControlConflict::SwarmMemberLocked);
     }
 
+    if (snapshot.boost || snapshot.turbo)
+        && !matches!(
+            action,
+            SessionAction::Retry
+                | SessionAction::Compact
+                | SessionAction::Steer
+                | SessionAction::Pause
+                | SessionAction::AgentWait
+                | SessionAction::Delete
+                | SessionAction::HistoryRewrite
+        )
+    {
+        return Err(if snapshot.turbo {
+            ControlConflict::TurboConflict
+        } else {
+            ControlConflict::BoostConflict
+        });
+    }
     match action {
+        SessionAction::BoostStart | SessionAction::TurboStart => {
+            if snapshot.is_subagent
+                || snapshot.swarm_active()
+                || snapshot.plan_active
+                || snapshot.has_submitted_plan
+                || snapshot.goal_active()
+                || snapshot.pending_sidekick
+            {
+                return Err(if matches!(action, SessionAction::TurboStart) {
+                    ControlConflict::TurboConflict
+                } else {
+                    ControlConflict::BoostConflict
+                });
+            }
+            Ok(())
+        }
         SessionAction::Prompt {
             enter_plan,
             enter_goal,
@@ -365,6 +420,11 @@ pub(crate) async fn check_session_action(
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let snapshot = {
         let state = record.state.lock().await;
+        if crate::agents::managed::managed(state.session.agent_preset.as_deref())
+            && !matches!(action, SessionAction::AgentWait)
+        {
+            return Err(ControlConflict::BoostConflict.into_rpc());
+        }
         if crate::agents::roles::is_sidekick(state.session.agent_preset.as_deref())
             && !matches!(action, SessionAction::AgentWait)
         {

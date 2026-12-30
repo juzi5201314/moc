@@ -43,6 +43,34 @@ impl Entry {
         title: String,
         created_at_ms: u64,
     ) -> Self {
+        Self::header_with_worktree(
+            session_id,
+            cwd,
+            model,
+            engine,
+            permission,
+            origin,
+            None,
+            title,
+            created_at_ms,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "header 的字段就是持久化格式本身，逐字段对应比包装结构更直白"
+    )]
+    pub fn header_with_worktree(
+        session_id: String,
+        cwd: String,
+        model: String,
+        engine: SessionEngine,
+        permission: SessionPermission,
+        origin: SessionOrigin,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+        title: String,
+        created_at_ms: u64,
+    ) -> Self {
         debug_assert!(
             !(origin.parent_session_id.is_some() && origin.forked_from.is_some()),
             "会话来源的两个字段互斥：子代理和回退分叉不能同时存在"
@@ -61,6 +89,7 @@ impl Entry {
             forked_from: origin.forked_from,
             delegation_depth: origin.delegation_depth,
             agent: origin.agent,
+            worktree,
             title,
             created_at_ms,
         }
@@ -387,6 +416,13 @@ impl Entry {
                 at_ms,
                 enabled,
             },
+            EntryPayload::WorktreeChange { cwd, worktree } => Self::WorktreeChange {
+                id,
+                parent_id,
+                at_ms,
+                cwd,
+                worktree,
+            },
             EntryPayload::TitleChange {
                 title,
                 provisional,
@@ -432,6 +468,18 @@ impl Entry {
                 parent_id,
                 at_ms,
                 checkpoint,
+            },
+            EntryPayload::Boost { change } => Self::Boost {
+                id,
+                parent_id,
+                at_ms,
+                change,
+            },
+            EntryPayload::Turbo { summary } => Self::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
             },
             EntryPayload::PlanFeedback {
                 plan_id,
@@ -503,6 +551,13 @@ impl Entry {
                 id,
                 parent_id,
                 at_ms,
+                boost: None,
+            },
+            EntryPayload::BoostMedia(marker) => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+                boost: Some(Box::new(marker)),
             },
             EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
                 id,
@@ -608,10 +663,13 @@ impl Entry {
             | Self::PermissionChange { id, .. }
             | Self::ModelChange { id, .. }
             | Self::FastModeChange { id, .. }
+            | Self::WorktreeChange { id, .. }
             | Self::TitleChange { id, .. }
             | Self::Todos { id, .. }
             | Self::Plan { id, .. }
             | Self::PlanReview { id, .. }
+            | Self::Boost { id, .. }
+            | Self::Turbo { id, .. }
             | Self::PlanFeedback { id, .. }
             | Self::ChildTool { id, .. }
             | Self::PtcState { id, .. }
@@ -656,10 +714,13 @@ impl Entry {
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
             | Self::FastModeChange { parent_id, .. }
+            | Self::WorktreeChange { parent_id, .. }
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -696,10 +757,13 @@ impl Entry {
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
             | Self::FastModeChange { parent_id, .. }
+            | Self::WorktreeChange { parent_id, .. }
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -734,10 +798,13 @@ impl Entry {
             | Self::PermissionChange { at_ms, .. }
             | Self::ModelChange { at_ms, .. }
             | Self::FastModeChange { at_ms, .. }
+            | Self::WorktreeChange { at_ms, .. }
             | Self::TitleChange { at_ms, .. }
             | Self::Todos { at_ms, .. }
             | Self::Plan { at_ms, .. }
             | Self::PlanReview { at_ms, .. }
+            | Self::Boost { at_ms, .. }
+            | Self::Turbo { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }
             | Self::ChildTool { at_ms, .. }
             | Self::PtcState { at_ms, .. }
@@ -821,6 +888,7 @@ impl Entry {
                     }),
                     _ => false,
                 },
+                plan_execution_start: false,
                 job_notice: job_notice.clone(),
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
@@ -869,6 +937,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,
@@ -897,6 +966,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,
@@ -919,6 +989,7 @@ impl Entry {
             forked_from,
             delegation_depth,
             agent,
+            worktree,
             title,
             created_at_ms,
             at_ms,
@@ -948,6 +1019,7 @@ impl Entry {
             delegation_depth: delegation_depth
                 .unwrap_or_else(|| u32::from(parent_session_id.is_some())),
             cwd: cwd.clone(),
+            worktree: worktree.clone(),
             created_at_ms: *created_at_ms,
             updated_at_ms: *at_ms,
             lock,

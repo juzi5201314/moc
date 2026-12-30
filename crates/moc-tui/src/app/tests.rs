@@ -35,6 +35,7 @@ fn switch_session_resets_local_prompt_state() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     };
 
     // 旧会话正在跑提示：计时、用量、todo、临时模式与取消标记都在飞。
@@ -166,6 +167,7 @@ fn permission_menu_highlights_current_mode() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.sandbox_modes = vec![
         SessionPermission::Full,
@@ -458,6 +460,7 @@ fn session_usage_is_authoritative_and_ordered() {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         },
         Vec::new(),
     );
@@ -631,6 +634,7 @@ fn fusion_session_bills_the_lead_model() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     assert_eq!(
         app.current_pricing().map(|pricing| pricing.input),
@@ -814,6 +818,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
 
     app.open_model_picker();

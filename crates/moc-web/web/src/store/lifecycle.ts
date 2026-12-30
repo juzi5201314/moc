@@ -49,6 +49,7 @@ import type {
   SessionInfo,
   SessionLoadPageResult,
   SessionLoadResult,
+  SessionNewWorktreeSpec,
   SessionPermission,
   SessionSetModelResult,
   SessionShakeMediaResult,
@@ -56,6 +57,7 @@ import type {
   SkillsCompactAction,
   SkillsCompactResult,
   SkillsCompactSnapshot,
+  WorktreeDeleteAction,
 } from "@/protocol/types";
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
@@ -70,7 +72,13 @@ import { usePrefs } from "./prefs";
 import { attachQueue } from "./queue";
 import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
-import { advanceStatusEpoch, type DraftSession, useSessions } from "./sessions";
+import {
+  advanceStatusEpoch,
+  type DraftSession,
+  type DraftWorktreeConfig,
+  useSessions,
+  workspaceKey,
+} from "./sessions";
 import {
   abortAttach,
   activeSubscriptions,
@@ -422,6 +430,9 @@ function applySnapshotToStores(
     view.planReviews = snapshot.plan_reviews ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
+    view.boost = snapshot.boost ?? null;
+    view.turbo = snapshot.turbo ?? null;
+    view.boostDismissed = false;
     view.fusionPending = Boolean(snapshot.fusion_pending);
     const nextAgents: typeof view.agents = {};
     for (const agent of snapshot.agents ?? []) {
@@ -482,7 +493,7 @@ function applySnapshotToStores(
   if (!snapshot.session.parent_session_id) {
     const hasEntries = Boolean(page && (page.entries.length > 0 || page.has_more));
     if (hasEntries || snapshot.active_operation) {
-      useSessions.getState().upsert(snapshot.session);
+      useSessions.getState().upsert(snapshot.session, Boolean(snapshot.active_operation));
     } else {
       useSessions.getState().remove(sessionId);
     }
@@ -939,6 +950,7 @@ export type NewSessionOptions = {
   plan?: boolean;
   grill?: GrillIntensity;
   fast?: boolean;
+  worktree?: SessionNewWorktreeSpec;
 };
 
 export async function newSession(
@@ -956,6 +968,7 @@ export async function newSession(
       plan_active: options.plan ?? false,
       ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
       fast_mode: options.fast ?? false,
+      ...(options.worktree ? { worktree: options.worktree } : {}),
     })
     .catch((error: unknown) => {
       invalidatePermissions();
@@ -1023,9 +1036,9 @@ export function createQuickSession(
   const config = useConnection.getState().config;
   const cwd =
     targetCwd ??
-    activeInfo?.cwd ??
+    (activeInfo ? workspaceKey(activeInfo) : undefined) ??
     workspaces[0] ??
-    list[0]?.cwd ??
+    (list[0] ? workspaceKey(list[0]) : undefined) ??
     config?.default_workspace ??
     config?.cwd ??
     "";
@@ -1092,7 +1105,7 @@ function applyInfo(info: SessionInfo): void {
 /** 欢迎页切换工作目录：保留模型与输入，重新查询权限，并预热新目录的 MCP 状态。 */
 export function setDraftCwd(cwd: string): void {
   if (useSessions.getState().draftSession?.cwd === cwd) return;
-  patchDraft({ cwd, permission: undefined }, { cwd, permission: undefined });
+  patchDraft({ cwd, worktree: undefined, permission: undefined }, { cwd, permission: undefined });
   invalidatePermissions();
   if (cwd) {
     void useMcp
@@ -1100,6 +1113,13 @@ export function setDraftCwd(cwd: string): void {
       .refresh({ cwd })
       .catch(() => undefined);
   }
+}
+
+/** 欢迎页设置或清除草稿会话的「在新工作树中打开」意图。 */
+export function setDraftWorktree(worktree: DraftWorktreeConfig | undefined): void {
+  const draft = useSessions.getState().draftSession;
+  if (!draft) return;
+  useSessions.getState().setDraftSession({ ...draft, worktree });
 }
 
 /** 等待内核确认进 Plan 时保留选择器；失败则回到原来的会话状态。 */
@@ -1546,8 +1566,14 @@ function finalizeDeleted(sessionIds: string[]): void {
     .catch(() => undefined);
 }
 
-export async function deleteSession(sessionId: string): Promise<void> {
-  await rpc.call("session/delete", { session_id: sessionId });
+export async function deleteSession(
+  sessionId: string,
+  worktreeAction?: WorktreeDeleteAction,
+): Promise<void> {
+  await rpc.call("session/delete", {
+    session_id: sessionId,
+    ...(worktreeAction ? { worktree_action: worktreeAction } : {}),
+  });
   finalizeDeleted([sessionId]);
 }
 

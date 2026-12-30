@@ -38,7 +38,7 @@ import type {
   BrowserFindResult,
   BrowserInspectHoverInfo,
 } from "@/store/browser";
-import { AgentCursorOverlay } from "./browser-agent-overlay";
+import { AgentControlPill, AgentCursorOverlay } from "./browser-agent-overlay";
 
 export type ViewportMode = "desktop" | "mobile" | "fit";
 export type BrowserSend = (message: Record<string, unknown>) => boolean;
@@ -551,9 +551,12 @@ export function BrowserCanvas({
           displayWidth={displayWidth}
           displayHeight={displayHeight}
           scale={scale}
-          onTakeover={() => onTakeover?.()}
-          onStopAgent={() => onStopAgent?.()}
         />
+      )}
+
+      {/* 首帧到达前或页面加载失败时，仍能接管或停止。 */}
+      {active && !interactive && agentBusy && (
+        <AgentControlPill onTakeover={onTakeover} onStopAgent={onStopAgent} />
       )}
 
       {/* Inspect 元素拾取高亮框与顶部提示 */}

@@ -307,13 +307,27 @@ pub(super) fn dispatch_command(
         }
         CommandId::Config => crate::settings::open(app, connection),
         CommandId::New => {
+            let worktree = match super::worktrees::parse_new_worktree_args(rest) {
+                Ok(spec) => spec,
+                Err(usage) => {
+                    app.set_notice(usage);
+                    return;
+                }
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
             let yolo = app.preferences.yolo;
             let (cwd, engine, fast_mode) = app
                 .session
                 .as_ref()
-                .map(|session| (Some(session.cwd.clone()), session.engine, session.fast_mode))
+                .map(|session| {
+                    let base = session
+                        .worktree
+                        .as_ref()
+                        .map(|wt| wt.repo_root.clone())
+                        .unwrap_or_else(|| session.cwd.clone());
+                    (Some(base), session.engine, session.fast_mode)
+                })
                 .unwrap_or((None, SessionEngine::Standard, false));
             moc_shared::task::spawn(async move {
                 match crate::protocol::new_session(
@@ -329,6 +343,7 @@ pub(super) fn dispatch_command(
                         plan_active: false,
                         grill: GrillIntensity::Off,
                         fast_mode,
+                        worktree,
                     },
                 )
                 .await
@@ -355,6 +370,7 @@ pub(super) fn dispatch_command(
                 }
             });
         }
+        CommandId::Worktree => super::worktrees::command(app, connection, rest),
         CommandId::Mcp => {
             let trimmed = rest.trim();
             if trimmed.is_empty() {
@@ -556,6 +572,8 @@ pub(super) fn dispatch_command(
         CommandId::Grill => grill_command(app, connection, rest),
         CommandId::Goal => goal_command(app, connection, rest),
         CommandId::Swarm => super::swarm::command(app, connection, rest),
+        CommandId::Boost => super::boost::command(app, connection, rest),
+        CommandId::Turbo => super::turbo::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
         CommandId::Retry => retry(app, connection),
         CommandId::Model => app.open_model_picker(),
@@ -656,6 +674,20 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     let mut strip_end = text.len() - after_cmd.trim_start().len();
     let rest = after_cmd.trim();
 
+    if spec.id == CommandId::Turbo
+        && (rest.is_empty()
+            || rest == "off"
+            || app.read_only
+            || app.busy()
+            || app.turbo().is_some_and(|s| s.phase.active()))
+    {
+        super::turbo::command(app, connection, &rest.to_owned());
+        return;
+    }
+    if spec.id == CommandId::Boost && (rest.is_empty() || app.read_only || app.boost().is_some()) {
+        super::boost::command(app, connection, &rest.to_owned());
+        return;
+    }
     let mut grill_intensity: Option<GrillIntensity> = None;
     if spec.id == CommandId::Grill {
         let (first, tail) = rest
@@ -710,6 +742,8 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     draft.replace_range(0..strip_end, "", false);
 
     match spec.id {
+        CommandId::Boost => super::boost::submit(app, connection, draft),
+        CommandId::Turbo => super::turbo::submit(app, connection, draft),
         CommandId::Ask => {
             crate::queue::submit_with_mode(
                 app,
@@ -1273,8 +1307,6 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
         }
         "full" => (SessionPermission::Full, false),
         "yolo" => (SessionPermission::Yolo, false),
-        #[cfg(target_os = "linux")]
-        "landlock" => (SessionPermission::Landlock, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
         _ => {

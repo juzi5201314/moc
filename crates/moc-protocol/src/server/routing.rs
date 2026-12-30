@@ -326,6 +326,48 @@ define_routes![
         handle_workspace_git_switch,
         workspace_git_switch
     ),
+    (
+        WorkspaceWorktreeList,
+        WorkspaceWorktreeList,
+        handle_workspace_worktree_list,
+        workspace_worktree_list
+    ),
+    (
+        WorkspaceWorktreeOpen,
+        WorkspaceWorktreeOpen,
+        handle_workspace_worktree_open,
+        workspace_worktree_open
+    ),
+    (
+        WorkspaceWorktreePrepareAction,
+        WorkspaceWorktreePrepareAction,
+        handle_workspace_worktree_prepare_action,
+        workspace_worktree_prepare_action
+    ),
+    (
+        WorkspaceWorktreeClean,
+        WorkspaceWorktreeClean,
+        handle_workspace_worktree_clean,
+        workspace_worktree_clean
+    ),
+    (
+        WorkspaceWorktreeRecreate,
+        WorkspaceWorktreeRecreate,
+        handle_workspace_worktree_recreate,
+        workspace_worktree_recreate
+    ),
+    (
+        WorkspaceWorktreeRemove,
+        WorkspaceWorktreeRemove,
+        handle_workspace_worktree_remove,
+        workspace_worktree_remove
+    ),
+    (
+        WorkspaceWorktreeGc,
+        WorkspaceWorktreeGc,
+        handle_workspace_worktree_gc,
+        workspace_worktree_gc
+    ),
     (SessionNew, SessionNew, handle_session_new, session_new),
     (SessionList, SessionList, handle_session_list, session_list),
     (
@@ -434,6 +476,21 @@ define_routes![
         session_dismiss_degradation
     ),
     (SessionGoal, SessionGoal, handle_session_goal, session_goal),
+    (BoostStart, BoostStart, handle_boost_start, boost_start),
+    (
+        BoostAbandon,
+        BoostAbandon,
+        handle_boost_abandon,
+        boost_abandon
+    ),
+    (TurboStart, TurboStart, handle_turbo_start, turbo_start),
+    (TurboView, TurboView, handle_turbo_view, turbo_view),
+    (
+        TurboControl,
+        TurboControl,
+        handle_turbo_control,
+        turbo_control
+    ),
     (SwarmStart, SwarmStart, handle_swarm_start, swarm_start),
     (
         SwarmControl,

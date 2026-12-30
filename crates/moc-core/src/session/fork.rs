@@ -152,6 +152,8 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::TitleChange { .. }
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
+            | Entry::Boost { .. }
+            | Entry::Turbo { .. }
             | Entry::AgentYield { .. }
             | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
@@ -161,6 +163,7 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::DegradationNotice { .. }
             | Entry::DegradationDismiss { .. }
             | Entry::WorkflowActivated { .. }
+            | Entry::WorktreeChange { .. }
     )
 }
 
@@ -367,6 +370,7 @@ impl SessionTable {
             engine,
             permission,
             parent_session_id,
+            worktree: header_worktree,
             ..
         }) = source_entries.first()
         else {
@@ -379,7 +383,16 @@ impl SessionTable {
                 t!("core.err.fork_subagent").into_owned(),
             ));
         }
-        let cwd = cwd.clone();
+        let (cwd, worktree) = source_entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::WorktreeChange { cwd, worktree, .. } => {
+                    Some((cwd.clone(), worktree.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| (cwd.clone(), header_worktree.clone()));
         let initial_model = model.clone();
         let initial_engine = *engine;
         let initial_permission = *permission;
@@ -393,22 +406,28 @@ impl SessionTable {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| derive_fork_title(&current_title));
 
+        let bucket_cwd = worktree
+            .as_ref()
+            .filter(|wt| wt.managed)
+            .map(|wt| wt.repo_root.as_str())
+            .unwrap_or(cwd.as_str());
         let fork_paths = if compress {
             self.store
-                .paths_for_compressed(Path::new(&cwd), &new_session_id, created_at_ms)
+                .paths_for_compressed(Path::new(bucket_cwd), &new_session_id, created_at_ms)
         } else {
             self.store
-                .paths_for(Path::new(&cwd), &new_session_id, created_at_ms)
+                .paths_for(Path::new(bucket_cwd), &new_session_id, created_at_ms)
         };
         let upload_replacements = upload_path_replacements(&source_paths, &fork_paths);
 
-        let new_header = Entry::header(
+        let new_header = Entry::header_with_worktree(
             new_session_id.clone(),
             cwd,
             initial_model,
             initial_engine.engine(),
             initial_permission,
             SessionOrigin::forked(source_session_id),
+            worktree,
             resolved_title,
             created_at_ms,
         );
@@ -437,7 +456,17 @@ impl SessionTable {
             if should_strip_on_fork(&entry) {
                 continue;
             }
-            if let Entry::Message { message, .. } = &mut entry {
+            if let Entry::MediaBoundary { boost, .. } = &mut entry {
+                *boost = None;
+            }
+            if let Entry::Message { message, turn, .. } = &mut entry {
+                if matches!(
+                    turn.as_deref(),
+                    Some(super::entries::TurnCommit::Boost { .. })
+                        | Some(super::entries::TurnCommit::Turbo { .. })
+                ) {
+                    *turn = None;
+                }
                 has_message = true;
                 rewrite_message_uploads(message, &upload_replacements, &mut uploads);
             }

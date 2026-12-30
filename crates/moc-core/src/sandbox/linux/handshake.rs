@@ -33,7 +33,6 @@ pub(super) struct Request {
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Reply {
     Ready {
-        abi: u32,
         profile: moc_shared::sandbox::LandlockProfile,
     },
     InitFailed(String),
@@ -80,7 +79,6 @@ impl Control {
         let (stream, child) = UnixStream::pair()?;
         timeouts(&stream, READY_TIMEOUT)?;
         let expected = Reply::Ready {
-            abi: request.policy.abi,
             profile: request.policy.profile,
         };
         Ok((
@@ -154,7 +152,6 @@ fn prepare(stream: &mut UnixStream) -> anyhow::Result<(Command, Reply)> {
     Ok((
         cmd,
         Reply::Ready {
-            abi: request.policy.abi,
             profile: request.policy.profile,
         },
     ))
@@ -222,10 +219,9 @@ mod tests {
             let (stream, peer) = UnixStream::pair().unwrap();
             timeouts(&stream, Duration::from_millis(100)).unwrap();
             let expected = Reply::Ready {
-                abi: 7,
                 profile: moc_shared::sandbox::LandlockProfile::for_mode(
                     moc_protocol::SessionPermission::WorkspaceOnly,
-                    true,
+                    moc_shared::sandbox::ShellNetwork::Open,
                     7,
                 ),
             };

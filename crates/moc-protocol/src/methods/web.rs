@@ -11,7 +11,7 @@
 //! `web/state_save` 成功后 core 向其余读过 `web/state` 的连接广播
 //! `web/state_updated`，负载就是新文档——收到即采用，无需回读。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,8 @@ pub struct WebState {
     pub thinking_detail: WebDetailLevel,
     /// 工具块的显示档位：隐藏只留标题行，简略按工具给少量预览，完整显示全部输出。
     pub tool_detail: WebDetailLevel,
+    /// 工作过程的自动折叠范围。`previous` 在发送下一条用户消息时收起当前轮。
+    pub work_collapse: WebWorkCollapse,
     /// 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。
     pub widgets: bool,
     /// 允许在主对话中渲染可编辑矢量画板 `sketch` 代码块，并向模型暴露内置 `vector-sketch` skill。
@@ -160,6 +162,7 @@ impl Default for WebState {
             permission: SessionPermission::Full,
             thinking_detail: WebDetailLevel::Brief,
             tool_detail: WebDetailLevel::Brief,
+            work_collapse: WebWorkCollapse::default(),
             widgets: true,
             sketches: true,
             sketch_style: WebSketchStyle::HandDrawn,
@@ -218,6 +221,16 @@ pub enum WebDetailLevel {
     #[default]
     Brief,
     Full,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WebWorkCollapse {
+    Never,
+    #[default]
+    Previous,
+    All,
 }
 
 /// 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
@@ -346,6 +359,9 @@ pub struct WebDismissedAlertClearMask {
 pub struct WebSessionMeta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 明确手动排序的工作区；其余 `order_by_cwd` 仅为旧版快照，不参与默认排序。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub manual_order_cwds: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -363,9 +379,12 @@ pub struct WebSessionMeta {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct WebSessionMetaPatchParams {
-    /// 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+    /// 迁入旧版会话顺序快照，不覆盖已确认的手动顺序。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set_order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_manual_order_by_cwd: BTreeMap<String, Vec<String>>,
     /// 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_recent_workspaces: Vec<String>,
@@ -461,6 +480,7 @@ mod tests {
                 permission: SessionPermission::Workspace,
                 thinking_detail: WebDetailLevel::Full,
                 tool_detail: WebDetailLevel::Hidden,
+                work_collapse: WebWorkCollapse::Never,
                 widgets: false,
                 sketches: false,
                 sketch_style: WebSketchStyle::Clean,
@@ -488,6 +508,7 @@ mod tests {
                     "permission": "workspace",
                     "thinking_detail": "full",
                     "tool_detail": "hidden",
+                    "work_collapse": "never",
                     "widgets": false,
                     "sketches": false,
                     "sketch_style": "clean",
@@ -506,6 +527,7 @@ mod tests {
         let sparse: WebState =
             serde_json::from_value(json!({"theme": "light"})).expect("可反序列化");
         assert_eq!(sparse.history_scope, WebHistoryScope::Workspace);
+        assert_eq!(sparse.work_collapse, WebWorkCollapse::Previous);
         assert_eq!(
             sparse,
             WebState {

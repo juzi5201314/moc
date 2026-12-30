@@ -186,6 +186,14 @@ pub(super) fn apply_update_and_refresh(
         .is_some_and(|session| session.id == session_id);
     match &update {
         SessionUpdate::MainSlotChanged { operation_id } => {
+            // Core 接手排队的 Bash 后不会再有本地 PromptReturned，主槽释放即为收尾。
+            if is_current
+                && operation_id.is_none()
+                && app.prompt_running
+                && !app.inflight_prompts.contains(&session_id)
+            {
+                app.finish_prompt();
+            }
             app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
             return;
         }
@@ -497,7 +505,41 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
+        SessionUpdate::BoostChanged { boost } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::boost::update(app, &session, boost);
+                super::boost::hint(app);
+            }
+        }
+        SessionUpdate::TurboChanged { turbo } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::turbo::update(app, &session, Some(turbo));
+            }
+        }
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
+        SessionUpdate::WorktreePrepareProgress {
+            phase,
+            detail,
+            done: _,
+            error,
+        } => {
+            let msg = error.or(detail).unwrap_or_default();
+            app.set_notice(
+                t!(
+                    "tui.worktree.status_preparing_fmt",
+                    stage = phase,
+                    msg = msg
+                )
+                .into_owned(),
+            );
+        }
+        SessionUpdate::WorktreeChanged { worktree, cwd } => {
+            if let Some(session) = app.session.as_mut() {
+                session.worktree = worktree;
+                session.cwd = cwd.clone();
+            }
+            super::bootstrap::refresh_git_branch(app, &cwd);
+        }
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
         SessionUpdate::AgentMessage { meta, body } => {
@@ -601,6 +643,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.clear_transient_notice();
             app.finish_retry_wait();
             app.start_generation();
+        }
+        SessionUpdate::GenerationDiscarded { .. } => {
+            app.provider_wait = None;
+            app.clear_transient_notice();
+            app.finish_retry_wait();
+            app.discard_generation();
         }
         SessionUpdate::GenerationRetry {
             message,
@@ -731,6 +779,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::ToolFinished {
+            approval: _,
             tool_call_id,
             name,
             parent_tool_call_id,
@@ -780,6 +829,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         } => {
             app.finish_prompt();
             notify_abnormal_finish(app, &finish_reason, &message);
+            super::boost::hint(app);
         }
         SessionUpdate::TitleChanged { title } => {
             if let Some(session) = app.session.as_mut() {

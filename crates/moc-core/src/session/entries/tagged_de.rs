@@ -142,6 +142,8 @@ const ENTRY_VARIANTS: &[&str] = &[
     "todos",
     "plan",
     "plan_review",
+    "boost",
+    "turbo",
     "plan_feedback",
     "child_tool",
     "ptc_state",
@@ -156,6 +158,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "fusion_pending",
     "fusion_handoff",
     "session_suspend",
+    "worktree_change",
     "degradation_notice",
     "degradation_dismiss",
 ];
@@ -178,6 +181,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let forked_from = take_default(&mut map, "forked_from")?;
             let delegation_depth = take_default(&mut map, "delegation_depth")?;
             let agent = take_default(&mut map, "agent")?;
+            let worktree = take_default(&mut map, "worktree")?;
             let title = take_required(&mut map, "title")?;
             let created_at_ms = take_required(&mut map, "created_at_ms")?;
             ensure_empty(
@@ -196,6 +200,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "forked_from",
                     "delegation_depth",
                     "agent",
+                    "worktree",
                     "title",
                     "created_at_ms",
                 ],
@@ -214,8 +219,21 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 forked_from,
                 delegation_depth,
                 agent,
+                worktree,
                 title,
                 created_at_ms,
+            })
+        }
+        "worktree_change" => {
+            let cwd = take_required(&mut map, "cwd")?;
+            let worktree = take_default(&mut map, "worktree")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "cwd", "worktree"])?;
+            Ok(Entry::WorktreeChange {
+                id,
+                parent_id,
+                at_ms,
+                cwd,
+                worktree,
             })
         }
         "message" => {
@@ -533,6 +551,26 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 checkpoint,
             })
         }
+        "boost" => {
+            let change = take_required(&mut map, "change")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "change"])?;
+            Ok(Entry::Boost {
+                id,
+                parent_id,
+                at_ms,
+                change,
+            })
+        }
+        "turbo" => {
+            let summary = take_required(&mut map, "summary")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "summary"])?;
+            Ok(Entry::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
+            })
+        }
         "plan_feedback" => {
             let plan_id = take_required(&mut map, "plan_id")?;
             let annotations = take_required(&mut map, "annotations")?;
@@ -639,11 +677,13 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             })
         }
         "media_boundary" => {
-            ensure_empty(&map, &["id", "parent_id", "at_ms"])?;
+            let boost = take_default(&mut map, "boost")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "boost"])?;
             Ok(Entry::MediaBoundary {
                 id,
                 parent_id,
                 at_ms,
+                boost,
             })
         }
         "agent_yield" => {
@@ -864,6 +904,7 @@ mod tests {
                 evidence: None,
                 message: moc_llm::Message::tool_result("call_1", "unknown", true),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "call_1".into(),
                     status: ToolStatus::Cancelled,
                     duration_ms: None,

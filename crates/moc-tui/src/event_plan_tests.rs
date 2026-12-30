@@ -108,6 +108,7 @@ impl PlanHarness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .expect("计划会话");
@@ -938,11 +939,20 @@ async fn plan_review_approval_loads_new_session() {
         )]
     );
     let restored = crate::transcript_restore::blocks_from_entries(&loaded.entries);
-    assert!(
-        !restored
+    assert!(matches!(
+        &restored[0].block,
+        crate::transcript::Block::User { text } if text == &execution[0]
+    ));
+    assert_eq!(
+        h.app
+            .blocks
             .iter()
-            .any(|entry| matches!(entry.block, crate::transcript::Block::User { .. })),
-        "自动执行计划的子会话没有手动输入"
+            .filter(|entry| matches!(
+                &entry.block, crate::transcript::Block::User { text } if text == &execution[0]
+            ))
+            .count(),
+        1,
+        "切换到新会话时应展示且只展示一次执行指令"
     );
     assert!(!h.app.inflight_prompts.contains(&parent));
     assert_eq!(
@@ -1002,6 +1012,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("新会话");
@@ -1115,6 +1126,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("尚无计划文件的会话");

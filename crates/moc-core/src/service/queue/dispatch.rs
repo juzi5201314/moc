@@ -123,6 +123,10 @@ pub(super) async fn start(
     guard: OperationGuard,
 ) -> Result<(), RpcError> {
     let mut next = gate.disk.clone();
+    let caps = ClientCapabilitySnapshot {
+        review_origin: next.items[0].review_origin,
+        ..caps
+    };
     let head = next.items[0].info.clone();
     let item_id = head.item_id;
     let shell = gate
@@ -251,7 +255,13 @@ pub(crate) async fn finish_shell(
     caps: ClientCapabilitySnapshot,
 ) -> Result<bool, RpcError> {
     let mut gate = record.lease_gate.lock().await;
-    if !gate
+    let direct = gate.direct_shell.as_ref() == Some(&op.operation_id);
+    if direct {
+        gate.direct_shell = None;
+        if gate.fault || gate.disk.items.is_empty() {
+            return Ok(false);
+        }
+    } else if !gate
         .disk
         .claim
         .as_ref()
@@ -260,13 +270,18 @@ pub(crate) async fn finish_shell(
         return Ok(false);
     }
     let mut next = gate.disk.clone();
-    next.items.remove(0);
-    next.claim = None;
-    if !success || guard.cancel.is_cancelled() {
+    // 直接执行的命令不占队首，只有领取过的命令才消费对应占位。
+    if !direct {
+        next.items.remove(0);
+        next.claim = None;
+    }
+    if !success || guard.cancel.is_cancelled() || inner.shutdown.is_cancelled() {
         next.pause(QueuePause::Failed);
     }
     let resume = !next.items.is_empty() && next.paused.is_none();
-    publish(inner, &op.session_id, record, &mut gate, next, None).await?;
+    if !direct || !resume {
+        publish(inner, &op.session_id, record, &mut gate, next, None).await?;
+    }
     if resume {
         handoff(
             inner,

@@ -3,7 +3,7 @@
 use crate::support::{self, Harness};
 use moc_protocol::{
     EmptyParams, InputPart, PromptParams, RpcErrorCode, SessionEngine, SessionList,
-    SessionListParams, SessionPrompt, SessionSteer, SkillsCancel, SkillsCompact,
+    SessionListParams, SessionPrompt, SessionSteer, SessionUpdate, SkillsCancel, SkillsCompact,
     SkillsCompactAction, SkillsCompactParams, SkillsCompactStatePhase, SkillsProgress, SteerParams,
 };
 use serde_json::Value;
@@ -48,11 +48,14 @@ fn cache_path(harness: &Harness) -> PathBuf {
         .join("home/cache/skill-descriptions.json")
 }
 
-fn answer(request: &wiremock::Request) -> ResponseTemplate {
+fn routing_input(request: &wiremock::Request) -> BTreeMap<String, Value> {
     let body: Value = serde_json::from_slice(&request.body).unwrap();
     let text = body["messages"][0]["content"].as_str().unwrap();
-    let input: BTreeMap<String, Value> =
-        serde_json::from_str(text.rsplit_once("\n\n").unwrap().1).unwrap();
+    serde_json::from_str(text.rsplit_once("\n\n").unwrap().1).unwrap()
+}
+
+fn answer(request: &wiremock::Request) -> ResponseTemplate {
+    let input = routing_input(request);
     let hints: BTreeMap<_, _> = input
         .keys()
         .map(|id| {
@@ -68,44 +71,43 @@ fn answer(request: &wiremock::Request) -> ResponseTemplate {
 
 #[tokio::test]
 async fn skill_directory_changes_invalidate_cached_index() {
-    let harness = Harness::new("http://127.0.0.1:1", "openai_chat", CONFIG).await;
-    let _initial = skill(&harness, "first", "Initial skill");
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(answer)
+        .mount(&upstream)
+        .await;
+    let harness = Harness::new(&upstream.uri(), "openai_chat", CONFIG).await;
+    skill(&harness, "first", "Initial skill");
+    harness
+        .client
+        .call::<SkillsCompact>(params(SkillsCompactAction::Missing))
+        .await
+        .unwrap();
+    // 从子目录打开面板，祖先目录中的技能也应随文件变化刷新。
+    let cwd = harness.root.path().join("work/nested");
+    std::fs::create_dir(&cwd).unwrap();
+    let query = moc_protocol::SkillsListParams {
+        session_id: None,
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+    };
     let listed = harness
         .client
-        .call::<moc_protocol::SkillsList>(moc_protocol::SkillsListParams {
-            session_id: None,
-            cwd: Some(
-                harness
-                    .root
-                    .path()
-                    .join("work")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        })
+        .call::<moc_protocol::SkillsList>(query.clone())
         .await
         .unwrap();
     assert_eq!(listed.skills.len(), 1);
+    assert!(listed.skills[0].compression.is_some());
 
-    let _added = skill(&harness, "second", "Added while running");
+    skill(&harness, "first", "Updated skill");
+    skill(&harness, "second", "Added while running");
     let refreshed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let listed = harness
                 .client
-                .call::<moc_protocol::SkillsList>(moc_protocol::SkillsListParams {
-                    session_id: None,
-                    cwd: Some(
-                        harness
-                            .root
-                            .path()
-                            .join("work")
-                            .to_string_lossy()
-                            .into_owned(),
-                    ),
-                })
+                .call::<moc_protocol::SkillsList>(query.clone())
                 .await
                 .unwrap();
-            if listed.skills.len() == 2 {
+            if listed.skills.len() == 2 && listed.skills[0].description == "Updated skill" {
                 break listed;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -114,8 +116,11 @@ async fn skill_directory_changes_invalidate_cached_index() {
     .await
     .expect("技能索引应在文件系统事件后刷新");
     assert!(refreshed.skills.iter().any(|item| item.name == "second"));
+    assert!(refreshed.skills[0].compression.is_none());
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
     harness.close().await;
 }
+
 #[tokio::test]
 async fn skills_compaction_is_incremental_isolated_and_does_not_persist_a_draft() {
     let upstream = MockServer::builder().start().await;
@@ -137,6 +142,27 @@ async fn skills_compaction_is_incremental_isolated_and_does_not_persist_a_draft(
         .unwrap();
     assert_eq!((first.compressed, first.skipped), (1, 0));
     assert!(first.tokens_after < first.tokens_before);
+    let listed = harness
+        .client
+        .call::<moc_protocol::SkillsList>(Default::default())
+        .await
+        .unwrap();
+    let review = &listed.skills[0];
+    assert!(!review.loaded);
+    let compression = review.compression.as_ref().unwrap();
+    assert_eq!(
+        compression.summary,
+        "Review source changes; not implementation."
+    );
+    assert_eq!(
+        compression.tokens_before,
+        moc_core::compact::estimate_tokens(&review.description)
+    );
+    assert_eq!(
+        compression.tokens_after,
+        moc_core::compact::estimate_tokens(&compression.summary)
+    );
+    assert!(compression.tokens_before > compression.tokens_after);
     let cached = std::fs::read(cache_path(&harness)).unwrap();
     let next = harness
         .client
@@ -210,6 +236,25 @@ async fn skills_compaction_is_incremental_isolated_and_does_not_persist_a_draft(
         .await
         .unwrap();
     assert_eq!(cleared.removed, 1);
+    // 只有显式清空才能覆盖无法解析的文件。
+    std::fs::write(cache_path(&harness), "{").unwrap();
+    assert!(
+        harness
+            .client
+            .call::<SkillsCompact>(params(SkillsCompactAction::Cleanup))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(cache_path(&harness)).unwrap(), b"{");
+    let reset = harness
+        .client
+        .call::<SkillsCompact>(params(SkillsCompactAction::Clear))
+        .await
+        .unwrap();
+    assert!(!reset.warnings.is_empty());
+    let cache: Value =
+        serde_json::from_slice(&std::fs::read(cache_path(&harness)).unwrap()).unwrap();
+    assert!(cache["entries"].as_object().unwrap().is_empty());
     assert_eq!(
         upstream.received_requests().await.unwrap().len(),
         requests.len()
@@ -228,6 +273,174 @@ async fn skills_compaction_is_incremental_isolated_and_does_not_persist_a_draft(
         .unwrap();
     assert!(listed.sessions.is_empty());
     assert!(harness.updates.lock().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn incremental_compaction_only_sends_new_or_changed_routing_inputs() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(answer)
+        .mount(&upstream)
+        .await;
+    let harness = Harness::new(&upstream.uri(), "openai_chat", CONFIG).await;
+    let review = skill(
+        &harness,
+        "review",
+        "|\n  Review changes\nwhen-to-use: |\n  Before merging\npaths: '*.rs'",
+    );
+    skill(&harness, "lint", "Check formatting");
+    let compact = params(SkillsCompactAction::Missing);
+    let first = harness
+        .client
+        .call::<SkillsCompact>(compact.clone())
+        .await
+        .unwrap();
+    assert_eq!((first.compressed, first.skipped), (2, 0));
+    let cached = std::fs::read(cache_path(&harness)).unwrap();
+
+    // YAML 写法、正文、版本和模型选择都不是新的触发条件。
+    std::fs::write(
+        &review,
+        "---\nname: review\ndescription: Review changes\nwhen_to_use: Before merging\n\
+         globs: ['*.rs']\nmetadata: {version: 2}\n---\nChanged body",
+    )
+    .unwrap();
+    let mut local = compact.clone();
+    local.model = Some("removed/model".into());
+    let hit = harness
+        .client
+        .call::<SkillsCompact>(local.clone())
+        .await
+        .unwrap();
+    assert_eq!((hit.compressed, hit.skipped), (0, 2));
+    assert_eq!(hit.tokens_before, hit.tokens_after);
+    assert_eq!(std::fs::read(cache_path(&harness)).unwrap(), cached);
+
+    skill(
+        &harness,
+        "review",
+        "Review changes\nwhen-to-use: Before merging\npaths: '*.ts'",
+    );
+    skill(&harness, "build", "Build packages");
+    skill(
+        &harness,
+        "manual",
+        "Only on request\ndisable-model-invocation: true",
+    );
+    let changed = harness
+        .client
+        .call::<SkillsCompact>(compact.clone())
+        .await
+        .unwrap();
+    assert_eq!((changed.compressed, changed.skipped), (2, 1));
+    assert!(
+        changed.message.contains("新增 1，更新 1，复用 1"),
+        "{}",
+        changed.message
+    );
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let sent = routing_input(&requests[1]);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent["0"]["name"], "build");
+    assert_eq!(sent["1"]["name"], "review");
+    assert_eq!(sent["1"]["paths"][0], "*.ts");
+
+    // 压缩完成到首次打开技能目录之间的修改也应立即可见。
+    skill(&harness, "lint", "Check imports");
+    let listed = harness
+        .client
+        .call::<moc_protocol::SkillsList>(Default::default())
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .skills
+            .iter()
+            .any(|item| item.description == "Check imports")
+    );
+    let find = |name: &str| {
+        listed
+            .skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .unwrap()
+    };
+    assert!(find("lint").compression.is_none());
+    assert!(find("manual").compression.is_none());
+    let review = find("review").compression.as_ref().unwrap();
+    assert_eq!(
+        review.tokens_before,
+        moc_core::compact::estimate_tokens(
+            "Review changes; when to use: Before merging (applies to: *.ts)"
+        )
+    );
+    local.action = SkillsCompactAction::Cleanup;
+    let cleaned = harness.client.call::<SkillsCompact>(local).await.unwrap();
+    assert_eq!(cleaned.removed, 1);
+    let repaired = harness.client.call::<SkillsCompact>(compact).await.unwrap();
+    assert_eq!((repaired.compressed, repaired.skipped), (1, 2));
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(routing_input(&requests[2])["0"]["name"], "lint");
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn switching_to_manual_invocation_during_generation_prevents_publication() {
+    let upstream = MockServer::builder().start().await;
+    let harness = Harness::new(&upstream.uri(), "openai_chat", CONFIG).await;
+    let source = skill(&harness, "review", "Review changes");
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            std::fs::write(
+                &source,
+                "---\nname: review\ndescription: Review changes\ndisable-model-invocation: true\n---\n",
+            )
+            .unwrap();
+            answer(request)
+        })
+        .mount(&upstream)
+        .await;
+    let compact = params(SkillsCompactAction::Missing);
+    assert!(
+        harness
+            .client
+            .call::<SkillsCompact>(compact.clone())
+            .await
+            .is_err()
+    );
+    assert!(!cache_path(&harness).exists());
+    let empty = harness.client.call::<SkillsCompact>(compact).await.unwrap();
+    assert_eq!((empty.compressed, empty.skipped), (0, 0));
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn oversized_later_input_fails_before_charging_for_earlier_batches() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(answer)
+        .mount(&upstream)
+        .await;
+    let config = CONFIG.replace("context_window=1000000", "context_window=8192");
+    let harness = Harness::new(&upstream.uri(), "openai_chat", &config).await;
+    skill(&harness, "first", "Review changes");
+    skill(
+        &harness,
+        "oversized",
+        &"Long routing description. ".repeat(1000),
+    );
+    let error = harness
+        .client
+        .call::<SkillsCompact>(params(SkillsCompactAction::Missing))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("oversized"));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    assert!(!cache_path(&harness).exists());
     harness.close().await;
 }
 
@@ -324,12 +537,17 @@ async fn skills_compaction_never_publishes_a_successful_first_batch_when_later_b
         assert_eq!(steps.last().unwrap().phase, SkillsCompactStatePhase::Failed);
     }
     // 失败后写租约已释放，原有有效缓存仍完整可用。
+    progress.lock().clear();
     let unchanged = harness
         .client
         .call::<SkillsCompact>(params(SkillsCompactAction::Missing))
         .await
         .unwrap();
     assert_eq!((unchanged.compressed, unchanged.skipped), (0, 22));
+    assert!(!progress.lock().iter().any(|step| matches!(
+        step.phase,
+        SkillsCompactStatePhase::Generating | SkillsCompactStatePhase::Committing
+    )));
     client.close().await;
     connection.close();
     connection.wait().await;
@@ -405,7 +623,16 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
     assert!(!cache_path(&harness).exists());
     let loaded = harness.load(&session).await;
     assert!(loaded.entries.is_empty());
-    assert!(harness.updates.lock().is_empty());
+    // 技能压缩独占主槽，但不得产生对话、工具或排队消息。
+    let updates = harness.updates.lock().clone();
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [SessionUpdate::MainSlotChanged { operation_id: Some(id) },
+             SessionUpdate::MainSlotChanged { operation_id: None }] if id.starts_with("skills_")
+        ),
+        "取消前后应只有占用、释放主槽两个通知：{updates:?}"
+    );
     let after = harness
         .client
         .call::<SkillsCompact>(params(SkillsCompactAction::Cleanup))

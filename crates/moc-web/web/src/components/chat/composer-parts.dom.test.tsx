@@ -1,3 +1,5 @@
+import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -51,7 +53,7 @@ it("命令范围只认开头的已知命令、别名和插件命令", () => {
   }
 });
 
-it("当前权限不在服务端候选中时不显示旧平台名称或误选 Full", () => {
+it("当前权限不在服务端候选中时不显示该模式或误选 Full", () => {
   useSessions.setState({
     draftSession: {
       cwd: "/foreign",
@@ -66,8 +68,8 @@ it("当前权限不在服务端候选中时不显示旧平台名称或误选 Ful
       "cwd:/foreign": {
         options: {
           version: "foreign",
-          current: "landlock",
-          default_mode: "landlock",
+          current: "workspace",
+          default_mode: "workspace",
           modes: [{ mode: "full", available: true, protections: [] }],
         },
       },
@@ -76,9 +78,9 @@ it("当前权限不在服务端候选中时不显示旧平台名称或误选 Ful
   try {
     const view = render(<SessionOptions sessionId="draft-session" />);
     const trigger = view.getByRole("button");
-    expect(trigger.textContent).not.toMatch(/Landlock|Full access/);
+    expect(trigger.textContent).not.toMatch(/Workspace|Full access/);
     fireEvent.keyDown(trigger, { key: "Enter" });
-    expect(view.queryByText("Landlock")).toBeNull();
+    expect(view.queryByText("Workspace")).toBeNull();
     expect(view.queryByRole("switch")).toBeNull();
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
   } finally {
@@ -111,9 +113,11 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
             version: "policy",
             default_mode: "workspace",
             current: "workspace",
-            modes: (["full", "yolo", "workspace", "workspace_only", "landlock"] as const).map(
-              (mode) => ({ mode, available: true, protections: [] }),
-            ),
+            modes: (["full", "yolo", "workspace", "workspace_only"] as const).map((mode) => ({
+              mode,
+              available: true,
+              protections: [],
+            })),
           },
         },
       },
@@ -151,7 +155,7 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
     expect(strict.getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
-    expect(view.getByRole("menuitem", { name: /Landlock/ })).toBeTruthy();
+    expect(view.queryByRole("menuitem", { name: /Landlock/ })).toBeNull();
     expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
     fireEvent.keyDown(view.getByRole("menu"), { key: "Escape" });
   } finally {
@@ -176,16 +180,13 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
         "yolo",
         "workspace",
         "workspace_only",
-        "landlock",
       ] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {
           view.rerender(<ShellModeNotice text={text} permission={permission} />);
           await waitFor(() => {
             expect(Boolean(view.queryByText(hint))).toBe(
               text.startsWith("!") &&
-                (permission === "workspace" ||
-                  permission === "workspace_only" ||
-                  permission === "landlock"),
+                (permission === "workspace" || permission === "workspace_only"),
             );
             if (!text.startsWith("!")) expect(view.container.textContent).toBe("");
           });
@@ -682,4 +683,72 @@ it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并�
   view.rerender(<ComposerEditor {...baseProps} placeholder="Plain placeholder" />);
   expect(view.container.querySelectorAll(".cm-placeholder kbd")).toHaveLength(0);
   expect(content?.getAttribute("aria-placeholder")).toBe("Plain placeholder");
+});
+
+function editorProps() {
+  return {
+    chips: [],
+    placeholder: "",
+    minHeight: 64,
+    maxHeight: 200,
+    attributes: { "aria-label": "Send message" },
+    onChange: vi.fn(),
+    onCursor: vi.fn(),
+    onKeyDown: () => false,
+    onPaste: () => false,
+    onCopy: () => false,
+  };
+}
+
+it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
+  const baseProps = editorProps();
+  const view = render(<ComposerEditor {...baseProps} draftKey="ses-a" value="草稿 A" />);
+  const editorDom = view.container.querySelector<HTMLElement>(".cm-editor");
+  expect(editorDom).not.toBeNull();
+
+  // 在草稿 A 内产生可撤销历史。
+  view.rerender(<ComposerEditor {...baseProps} draftKey="ses-a" value="草稿 A 补充" />);
+  const cmBefore = EditorView.findFromDOM(editorDom as HTMLElement);
+  expect(cmBefore?.state.doc.toString()).toBe("草稿 A 补充");
+
+  // 切换到草稿 B：保留同一 .cm-editor DOM 节点，但撤销不会回退到草稿 A。
+  view.rerender(<ComposerEditor {...baseProps} draftKey="ses-b" value="草稿 B" />);
+  expect(view.container.querySelector(".cm-editor")).toBe(editorDom);
+  const cmAfter = EditorView.findFromDOM(editorDom as HTMLElement);
+  expect(cmAfter).toBe(cmBefore);
+  expect(cmAfter?.state.doc.toString()).toBe("草稿 B");
+
+  act(() => {
+    if (cmAfter) undo(cmAfter);
+  });
+  expect(cmAfter?.state.doc.toString()).toBe("草稿 B");
+});
+
+it("受控输入回传时复用编辑状态，切换草稿仍能添加和清除引用与行内提示", () => {
+  const props = editorProps();
+  const view = render(<ComposerEditor {...props} draftKey="a" value="" />);
+  const editor = view.container.querySelector<HTMLElement>(".cm-editor");
+  const cm = editor && EditorView.findFromDOM(editor);
+  if (!cm) throw new Error("未挂载输入框");
+  act(() => cm.dispatch({ changes: { from: 0, insert: "输入" }, userEvent: "input.type" }));
+  const typed = cm.state;
+  view.rerender(<ComposerEditor {...props} draftKey="a" value="输入" />);
+  expect(cm.state === typed).toBe(true);
+
+  view.rerender(
+    <ComposerEditor
+      {...props}
+      draftKey="b"
+      value="/ask "
+      chips={[{ from: 0, to: 4, chip: { kind: "command", label: "提问" } }]}
+      ghostHint="补充问题"
+    />,
+  );
+  expect(view.getByText("提问")).toBeTruthy();
+  expect(view.getByText("补充问题")).toBeTruthy();
+  view.rerender(<ComposerEditor {...props} draftKey="b" value="/ask " />);
+  expect(view.queryByText("提问")).toBeNull();
+  expect(view.queryByText("补充问题")).toBeNull();
+  expect(cm.state.doc.toString()).toBe("/ask ");
+  expect(props.onChange).toHaveBeenCalledTimes(1);
 });

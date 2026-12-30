@@ -51,6 +51,8 @@ export interface AgentPresetDefinition {
   model?: string;
   /** 注入子代理系统块的提示片段（非空，≤4000 字符）；模型可见文本请用英文。 */
   systemPrompt: string;
+  /** 只读角色（默认 false）。禁用内置文件写入，沙盒内 Bash 只能写入临时目录和允许的开发缓存。 */
+  readOnly?: boolean;
   /**
    * 工具面策略。`allow` 是白名单（`yield` 由宿主保留，无需列入）、`deny` 是
    * 拒绝列表，两者互斥；省略则不限制工具面。preset 只能收缩不能放大：
@@ -105,7 +107,7 @@ export interface Session {
   cwd: string;
   /** 混合词表：执行模式非默认时报 `ask`/`plan`，否则报引擎名 `standard`/`ptc`/`clm_experimental`。 */
   mode: string;
-  /** `full` | `yolo` | `workspace` | `workspace-only` | `landlock`。 */
+  /** `full` | `yolo` | `workspace` | `workspace-only`。 */
   permission: string;
   /** 当前模型选择器（`provider/model`）。 */
   model: string;

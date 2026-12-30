@@ -33,12 +33,14 @@ import {
 } from "./lifecycle";
 import { usePanel } from "./panel";
 import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
+import { usePlanReview } from "./plan-review";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { requestThreadFollow } from "./thread-scroll";
 import { useTranscript } from "./transcript";
 import { useUi } from "./ui";
+import { useWorktrees } from "./worktrees";
 
 export type SendOptions = {
   mode?: PromptMode;
@@ -49,6 +51,8 @@ export type SendOptions = {
   /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
   grill?: GrillIntensity;
   swarm?: boolean;
+  boost?: boolean;
+  turbo?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
   automatic?: boolean;
@@ -151,19 +155,34 @@ async function materialize(sessionId: string): Promise<string> {
     useTranscript
       .getState()
       .bySession[sessionId]?.blocks.filter((block) => block.kind === "note") ?? [];
-  const info = await newSession(
-    {
-      permission,
-      policyVersion: options.version,
-      cwd: draft.cwd,
-      model: draft.model,
-      engine: draft.engine,
-      plan: draft.plan,
-      grill: draft.grill,
-      fast: draft.fast,
-    },
-    draft,
-  );
+  const worktreeSpec = draft?.worktree
+    ? {
+        base_branch: draft.worktree.baseBranch,
+        remote: draft.worktree.remote,
+        ...(draft.worktree.branch?.trim() ? { branch: draft.worktree.branch.trim() } : {}),
+        carry_dirty: draft.worktree.carryDirty,
+      }
+    : undefined;
+  if (worktreeSpec) useWorktrees.getState().setCreatingDraft(true);
+  let info: Awaited<ReturnType<typeof newSession>>;
+  try {
+    info = await newSession(
+      {
+        permission,
+        policyVersion: options.version,
+        cwd: draft.cwd,
+        model: draft.model,
+        engine: draft.engine,
+        plan: draft.plan,
+        grill: draft.grill,
+        fast: draft.fast,
+        worktree: worktreeSpec,
+      },
+      draft,
+    );
+  } finally {
+    if (worktreeSpec) useWorktrees.getState().setCreatingDraft(false);
+  }
   const tasks: Promise<void>[] = [];
   if (draft.autonomy !== info.autonomy) {
     tasks.push(setSessionAutonomy(info.id, draft.autonomy));
@@ -204,17 +223,14 @@ function afterPrompt(sessionId: string): void {
     .catch(() => undefined);
 }
 
-/** 确保发送消息的顶层会话立即进入侧栏并刷新时间（例如回退首条消息后重新发送）。 */
+// 回退首条消息后再发时，空会话可能已不在列表中。只补缺项，避免用旧视图覆盖实时摘要。
 function ensureListed(sessionId: string): void {
   const info = useTranscript.getState().bySession[sessionId]?.info;
   if (!info || info.parent_session_id) return;
-  const updatedAt = Math.max(info.updated_at_ms, Date.now());
-  if (updatedAt !== info.updated_at_ms) {
-    useTranscript.getState().mutate(sessionId, (view) => {
-      view.info.updated_at_ms = updatedAt;
-    });
+  const sessions = useSessions.getState();
+  if (!sessions.extra[sessionId] && !sessions.list.some((session) => session.id === sessionId)) {
+    sessions.upsert(info);
   }
-  useSessions.getState().upsert({ ...info, updated_at_ms: updatedAt });
 }
 
 /**
@@ -248,6 +264,17 @@ export async function sendPrompt(
         .getState()
         .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
     }
+    return;
+  }
+  // 工作树依赖复原或 setup 失败时，保留新建会话并恢复用户输入草稿，等待用户在横幅中选择忽略/重试/回滚。
+  if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    const fallbackText = input
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    const draft =
+      submittedDraft ?? (fallbackText ? { text: fallbackText, images: [], files: [] } : undefined);
+    if (draft) restoreDraftIfIdle(target, draft);
+    ensureListed(target);
     return;
   }
 
@@ -286,20 +313,33 @@ export async function sendPrompt(
   if (!options.automatic) {
     dismissStartupTip();
     requestThreadFollow(target);
-    useSessions.getState().bumpSession(target);
   }
+  const settleSend = options.automatic ? undefined : useSessions.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
+    if (options.turbo) usePanel.getState().openTab(target, { kind: "turbo" }, { preview: false });
     try {
-      await rpc.call<PromptResult>(options.swarm ? "swarm/start" : "session/prompt", {
-        session_id: target,
-        input,
-        ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
-        ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
-        ...(!options.swarm && options.enterGoal ? { enter_goal: true } : {}),
-        ...(!options.swarm && options.grill ? { grill: options.grill } : {}),
-      });
+      if (options.turbo || options.boost || options.swarm) {
+        await rpc.call<PromptResult>(
+          options.turbo ? "turbo/start" : options.boost ? "boost/start" : "swarm/start",
+          {
+            session_id: target,
+            input,
+          },
+        );
+      } else {
+        await rpc.call<PromptResult>("session/prompt", {
+          session_id: target,
+          input,
+          ...(options.mode ? { mode: options.mode } : {}),
+          ...(options.enterPlan ? { enter_plan: true } : {}),
+          ...(options.enterGoal ? { enter_goal: true } : {}),
+          ...(options.grill ? { grill: options.grill } : {}),
+        });
+      }
+      settleSend?.("completed");
     } catch (error) {
+      settleSend?.("failed");
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
       const rejectedBeforeStart = Boolean(
@@ -322,6 +362,23 @@ export async function sendPrompt(
       if (entering) setEnteringPlan(target);
     }
   });
+}
+
+export async function abandonBoost(sessionId: string, taskId: string): Promise<void> {
+  const view = useTranscript.getState().bySession[sessionId];
+  if (
+    isSessionSyncing(sessionId) ||
+    view?.readOnly ||
+    view?.running ||
+    !view?.boost?.suspended ||
+    view.boost.task_id !== taskId
+  )
+    return;
+  try {
+    await rpc.call("boost/abandon", { session_id: sessionId, task_id: taskId });
+  } catch (error) {
+    if (!isTransportClosed(error)) toast.error(errorText(error));
+  }
 }
 
 /** 接着现有上下文继续跑：不追加用户消息，前一个回合未完成时 core 会先截断残余部分。 */
@@ -400,13 +457,19 @@ export async function runBash(
     return;
   }
   ensureListed(target);
+  if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    return;
+  }
   dismissStartupTip();
+  const settleSend = useSessions.getState().bumpSession(target);
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,
       command: { command, exclude_from_context: excludeFromContext },
     });
+    settleSend?.("completed");
   } catch (error) {
+    settleSend?.("failed");
     if (isTransportClosed(error)) return;
     useTranscript
       .getState()
@@ -447,6 +510,7 @@ export async function approvePlan(
   executionModel?: string,
   acceptRisk?: PlanReviewAction,
 ): Promise<void> {
+  const execute = action !== "reject" && action !== "restore";
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
@@ -455,8 +519,9 @@ export async function approvePlan(
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
-    auto_execute: action !== "reject" && action !== "restore",
+    auto_execute: execute,
   });
+  if (execute) usePlanReview.getState().rememberExecution(action);
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
     if (!current) return;

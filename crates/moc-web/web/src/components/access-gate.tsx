@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
 import { isDirect, isRemote } from "@/lib/remote-entry";
+import { type ApprovalState, formatCode, requestApproval } from "@/protocol/approval";
 import {
   type Access,
   clientListeners,
@@ -13,7 +14,6 @@ import {
   renewWhileActive,
   signIn,
 } from "@/protocol/client";
-import { type ApprovalState, requestApproval } from "@/protocol/direct-login";
 import type { ConnectionStatus } from "@/protocol/rpc";
 
 export function AccessGate({ initial, children }: { initial: Access; children: ReactNode }) {
@@ -55,7 +55,7 @@ export function AccessGate({ initial, children }: { initial: Access; children: R
   return <LoginForm access={access} onAccess={setAccess} />;
 }
 
-function DirectApproval({ auto, onAccess }: { auto: boolean; onAccess: (result: Access) => void }) {
+function LoginApproval({ auto, onAccess }: { auto: boolean; onAccess: (result: Access) => void }) {
   const t = useT();
   const [attempt, setAttempt] = useState(auto ? 1 : 0);
   const [status, setStatus] = useState<ApprovalState>("waiting");
@@ -71,14 +71,10 @@ function DirectApproval({ auto, onAccess }: { auto: boolean; onAccess: (result: 
     });
   }, [attempt, onAccess]);
   return (
-    <div role="status" className="mb-4 flex flex-col items-center gap-2 text-ui">
-      {code && (
-        <strong className="font-mono text-heading tabular-nums">
-          {code.slice(0, 3)} {code.slice(3)}
-        </strong>
-      )}
+    <div role="status" className="flex flex-col items-center gap-2 text-ui">
+      {code && <strong className="font-mono text-heading tabular-nums">{formatCode(code)}</strong>}
       {attempt > 0 && status !== "granted" && (
-        <p className="text-muted-foreground">{t(`direct.${status}`)}</p>
+        <p className="text-muted-foreground">{t(`approval.${status}`)}</p>
       )}
       {(!attempt || status !== "waiting") && (
         <Button
@@ -89,7 +85,7 @@ function DirectApproval({ auto, onAccess }: { auto: boolean; onAccess: (result: 
             setAttempt(attempt + 1);
           }}
         >
-          {t("direct.request")}
+          {t("approval.request")}
         </Button>
       )}
     </div>
@@ -101,6 +97,7 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
   const [pending, setPending] = useState(false);
   const invalid = access === "invalid";
   const error = invalid || access === "unavailable";
+  const tunnel = isRemote && !isDirect;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -127,41 +124,37 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
             {t(isDirect ? "direct.login" : isRemote ? "remote.login" : "login.prompt")}
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {isDirect && <DirectApproval auto={access === "required"} onAccess={onAccess} />}
-          <form className="flex flex-col gap-3" onSubmit={submit} aria-busy={pending}>
-            {(!isRemote || isDirect) && (
-              <Input
-                ref={input}
-                type="password"
-                aria-label={isDirect ? "Direct Token" : "Token"}
-                placeholder={isDirect ? "Direct Token" : "Token"}
-                aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
-                aria-invalid={invalid}
-                autoComplete="off"
-                autoFocus={!isDirect}
-                required={isDirect || access !== "unavailable"}
-                readOnly={pending}
-                onChange={() => error && onAccess("required")}
-              />
-            )}
-            {error && (
-              <p id="login-error" role="alert" className="text-ui text-destructive">
-                {t(
-                  invalid
-                    ? isRemote && !isDirect
-                      ? "remote.expired"
-                      : "login.invalid"
-                    : "login.unavailable",
-                )}
-              </p>
-            )}
-            <Button type="submit" disabled={pending}>
-              {t(
-                pending ? "login.pending" : isRemote && !isDirect ? "remote.retry" : "login.submit",
+        <CardContent className="flex flex-col gap-4">
+          {error && (
+            <p id="login-error" role="alert" className="text-ui text-destructive">
+              {t(!invalid ? "login.unavailable" : tunnel ? "remote.expired" : "login.invalid")}
+            </p>
+          )}
+          {isRemote && (!tunnel || access !== "unavailable") && (
+            <LoginApproval auto={access === "required"} onAccess={onAccess} />
+          )}
+          {(!tunnel || access === "unavailable") && (
+            <form className="flex flex-col gap-3" onSubmit={submit} aria-busy={pending}>
+              {!tunnel && (
+                <Input
+                  ref={input}
+                  type="password"
+                  aria-label={isDirect ? "Direct Token" : "Token"}
+                  placeholder={isDirect ? "Direct Token" : "Token"}
+                  aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
+                  aria-invalid={invalid}
+                  autoComplete="off"
+                  autoFocus={!isDirect}
+                  required={isDirect || access !== "unavailable"}
+                  readOnly={pending}
+                  onChange={() => error && onAccess("required")}
+                />
               )}
-            </Button>
-          </form>
+              <Button type="submit" disabled={pending}>
+                {t(pending ? "login.pending" : tunnel ? "remote.retry" : "login.submit")}
+              </Button>
+            </form>
+          )}
         </CardContent>
       </Card>
     </main>
