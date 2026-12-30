@@ -19234,6 +19234,86 @@
       },
       "type": "object"
     },
+    "WorkspaceWorktreeOpenParams": {
+      "additionalProperties": false,
+      "properties": {
+        "base_branch": {
+          "type": "string"
+        },
+        "branch": {
+          "description": "新分支名，留空时自动命名。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeOpenConfirmation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remote": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "base_branch"
+      ],
+      "type": "object"
+    },
+    "WorkspaceWorktreeOpenResult": {
+      "oneOf": [
+        {
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "#/$defs/WorktreeOpenFile"
+              },
+              "type": "array"
+            },
+            "outcome": {
+              "const": "needs_confirmation",
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "revision",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "outcome": {
+              "const": "opened",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionInfo"
+            }
+          },
+          "required": [
+            "outcome",
+            "session"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "WorkspaceWorktreePrepareActionParams": {
       "additionalProperties": false,
       "properties": {
@@ -19499,6 +19579,51 @@
         "disk_bytes",
         "created_at_ms",
         "last_active_ms"
+      ],
+      "type": "object"
+    },
+    "WorktreeOpenConfirmation": {
+      "additionalProperties": false,
+      "properties": {
+        "copy_ids": {
+          "description": "选中文件的 `copy_id`，空列表表示只切换工作树。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "来自最近一次预览；基线或本会话的文件清单变化后须重新确认。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "copy_ids"
+      ],
+      "type": "object"
+    },
+    "WorktreeOpenFile": {
+      "additionalProperties": false,
+      "properties": {
+        "copy_id": {
+          "description": "绑定路径和文件状态。与基线冲突或不支持复制时不提供。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "recorded": {
+          "description": "本会话的工具记录包含此路径，不表示文件中的所有改动都来自本会话。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "recorded"
       ],
       "type": "object"
     },
@@ -20704,6 +20829,15 @@
           "$ref": "#/$defs/WorkspaceWorktreeListResult"
         },
         "type": "WorkspaceWorktreeList"
+      },
+      "workspace/worktree_open": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceWorktreeOpenParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceWorktreeOpenResult"
+        },
+        "type": "WorkspaceWorktreeOpen"
       },
       "workspace/worktree_prepare_action": {
         "params": {

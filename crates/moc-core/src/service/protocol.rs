@@ -51,9 +51,9 @@ use moc_protocol::methods::{
     WorkspaceGitBranchesResult, WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
     WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
     WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 use moc_protocol::{
     Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode, ServiceFuture,
@@ -1135,6 +1135,14 @@ impl AgentService for Core {
         params: WorkspaceWorktreeListParams,
     ) -> ServiceFuture<'_, Result<WorkspaceWorktreeListResult, RpcError>> {
         Box::pin(async move { worktree_api::workspace_worktree_list(self, params).await })
+    }
+
+    fn workspace_worktree_open(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_open(self, ctx, params).await })
     }
 
     fn workspace_worktree_prepare_action(

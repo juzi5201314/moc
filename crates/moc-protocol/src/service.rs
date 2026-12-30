@@ -68,9 +68,10 @@ use crate::methods::{
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
     WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
     WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
-    WorkspaceWorktreeListResult, WorkspaceWorktreePrepareActionParams,
-    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
-    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceWorktreeListResult, WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult,
+    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
+    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
+    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -766,6 +767,15 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: WorkspaceWorktreeListParams,
     ) -> ServiceFuture<'_, Result<WorkspaceWorktreeListResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 在新工作树中继续已有会话。只复制明确确认的文件。
+    fn workspace_worktree_open(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
         not_supported()
     }
 

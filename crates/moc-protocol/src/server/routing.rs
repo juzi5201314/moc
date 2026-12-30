@@ -333,6 +333,12 @@ define_routes![
         workspace_worktree_list
     ),
     (
+        WorkspaceWorktreeOpen,
+        WorkspaceWorktreeOpen,
+        handle_workspace_worktree_open,
+        workspace_worktree_open
+    ),
+    (
         WorkspaceWorktreePrepareAction,
         WorkspaceWorktreePrepareAction,
         handle_workspace_worktree_prepare_action,

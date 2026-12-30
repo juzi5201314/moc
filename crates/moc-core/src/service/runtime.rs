@@ -1044,7 +1044,7 @@ impl CoreInner {
 
     /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，以及处于活跃/布防态的蜂群根会话 ID，
     /// 防止空闲回收误卸运行中的代理树或解除蜂群布防。
-    async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
+    pub(super) async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
         let mut protected = {
             let registry = self.agents.lock().await;
             let mut protected = std::collections::HashSet::new();

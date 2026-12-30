@@ -358,6 +358,10 @@ mod tests {
                 "workspace/worktree_list",
             ),
             (
+                <WorkspaceWorktreeOpen as Method>::NAME,
+                "workspace/worktree_open",
+            ),
+            (
                 <WorkspaceWorktreePrepareAction as Method>::NAME,
                 "workspace/worktree_prepare_action",
             ),

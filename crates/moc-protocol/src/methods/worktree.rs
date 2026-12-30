@@ -212,6 +212,81 @@ impl Method for WorkspaceWorktreeList {
 
 impl ClientRequest for WorkspaceWorktreeList {}
 
+// ---------- workspace/worktree_open ----------
+
+/// 将空闲会话切到从指定分支创建的独立工作树，源目录保持原样。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkspaceWorktreeOpen;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceWorktreeOpenParams {
+    pub session_id: String,
+    pub base_branch: String,
+    #[serde(default)]
+    pub remote: bool,
+    /// 新分支名，留空时自动命名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<WorktreeOpenConfirmation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeOpenConfirmation {
+    /// 来自最近一次预览；基线或本会话的文件清单变化后须重新确认。
+    pub revision: String,
+    /// 选中文件的 `copy_id`，空列表表示只切换工作树。
+    pub copy_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeOpenFile {
+    pub path: String,
+    /// 本会话的工具记录包含此路径，不表示文件中的所有改动都来自本会话。
+    pub recorded: bool,
+    /// 绑定路径和文件状态。与基线冲突或不支持复制时不提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WorkspaceWorktreeOpenResult {
+    NeedsConfirmation {
+        revision: String,
+        files: Vec<WorktreeOpenFile>,
+    },
+    Opened {
+        session: Box<SessionInfo>,
+    },
+}
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    WorkspaceWorktreeOpenResult,
+    tag = "outcome",
+    deny_unknown = false,
+    variants = [
+        "needs_confirmation" => NeedsConfirmation { revision: req, files: req },
+        "opened" => Opened { session: req },
+    ]
+);
+
+impl Method for WorkspaceWorktreeOpen {
+    const NAME: &'static str = "workspace/worktree_open";
+    type Params = WorkspaceWorktreeOpenParams;
+    type Result = WorkspaceWorktreeOpenResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for WorkspaceWorktreeOpen {}
+
 // ---------- workspace/worktree_prepare_action ----------
 
 /// 工作树准备失败后的处理方式。

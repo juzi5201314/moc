@@ -761,8 +761,8 @@ export const en: Record<MsgKey, string> = {
   "git.stat_staged": "{n} staged",
   "git.stat_unstaged": "{n} modified",
   "git.stat_untracked": "{n} untracked",
-  "git.blocked_busy":
-    "Active sessions are running in this repo ({sessions}); wait or stop them first.",
+  "git.blocked_busy": "Active sessions ({sessions}) prevent switching branches in this worktree.",
+  "git.busy_worktree": "Use the button at the end of a branch row to open a new worktree.",
   "git.blocked_op": "Repository has a {op} in progress; finish or abort it first.",
   "git.blocked_conflicts": "Working tree has {n} unresolved conflict(s); resolve them first.",
   "git.detached_hint":
@@ -3001,6 +3001,17 @@ export const en: Record<MsgKey, string> = {
   "wt.carry_dirty_hint":
     "Copy uncommitted changes and untracked files. The main working tree stays unchanged.",
   "wt.use_worktree": "Use worktree",
+  "wt.continue_here": "Continue this session in the new worktree with its history intact.",
+  "wt.confirm_title": "Continue this session in a new worktree?",
+  "wt.confirm_desc":
+    "Create a worktree from {base}. Selected files include any edits by other sessions. The original directory stays unchanged.",
+  "wt.confirm_updated": "The base or file selection is out of date. Review the files again.",
+  "wt.confirm_unsaved": "Save or close these editor drafts before switching worktrees.",
+  "wt.confirm_recorded": "Edited in this session",
+  "wt.confirm_other": "Other uncommitted changes",
+  "wt.confirm_unavailable": "Dimmed items conflict with the base or cannot be copied as files.",
+  "wt.copy_switch": "Copy & switch",
+  "wt.switch_only": "Switch without copying",
   "wt.creating": "Preparing worktree…",
   "wt.prepare_failed_title": "Worktree preparation failed",
   "wt.prepare_failed_desc": "The worktree was created, but setup failed: {error}",

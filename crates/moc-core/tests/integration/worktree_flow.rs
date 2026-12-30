@@ -154,6 +154,182 @@ async fn worktree_create_hydrate_carry_dirty_and_env() {
 }
 
 #[tokio::test]
+async fn open_worktree_confirms_only_selected_changes_and_keeps_session_history() {
+    use crate::support::{mount_tool_rounds, tool_stream};
+    use moc_protocol::methods::WorkspaceWorktreeOpenResult::*;
+
+    let server = MockServer::start().await;
+    let h = Harness::new(&server.uri(), "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    git(&repo, &["branch", "base"]);
+    std::fs::write(repo.join("main-only.txt"), "源分支独有").unwrap();
+    git(&repo, &["add", "main-only.txt"]);
+    git(&repo, &["commit", "-m", "仅添加到主分支"]);
+    let path = "notes/本次 修改.txt";
+    mount_tool_rounds(
+        &server,
+        [tool_stream(vec![(
+            "write_note",
+            "write",
+            serde_json::json!({"path": path, "content": "初稿"}),
+        )])],
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.prompt(&id, "写笔记").await;
+    let history = h.load(&id).await.entries;
+    std::fs::write(repo.join("other.txt"), "另一个会话").unwrap();
+    std::fs::write(repo.join("main-only.txt"), "源分支上的改动").unwrap();
+    std::fs::remove_file(repo.join("src/main.rs")).unwrap();
+    let mut request = WorkspaceWorktreeOpenParams {
+        session_id: id.clone(),
+        base_branch: "base".into(),
+        remote: false,
+        branch: Some("topic/session".into()),
+        confirmation: None,
+    };
+    let preview = |result| {
+        let NeedsConfirmation { revision, files } = result else {
+            panic!("未确认前不应切换")
+        };
+        assert_eq!(files.len(), 4);
+        let conflict = files.iter().find(|f| f.path == "main-only.txt").unwrap();
+        assert!(conflict.copy_id.is_none());
+        assert_eq!(
+            files
+                .iter()
+                .filter(|f| f.recorded)
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            [path]
+        );
+        WorktreeOpenConfirmation {
+            revision,
+            copy_ids: files
+                .into_iter()
+                .filter(|f| f.path == path || f.path == "src/main.rs")
+                .map(|f| f.copy_id.unwrap())
+                .collect(),
+        }
+    };
+    request.confirmation = Some(preview(
+        h.client
+            .call::<WorkspaceWorktreeOpen>(request.clone())
+            .await
+            .unwrap(),
+    ));
+    assert!(h.load(&id).await.session.worktree.is_none());
+    // 选中文件已变化，不能沿用旧确认；未选文件随后变化不影响切换。
+    std::fs::write(repo.join(path), "校订后的笔记").unwrap();
+    request.confirmation = Some(preview(
+        h.client
+            .call::<WorkspaceWorktreeOpen>(request.clone())
+            .await
+            .unwrap(),
+    ));
+    assert_eq!(git(&repo, &["branch", "--list", "topic/session"]), "");
+    std::fs::write(repo.join("other.txt"), "继续编辑其他内容").unwrap();
+    git(&repo, &["add", "other.txt"]);
+    let before = git(&repo, &["status", "--porcelain"]);
+    let Opened { session } = h
+        .client
+        .call::<WorkspaceWorktreeOpen>(request)
+        .await
+        .unwrap()
+    else {
+        panic!("已确认的文件应可复制")
+    };
+    assert_eq!(session.id, id);
+    let dest = Path::new(&session.cwd);
+    assert_eq!(git(dest, &["branch", "--show-current"]), "topic/session");
+    assert_eq!(
+        std::fs::read_to_string(dest.join(path)).unwrap(),
+        "校订后的笔记"
+    );
+    assert!(!dest.join("other.txt").exists());
+    assert!(!dest.join("main-only.txt").exists());
+    assert!(!dest.join("src/main.rs").exists());
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), before);
+    assert_eq!(
+        std::fs::read_to_string(repo.join(path)).unwrap(),
+        "校订后的笔记"
+    );
+    let loaded = h.load(&id).await;
+    assert_eq!(loaded.session.cwd, session.cwd);
+    assert_eq!(loaded.entries, history);
+}
+
+#[tokio::test]
+async fn open_worktree_only_blocks_the_running_session() {
+    use std::time::Duration;
+    use wiremock::{Mock, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let h = Harness::new(&server.uri(), "openai_chat", "").await;
+    let repo = h.root.path().join("work");
+    init_rust_repo(&repo);
+    git(&repo, &["update-ref", "refs/remotes/origin/base", "HEAD"]);
+    let running = h.session(SessionEngine::Standard).await;
+    let idle = h.session(SessionEngine::Standard).await;
+    let mut events = h.events.subscribe();
+    let open = async {
+        while !matches!(
+            events.recv().await.unwrap(),
+            SessionUpdate::PromptStarted { .. }
+        ) {}
+        let mut params = WorkspaceWorktreeOpenParams {
+            session_id: running.clone(),
+            base_branch: "origin/base".into(),
+            remote: true,
+            branch: None,
+            confirmation: None,
+        };
+        let err = h
+            .client
+            .call::<WorkspaceWorktreeOpen>(params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            Some(moc_protocol::RpcErrorCode::SessionBusy.code())
+        );
+        params.session_id = idle.clone();
+        let result = h
+            .client
+            .call::<WorkspaceWorktreeOpen>(params)
+            .await
+            .unwrap();
+        let WorkspaceWorktreeOpenResult::Opened { session } = result else {
+            panic!("干净工作区无需确认")
+        };
+        assert_eq!(session.id, idle);
+        assert_eq!(session.worktree.unwrap().base_branch, "origin/base");
+        h.client
+            .call::<SessionCancel>(SessionCancelParams {
+                session_id: running.clone(),
+                operation_id: None,
+            })
+            .await
+            .unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(h.prompt(&running, "并行任务"), open);
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        Path::new(&h.load(&running).await.session.cwd),
+        repo.canonicalize().unwrap()
+    );
+}
+
+#[tokio::test]
 async fn worktree_prepare_failed_blocks_until_retry_or_rollback() {
     let server = MockServer::builder().start().await;
     let marker = tempfile::tempdir().unwrap();

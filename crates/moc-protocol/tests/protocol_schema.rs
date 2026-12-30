@@ -223,6 +223,7 @@ fn register_all(
     client::<WorkspaceGitSwitch>(generator, client_map);
     // worktree.rs
     client::<WorkspaceWorktreeList>(generator, client_map);
+    client::<WorkspaceWorktreeOpen>(generator, client_map);
     client::<WorkspaceWorktreePrepareAction>(generator, client_map);
     client::<WorkspaceWorktreeClean>(generator, client_map);
     client::<WorkspaceWorktreeRecreate>(generator, client_map);

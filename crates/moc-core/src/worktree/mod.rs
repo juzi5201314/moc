@@ -7,7 +7,10 @@ mod cache;
 mod inspect;
 mod inventory;
 pub(crate) mod lifecycle;
+pub(crate) mod open;
 pub(crate) mod registry;
+
+pub(crate) use inventory::busy as session_busy;
 
 pub mod gc;
 pub mod git_ops;

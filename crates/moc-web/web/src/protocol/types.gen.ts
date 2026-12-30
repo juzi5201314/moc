@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1b755e8006ef5977
+// schema sha256: 64790c4afff9f23e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2294,6 +2294,20 @@ export type WorkspaceGitSwitchResult =
       message: string;
       outcome: "blocked";
       reason: GitSwitchBlockReason;
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeOpenResult".
+ */
+export type WorkspaceWorktreeOpenResult =
+  | {
+      files: WorktreeOpenFile[];
+      outcome: "needs_confirmation";
+      revision: string;
+    }
+  | {
+      outcome: "opened";
+      session: SessionInfo;
     };
 /**
  * 工作树准备失败后的处理方式。
@@ -11011,6 +11025,49 @@ export interface GitWorktreeStatus2 {
    * 未跟踪文件/目录条目数。
    */
   untracked: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceWorktreeOpenParams".
+ */
+export interface WorkspaceWorktreeOpenParams {
+  base_branch: string;
+  /**
+   * 新分支名，留空时自动命名。
+   */
+  branch?: string | null;
+  confirmation?: WorktreeOpenConfirmation | null;
+  remote?: boolean;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeOpenConfirmation".
+ */
+export interface WorktreeOpenConfirmation {
+  /**
+   * 选中文件的 `copy_id`，空列表表示只切换工作树。
+   */
+  copy_ids: string[];
+  /**
+   * 来自最近一次预览；基线或本会话的文件清单变化后须重新确认。
+   */
+  revision: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorktreeOpenFile".
+ */
+export interface WorktreeOpenFile {
+  /**
+   * 绑定路径和文件状态。与基线冲突或不支持复制时不提供。
+   */
+  copy_id?: string | null;
+  path: string;
+  /**
+   * 本会话的工具记录包含此路径，不表示文件中的所有改动都来自本会话。
+   */
+  recorded: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
