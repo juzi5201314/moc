@@ -1152,6 +1152,8 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- plan markdown ----------
   "pm.aria": "Annotate lines {start}-{end}",
+  "pm.collapse": "Collapse notes ({n})",
+  "pm.expand": "Expand notes ({n})",
   "pm.title": "Annotate lines {start}-{end}",
 
   // ---------- inspector tabs ----------
@@ -1723,7 +1725,7 @@ export const en: Record<MsgKey, string> = {
   "pr.approve_run": "Approve & run",
   "pr.auto_saved_note": "Saved previous note draft",
   "pr.body_empty": "Annotation body cannot be empty.",
-  "pr.body_ph": "Write your feedback; use ```suggestion fences for replacement text",
+  "pr.body_ph": "Write your feedback…",
   "pr.clear_drafts": "Clear",
   "pr.clear_sel": "Clear",
   "pr.close_editor": "Close",
@@ -1740,7 +1742,6 @@ export const en: Record<MsgKey, string> = {
   "pr.editing": "Annotating lines {s}-{e}",
   "pr.engine_label": "Engine",
   "pr.engine_title": "Engine for the new session",
-  "pr.insert_suggestion": "Suggest change",
   "pr.jump_note": "Jump to annotation",
   "pr.lines": "Lines {s}-{e}",
   "pr.loading_diff": "Loading diff for this revision…",

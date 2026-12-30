@@ -17,8 +17,8 @@ function lastExecution(): PlanExecutionAction {
 }
 
 export type PlanDraftEditor = {
-  /** 正在编辑的已有草稿 id；`undefined` 表示新建。 */
-  id?: string;
+  /** 打开编辑器即分配 ID，保存、修改和提交沿用同一个锚点。 */
+  id: string;
   startLine: number;
   endLine: number;
   quote: string;

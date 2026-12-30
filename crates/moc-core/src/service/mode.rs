@@ -575,7 +575,7 @@ async fn approve_plan_body(
 
 /// 单条批注正文的字节上限。
 const MAX_PLAN_ANNOTATION_BODY_BYTES: usize = 16 * 1024;
-/// 选中文本的字节上限（只用于界面回显）。
+/// 选中引文的字节上限。
 const MAX_PLAN_ANNOTATION_QUOTE_BYTES: usize = 4 * 1024;
 /// 整体意见的字节上限。
 const MAX_PLAN_NOTE_BYTES: usize = 8 * 1024;
@@ -771,8 +771,8 @@ fn validate_plan_feedback(
 
 /// 生成发给模型的修订提示。
 ///
-/// 原文取自计划 markdown（而不是前端回显的选中文本），这样行区间与内容永远
-/// 一致；`body` 原样保留，`suggestion` 围栏由模型按 GitHub 语义理解。
+/// 源码行始终从计划读取；另列用户选中的可见文字，区分同一行上的多条批注。
+/// 批注正文原样保留，兼容已有的 `suggestion` 围栏。
 pub fn compose_revision_prompt(
     plan: &PlanInfo,
     annotations: &[PlanAnnotation],
@@ -793,13 +793,22 @@ pub fn compose_revision_prompt(
         ));
         let (excerpt, truncated) =
             excerpt_lines(&lines, annotation.start_line, annotation.end_line);
-        for line in excerpt {
+        for line in &excerpt {
             prompt.push_str("> ");
             prompt.push_str(line);
             prompt.push('\n');
         }
         if truncated {
             prompt.push_str("> … (excerpt truncated; read the plan file for the full text)\n");
+        }
+        let quote = annotation.quote.trim();
+        if !quote.is_empty() && !quote.lines().eq(excerpt.iter().copied()) {
+            prompt.push_str("Selected text:\n");
+            for line in quote.lines() {
+                prompt.push_str("> ");
+                prompt.push_str(line);
+                prompt.push('\n');
+            }
         }
         prompt.push_str("Note:\n");
         prompt.push_str(annotation.body.trim_end());

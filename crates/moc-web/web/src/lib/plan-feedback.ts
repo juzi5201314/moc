@@ -17,7 +17,8 @@ export type PlanFeedback = {
 // compose_revision_prompt（moc-core/src/service/mode.rs）以普通用户消息发送。
 // 从当时的消息取意见和引文，历史页无需等待计划版本加载。
 const HEADER = /^Review notes for plan (\S+) \(v(\d+): (.+?)\) at local:\/\/\1\.md\. /;
-const ANNOTATION = /^### (\d+)\. Lines (\d+)-(\d+)\nOriginal:\n((?:> [^\n]*\n)+)Note:\n/;
+const ANNOTATION =
+  /^### (\d+)\. Lines (\d+)-(\d+)\nOriginal:\n((?:> [^\n]*\n)+)(?:Selected text:\n((?:> [^\n]*\n)+))?Note:\n/;
 const OVERALL = "### Overall\n";
 
 /** 轮次刻度的历史摘要只保留开头 140 个字符，通常还没到首条批注。 */
@@ -40,13 +41,13 @@ export function parsePlanFeedback(text: string): PlanFeedback | null {
     }
     const annotation = ANNOTATION.exec(text.slice(offset));
     if (!annotation || Number(annotation[1]) !== notes.length + 1) return null;
-    const [, id, start, end, original] = annotation;
+    const [, id, start, end, original, selection] = annotation;
     offset += annotation[0].length;
     const next = nextSection(text, offset);
     notes.push({
       id,
       range: formatLineRange(Number(start), Number(end)),
-      quote: original.replace(/^> /gm, "").trimEnd(),
+      quote: (selection ?? original).replace(/^> /gm, "").trimEnd(),
       body: text.slice(offset, next).trimEnd(),
     });
     offset = next;

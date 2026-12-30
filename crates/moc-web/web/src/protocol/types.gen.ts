@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b20c626956a7a4aa
+// schema sha256: b62e13cc2f36b678
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6055,9 +6055,9 @@ export interface PlanAcceptance {
 /**
  * 一条计划批注。
  *
- * 批注锚定在某个计划版本的行区间上：`body` 是用户写的整段正文，允许在其中
- * 使用 ```` ```suggestion ```` 围栏直接给出「把这几行替换成……」，语义与
- * GitHub PR suggestion 一致；`quote` 只是用户实际选中的文本，供界面回显。
+ * 行区间定位计划源码，`quote` 标明用户在渲染后的正文中选中了哪段文字，
+ * 供界面标记和模型修订时区分同一行的多条批注。`body` 保留用户意见原文，
+ * 其中的 `suggestion` 围栏表示对所引源码行的替换建议。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanAnnotation".

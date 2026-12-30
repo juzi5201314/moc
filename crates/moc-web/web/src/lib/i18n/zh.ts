@@ -1114,6 +1114,8 @@ export const zh = {
 
   // ---------- 计划批注（plan-markdown.tsx） ----------
   "pm.aria": "批注第 {start}-{end} 行",
+  "pm.collapse": "收起本段的 {n} 条批注",
+  "pm.expand": "展开本段的 {n} 条批注",
   "pm.title": "批注第 {start}-{end} 行",
 
   // ---------- 检查面板分页（inspector-tabs.tsx） ----------
@@ -1654,7 +1656,7 @@ export const zh = {
   "pr.approve_run": "Approve & run",
   "pr.auto_saved_note": "已自动暂存上一条批注草稿",
   "pr.body_empty": "批注内容不能为空。",
-  "pr.body_ph": "写下修改意见，可使用 ```suggestion 代码块给出替换建议",
+  "pr.body_ph": "写下修改意见…",
   "pr.clear_drafts": "Clear",
   "pr.clear_sel": "Clear",
   "pr.close_editor": "Close",
@@ -1671,7 +1673,6 @@ export const zh = {
   "pr.editing": "批注第 {s}-{e} 行",
   "pr.engine_label": "Engine",
   "pr.engine_title": "新会话使用的引擎",
-  "pr.insert_suggestion": "Suggest change",
   "pr.jump_note": "定位到该批注",
   "pr.lines": "Lines {s}-{e}",
   "pr.loading_diff": "正在加载本版 diff…",
