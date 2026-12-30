@@ -1673,6 +1673,8 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
     expect(useUi.getState().focusedAgents[info.id]).toEqual(["child"]);
     useUi.setState({ focusedAgents: {} });
     thread.unmount();
+    // 实时和回放是两份独立样例，不能让上一份手动展开的 Worked 影响下一份。
+    useTranscript.getState().drop(info.id);
   }
 });
 
@@ -1729,6 +1731,40 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
   act(() => usePrefs.setState({ workCollapse: "all" }));
   expect(first.getAttribute("aria-expanded")).toBe("false");
   expect(second.getAttribute("aria-expanded")).toBe("false");
+  thread.unmount();
+});
+
+it("手动收起 Worked 后续跑，Working 无需切换会话就能展开", () => {
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u", text: "检查", atMs: 0, images: [] },
+    { kind: "reasoning", id: "r", text: "检查依赖" },
+    { kind: "footer", id: "f", atMs: 2000, finishReason: "Interrupted" },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const header = thread.getByRole("button", { name: "Worked 2s", expanded: true });
+  fireEvent.click(header);
+  expect(header.getAttribute("aria-expanded")).toBe("false");
+
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  mutate((current) => {
+    current.running = true;
+    current.blocks.push({ kind: "reasoning", id: "more", text: "检查构建结果" });
+  });
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBe(header);
+  thread.rerender(<ChatThread sessionId="other" />);
+  thread.rerender(<ChatThread sessionId={info.id} />);
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
+
+  // 再次收尾时恢复之前对 Worked 的选择。
+  mutate((current) => {
+    current.running = false;
+    current.blocks.push({ kind: "footer", id: "done", atMs: 4000, finishReason: "Stop" });
+  });
+  expect(thread.getByRole("button", { name: "Worked 4s", expanded: false })).toBeTruthy();
   thread.unmount();
 });
 

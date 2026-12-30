@@ -36,15 +36,18 @@ export function useThreadRowState<T extends string | boolean | ReadonlySet<strin
   initial: T,
 ) {
   const values = useContext(ThreadViewport)?.memory.values;
-  const [value, setValue] = useState(() => (values?.get(key) as T | undefined) ?? initial);
+  const readRow = () => ({ key, value: (values?.get(key) as T | undefined) ?? initial });
+  const [row, setRow] = useState(readRow);
+  // Working 与 Worked 复用同一行，切换状态键时要像重新挂载一样读取对应的手动选择。
+  if (row.key !== key) setRow(readRow());
   const set = useCallback(
     (next: T) => {
       values?.set(key, next);
-      setValue(next);
+      setRow({ key, value: next });
     },
     [key, values],
   );
-  return [value, set] as const;
+  return [row.value, set] as const;
 }
 
 type RowsProps<T> = {
