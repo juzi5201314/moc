@@ -599,9 +599,9 @@ pub fn sandbox_contract(
             sharing.push_str(if permission == SessionPermission::WorkspaceOnly {
                 " Recognized tool entries are read-only; use private caches."
             } else if cfg!(windows) {
-                " Selected host caches are writable; tool entries are read-only."
+                " Use XDG_CACHE_HOME or selected host caches; tool entries are read-only."
             } else {
-                " Common caches, stores and selected toolchains are shared and writable."
+                " Use XDG_CACHE_HOME for caches. Selected stores and toolchains are shared and writable."
             });
         }
     }

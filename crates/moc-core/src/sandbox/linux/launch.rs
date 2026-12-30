@@ -108,6 +108,7 @@ fn fd_path(file: &File) -> OsString {
 type Environment = BTreeMap<OsString, OsString>;
 
 fn environment(
+    policy: &SandboxPolicy,
     proxy: &moc_network::Route,
     user: Option<&BTreeMap<String, String>>,
     forced: Vec<(OsString, OsString)>,
@@ -123,7 +124,12 @@ fn environment(
     if let Some(user) = user {
         env.extend(user.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    env.extend(forced);
+    for (key, value) in forced {
+        if env.contains_key(&key) && key.to_str().is_some_and(|k| policy.cache_default(k)) {
+            continue;
+        }
+        env.insert(key, value);
+    }
     for key in ["ENV", "BASH_ENV", "MOC_LANDLOCK_FD", "MOC_PTC_WORKER_ABI"] {
         env.remove(OsStr::new(key));
     }
@@ -184,7 +190,7 @@ impl Launch {
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
-        let env = environment(proxy, user, wrapped.envs)?;
+        let env = environment(policy, proxy, user, wrapped.envs)?;
         let mut args = wrapped.args;
         let tail = wrapped.target;
         let mut pass: Vec<OwnedFd> = Vec::new();

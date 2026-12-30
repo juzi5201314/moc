@@ -108,7 +108,7 @@ allow_unsandboxed = true
 overlay_home = false
 # 所有受限模式共享宿主 /tmp 和有效的 TMPDIR
 share_host_tmp = true
-# 普通工作区复用缓存和工具链；限制外部读取时只挂载运行所需文件
+# 普通工作区共享通用缓存、特定工具缓存和工具链；限制外部读取时只挂载运行所需文件
 share_tool_paths = true
 # 永久只读目录批准，目录缺失或被替换时自动停用
 allowed_read_dirs = []
