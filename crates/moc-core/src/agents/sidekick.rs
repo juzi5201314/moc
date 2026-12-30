@@ -411,16 +411,25 @@ pub(crate) async fn handoff(
                     capabilities.clone(),
                     inner.session_hub(&child.id),
                 );
-                // 压缩失败（如 compaction 被禁用）直接作为工具错误返回。
-                Box::pin(crate::compact::manual(
-                    inner,
-                    &compact_op,
-                    &child.id,
-                    Some(&instructions),
-                    None,
-                    None,
-                ))
-                .await?;
+                // 压缩失败（如 compaction 被禁用）直接作为工具错误返回；
+                // 独立任务调度以切断外层工具调用栈，避免低栈线程（如 2 MiB 测试线程）下栈溢出。
+                let compact_inner = Arc::clone(inner);
+                let compact_child_id = child.id.clone();
+                tokio::spawn(async move {
+                    crate::compact::manual(
+                        &compact_inner,
+                        &compact_op,
+                        &compact_child_id,
+                        Some(&instructions),
+                        None,
+                        None,
+                    )
+                    .await
+                })
+                .await
+                .map_err(|error| {
+                    CoreError::Tool(format!("sidekick compact task failed: {error}"))
+                })??;
                 drop(prompt_lock);
                 match deliver_handoff(
                     inner,

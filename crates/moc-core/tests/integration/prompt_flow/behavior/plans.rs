@@ -521,7 +521,8 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     };
     assert!(snapshot.active_operation.is_some());
     assert_eq!(snapshot.session.model, "test/auditor:off");
-    assert_eq!(snapshot.session.permission, SessionPermission::Full);
+    let root_permission = h.load(&id).await.session.permission;
+    assert_eq!(snapshot.session.permission, root_permission);
     h.client
         .call::<SessionDetach>(SessionDetachParams {
             session_id: reviewer.id.clone(),
