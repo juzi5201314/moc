@@ -2218,8 +2218,10 @@ it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允�
   expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
   fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
   await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
+  const forkFromHere = thread.getByRole("button", { name: "Fork from here" }) as HTMLButtonElement;
+  await waitFor(() => expect(forkFromHere.disabled).toBe(false));
   forkSpy.mockClear();
-  fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));
+  fireEvent.click(forkFromHere);
   await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-a1" }));
   thread.unmount();
 
