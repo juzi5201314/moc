@@ -1947,6 +1947,7 @@ async fn test_tool_ctx(
         call_grants: crate::sandbox::SandboxGrants::default(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     }
 }
 

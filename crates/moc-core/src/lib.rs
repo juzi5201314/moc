@@ -43,6 +43,7 @@ mod swarm;
 pub mod system_prompt;
 mod tips;
 pub mod tools;
+pub(crate) mod turbo;
 pub(crate) mod webfetch;
 pub mod worktree;
 pub use service::{Core, CoreServer};

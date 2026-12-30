@@ -132,12 +132,19 @@ pub(super) async fn steer(
     }
     steering.next_id += 1;
     let id = steering.next_id;
-    steering.messages.push_back(PendingSteering {
+    let pending = PendingSteering {
         entry_id: crate::ids::entry_id(),
         id,
         message,
         operation_id: params.target_operation_id,
-    });
+    };
+    if !runtime.turbo.accept(&pending).await? {
+        return Ok(SteerResult {
+            accepted: false,
+            id: None,
+        });
+    }
+    steering.messages.push_back(pending);
     steering.notify.notify_waiters();
     Ok(SteerResult {
         accepted: true,
@@ -157,6 +164,7 @@ pub(super) async fn unsteer(
     }) else {
         return Ok(UnsteerResult { removed: false });
     };
+    runtime.turbo.withdraw(&steering.messages[index]).await?;
     steering.messages.remove(index);
     // 等待中的 `wait_agent` 需要重新看到「已无待投递消息」。
     steering.notify.notify_waiters();
@@ -188,24 +196,28 @@ pub(super) async fn drain_steering(
     let mut applied = Vec::with_capacity(pending.len());
     for entry in pending {
         let text = entry.message.text();
-        let appended = inner
-            .sessions
-            .append_queued_input(
-                session,
-                entry.message.clone(),
-                crate::session::entries::UserInput::Manual,
-                entry.entry_id,
-            )
-            .await?;
+        let record = inner.sessions.get(session).await?;
+        if !crate::turbo::inbox::already_appended(&record, &entry).await? {
+            inner
+                .sessions
+                .append_queued_input(
+                    session,
+                    entry.message.clone(),
+                    crate::session::entries::UserInput::Manual,
+                    entry.entry_id.clone(),
+                )
+                .await?;
+        }
         if let Some(queue) =
             super::queue::checkpoint(&inner.sessions, session, operation_id, |task| {
-                task.last_steer = Some(appended.id().to_owned())
+                task.last_steer = Some(entry.entry_id.clone())
             })
             .await?
             && let Some(hub) = inner.session_hub_if_present(session)
         {
             hub.publish(None, moc_protocol::SessionUpdate::QueueChanged { queue });
         }
+        runtime.turbo.delivered(&entry.entry_id).await?;
         let epoch = inner.sessions.permission(session).await?;
         super::prompt::request::grant_referenced_files(
             &entry.message,
@@ -214,7 +226,7 @@ pub(super) async fn drain_steering(
         applied.push(AppliedSteering {
             id: entry.id,
             text,
-            entry_id: appended.id().to_owned(),
+            entry_id: entry.entry_id,
         });
     }
     Ok(applied)

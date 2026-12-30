@@ -163,6 +163,7 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
+import { openTurbo } from "@/store/turbo";
 import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
@@ -523,6 +524,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
   const boost = useTranscript((state) => state.bySession[sessionId]?.boost);
+  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
   const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
   const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
   const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
@@ -2411,6 +2413,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               {boostLabel(boost)}
             </div>
           )}
+          {!inline &&
+            !askExpanded &&
+            turbo &&
+            turbo.phase !== "delivered" &&
+            turbo.phase !== "abandoned" && (
+              <div
+                className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground"
+                role="status"
+              >
+                <Button size="sm" variant="ghost" onClick={() => openTurbo(sessionId)}>
+                  Turbo · {turbo.phase}
+                </Button>
+                <span className="truncate">{turbo.message}</span>
+              </div>
+            )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">

@@ -214,6 +214,8 @@ pub struct App {
     /// 当前会话是否存在未收回或未接管的 Fusion 搭档交接。
     pub fusion_pending: bool,
     pub boosts: HashMap<String, moc_protocol::BoostSummary>,
+    pub turbos: HashMap<String, moc_protocol::TurboSummary>,
+    pub turbo_drafts: HashMap<String, PromptState>,
     /// 只在提交未确认时保留带附件的输入，不能把失败命令送入普通队列。
     pub boost_drafts: HashMap<String, PromptState>,
     pub(crate) swarm: crate::event::swarm::Board,
@@ -657,6 +659,8 @@ impl App {
             grill_decisions_overlay: None,
             fusion_pending: false,
             boosts: HashMap::new(),
+            turbos: HashMap::new(),
+            turbo_drafts: HashMap::new(),
             boost_drafts: HashMap::new(),
             swarm: Default::default(),
             todo_hud: TodoHudState::default(),
@@ -1136,6 +1140,9 @@ impl App {
 
     pub fn boost(&self) -> Option<&moc_protocol::BoostSummary> {
         self.boosts.get(&self.session.as_ref()?.id)
+    }
+    pub fn turbo(&self) -> Option<&moc_protocol::TurboSummary> {
+        self.turbos.get(&self.session.as_ref()?.id)
     }
 
     // ---------- 输入框编辑（委托给 PromptState） ----------

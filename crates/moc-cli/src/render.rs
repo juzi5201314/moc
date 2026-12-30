@@ -485,6 +485,7 @@ impl Renderer {
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
             | SessionUpdate::BoostChanged { .. }
+            | SessionUpdate::TurboChanged { .. }
             | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }

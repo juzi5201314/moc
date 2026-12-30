@@ -477,6 +477,14 @@ define_routes![
         handle_boost_abandon,
         boost_abandon
     ),
+    (TurboStart, TurboStart, handle_turbo_start, turbo_start),
+    (TurboView, TurboView, handle_turbo_view, turbo_view),
+    (
+        TurboControl,
+        TurboControl,
+        handle_turbo_control,
+        turbo_control
+    ),
     (SwarmStart, SwarmStart, handle_swarm_start, swarm_start),
     (
         SwarmControl,

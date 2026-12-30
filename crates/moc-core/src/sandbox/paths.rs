@@ -183,6 +183,12 @@ impl SandboxPolicy {
         }
         roots.extend(self.host.roots(self));
         roots.retain_mut(|root| {
+            if self.turbo
+                && root.path != self.workspace
+                && !self.worktree_write.iter().any(|dir| root.path == dir)
+            {
+                root.access = Read;
+            }
             if self.denied(root.path, Read) {
                 return false;
             }
@@ -222,6 +228,13 @@ impl SandboxPolicy {
     }
 
     pub(crate) fn path_decision(&self, path: &Path, access: Access, shell: bool) -> Decision {
+        if self.turbo
+            && access == Access::Write
+            && !shell
+            && !resolve_access_path(path).is_some_and(|p| p.starts_with(&self.workspace))
+        {
+            return Decision::Deny;
+        }
         if self.read_only && access == Access::Write && !shell {
             return Decision::Deny;
         }

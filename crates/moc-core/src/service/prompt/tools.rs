@@ -842,6 +842,9 @@ async fn refresh_permission(ctx: &mut ToolCtx) -> Result<(), CoreError> {
     ctx.sandbox_grants = owner.sandbox_grants(&epoch);
     ctx.permission = epoch.mode;
     ctx.permission_epoch = epoch;
+    if let Some(boundary) = ctx.turbo.clone() {
+        boundary.bind(ctx);
+    }
     Ok(())
 }
 
@@ -852,6 +855,12 @@ async fn checked_tool(
 ) -> Result<std::sync::Arc<dyn crate::tools::Tool>, ToolOutcome> {
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
+    if ctx.catalog.turbo() && ctx.turbo.is_none() {
+        return Err(ToolOutcome::failure(
+            "E_TURBO_OWNER",
+            "No active Turbo directory capability",
+        ));
+    }
     let config = &ctx.config;
     if ctx.catalog.scope_permits("boost") {
         let phase = ctx
@@ -1093,7 +1102,7 @@ async fn execute_tool(
 }
 
 /// `None` 仅表示授权已过期且工具尚未启动。
-async fn run_authorized(
+pub(crate) async fn run_authorized(
     ctx: &ToolCtx,
     call: &moc_llm::ToolCall,
     args: &Value,
@@ -1256,6 +1265,13 @@ async fn run_authorized(
         return Ok(Some(error.into_outcome()));
     }
     let mut execution_ctx = ctx.clone();
+    if ctx.turbo.is_some() && execution.permission != moc_protocol::SessionPermission::WorkspaceOnly
+    {
+        return Ok(Some(ToolOutcome::failure(
+            "E_MODE",
+            "Turbo cannot widen the sandbox",
+        )));
+    }
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
     execution_ctx.tool_call_id = call.id.clone();

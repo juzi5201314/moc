@@ -416,6 +416,9 @@ impl ToolCatalog {
     pub(crate) fn scope_permits(&self, name: &str) -> bool {
         self.scope.permits(name)
     }
+    pub(crate) fn turbo(&self) -> bool {
+        self.scope.turbo_root || self.scope.turbo_worker
+    }
     pub(crate) fn permits_tool(&self, tool: &dyn super::Tool) -> bool {
         self.scope.permits_tool(tool)
     }

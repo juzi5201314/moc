@@ -37,6 +37,8 @@ pub(crate) struct SuspendExecutionMeta {
 pub(crate) struct SessionRuntime {
     /// 仅蜂群根会话按需创建；所有成员共用这一把串行提交锁。
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
+    pub turbo: crate::turbo::Runtime,
+    pub turbo_boundary: parking_lot::RwLock<Option<Arc<crate::turbo::Boundary>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
     /// 主对话独占的 Responses 连接；不同会话和子代理不能共享续接状态。
@@ -333,7 +335,7 @@ mod btw;
 mod context;
 mod executables;
 mod history;
-mod management;
+pub(crate) mod management;
 pub(crate) mod mode;
 pub(crate) mod model;
 pub(crate) mod prompt;

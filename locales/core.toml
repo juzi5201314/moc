@@ -231,6 +231,41 @@ conflict = { zh = "Boost 需要空闲的主会话。请先结束冲突的任务�
 usage = { zh = "用法：/boost <任务>，不能嵌套命令。", en = "Usage: /boost <task>. Nested commands are not supported." }
 invalid = { zh = "Boost 无法确认任务或交付记录，已停止接力。", en = "Boost stopped because the task or handoff could not be verified." }
 no_decision = { zh = "主代理未按 Boost 阶段要求提交决定。", en = "The lead did not submit a valid Boost decision." }
+[core.turbo]
+conflict = { zh = "Turbo 与当前会话模式冲突。请先结束当前任务。", en = "Turbo conflicts with the current mode. End the active task first." }
+no_decision = { zh = "主代理未提交 Turbo 决定，任务已暂停。", en = "The lead did not submit a Turbo decision. Task paused." }
+interrupted = { zh = "任务中断，请检查已执行的操作后再返工。", en = "Interrupted. Inspect effects before retrying." }
+needs_checks = { zh = "验收者没有提供可执行检查，请补测。", en = "No executable checks. Return to the tester for coverage." }
+reproduce = { zh = "基线未复现故障，请补充复现用例。", en = "Baseline did not reproduce the bug. Add a reproducer." }
+usage = { zh = "用法：/turbo <任务>，不能嵌套命令。", en = "Usage: /turbo <task>. Nested commands are not supported." }
+limits = { zh = "Turbo 并发数应为 1–64，模型池不能为空。", en = "Turbo concurrency must be 1–64 and the model pool must not be empty." }
+models = { zh = "同方向竞争需要至少两个不同的可用模型。", en = "Same-direction competition requires at least two distinct available models." }
+stale = { zh = "Turbo 任务已变化，请刷新面板。", en = "The Turbo task changed. Refresh the panel." }
+[core.config.opt.turbo]
+best = { zh = "等齐后择优", en = "Best after all finish" }
+first_verified = { zh = "首个通过", en = "First verified" }
+manual = { zh = "人工选择", en = "Manual" }
+auto = { zh = "按任务安排", en = "Automatic" }
+same_direction = { zh = "不同模型，相同方向", en = "Different models, one direction" }
+same_model = { zh = "相同模型，不同方向", en = "One model, different directions" }
+[core.config.fields.turbo_max_helpers]
+label = { zh = "助手并发", en = "Helper concurrency" }
+desc = { zh = "包括验收者。等待前置任务不占用名额。", en = "Includes the tester. Blocked groups take no slots." }
+[core.config.fields.turbo_max_worktrees]
+label = { zh = "工作树并发", en = "Worktree concurrency" }
+desc = { zh = "同时可写的临时工作树上限。", en = "Maximum number of writable temporary checkouts." }
+[core.config.fields.turbo_max_verifications]
+label = { zh = "命令并发", en = "Command concurrency" }
+desc = { zh = "候选命令、依赖安装和验收共用。", en = "Shared by helper commands, installs and acceptance checks." }
+[core.config.fields.turbo_models]
+label = { zh = "候选模型池", en = "Candidate models" }
+desc = { zh = "每行一个模型选择器；inherit 继承主模型。选定的供应商会收到任务与附件。", en = "One model selector per line. Inherit uses the lead model. Each chosen provider receives the task and attachments." }
+[core.config.fields.turbo_selection]
+label = { zh = "选用方式", en = "Selection" }
+desc = { zh = "同组只选一个通过验收的实现。", en = "Choose one verified implementation per group." }
+[core.config.fields.turbo_strategy]
+label = { zh = "模型分配", en = "Model assignment" }
+desc = { zh = "控制同组候选的模型和实现方向。", en = "Assign models and directions within a group." }
 [core.config.fields.models_roles_boost_worker]
 label = { zh = "Boost 初做者", en = "Boost worker" }
 desc = { zh = "每轮先执行任务。默认继承主模型；切换供应商会发送任务和附件。", en = "Starts each round. Inherits the lead by default. The chosen provider receives the task and attachments." }

@@ -226,8 +226,13 @@ impl LaunchPolicy {
     }
     pub(crate) fn capture(ctx: &crate::tools::ToolCtx) -> Result<Arc<Self>, CoreError> {
         let generation = *ctx.core.policy_epoch.read();
-        let mut config = ctx.core.project_config(&ctx.cwd)?;
-        let view = ctx.core.view(&ctx.cwd)?;
+        let source = if ctx.turbo.is_some() {
+            &ctx.config.cwd
+        } else {
+            &ctx.cwd
+        };
+        let mut config = ctx.core.project_config(source)?;
+        let view = ctx.core.view(source)?;
         if generation != view.generation || !config.policy.same_settings(&view.snapshot) {
             return Err(changed());
         }

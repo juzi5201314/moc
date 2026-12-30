@@ -153,6 +153,7 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
             | Entry::Boost { .. }
+            | Entry::Turbo { .. }
             | Entry::AgentYield { .. }
             | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
@@ -462,6 +463,7 @@ impl SessionTable {
                 if matches!(
                     turn.as_deref(),
                     Some(super::entries::TurnCommit::Boost { .. })
+                        | Some(super::entries::TurnCommit::Turbo { .. })
                 ) {
                     *turn = None;
                 }

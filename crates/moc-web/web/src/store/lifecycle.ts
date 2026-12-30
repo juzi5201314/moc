@@ -431,6 +431,7 @@ function applySnapshotToStores(
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
     view.boost = snapshot.boost ?? null;
+    view.turbo = snapshot.turbo ?? null;
     view.boostDismissed = false;
     view.fusionPending = Boolean(snapshot.fusion_pending);
     const nextAgents: typeof view.agents = {};

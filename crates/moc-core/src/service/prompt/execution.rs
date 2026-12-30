@@ -287,6 +287,7 @@ pub(super) fn run_prompt_locked<'a>(
         let fusion = model.fusion.as_ref().filter(|_| {
             !subagent
                 && !state_snapshot.boost_root
+                && !state_snapshot.turbo_root
                 && state_snapshot.swarm.is_none()
                 && mode == crate::service::mode::Mode::Default
         });
@@ -457,10 +458,17 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         None
                     };
-                    let needs_decision = matches!(
-                        phase,
-                        Some(moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify)
-                    );
+                    let turbo_decision = state_snapshot.turbo_root
+                        && record.state.lock().await.turbo.as_ref().is_some_and(|s| {
+                            s.phase.active() && s.phase != moc_protocol::TurboPhase::Paused
+                        });
+                    let needs_decision = turbo_decision
+                        || matches!(
+                            phase,
+                            Some(
+                                moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify
+                            )
+                        );
                     let stage_tools = phase
                         .filter(|phase| *phase != moc_protocol::BoostPhase::Verify)
                         .map(|phase| {
@@ -583,7 +591,8 @@ pub(super) fn run_prompt_locked<'a>(
                     };
                     // 受管接力不能换供应商。主验收和工作者的上游中断都需从当前阶段恢复。
                     let boost = state_snapshot.boost_root
-                        || crate::agents::boost::managed(
+                        || state_snapshot.turbo_root
+                        || crate::agents::managed::managed(
                             state_snapshot.session.agent_preset.as_deref(),
                         );
                     let suspend_member = |error: &moc_llm::LlmError| {
@@ -1089,14 +1098,21 @@ pub(super) fn run_prompt_locked<'a>(
                         if needs_decision {
                             if missing_decisions >= 2 {
                                 return Err(crate::service::invalid_params(
-                                    moc_i18n::t!("core.boost.no_decision").into_owned(),
+                                    if turbo_decision {
+                                        moc_i18n::t!("core.turbo.no_decision")
+                                    } else {
+                                        moc_i18n::t!("core.boost.no_decision")
+                                    }
+                                    .into_owned(),
                                 )
                                 .into());
                             }
                             missing_decisions += 1;
-                            let correction = Message::custom(reminder::wrap(
-                                "Do not answer yet. Submit the required Boost decision in its own tool call.",
-                            ));
+                            let correction = Message::custom(reminder::wrap(if turbo_decision {
+                                "Do not deliver an unverified answer. Use turbo to advance, respond to input, deliver or report a blocker."
+                            } else {
+                                "Do not answer yet. Submit the required Boost decision in its own tool call."
+                            }));
                             if clm_active {
                                 crate::tools::clm::append_message(
                                     &inner.sessions,
@@ -1237,7 +1253,7 @@ pub(super) fn run_prompt_locked<'a>(
                     (calls, epoch, Some(budget))
                 }
             };
-            let tool_ctx = ToolCtx {
+            let mut tool_ctx = ToolCtx {
                 session_id: params.session_id.clone(),
                 prompt_id: prompt_id.clone(),
                 cwd: cwd.clone(),
@@ -1285,7 +1301,11 @@ pub(super) fn run_prompt_locked<'a>(
                 call_grants: crate::sandbox::SandboxGrants::default(),
                 approval: None,
                 sandbox_scratch: runtime.sandbox_scratch.clone(),
+                turbo: None,
             };
+            if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
+                boundary.bind(&mut tool_ctx);
+            }
             let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget)
                 .await
                 .map_err(PromptError::tool)?;

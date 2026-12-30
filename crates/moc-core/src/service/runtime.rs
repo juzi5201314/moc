@@ -46,6 +46,8 @@ impl SessionRuntime {
             .map(Arc::new);
         Self {
             swarm: Default::default(),
+            turbo_boundary: Default::default(),
+            turbo: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
             responses: Default::default(),

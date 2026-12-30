@@ -4,69 +4,13 @@ use crate::agents::boost;
 use crate::service::{CoreInner, operation::OperationContext, to_rpc};
 use crate::session::{
     SessionRecord,
-    entries::{BoostCheckpoint, DeliveryRoute, Entry, TurnCommit, UserInput},
-    state::SessionState,
-    stored::StoredEntry,
+    entries::{BoostCheckpoint, UserInput},
 };
 use moc_llm::{ContentPart, Message, Role};
 use moc_protocol::{BoostPhase, RpcError, SessionUpdate};
 use std::sync::Arc;
 
-/// 只接受与本棒唯一输入绑定、已封存且本地交付的候选。
-pub(super) fn receipt(
-    state: &SessionState,
-) -> Result<Option<(&str, &crate::agents::Yielded)>, RpcError> {
-    let mut input = None;
-    let mut delivery = None;
-    for (index, entry) in state.entries.iter().enumerate() {
-        match entry {
-            StoredEntry::Message {
-                entry, user_input, ..
-            } if entry.is_plain_user() => {
-                if input.is_some() || !matches!(user_input, Some(UserInput::Generated)) {
-                    return Err(invalid());
-                }
-                input = Some(&entry.id);
-            }
-            StoredEntry::Other(log) => match log.as_ref() {
-                Entry::AgentYield {
-                    candidate: Some(key),
-                    report,
-                    result: Some(result),
-                    ..
-                } => {
-                    let candidate = state.entries[..index]
-                        .iter()
-                        .rev()
-                        .find(|e| e.id() == key)
-                        .ok_or_else(invalid)?;
-                    let Some(TurnCommit::Candidate {
-                        input: source,
-                        yielded: Some(value),
-                        route: Some(DeliveryRoute::Local),
-                        ..
-                    }) = candidate.turn()
-                    else {
-                        return Err(invalid());
-                    };
-                    if delivery.is_some()
-                        || input != Some(source)
-                        || &value.report != report
-                        || value.result.as_ref() != Some(result)
-                        || report.trim().is_empty()
-                    {
-                        return Err(invalid());
-                    }
-                    delivery = Some((key.as_str(), value));
-                }
-                Entry::AgentYield { .. } | Entry::ResetBoundary { .. } => return Err(invalid()),
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    Ok(delivery)
-}
+pub(super) use crate::agents::managed::receipt;
 
 async fn report(
     inner: &CoreInner,
@@ -225,7 +169,7 @@ async fn run_one(
     } else {
         None
     };
-    let result = boost::run(inner, op, &info, lock, input).await?;
+    let result = crate::agents::managed::run(inner, op, &info, lock, input).await?;
     if super::super::is_suspended_reason(Some(&result.finish_reason)) {
         return Ok(None);
     }

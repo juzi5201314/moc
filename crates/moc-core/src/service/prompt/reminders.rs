@@ -134,6 +134,14 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             "Boost is over. Its role and handoffs no longer apply.",
         ));
     }
+    if let Some(text) = crate::turbo::reminder(record).await? {
+        candidates.push(Reminder::durable(reminder::key::TURBO, text));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::TURBO,
+            "Turbo is over. Its instructions no longer apply.",
+        ));
+    }
     let todo = &project_config.tools.todo;
     if todo.enabled
         && todo.reminders

@@ -52,6 +52,7 @@ export type SendOptions = {
   grill?: GrillIntensity;
   swarm?: boolean;
   boost?: boolean;
+  turbo?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
   automatic?: boolean;
@@ -316,12 +317,16 @@ export async function sendPrompt(
   const settleSend = options.automatic ? undefined : useSessions.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
+    if (options.turbo) usePanel.getState().openTab(target, { kind: "turbo" }, { preview: false });
     try {
-      if (options.boost || options.swarm) {
-        await rpc.call<PromptResult>(options.boost ? "boost/start" : "swarm/start", {
-          session_id: target,
-          input,
-        });
+      if (options.turbo || options.boost || options.swarm) {
+        await rpc.call<PromptResult>(
+          options.turbo ? "turbo/start" : options.boost ? "boost/start" : "swarm/start",
+          {
+            session_id: target,
+            input,
+          },
+        );
       } else {
         await rpc.call<PromptResult>("session/prompt", {
           session_id: target,

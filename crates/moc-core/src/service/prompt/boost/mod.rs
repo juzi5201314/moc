@@ -51,7 +51,10 @@ pub(crate) fn validate_input(input: &[InputPart]) -> Result<(), RpcError> {
     ))
 }
 
-fn compatible(message: &Message, capabilities: crate::ModelCapabilities) -> Result<(), RpcError> {
+pub(crate) fn compatible(
+    message: &Message,
+    capabilities: crate::ModelCapabilities,
+) -> Result<(), RpcError> {
     for part in message.content.iter() {
         match part {
             ContentPart::Image { .. } if !capabilities.image => {
@@ -65,7 +68,7 @@ fn compatible(message: &Message, capabilities: crate::ModelCapabilities) -> Resu
                 }) =>
             {
                 return Err(invalid_params(
-                    "Boost worker does not support this media type",
+                    "The managed helper does not support this media type",
                 ));
             }
             _ => {}
@@ -127,7 +130,21 @@ pub(super) async fn start(
         previous: None,
         decision: None,
     };
-    queue::append_task(inner, record, op, message, source, None, Some(Box::new(cp))).await?;
+    queue::append_task(
+        inner,
+        record,
+        op,
+        message,
+        source,
+        None,
+        Some((
+            summary.task_id.clone(),
+            crate::session::entries::TurnCommit::Boost {
+                checkpoint: Box::new(cp),
+            },
+        )),
+    )
+    .await?;
     let id = summary.task_id.clone();
     op.emit(SessionUpdate::BoostChanged {
         boost: Some(summary),
@@ -256,6 +273,6 @@ pub(crate) async fn abandon(
             return Ok(());
         }
     }
-    queue::abandon_boost(inner, &record, sid, task_id).await?;
+    queue::abandon_managed(inner, &record, sid, task_id).await?;
     end(inner, op, task_id.to_owned(), true).await
 }

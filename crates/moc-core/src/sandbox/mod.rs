@@ -245,6 +245,7 @@ pub(crate) struct SandboxPolicy {
     pub extra_write: Vec<PathBuf>,
     /// 受管/链接工作树自动放行的外部可写挂载（主仓库 `.git`、外部共享缓存目录）。
     pub worktree_write: Vec<PathBuf>,
+    pub turbo: bool,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
     pub grant_read: Vec<PathBuf>,
@@ -325,6 +326,7 @@ impl SandboxPolicy {
             extra_read: Vec::new(),
             extra_write: Vec::new(),
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             grant_read: Vec::new(),
@@ -371,6 +373,7 @@ impl SandboxPolicy {
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read: config.deny_read_paths.clone(),
             deny_write: config.deny_write_paths.clone(),
             grant_read: merge_paths(&session.read_paths, &call.read_paths),

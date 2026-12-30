@@ -17,6 +17,7 @@ export type TabRef =
   | { kind: "btw" }
   | { kind: "jobs" }
   | { kind: "swarm" }
+  | { kind: "turbo" }
   | { kind: "agent"; agentId: string };
 
 export type PanelTab = {
@@ -80,6 +81,8 @@ export function tabKey(ref: TabRef): string {
       return "jobs";
     case "swarm":
       return "swarm";
+    case "turbo":
+      return "turbo";
     case "agent":
       return `agent:${ref.agentId}`;
   }
@@ -273,6 +276,7 @@ function isValidRef(value: unknown): value is TabRef {
     case "btw":
     case "jobs":
     case "swarm":
+    case "turbo":
       return true;
     default:
       return false;

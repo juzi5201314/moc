@@ -22,6 +22,8 @@ pub mod ask;
 pub mod bash;
 pub mod boost;
 pub use boost::*;
+pub mod turbo;
+pub use turbo::*;
 pub mod browser;
 pub mod btw;
 pub mod chart;

@@ -59,6 +59,7 @@ import type {
   ToolStatus,
   TranscriptChildCall,
   TranscriptEntry,
+  TurboSummary,
   Usage,
 } from "@/protocol/types";
 
@@ -430,6 +431,7 @@ export type SessionView = {
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
   boost: BoostSummary | null;
+  turbo: TurboSummary | null;
   boostDismissed: boolean;
   /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
   fusionPending: boolean;
@@ -480,6 +482,7 @@ export function createView(info: SessionInfo): SessionView {
     grillDecisions: [],
     swarm: null,
     boost: null,
+    turbo: null,
     boostDismissed: false,
     fusionPending: false,
     recoverable: null,
@@ -3336,6 +3339,13 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (view.boost?.suspended && !update.boost) view.recoverable = null;
       view.boost = update.boost ?? null;
       view.boostDismissed = false;
+      break;
+    case "turbo_changed":
+      if (view.turbo?.task_id === update.turbo.task_id && view.turbo.version > update.turbo.version)
+        break;
+      view.turbo = update.turbo;
+      if (update.turbo.phase === "abandoned" || update.turbo.phase === "delivered")
+        view.recoverable = null;
       break;
     case "swarm_changed": {
       const prev = view.swarm;

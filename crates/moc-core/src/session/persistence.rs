@@ -636,6 +636,16 @@ impl SessionTable {
             if gate.is_some() {
                 // 回退、重做或重新提问可以保留接力记录，但不能沿用被截断任务的控制权。
                 super::entries::detach_unfinished_boost(&mut entries);
+                for entry in &mut entries {
+                    if let Entry::Message { turn, .. } = entry
+                        && matches!(
+                            turn.as_deref(),
+                            Some(super::entries::TurnCommit::Turbo { .. })
+                        )
+                    {
+                        *turn = None;
+                    }
+                }
             }
             let replay_entries = entries.clone();
             let mut state =

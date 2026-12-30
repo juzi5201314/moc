@@ -109,6 +109,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   goal_changed: true,
   swarm_changed: true,
   boost_changed: true,
+  turbo_changed: true,
   swarm_activity_changed: true,
   swarm_wake: true,
   goal_round_message: true,

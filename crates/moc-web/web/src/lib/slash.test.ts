@@ -469,6 +469,14 @@ describe("slash 注册表语义", () => {
           params: [{ name: "task", kind: "text", required: true, description: "task" }],
         }),
       ),
+      fromMeta(
+        meta({
+          name: "turbo",
+          usage: "[task | off]",
+          rejectNestedCommand: true,
+          availableDuringTask: true,
+        }),
+      ),
     ];
 
     const call = vi.spyOn(rpc, "call").mockResolvedValue({});
@@ -482,6 +490,8 @@ describe("slash 注册表语义", () => {
         "/swarm off extra",
         "/boost",
         "/boost /ask test",
+        "/turbo /ask test",
+        "/turbo off extra",
       ]) {
         useComposer.getState().setText(sid, bad);
         vi.mocked(toast).mockClear();
@@ -543,6 +553,25 @@ describe("slash 注册表语义", () => {
         }),
       );
       expect(call.mock.calls.some(([method]) => method === "session/prompt")).toBe(false);
+
+      call.mockClear();
+      expect(runSlash(sid, "/turbo", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/turbo fix #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/turbo fix #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("turbo/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("fix") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
       // 4. `/ask` 与 `/swarm <task>` 透传附件至 `session/prompt`。
       call.mockClear();
       expect(

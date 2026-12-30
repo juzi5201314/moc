@@ -275,6 +275,29 @@ pub trait AgentService: Send + Sync + 'static {
     ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
         not_supported()
     }
+    fn turbo_start(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<crate::PromptResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_view(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<crate::TurboViewResult, RpcError>> {
+        not_supported()
+    }
+
+    fn turbo_control(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
     fn swarm_start(
         &self,
         _ctx: RequestContext,

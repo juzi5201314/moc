@@ -121,6 +121,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Settings
         | CommandId::Swarm
         | CommandId::Boost
+        | CommandId::Turbo
         | CommandId::Tools => false,
     }
 }
@@ -686,6 +687,7 @@ pub(super) async fn run_command(
         | CommandId::Settings
         | CommandId::Swarm
         | CommandId::Boost
+        | CommandId::Turbo
         | CommandId::Tools => print_unknown_command(spec.name),
     }
     Ok(CommandResult::Continue)

@@ -18,7 +18,7 @@ use crate::session::{
 };
 
 pub(super) use dispatch::{finish, finish_shell};
-pub(super) use task::{append_input, append_task, approval, execution, failed, retry};
+pub(crate) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 
 fn conflict() -> RpcError {
@@ -32,7 +32,7 @@ fn storage_error() -> RpcError {
     )
 }
 
-pub(super) async fn abandon_boost(
+pub(crate) async fn abandon_managed(
     inner: &CoreInner,
     record: &SessionRecord,
     sid: &str,

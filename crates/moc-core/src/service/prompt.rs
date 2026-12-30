@@ -46,6 +46,7 @@ pub(crate) enum PromptRun {
     Normal,
     /// 仅显式的 boost/start 可创建根任务。
     Boost,
+    Turbo,
     /// 前端显式 /swarm 任务；只有这个入口可以建立新群。
     Swarm,
     /// 群内唤醒投递，不允许被解析成用户斜杠命令；
@@ -136,6 +137,7 @@ pub(crate) async fn run_retry(
         }
         (!state.session.is_subagent()
             && state.boost.is_none()
+            && !state.turbo_active()
             && !state
                 .review
                 .as_ref()

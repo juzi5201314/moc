@@ -25,6 +25,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）或工作区（限制外部读取对应 `workspace-only`）。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。Linux 工作区依赖 bwrap，Landlock 仅作可选加固。工作区不可用时不自动切换到 Full（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
 - **Boost（TUI / WebUI）**：`/boost <任务>` 在同一工作目录依次派两名直接子代理初做和改进，由主代理验收。默认不限轮数；配置、权限和恢复见 `docs/boost.md`。
+- **Turbo（TUI / WebUI）**：`/turbo <任务>` 在独立工作树并行实现，按同一组验收条件择优回写。`/turbo` 查看候选，`/turbo off` 终止并保留历史；并发和模型池配置见 [Turbo](docs/turbo.md)。
 - **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。

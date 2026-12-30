@@ -511,6 +511,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 super::boost::hint(app);
             }
         }
+        SessionUpdate::TurboChanged { turbo } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::turbo::update(app, &session, Some(turbo));
+            }
+        }
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
         SessionUpdate::WorktreePrepareProgress {
             phase,

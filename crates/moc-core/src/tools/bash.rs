@@ -49,6 +49,18 @@ pub(crate) use directory::{has_directory_request, requested_directories};
 
 /// 在插件改写和危险命令确认之前检查声明，改写后及重放时再按相同规则检查。
 pub(crate) fn validate_scope(ctx: &ToolCtx, args: &Value) -> Result<(), ToolError> {
+    if ctx.turbo.is_some()
+        && (args.get("sandbox_permissions").is_some()
+            || args.get("additional_directory").is_some()
+            || args.get("additional_directories").is_some()
+            || args["async"] == true
+            || args["lifecycle"] == "persistent")
+    {
+        return Err(ToolError::new(
+            "E_MODE",
+            "Turbo requires a foreground command within the assigned workspace",
+        ));
+    }
     if ctx.read_only_sandbox()
         && (args.get("sandbox_permissions").is_some()
             || args
@@ -319,6 +331,14 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
+            let _turbo_slot = if let Some(boundary) = &ctx.turbo {
+                if !cwd.starts_with(&boundary.root) {
+                    return Err(ToolError::new("E_BASH_CWD", "Outside the Turbo workspace"));
+                }
+                Some(boundary.acquire(ctx).await?)
+            } else {
+                None
+            };
             let shell = ctx.command_shell()?;
             let job_available = !ctx.boost_foreground()
                 && ctx.config.tools.job.enabled
@@ -362,7 +382,17 @@ impl Tool for BashTool {
             };
             let limits = ctx.config.tools.bash.limits.resolve();
             let live_config = ctx.live_config();
-            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config);
+            let wt_env = if let Some(boundary) = &ctx.turbo {
+                if let Some(cache) = &boundary.cache {
+                    args.env.get_or_insert_with(BTreeMap::new).insert(
+                        "CARGO_TARGET_DIR".into(),
+                        cache.to_string_lossy().into_owned(),
+                    );
+                }
+                Vec::new()
+            } else {
+                crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &live_config)
+            };
             if !wt_env.is_empty() {
                 let env_map = args.env.get_or_insert_with(BTreeMap::new);
                 for (key, value) in wt_env {

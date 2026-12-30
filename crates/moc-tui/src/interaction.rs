@@ -173,6 +173,12 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
             {
                 crate::event::boost::restore(app, draft);
             }
+            if let Some(draft) = app.turbo_drafts.remove(&session)
+                && result.is_err()
+                && app.session.as_ref().is_some_and(|s| s.id == session)
+            {
+                crate::event::turbo::restore(app, draft);
+            }
             if let Some(path) = app
                 .queue_views
                 .get_mut(&session)

@@ -528,6 +528,16 @@ fn walk(
         }
     };
     let options: &[(&str, &str)] = match key {
+        "selection" if joined == "turbo.selection" => &[
+            ("best", "core.config.opt.turbo.best"),
+            ("first_verified", "core.config.opt.turbo.first_verified"),
+            ("manual", "core.config.opt.turbo.manual"),
+        ],
+        "strategy" if joined == "turbo.strategy" => &[
+            ("auto", "core.config.opt.turbo.auto"),
+            ("same_direction", "core.config.opt.turbo.same_direction"),
+            ("same_model", "core.config.opt.turbo.same_model"),
+        ],
         "default" if joined == "network.default" => &[
             ("system", "core.config.opt.network.system"),
             ("direct", "core.config.opt.network.direct"),

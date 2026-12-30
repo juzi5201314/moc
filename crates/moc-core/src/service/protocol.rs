@@ -136,6 +136,7 @@ impl AgentService for Core {
             <SessionPrompt as Method>::NAME
                 | <SwarmStart as Method>::NAME
                 | <moc_protocol::BoostStart as Method>::NAME
+                | <moc_protocol::TurboStart as Method>::NAME
                 | <moc_protocol::BoostAbandon as Method>::NAME
                 | <SessionRetry as Method>::NAME
                 | <SessionBash as Method>::NAME
@@ -1974,6 +1975,60 @@ impl AgentService for Core {
         })
     }
 
+    fn turbo_start(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
+            let sid = params.session_id.clone();
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &sid)?;
+            control::check_session_action(&self.inner, &sid, SessionAction::TurboStart).await?;
+            crate::turbo::validate_input(&params.input)?;
+            self.run_admitted_operation(&ctx, &sid, OperationAdmission::Main, |op, guard| {
+                prompt::run_prompt_entry(
+                    self.inner.clone(),
+                    op,
+                    guard,
+                    moc_protocol::PromptParams {
+                        session_id: params.session_id,
+                        input: params.input,
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        max_turns: None,
+                        agent_message: None,
+                        goal_round: None,
+                    },
+                    prompt::PromptRun::Turbo,
+                )
+            })
+            .await
+        })
+    }
+
+    fn turbo_view(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::TurboViewResult, RpcError>> {
+        Box::pin(async move { crate::turbo::view(&self.inner, &ctx, params).await })
+    }
+
+    fn turbo_control(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+            crate::turbo::control(&self.inner, params).await?;
+            Ok(Empty {})
+        })
+    }
     fn boost_start(
         &self,
         ctx: RequestContext,

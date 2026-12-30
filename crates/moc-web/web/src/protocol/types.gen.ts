@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 8791a381b9bf3b73
+// schema sha256: b20c626956a7a4aa
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1312,6 +1312,36 @@ export type SkillsCompactStatePhase =
  */
 export type SwarmPhase = "planning" | "pending" | "running" | "complete" | "off";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboStatus".
+ */
+export type TurboStatus =
+  | "queued"
+  | "working"
+  | "ready"
+  | "testing"
+  | "passed"
+  | "failed"
+  | "cancelled"
+  | "selected";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboPhase".
+ */
+export type TurboPhase =
+  | "planning"
+  | "running"
+  | "choosing"
+  | "integrating"
+  | "paused"
+  | "delivered"
+  | "abandoned";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboSelection".
+ */
+export type TurboSelection = "best" | "first_verified" | "manual";
+/**
  * 会话自主程度：哪些确认由系统代答而不打扰用户。
  *
  * 档位从低到高单向收紧人工介入；`session/set_autonomy` 随时可改，随会话持久化。
@@ -1815,6 +1845,10 @@ export type SessionUpdate =
       type: "boost_changed";
     }
   | {
+      turbo: TurboSummary;
+      type: "turbo_changed";
+    }
+  | {
       /**
        * 写入会话的正文。
        */
@@ -2137,6 +2171,18 @@ export type SwarmKind =
  * via the `definition` "SwarmStatus".
  */
 export type SwarmStatus = "working" | "waiting" | "stopped" | "killed";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboAction".
+ */
+export type TurboAction =
+  | {
+      candidate: string;
+      kind: "choose";
+    }
+  | {
+      kind: "abandon";
+    };
 /**
  * 可能被上游静默改写的请求字段。
  *
@@ -6981,6 +7027,7 @@ export interface SessionSnapshot {
   session: SessionInfo;
   skills_compact?: SkillsCompactSnapshot | null;
   swarm?: SwarmSummary | null;
+  turbo?: TurboSummary | null;
 }
 /**
  * `session/load_page` 的结果。
@@ -7244,6 +7291,39 @@ export interface SwarmPulse {
    */
   workers?: number | null;
   working: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboSummary".
+ */
+export interface TurboSummary {
+  candidates: TurboCandidate[];
+  elapsed_ms: number;
+  message: string;
+  phase: TurboPhase;
+  revision: number;
+  selection: TurboSelection;
+  started_ms: number;
+  task_id: string;
+  tokens: number;
+  verification_ms: number;
+  version: number;
+  wait_ms: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboCandidate".
+ */
+export interface TurboCandidate {
+  attempt: number;
+  direction: string;
+  files: number;
+  group: string;
+  id: string;
+  model: string;
+  reason: string;
+  status: TurboStatus;
+  tests: number;
 }
 /**
  * `session/cancel` 的参数。
@@ -9554,6 +9634,10 @@ export interface SessionUpdateParams {
         type: "boost_changed";
       }
     | {
+        turbo: TurboSummary;
+        type: "turbo_changed";
+      }
+    | {
         /**
          * 写入会话的正文。
          */
@@ -10231,6 +10315,40 @@ export interface ToolDef {
    * 是否启用工具 schema 严格模式（OpenAI Chat / Responses 与 Anthropic 支持；未指定时不强制开启）。
    */
   strict?: boolean | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboControlParams".
+ */
+export interface TurboControlParams {
+  action: TurboAction;
+  session_id: string;
+  task_id: string;
+  version: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboStartParams".
+ */
+export interface TurboStartParams {
+  input: InputPart[];
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboViewParams".
+ */
+export interface TurboViewParams {
+  candidate?: string | null;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurboViewResult".
+ */
+export interface TurboViewResult {
+  detail?: string | null;
+  turbo?: TurboSummary | null;
 }
 /**
  * 撤回一条尚未被 core 写入会话的 steering 消息。

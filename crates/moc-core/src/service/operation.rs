@@ -115,7 +115,7 @@ pub(crate) struct OperationContext {
     /// 本次提示为计划审查或自动修订时，向父会话同步进度摘要。
     pub(crate) review: Option<Arc<super::prompt::review::Progress>>,
     /// 已按根会话媒体边界投影，不再解析引用或技能。
-    pub(crate) boost_input: Option<Arc<moc_llm::Message>>,
+    pub(crate) managed_input: Option<Arc<moc_llm::Message>>,
     pub interaction_observer: Option<UnboundedSender<(bool, Instant)>>,
 }
 
@@ -136,7 +136,7 @@ impl OperationContext {
             recovery: Recovery::Internal,
             tool_display: None,
             review: None,
-            boost_input: None,
+            managed_input: None,
             interaction_observer: None,
         }
     }

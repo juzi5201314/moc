@@ -31,6 +31,7 @@ pub(crate) mod policy;
 pub(crate) use moc_shared::parameters;
 pub use moc_shared::presets;
 mod schema;
+pub use schema::{TurboConfig, TurboStrategy};
 pub mod selection;
 pub mod web;
 pub mod web_session_meta;
@@ -141,6 +142,7 @@ pub struct ResolvedConfig {
     pub agents: schema::AgentsConfig,
     pub swarm: schema::SwarmConfig,
     pub boost: schema::BoostConfig,
+    pub turbo: TurboConfig,
     /// 用户界面语言（`auto`/`zh`/`en`）；`auto` 由前端按系统环境解析。
     pub language: String,
     /// 特性开关状态快照：`[features]` 覆盖与各段 `enabled` 合成，加载时定死。
@@ -493,6 +495,24 @@ impl ResolvedConfig {
         let network = document.network.resolve()?;
         let providers = resolve_catalog(&document.providers, &network.models)?;
         validate_models(&document.models, &providers)?;
+        let turbo = &document.turbo;
+        if [
+            turbo.max_helpers,
+            turbo.max_worktrees,
+            turbo.max_verifications,
+        ]
+        .into_iter()
+        .any(|n| !(1..=64).contains(&n))
+            || turbo.models.is_empty()
+            || turbo.models.iter().any(|m| m.trim().is_empty())
+        {
+            return Err(CoreError::Config(t!("core.turbo.limits").into_owned()));
+        }
+        if turbo.strategy == TurboStrategy::SameDirection
+            && turbo.models.iter().all(|m| m == &turbo.models[0])
+        {
+            return Err(CoreError::Config(t!("core.turbo.models").into_owned()));
+        }
         if document.swarm.max_members == 0 {
             return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
         }
@@ -563,6 +583,7 @@ impl ResolvedConfig {
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,
             boost: document.boost,
+            turbo: document.turbo,
             fusion: document.models.fusion,
             pricing: document.models.pricing,
             recent_limit: document.models.recent,

@@ -315,10 +315,11 @@ pub struct ToolCtx {
         Option<Arc<parking_lot::RwLock<Arc<crate::service::permissions::LaunchPolicy>>>>,
     /// 会话级 scratch；创建失败时为 `None`，非 full 模式会报错。
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
+    pub(crate) turbo: Option<Arc<crate::turbo::Boundary>>,
 }
 impl ToolCtx {
     pub(crate) fn boost_foreground(&self) -> bool {
-        self.catalog.scope.boost_root || self.catalog.scope.boost_worker
+        self.turbo.is_some() || self.catalog.scope.boost_root || self.catalog.scope.boost_worker
     }
     pub(crate) fn read_only(&self) -> bool {
         self.mode.read_only() || self.catalog.scope.read_only_agent
@@ -326,6 +327,9 @@ impl ToolCtx {
 
     /// 主会话的计划与问答模式只限制工具，不改变 Bash 的沙盒策略。
     pub(crate) fn read_only_sandbox(&self) -> bool {
+        if let Some(boundary) = &self.turbo {
+            return boundary.readonly;
+        }
         (self.subagent || self.catalog.scope.boost_root)
             && self.read_only()
             && !self.permission.is_unsandboxed()
@@ -385,7 +389,11 @@ impl ToolCtx {
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
         let mut shared_target = None;
-        if let Some((_, main)) = crate::worktree::registry::managed_roots(&config.home, &self.cwd) {
+        if let Some(boundary) = &self.turbo {
+            boundary.restrict(&mut policy);
+        } else if let Some((_, main)) =
+            crate::worktree::registry::managed_roots(&config.home, &self.cwd)
+        {
             policy.add_worktree_write(main.join(".git"));
             for dir in crate::worktree::hydrate::shared_cache_dirs(&self.cwd, &config) {
                 if dir.canonicalize().is_ok_and(|p| p == dir) {
@@ -394,7 +402,7 @@ impl ToolCtx {
                 }
             }
         }
-        if self.read_only_sandbox() {
+        if self.turbo.is_none() && self.read_only_sandbox() {
             policy.restrict_writes(shared_target);
         }
         policy.launch_policy = self.launch_policy();
@@ -505,6 +513,8 @@ pub struct ToolScope {
     evidence_reviewer: bool,
     read_only_agent: bool,
     pub(crate) boost_root: bool,
+    pub(crate) turbo_root: bool,
+    pub(crate) turbo_worker: bool,
     pub(crate) boost_worker: bool,
     pub(crate) read_only_turn: bool,
     review_revision: bool,
@@ -533,6 +543,8 @@ impl ToolScope {
             evidence_reviewer: false,
             read_only_agent: false,
             boost_root: false,
+            turbo_root: false,
+            turbo_worker: false,
             boost_worker: false,
             read_only_turn: false,
             review_revision: false,
@@ -571,12 +583,15 @@ impl ToolScope {
                 == Some(crate::agents::preset::PLAN_REVIEWER),
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
+            turbo_root: state.turbo_root,
+            turbo_worker: state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE),
             boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
-            read_only_agent: state.read_only_agent || state.boost_root,
+            read_only_agent: state.read_only_agent || state.boost_root || state.turbo_root,
             read_only_turn: false,
             review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
                 && !state.boost_root
+                && !state.turbo_root
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
                     state.session.agent_preset.as_deref(),
@@ -585,6 +600,7 @@ impl ToolScope {
             subagent: state.session.is_subagent(),
             fusion: state.swarm.is_none()
                 && !state.boost_root
+                && !state.turbo_root
                 && !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),
             policy: state.tool_policy.clone(),
@@ -595,6 +611,9 @@ impl ToolScope {
     }
 
     fn permits_tool(&self, tool: &dyn Tool) -> bool {
+        if (self.turbo_root || self.turbo_worker) && !matches!(tool.origin(), ToolOrigin::Builtin) {
+            return false;
+        }
         match tool.origin() {
             ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
             ToolOrigin::Plugin if self.plan_reviewer => false,
@@ -602,6 +621,20 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "turbo" {
+            return self.turbo_root;
+        }
+        if self.turbo_root {
+            return matches!(name, "read" | "grep" | "find" | "todo");
+        }
+        if self.turbo_worker
+            && !matches!(
+                name,
+                "read" | "grep" | "find" | "bash" | "edit" | "write" | "yield"
+            )
+        {
+            return false;
+        }
         if name == "boost" {
             return self.boost_root;
         }
@@ -822,6 +855,7 @@ impl ToolRegistry {
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),
                 Arc::new(plan::PlanTool),
                 Arc::new(boost::BoostTool),
+                Arc::new(crate::turbo::TurboTool),
                 Arc::new(plan::ExitPlanTool),
                 Arc::new(clm::ClmContextTool),
                 Arc::new(crate::tools::ptc::ExecuteTool),

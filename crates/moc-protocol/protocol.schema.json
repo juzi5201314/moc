@@ -13199,6 +13199,16 @@
               "type": "null"
             }
           ]
+        },
+        "turbo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurboSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -14537,6 +14547,22 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "turbo": {
+              "$ref": "#/$defs/TurboSummary"
+            },
+            "type": {
+              "const": "turbo_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "turbo"
           ],
           "type": "object"
         },
@@ -17817,6 +17843,278 @@
       ],
       "type": "object"
     },
+    "TurboAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "candidate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "abandon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurboCandidate": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "files": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "group": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/TurboStatus"
+        },
+        "tests": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "group",
+        "direction",
+        "model",
+        "status",
+        "attempt",
+        "tests",
+        "files",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TurboControlParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/TurboAction"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "task_id",
+        "version",
+        "action"
+      ],
+      "type": "object"
+    },
+    "TurboPhase": {
+      "enum": [
+        "planning",
+        "running",
+        "choosing",
+        "integrating",
+        "paused",
+        "delivered",
+        "abandoned"
+      ],
+      "type": "string"
+    },
+    "TurboSelection": {
+      "enum": [
+        "best",
+        "first_verified",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "TurboStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input"
+      ],
+      "type": "object"
+    },
+    "TurboStatus": {
+      "enum": [
+        "queued",
+        "working",
+        "ready",
+        "testing",
+        "passed",
+        "failed",
+        "cancelled",
+        "selected"
+      ],
+      "type": "string"
+    },
+    "TurboSummary": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/TurboCandidate"
+          },
+          "type": "array"
+        },
+        "elapsed_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/TurboPhase"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selection": {
+          "$ref": "#/$defs/TurboSelection"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verification_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wait_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id",
+        "version",
+        "revision",
+        "phase",
+        "selection",
+        "candidates",
+        "message",
+        "started_ms",
+        "elapsed_ms",
+        "wait_ms",
+        "verification_ms",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "TurboViewParams": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "TurboViewResult": {
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turbo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurboSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "UnpricedModelInfo": {
       "description": "当前未获得定价的已配置模型及其自动推荐候选。",
       "properties": {
@@ -20272,6 +20570,33 @@
           "$ref": "#/$defs/SwarmViewResult"
         },
         "type": "SwarmView"
+      },
+      "turbo/control": {
+        "params": {
+          "$ref": "#/$defs/TurboControlParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "TurboControl"
+      },
+      "turbo/start": {
+        "params": {
+          "$ref": "#/$defs/TurboStartParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PromptResult"
+        },
+        "type": "TurboStart"
+      },
+      "turbo/view": {
+        "params": {
+          "$ref": "#/$defs/TurboViewParams"
+        },
+        "result": {
+          "$ref": "#/$defs/TurboViewResult"
+        },
+        "type": "TurboView"
       },
       "web/session_meta": {
         "params": {

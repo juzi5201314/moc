@@ -43,6 +43,7 @@ export function isManagedSubagent(agent?: Pick<AgentInfo, "preset"> | null): boo
     agent?.preset === "plan-reviewer" ||
     agent?.preset === "boost-worker" ||
     agent?.preset === "boost-improver" ||
+    agent?.preset === "turbo-helper" ||
     Boolean(agent?.preset?.startsWith("swarm-"))
   );
 }

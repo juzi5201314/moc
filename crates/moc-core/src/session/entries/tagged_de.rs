@@ -143,6 +143,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "plan",
     "plan_review",
     "boost",
+    "turbo",
     "plan_feedback",
     "child_tool",
     "ptc_state",
@@ -558,6 +559,16 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 parent_id,
                 at_ms,
                 change,
+            })
+        }
+        "turbo" => {
+            let summary = take_required(&mut map, "summary")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "summary"])?;
+            Ok(Entry::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
             })
         }
         "plan_feedback" => {

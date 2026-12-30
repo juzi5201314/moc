@@ -186,6 +186,9 @@ fn register_all(
     client::<SwarmStart>(generator, client_map);
     client::<BoostStart>(generator, client_map);
     client::<BoostAbandon>(generator, client_map);
+    client::<TurboStart>(generator, client_map);
+    client::<TurboView>(generator, client_map);
+    client::<TurboControl>(generator, client_map);
     client::<SwarmControl>(generator, client_map);
     client::<SwarmView>(generator, client_map);
     client::<SwarmMessages>(generator, client_map);

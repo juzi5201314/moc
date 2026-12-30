@@ -64,6 +64,8 @@ boost.usage = { zh = "<任务>", en = "<task>" }
 boost.param.task.desc = { zh = "每轮两名工作者分别计费，默认不限轮数。跨供应商时会传递任务、附件及交接报告。", en = "Two billable workers per round, unlimited by default. Tasks, attachments and reports may cross providers." }
 boost.param.task.placeholder = { zh = "描述要实现或调查的任务", en = "Describe what to implement or investigate" }
 boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
+turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
+turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
 ask.param.question.desc = { zh = "只读提问内容", en = "Read-only question" }
 ask.param.question.placeholder = { zh = "输入只读问题…", en = "Ask a read-only question..." }
 retry.desc = { zh = "基于当前上下文重新生成回复", en = "Regenerate from the current context" }
