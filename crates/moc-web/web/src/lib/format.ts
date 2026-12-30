@@ -38,17 +38,20 @@ export function formatTokens(count: number): string {
 const clockFormatters: Partial<Record<"zh" | "en", Intl.DateTimeFormat>> = {};
 
 export function clockTime(atMs: number): string {
-  if (!Number.isFinite(atMs)) return new Date(atMs).toLocaleTimeString();
-  const locale = currentLocale() === "zh" ? "zh" : "en";
+  const date = new Date(atMs);
+  if (Number.isNaN(date.getTime())) return date.toLocaleTimeString();
+  const locale = currentLocale();
   let formatter = clockFormatters[locale];
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+      timeZone: "UTC",
       hour: "2-digit",
       minute: "2-digit",
     });
     clockFormatters[locale] = formatter;
   }
-  return formatter.format(atMs);
+  // 由 Date 按当前系统时区和当时的夏令时取本地时分，缓存的格式化器只负责语言与钟制。
+  return formatter.format((date.getHours() * 60 + date.getMinutes()) * 60_000);
 }
 
 /** 字节数 → `512 B` / `1.25 KiB` / `3.40 MiB`（与 core `inspect::size` 同口径）。 */
