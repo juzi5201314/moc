@@ -2720,6 +2720,7 @@ export const zh = {
   "br.mode_human": "In control",
   "br.mode_waiting": "Action needed",
   "br.takeover": "Take over",
+  "br.keep_manual": "保持手动控制",
   "br.return_ai": "Return to AI",
   "br.resume_ai": "Resume AI",
   "br.close": "Close browser",

@@ -2843,6 +2843,7 @@ export const en: Record<MsgKey, string> = {
   "br.mode_human": "In control",
   "br.mode_waiting": "Action needed",
   "br.takeover": "Take over",
+  "br.keep_manual": "Keep manual control",
   "br.return_ai": "Return to AI",
   "br.resume_ai": "Resume AI",
   "br.close": "Close browser",
