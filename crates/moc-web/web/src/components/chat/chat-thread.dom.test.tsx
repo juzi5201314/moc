@@ -117,6 +117,42 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
   thread.unmount();
 });
 
+it.each([false, true])("计划批注只显示意见，点击行号查看引文（回放=%s）", (history) => {
+  mockThreadResize();
+  const writeText = vi.fn();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const original = "- **明确例外**：".repeat(100);
+  const prompt = [
+    "Review notes for plan plan_1 (v1: 权限继承) at local://plan_1.md. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan file for anchors, update with plan(edits) or plan(markdown), then call exit_plan.",
+    `### 1. Lines 17-17\nOriginal:\n> ${original}\nNote:\n保留这句提示。`,
+    "### 2. Lines 20-21\nOriginal:\n> 甲\n> 乙\nNote:\n```suggestion\n改为丙\n```",
+    "### Overall\n其余不变。\n",
+  ].join("\n\n");
+  const view = createView(info);
+  if (history) {
+    view.blocks = entriesToBlocks([
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: prompt }] } },
+    ]);
+  }
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  if (!history) useTranscript.getState().localUser(info.id, prompt, [], []);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const bubble = thread.container.querySelector("[data-turn-rail-bubble]");
+  expect(bubble?.textContent).not.toMatch(/Review notes|local:\/\/|Original:|明确例外|```|Expand/);
+  expect(thread.getByText("保留这句提示。")).toBeTruthy();
+  expect(thread.getByText("改为丙")).toBeTruthy();
+  expect(thread.getByText("其余不变。")).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "L17", expanded: false }));
+  expect(thread.getByText(original)).toBeTruthy();
+  expect(thread.getByRole("button", { name: "L20–21", expanded: false })).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith(
+    "L17\n保留这句提示。\n\nL20–21\n```suggestion\n改为丙\n```\n\n其余不变。",
+  );
+  expect(useTranscript.getState().bySession[info.id].blocks[0]).toMatchObject({ text: prompt });
+  thread.unmount();
+});
+
 it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
   mockThreadResize();
   const plan = {

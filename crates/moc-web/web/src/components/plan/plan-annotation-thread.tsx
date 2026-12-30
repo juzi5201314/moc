@@ -154,7 +154,6 @@ export function InlineAnnotationCard({
   onJump?: () => void;
 }) {
   const t = useT();
-  const parsed = splitSuggestion(annotation.body);
   return (
     <div
       data-plan-inline-slot="card"
@@ -206,14 +205,22 @@ export function InlineAnnotationCard({
         )}
       </div>
 
+      <AnnotationBody body={annotation.body} className="mt-1 text-ui leading-relaxed" />
+    </div>
+  );
+}
+
+export function AnnotationBody({ body, className }: { body: string; className?: string }) {
+  const t = useT();
+  const parsed = splitSuggestion(body);
+  return (
+    <div className={cn("[overflow-wrap:anywhere] text-foreground", className)}>
       {(parsed?.note || !parsed) && (
-        <p className="mt-1 whitespace-pre-wrap break-words text-ui leading-relaxed text-foreground">
-          {parsed ? parsed.note : annotation.body}
-        </p>
+        <p className="whitespace-pre-wrap">{parsed ? parsed.note : body}</p>
       )}
 
       {parsed && (
-        <div className="mt-2 overflow-hidden rounded-lg bg-diff-insert">
+        <div className="mt-2 overflow-hidden rounded-lg bg-diff-insert first:mt-0">
           <div className="px-2.5 pt-1.5 text-2xs font-medium text-diff-add-fg">
             {t("pr.suggestion_label")}
           </div>

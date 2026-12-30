@@ -10,6 +10,7 @@ import {
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
+import { parsePlanFeedback, planFeedbackTitle } from "@/lib/plan-feedback";
 import type { PlanInfo } from "@/protocol/types";
 
 describe("sourceLines", () => {
@@ -17,6 +18,20 @@ describe("sourceLines", () => {
     expect(sourceLines("# 计划\n\n1. 先看代码\n")).toEqual(["# 计划", "", "1. 先看代码"]);
     expect(sourceLines("")).toEqual([]);
   });
+});
+
+it("区分计划总评、替换建议内的标题和普通消息", () => {
+  const header =
+    "Review notes for plan plan_2 (v2: 计划 (草案)) at local://plan_2.md. Revise, then call exit_plan.\n\n";
+  expect(planFeedbackTitle(`${header.slice(0, -25)}…`)).toBe("Plan v2 · 计划 (草案)");
+  expect(parsePlanFeedback(`${header}### Overall\n只改标题。\n`)?.text).toBe("只改标题。");
+  const body = "```suggestion\n开头\n\n### Overall\n结尾\n```";
+  const message = `${header}### 1. Lines 1-2\nOriginal:\n> 行一\n> 行二\nNote:\n${body}\n`;
+  expect(parsePlanFeedback(message)?.notes).toEqual([
+    { id: "1", range: "L1–2", quote: "行一\n行二", body },
+  ]);
+  expect(parsePlanFeedback(`${header}用户手写的内容`)).toBeNull();
+  expect(parsePlanFeedback("### Overall\n只改标题。\n")).toBeNull();
 });
 
 describe("suggestion 围栏", () => {

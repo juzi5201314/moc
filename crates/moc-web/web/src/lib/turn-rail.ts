@@ -1,6 +1,7 @@
 // 侧边轮次刻度轨（Turn Rail）的数据投影与文本摘要工具。
 // 与后端 `crates/moc-core/src/session/history/work.rs` 共用同一摘要口径，确保历史窗口条目与实时轮次观感一致。
 
+import { planFeedbackTitle } from "@/lib/plan-feedback";
 import type { Turn } from "@/lib/turn";
 import type { HistoryTurnOutline } from "@/protocol/types";
 
@@ -144,7 +145,11 @@ export function compactPreview(raw: string, maxChars: number, stripMd: boolean):
 export function summarizeLiveUserTurn(turn: Turn): LiveTurnRailItem | null {
   const user = turn.user;
   if (!user) return null;
-  let prompt = compactPreview(user.text, OUTLINE_PROMPT_CHARS, false);
+  let prompt = compactPreview(
+    planFeedbackTitle(user.text) ?? user.text,
+    OUTLINE_PROMPT_CHARS,
+    false,
+  );
   if (!prompt) {
     const firstAttachment = user.attachments?.[0];
     if (firstAttachment) {
@@ -207,7 +212,7 @@ export function mergeTurnRailItems(
       turnOffset: entry.turn_offset,
       entryId: entry.entry_id,
       atMs: entry.at_ms,
-      prompt: entry.prompt,
+      prompt: planFeedbackTitle(entry.prompt) ?? entry.prompt,
       reply: entry.reply ?? "",
     });
   }
