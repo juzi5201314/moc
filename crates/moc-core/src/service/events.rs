@@ -1092,6 +1092,7 @@ fn affects_status_summary(session_id: &str, update: &SessionUpdate) -> bool {
         SessionUpdate::OperationStarted { .. }
         | SessionUpdate::OperationFinished { .. }
         | SessionUpdate::GenerationStarted { .. }
+        | SessionUpdate::GenerationDiscarded { .. }
         | SessionUpdate::GenerationRetry { .. }
         | SessionUpdate::ProviderWaiting { .. }
         | SessionUpdate::AssistantDelta { .. }
@@ -1335,14 +1336,7 @@ fn apply_update_to_projection(
                 }
             }
         }
-        SessionUpdate::GenerationRetry {
-            message,
-            retry_in_ms,
-            attempt,
-            max_attempts,
-            reason,
-            ..
-        } => {
+        SessionUpdate::GenerationDiscarded { .. } | SessionUpdate::GenerationRetry { .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.pending_text.clear();
                 op.pending_reasoning.clear();
@@ -1350,14 +1344,27 @@ fn apply_update_to_projection(
                 op.reasoning_started_at_ms = None;
                 op.active_tools.retain(|tool| tool.preview_id.is_none());
                 op.provider_wait = None;
-                op.retry_notice = Some(LiveRetryNotice {
-                    message: message.clone(),
-                    retry_in_ms: *retry_in_ms,
-                    attempt: *attempt,
-                    max_attempts: *max_attempts,
-                    reason: reason.clone(),
-                    at_ms: now_ms(),
-                });
+                if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
+                    op.guard_notice = None;
+                }
+                op.retry_notice = match update {
+                    SessionUpdate::GenerationRetry {
+                        message,
+                        retry_in_ms,
+                        attempt,
+                        max_attempts,
+                        reason,
+                        ..
+                    } => Some(LiveRetryNotice {
+                        message: message.clone(),
+                        retry_in_ms: *retry_in_ms,
+                        attempt: *attempt,
+                        max_attempts: *max_attempts,
+                        reason: reason.clone(),
+                        at_ms: now_ms(),
+                    }),
+                    _ => None,
+                };
             }
         }
         SessionUpdate::McpConnecting { servers, .. } => {
@@ -2040,6 +2047,14 @@ mod tests {
                 .pending_blocks
                 .is_empty()
         );
+        emit(text("r:text:2", "静默重连前的片段"));
+        emit(SessionUpdate::GenerationDiscarded { prompt_id: "p".into() });
+        let state = hub.state.lock();
+        let op = state.active_operation.as_ref().unwrap();
+        assert!(op.retry_notice.is_none());
+        assert!(op.pending_blocks.is_empty());
+        assert!(op.pending_text.is_empty());
+        assert_eq!(op.active_tools[0].sequence, tool);
     }
 
     #[test]

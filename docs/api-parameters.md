@@ -106,6 +106,14 @@ cache = "off"
 在设置的 **Providers → 供应商 → Models → 具体模型 → General → WebSocket** 开启（仅对 `openai_responses` 对话模型显示，默认关闭），或在配置中写入：
 
 ```toml
+[providers.example]
+api = "openai_responses"
+base_url = "https://example.invalid/v1"
+# 以下是默认值，按需覆盖。
+websocket_connect_timeout_ms = 15000
+stream_idle_timeout_ms = 300000
+stream_max_retries = 5
+
 [providers.example.models."gpt-5"]
 websocket = true
 ```
@@ -113,8 +121,11 @@ websocket = true
 保存后从下一次流式请求（含当前提示的工具续跑）起生效；已开始的回复不中断，非流式请求仍走 HTTP。
 
 - `base_url` 仍填 `https://` 或 `http://`（不需要自动补 `/v1` 时末尾加 `#`），moc 对原 `/responses` 地址发起 HTTP/1.1 Upgrade，复用供应商与模型的鉴权、请求头和代理设置。该开关不负责登录或刷新订阅凭据。
-- 同一会话复用连接：仅当请求参数与历史前缀与上一次完整回复一致时，才用 `previous_response_id` 增量发送；压缩、改写历史、取消或断线后自动发送完整上下文。
-- **兼容性与副作用**：`response.create` 固定发送 `store: false` 且按 Codex 格式**不发送 `max_output_tokens`**；若上游不支持并在握手返回 HTTP 426，本次提示自动改用 SSE；反复断线且重试预算 ≥ 3 次时，最后一次尝试留给 SSE。
+- 首次建连用 `generate: false` 预热已有历史，不生成回复。参数和上下文前缀匹配时，用 `previous_response_id` 只发送新输入。取消、断流或改写历史后发送完整上下文。WS 和降级后的 HTTP 流都使用 `store: false`，不发送 `max_output_tokens`。
+- 握手和预热默认限时 15 秒。连接协商 `permessage-deflate` 压缩，大请求按 1 MiB 分帧，上传和空闲时都能回复 Ping。默认 300 秒限制一次发送和相邻响应事件的间隔，不是空闲连接的保留时长。
+- `stream_max_retries` 是每种传输的重试次数，不含首发，最多 100 次；显式设置模型的 `retry.max_attempts` 时用该值减一。默认从 200 毫秒起加倍退避，随机浮动 10%。
+- 上游指定 `Retry-After`（秒数或 HTTP 日期）时，从收到指令时起计时。HTTP 429、`server_is_overloaded` 和 `policy_capacity_unavailable` 未给出等待期限时不自动重试。发布版首次快速重连不显示警告；HTTP 429 或 `server_is_overloaded` 要求等待至少 10 秒时会提示。
+- WS 重试耗尽后切换 HTTP/SSE，重新计算流重试次数。上游声明的消息大小上限不足，或上传开始后、收到任何文本帧前被关闭（1009），直接切换。至少 5 分钟且上游要求的等待期结束后，在下一次请求开始时再试 WS。握手返回 HTTP 426 时，同一会话对该上游不再尝试升级。
 
 ## 参数合并、内置默认与注意事项
 

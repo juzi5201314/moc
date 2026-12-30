@@ -1335,6 +1335,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::ToolBatchStarted { .. } => "tool_batch_started",
         SessionUpdate::PromptStarted { .. } => "prompt_started",
         SessionUpdate::GenerationStarted { .. } => "generation_started",
+        SessionUpdate::GenerationDiscarded { .. } => "generation_discarded",
         SessionUpdate::McpConnecting { .. } => "mcp_connecting",
         SessionUpdate::ProviderWaiting { .. } => "provider_waiting",
         SessionUpdate::GenerationRetry { .. } => "generation_retry",

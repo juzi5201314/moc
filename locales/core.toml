@@ -1823,6 +1823,8 @@ plugin_prefix = { zh = "插件 `%{plugin}`：", en = "Plugin `%{plugin}`: " }
 # 会话工作区运行态通知：单行精简格式，且保留 `%{secs}s 后重试` / `%{secs}s (` 锚点兼容 TUI 倒计时解析
 retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}），已丢弃未完成输出 · %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}), partial output discarded · %{message}" }
 request_retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}）· %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}) · %{message}" }
+responses_reconnect = { zh = "正在重连… %{retry}/%{max} · %{reason}", en = "Reconnecting... %{retry}/%{max} · %{reason}" }
+responses_fallback = { zh = "WebSocket 已切换到 HTTP 流 · %{reason}", en = "Falling back from WebSockets to HTTP transport. %{reason}" }
 empty_response = { zh = "上游返回了空响应（无输出内容，结束原因：%{reason}）", en = "Upstream returned an empty response (no output content, finish reason: %{reason})" }
 empty_response_detail = { zh = "上游说明：%{detail}", en = "Upstream detail: %{detail}" }
 empty_response_stats = { zh = "模型 %{model}：输入 %{input}，输出 %{output} tokens%{reasoning}%{images}", en = "Model %{model}: %{input} in, %{output} out tokens%{reasoning}%{images}" }

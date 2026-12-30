@@ -1438,7 +1438,9 @@ async fn request_model_title(
     ] {
         llm.extra_body.remove(key);
     }
-    llm.retry.max_attempts = 1;
+    let turn = moc_llm::ResponsesTurn::default();
+    let mut budget = moc_llm::retry::RetryBudget::default();
+    budget.configure_stream(&llm, &turn);
     llm.timeout_secs = Some(llm.timeout_secs.map_or(30.0, |secs| secs.min(30.0)));
 
     let mut retry_attempt = 0u32;
@@ -1470,15 +1472,19 @@ async fn request_model_title(
             "开始请求模型标题"
         );
         // 每次建流仅发一次请求，避免内外重试叠加，并允许标题任务排除超时重试。
-        let result = async {
-            let mut stream = inner.client.stream(&llm, &request).await?;
-            while let Some(event) = stream.next_event().await {
-                event?;
-            }
-            let response = stream.finish().await?;
-            validate_model_title(&response)
+        let response = async {
+            let prepared = inner.client.prepare_stream(&llm, &request).await?;
+            budget.begin_attempt();
+            inner
+                .client
+                .stream_once_in_turn(&llm, &request, &prepared, &turn)
+                .await?
+                .finish()
+                .await
         }
         .await;
+        let stream_failed = response.is_err();
+        let result = response.and_then(|response| validate_model_title(&response));
         match &result {
             Ok(_) => permit.report_success(),
             Err(error) => permit.report_llm_error(error, &model.llm.retry),
@@ -1534,11 +1540,16 @@ async fn request_model_title(
         }
 
         retry_attempt += 1;
-        let delay = match title_retry_delay(&model.llm.retry, retry_attempt, &error) {
-            Ok(delay) => delay,
-            Err(reason) => {
-                tracing::warn!(attempt = retry_attempt, reason, %error, "停止标题生成重试");
-                return Err(error.into());
+        // 只有传输失败才使用 WS 重连与降级；无效标题仍按原有的生成次数限制重试。
+        let delay = if llm.uses_websocket() && stream_failed && !title_timeout(&error) {
+            budget.next_delay(&llm.retry, error.clone())?
+        } else {
+            match title_retry_delay(&llm.retry, retry_attempt, &error) {
+                Ok(delay) => delay,
+                Err(reason) => {
+                    tracing::warn!(attempt = retry_attempt, reason, %error, "停止标题生成重试");
+                    return Err(error.into());
+                }
             }
         };
         tracing::warn!(
@@ -1569,17 +1580,20 @@ fn next_image_shrink(current: ImageSpec, protocol: Protocol) -> Option<ImageSpec
     None
 }
 
+fn title_timeout(error: &moc_llm::LlmError) -> bool {
+    matches!(error, moc_llm::LlmError::Transport(error) if error.kind() == moc_llm::TransportKind::Timeout)
+        || error
+            .api_error()
+            .is_some_and(|api| api.kind == moc_llm::ApiErrorKind::Timeout)
+}
+
 /// 复用主循环的错误分类、次数与退避，标题任务额外排除超时。
 fn title_retry_delay(
     policy: &moc_llm::RetryPolicy,
     attempt: u32,
     error: &moc_llm::LlmError,
 ) -> Result<Duration, &'static str> {
-    if matches!(error, moc_llm::LlmError::Transport(error) if error.kind() == moc_llm::TransportKind::Timeout)
-        || error
-            .api_error()
-            .is_some_and(|api| api.kind == moc_llm::ApiErrorKind::Timeout)
-    {
+    if title_timeout(error) {
         return Err("超时不重试");
     }
     if !error.is_retryable() {

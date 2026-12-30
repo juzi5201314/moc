@@ -644,6 +644,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.finish_retry_wait();
             app.start_generation();
         }
+        SessionUpdate::GenerationDiscarded { .. } => {
+            app.provider_wait = None;
+            app.clear_transient_notice();
+            app.finish_retry_wait();
+            app.discard_generation();
+        }
         SessionUpdate::GenerationRetry {
             message,
             retry_in_ms,

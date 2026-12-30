@@ -2524,16 +2524,13 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.previewBatchId = undefined;
       break;
     }
+    case "generation_discarded":
     case "generation_retry": {
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       const live = ensureLive(view, update.prompt_id, now);
       live.providerWait = undefined;
-      live.retryWait = {
-        attempt: update.attempt ?? undefined,
-        maxAttempts: update.max_attempts ?? undefined,
-      };
       live.previewBatchId = undefined;
       if (!live.generationCommitted) {
         const ids = new Set(live.generationBlockIds);
@@ -2552,6 +2549,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         live.usage = undefined;
         live.generationBlockIds = [];
       }
+      if (update.type === "generation_discarded") {
+        live.retryWait = undefined;
+        clearRetryNotice(view, update.prompt_id);
+        break;
+      }
+      live.retryWait = {
+        attempt: update.attempt ?? undefined,
+        maxAttempts: update.max_attempts ?? undefined,
+      };
       const notice = view.hasRetryNotice
         ? view.blocks.find(
             (block) => block.kind === "status" && block.retryWait?.promptId === update.prompt_id,

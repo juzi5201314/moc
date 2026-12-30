@@ -549,6 +549,24 @@ describe("entriesToBlocks", () => {
 });
 
 describe("applyUpdate", () => {
+  it("静默重连撤销未提交的正文和思考，不显示重试状态或丢弃历史", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    const history = [...view.blocks];
+    for (const type of ["reasoning", "text"] as const) {
+      applyUpdate(view, {
+        type: "assistant_delta",
+        prompt_id: "p",
+        delta: { type, delta: "片段" },
+      });
+    }
+    expect(view.blocks.length).toBeGreaterThan(history.length);
+    applyUpdate(view, { type: "generation_discarded", prompt_id: "p" });
+    expect(view.blocks).toEqual(history);
+    expect(view.live?.retryWait).toBeUndefined();
+    expect(view.live?.generationBlockIds).toEqual([]);
+  });
   it("内部等待不建块；并行操作不会替主响应提交草稿，重试时保留真实操作", () => {
     const view = createView(INFO);
     const start = { type: "fusion_wait", prompt_id: "p", agent_id: "child" } as const;

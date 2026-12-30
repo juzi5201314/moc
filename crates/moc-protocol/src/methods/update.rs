@@ -295,6 +295,10 @@ pub enum SessionUpdate {
     GenerationStarted {
         prompt_id: String,
     },
+    /// 只撤销未提交的生成预览，不显示重试通知。
+    GenerationDiscarded {
+        prompt_id: String,
+    },
     /// 丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。
     ///
     /// `message` 是面向人的精简说明（供不解析结构化字段的前端直接展示）；`retry_in_ms`、
@@ -736,6 +740,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "mcp_connecting" => McpConnecting { prompt_id: req, servers: req },
         "provider_waiting" => ProviderWaiting { prompt_id: req, wait: opt },
         "generation_started" => GenerationStarted { prompt_id: req },
+        "generation_discarded" => GenerationDiscarded { prompt_id: req },
         "generation_retry" => GenerationRetry {
             prompt_id: req,
             message: req,
@@ -1434,6 +1439,12 @@ mod tests {
                         "at_ms": 1_700_000_000_000u64
                     }
                 }),
+            ),
+            (
+                SessionUpdate::GenerationDiscarded {
+                    prompt_id: "prompt_1".into(),
+                },
+                json!({"type": "generation_discarded", "prompt_id": "prompt_1"}),
             ),
             (
                 SessionUpdate::GenerationRetry {

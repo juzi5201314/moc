@@ -85,6 +85,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   fusion_wait: true,
   fusion_pending_changed: true,
   generation_started: true,
+  generation_discarded: true,
   generation_retry: true,
   bash_started: true,
   tool_preview: true,

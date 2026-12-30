@@ -1197,18 +1197,85 @@ async fn responses_websocket_switch_applies_to_tool_continuation_without_restart
     .await
     .unwrap();
     assert_eq!(result.message.text(), "完成");
+    assert_eq!(
+        h.prompt(&id, "仍启用 WebSocket").await.message.text(),
+        "完成"
+    );
     toggle(false).await;
     assert_eq!(h.prompt(&id, "继续").await.message.text(), "完成");
     let requests = upstream.received_requests().await.unwrap();
-    // 默认 SSE → 同一提示的工具续跑升级 → 426 后仅回退一次 → 关闭后不再尝试升级。
+    // 默认 SSE → 工具续跑升级 → 426 后整场会话走 HTTP，关闭开关也不再升级。
     assert_eq!(
         requests
             .iter()
             .map(|r| r.method.as_str())
             .collect::<Vec<_>>(),
-        ["POST", "GET", "POST", "POST"]
+        ["POST", "GET", "POST", "POST", "POST"]
     );
+    for request in &requests[2..4] {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["store"], false);
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("previous_response_id").is_none());
+    }
+    let regular: Value = serde_json::from_slice(&requests[4].body).unwrap();
+    assert_eq!(regular["max_output_tokens"], 4096);
     assert_finished(&h.updates.lock(), &result);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn responses_websocket_exhaustion_resets_http_retries_and_keeps_next_prompt_on_http() {
+    let upstream = MockServer::builder().start().await;
+    let busy = ResponseTemplate::new(503)
+        .insert_header("retry-after", "0")
+        .set_body_json(json!({"error":{"message":"busy"}}));
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(busy.clone())
+        .mount(&upstream)
+        .await;
+    let posts = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            if posts.fetch_add(1, Ordering::Relaxed) == 0 {
+                busy.clone()
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_raw(responses_stream("完成"), "text/event-stream")
+            }
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_responses",
+        "[defaults.models.gpt-test]\nwebsocket=true\nretry.max_attempts=2",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    for text in ["开始", "继续"] {
+        assert_eq!(h.prompt(&id, text).await.message.text(), "完成");
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    // 启动预热不扣正式预算；WS 和 HTTP 分别有一次重试。
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["GET", "GET", "GET", "POST", "POST", "POST"]
+    );
+    {
+        let updates = h.updates.lock();
+        let fallbacks = updates.iter().filter(|event| {
+            matches!(event, SessionUpdate::GuardNotice { transient: false, terminal: false, message, .. }
+                if message.contains("WebSocket") && message.contains("HTTP"))
+        });
+        assert_eq!(fallbacks.count(), 1);
+        assert!(!updates.iter().any(|event| matches!(event, SessionUpdate::GenerationRetry { .. })));
+    }
     h.close().await;
 }
 

@@ -19,7 +19,7 @@ use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
 use super::turn_inputs;
-use super::warnings::{discard_preview, emit_fatal, emit_request_retry};
+use super::warnings::{discard_preview, emit_fatal, wait_for_retry};
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
@@ -707,7 +707,7 @@ pub(super) fn run_prompt_locked<'a>(
                         let action = recovery.decide(
                             phase,
                             error,
-                            &attempts,
+                            &mut attempts,
                             &model.llm.retry,
                             thinking_redirects,
                             cancel.is_cancelled(),
@@ -763,23 +763,14 @@ pub(super) fn run_prompt_locked<'a>(
                                 }
                                 return Err(PromptError::model(error, phase, sent));
                             }
-                            Action::Backoff { delay, reason } => {
-                                emit_request_retry(
-                                    op,
-                                    &prompt_id,
-                                    attempts.retry.attempts() + 1,
-                                    model.llm.retry.max_attempts,
-                                    delay,
-                                    reason,
-                                    streaming,
-                                );
+                            Action::Backoff { wait, reason } => {
                                 tokio::select! {
                                     biased;
                                     _ = cancel.cancelled() => {
                                         final_reason = guard.reason();
                                         break 'turns;
                                     }
-                                    _ = tokio::time::sleep(delay) => {}
+                                    _ = wait_for_retry(op, &prompt_id, wait, reason, streaming) => {}
                                 }
                                 if !streaming {
                                     // 建流前的原样重试复用压图和编码结果。

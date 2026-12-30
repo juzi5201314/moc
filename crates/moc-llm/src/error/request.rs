@@ -87,6 +87,17 @@ impl RequestStage {
         error
     }
 
+    pub(crate) async fn responses_http_error(
+        self,
+        cfg: &LlmConfig,
+        response: Response,
+    ) -> ApiError {
+        let advice = crate::retry::RetryAfter::from_headers(response.headers());
+        let mut error = self.http_error(cfg, response).await;
+        error.set_responses_advice(advice);
+        error
+    }
+
     /// 保留原始状态、错误体和重试元数据；仅详情显示最终响应地址。
     pub async fn http_error(self, cfg: &LlmConfig, response: Response) -> ApiError {
         let status = response.status().as_u16();
