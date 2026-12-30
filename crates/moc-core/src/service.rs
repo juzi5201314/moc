@@ -188,7 +188,7 @@ pub(crate) struct CoreInner {
     pub pricing: Arc<crate::pricing::PricingService>,
     /// 后台在线模型价格定时同步循环是否已启动。
     pub pricing_sync_started: AtomicBool,
-    /// 上次后台自动执行零风险工作树 GC 的 UNIX 毫秒时间戳。
+    /// 上次后台检查工作树回收条件的时间（Unix 毫秒）。
     pub last_worktree_gc_ms: AtomicU64,
     pub worktree_report: parking_lot::Mutex<(u64, u32, u64)>,
     pub worktree_departures: parking_lot::Mutex<std::collections::HashSet<String>>,

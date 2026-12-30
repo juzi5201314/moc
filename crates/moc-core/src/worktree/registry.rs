@@ -82,7 +82,7 @@ pub(crate) struct Registration {
     pub start_oid: String,
     /// 只缓存同仓库、同目标分支、精确 HEAD 的合并证据；分支有新提交即失效。
     pub merged_pr_head: Option<String>,
-    /// 新会话首条消息之前不落盘，也必须能从另一个进程发现持有者。
+    /// 首条消息发出前尚无会话日志，其他进程靠此锁判断工作树是否被占用。
     pub creator_lock: Option<PathBuf>,
     #[serde(default)]
     pub keep: bool,

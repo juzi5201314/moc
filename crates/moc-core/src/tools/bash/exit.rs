@@ -6,7 +6,7 @@ pub(crate) struct ProcessExit {
     status: Status,
     pub timed_out: bool,
     pub killed: bool,
-    pub(crate) denial: Option<&'static str>,
+    pub(crate) denial: Option<crate::sandbox::Denial>,
     /// scope 创建失败，载荷没有执行。
     limits_failed: bool,
     memory_limited: bool,
@@ -37,14 +37,19 @@ impl ProcessExit {
     }
 
     fn new(status: Status, timed_out: bool, tail: &str, memory_limited: bool) -> Self {
-        Self {
+        let mut exit = Self {
             status,
             timed_out,
             killed: false,
-            denial: crate::sandbox::denial_marker(tail),
+            denial: None,
             limits_failed: crate::limits::failure_in(tail),
             memory_limited,
+        };
+        // 成功、超时、信号和资源上限都不能用日志里先前的警告推断拒绝。
+        if !timed_out && !exit.limits_failed && exit.code().is_some_and(|c| c != 0 && c != 137) {
+            exit.denial = crate::sandbox::Denial::classify(tail);
         }
+        exit
     }
 
     /// 协议约定：信号终止没有退出码，不把 PTY 的占位码 1 当成真实退出码。
@@ -70,6 +75,30 @@ impl ProcessExit {
         }
     }
 
+    pub(crate) fn append_sandbox(
+        &self,
+        output: &mut String,
+        permission: moc_protocol::SessionPermission,
+        on_denied: crate::config::OnDenied,
+        allow_full: bool,
+        read_only: bool,
+    ) -> Option<crate::sandbox::Denial> {
+        let denial = self.denial?;
+        if self.killed || permission.is_unsandboxed() {
+            return None;
+        }
+        let hint = if read_only
+            && matches!(
+                denial,
+                crate::sandbox::Denial::Path | crate::sandbox::Denial::Unknown
+            ) {
+            "Possible access denial. Use TMPDIR or permitted caches. If another write is required, report the command, path and reason to the parent agent. Do not escalate."
+        } else {
+            denial.hint(permission, on_denied, allow_full)
+        };
+        let _ = write!(output, "\n\n[sandbox · {}: {hint}]", permission.as_str());
+        Some(denial)
+    }
     pub(crate) fn append_diagnostics(&self, output: &mut String) {
         if !self.timed_out
             && !self.killed
@@ -270,6 +299,41 @@ fn lookup_known_signal_description(text: &str) -> Option<&'static str> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denial_hints_respect_policy_and_do_not_echo_output() {
+        use crate::config::OnDenied::{Ask, Deny};
+        use moc_protocol::SessionPermission::{Full, Workspace};
+        let hints = |tail: &str, mode, denied, allow, read_only| {
+            let exit = ProcessExit::pty(
+                portable_pty::ExitStatus::with_exit_code(1),
+                false,
+                tail,
+                false,
+            );
+            let mut text = String::new();
+            exit.append_sandbox(&mut text, mode, denied, allow, read_only);
+            text
+        };
+        let path = "open /sensitive-file: permission denied";
+        let text = hints(path, Workspace, Ask, true, true);
+        assert!(text.contains("parent agent") && !text.contains("additional_directory"));
+        let text = hints(path, Workspace, Ask, false, false);
+        assert!(text.contains("additional_directory") && !text.contains("sensitive-file"));
+        assert!(!hints(path, Workspace, Deny, false, false).contains("additional_directory"));
+        assert!(hints(path, Full, Ask, true, false).is_empty());
+        for tail in [
+            "sandbox_apply: Operation not permitted",
+            "network is unreachable",
+        ] {
+            let text = hints(tail, Workspace, Ask, true, false);
+            assert!(
+                !text.is_empty()
+                    && !text.contains("sandbox_permissions")
+                    && !text.contains("additional_directory")
+            );
+        }
+    }
     use std::os::unix::process::ExitStatusExt;
 
     #[test]

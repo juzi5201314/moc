@@ -196,7 +196,7 @@ impl SessionTable {
         self.append_reserved(session_id, payload, None, Some(turn))
             .await
     }
-    async fn append_reserved(
+    pub(crate) async fn append_reserved(
         &self,
         session_id: &str,
         payload: EntryPayload,
@@ -632,7 +632,11 @@ impl SessionTable {
                 ));
             }
             let snapshot = record.state.lock().await.clone();
-            let (entries, output) = prepare(snapshot).await?;
+            let (mut entries, output) = prepare(snapshot).await?;
+            if gate.is_some() {
+                // 回退、重做或重新提问可以保留接力记录，但不能沿用被截断任务的控制权。
+                super::entries::detach_unfinished_boost(&mut entries);
+            }
             let replay_entries = entries.clone();
             let mut state =
                 moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))

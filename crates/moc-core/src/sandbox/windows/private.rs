@@ -115,6 +115,14 @@ fn with_acl<T>(
     })
 }
 
+pub(in crate::sandbox) fn create_dir(path: &Path) -> io::Result<()> {
+    create(true, |security| {
+        if unsafe { CreateDirectoryW(wide(path.as_os_str()).as_ptr(), security) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
 #[derive(Debug)]
 pub(in crate::sandbox) struct PrivateDir(PathBuf);
 
@@ -129,12 +137,8 @@ impl PrivateDir {
             return Err(io::Error::other("no private local directory"));
         }
         let path = base.join(format!("moc-session-{}", uuid::Uuid::new_v4()));
-        create(true, |security| {
-            if unsafe { CreateDirectoryW(wide(path.as_os_str()).as_ptr(), security) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(path))
-        })
+        create_dir(&path)?;
+        Ok(Self(path))
     }
     pub(in crate::sandbox) fn path(&self) -> &Path {
         &self.0

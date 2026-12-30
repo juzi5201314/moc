@@ -438,7 +438,10 @@ impl Process {
 
 /// portable_pty 的 spawn_command 会关闭非标准 FD。只在需要交接 FD 时直接打开同一对 PTY 的从端。
 #[cfg(target_os = "linux")]
-fn attach_pty(command: &mut std::process::Command, master: Option<i32>) -> std::io::Result<()> {
+pub(crate) fn attach_pty(
+    command: &mut std::process::Command,
+    master: Option<i32>,
+) -> std::io::Result<()> {
     use std::os::fd::FromRawFd;
     let master = master.ok_or_else(|| std::io::Error::other("missing PTY fd"))?;
     // TIOCGPTPEER 返回新描述符，避免通过不稳定的 /dev/pts 路径重新查找。
@@ -824,6 +827,7 @@ mod unix_tests {
             asynchronous: false,
             sandbox_permissions: None,
             additional_directory: None,
+            additional_directories: None,
             justification: None,
             force_bash: false,
         }
@@ -850,6 +854,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: mode,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home,
@@ -874,6 +879,80 @@ mod unix_tests {
         )
     }
 
+    #[tokio::test]
+    async fn read_only_agent_shell_uses_private_scratch_when_sharing_is_off() {
+        use moc_protocol::SessionPermission::{Landlock, Workspace, WorkspaceOnly};
+        let support = crate::sandbox::detect();
+        for mode in [Workspace, WorkspaceOnly, Landlock] {
+            if !support.supports(mode) {
+                eprintln!("跳过不可用后端 {mode:?}");
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("project");
+            fs::create_dir(&work).unwrap();
+            fs::write(work.join("file"), "original").unwrap();
+            fs::write(root.path().join("external"), "external").unwrap();
+            std::os::unix::fs::symlink("../external", work.join("link")).unwrap();
+            let mut p = policy_with(mode, &work, true);
+            if support.profile(mode, true) != Default::default() {
+                p.landlock_abi = support.landlock_abi;
+            }
+            p.extra_write.push(root.path().canonicalize().unwrap());
+            p.restrict_writes(None);
+            let script = r#"test "$(cat file)" = original || exit 11
+                printf ok > "$TMPDIR/check" && test "$(cat "$TMPDIR/check")" = ok || exit 12
+                ( : > created ) && exit 13
+                ( : > file ) && exit 14
+                sh -c 'echo leak > link' && exit 15
+                mv file renamed && exit 16
+                rm file && exit 17
+                exit 0"#;
+            for pty in [false, true] {
+                if pty && !support.pty_modes.contains(&(mode, p.network)) {
+                    continue;
+                }
+                let mut args = bash_args(script);
+                args.pty = Some(pty);
+                let log = test_log(root.path().join(format!("{pty}.log"))).await;
+                let process = Process::spawn(
+                    args,
+                    test_shell(),
+                    work.clone(),
+                    Some(Duration::from_secs(5)),
+                    log,
+                    p.clone(),
+                    None,
+                )
+                .await
+                .unwrap();
+                let status = process.completion.await.unwrap();
+                assert_eq!(status.code(), Some(0), "{mode:?} pty={pty}");
+                assert_eq!(fs::read_to_string(work.join("file")).unwrap(), "original");
+                assert_eq!(
+                    fs::read_to_string(root.path().join("external")).unwrap(),
+                    "external"
+                );
+                assert!(!work.join("created").exists());
+            }
+            p.read_only = false;
+            p.overlay_home = false;
+            let log = test_log(root.path().join("control.log")).await;
+            let process = Process::spawn(
+                bash_args("echo ok > created"),
+                test_shell(),
+                work.clone(),
+                Some(Duration::from_secs(5)),
+                log,
+                p,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(process.completion.await.unwrap().code(), Some(0));
+            assert!(work.join("created").is_file());
+        }
+    }
     #[tokio::test]
     async fn workspace_shell_writes_workspace_but_not_external_paths() {
         if !crate::sandbox::detect().supports(moc_protocol::SessionPermission::Workspace) {
@@ -935,6 +1014,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -987,6 +1067,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -1036,6 +1117,7 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,

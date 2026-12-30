@@ -1,7 +1,3 @@
-// Worktrees 设置分区：完整覆盖 [worktree] 全部配置项（支持 Global / Project 双作用域），
-// 按「存储与命名 / 编译与依赖缓存 / 文件链接与环境变量 / 生命周期与自动回收 / 高级 setup」分组展示，
-// 并实时探测当前文件系统是否支持 CoW Reflink、提供一键直达 Worktree 管理弹窗入口。
-
 import { GitForkIcon, HardDriveIcon, SparklesIcon } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -88,7 +84,6 @@ export function WorktreeSection({
 
   return (
     <div className="space-y-6">
-      {/* 环境状态摘要与管理器快捷入口 */}
       {!onlyMatched && (
         <Card className="divide-y-0 px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -97,7 +92,7 @@ export function WorktreeSection({
                 <Badge variant={cowSupported ? "brand" : "secondary"} className="gap-1">
                   <SparklesIcon className="size-3" />
                   {cowSupported ? t("wt.cow_supported") : t("wt.cow_fallback")}
-                  {fsLabel ? ` (${fsLabel})` : ""}
+                  {cowSupported && fsLabel ? ` (${fsLabel})` : ""}
                 </Badge>
               )}
               <span className="inline-flex items-center gap-1 tabular-nums">

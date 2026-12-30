@@ -653,6 +653,7 @@ mod tests {
                     queue: None,
                     main_operation_id: None,
                     swarm: None,
+                    boost: None,
                     session: session_info(id),
                     read_only: false,
                     history: None,

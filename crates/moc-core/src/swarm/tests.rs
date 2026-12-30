@@ -15,6 +15,27 @@ fn assignment(name: &str, n: Option<usize>, channel: &str) -> Assignment {
     })).unwrap()
 }
 
+#[test]
+fn read_only_recruiters_cannot_delegate_writes_through_the_coordinator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    for kind in [SwarmKind::Explore, SwarmKind::Review] {
+        let mut state = State::new("root", "goal".into(), "p/main".into(), 4);
+        let mut scout = assignment("scout", None, "main");
+        scout.kind = kind;
+        state.add(COORDINATOR, scout, &cfg).unwrap();
+        let mut helper = assignment("helper", None, "main");
+        assert!(
+            state
+                .add("scout", assignment("writer", None, "main"), &cfg)
+                .is_err()
+        );
+        helper.kind = SwarmKind::Review;
+        state.add("scout", helper, &cfg).unwrap();
+    }
+}
 #[tokio::test]
 async fn frozen_recipients_sparse_reads_and_atomic_batch_survive_replay() {
     let tmp = tempfile::tempdir().unwrap();

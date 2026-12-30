@@ -124,6 +124,16 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
+    let boost = record.state.lock().await.boost.clone();
+    if let Some(cp) = boost {
+        let text = super::boost::reminder(inner, record, &cp).await?;
+        candidates.push(Reminder::durable(reminder::key::BOOST, text));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::BOOST,
+            "Boost is over. Its role and handoffs no longer apply.",
+        ));
+    }
     let todo = &project_config.tools.todo;
     if todo.enabled
         && todo.reminders
@@ -151,7 +161,13 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     };
     candidates.push(Reminder::durable(reminder::key::ENGINE, engine_text));
     // 模式提醒独立成条目：plan 进出与 ask 到期都会改写或撤掉它。
-    let revision = record.state.lock().await.review_revision();
+    let (revision, read_only_agent) = {
+        let state = record.state.lock().await;
+        (
+            state.review_revision(),
+            state.session.is_subagent() && (state.read_only_agent() || mode.read_only()),
+        )
+    };
     let mode_text = match mode {
         crate::service::mode::Mode::Plan if revision => Some("Automated plan revision. Do not ask or interview the user. Investigate, revise or rebut each ID; report external blockers for independent arbitration via exit_plan. Keep prior user decisions.".into()),
         crate::service::mode::Mode::Ask if !can_write => {
@@ -197,7 +213,12 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     candidates.push(Reminder::durable(
         reminder::key::SANDBOX,
         if surface.has("bash") {
-            sandbox_contract(permission, &project_config.sandbox)
+            sandbox_contract(
+                permission,
+                &project_config.sandbox,
+                read_only_agent,
+                session_id.starts_with(crate::ids::REVIEW_PREFIX),
+            )
         } else {
             format!(
                 "Sandbox mode: {}. Respect file access restrictions; never bypass denials.",

@@ -42,7 +42,8 @@ fn protections(
     if !moc_shared::sandbox::HOST_MODES.contains(&mode) {
         return Err(t!("core.err.permission_unavailable").into_owned());
     }
-    if (config.network || mode == Mode::Landlock) && !support.supports(mode) {
+    let network = config.shell_network();
+    if (network.external() || mode == Mode::Landlock) && !support.supports(mode) {
         return Err(support
             .failure(mode.as_str())
             .map(str::to_owned)
@@ -61,6 +62,7 @@ fn protections(
         }
         for (conflict, field) in [
             (!config.network, "sandbox.network=false"),
+            (!config.external_network, "sandbox.external_network=false"),
             (
                 !config.deny_read_paths.is_empty(),
                 "sandbox.deny_read_paths",
@@ -83,6 +85,16 @@ fn protections(
                 );
             }
             features.push("network_isolation");
+        }
+        if network == super::ShellNetwork::Loopback {
+            if !support.loopback_modes.contains(&mode) {
+                return Err(t!(
+                    "core.err.sandbox_conflict",
+                    field = "sandbox.external_network=false"
+                )
+                .into_owned());
+            }
+            features.push("loopback_only");
         }
         features.extend(["bash_guard", "restricted_writes"]);
         if mode == Mode::WorkspaceOnly {
@@ -112,7 +124,7 @@ fn protections(
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = cwd;
     }
-    let profile = support.profile(mode, config.network);
+    let profile = support.profile(mode, network.external());
     if profile.writes {
         features.push(if mode == Mode::Landlock {
             "landlock_write"
@@ -167,6 +179,25 @@ mod tests {
         assert!(!support.diagnostics().join(" ").contains("sandbox-exec"));
         support.offline_modes.clear();
         support.modes.push(Mode::Workspace);
+        assert!(!check(&support, &cfg).available);
+        cfg.network = true;
+        cfg.external_network = false;
+        assert!(!check(&support, &cfg).available);
+        support.loopback_modes.push(Mode::Workspace);
+        assert!(
+            check(&support, &cfg)
+                .protections
+                .iter()
+                .any(|s| s == "loopback_only")
+        );
+        let loopback = crate::sandbox::ShellNetwork::Loopback;
+        support.pty_modes.push((Mode::Workspace, loopback));
+        support.nested_workspace = Some(Err("nested probe failed".into()));
+        let report = support.diagnostics().join("\n");
+        assert!(report.contains("nested probe failed"));
+        assert!(report.contains(&format!("workspace ({})", loopback.label())));
+        assert!(check(&support, &cfg).available);
+        cfg.network = false;
         assert!(!check(&support, &cfg).available);
     }
 

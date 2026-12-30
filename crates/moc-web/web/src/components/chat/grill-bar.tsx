@@ -218,7 +218,7 @@ export function GrillBar({
                 side="top"
                 align="start"
                 sideOffset={8}
-                className="w-80 overflow-hidden p-0"
+                className="w-80 max-w-(--radix-popover-content-available-width) overflow-hidden p-0"
               >
                 <div className="flex items-center justify-between px-3 py-2">
                   <span className="text-xs font-medium text-foreground">

@@ -1,8 +1,3 @@
-// 会话顶部 Worktree 状态横幅：
-// - preparing：显示准备阶段实时进度条；
-// - prepare_failed：阻断提示 + 三选一（忽略继续 / 重试 / 回滚并删除）；
-// - cleaned：工作树已回收（只读历史）+ 一键「重建工作树」或「切换到主仓库继续」。
-
 import {
   AlertTriangleIcon,
   ArchiveIcon,

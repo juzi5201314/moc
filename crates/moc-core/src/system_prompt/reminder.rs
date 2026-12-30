@@ -32,6 +32,7 @@ pub mod key {
     pub const PLAN_REVIEW: &str = "plan-review";
     /// 持久目标上下文（目标存在期间每轮注入）。
     pub const GOAL: &str = "goal";
+    pub const BOOST: &str = "boost";
     /// Plan 模式下的 Grill 访谈强度提醒（中途热切即时更新，切回 off 撤回）。
     pub const GRILL: &str = "grill";
 }

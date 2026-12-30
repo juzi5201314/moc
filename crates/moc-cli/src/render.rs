@@ -321,7 +321,9 @@ impl Renderer {
             SessionUpdate::JobFinished { job } => {
                 let _ = writeln!(out, "{}", format_job_finished(&job));
             }
-            SessionUpdate::PersistentDeadline { deadline, local, .. } => {
+            SessionUpdate::PersistentDeadline {
+                deadline, local, ..
+            } => {
                 let source = if local { " · Local" } else { "" };
                 let _ = writeln!(out, "Persistent until {deadline}{source}");
             }
@@ -359,7 +361,8 @@ impl Renderer {
                     )
                 );
             }
-            SessionUpdate::DegradationNotice { .. } | SessionUpdate::DegradationDismissed { .. } => {}
+            SessionUpdate::DegradationNotice { .. }
+            | SessionUpdate::DegradationDismissed { .. } => {}
             SessionUpdate::Error { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.error", message = message));
             }
@@ -391,8 +394,7 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
-            SessionUpdate::GrillChanged { .. }
-            | SessionUpdate::GrillDecisionsUpdated { .. } => {}
+            SessionUpdate::GrillChanged { .. } | SessionUpdate::GrillDecisionsUpdated { .. } => {}
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(
                     out,
@@ -482,6 +484,7 @@ impl Renderer {
             | SessionUpdate::PromptRewound { .. }
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
+            | SessionUpdate::BoostChanged { .. }
             | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }

@@ -30,6 +30,32 @@ type AppFrameProps = {
   location?: string;
 };
 
+/** 部分浏览器弹出键盘时只缩小并平移可视视口，布局视口仍然保持原高。 */
+function followVisualViewport(frame: HTMLDivElement | null) {
+  const viewport = window.visualViewport;
+  if (!frame || !viewport) return;
+
+  const sync = () => {
+    // 浏览器已调整布局或用户正在双指缩放时，交回原生视口布局。
+    if (viewport.scale !== 1 || viewport.height >= window.innerHeight) {
+      frame.style.removeProperty("--moc-viewport-height");
+      frame.style.removeProperty("top");
+      return;
+    }
+    frame.style.setProperty("--moc-viewport-height", `${viewport.height}px`);
+    frame.style.top = `${viewport.offsetTop}px`;
+  };
+  sync();
+  viewport.addEventListener("resize", sync);
+  viewport.addEventListener("scroll", sync);
+  window.addEventListener("resize", sync);
+  return () => {
+    viewport.removeEventListener("resize", sync);
+    viewport.removeEventListener("scroll", sync);
+    window.removeEventListener("resize", sync);
+  };
+}
+
 /** 列宽拖拽柄：只在指针按下期间跟踪，松开即提交。 */
 function ResizeHandle({
   side,
@@ -175,7 +201,10 @@ export function AppFrame({
   ]);
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-chrome text-foreground pt-[env(safe-area-inset-top)] md:py-1.5 md:pr-1.5">
+    <div
+      ref={followVisualViewport}
+      className="relative flex h-(--moc-viewport-height) w-screen overflow-hidden bg-chrome text-foreground pt-[env(safe-area-inset-top)] md:py-1.5 md:pr-1.5"
+    >
       {!mobile && <AppRail hasSidebar={Boolean(sidebar)} />}
       {mobile ? (
         <AnimatePresence initial={false}>

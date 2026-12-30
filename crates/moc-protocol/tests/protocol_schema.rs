@@ -184,6 +184,8 @@ fn register_all(
     client::<SessionShakeMedia>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
+    client::<BoostStart>(generator, client_map);
+    client::<BoostAbandon>(generator, client_map);
     client::<SwarmControl>(generator, client_map);
     client::<SwarmView>(generator, client_map);
     client::<SwarmMessages>(generator, client_map);

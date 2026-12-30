@@ -80,8 +80,8 @@ pub(super) async fn check_bash_guard(
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
         let grants = ctx.sandbox_grants.read().dangerous.clone();
-        let protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
-        let merged_env = if protected_caches.is_empty() {
+        let mut protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
+        let mut merged_env = if protected_caches.is_empty() {
             None
         } else {
             let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &config);
@@ -98,6 +98,15 @@ pub(super) async fn check_bash_guard(
         let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
         if os_sandboxed {
             let policy = ctx.sandbox_policy();
+            if let Some(target) = &policy.read_only_target {
+                if !protected_caches.contains(&target.resolved) {
+                    protected_caches.push(target.resolved.clone());
+                }
+                merged_env.get_or_insert_default().insert(
+                    "CARGO_TARGET_DIR".into(),
+                    target.resolved.to_string_lossy().into_owned(),
+                );
+            }
             for root in policy.roots(true) {
                 if root.access == crate::sandbox::Access::Write
                     && !matches!(
@@ -111,12 +120,15 @@ pub(super) async fn check_bash_guard(
                 }
             }
             // 护栏先于目录审批；本次申请的根也不能整目录清空。
-            if let Ok(Some(grant)) = crate::tools::bash::requested_directory(args, &ctx.cwd)
-                && grant.access == crate::sandbox::Access::Write
-                && let Some(path) = grant.directory.resolved.to_str()
-                && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
-            {
-                allowed_dirs.push(rule);
+            if let Ok(Some(grants)) = crate::tools::bash::requested_directories(args, &ctx.cwd) {
+                for grant in grants {
+                    if grant.access == crate::sandbox::Access::Write
+                        && let Some(path) = grant.directory.resolved.to_str()
+                        && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
+                    {
+                        allowed_dirs.push(rule);
+                    }
+                }
             }
         }
         let guard_ctx = GuardContext {
@@ -132,14 +144,15 @@ pub(super) async fn check_bash_guard(
             allowed_commands: &config.sandbox.allowed_commands,
             os_sandboxed,
         };
-        let finding = match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
-            Err(error) => return Ok(Some(error.into_outcome())),
-            Ok(GuardVerdict::Allow) => return Ok(None),
-            Ok(GuardVerdict::Reject { code, message }) => {
-                return Ok(Some(ToolOutcome::failure(code, message)));
-            }
-            Ok(GuardVerdict::Confirm(finding)) => finding,
-        };
+        let finding =
+            match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
+                Err(error) => return Ok(Some(error.into_outcome())),
+                Ok(GuardVerdict::Allow) => return Ok(None),
+                Ok(GuardVerdict::Reject { code, message }) => {
+                    return Ok(Some(ToolOutcome::failure(code, message)));
+                }
+                Ok(GuardVerdict::Confirm(finding)) => finding,
+            };
         if ctx.catalog.evidence_reviewer() {
             return Ok(Some(ToolOutcome::failure(
                 "E_DENIED",
@@ -593,13 +606,16 @@ pub(super) async fn authorize_bash(
     tool_call_id: &str,
     arguments: &Value,
 ) -> Result<Authorization, CoreError> {
+    if let Err(error) = crate::tools::bash::validate_scope(ctx, arguments) {
+        return Ok(Authorization::SandboxDenied(error.to_string()));
+    }
     let Some(command) = arguments.get("command").and_then(Value::as_str) else {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     };
     // 单次调用只允许申请沙盒范围，不能切换会话的 YOLO 开关。
-    match crate::tools::bash::requested_directory(arguments, &ctx.cwd) {
-        Ok(Some(grant)) => {
-            return directory::request(ctx, tool_call_id, arguments, command, grant).await;
+    match crate::tools::bash::requested_directories(arguments, &ctx.cwd) {
+        Ok(Some(grants)) => {
+            return directory::request(ctx, tool_call_id, arguments, command, grants).await;
         }
         Err(error) => return Ok(Authorization::SandboxDenied(error.to_string())),
         Ok(None) => (),
@@ -812,6 +828,9 @@ pub(super) async fn ask_permission(
     dangerous: bool,
     options: Vec<moc_protocol::methods::PermissionOption>,
 ) -> Result<PermissionAnswer, CoreError> {
+    if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        return Ok(PermissionAnswer::Unavailable);
+    }
     let request_id = crate::ids::entry_id();
     // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
     let plugin_context = ctx.plugin_call_context();

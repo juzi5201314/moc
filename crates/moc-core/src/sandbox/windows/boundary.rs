@@ -37,7 +37,7 @@ pub(in crate::sandbox) fn verify() -> anyhow::Result<()> {
     let mut request = ContainerRequest::new(shell::command_line(entry, &args, false)?);
     request.containment = Containment::ProcessContainer(Default::default());
     request.working_directory = Some(dos(&root.tmp)?);
-    request.network = Some(network(false));
+    request.network = Some(network(crate::sandbox::ShellNetwork::Off));
     request.timeout_ms = Some(TIMEOUT.as_millis() as u32);
     request.inherit_default_environment = Some(false);
     let mut env = std::collections::BTreeMap::new();

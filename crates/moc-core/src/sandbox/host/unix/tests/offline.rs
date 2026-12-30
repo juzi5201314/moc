@@ -3,12 +3,22 @@ use super::*;
 use crate::sandbox::linux;
 use std::{collections::BTreeSet, ffi::OsString, io::Read, process::Command};
 
-fn run(host: &Host, cwd: &Path, mode: Mode, shared: bool, argv: Vec<OsString>) -> String {
+fn run(
+    host: &Host,
+    cwd: &Path,
+    mode: Mode,
+    shared: bool,
+    read_only: bool,
+    argv: Vec<OsString>,
+) -> String {
     let support = linux::kernel_test_support().expect("需设置 MOC_TEST_BIN");
     assert!(support.supports(mode), "{support:?}");
     let scratch = Arc::new(SandboxScratch::new().unwrap());
     let mut p = policy(mode, host, shared, &scratch);
     p.workspace = cwd.to_owned();
+    if read_only {
+        p.restrict_writes(None);
+    }
     if support.profile(mode, true) != Default::default() {
         p.landlock_abi = support.landlock_abi;
     }
@@ -125,7 +135,7 @@ fn pnpm_opens_both_host_locks_across_sessions() {
                 index += 1;
                 let pair = [&global, &specific[0]]
                     .map(|p| (p, watch_open(p), Identity::of(&p.metadata().unwrap())));
-                let out = run(&host, &cwd, mode, shared, package(&cwd, index));
+                let out = run(&host, &cwd, mode, shared, false, package(&cwd, index));
                 assert!(out.contains("docs button"), "{out}");
                 for (path, mut watcher, identity) in pair {
                     assert!(identity.current(path));
@@ -140,7 +150,14 @@ fn pnpm_opens_both_host_locks_across_sessions() {
         if runtime == "runtime" {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
             let mut watcher = watch_open(&global);
-            let out = run(&host, &cwd, Mode::Landlock, false, package(&cwd, index + 1));
+            let out = run(
+                &host,
+                &cwd,
+                Mode::Landlock,
+                false,
+                false,
+                package(&cwd, index + 1),
+            );
             assert!(out.contains("docs button"));
             assert_eq!(
                 watcher.read(&mut [0; 256]).unwrap_err().kind(),
@@ -171,7 +188,7 @@ fn cargo_cold_then_warm_reuses_cache_without_writable_prefix() {
         .into_iter()
         .filter(|m| support.supports(*m))
     {
-        for (step, warm) in [false, true, true].into_iter().enumerate() {
+        for (step, warm) in [false, true, true, true].into_iter().enumerate() {
             // 两把锁存在后，以真实混合前缀布局复用；此时只允许缓存子目录与锁文件写入。
             if step == 2 {
                 host.paths.insert("CARGO_HOME", cache.clone());
@@ -185,7 +202,8 @@ fn cargo_cold_then_warm_reuses_cache_without_writable_prefix() {
                 "--message-format=json".into(),
             ]
             .to_vec();
-            let out = run(&host, &cwd, mode, true, argv);
+            // 只读子代理应当看到之前编译的产物，无须重建。
+            let out = run(&host, &cwd, mode, true, step == 3, argv);
             assert!(out.contains(&format!("\"fresh\":{warm}")), "{out}");
             assert!(cache.join(".package-cache").exists());
             assert!(cache.join(".package-cache-mutate").exists());
@@ -195,5 +213,5 @@ fn cargo_cold_then_warm_reuses_cache_without_writable_prefix() {
         host.paths.remove("CARGO_HOME");
         fs::write(cwd.join("src/lib.rs"), "pub fn value() -> u8 { 23 }\n").unwrap();
     }
-    assert!(count >= 3);
+    assert!(count >= 4);
 }

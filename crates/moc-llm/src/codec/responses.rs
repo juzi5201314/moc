@@ -27,30 +27,6 @@ pub(crate) mod websocket;
 /// 加密思维链条目的 include 值；`store:false` / ZDR 下回传必需。
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
 
-/// 视频桥接只接受单个用户输入和服务端读取工具，不能混入主会话的工具和扩展字段。
-pub(crate) fn encode_video_read(
-    cfg: &LlmConfig,
-    req: &ChatRequest,
-    file_id: &str,
-    prompt: &str,
-) -> Result<EncodedRequest, LlmError> {
-    EncodedRequest {
-        url: cfg.endpoint_url(),
-        headers: common_headers(cfg, req).into_vec(),
-        body: json!({
-            "model": cfg.model,
-            "stream": false,
-            "store": false,
-            "tools": [{"type":"video_read", "execution":"server"}],
-            "input": [{"role":"user", "content":[
-                {"type":"input_video_reference", "execution":"server", "file_id":file_id},
-                {"type":"input_text", "text":prompt}
-            ]}]
-        }),
-    }
-    .into_wire("Responses")
-}
-
 /// 编码请求。
 #[cfg(test)]
 pub(crate) fn encode(
@@ -362,6 +338,7 @@ fn encode_input(
     // 连续 `Role::Tool` 批次附带的图片延后到所有 `function_call_output` 之后合并为一条 `user` 消息补发，
     // 避免在并行工具回执之间插入 `user` 消息破坏工具配对。
     let mut pending_tool_images: Vec<(usize, Value)> = Vec::new();
+    let mut video_pages = crate::media::video::VideoOutputs::new();
     let plan = if persistent {
         ReasoningEchoPlan::ItemsOnly
     } else {
@@ -380,9 +357,22 @@ fn encode_input(
             }
             Role::Assistant => {
                 encode_assistant_items(plan, persistent, message, breakpoint, &mut items)?;
+                // 只还原本批 video_view 回执；检查视图和复用调用 ID 的普通工具都不接收媒体。
+                if !req.options.video_outputs.is_empty()
+                    && matches!(media, crate::media::Blocks::Wire(_))
+                {
+                    video_pages.clear();
+                    for call in message.tool_calls() {
+                        if call.name == crate::media::video::NAME
+                            && let Some(page) = req.options.video_outputs.get(&call.id)
+                        {
+                            video_pages.insert(call.id.clone(), page.clone());
+                        }
+                    }
+                }
             }
             Role::Tool => items.push(encode_tool_result(
-                cfg,
+                &video_pages,
                 message,
                 breakpoint,
                 index,
@@ -546,7 +536,7 @@ fn flush_text(
 }
 
 fn encode_tool_result(
-    _cfg: &LlmConfig,
+    video_outputs: &crate::media::video::VideoOutputs,
     message: &Message,
     breakpoint: bool,
     message_index: usize,
@@ -560,13 +550,19 @@ fn encode_tool_result(
     if breakpoint {
         return Err(LlmError::Encode(t!("llm.err.resp_cache_text").into_owned()));
     }
-    let output_item = json!({
+    let mut output_item = json!({
         "type": "function_call_output",
         "call_id": result.tool_call_id,
         "output": result.content,
     });
+    if !result.is_error
+        && let Some(page) = video_outputs.get(&result.tool_call_id)
+    {
+        output_item["output"] = page.output();
+        return Ok(output_item);
+    }
     if !result.images.is_empty() {
-        // 图片旁路：function_call_output 只收文本，暂存后待整批连续 tool 消息结束再以独立 user message item 补发。
+        // 普通工具的图片仍在整批结果之后合并补发。
         pending_images.reserve(result.images.len() + 1);
         pending_images.push((
             message_index,

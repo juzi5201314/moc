@@ -142,6 +142,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "todos",
     "plan",
     "plan_review",
+    "boost",
     "plan_feedback",
     "child_tool",
     "ptc_state",
@@ -549,6 +550,16 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 checkpoint,
             })
         }
+        "boost" => {
+            let change = take_required(&mut map, "change")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "change"])?;
+            Ok(Entry::Boost {
+                id,
+                parent_id,
+                at_ms,
+                change,
+            })
+        }
         "plan_feedback" => {
             let plan_id = take_required(&mut map, "plan_id")?;
             let annotations = take_required(&mut map, "annotations")?;
@@ -655,11 +666,13 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             })
         }
         "media_boundary" => {
-            ensure_empty(&map, &["id", "parent_id", "at_ms"])?;
+            let boost = take_default(&mut map, "boost")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "boost"])?;
             Ok(Entry::MediaBoundary {
                 id,
                 parent_id,
                 at_ms,
+                boost,
             })
         }
         "agent_yield" => {

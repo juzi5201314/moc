@@ -19,6 +19,7 @@ import {
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { MermaidBlock } from "@/components/ai-elements/mermaid-block";
 import { ReadingCode, readableCode, TableReader } from "@/components/common/markdown-blocks";
 import { MarkdownReading, ReadingHeading } from "@/components/common/markdown-reader";
 import {
@@ -258,15 +259,20 @@ const planRemarkPlugins = [remarkGfm, markdownRefRewrite];
 // 外壳已经吃掉块间距，内层清掉 .moc-prose 给代码块的外边距。
 function Pre({ children, ...props }: BlockProps) {
   const reading = useContext(MarkdownReading);
-  const code =
-    reading && isValidElement<BlockProps>(children)
-      ? readableCode(children.props.children, children.props.className)
-      : null;
+  const fence = isValidElement<BlockProps>(children) ? children.props : null;
+  let body: ReactNode;
+  if (fence?.className?.toLowerCase() === "language-mermaid") {
+    const code = readableCode(fence.children);
+    body = code !== null && (
+      <MermaidBlock code={code} language="mermaid" isIncomplete={false} lineNumbers={false} />
+    );
+  } else if (reading && fence) {
+    const code = readableCode(fence.children, fence.className);
+    body = code !== null && <ReadingCode code={code} />;
+  }
   return (
     <Annotated tag="div" {...props}>
-      {code !== null ? (
-        <ReadingCode code={code} />
-      ) : (
+      {body || (
         <div data-streamdown="code-block" style={{ margin: 0 }}>
           <pre data-streamdown="code-block-body" className="overflow-x-auto">
             <InPre.Provider value={true}>{children}</InPre.Provider>

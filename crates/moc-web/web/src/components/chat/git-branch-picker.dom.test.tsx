@@ -261,15 +261,15 @@ it("欢迎页分支下拉支持进入新工作树表单、切换 Worktree 胶囊
   );
   fireEvent.click(await view.findByRole("button", { name: /main/ }));
 
-  const newWtBtn = await view.findByRole("button", { name: "在新工作树中打开: main" });
+  const newWtBtn = await view.findByRole("button", { name: "Open in new worktree: main" });
   fireEvent.click(newWtBtn);
 
-  const branchInput = await view.findByLabelText("分支名称");
+  const branchInput = await view.findByLabelText("Branch name");
   fireEvent.change(branchInput, { target: { value: "feat/my-wt" } });
   const carryCheckbox = view.getByRole("checkbox");
   fireEvent.click(carryCheckbox);
 
-  fireEvent.click(view.getByRole("button", { name: "使用工作树" }));
+  fireEvent.click(view.getByRole("button", { name: "Use worktree" }));
 
   await waitFor(() => {
     expect(useSessions.getState().draftSession?.worktree).toEqual({
@@ -278,10 +278,10 @@ it("欢迎页分支下拉支持进入新工作树表单、切换 Worktree 胶囊
       branch: "feat/my-wt",
       carryDirty: true,
     });
-    expect(view.getByRole("button", { name: /工作树 · feat\/my-wt/ })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Worktree · feat\/my-wt/ })).toBeTruthy();
   });
 
-  fireEvent.click(view.getByRole("button", { name: "取消工作树模式，改用普通本地目录" }));
+  fireEvent.click(view.getByRole("button", { name: "Use local folder" }));
   await waitFor(() => {
     expect(useSessions.getState().draftSession?.worktree).toBeUndefined();
   });

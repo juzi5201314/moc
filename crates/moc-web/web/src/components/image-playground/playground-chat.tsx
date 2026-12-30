@@ -59,15 +59,15 @@ export function PlaygroundChatView() {
   // 默认草稿态（尚未创建真实会话）或旧空会话：直接展示居中新建生成界面。
   if (!activeSessionId || (session && session.turns.length === 0 && !running)) {
     return (
-      <div className="flex h-full flex-1 flex-col">
+      <div className="flex h-full min-h-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
           <MobileNavButton />
           <span className="truncate text-sm font-medium text-foreground">
             {session?.title ?? "Image Playground"}
           </span>
         </header>
-        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12 sm:px-6">
-          <div className="w-full max-w-[688px] space-y-5">
+        <div className="flex min-h-0 flex-1 flex-col-reverse items-center overflow-y-auto px-4 pb-12 sm:px-6">
+          <div className="my-auto flex w-full max-w-[688px] shrink-0 flex-col gap-5">
             <div className="space-y-1">
               <h1 className="text-heading font-semibold text-foreground">Image Playground</h1>
               <p className="text-ui text-muted-foreground">{t("ip.welcome_desc")}</p>

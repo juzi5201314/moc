@@ -70,6 +70,7 @@ import { draftPermission, permissionOptions, usePermissionOptions } from "@/stor
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings } from "@/store/ui";
+import { OPTION_CHIP } from "./composer-layout";
 import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
@@ -94,9 +95,6 @@ export function ShellModeNotice({
     </FoldPanel>
   );
 }
-
-export const CHIP =
-  "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors outline-none focus-visible:outline-none hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -292,7 +290,14 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               ) : (
                 <ListChecksIcon className="size-3.5 shrink-0" />
               )}
-              <span className="shrink-0 font-medium text-foreground">{t("cp.tasks")}</span>
+              <span
+                className={cn(
+                  "truncate font-medium text-foreground",
+                  changes.files > 0 && "@max-[21em]/status:sr-only",
+                )}
+              >
+                {t("cp.tasks")}
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {done}/{todos.length}
               </span>
@@ -394,7 +399,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               <DiffStat
                 added={changes.added}
                 removed={changes.removed}
-                className="font-sans text-ui"
+                className="font-sans text-ui @max-[26em]/status:sr-only"
               />
             </button>
           )}
@@ -719,6 +724,9 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
   const Icon = current?.icon ?? ShieldAlertIcon;
+  const permissionLabel = current
+    ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
+    : t("cp.perm_title");
 
   const run = (action: Promise<void>) =>
     void action.catch((error) => toast.error(t("sc.switch_failed", { error: errorText(error) })));
@@ -733,22 +741,21 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
         <button
           type="button"
           disabled={disabled}
-          className={cn(CHIP, "group/opts")}
+          className={cn(OPTION_CHIP, "group/opts max-w-1/3")}
+          title={permissionLabel}
           aria-label={yolo ? `${t("cp.options")} · ${t("perm.yolo")}` : t("cp.options")}
         >
-          <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
+          <Icon className={cn("size-3.5 shrink-0", (yolo || unavailable) && "text-warn")} />
           <span className={cn("truncate", (yolo || unavailable) && "text-warn")}>
-            {current
-              ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
-              : t("cp.perm_title")}
+            {permissionLabel}
+            {autonomy.id !== "default" && (
+              <span className="text-text-tertiary"> · {t(autonomy.label)}</span>
+            )}
+            {engine.id !== "standard" && (
+              <span className="text-text-tertiary"> · {t(engine.label)}</span>
+            )}
           </span>
-          {autonomy.id !== "default" && (
-            <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
-          )}
-          {engine.id !== "standard" && (
-            <span className="text-text-tertiary">· {t(engine.label)}</span>
-          )}
-          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180" />
+          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180 @max-lg/composer:hidden" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-72 p-1">
@@ -923,7 +930,7 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
                 toast.error(t("slash.plan_failed", { error: errorText(error) })),
               )
             }
-            className={cn(CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
+            className={cn(OPTION_CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
           >
             <ListChecksIcon className="size-3.5" />
             <span>{t("cp.plan")}</span>

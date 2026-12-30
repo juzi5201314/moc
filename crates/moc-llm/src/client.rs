@@ -36,18 +36,12 @@ pub struct Client {
 /// 预处理完成的流式请求，可跨单次重试安全复用，避免重复压缩图片与编码 JSON。
 pub struct PreparedStream {
     prepared: crate::images::PreparedRequest,
-    video_reads: Vec<crate::media::VideoReadUsage>,
 }
 
 impl PreparedStream {
     /// 仅持有计数，流式预览释放请求体后仍可据此恢复。
     pub fn diagnostics(&self) -> crate::RequestDiagnostics {
         self.prepared.diagnostics
-    }
-
-    /// 本次准备期间实际发出的独立视频分析请求，不含复用的结果。
-    pub fn video_reads(&self) -> &[crate::media::VideoReadUsage] {
-        &self.video_reads
     }
 }
 
@@ -120,25 +114,10 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<ChatResponse, LlmError> {
-        let (prepared, _) = self.prepare(cfg, req, false).await?;
-        self.complete_encoded(
-            cfg,
-            req,
-            &prepared.encoded,
-            prepared.diagnostics,
-            RequestStage::Inference,
-        )
-        .await
-    }
-
-    pub(crate) async fn complete_encoded(
-        &self,
-        cfg: &LlmConfig,
-        req: &ChatRequest,
-        encoded: &EncodedRequest,
-        diagnostics: crate::RequestDiagnostics,
-        stage: RequestStage,
-    ) -> Result<ChatResponse, LlmError> {
+        let prepared = self.prepare(cfg, req, false).await?;
+        let encoded = &prepared.encoded;
+        let diagnostics = prepared.diagnostics;
+        let stage = RequestStage::Inference;
         let started = Instant::now();
         let guard = req.options.stream_guard;
         let deadline_secs = req.options.connect_deadline_secs;
@@ -170,6 +149,15 @@ impl Client {
         .map_err(|error| diagnose(error, diagnostics, started))
     }
 
+    /// 只向当前供应商请求已附视频的一个片段，不发起模型推理。
+    pub async fn video_view(
+        &self,
+        cfg: &LlmConfig,
+        media: &crate::media::Media,
+        view: &crate::media::video::VideoView,
+    ) -> Result<crate::media::video::VideoPage, LlmError> {
+        self.inner.media.view(self, cfg, media, view).await
+    }
     /// 流式请求。
     ///
     /// 首个有效内容前的错误自动重试；交付内容后由调用方撤销失败预览再恢复。
@@ -195,10 +183,8 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<PreparedStream, LlmError> {
-        let (prepared, video_reads) = self.prepare(cfg, req, true).await?;
         Ok(PreparedStream {
-            prepared,
-            video_reads,
+            prepared: self.prepare(cfg, req, true).await?,
         })
     }
 
@@ -297,7 +283,7 @@ impl Client {
         F: FnMut(u32, Duration, LlmError) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let (prepared, _) = self.prepare(cfg, req, true).await?;
+        let prepared = self.prepare(cfg, req, true).await?;
         let turn = ResponsesTurn::default();
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
@@ -371,15 +357,9 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         stream: bool,
-    ) -> Result<
-        (
-            crate::images::PreparedRequest,
-            Vec<crate::media::VideoReadUsage>,
-        ),
-        LlmError,
-    > {
-        let mut req = req.clone();
-        let media = self.inner.media.prepare(self, cfg, &mut req).await?;
+    ) -> Result<crate::images::PreparedRequest, LlmError> {
+        let media = self.inner.media.prepare(self, cfg, req).await?;
+        let req = req.clone();
         let permit = Arc::clone(&self.inner.image_workers)
             .acquire_owned()
             .await
@@ -390,8 +370,7 @@ impl Client {
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
-            let prepared = crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)?;
-            Ok((prepared, media.video_reads))
+            crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)
         })
         .await
         .map_err(|error| {

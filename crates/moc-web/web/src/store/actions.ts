@@ -50,6 +50,7 @@ export type SendOptions = {
   /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
   grill?: GrillIntensity;
   swarm?: boolean;
+  boost?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
   automatic?: boolean;
@@ -318,14 +319,21 @@ export async function sendPrompt(
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
     try {
-      await rpc.call<PromptResult>(options.swarm ? "swarm/start" : "session/prompt", {
-        session_id: target,
-        input,
-        ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
-        ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
-        ...(!options.swarm && options.enterGoal ? { enter_goal: true } : {}),
-        ...(!options.swarm && options.grill ? { grill: options.grill } : {}),
-      });
+      if (options.boost || options.swarm) {
+        await rpc.call<PromptResult>(options.boost ? "boost/start" : "swarm/start", {
+          session_id: target,
+          input,
+        });
+      } else {
+        await rpc.call<PromptResult>("session/prompt", {
+          session_id: target,
+          input,
+          ...(options.mode ? { mode: options.mode } : {}),
+          ...(options.enterPlan ? { enter_plan: true } : {}),
+          ...(options.enterGoal ? { enter_goal: true } : {}),
+          ...(options.grill ? { grill: options.grill } : {}),
+        });
+      }
     } catch (error) {
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
@@ -349,6 +357,23 @@ export async function sendPrompt(
       if (entering) setEnteringPlan(target);
     }
   });
+}
+
+export async function abandonBoost(sessionId: string, taskId: string): Promise<void> {
+  const view = useTranscript.getState().bySession[sessionId];
+  if (
+    isSessionSyncing(sessionId) ||
+    view?.readOnly ||
+    view?.running ||
+    !view?.boost?.suspended ||
+    view.boost.task_id !== taskId
+  )
+    return;
+  try {
+    await rpc.call("boost/abandon", { session_id: sessionId, task_id: taskId });
+  } catch (error) {
+    if (!isTransportClosed(error)) toast.error(errorText(error));
+  }
 }
 
 /** 接着现有上下文继续跑：不追加用户消息，前一个回合未完成时 core 会先截断残余部分。 */
