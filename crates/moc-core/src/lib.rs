@@ -47,7 +47,7 @@ pub(crate) mod webfetch;
 pub mod worktree;
 pub use service::{Core, CoreServer};
 
-pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};
+pub use config::model::{ModelCapabilities, ResolvedDecisionModel, ResolvedModel, ThinkingLevel};
 pub use config::{ResolvedConfig, resolve_models};
 pub use error::CoreError;
 pub use moc_web_host::browser_dto::{

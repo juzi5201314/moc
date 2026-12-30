@@ -429,7 +429,7 @@ impl ResolvedConfig {
             .ok_or_else(|| CoreError::Config(t!("core.err.select_model_first").into_owned()))
     }
 
-    /// 列出 provider 配置中的全部模型（不含图片生成模型），顺序按 provider 与模型 ID 稳定排序。
+    /// 列出已启用的对话模型（不含生图和决策模型），按供应商与模型 ID 排序。
     pub fn available_models(&self) -> Vec<ResolvedModel> {
         all_models(&self.providers)
     }

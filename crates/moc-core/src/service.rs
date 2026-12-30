@@ -92,6 +92,7 @@ pub(crate) use plugin_support::plugin_tools_of;
 mod bootstrap;
 mod observation;
 pub use observation::{CallOutcome, CallPhase, ModelCall};
+mod decision;
 mod errors;
 mod runtime;
 pub(crate) use errors::invalid_params;

@@ -428,7 +428,16 @@ function completeOptimisticView(
           ) as Json;
           if (isObject(mergedModel.compat)) {
             const compat: Json = { ...mergedModel.compat };
-            if (isObject(providerBody)) {
+            if (
+              mergedProvider.decision_dialect &&
+              getPath(mval, ["compat", "decision_dialect"]) === undefined
+            ) {
+              compat.decision_dialect = mergedProvider.decision_dialect;
+            }
+            if (
+              isObject(providerBody) &&
+              (mergedProvider.api === "decisions" || mergedModel.decision !== true)
+            ) {
               compat.extra_body = mergeJson(providerBody, compat.extra_body);
             }
             if (isObject(providerHeaders)) {

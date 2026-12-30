@@ -2281,7 +2281,15 @@ export const en: Record<MsgKey, string> = {
   "sp.model_cloned": "Cloned model {id}.",
   "sp.model_deleted": "Deleted model {id}.",
   "sp.model_mode": "Mode",
-  "sp.model_mode_desc": "Image models appear only in Image Playground.",
+  "sp.model_mode_desc":
+    "Decision models run separately from chat. Image models appear only in Image Playground.",
+  "sp.decision_test": "Test decision model",
+  "sp.decision_test_hint":
+    "Send only a built-in sample using this project's saved settings. Charges may apply.",
+  "sp.decision_text": "Test text",
+  "sp.decision_image": "Test image",
+  "sp.decision_pending": "Testing…",
+  "sp.decision_refusal": "Refused",
   "sp.model_renamed": "Renamed model {from} to {to}.",
   "sp.model_renamed_refs": "Renamed model {from} to {to} and updated {n} references.",
   "sp.model_restored": "Restored model {id}.",

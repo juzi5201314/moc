@@ -59,8 +59,8 @@ struct ClientInner {
 struct Transport {
     route: moc_network::Route,
     http: OnceLock<Result<reqwest::Client, LlmError>>,
-    /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
-    transports: Mutex<HashMap<Duration, reqwest::Client>>,
+    /// 按连接时限与重定向策略分组，最多缓存 8 个连接池。
+    transports: Mutex<HashMap<(Option<Duration>, bool), reqwest::Client>>,
 }
 
 impl Client {
@@ -412,41 +412,46 @@ impl Client {
     }
 
     pub(crate) fn http_for(&self, cfg: &LlmConfig) -> Result<reqwest::Client, LlmError> {
+        self.http_with_timeout(cfg.connect_timeout_secs, true)
+    }
+
+    pub(crate) fn http_with_timeout(
+        &self,
+        seconds: Option<f64>,
+        follow_redirects: bool,
+    ) -> Result<reqwest::Client, LlmError> {
         let transport = self.transport();
-        let timeout = cfg
-            .connect_timeout_secs
+        let timeout = seconds
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|error| {
                 LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
             })?;
-        let Some(timeout) = timeout.filter(|t| Some(*t) != self.inner.options.connect_timeout)
-        else {
+        if follow_redirects && (timeout.is_none() || timeout == self.inner.options.connect_timeout)
+        {
             return transport
                 .http
                 .get_or_init(|| self.inner.options.build_http(&transport.route))
                 .clone();
-        };
+        }
+        let key = (timeout, follow_redirects);
         let mut transports = transport.transports.lock().expect("HTTP 连接池表");
-        if let Some(http) = transports.get(&timeout) {
+        if let Some(http) = transports.get(&key) {
             return Ok(http.clone());
+        }
+        let mut builder = self.inner.options.http_builder(&transport.route);
+        if let Some(timeout) = timeout {
+            builder = builder.connect_timeout(timeout);
+        }
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         if transports.len() >= MAX_CACHED_TRANSPORTS {
             drop(transports);
-            return self
-                .inner
-                .options
-                .clone()
-                .connect_timeout(timeout)
-                .build_http(&transport.route);
+            return Ok(builder.build()?);
         }
-        let http = self
-            .inner
-            .options
-            .clone()
-            .connect_timeout(timeout)
-            .build_http(&transport.route)?;
-        transports.insert(timeout, http.clone());
+        let http = builder.build()?;
+        transports.insert(key, http.clone());
         Ok(http)
     }
 

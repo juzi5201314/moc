@@ -1956,6 +1956,17 @@
             "null"
           ]
         },
+        "decision_dialect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionDialect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "仅在目录明确声明决策能力或查询的是专用决策目录时提供。"
+        },
         "fast_mode": {
           "description": "是否支持 Fast Mode。",
           "type": [
@@ -2556,6 +2567,36 @@
         },
         {
           "additionalProperties": false,
+          "description": "对已保存的决策模型发送内置样例，客户端不能指定请求内容或端点。",
+          "properties": {
+            "action": {
+              "const": "test_decision",
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "provider_id": {
+              "type": "string"
+            },
+            "sample": {
+              "$ref": "#/$defs/DecisionSample"
+            }
+          },
+          "required": [
+            "action",
+            "cwd",
+            "provider_id",
+            "model_id",
+            "sample"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "获取可执行文件下拉选项；主动刷新时重新扫描。",
           "properties": {
             "action": {
@@ -2940,6 +2981,22 @@
             },
             "kind": {
               "const": "provider_test",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/DecisionTestResult"
+            },
+            "kind": {
+              "const": "decision_test",
               "type": "string"
             }
           },
@@ -3405,6 +3462,192 @@
       "required": [
         "name",
         "tokens"
+      ],
+      "type": "object"
+    },
+    "DecisionAnswer": {
+      "description": "保留上游置信度；它不一定等于最高概率，不能在不同模型之间直接比较。",
+      "oneOf": [
+        {
+          "properties": {
+            "confidence": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "probability": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "predicate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "choice": {
+              "type": "string"
+            },
+            "confidence": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "probabilities": {
+              "additionalProperties": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "choice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "choice",
+            "probabilities"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "confidence": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "probabilities": {
+              "description": "下标与请求中的 levels 一致。",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "score": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "score",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "score",
+            "probabilities"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "refusal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionDialect": {
+      "description": "同一路径可能使用不同的请求结构，不能根据 URL 推断格式。",
+      "enum": [
+        "system_one",
+        "sensenova",
+        "openrouter",
+        "vllm",
+        "openai",
+        "google"
+      ],
+      "type": "string"
+    },
+    "DecisionResponse": {
+      "properties": {
+        "answers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DecisionAnswer"
+          },
+          "type": "object"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "type": "object"
+    },
+    "DecisionSample": {
+      "enum": [
+        "text",
+        "image"
+      ],
+      "type": "string"
+    },
+    "DecisionTestResult": {
+      "properties": {
+        "latency_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/DecisionResponse"
+        }
+      },
+      "required": [
+        "latency_ms",
+        "response"
+      ],
+      "type": "object"
+    },
+    "DecisionUsage": {
+      "properties": {
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input_tokens"
       ],
       "type": "object"
     },

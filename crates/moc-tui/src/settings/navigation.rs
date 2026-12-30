@@ -37,6 +37,7 @@ impl SettingsPanel {
             data.effective.clone()
         };
         moc_shared::catalog::complete_view(&mut self.effective);
+        self.providers.decision_test = None;
         // 服务端目录包含插件声明的字段（即便插件尚未加载成功也能修复配置）；
         // 不能用本地值推断结果覆盖它，否则动态字段会丢失且描述/类型会漂移。
         // 供应商目录按当前 API 重建，避免本地切换协议后旧字段与候选值继续残留。
@@ -469,6 +470,10 @@ impl SettingsPanel {
         let mut parts = Vec::new();
         if value.get("enabled").and_then(Value::as_bool) == Some(false) {
             parts.push(t!("tui.providers.disabled_tag").into_owned());
+        }
+        if self.is_decision_model(provider, model) {
+            parts.push("Decision".into());
+            return parts.join(&t!("tui.nav.sep"));
         }
         if value.get("image_gen").and_then(Value::as_bool) == Some(true) {
             parts.push("Image Gen".into());

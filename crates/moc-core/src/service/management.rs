@@ -692,6 +692,24 @@ pub(super) async fn manage(
                 result = discovery::test_provider(&id, provider, &config.network.models) => result.map(ConfigReply::ProviderTest),
             }
         }
+        ConfigAction::TestDecision {
+            cwd,
+            provider_id,
+            model_id,
+            sample,
+        } => {
+            let cancel = ctx.cancel();
+            super::decision::test(
+                inner,
+                Path::new(&cwd),
+                &provider_id,
+                &model_id,
+                sample,
+                &cancel,
+            )
+            .await
+            .map(ConfigReply::DecisionTest)
+        }
         ConfigAction::ExecutableChoices { kind, refresh } => {
             super::executables::choices(kind, refresh)
                 .await

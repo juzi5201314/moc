@@ -45,7 +45,7 @@ pub enum PickAction {
 }
 
 impl Pick {
-    fn set(value: Value, label: impl Into<String>) -> Self {
+    pub(super) fn set(value: Value, label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             action: PickAction::Set(value),
@@ -395,6 +395,17 @@ pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
         return Control::Select(image_gen_picks(effective));
     }
     let mut control = control(field);
+    if let [root, id, models, name, key] = field.path.as_slice()
+        && root == "providers"
+        && models == "models"
+        && key == "input"
+        && (effective[root][id]["api"] == "decisions"
+            || effective[root][id][models][name]["decision"] == true)
+        && let Control::List(spec) = &mut control
+    {
+        spec.presets
+            .retain(|(key, _)| matches!(key.as_str(), "text" | "image"));
+    }
     if let Control::Model(options) = &mut control {
         options.retain(|(value, _)| {
             let Some(role) = value.strip_prefix("role:") else {

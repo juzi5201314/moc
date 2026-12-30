@@ -45,12 +45,19 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **会话标题**：`[models.roles].title` 默认继承主模型，`local` 仅用本地规则。未指定标题等级时，支持 `off` 的模型关闭思考，其余使用模型默认等级。`[session].title_language` 控制标题语言（默认 `auto`）。首条只有寒暄或“继续”等指代时，先显示临时标题，等用户提出具体请求再命名。启用标题模型时，第 3、6 轮及此后每 5 轮会根据当前标题和最近 5 条用户请求评估主题变化。手动改名后锁定，主动重新生成可恢复自动更新。图文输入最多附一张预览，纯图最多两张；不支持图片的标题模型只收到 `[image]` 占位和已有正文。
 - **标题回退**：在 `Roles → Session Title` 下开启 `Title Fallback`（`[models.roles].title_fallback_to_main`，默认关闭），专用标题模型重试失败后会改用当前会话的主模型（Fusion 取 Lead）。每个模型按自己的重试策略执行，含排队和退避最多 30 秒。
 - **在线价格目录（`[models.pricing]`）**：默认开启自动匹配（`auto = true`，每 24 小时从 `models.dev` / `litellm` / `openrouter` 或自定义 HTTP(S) JSON 源刷新至 `$MOC_HOME/pricing-cache.json`），支持 `aliases` 绑定私有模型 ID；模型自身显式配置的 `pricing` 始终优先。
-- **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
+- **聊天协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
 - **思考强度与快速档位**：`thinking_levels` 列出全部可选等级，未设置 API 默认强度时以首项为默认值。上例的模型必须开启思考；允许关闭时将 `off` 加入列表。自定义等级可通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；Gemini 发送 `serviceTier = "priority"`，其余协议发送 `service_tier = "fast"`）。
 - **通配默认与兼容项**：`[defaults.models]` 支持 glob 匹配，按模式具体度合并，具体模型字段优先。`[providers.<id>.models.<model>.compat]` 提供 `supports_prompt_cache_key`、`requires_reasoning_content_for_all_assistant_turns`、`requires_reasoning_content_for_tool_calls` 与 `requires_assistant_content_for_tool_calls` 等兼容开关。
 - **超时、重试与并发**：`connect_timeout_secs` 默认 20 秒，仅限建连；`timeout_secs` 默认不设。默认最多尝试 10 次，退避 0.5–300 秒并带抖动，遵循 `Retry-After`。`providers.<id>.max_concurrency` 跨会话限制供应商总并发，模型 `max_concurrency` 独立限制该模型；`rate_limit_scope` 默认按供应商共享限流，可选 `model` 隔离 429 冷却和探测。详见[模型运行参数](../../docs/api-parameters.md#模型运行参数)。
 - **提示缓存（`providers.<id>.cache`）**：支持 `auto`（默认）、`short`、`long`、`off`。Anthropic 在静态系统前缀末块、指令边界与最后一条持久历史消息上放置缓存断点；OpenAI 兼容协议使用稳定会话路由键。提示词片段按顺序组装为单一 system 消息（含 `intro`、`output format` 等命名片段）。
 
+### 决策模型
+
+可使用专用供应商 `api = "decisions"`，或仅对混合网关的某个模型设置 `decision = true`。模型 `compat.decision_dialect` 优先于供应商 `decision_dialect`，默认 `system_one`。参见[两种配置示例与六种兼容格式](../../docs/api-parameters.md#决策模型)。
+
+嵌入方通过 `ResolvedConfig::available_decision_models()` 列出已启用的模型，使用 `resolve_decision_model("gateway/typesafe/jev-1.16")` 精确解析。第一个斜线之后是完整模型 ID，不附加思考等级。调用 `Core::decide(cwd, selector, &request, &cancel).await` 可按问题 ID 取得概率、单选、等级评分或拒答。请求使用 `moc_llm::DecisionRequest`，图片需显式提供 `ImageSource::Base64` 并为模型声明图片输入。请求可取消，复用供应商和模型的并发门禁，只在明确限流或过载时按配置重试。
+
+决策不参与会话、角色或自动路由。设置页的 `config/manage` 仅允许对已保存的模型运行固定样例，不接收自定义推理输入。
 ### 指令文件与技能目录
 
 - **AGENTS.md**：按配置加载用户全局与工作区指令文件；`@路径` 导入限定在同一指令根内展开（单文件 ≤ 1 MiB、单入口累计 ≤ 4 MiB、默认深度 5 层、总预算默认 16,000 tokens）。

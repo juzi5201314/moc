@@ -494,6 +494,7 @@ impl ApiError {
             use RequestStage::*;
             let hint = match request.stage {
                 Inference | WebSocket => return status::explanation(self.status, self.kind),
+                Decision => t!("llm.decision.not_found"),
                 VideoView => t!("llm.request.video_view_hint"),
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
@@ -1095,9 +1096,7 @@ mod tests {
             ApiErrorKind::Auth.refine(Some("invalid_api_key"), msg),
             ApiErrorKind::Auth
         );
-        assert!(
-            !ApiError::new(Some(401), ApiErrorKind::Overloaded, msg, "").is_retryable()
-        );
+        assert!(!ApiError::new(Some(401), ApiErrorKind::Overloaded, msg, "").is_retryable());
         assert_eq!(
             ApiErrorKind::RateLimit.refine(
                 Some("insufficient_quota"),

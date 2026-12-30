@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 75a4cdcc0434481e
+// schema sha256: c7e3804c8a9bec05
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -395,6 +395,19 @@ export type BtwUpdate =
       type: "failed";
     };
 /**
+ * 同一路径可能使用不同的请求结构，不能根据 URL 推断格式。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionDialect".
+ */
+export type DecisionDialect =
+  | "system_one"
+  | "sensenova"
+  | "openrouter"
+  | "vllm"
+  | "openai"
+  | "google";
+/**
  * 只读转写定位符。子调用必须在指定父调用的范围内查找。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -531,6 +544,13 @@ export type ConfigAction =
       provider: unknown;
     }
   | {
+      action: "test_decision";
+      cwd: string;
+      model_id: string;
+      provider_id: string;
+      sample: DecisionSample;
+    }
+  | {
       action: "executable_choices";
       kind: ExecutableKind;
       refresh: boolean;
@@ -575,6 +595,11 @@ export type ConfigAction =
  * via the `definition` "ConfigScope".
  */
 export type ConfigScope = "global" | "project";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionSample".
+ */
+export type DecisionSample = "text" | "image";
 /**
  * 只在编辑可执行文件时查询宿主机，配置文档不包含探测结果。
  *
@@ -673,6 +698,10 @@ export type ConfigReply =
       kind: "provider_test";
     }
   | {
+      data: DecisionTestResult;
+      kind: "decision_test";
+    }
+  | {
       data: ChoiceOption[];
       kind: "executable_choices";
     }
@@ -695,6 +724,38 @@ export type ConfigReply =
   | {
       data: string;
       kind: "updated";
+    };
+/**
+ * 保留上游置信度；它不一定等于最高概率，不能在不同模型之间直接比较。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionAnswer".
+ */
+export type DecisionAnswer =
+  | {
+      confidence?: number | null;
+      probability: number;
+      type: "predicate";
+    }
+  | {
+      choice: string;
+      confidence?: number | null;
+      probabilities: {
+        [k: string]: number;
+      };
+      type: "choice";
+    }
+  | {
+      confidence?: number | null;
+      /**
+       * 下标与请求中的 levels 一致。
+       */
+      probabilities: number[];
+      score: number;
+      type: "score";
+    }
+  | {
+      type: "refusal";
     };
 /**
  * [`DiffLine`] 的类别。
@@ -3146,6 +3207,10 @@ export interface CatalogModel {
    */
   context_window?: number | null;
   /**
+   * 仅在目录明确声明决策能力或查询的是专用决策目录时提供。
+   */
+  decision_dialect?: DecisionDialect | null;
+  /**
    * 是否支持 Fast Mode。
    */
   fast_mode?: boolean | null;
@@ -3734,6 +3799,32 @@ export interface ProviderTestResult {
   models_count?: number | null;
   ok: boolean;
   status?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionTestResult".
+ */
+export interface DecisionTestResult {
+  latency_ms: number;
+  response: DecisionResponse;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionResponse".
+ */
+export interface DecisionResponse {
+  answers: {
+    [k: string]: DecisionAnswer;
+  };
+  usage?: DecisionUsage | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DecisionUsage".
+ */
+export interface DecisionUsage {
+  input_tokens: number;
+  output_tokens?: number | null;
 }
 /**
  * Shell 可用性检测结果。

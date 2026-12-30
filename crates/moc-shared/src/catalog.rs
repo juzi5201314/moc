@@ -10,7 +10,7 @@ use moc_protocol::{ChoiceOption, ConfigField, FieldKind, SessionPermission};
 use serde_json::{Value, json};
 
 pub fn provider_template() -> Value {
-    json!({"enabled":true, "api":"openai_chat", "base_url":"", "api_key":"", "headers":{}, "extra_body":{},
+    json!({"enabled":true, "api":"openai_chat", "decision_dialect":"system_one", "base_url":"", "api_key":"", "headers":{}, "extra_body":{},
         "timeout_secs":null, "connect_timeout_secs":20.0, "max_concurrency":0, "cache":"auto",
         "rate_limit_scope":"provider",
         "retry":{"max_attempts":10,"initial_backoff_secs":0.5,"max_backoff_secs":300.0,"jitter":true},
@@ -18,11 +18,11 @@ pub fn provider_template() -> Value {
 }
 
 pub fn model_template() -> Value {
-    json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
+    json!({"enabled":true,"image_gen":false,"decision":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
         "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"websocket":false,"detect_degradation":false,
-        "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
+        "compat":{"decision_dialect":"system_one","max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
             "reasoning_field_aliases":["reasoning_content","reasoning"],"tool_choice_dialect":"standard",
@@ -53,6 +53,8 @@ pub fn complete_view(value: &mut Value) {
             let provider_body = defaults["extra_body"].clone();
             let provider_headers = defaults["headers"].clone();
             let mut template = model_template();
+            let dedicated = defaults["api"] == "decisions";
+            template["compat"]["decision_dialect"] = defaults["decision_dialect"].clone();
             for key in ["timeout_secs", "cache", "retry"] {
                 template[key] = defaults[key].clone();
             }
@@ -60,7 +62,11 @@ pub fn complete_view(value: &mut Value) {
                 for model in models.values_mut() {
                     let mut defaults = template.clone();
                     merge_json(&mut defaults, std::mem::take(model));
-                    let mut body = provider_body.clone();
+                    let mut body = if !dedicated && defaults["decision"] == true {
+                        json!({})
+                    } else {
+                        provider_body.clone()
+                    };
                     merge_json(&mut body, defaults["compat"]["extra_body"].clone());
                     defaults["compat"]["extra_body"] = body;
                     let mut headers = provider_headers.clone();
@@ -98,7 +104,7 @@ pub fn complete_view(value: &mut Value) {
 
 pub fn fields(effective: &Value) -> Vec<ConfigField> {
     let mut output = Vec::new();
-    walk(effective, &mut Vec::new(), None, &mut output);
+    walk(effective, &mut Vec::new(), None, false, &mut output);
     crate::parameters::append_fields(effective, &mut output);
     output
 }
@@ -329,6 +335,7 @@ fn walk(
     value: &Value,
     path: &mut Vec<String>,
     api: Option<Protocol>,
+    dedicated: bool,
     output: &mut Vec<ConfigField>,
 ) {
     // 动态插件配置由插件声明字段后补入；目录扫描阶段不猜测 api_key/provider 等语义。
@@ -339,10 +346,13 @@ fn walk(
     {
         return;
     }
-    let api = if path.len() == 2 && path[0] == "providers" {
-        value.get("api").and_then(crate::parameters::protocol)
+    let (api, dedicated) = if path.len() == 2 && path[0] == "providers" {
+        (
+            value.get("api").and_then(crate::parameters::protocol),
+            value["api"] == "decisions",
+        )
     } else {
-        api
+        (api, dedicated)
     };
     // 在兼容项的根部过滤整棵子树，不删除已存配置；无所属 API 的模型默认规则不受限。
     if path.len() == 6
@@ -370,10 +380,10 @@ fn walk(
     if let Value::Object(values) = value
         && !object_editor
     {
-        let image_gen_model = path.len() == 4
-            && path[0] == "providers"
-            && path[2] == "models"
-            && values.get("image_gen").and_then(Value::as_bool) == Some(true);
+        let provider = path.len() == 2 && path[0] == "providers";
+        let model = path.len() == 4 && path[0] == "providers" && path[2] == "models";
+        let image_gen_model = model && value["image_gen"] == true;
+        let decision_model = model && (value["decision"] == true || dedicated);
         // 对象键按配置顺序无关紧要，这里按展示顺序重排，同档保持原有字母序。
         let mut keys: Vec<&String> = values.keys().collect();
         if path.as_slice() == ["network"] {
@@ -394,7 +404,28 @@ fn walk(
             keys.sort_by_key(|key| rank(key));
         }
         for key in keys {
-            if image_gen_model
+            if provider
+                && ((dedicated && matches!(key.as_str(), "cache" | "endpoint"))
+                    || (key == "decision_dialect"
+                        && !dedicated
+                        && !value["models"]
+                            .as_object()
+                            .is_some_and(|models| models.values().any(|m| m["decision"] == true))))
+            {
+                continue;
+            }
+            if model && (key == "decision" || (key == "image_gen" && dedicated)) {
+                continue;
+            }
+            if path.len() == 5
+                && path[0] == "providers"
+                && path[4] == "compat"
+                && key == "decision_dialect"
+            {
+                continue;
+            }
+            if (image_gen_model || decision_model)
+                && !(decision_model && matches!(key.as_str(), "input" | "max_request_bytes"))
                 && !matches!(
                     key.as_str(),
                     "enabled"
@@ -407,13 +438,16 @@ fn walk(
             {
                 continue;
             }
-            if image_gen_model && key == "compat" {
+            if (image_gen_model || decision_model) && key == "compat" {
                 if let Some(compat) = values.get("compat").and_then(Value::as_object) {
                     path.push(key.clone());
-                    for sub in ["headers", "extra_body"] {
+                    for sub in ["headers", "extra_body", "decision_dialect"] {
+                        if sub == "decision_dialect" && !decision_model {
+                            continue;
+                        }
                         if let Some(sub_val) = compat.get(sub) {
                             path.push(sub.to_owned());
-                            walk(sub_val, path, api, output);
+                            walk(sub_val, path, api, dedicated, output);
                             path.pop();
                         }
                     }
@@ -422,7 +456,7 @@ fn walk(
                 continue;
             }
             path.push(key.clone());
-            walk(&values[key], path, api, output);
+            walk(&values[key], path, api, dedicated, output);
             path.pop();
         }
         return;
@@ -523,6 +557,15 @@ fn walk(
                 "gemini_generate_content",
                 "core.config.opt.api.gemini_generate_content",
             ),
+            ("decisions", "core.config.opt.api.decisions"),
+        ],
+        "decision_dialect" => &[
+            ("system_one", "core.config.opt.decision.system_one"),
+            ("openrouter", "core.config.opt.decision.openrouter"),
+            ("openai", "core.config.opt.decision.openai"),
+            ("google", "core.config.opt.decision.google"),
+            ("sensenova", "core.config.opt.decision.sensenova"),
+            ("vllm", "core.config.opt.decision.vllm"),
         ],
         "rate_limit_scope" => &[
             ("provider", "core.config.opt.rate_limit_scope.provider"),
