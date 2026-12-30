@@ -431,6 +431,7 @@ function applySnapshotToStores(
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
     view.boost = snapshot.boost ?? null;
+    view.turbo = snapshot.turbo ?? null;
     view.boostDismissed = false;
     view.fusionPending = Boolean(snapshot.fusion_pending);
     const nextAgents: typeof view.agents = {};
@@ -492,7 +493,7 @@ function applySnapshotToStores(
   if (!snapshot.session.parent_session_id) {
     const hasEntries = Boolean(page && (page.entries.length > 0 || page.has_more));
     if (hasEntries || snapshot.active_operation) {
-      useSessions.getState().upsert(snapshot.session);
+      useSessions.getState().upsert(snapshot.session, Boolean(snapshot.active_operation));
     } else {
       useSessions.getState().remove(sessionId);
     }

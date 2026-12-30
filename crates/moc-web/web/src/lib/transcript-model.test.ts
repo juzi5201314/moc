@@ -517,6 +517,26 @@ describe("entriesToBlocks", () => {
     expect(entries.filter(startsHistoryTurn).map((entry) => entry.id)).toEqual(["manual"]);
   });
 
+  it("新会话执行指令实时与回放都在工具之前显示一次", () => {
+    const view = createView(INFO);
+    const text = "Read the approved plan at local://plan_7.md in full, then implement it.";
+    const entry: TranscriptEntry = {
+      id: "start",
+      at_ms: 1,
+      plan_execution: true,
+      plan_execution_start: true,
+      message: { role: "User", content: [{ Text: text }] },
+    };
+    const expected = { kind: "user", entryId: entry.id, text, planExecution: true };
+    applyUpdate(view, { type: "user_message_committed", entry });
+    applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([expected]);
+    expect(startsHistoryTurn(entry)).toBe(true);
+    const restored = entriesToBlocks([entry, ...entries.slice(1, 3)], []);
+    expect(restored[0]).toMatchObject(expected);
+    expect(restored.map((block) => block.kind)).toEqual(["user", "reasoning", "text", "tool"]);
+  });
+
   it("历史里的 exit_plan 结果复原计划卡，失败的提交不复原", () => {
     const call = (id: string): TranscriptEntry => ({
       id: `a_${id}`,
@@ -549,6 +569,24 @@ describe("entriesToBlocks", () => {
 });
 
 describe("applyUpdate", () => {
+  it("静默重连撤销未提交的正文和思考，不显示重试状态或丢弃历史", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    const history = [...view.blocks];
+    for (const type of ["reasoning", "text"] as const) {
+      applyUpdate(view, {
+        type: "assistant_delta",
+        prompt_id: "p",
+        delta: { type, delta: "片段" },
+      });
+    }
+    expect(view.blocks.length).toBeGreaterThan(history.length);
+    applyUpdate(view, { type: "generation_discarded", prompt_id: "p" });
+    expect(view.blocks).toEqual(history);
+    expect(view.live?.retryWait).toBeUndefined();
+    expect(view.live?.generationBlockIds).toEqual([]);
+  });
   it("内部等待不建块；并行操作不会替主响应提交草稿，重试时保留真实操作", () => {
     const view = createView(INFO);
     const start = { type: "fusion_wait", prompt_id: "p", agent_id: "child" } as const;

@@ -131,14 +131,3 @@ pub fn default_deny_patterns() -> Vec<String> {
         .map(|&(_, rule)| rule.to_owned())
         .collect()
 }
-
-fn sandbox_deny_patterns() -> &'static [String] {
-    static RULES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        DEFAULT_RULES
-            .iter()
-            .filter(|(scope, _)| *scope == Command)
-            .map(|&(_, rule)| rule.to_owned())
-            .collect()
-    });
-    &RULES
-}

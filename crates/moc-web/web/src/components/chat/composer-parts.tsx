@@ -12,7 +12,6 @@ import {
   GripVerticalIcon,
   ListChecksIcon,
   Loader2Icon,
-  LockIcon,
   PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -23,6 +22,7 @@ import {
 import {
   type CSSProperties,
   type DragEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -88,9 +88,9 @@ export function ShellModeNotice({
       <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
         <TerminalIcon className="size-3.5 shrink-0" />
         <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-        {(permission === "workspace" ||
-          permission === "workspace_only" ||
-          permission === "landlock") && <span>{t("cb.bash_full_access")}</span>}
+        {(permission === "workspace" || permission === "workspace_only") && (
+          <span>{t("cb.bash_full_access")}</span>
+        )}
       </div>
     </FoldPanel>
   );
@@ -238,7 +238,13 @@ function useTip(sessionId: string, running: boolean) {
  * 没有任务但有改动时左侧显示改动汇总；都没有时显示随机提示。
  * 右侧保留 `xx tps` 会话状态入口，用量及 MCP / Skills 收入单浮层。
  */
-export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos: TodoItem[] }) {
+export const ComposerStatus = memo(function ComposerStatus({
+  sessionId,
+  todos,
+}: {
+  sessionId: string;
+  todos: TodoItem[];
+}) {
   const t = useT();
   const meta = useTranscript((state) => state.metaBySession[sessionId]);
   const running = Boolean(meta?.running);
@@ -441,7 +447,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
       </FoldPanel>
     </div>
   );
-}
+});
 
 // ---------- 待发队列 ----------
 
@@ -626,12 +632,6 @@ const PERMISSIONS: {
     description: "perm.workspace_desc",
     icon: ShieldCheckIcon,
   },
-  {
-    id: "landlock",
-    label: "perm.landlock",
-    description: "perm.landlock_desc",
-    icon: LockIcon,
-  },
 ];
 
 function AccessRow({
@@ -698,7 +698,13 @@ const ENGINES: { id: SessionEngine; label: MsgKey; description: MsgKey }[] = [
   { id: "clm_experimental", label: "engine.clm", description: "engine.clm_desc" },
 ];
 
-export function SessionOptions({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+export const SessionOptions = memo(function SessionOptions({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
   const info = useTranscript((state) => state.metaBySession[sessionId]?.info);
   const draft = useSessions((state) => state.draftSession);
@@ -854,7 +860,7 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /** 次级选项：一行显示当前值，悬停展开子菜单，避免主菜单过长。 */
 function OptionGroup({
@@ -913,7 +919,13 @@ function OptionItem({
 // ---------- 计划开关 ----------
 
 /** 只在 plan 模式下出现，点击退出；进入走 `/plan` 或 Alt+J。 */
-export function PlanToggle({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+export const PlanToggle = memo(function PlanToggle({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
   const active = useTranscript((state) =>
     Boolean(state.metaBySession[sessionId]?.info.plan_active),
@@ -940,7 +952,7 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
       </Tooltip>
     </FadePresence>
   );
-}
+});
 
 // ---------- 上下文圆环 ----------
 

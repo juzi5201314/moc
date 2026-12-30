@@ -19,7 +19,7 @@ use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
 use super::turn_inputs;
-use super::warnings::{discard_preview, emit_fatal, emit_request_retry};
+use super::warnings::{discard_preview, emit_fatal, wait_for_retry};
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
@@ -287,6 +287,7 @@ pub(super) fn run_prompt_locked<'a>(
         let fusion = model.fusion.as_ref().filter(|_| {
             !subagent
                 && !state_snapshot.boost_root
+                && !state_snapshot.turbo_root
                 && state_snapshot.swarm.is_none()
                 && mode == crate::service::mode::Mode::Default
         });
@@ -335,6 +336,8 @@ pub(super) fn run_prompt_locked<'a>(
                 final_reason = FinishReason::Cancelled;
                 break 'turns;
             }
+            // 恢复批次也包含 wait=None 的 NotDispatched，不能按单项等待状态判断。
+            let replaying = replay_calls.is_some();
             let (calls, epoch, budget) = match replay_calls.take() {
                 // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
                 Some(tail) => {
@@ -457,10 +460,17 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         None
                     };
-                    let needs_decision = matches!(
-                        phase,
-                        Some(moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify)
-                    );
+                    let turbo_decision = state_snapshot.turbo_root
+                        && record.state.lock().await.turbo.as_ref().is_some_and(|s| {
+                            s.phase.active() && s.phase != moc_protocol::TurboPhase::Paused
+                        });
+                    let needs_decision = turbo_decision
+                        || matches!(
+                            phase,
+                            Some(
+                                moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify
+                            )
+                        );
                     let stage_tools = phase
                         .filter(|phase| *phase != moc_protocol::BoostPhase::Verify)
                         .map(|phase| {
@@ -583,7 +593,8 @@ pub(super) fn run_prompt_locked<'a>(
                     };
                     // 受管接力不能换供应商。主验收和工作者的上游中断都需从当前阶段恢复。
                     let boost = state_snapshot.boost_root
-                        || crate::agents::boost::managed(
+                        || state_snapshot.turbo_root
+                        || crate::agents::managed::managed(
                             state_snapshot.session.agent_preset.as_deref(),
                         );
                     let suspend_member = |error: &moc_llm::LlmError| {
@@ -698,7 +709,7 @@ pub(super) fn run_prompt_locked<'a>(
                         let action = recovery.decide(
                             phase,
                             error,
-                            &attempts,
+                            &mut attempts,
                             &model.llm.retry,
                             thinking_redirects,
                             cancel.is_cancelled(),
@@ -754,23 +765,14 @@ pub(super) fn run_prompt_locked<'a>(
                                 }
                                 return Err(PromptError::model(error, phase, sent));
                             }
-                            Action::Backoff { delay, reason } => {
-                                emit_request_retry(
-                                    op,
-                                    &prompt_id,
-                                    attempts.retry.attempts() + 1,
-                                    model.llm.retry.max_attempts,
-                                    delay,
-                                    reason,
-                                    streaming,
-                                );
+                            Action::Backoff { wait, reason } => {
                                 tokio::select! {
                                     biased;
                                     _ = cancel.cancelled() => {
                                         final_reason = guard.reason();
                                         break 'turns;
                                     }
-                                    _ = tokio::time::sleep(delay) => {}
+                                    _ = wait_for_retry(op, &prompt_id, wait, reason, streaming) => {}
                                 }
                                 if !streaming {
                                     // 建流前的原样重试复用压图和编码结果。
@@ -1089,14 +1091,21 @@ pub(super) fn run_prompt_locked<'a>(
                         if needs_decision {
                             if missing_decisions >= 2 {
                                 return Err(crate::service::invalid_params(
-                                    moc_i18n::t!("core.boost.no_decision").into_owned(),
+                                    if turbo_decision {
+                                        moc_i18n::t!("core.turbo.no_decision")
+                                    } else {
+                                        moc_i18n::t!("core.boost.no_decision")
+                                    }
+                                    .into_owned(),
                                 )
                                 .into());
                             }
                             missing_decisions += 1;
-                            let correction = Message::custom(reminder::wrap(
-                                "Do not answer yet. Submit the required Boost decision in its own tool call.",
-                            ));
+                            let correction = Message::custom(reminder::wrap(if turbo_decision {
+                                "Do not deliver an unverified answer. Use turbo to advance, respond to input, deliver or report a blocker."
+                            } else {
+                                "Do not answer yet. Submit the required Boost decision in its own tool call."
+                            }));
                             if clm_active {
                                 crate::tools::clm::append_message(
                                     &inner.sessions,
@@ -1237,7 +1246,7 @@ pub(super) fn run_prompt_locked<'a>(
                     (calls, epoch, Some(budget))
                 }
             };
-            let tool_ctx = ToolCtx {
+            let mut tool_ctx = ToolCtx {
                 session_id: params.session_id.clone(),
                 prompt_id: prompt_id.clone(),
                 cwd: cwd.clone(),
@@ -1279,13 +1288,22 @@ pub(super) fn run_prompt_locked<'a>(
                 tool_call_id: String::new(),
                 tool_owner: None,
                 resume_wait: None,
+                bash_attempt: if replaying {
+                    crate::tools::bash::rerun::Attempt::Replay
+                } else {
+                    crate::tools::bash::rerun::Attempt::First
+                },
                 loaded_skills: Arc::clone(&runtime.loaded_skills),
                 sandbox_support: inner.sandbox_support.clone(),
                 sandbox_grants: grants_owner.sandbox_grants(&epoch),
                 call_grants: crate::sandbox::SandboxGrants::default(),
                 approval: None,
                 sandbox_scratch: runtime.sandbox_scratch.clone(),
+                turbo: None,
             };
+            if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
+                boundary.bind(&mut tool_ctx);
+            }
             let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget)
                 .await
                 .map_err(PromptError::tool)?;

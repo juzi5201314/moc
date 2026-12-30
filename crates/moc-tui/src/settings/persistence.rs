@@ -28,6 +28,8 @@ pub fn response(
         panel.models_response(generation, result);
     } else if let Job::TestProvider(generation) = job {
         panel.test_provider_response(generation, result);
+    } else if let Job::TestDecision(generation) = job {
+        panel.test_decision_response(generation, result);
     } else if let Job::TestShell {
         path,
         label,
@@ -96,6 +98,9 @@ pub fn finish_save(
     app.config_flight = None;
     match result {
         Ok(ConfigReply::Settings(data)) => {
+            if let Some(panel) = app.settings.as_mut() {
+                panel.providers.unsaved = false;
+            }
             let keep_local = match &mut app.config_queue {
                 // 写入期间又有改动：只取回新版本号，等下一轮写入。
                 Some(write) => {
@@ -114,6 +119,8 @@ pub fn finish_save(
             let text = error.to_string();
             match app.settings.as_mut() {
                 Some(panel) => {
+                    panel.providers.decision_test = None;
+                    panel.providers.unsaved = true;
                     panel.message = None;
                     panel.outcome = None;
                     panel.error = Some(text);

@@ -70,7 +70,7 @@ async fn load_peers(
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
     // 受管工作者仅对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
     sessions.retain(|s| {
-        (!super::boost::managed(s.info.agent_preset.as_deref())
+        (!super::managed::managed(s.info.agent_preset.as_deref())
             && s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER))
             || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
     });
@@ -449,7 +449,11 @@ pub(crate) async fn subagent_prompt(
     }
     if let Ok(record) = inner.sessions.get(session_id).await {
         let state = record.state.lock().await;
-        if let Some(meta) = state.agent.as_ref().filter(|m| m.boost.is_some()) {
+        if let Some(meta) = state
+            .agent
+            .as_ref()
+            .filter(|m| super::managed::managed(m.preset.as_deref()))
+        {
             return Some(SubagentPrompt {
                 block: meta.prompt.clone()?,
                 roster: String::new(),

@@ -38,14 +38,12 @@ impl ShellNetwork {
     }
 }
 
-/// 旧会话可保留其他平台的权限值，但它们不是本机候选。
+/// 权限菜单和命令可选的会话模式。
 pub const HOST_MODES: &[SessionPermission] = &[
     SessionPermission::Full,
     SessionPermission::Yolo,
     SessionPermission::Workspace,
     SessionPermission::WorkspaceOnly,
-    #[cfg(target_os = "linux")]
-    SessionPermission::Landlock,
 ];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +58,7 @@ pub enum WorkerIsolation {
 /// 子进程握手与权限菜单使用同一个能力组合，不能由内核版本推断某个挂载后端成功。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LandlockProfile {
+    pub abi: u32,
     pub writes: bool,
     pub signals: bool,
     pub abstract_socket: bool,
@@ -67,27 +66,32 @@ pub struct LandlockProfile {
 }
 
 impl LandlockProfile {
-    pub fn for_mode(mode: SessionPermission, network: bool, abi: u32) -> Self {
-        let strict = mode == SessionPermission::WorkspaceOnly;
-        let sockets = strict || !network;
+    pub fn for_mode(mode: SessionPermission, network: ShellNetwork, abi: u32) -> Self {
+        // 普通联网工作区始终只用 bwrap；限制网络时才附加域外通信限制。
+        let writes = match mode {
+            SessionPermission::WorkspaceOnly if abi >= 3 => true,
+            SessionPermission::Workspace if !network.external() && abi >= 6 => false,
+            _ => return Self::default(),
+        };
         Self {
-            writes: abi >= 3 && (strict || mode == SessionPermission::Landlock),
+            abi,
+            writes,
             signals: abi >= 6,
-            abstract_socket: abi >= 6 && sockets,
-            pathname_socket: abi >= 9 && sockets,
+            abstract_socket: abi >= 6,
+            pathname_socket: abi >= 9,
         }
     }
 }
 /// 当前平台的可用能力；由核心探测一次后缓存。
 #[derive(Debug, Clone)]
 pub struct SandboxSupport {
-    /// 只描述工作区后端。独立写保护、附加层和 Worker 互不推断。
+    /// 工作区后端、附加限制和 Worker 分别探测。
     pub workspace_runner: Option<SandboxRunner>,
     pub offline_modes: Vec<SessionPermission>,
     /// 仅回环必须经过独立的正向探测，不能从支持禁网推断。
     pub loopback_modes: Vec<SessionPermission>,
-    /// 按模式、是否联网记录实际通过启动探针的能力。
-    pub profiles: Vec<(SessionPermission, bool, LandlockProfile)>,
+    /// 禁网与仅回环分别探测，不能把一项的成功当成另一项可用。
+    pub profiles: Vec<(SessionPermission, ShellNetwork, LandlockProfile)>,
     pub landlock_abi: u32,
     pub policy_notes: Vec<String>,
     pub worker_abi: u32,
@@ -103,7 +107,7 @@ pub struct SandboxSupport {
 }
 
 impl SandboxSupport {
-    pub fn profile(&self, mode: SessionPermission, network: bool) -> LandlockProfile {
+    pub fn profile(&self, mode: SessionPermission, network: ShellNetwork) -> LandlockProfile {
         self.profiles
             .iter()
             .find(|(m, n, _)| *m == mode && *n == network)
@@ -111,10 +115,10 @@ impl SandboxSupport {
             .unwrap_or_default()
     }
 
-    pub fn record(&mut self, mode: SessionPermission, network: bool, abi: u32) {
-        if abi >= 3 {
-            self.profiles
-                .push((mode, network, LandlockProfile::for_mode(mode, network, abi)));
+    pub fn record(&mut self, mode: SessionPermission, network: ShellNetwork, abi: u32) {
+        let profile = LandlockProfile::for_mode(mode, network, abi);
+        if profile.abi != 0 {
+            self.profiles.push((mode, network, profile));
         }
     }
     pub fn full_only() -> Self {
@@ -191,11 +195,11 @@ impl SandboxSupport {
         details.extend(self.policy_notes.iter().cloned());
         match self.worker {
             WorkerIsolation::Absent => details.push(t!("core.sandbox.worker_legacy").into_owned()),
-            WorkerIsolation::Enforced => {
+            WorkerIsolation::Enforced if self.worker_abi == 0 => {
                 details.push(t!("core.sandbox.worker_isolated").into_owned())
             }
             WorkerIsolation::Failed => details.push(t!("core.sandbox.worker_failed").into_owned()),
-            WorkerIsolation::Unchecked => {}
+            WorkerIsolation::Enforced | WorkerIsolation::Unchecked => {}
         }
         if self.landlock_abi > 0 {
             let sockets = |abi| match abi {
@@ -205,12 +209,16 @@ impl SandboxSupport {
             };
             let modes = |filter: fn(LandlockProfile) -> bool| {
                 let mut modes = Vec::new();
-                for &(mode, _, profile) in &self.profiles {
-                    if filter(profile) && !modes.contains(&mode) {
-                        modes.push(mode);
+                for &(mode, network, profile) in &self.profiles {
+                    if filter(profile) {
+                        modes.push(format!("{} ({})", mode.as_str(), network.label()));
                     }
                 }
-                list(&modes)
+                if modes.is_empty() {
+                    "—".to_owned()
+                } else {
+                    modes.join(", ")
+                }
             };
             details.push(
                 t!(

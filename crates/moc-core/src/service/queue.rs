@@ -18,7 +18,7 @@ use crate::session::{
 };
 
 pub(super) use dispatch::{finish, finish_shell};
-pub(super) use task::{append_input, append_task, approval, execution, failed, retry};
+pub(crate) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 
 fn conflict() -> RpcError {
@@ -32,7 +32,7 @@ fn storage_error() -> RpcError {
     )
 }
 
-pub(super) async fn abandon_boost(
+pub(crate) async fn abandon_managed(
     inner: &CoreInner,
     record: &SessionRecord,
     sid: &str,
@@ -317,6 +317,7 @@ async fn write(
                     return Err(conflict());
                 }
                 let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+                next.items.last_mut().unwrap().review_origin = caps.review_origin;
                 payload = bytes.map(|data| (id.clone(), data));
                 (QueueChange::Enqueue, id)
             } else if let QueueAction::Shell { command, .. } = action
@@ -369,6 +370,7 @@ async fn write(
                 return Err(conflict());
             }
             let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+            next.items.last_mut().unwrap().review_origin = caps.review_origin;
             payload = bytes.map(|data| (id.clone(), data));
             next.items.rotate_right(1);
             interrupt = Some(target_operation_id);

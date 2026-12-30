@@ -81,6 +81,7 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
             &info.id,
             Message::tool_result("call_1", "结果", false),
             Some(ToolExecution {
+                approval: None,
                 tool_call_id: "call_1".into(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(1),

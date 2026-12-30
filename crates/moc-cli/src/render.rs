@@ -110,7 +110,8 @@ impl Renderer {
             }
             SessionUpdate::ProviderWaiting { wait: None, .. } => {}
             SessionUpdate::PromptStarted { .. } => state.calls.clear(),
-            SessionUpdate::GenerationStarted { .. } => {}
+            SessionUpdate::GenerationStarted { .. } | SessionUpdate::GenerationDiscarded { .. } => {
+            }
             SessionUpdate::GenerationRetry { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.retry", message = message));
             }
@@ -485,6 +486,7 @@ impl Renderer {
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
             | SessionUpdate::BoostChanged { .. }
+            | SessionUpdate::TurboChanged { .. }
             | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }

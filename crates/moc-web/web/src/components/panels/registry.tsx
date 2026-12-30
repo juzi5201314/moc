@@ -66,6 +66,7 @@ const AgentTabView = lazyRetry(() =>
   })),
 );
 const SwarmPanel = lazyRetry(() => import("@/components/swarm/swarm-panel"));
+const TurboPanel = lazyRetry(() => import("./turbo-panel"));
 // 终端整页懒加载：xterm 依赖大，不进主包。
 const TerminalTabView = lazyRetry(() =>
   import("@/components/terminal/terminal-tab").then((module) => ({
@@ -349,6 +350,12 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
         title: t("sw.title"),
         tooltip: t("sw.title"),
       };
+    case "turbo":
+      return {
+        icon: <GitCompareArrowsIcon className="size-3.5 shrink-0" />,
+        title: "Turbo",
+        tooltip: "Turbo",
+      };
     case "jobs":
       return {
         icon: <ListTodoIcon className="size-3.5 shrink-0" />,
@@ -437,6 +444,12 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
       return (
         <Suspense fallback={null}>
           <SwarmPanel key={sessionId} sessionId={sessionId} />
+        </Suspense>
+      );
+    case "turbo":
+      return (
+        <Suspense fallback={null}>
+          <TurboPanel key={sessionId} sessionId={sessionId} />
         </Suspense>
       );
     case "agent":

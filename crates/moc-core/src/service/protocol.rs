@@ -51,9 +51,9 @@ use moc_protocol::methods::{
     WorkspaceGitBranchesResult, WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
     WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
     WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 use moc_protocol::{
     Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode, ServiceFuture,
@@ -136,6 +136,7 @@ impl AgentService for Core {
             <SessionPrompt as Method>::NAME
                 | <SwarmStart as Method>::NAME
                 | <moc_protocol::BoostStart as Method>::NAME
+                | <moc_protocol::TurboStart as Method>::NAME
                 | <moc_protocol::BoostAbandon as Method>::NAME
                 | <SessionRetry as Method>::NAME
                 | <SessionBash as Method>::NAME
@@ -1136,6 +1137,14 @@ impl AgentService for Core {
         Box::pin(async move { worktree_api::workspace_worktree_list(self, params).await })
     }
 
+    fn workspace_worktree_open(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_open(self, ctx, params).await })
+    }
+
     fn workspace_worktree_prepare_action(
         &self,
         ctx: RequestContext,
@@ -1267,6 +1276,7 @@ impl AgentService for Core {
                             state: moc_protocol::methods::SessionRunState::Idle,
                             active_operation_id: None,
                             active_operation_kind: None,
+                            active_operation_started_at_ms: None,
                             pending_interactions: 0,
                             pending_plans: session.pending_plans,
                             waiting_kind,
@@ -1706,7 +1716,23 @@ impl AgentService for Core {
             {
                 last.summary = *live;
             }
-            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
+            // 项目配置不可用时仍可查阅历史。
+            let reviewer_model = self
+                .inner
+                .project_config(std::path::Path::new(&state.session.cwd))
+                .ok()
+                .and_then(|config| {
+                    let role = &config.roles.plan_reviewer;
+                    if role == crate::config::ROLE_INHERIT {
+                        Some(role.clone())
+                    } else {
+                        Some(config.resolve_model(role).ok()?.selector)
+                    }
+                });
+            Ok(moc_protocol::SessionPlanReviewsResult {
+                reviews,
+                reviewer_model,
+            })
         })
     }
 
@@ -1973,6 +1999,60 @@ impl AgentService for Core {
         })
     }
 
+    fn turbo_start(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
+            let sid = params.session_id.clone();
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &sid)?;
+            control::check_session_action(&self.inner, &sid, SessionAction::TurboStart).await?;
+            crate::turbo::validate_input(&params.input)?;
+            self.run_admitted_operation(&ctx, &sid, OperationAdmission::Main, |op, guard| {
+                prompt::run_prompt_entry(
+                    self.inner.clone(),
+                    op,
+                    guard,
+                    moc_protocol::PromptParams {
+                        session_id: params.session_id,
+                        input: params.input,
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        max_turns: None,
+                        agent_message: None,
+                        goal_round: None,
+                    },
+                    prompt::PromptRun::Turbo,
+                )
+            })
+            .await
+        })
+    }
+
+    fn turbo_view(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::TurboViewResult, RpcError>> {
+        Box::pin(async move { crate::turbo::view(&self.inner, &ctx, params).await })
+    }
+
+    fn turbo_control(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+            crate::turbo::control(&self.inner, params).await?;
+            Ok(Empty {})
+        })
+    }
     fn boost_start(
         &self,
         ctx: RequestContext,

@@ -11,10 +11,7 @@ import { MarkdownReader, useReadingArea } from "@/components/common/markdown-rea
 import { ReadingSelection } from "@/components/common/markdown-selection";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
-import {
-  InlineAnnotationCard,
-  InlineAnnotationEditor,
-} from "@/components/plan/plan-annotation-thread";
+import { AnnotationThread, type ThreadInteraction } from "@/components/plan/plan-annotation-thread";
 import { PlanAudit } from "@/components/plan/plan-audit";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import {
@@ -27,9 +24,13 @@ import { reviewRunning } from "@/components/plan/plan-review-status";
 import { PlanSourceView } from "@/components/plan/plan-source";
 import { useT } from "@/lib/i18n";
 import {
+  annotationQuote,
+  type ColoredNote,
+  colorNotes,
   hasLeadingMatchingTitle,
   type PlanLineRange,
   planVersionChain,
+  type ReviewNote,
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
@@ -47,7 +48,7 @@ import type {
 } from "@/protocol/types";
 import { sendPrompt } from "@/store/actions";
 import { openFile } from "@/store/files";
-import { selectPlanDraft, usePlanReview } from "@/store/plan-review";
+import { type PlanDraftEditor, selectPlanDraft, usePlanReview } from "@/store/plan-review";
 import { useTranscript } from "@/store/transcript";
 import { needsAttention, useReviewDetails } from "./review-evidence";
 
@@ -71,6 +72,16 @@ type Props = {
 
 const EMPTY_PLANS: PlanInfo[] = [];
 const EMPTY_ANNOTATIONS: PlanAnnotation[] = [];
+
+function editorNote(editor: PlanDraftEditor): PlanAnnotation {
+  return {
+    id: editor.id,
+    start_line: editor.startLine,
+    end_line: editor.endLine,
+    quote: editor.quote,
+    body: editor.body.trimEnd(),
+  };
+}
 
 function sameIds(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
@@ -149,12 +160,9 @@ export function PlanReview({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
-  const [showSubmitted, setShowSubmitted] = useState(
-    () => plan.status !== "submitted" && (plan.annotations?.length ?? 0) > 0,
-  );
+  const [showSubmitted, setShowSubmitted] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [unmountedIds, setUnmountedIds] = useState<string[]>([]);
-  const [editorUnmounted, setEditorUnmounted] = useState(false);
 
   const scrollHostRef = useRef<HTMLDivElement | null>(null);
   const markdownHostRef = useRef<HTMLDivElement | null>(null);
@@ -181,7 +189,8 @@ export function PlanReview({
     setSubmitError(null);
     setNotice(null);
     setNotesDrawerOpen(false);
-    setShowSubmitted(plan.status !== "submitted" && (plan.annotations?.length ?? 0) > 0);
+    setShowSubmitted(false);
+    setHighlightedId(null);
   }, [plan, reviewing, attention]);
 
   const jumpToLine = useCallback((targetLine: number) => {
@@ -247,14 +256,7 @@ export function PlanReview({
   const flushActiveEditorIfNonEmpty = useCallback(() => {
     const active = selectPlanDraft(usePlanReview.getState(), sessionId, plan.plan_id).editor;
     if (!active || active.body.trim().length === 0) return;
-    const saved: PlanAnnotation = {
-      id: active.id ?? randomId(),
-      start_line: active.startLine,
-      end_line: active.endLine,
-      quote: active.quote.slice(0, 4096),
-      body: active.body.trimEnd(),
-    };
-    usePlanReview.getState().saveAnnotation(sessionId, plan.plan_id, saved);
+    usePlanReview.getState().saveAnnotation(sessionId, plan.plan_id, editorNote(active));
     toast(t("pr.auto_saved_note"));
   }, [sessionId, plan.plan_id, t]);
 
@@ -262,17 +264,17 @@ export function PlanReview({
     (range: PlanLineRange, quote?: string) => {
       if (!annotatable) return;
       flushActiveEditorIfNonEmpty();
-      const fallbackQuote = lines.slice(range.startLine - 1, range.endLine).join("\n");
       usePlanReview.getState().openEditor(sessionId, plan.plan_id, {
+        id: randomId(),
         startLine: range.startLine,
         endLine: range.endLine,
-        quote: (quote?.trim() || fallbackQuote).slice(0, 4096),
+        quote: annotationQuote(quote ?? ""),
         body: "",
       });
       setEditorError(null);
       window.getSelection()?.removeAllRanges();
     },
-    [annotatable, flushActiveEditorIfNonEmpty, lines, sessionId, plan.plan_id],
+    [annotatable, flushActiveEditorIfNonEmpty, sessionId, plan.plan_id],
   );
 
   const openEditDraft = useCallback(
@@ -300,14 +302,7 @@ export function PlanReview({
       setEditorError(t("pr.body_empty"));
       return;
     }
-    const annotation: PlanAnnotation = {
-      id: active.id ?? randomId(),
-      start_line: active.startLine,
-      end_line: active.endLine,
-      quote: active.quote.slice(0, 4096),
-      body,
-    };
-    usePlanReview.getState().saveAnnotation(sessionId, plan.plan_id, annotation);
+    usePlanReview.getState().saveAnnotation(sessionId, plan.plan_id, editorNote(active));
     setEditorError(null);
     setSubmitError(null);
   }, [sessionId, plan.plan_id, t]);
@@ -317,12 +312,30 @@ export function PlanReview({
     setEditorError(null);
   }, [sessionId, plan.plan_id]);
 
-  // 检测正文内联锚点未命中的批注/编辑器（如空行或分隔线），在文末补渲染以免漏显。
+  // 编辑时保留原位置和编号；新建的空编辑器只参与定位，不计入提交内容。
+  const pending = editor ? editorNote(editor) : null;
+  let effectiveAnnotations = drafts;
+  if (pending?.body) {
+    const index = drafts.findIndex((item) => item.id === pending.id);
+    effectiveAnnotations = index < 0 ? [...drafts, pending] : drafts.with(index, pending);
+  }
+  const { id: editorId, startLine, endLine, quote } = editor ?? {};
+  const notes = useMemo<ReviewNote[]>(() => {
+    const result: ReviewNote[] = [...drafts];
+    if (editorId && startLine && endLine && !drafts.some((item) => item.id === editorId)) {
+      result.push({ id: editorId, start_line: startLine, end_line: endLine, quote, body: "" });
+    }
+    if (showSubmitted) {
+      for (const item of submitted) result.push({ ...item, submitted: true });
+    }
+    return result;
+  }, [drafts, editorId, startLine, endLine, quote, submitted, showSubmitted]);
+
+  // 空行、分隔线等没有 Markdown 宿主的批注统一挂在文末。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 依赖视图、正文与批注列表重算挂载覆盖
   useLayoutEffect(() => {
     if (tab !== "plan") {
       setUnmountedIds((prev) => (prev.length === 0 ? prev : []));
-      setEditorUnmounted(false);
       return;
     }
     const host = markdownHostRef.current;
@@ -332,14 +345,9 @@ export function PlanReview({
         (el) => el.dataset.annotationId ?? "",
       ),
     );
-    const visibleAll = [
-      ...drafts.filter((item) => item.id !== editor?.id),
-      ...(showSubmitted ? submitted : []),
-    ];
-    const missing = visibleAll.filter((item) => !mounted.has(item.id)).map((item) => item.id);
+    const missing = notes.filter((item) => !mounted.has(item.id)).map((item) => item.id);
     setUnmountedIds((prev) => (sameIds(prev, missing) ? prev : missing));
-    setEditorUnmounted(Boolean(editor && !host.querySelector('[data-plan-inline-slot="editor"]')));
-  }, [tab, plan.markdown, drafts, submitted, editor, showSubmitted]);
+  }, [tab, plan.markdown, notes]);
 
   const jumpToAnnotation = useCallback(
     (annotation: PlanAnnotation) => {
@@ -368,103 +376,41 @@ export function PlanReview({
     [readingArea],
   );
 
-  const renderInlineForAnchor = useCallback(
-    (matches: (endLine: number) => boolean) => {
-      const matchedDrafts = drafts.filter(
-        (item) => item.id !== editor?.id && matches(item.end_line),
-      );
-      const matchedSubmitted = showSubmitted
-        ? submitted.filter((item) => matches(item.end_line))
-        : EMPTY_ANNOTATIONS;
-      const matchedEditor = editor && matches(editor.endLine) ? editor : null;
-
-      if (matchedDrafts.length === 0 && matchedSubmitted.length === 0 && !matchedEditor) {
-        return null;
-      }
-
-      return (
-        <>
-          {matchedSubmitted.map((item) => (
-            <InlineAnnotationCard
-              key={item.id}
-              annotation={item}
-              submitted
-              highlighted={highlightedId === item.id}
-            />
-          ))}
-          {matchedDrafts.map((item) => (
-            <InlineAnnotationCard
-              key={item.id}
-              annotation={item}
-              highlighted={highlightedId === item.id}
-              onEdit={annotatable ? () => openEditDraft(item) : undefined}
-              onRemove={
-                annotatable
-                  ? () =>
-                      usePlanReview.getState().removeAnnotation(sessionId, plan.plan_id, item.id)
-                  : undefined
-              }
-            />
-          ))}
-          {matchedEditor && (
-            <InlineAnnotationEditor
-              editor={matchedEditor}
-              sourceSlice={lines
-                .slice(matchedEditor.startLine - 1, matchedEditor.endLine)
-                .join("\n")}
-              error={editorError}
-              onChangeBody={(body) => {
-                usePlanReview.getState().patchEditorBody(sessionId, plan.plan_id, body);
-                if (editorError) setEditorError(null);
-              }}
-              onSave={saveActiveEditor}
-              onCancel={cancelActiveEditor}
-            />
-          )}
-        </>
-      );
-    },
+  const renderThread = useCallback(
+    (items: ColoredNote[], interaction?: ThreadInteraction) => (
+      <AnnotationThread
+        notes={items}
+        interaction={interaction}
+        editor={editor}
+        error={editorError}
+        highlightedId={highlightedId}
+        onEdit={annotatable ? openEditDraft : undefined}
+        onRemove={(id) => usePlanReview.getState().removeAnnotation(sessionId, plan.plan_id, id)}
+        onChangeBody={(body) => {
+          usePlanReview.getState().patchEditorBody(sessionId, plan.plan_id, body);
+          if (editorError) setEditorError(null);
+        }}
+        onSave={saveActiveEditor}
+        onCancel={cancelActiveEditor}
+      />
+    ),
     [
-      drafts,
       editor,
-      showSubmitted,
-      submitted,
+      editorError,
       highlightedId,
       annotatable,
       openEditDraft,
       sessionId,
       plan.plan_id,
-      lines,
-      editorError,
       saveActiveEditor,
       cancelActiveEditor,
     ],
   );
 
-  const renderBlockFooter = useCallback(
-    (range: PlanLineRange) =>
-      renderInlineForAnchor((endLine) => endLine >= range.startLine && endLine <= range.endLine),
-    [renderInlineForAnchor],
-  );
-
-  const renderSourceLineFooter = useCallback(
-    (lineNo: number) => renderInlineForAnchor((endLine) => endLine === lineNo),
-    [renderInlineForAnchor],
-  );
-
-  const effectiveAnnotations = useMemo(() => {
-    if (!editor || editor.body.trim().length === 0) return drafts;
-    const pending: PlanAnnotation = {
-      id: editor.id ?? "pending-editor",
-      start_line: editor.startLine,
-      end_line: editor.endLine,
-      quote: editor.quote.slice(0, 4096),
-      body: editor.body.trimEnd(),
-    };
-    return editor.id
-      ? drafts.map((item) => (item.id === editor.id ? pending : item))
-      : [...drafts, pending];
-  }, [drafts, editor]);
+  const renderSourceLineFooter = (line: number) => {
+    const items = notes.filter((note) => note.end_line === line);
+    return items.length ? renderThread(colorNotes(items)) : null;
+  };
 
   const trimmedOverall = overallNote.trim();
   const pendingCount = effectiveAnnotations.length + (trimmedOverall.length > 0 ? 1 : 0);
@@ -485,13 +431,6 @@ export function PlanReview({
     }
     if (lockedReason) return;
 
-    const finalAnnotations: PlanAnnotation[] =
-      editor && editor.body.trim().length > 0
-        ? effectiveAnnotations.map((item) =>
-            item.id === "pending-editor" ? { ...item, id: randomId() } : item,
-          )
-        : drafts;
-
     setSubmitting(true);
     setSubmitError(null);
     setNotice(null);
@@ -499,7 +438,7 @@ export function PlanReview({
       const result = await rpc.call<SessionPlanReviseResult>("session/plan_revise", {
         session_id: sessionId,
         plan_id: plan.plan_id,
-        annotations: finalAnnotations,
+        annotations: effectiveAnnotations,
         ...(trimmedOverall ? { note: trimmedOverall } : {}),
       });
       usePlanReview.getState().clearPlanDraft(sessionId, plan.plan_id);
@@ -528,12 +467,7 @@ export function PlanReview({
     return { added, removed };
   }, [diffFilesWithHunks]);
 
-  const unmountedDrafts = drafts.filter(
-    (item) => item.id !== editor?.id && unmountedIds.includes(item.id),
-  );
-  const unmountedSubmitted = showSubmitted
-    ? submitted.filter((item) => unmountedIds.includes(item.id))
-    : EMPTY_ANNOTATIONS;
+  const unmounted = notes.filter((item) => unmountedIds.includes(item.id));
 
   const showFooter =
     annotatable || plan.status === "rejected" || plan.status === "revised" || Boolean(actionError);
@@ -561,6 +495,7 @@ export function PlanReview({
           <PlanAudit
             key={plan.plan_id}
             sessionId={sessionId}
+            sourceModel={sourceModel}
             plan={plan}
             latest={latest}
             details={details}
@@ -662,54 +597,19 @@ export function PlanReview({
                 <PlanMarkdown
                   sessionId={sessionId}
                   markdown={plan.markdown}
-                  draftAnnotations={drafts}
-                  submittedAnnotations={showSubmitted ? submitted : EMPTY_ANNOTATIONS}
-                  onAnnotate={annotatable ? (range) => openNewEditor(range) : undefined}
-                  renderBlockFooter={renderBlockFooter}
+                  notes={notes}
+                  editorId={editorId}
+                  highlightedId={highlightedId}
+                  onAnnotate={annotatable ? openNewEditor : undefined}
+                  renderThread={renderThread}
                 />
               </MarkdownReader>
             </div>
 
             {/* 文末补渲染：落在空行/分隔线等无块宿主上的批注或编辑器 */}
-            {(unmountedSubmitted.length > 0 || unmountedDrafts.length > 0 || editorUnmounted) && (
-              <div className="mt-4 space-y-2 border-t border-border-subtle pt-3">
-                {unmountedSubmitted.map((item) => (
-                  <InlineAnnotationCard
-                    key={item.id}
-                    annotation={item}
-                    submitted
-                    highlighted={highlightedId === item.id}
-                  />
-                ))}
-                {unmountedDrafts.map((item) => (
-                  <InlineAnnotationCard
-                    key={item.id}
-                    annotation={item}
-                    highlighted={highlightedId === item.id}
-                    onEdit={annotatable ? () => openEditDraft(item) : undefined}
-                    onRemove={
-                      annotatable
-                        ? () =>
-                            usePlanReview
-                              .getState()
-                              .removeAnnotation(sessionId, plan.plan_id, item.id)
-                        : undefined
-                    }
-                  />
-                ))}
-                {editorUnmounted && editor && (
-                  <InlineAnnotationEditor
-                    editor={editor}
-                    sourceSlice={lines.slice(editor.startLine - 1, editor.endLine).join("\n")}
-                    error={editorError}
-                    onChangeBody={(body) => {
-                      usePlanReview.getState().patchEditorBody(sessionId, plan.plan_id, body);
-                      if (editorError) setEditorError(null);
-                    }}
-                    onSave={saveActiveEditor}
-                    onCancel={cancelActiveEditor}
-                  />
-                )}
+            {unmounted.length > 0 && (
+              <div className="mt-4 border-t border-border-subtle pt-3">
+                {renderThread(colorNotes(unmounted))}
               </div>
             )}
           </div>

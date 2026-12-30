@@ -192,6 +192,7 @@ impl CoreInner {
 
 /// 一次授权和启动共享的只读凭据；不能从模式名或缓存命中推导。
 pub(crate) struct LaunchPolicy {
+    pub reviews: parking_lot::Mutex<Vec<super::approval::Binding>>,
     core: Arc<CoreInner>,
     pub config: Arc<ResolvedConfig>,
     generation: u64,
@@ -226,8 +227,13 @@ impl LaunchPolicy {
     }
     pub(crate) fn capture(ctx: &crate::tools::ToolCtx) -> Result<Arc<Self>, CoreError> {
         let generation = *ctx.core.policy_epoch.read();
-        let mut config = ctx.core.project_config(&ctx.cwd)?;
-        let view = ctx.core.view(&ctx.cwd)?;
+        let source = if ctx.turbo.is_some() {
+            &ctx.config.cwd
+        } else {
+            &ctx.cwd
+        };
+        let mut config = ctx.core.project_config(source)?;
+        let view = ctx.core.view(source)?;
         if generation != view.generation || !config.policy.same_settings(&view.snapshot) {
             return Err(changed());
         }
@@ -237,6 +243,7 @@ impl LaunchPolicy {
             current.sandbox = view.sandbox;
         }
         let check = Arc::new(Self {
+            reviews: Default::default(),
             core: ctx.core.clone(),
             config,
             generation,
@@ -266,11 +273,20 @@ impl LaunchPolicy {
         {
             return Err(changed());
         }
+        *updated.reviews.lock() = self.reviews.lock().clone();
         Ok(updated)
     }
 
     pub(crate) fn validate(&self, target: Mode) -> Result<(), CoreError> {
         let view = self.core.view(&self.config.cwd)?;
+        if !self
+            .reviews
+            .lock()
+            .iter()
+            .all(super::approval::Binding::valid)
+        {
+            return Err(changed());
+        }
         if self.generation != view.generation || self.config.policy != view.snapshot {
             return Err(changed());
         }

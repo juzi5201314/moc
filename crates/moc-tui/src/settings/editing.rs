@@ -348,6 +348,14 @@ impl SettingsPanel {
 
     /// 写入一项；`None` 删除该项，回到继承值或默认值。
     pub(super) fn put(&mut self, path: &[String], value: Option<Value>) {
+        if let [root, _, models, _, kind] = path
+            && root == "providers"
+            && models == "models"
+            && kind == "model_kind"
+        {
+            self.put_model_kind(&path[..4], value.as_ref().and_then(Value::as_str));
+            return;
+        }
         match value {
             Some(value) => self.set_value(path, value),
             None => self.remove_value(path),

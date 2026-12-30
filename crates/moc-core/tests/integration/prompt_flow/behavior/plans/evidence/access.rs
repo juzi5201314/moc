@@ -110,8 +110,8 @@ async fn plan_review_collects_independent_evidence_without_interactive_tools() {
 #[tokio::test]
 async fn plan_review_and_arbitration_obey_root_bash_permissions() {
     use moc_core::session::entries::Entry;
-    use moc_protocol::SessionPermission::{Full, Landlock, Workspace, WorkspaceOnly, Yolo};
-    for permission in [Full, Yolo, Workspace, WorkspaceOnly, Landlock] {
+    use moc_protocol::SessionPermission::{Full, Workspace, WorkspaceOnly, Yolo};
+    for permission in [Full, Yolo, Workspace, WorkspaceOnly] {
         if !permission.is_unsandboxed() && !moc_core::sandbox::detect().supports(permission) {
             eprintln!("跳过不可用后端 {permission:?}");
             continue;

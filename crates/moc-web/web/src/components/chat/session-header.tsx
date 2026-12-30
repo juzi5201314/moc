@@ -741,11 +741,14 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </HeaderTooltip>
           )}
           <GitBranchPicker
+            key={`${sessionId}:${meta.info.cwd}`}
+            sessionId={isDraft || parentId ? undefined : sessionId}
             cwd={meta.info.cwd}
             variant="header"
             disabled={
               meta.running ||
               meta.readOnly ||
+              meta.info.worktree?.status === "preparing" ||
               meta.info.worktree?.status === "cleaned" ||
               meta.info.worktree?.status === "prepare_failed"
             }

@@ -23,6 +23,7 @@ import {
 import { nanoid } from "nanoid";
 import {
   type DragEvent,
+  memo,
   useEffect,
   useId,
   useLayoutEffect,
@@ -76,7 +77,7 @@ import {
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { imageSrc, readImage } from "@/lib/image-attachments";
+import { imageDataUrl, imageSrc, readImage } from "@/lib/image-attachments";
 import {
   COMPACT_CURRENT_MODEL,
   formatModelLabel,
@@ -163,6 +164,7 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
+import { openTurbo } from "@/store/turbo";
 import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
@@ -440,6 +442,19 @@ function pluginSlashCommands(plugins: PluginInfo[] | null | undefined): SlashCom
   );
 }
 
+const ModelControls = memo(function ModelControls({ sessionId }: { sessionId: string }) {
+  const context = useTranscript((state) => state.bySession[sessionId]?.context);
+  return (
+    // 以操作按钮占位后的剩余宽度决定模型信息的详略。
+    <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
+      {context && context.context_window > 0 && (
+        <ContextRing sessionId={sessionId} context={context} />
+      )}
+      <ModelPicker sessionId={sessionId} />
+    </div>
+  );
+});
+
 type ComposerBarProps = {
   sessionId: string;
   /** 欢迎页：卡片内嵌在居中列里，不套底部 dock。 */
@@ -523,11 +538,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
   const boost = useTranscript((state) => state.bySession[sessionId]?.boost);
+  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
   const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
   const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
   const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
-  const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
   const focusCount = useUi((state) => state.focusComposer);
   const asks = useTranscript((state) => state.asks[sessionId]) ?? EMPTY_ASKS;
@@ -1589,7 +1604,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       sessionId: realSession,
       sourceUri: image.sketchUri,
       initialDocument: image.sketch,
-      backgroundImage: image.sketch ? undefined : { src: imageSrc(image.source), name: image.name },
+      backgroundImage: image.sketch
+        ? undefined
+        : { src: imageDataUrl(image.source), name: image.name },
       defaultCanvasMode: "infinite",
       draftScope: "chat",
       defaultName: image.name,
@@ -1871,7 +1888,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               });
           });
         } else {
-          useSessions.getState().bumpSession(sessionId);
+          useSessions.getState().bumpSession(sessionId)?.("completed");
           if (result.id != null) {
             steeringAccepted(sessionId, item, result.id);
           }
@@ -2411,6 +2428,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               {boostLabel(boost)}
             </div>
           )}
+          {!inline &&
+            !askExpanded &&
+            turbo &&
+            turbo.phase !== "delivered" &&
+            turbo.phase !== "abandoned" && (
+              <div
+                className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground"
+                role="status"
+              >
+                <Button size="sm" variant="ghost" onClick={() => openTurbo(sessionId)}>
+                  Turbo · {turbo.phase}
+                </Button>
+                <span className="truncate">{turbo.message}</span>
+              </div>
+            )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">
@@ -2632,9 +2664,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
 
                 <div ref={editorBoxRef}>
-                  {/* 草稿切换时重建 CodeMirror，撤销和重做不能跨会话或题目。 */}
+                  {/* 切换草稿时复用 CodeMirror 视图并重建 EditorState，隔离撤销栈且避免整实例销毁重建。 */}
                   <ComposerEditor
-                    key={draftKey}
+                    draftKey={draftKey}
                     ref={editorRef}
                     value={text}
                     historyPreview={draftBeforePreview(draft) !== draft}
@@ -2830,13 +2862,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       </>
                     ) : (
                       <>
-                        {/* 以操作按钮占位后的剩余宽度决定模型信息的详略。 */}
-                        <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
-                          {context && context.context_window > 0 && (
-                            <ContextRing sessionId={sessionId} context={context} />
-                          )}
-                          <ModelPicker sessionId={sessionId} />
-                        </div>
+                        <ModelControls sessionId={sessionId} />
                         {running && !canSend ? null : running && !bashMode ? (
                           // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">

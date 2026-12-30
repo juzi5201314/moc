@@ -135,10 +135,9 @@ async fn video_upload_is_scoped_to_the_account_and_never_runs_side_inference() {
         let wire = body(&client, &cache, &cfg, &req).await;
         let (frame, _) = codec::responses::websocket::create(
             &serde_json::to_vec(&wire).unwrap(),
-            None,
-            true,
             Default::default(),
             None,
+            false,
         )
         .unwrap();
         let main: Value = serde_json::from_str(&frame).unwrap();
@@ -277,14 +276,9 @@ async fn video_view_rejects_unsupported_or_text_only_pages_and_replays_media_in_
     );
     assert!(output[3]["text"].as_str().unwrap().contains("page-2"));
     assert!(!main.to_string().contains("file-once"));
-    let (frame, _) = codec::responses::websocket::create(
-        &requests[4].body,
-        None,
-        true,
-        Default::default(),
-        None,
-    )
-    .unwrap();
+    let (frame, _) =
+        codec::responses::websocket::create(&requests[4].body, Default::default(), None, false)
+            .unwrap();
     let frame: Value = serde_json::from_str(&frame).unwrap();
     assert_eq!(&frame["input"][2]["output"], output);
     std::fs::remove_file(file(&req)).unwrap();

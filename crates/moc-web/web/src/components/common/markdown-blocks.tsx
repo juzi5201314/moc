@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -169,7 +170,8 @@ export function TableReader({
 }) {
   const t = useT();
   const [wide, setWide] = useState(false);
-  useLayoutEffect(() => {
+  // 悬浮展开按钮不参与文档流排版，推迟到绘制后的 useEffect 再测宽，避免提交期触发同步回流。
+  useEffect(() => {
     const table = tableRef.current;
     const viewport = table?.parentElement;
     if (!table || !viewport) return;

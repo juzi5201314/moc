@@ -96,6 +96,9 @@ pub enum TurnCommit {
     Boost {
         checkpoint: Box<BoostCheckpoint>,
     },
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
+    },
     /// 候选和继续执行的决定与同一条工具结果或正文提交。
     Candidate {
         input: String,
@@ -470,6 +473,12 @@ pub enum Entry {
         at_ms: u64,
         change: BoostChange,
     },
+    Turbo {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        summary: Box<moc_protocol::TurboSummary>,
+    },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
         id: String,
@@ -802,6 +811,9 @@ pub enum EntryPayload {
     ReasoningBoundary,
     MediaBoundary,
     BoostMedia(BoostMedia),
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
+    },
     SwarmCommit {
         commit: Box<crate::swarm::Commit>,
     },

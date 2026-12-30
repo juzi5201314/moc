@@ -6,6 +6,7 @@
 import {
   ArrowLeftIcon,
   CopyIcon,
+  GitBranchIcon,
   ImageIcon,
   MessageSquareIcon,
   PencilIcon,
@@ -24,7 +25,8 @@ import { compactTokens } from "@/lib/models";
 import { nextCopyId } from "@/lib/provider-presets";
 import { getPath, setPath } from "@/lib/settings-doc";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
-import { FieldRow, fieldValues, SettingRow } from "./field";
+import { DecisionTest } from "./decision-test";
+import { FieldRow, SettingRow } from "./field";
 import { RequestParamsEditor } from "./provider-widgets";
 import {
   InlineEditableTitle,
@@ -107,10 +109,14 @@ export function ModelEditor({
   const explicitObj = getPath(doc.document, basePath);
   const explicit = explicitObj !== undefined;
   const enabled = info.enabled !== false;
-  const imageGen = info.image_gen === true;
+
   // 现代模型默认开启思考；仅当显式或有效值为 false 时才收起 Thinking Levels。
   const reasoningEnabled = info.reasoning !== false;
   const isProviderModel = basePath[0] === "providers";
+  const dedicated =
+    isProviderModel && getPath(doc.effective, ["providers", basePath[1], "api"]) === "decisions";
+  const decision = dedicated || info.decision === true;
+  const imageGen = !decision && info.image_gen === true;
   const prefixLen = basePath.length;
 
   const allFields = useMemo(
@@ -155,6 +161,25 @@ export function ModelEditor({
     for (const field of allFields) {
       const sub = field.path.slice(prefixLen);
       if (sub.length === 1 && sub[0] === "enabled") continue;
+      if (sub[0] === "decision" || (dedicated && sub[0] === "image_gen")) continue;
+      if (sub[0] === "compat" && sub[1] === "decision_dialect") {
+        if (decision) byKey.set("decision_dialect", field);
+        continue;
+      }
+      // 切换模型类型时，保存回执前的字段目录仍属于旧类型。
+      if (
+        decision &&
+        ![
+          "image_gen",
+          "input",
+          "max_request_bytes",
+          "max_concurrency",
+          "timeout_secs",
+          "retry",
+        ].includes(sub[0]) &&
+        !(sub[0] === "compat" && sub.length === 2 && ["headers", "extra_body"].includes(sub[1]))
+      )
+        continue;
       if (["max_concurrency", "timeout_secs", "cache", "retry"].includes(sub[0])) {
         runtime.push(field);
       } else if (sub[0] === "compat") {
@@ -195,7 +220,7 @@ export function ModelEditor({
       paramFields: params,
       rawParamFields: rawParams,
     };
-  }, [allFields, prefixLen, t]);
+  }, [allFields, prefixLen, decision, dedicated, t]);
 
   const configuredParamCount = useMemo(
     () =>
@@ -268,7 +293,25 @@ export function ModelEditor({
   const pricingField = generalByKey.get("pricing");
   const degradationField = generalByKey.get("detect_degradation");
 
-  const imageGenFallback = imageGenField ? fieldValues(doc, imageGenField.path).fallback : false;
+  const dialectField = generalByKey.get("decision_dialect");
+  const modeOverridden =
+    isObject(explicitObj) &&
+    (explicitObj.image_gen !== undefined || explicitObj.decision !== undefined);
+  const changeMode = (mode?: string) => {
+    // 同一份文档内成对修改，覆盖继承的互斥标志；重置时一并移除。
+    void writeSettings((current) => {
+      let next = current;
+      for (const [key, kind] of [
+        ["image_gen", "image"],
+        ["decision", "decision"],
+      ] as const) {
+        const value = mode === undefined ? undefined : mode === kind;
+        if (value === undefined || value !== (info[key] === true))
+          next = setPath(next, [...basePath, key], value);
+      }
+      return next;
+    });
+  };
 
   const validateId = (next: string): string | null => {
     if (!next) return t("sp.id_empty");
@@ -306,6 +349,7 @@ export function ModelEditor({
                 {inherited && <Badge variant="secondary">Global</Badge>}
                 {!enabled && <Badge variant="secondary">{t("sp.disabled")}</Badge>}
                 {imageGen && <Badge variant="brand">Image</Badge>}
+                {decision && <Badge variant="brand">Decision</Badge>}
               </>
             }
           />
@@ -410,17 +454,14 @@ export function ModelEditor({
                     <SettingRow
                       label={t("sp.model_mode")}
                       description={t("sp.model_mode_desc")}
-                      title={imageGenField.path.join(".")}
+                      overridden={modeOverridden}
+                      onReset={() => changeMode()}
                       compactControl
                     >
                       <SegmentedControl
-                        value={imageGen ? "image" : "chat"}
+                        value={decision ? "decision" : imageGen ? "image" : "chat"}
                         ariaLabel={t("sp.model_mode")}
-                        onChange={(next) => {
-                          const isImg = next === "image";
-                          const shouldClear = isImg === Boolean(imageGenFallback);
-                          void writeField(imageGenField.path, shouldClear ? undefined : isImg);
-                        }}
+                        onChange={changeMode}
                         options={[
                           {
                             value: "chat",
@@ -432,11 +473,17 @@ export function ModelEditor({
                             label: t("sp.mode_image"),
                             icon: <ImageIcon className="size-3.5" />,
                           },
+                          {
+                            value: "decision",
+                            label: "Decision",
+                            icon: <GitBranchIcon className="size-3.5" />,
+                          },
                         ]}
                       />
                     </SettingRow>
                   )}
 
+                  {dialectField && <FieldRow field={dialectField} doc={doc} />}
                   {!imageGen && inputField && <FieldRow field={inputField} doc={doc} />}
                   {!imageGen && reasoningField && <FieldRow field={reasoningField} doc={doc} />}
                   {!imageGen && thinkingLevelsField && (
@@ -448,6 +495,18 @@ export function ModelEditor({
                   {!imageGen && websocketField && <FieldRow field={websocketField} doc={doc} />}
                 </div>
               </section>
+            )}
+            {isProviderModel && decision && (
+              <DecisionTest
+                revision={doc.revision}
+                providerId={basePath[1]}
+                modelId={basePath[3]}
+                image={Array.isArray(info.input) && info.input.includes("image")}
+                disabled={
+                  !enabled ||
+                  getPath(doc.effective, ["providers", basePath[1], "enabled"]) === false
+                }
+              />
             )}
 
             {/* 2. 上下文与输出上限 */}

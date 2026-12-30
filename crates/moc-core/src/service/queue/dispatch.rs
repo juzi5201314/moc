@@ -123,6 +123,10 @@ pub(super) async fn start(
     guard: OperationGuard,
 ) -> Result<(), RpcError> {
     let mut next = gate.disk.clone();
+    let caps = ClientCapabilitySnapshot {
+        review_origin: next.items[0].review_origin,
+        ..caps
+    };
     let head = next.items[0].info.clone();
     let item_id = head.item_id;
     let shell = gate

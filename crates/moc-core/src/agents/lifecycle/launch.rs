@@ -38,7 +38,7 @@ pub(in crate::agents) enum Turn {
         recovery: Recovery,
     },
     Swarm(SwarmTurn),
-    Boost {
+    Managed {
         input: Option<moc_llm::Message>,
         cancel: CancellationToken,
         finished: Completion,
@@ -109,7 +109,7 @@ async fn check_direct(inner: &CoreInner, record: &SessionRecord) -> Result<(), C
     if crate::swarm::is_member(&session)
         || roles::is_sidekick(session.agent_preset.as_deref())
         || session.agent_preset.as_deref() == Some(preset::PLAN_REVIEWER)
-        || agents::boost::managed(session.agent_preset.as_deref())
+        || agents::managed::managed(session.agent_preset.as_deref())
     {
         return Err(invalid(
             "Managed subagents must be controlled by their owner",
@@ -187,7 +187,7 @@ pub(in crate::agents) fn launch(
             .as_deref()
             .ok_or_else(|| invalid("Missing agent parent"))?;
         let cancel = match &turn {
-            Turn::Review { cancel, .. } | Turn::Boost { cancel, .. } => cancel.clone(),
+            Turn::Review { cancel, .. } | Turn::Managed { cancel, .. } => cancel.clone(),
             Turn::Swarm(_) => inner.shutdown.child_token(),
             _ => child_cancel(&inner, parent).await,
         };
@@ -204,8 +204,8 @@ pub(in crate::agents) fn launch(
         if session.parent_session_id != target.parent_session_id
             || session.agent_preset != target.agent_preset
             || swarm != crate::swarm::is_member(&session)
-            || matches!(turn, Turn::Boost { .. })
-                != agents::boost::managed(session.agent_preset.as_deref())
+            || matches!(turn, Turn::Managed { .. })
+                != agents::managed::managed(session.agent_preset.as_deref())
             || matches!(turn, Turn::Review { .. })
                 != (session.agent_preset.as_deref() == Some(preset::PLAN_REVIEWER))
         {
@@ -265,7 +265,7 @@ pub(in crate::agents) fn launch(
                 op.recovery = recovery;
                 (None, PromptRun::Retry, Route::Swarm)
             }
-            Turn::Boost {
+            Turn::Managed {
                 input, finished, ..
             } => {
                 let run = if input.is_some() {
@@ -273,7 +273,7 @@ pub(in crate::agents) fn launch(
                 } else {
                     PromptRun::Retry
                 };
-                op.boost_input = input.map(Arc::new);
+                op.managed_input = input.map(Arc::new);
                 (None, run, Route::Managed(finished))
             }
             Turn::Review {
@@ -345,7 +345,7 @@ async fn apply_constraints(
         }
         let managed = state.swarm_member().is_some()
             || roles::is_sidekick(session.agent_preset.as_deref())
-            || agents::boost::managed(session.agent_preset.as_deref())
+            || agents::managed::managed(session.agent_preset.as_deref())
             || session.agent_preset.as_deref() == Some(preset::PLAN_REVIEWER);
         // 老日志只有专用调度者的角色可以证明没有直接 /ask 授权；普通会话降为只读。
         let (_, ask, limit) = state.child_turn().unwrap_or(("", !managed, None));

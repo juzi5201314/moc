@@ -295,7 +295,11 @@ impl Process {
                 super::super::job::copy_output(stderr, reader_log),
                 write_input
             );
-            output.and(errors).and(input)
+            // stdout 与 stderr 仍共用原日志；只有纯 stderr 才能核对报错目标。
+            let stdout = output?;
+            let stderr = errors?;
+            input?;
+            Ok::<_, std::io::Error>(!stdout && stderr)
         });
         let completion = Box::pin(async move {
             let _keepalive = keepalive;
@@ -340,25 +344,27 @@ impl Process {
             tokio::task::spawn_blocking(move || cleanup.finish_descendants())
                 .await
                 .map_err(|e| ToolError::new("E_BASH_KILL", e.to_string()))??;
-            match tokio::time::timeout(drain_grace, &mut reader).await {
+            let complete_stderr = match tokio::time::timeout(drain_grace, &mut reader).await {
                 Ok(joined) => joined
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?,
                 Err(_) => {
                     tracing::warn!("子进程已退出但 stdout 仍被占用，停止读取输出");
                     reader.abort();
+                    false
                 }
-            }
+            };
             if let Some(group) = completion_group.take() {
                 group.mark_reaped_if_empty();
             }
             log.finish()
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
-            let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+            let (tail, intact) = log.diagnostic_tail(complete_stderr);
             Ok(ProcessExit::pipe(
                 status,
                 timed_out,
                 &tail,
+                intact,
                 limits.is_some_and(|limits| {
                     cfg!(target_os = "linux")
                         && limits.memory_max_bytes > 0
@@ -783,7 +789,7 @@ fn run_pty(
     }
     let status = waited?;
     group.mark_reaped_if_empty();
-    let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+    let (tail, _) = log.diagnostic_tail(false);
     Ok(ProcessExit::pty(
         status,
         timed_out,
@@ -881,9 +887,9 @@ mod unix_tests {
 
     #[tokio::test]
     async fn read_only_agent_shell_uses_private_scratch_when_sharing_is_off() {
-        use moc_protocol::SessionPermission::{Landlock, Workspace, WorkspaceOnly};
+        use moc_protocol::SessionPermission::{Workspace, WorkspaceOnly};
         let support = crate::sandbox::detect();
-        for mode in [Workspace, WorkspaceOnly, Landlock] {
+        for mode in [Workspace, WorkspaceOnly] {
             if !support.supports(mode) {
                 eprintln!("跳过不可用后端 {mode:?}");
                 continue;
@@ -895,9 +901,7 @@ mod unix_tests {
             fs::write(root.path().join("external"), "external").unwrap();
             std::os::unix::fs::symlink("../external", work.join("link")).unwrap();
             let mut p = policy_with(mode, &work, true);
-            if support.profile(mode, true) != Default::default() {
-                p.landlock_abi = support.landlock_abi;
-            }
+            p.landlock = support.profile(mode, p.network);
             p.extra_write.push(root.path().canonicalize().unwrap());
             p.restrict_writes(None);
             let script = r#"test "$(cat file)" = original || exit 11
