@@ -98,8 +98,8 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             }
             continue;
         }
-        // 运行时提醒与计划执行上下文不进 scrollback。
-        if record.reminder.is_some() || record.plan_execution {
+        // 原地执行沿用计划卡；新会话没有计划卡，保留开场的执行指令。
+        if record.reminder.is_some() || (record.plan_execution && !record.plan_execution_start) {
             continue;
         }
         match message.role {
@@ -443,6 +443,7 @@ mod tests {
             goal_round: None,
             reminder: None,
             plan_execution: false,
+            plan_execution_start: false,
             agent_result: None,
             job_notice: None,
             swarm_wake: None,

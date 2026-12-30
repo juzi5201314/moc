@@ -272,6 +272,7 @@ fn swarm_wake_entry_wraps_context_as_custom_message() {
         goal_round: None,
         reminder: None,
         plan_execution: false,
+        plan_execution_start: false,
         job_notice: None,
         swarm_wake: Some(wake),
         response: None,

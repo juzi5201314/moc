@@ -478,6 +478,10 @@ impl SessionState {
         None
     }
 
+    pub(crate) fn is_opening_plan(&self, id: &str) -> bool {
+        super::stored::opening_plan(&self.entries).is_some_and(|(plan_id, ..)| plan_id == id)
+    }
+
     pub(crate) fn executing_plan(&self) -> Option<(&PlanInfo, usize)> {
         let (plan, index) = self.plan_execution?;
         debug_assert!(plan < self.plans.len() && self.transcript[index].plan_execution);
@@ -829,6 +833,13 @@ impl SessionState {
         let entry_at_ms = entry.at_ms();
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry_at_ms);
         let mut projected = entry.transcript_entry().map(|mut projected| {
+            if let Entry::Message {
+                user_input: Some(UserInput::PlanExecution(id)),
+                ..
+            } = &entry
+            {
+                projected.plan_execution_start = self.is_opening_plan(id);
+            }
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
             }

@@ -237,6 +237,7 @@ mod tests {
             goal_round: None,
             reminder: None,
             plan_execution: false,
+            plan_execution_start: false,
             job_notice: None,
             swarm_wake: None,
             response: None,

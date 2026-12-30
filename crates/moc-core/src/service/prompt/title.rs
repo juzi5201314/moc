@@ -81,6 +81,8 @@ pub(crate) fn auto_snapshot(
 pub(crate) struct TitleInput {
     /// 合并后的用户非附件正文（超大输入仅保留头尾原始窗口，可能包含多行或 `/skill:...`）。
     pub user_text: String,
+    /// 以已批准计划开场的会话，前缀不交给标题模型生成。
+    pub plan_execution: bool,
     /// 可送入多模态标题模型的图片块（最多 `MAX_TITLE_IMAGES` 张）。
     pub images: Vec<ContentPart>,
     /// 本条消息的图片总数（即便主模型不支持视觉也会准确计数）。
@@ -121,6 +123,15 @@ pub(super) fn collect_image_names(parts: &[InputPart]) -> Vec<String> {
 }
 
 impl TitleInput {
+    pub(in crate::service) fn from_plan(title: &str, markdown: &str) -> Self {
+        // 首个标题供本地提炼；模型沿用普通消息的头尾采样和 token 预算。
+        Self {
+            user_text: join_text_segments_bounded(&["# ", title, "\n", markdown]),
+            plan_execution: true,
+            ..Self::default()
+        }
+    }
+
     /// 只识别整条都是寒暄或指代的输入，短技术词和带附件的请求仍按正常主题处理。
     fn needs_topic(&self) -> bool {
         let text = self.user_text.trim();
@@ -207,12 +218,28 @@ impl TitleInput {
 
         Self {
             user_text,
+            plan_execution: false,
             images,
             image_count: real_image_count.max(label_image_count),
             image_names,
             file_names,
         }
     }
+}
+
+/// 本地与模型生成的标题共用显示宽度，预留执行前缀的位置。
+fn session_title(title: &str, plan_execution: bool) -> std::borrow::Cow<'_, str> {
+    if !plan_execution {
+        return title.into();
+    }
+    let label = moc_i18n::t!("core.session.plan_execution");
+    let prefix = format!("{label} - ");
+    let subject = title.trim_start_matches(prefix.as_str()).trim();
+    if subject.is_empty() || subject == label {
+        return label;
+    }
+    let width = LOCAL_MAX_WIDTH.saturating_sub(display_width(&prefix));
+    format!("{prefix}{}", truncate_display_width(subject, width)).into()
 }
 
 /// 执行两阶段标题生成：同步写入本地标题占位，若配置启用模型则在后台异步升级标题。
@@ -227,6 +254,7 @@ pub(crate) async fn apply_and_spawn(
     input: TitleInput,
 ) -> Result<(), RpcError> {
     let needs_topic = input.needs_topic();
+    let plan_execution = input.plan_execution;
     if needs_topic && snapshot.title_id.is_some() {
         // 连续寒暄保留第一条，直到用户提出明确请求。
         return Ok(());
@@ -234,6 +262,7 @@ pub(crate) async fn apply_and_spawn(
     let cleaned_text = extract_cleaned_text(&input.user_text);
     let local_title = derive_local_title_with_cleaned(&input, &cleaned_text);
     let generation = snapshot.generation;
+    let local_title = session_title(&local_title, plan_execution);
     if local_title.is_empty() {
         return Ok(());
     }
@@ -285,7 +314,13 @@ pub(crate) async fn apply_and_spawn(
         if let Some(title) = generate_model_title(&inner, &config, &session_model, &material).await
             && let Err(error) = inner
                 .sessions
-                .apply_generated_title(record, &session_id, snapshot, &title, title == "[image]")
+                .apply_generated_title(
+                    record,
+                    &session_id,
+                    snapshot,
+                    &session_title(&title, plan_execution),
+                    title == "[image]",
+                )
                 .await
         {
             tracing::warn!(%error, "写回模型标题失败");
@@ -314,6 +349,7 @@ pub(in crate::service) async fn regenerate(
     record: &Arc<SessionRecord>,
 ) -> Result<(), RpcError> {
     let (state, snapshot, entries) = record.begin_title_regeneration().await;
+    let plan_execution = crate::session::stored::opening_plan(&entries).is_some();
     let (local_title, history) =
         moc_shared::task::spawn_blocking(move || collect_history(&entries))
             .await
@@ -335,7 +371,7 @@ pub(in crate::service) async fn regenerate(
                 Arc::clone(record),
                 session_id,
                 snapshot,
-                generated.as_deref().unwrap_or(&local_title),
+                &session_title(generated.as_deref().unwrap_or(&local_title), plan_execution),
                 false,
             )
             .await
@@ -485,6 +521,27 @@ impl TitleMaterial {
     }
 }
 
+/// 没有手动输入时，用开场计划或 `/goal` 目标命名，不使用给模型的执行指令。
+fn opening_input(entries: &[StoredEntry]) -> Option<TitleInput> {
+    if let Some((_, title, markdown)) = crate::session::stored::opening_plan(entries) {
+        return Some(TitleInput::from_plan(title, markdown));
+    }
+    entries.iter().find_map(|entry| {
+        let StoredEntry::Other(entry) = entry else {
+            return None;
+        };
+        match entry.as_ref() {
+            crate::session::entries::Entry::GoalChange {
+                goal: Some(goal), ..
+            } if !goal.objective.trim().is_empty() => Some(TitleInput {
+                user_text: join_text_segments_bounded(&[goal.objective.trim()]),
+                ..TitleInput::default()
+            }),
+            _ => None,
+        }
+    })
+}
+
 fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), RpcError> {
     let has_plan = entries.iter().any(|entry| matches!(entry, StoredEntry::Other(entry) if matches!(entry.as_ref(), crate::session::entries::Entry::Plan { .. })));
     let valid: Vec<(&Message, &Option<UserInput>)> = entries
@@ -506,23 +563,7 @@ fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), Rp
         })
         .collect();
     if valid.is_empty() {
-        // 模型工具 `create_goal` 必须在已有手动用户消息之后调用；
-        // 因此没有手动消息时出现的首个 `GoalChange` 只能来自用户 `/goal <objective>` 起手。
-        if let Some(objective) = entries.iter().find_map(|entry| {
-            let StoredEntry::Other(entry) = entry else {
-                return None;
-            };
-            match entry.as_ref() {
-                crate::session::entries::Entry::GoalChange {
-                    goal: Some(goal), ..
-                } if !goal.objective.trim().is_empty() => Some(goal.objective.trim()),
-                _ => None,
-            }
-        }) {
-            let input = TitleInput {
-                user_text: join_text_segments_bounded(&[objective]),
-                ..TitleInput::default()
-            };
+        if let Some(input) = opening_input(entries) {
             let local_title = local_title_for_history_entry(&input);
             if !local_title.is_empty() {
                 return Ok((
@@ -2359,6 +2400,19 @@ mod tests {
     }
 
     #[test]
+    fn plan_title_reserves_width_for_one_prefix() {
+        let input = TitleInput::from_plan(
+            "修复用户在移动端切换项目时会话列表滚动位置重置的问题",
+            "# 另一个标题\n步骤",
+        );
+        let title = session_title(&derive_local_title(&input), true).into_owned();
+        assert!(title.starts_with("执行计划 - 修复用户"));
+        assert!(title.ends_with('…'));
+        assert!(display_width(&title) <= LOCAL_MAX_WIDTH);
+        assert_eq!(session_title(&title, true), title);
+    }
+
+    #[test]
     fn image_with_leading_newline_still_extracts_text() {
         let input = TitleInput {
             user_text: "\n帮我分析这个布局错位问题".into(),
@@ -2579,6 +2633,7 @@ mod tests {
                     goal_round: None,
                     reminder: None,
                     plan_execution: false,
+                    plan_execution_start: false,
                     job_notice: None,
                     swarm_wake: None,
                     response: None,

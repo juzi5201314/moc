@@ -153,6 +153,29 @@ it.each([false, true])("计划批注只显示意见，点击行号查看引文�
   thread.unmount();
 });
 
+it("新会话的计划执行指令显示为只读气泡，不能回退或分叉编辑", () => {
+  mockThreadResize();
+  const view = createView(info);
+  const text = "Read the approved plan at local://plan_1.md in full, then implement it.";
+  view.blocks = entriesToBlocks([
+    {
+      id: "start",
+      at_ms: 1,
+      plan_execution: true,
+      plan_execution_start: true,
+      message: { role: "User", content: [{ Text: text }] },
+    },
+  ]);
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  expect(thread.container.querySelector("[data-turn-rail-bubble]")?.textContent).toContain(
+    "Read the approved plan",
+  );
+  expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
+  expect(thread.queryByRole("button", { name: "Fork & edit" })).toBeNull();
+  thread.unmount();
+});
+
 it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
   mockThreadResize();
   const plan = {
@@ -2324,7 +2347,9 @@ it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允�
   );
   await act(async () => {});
   expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
-  fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  await act(async () => {
+    fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  });
   await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
   forkSpy.mockClear();
   fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));

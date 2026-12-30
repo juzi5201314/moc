@@ -1644,12 +1644,10 @@ function UserMessage({
     (feedback && feedback.notes.length > PREVIEW_NOTES) ||
     visibleText.length > CLAMP_CHARS ||
     visibleText.split("\n").length > CLAMP_LINES;
-  const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
+  const editableInput = Boolean(block.entryId) && !block.planExecution && !context.running;
+  const canEdit = editableInput && !context.readOnly;
   const canFork =
-    Boolean(block.entryId) &&
-    !context.running &&
-    !context.parentSessionId &&
-    context.sessionId !== "draft-session";
+    editableInput && !context.parentSessionId && context.sessionId !== "draft-session";
 
   return (
     <div className="group/user flex flex-col items-end gap-1">

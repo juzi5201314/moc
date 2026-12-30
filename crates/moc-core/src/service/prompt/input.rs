@@ -131,7 +131,7 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
         }
     }
-    let (mut state_snapshot, title_snapshot, has_plan, plan_execution) = {
+    let (mut state_snapshot, title_snapshot, has_plan, plan_execution, hidden_execution) = {
         let state = record.state.lock().await;
         // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
         let plan_execution = match (run, params.input.as_slice()) {
@@ -140,11 +140,15 @@ pub(super) async fn prepare(
             }
             _ => None,
         };
+        let hidden_execution = plan_execution
+            .as_deref()
+            .is_some_and(|id| !state.is_opening_plan(id));
         (
             state.metadata(),
             super::title::auto_snapshot(record, &state),
             !state.plans.is_empty(),
             plan_execution,
+            hidden_execution,
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -715,7 +719,6 @@ pub(super) async fn prepare(
                     };
                     op.emit(SessionUpdate::GoalChanged { goal: current });
                 } else {
-                    let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
                     let entry = if state_snapshot.session.is_subagent() {
                         inner
                             .sessions
@@ -746,7 +749,7 @@ pub(super) async fn prepare(
                             .await
                             .map_err(to_rpc)?
                     };
-                    user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
+                    user_entry_id = (!hidden_execution).then(|| entry.id().to_owned());
                     if *run == PromptRun::AgentUserWake {
                         op.emit(SessionUpdate::SteeringApplied {
                             id: 0,

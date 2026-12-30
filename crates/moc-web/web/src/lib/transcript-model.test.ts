@@ -517,6 +517,26 @@ describe("entriesToBlocks", () => {
     expect(entries.filter(startsHistoryTurn).map((entry) => entry.id)).toEqual(["manual"]);
   });
 
+  it("新会话执行指令实时与回放都在工具之前显示一次", () => {
+    const view = createView(INFO);
+    const text = "Read the approved plan at local://plan_7.md in full, then implement it.";
+    const entry: TranscriptEntry = {
+      id: "start",
+      at_ms: 1,
+      plan_execution: true,
+      plan_execution_start: true,
+      message: { role: "User", content: [{ Text: text }] },
+    };
+    const expected = { kind: "user", entryId: entry.id, text, planExecution: true };
+    applyUpdate(view, { type: "user_message_committed", entry });
+    applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([expected]);
+    expect(startsHistoryTurn(entry)).toBe(true);
+    const restored = entriesToBlocks([entry, ...entries.slice(1, 3)], []);
+    expect(restored[0]).toMatchObject(expected);
+    expect(restored.map((block) => block.kind)).toEqual(["user", "reasoning", "text", "tool"]);
+  });
+
   it("历史里的 exit_plan 结果复原计划卡，失败的提交不复原", () => {
     const call = (id: string): TranscriptEntry => ({
       id: `a_${id}`,

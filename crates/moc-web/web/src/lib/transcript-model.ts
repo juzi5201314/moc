@@ -162,6 +162,8 @@ export type Block =
   | {
       kind: "user";
       history?: HistoryBodyRef;
+      /** 批准后在新会话发出的只读执行指令。 */
+      planExecution?: boolean;
       /** 轻量历史里被截断的正文；只省略图片时不折叠短正文。 */
       textOmitted?: boolean;
       /** 轻量历史里省略的图片数，可见时从完整条目补回。 */
@@ -1269,9 +1271,12 @@ export function entriesToBlocks(
       });
       continue;
     }
-    // 运行时提醒与计划执行上下文只交给模型。
-    if (entry.plan_execution) markPlanResume(blocks, entry.at_ms);
-    if (entry.reminder || entry.plan_execution || message.role === "Custom") {
+    // 原地执行沿用计划卡；新会话没有计划卡，保留开场的执行指令。
+    if (entry.plan_execution && !entry.plan_execution_start) {
+      markPlanResume(blocks, entry.at_ms);
+      continue;
+    }
+    if (entry.reminder || message.role === "Custom") {
       continue;
     }
     switch (message.role) {
@@ -1286,6 +1291,7 @@ export function entriesToBlocks(
             undefined,
           id: nextId(),
           entryId: entry.id,
+          planExecution: entry.plan_execution_start,
           text: messageText(message),
           images: messageImages(message),
           attachments: messageAttachments(message),
@@ -1582,12 +1588,12 @@ export function joinHistoryPages(older: Block[], newer: Block[], current: JobInf
   return prefix.concat(merged.size ? newer.filter((block) => !merged.has(block.id)) : newer);
 }
 
-/** 与轮次分组一致，运行时注入的 User 消息不另起一轮。 */
+/** 与 Core 的历史轮次判定一致。 */
 export function startsHistoryTurn(entry: TranscriptEntry): boolean {
-  return Boolean(entry.bash) || isPlainUserEntry(entry);
+  return Boolean(entry.bash) || isUserBubble(entry);
 }
 
-function isPlainUserEntry(entry: TranscriptEntry): boolean {
+function isUserBubble(entry: TranscriptEntry): boolean {
   return (
     entry.message.role === "User" &&
     !entry.bash &&
@@ -1596,7 +1602,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
     !entry.job_notice &&
     !entry.goal_round &&
     !entry.swarm_wake &&
-    !entry.plan_execution &&
+    (!entry.plan_execution || !!entry.plan_execution_start) &&
     !entry.reminder
   );
 }
@@ -1606,7 +1612,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
  * 即使已通过 `prompt_started` / `steering_applied` 拿到 entry id，也会借此补齐 `@` 附件。
  */
 export function attachEntryIds(blocks: Block[], entries: TranscriptEntry[]): void {
-  backfill(blocks, entries.filter(isPlainUserEntry), "user");
+  backfill(blocks, entries.filter(isUserBubble), "user");
   backfill(
     blocks,
     entries.filter(
@@ -1665,7 +1671,7 @@ function backfill(blocks: Block[], entries: TranscriptEntry[], kind: "user" | "t
   }
 }
 
-// 计划获批后没有新用户气泡。将隐式执行提示的起点记在对应卡片上，不跨过后续工作。
+// 原地执行没有新用户气泡。将执行提示的起点记在对应卡片上，不跨过后续工作。
 function markPlanResume(blocks: Block[], atMs: number): void {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
@@ -2374,7 +2380,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.submittingEntryId = update.queue.submitting_entry_id;
       break;
     case "user_message_committed": {
-      if (!isPlainUserEntry(update.entry)) break;
+      if (!isUserBubble(update.entry)) break;
       const already = view.blocks.some(
         (block) => block.kind === "user" && block.entryId === update.entry.id,
       );

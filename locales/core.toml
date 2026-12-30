@@ -1960,6 +1960,7 @@ subagent_plan_unsupported = { zh = "子代理会话不支持计划模式", en = 
 
 [core.session]
 new_title = { zh = "New session", en = "New session" }
+plan_execution = { zh = "执行计划", en = "Execute plan" }
 
 # ---- /session 与 /debuginfo 输出 ----
 
