@@ -3,7 +3,7 @@
 //! 独立于面向人类手改的 `web.toml`，保存跨端口、跨浏览器与重启后不应丢失的工作流状态：
 //! - 一次性提醒已读消隐（`dismissed_alerts`）与后台完成未读（`unread`）；
 //! - 手动 Todo 置顶（`todos`）；
-//! - 工作区与会话排序（`order_by_cwd` / `workspace_order` / `recent_workspaces`）。
+//! - 工作区排序、手动会话顺序与可恢复的旧版排序快照。
 //!
 //! 采用增量合并补丁（`patch`）+ 独立文件锁 + 原子重命名写入，避免多标签页乐观锁冲突；
 //! 同时实施严格的数量上限、空项清理与字节硬上限，防止文件随历史会话无限膨胀。
@@ -259,6 +259,9 @@ pub fn normalize(state: &mut WebSessionMeta) {
         &state.workspace_order,
         &state.recent_workspaces,
     );
+    state
+        .manual_order_cwds
+        .retain(|cwd| state.order_by_cwd.contains_key(cwd));
 
     state.unread = dedup_valid(std::mem::take(&mut state.unread), valid_id);
     trim_keep_tail(&mut state.unread, MAX_UNREAD);
@@ -277,15 +280,23 @@ pub fn normalize(state: &mut WebSessionMeta) {
 
 /// 将单次增量补丁合并进内存状态并完成规整与上限裁剪。
 pub fn apply_patch(state: &mut WebSessionMeta, patch: WebSessionMetaPatchParams) {
-    for (cwd, ids) in patch.set_order_by_cwd {
-        if !valid_path(&cwd) {
-            continue;
-        }
-        let clean = dedup_valid(ids, valid_id);
-        if clean.is_empty() {
-            state.order_by_cwd.remove(&cwd);
-        } else {
-            state.order_by_cwd.insert(cwd, clean);
+    for (manual, orders) in [
+        (false, patch.set_order_by_cwd),
+        (true, patch.set_manual_order_by_cwd),
+    ] {
+        for (cwd, ids) in orders {
+            if !valid_path(&cwd) || (!manual && state.manual_order_cwds.contains(&cwd)) {
+                continue;
+            }
+            let clean = dedup_valid(ids, valid_id);
+            if clean.is_empty() {
+                state.order_by_cwd.remove(&cwd);
+            } else {
+                if manual {
+                    state.manual_order_cwds.insert(cwd.clone());
+                }
+                state.order_by_cwd.insert(cwd, clean);
+            }
         }
     }
 
@@ -570,6 +581,36 @@ pub fn remove_session(
 mod tests {
     use super::*;
     use moc_protocol::WebDismissedAlertClearMask;
+
+    #[test]
+    fn only_explicit_order_survives_as_manual_until_reset_or_pruned() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = "/repo";
+        let old = WebSessionMetaPatchParams {
+            set_order_by_cwd: BTreeMap::from([(cwd.into(), vec!["a".into(), "b".into()])]),
+            ..Default::default()
+        };
+        let (doc, _) = patch(root.path(), old.clone()).unwrap();
+        assert!(doc.state.manual_order_cwds.is_empty());
+        let manual = |ids| WebSessionMetaPatchParams {
+            set_manual_order_by_cwd: BTreeMap::from([(cwd.into(), ids)]),
+            ..Default::default()
+        };
+        patch(root.path(), manual(vec!["b".into(), "a".into()])).unwrap();
+        let restored = load(root.path()).unwrap().state;
+        assert!(restored.manual_order_cwds.contains(cwd));
+        assert_eq!(restored.order_by_cwd[cwd], ["b", "a"]);
+        assert!(!patch(root.path(), old).unwrap().1);
+
+        let (doc, _) = patch(root.path(), manual(vec![])).unwrap();
+        assert!(doc.state.manual_order_cwds.is_empty());
+        assert!(doc.state.order_by_cwd.is_empty());
+        patch(root.path(), manual(vec!["a".into(), "b".into()])).unwrap();
+        remove_session(root.path(), "a").unwrap();
+        remove_session(root.path(), "b").unwrap();
+        let pruned = load(root.path()).unwrap().state;
+        assert!(pruned.manual_order_cwds.is_empty());
+    }
 
     #[test]
     fn missing_file_loads_empty_and_patch_merges_independently() {

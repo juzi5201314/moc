@@ -78,7 +78,7 @@ import {
   moveSessionIdInGroup,
   useSessionMeta,
 } from "@/store/session-meta";
-import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
+import { filterWorkspaces, groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -348,21 +348,12 @@ export function WorkspaceSidebar() {
       groupWorkspaces(
         [...Object.values(extra), ...list],
         [...workspaces, ...(defaultWorkspace ? [defaultWorkspace] : [])],
-        query,
+        "",
         orderByCwd,
         workspaceOrder,
         recentWorkspaces,
       ),
-    [
-      list,
-      extra,
-      workspaces,
-      defaultWorkspace,
-      query,
-      orderByCwd,
-      workspaceOrder,
-      recentWorkspaces,
-    ],
+    [list, extra, workspaces, defaultWorkspace, orderByCwd, workspaceOrder, recentWorkspaces],
   );
   const allGroups = useMemo(
     () =>
@@ -396,8 +387,9 @@ export function WorkspaceSidebar() {
     [baseGroups],
   );
   const groups = useMemo(() => {
-    if (!attentionOnly) return allGroups;
-    return allGroups
+    const matches = filterWorkspaces(allGroups, query);
+    if (!attentionOnly) return matches;
+    return matches
       .map((group) => ({
         ...group,
         sessions: group.sessions.filter((session) => {
@@ -406,7 +398,7 @@ export function WorkspaceSidebar() {
         }),
       }))
       .filter((group) => group.sessions.length > 0);
-  }, [allGroups, attentionOnly, resolvedById]);
+  }, [allGroups, query, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
 
@@ -944,6 +936,7 @@ function WorkspaceMenu({
   sessionCount: number;
 }) {
   const t = useT();
+  const order = useSessionMeta((state) => state.orderByCwd[cwd]);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -973,6 +966,18 @@ function WorkspaceMenu({
           <CopyIcon />
           {t("sb.copy_path")}
         </DropdownMenuItem>
+        {order && (order.manual || order.ids.length > 1) && (
+          <DropdownMenuItem
+            onSelect={() => {
+              const meta = useSessionMeta.getState();
+              if (order.manual) meta.resetSessionOrder(cwd);
+              else meta.restoreSessionOrder(cwd);
+            }}
+          >
+            <RotateCcwIcon />
+            {order.manual ? t("sb.sort_recent") : t("sb.restore_session_order")}
+          </DropdownMenuItem>
+        )}
         {sessionCount > 0 ? (
           <DropdownMenuItem
             variant="destructive"

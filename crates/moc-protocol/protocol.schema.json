@@ -17847,6 +17847,14 @@
           },
           "type": "object"
         },
+        "manual_order_cwds": {
+          "description": "明确手动排序的工作区；其余 `order_by_cwd` 仅为旧版快照，不参与默认排序。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "order_by_cwd": {
           "additionalProperties": {
             "items": {
@@ -17963,6 +17971,16 @@
           },
           "type": "array"
         },
+        "set_manual_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。",
+          "type": "object"
+        },
         "set_order_by_cwd": {
           "additionalProperties": {
             "items": {
@@ -17970,7 +17988,7 @@
             },
             "type": "array"
           },
-          "description": "覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。",
+          "description": "迁入旧版会话顺序快照，不覆盖已确认的手动顺序。",
           "type": "object"
         },
         "set_todos": {

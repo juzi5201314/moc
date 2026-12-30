@@ -221,17 +221,14 @@ function afterPrompt(sessionId: string): void {
     .catch(() => undefined);
 }
 
-/** 确保发送消息的顶层会话立即进入侧栏并刷新时间（例如回退首条消息后重新发送）。 */
+// 回退首条消息后再发时，空会话可能已不在列表中。只补缺项，避免用旧视图覆盖实时摘要。
 function ensureListed(sessionId: string): void {
   const info = useTranscript.getState().bySession[sessionId]?.info;
   if (!info || info.parent_session_id) return;
-  const updatedAt = Math.max(info.updated_at_ms, Date.now());
-  if (updatedAt !== info.updated_at_ms) {
-    useTranscript.getState().mutate(sessionId, (view) => {
-      view.info.updated_at_ms = updatedAt;
-    });
+  const sessions = useSessions.getState();
+  if (!sessions.extra[sessionId] && !sessions.list.some((session) => session.id === sessionId)) {
+    sessions.upsert(info);
   }
-  useSessions.getState().upsert({ ...info, updated_at_ms: updatedAt });
 }
 
 /**
@@ -314,8 +311,8 @@ export async function sendPrompt(
   if (!options.automatic) {
     dismissStartupTip();
     requestThreadFollow(target);
-    useSessions.getState().bumpSession(target);
   }
+  const settleSend = options.automatic ? undefined : useSessions.getState().bumpSession(target);
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
     try {
@@ -334,7 +331,9 @@ export async function sendPrompt(
           ...(options.grill ? { grill: options.grill } : {}),
         });
       }
+      settleSend?.("completed");
     } catch (error) {
+      settleSend?.("failed");
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
       const rejectedBeforeStart = Boolean(
@@ -456,12 +455,15 @@ export async function runBash(
     return;
   }
   dismissStartupTip();
+  const settleSend = useSessions.getState().bumpSession(target);
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,
       command: { command, exclude_from_context: excludeFromContext },
     });
+    settleSend?.("completed");
   } catch (error) {
+    settleSend?.("failed");
     if (isTransportClosed(error)) return;
     useTranscript
       .getState()

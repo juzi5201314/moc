@@ -11,7 +11,7 @@
 //! `web/state_save` 成功后 core 向其余读过 `web/state` 的连接广播
 //! `web/state_updated`，负载就是新文档——收到即采用，无需回读。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -346,6 +346,9 @@ pub struct WebDismissedAlertClearMask {
 pub struct WebSessionMeta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 明确手动排序的工作区；其余 `order_by_cwd` 仅为旧版快照，不参与默认排序。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub manual_order_cwds: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -363,9 +366,12 @@ pub struct WebSessionMeta {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct WebSessionMetaPatchParams {
-    /// 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+    /// 迁入旧版会话顺序快照，不覆盖已确认的手动顺序。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set_order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_manual_order_by_cwd: BTreeMap<String, Vec<String>>,
     /// 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_recent_workspaces: Vec<String>,

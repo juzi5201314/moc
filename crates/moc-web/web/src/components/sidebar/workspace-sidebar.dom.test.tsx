@@ -271,6 +271,85 @@ function sidebarSessions(count: number): SessionInfo[] {
   }));
 }
 
+it("未拖拽时按最近更新排序，列表刷新和后台更新不固化会话顺序", async () => {
+  const now = Date.now();
+  const [working, old, recent, other] = sidebarSessions(4).map((session, index) => ({
+    ...session,
+    updated_at_ms: now - [0, 13 * 60, 14 * 60, 11 * 60][index] * 60_000,
+  }));
+  const call = vi.spyOn(rpc, "call");
+  try {
+    call.mockResolvedValueOnce({
+      sessions: [working, old, recent, { ...other, updated_at_ms: now - 15 * 3_600_000 }],
+    });
+    await useSessions.getState().refresh();
+    call.mockResolvedValueOnce({
+      sessions: [working, { ...recent, updated_at_ms: now - 25 * 60_000 }, other, old],
+    });
+    await useSessions.getState().refresh();
+    useSessions.getState().applyStatus({
+      session_id: working.id,
+      version: 1,
+      state: "running",
+      active_operation_kind: "prompt",
+      active_operation_id: "op",
+    });
+    useLayout.setState({ expandedWorkspaces: { [working.cwd]: true } });
+    const sidebar = render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+    const rows = () =>
+      sidebar.getAllByRole("button", { name: /^会话 \d+$/ }).map((row) => {
+        const title = row.getAttribute("aria-label") ?? "";
+        return row.parentElement?.textContent?.slice(title.length);
+      });
+    expect(rows()).toEqual(["Working", "25m ago", "11h ago", "13h ago"]);
+    act(() => {
+      useSessions.getState().applyStatus({
+        session_id: old.id,
+        version: 1,
+        state: "idle",
+        updated_at_ms: now - 60_000,
+      });
+    });
+    expect(rows()).toEqual(["Working", "1m ago", "25m ago", "11h ago"]);
+    expect(useSessionMeta.getState().orderByCwd).toEqual({});
+  } finally {
+    call.mockRestore();
+  }
+});
+
+it("旧版顺序不自动生效，可在工作区菜单恢复并切回按最近更新排序", async () => {
+  const [recent, middle, old, oldest] = sidebarSessions(4);
+  const cwd = recent.cwd;
+  useLayout.setState({ expandedWorkspaces: { [cwd]: true } });
+  useSessions.setState({ list: [old, recent, middle], extra: { [oldest.id]: oldest } });
+  useSessionMeta.setState({
+    orderByCwd: { [cwd]: { ids: [old.id, middle.id], manual: false } },
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const titles = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .map((row) => row.getAttribute("aria-label"));
+  const choose = async (name: string) => {
+    fireEvent.keyDown(sidebar.getByRole("button", { name: "Workspace actions" }), { key: "Enter" });
+    fireEvent.click(await sidebar.findByRole("menuitem", { name }));
+  };
+  expect(titles()).toEqual([recent.title, middle.title, old.title, oldest.title]);
+  await choose("Restore previous order");
+  expect(titles()).toEqual([recent.title, old.title, middle.title, oldest.title]);
+  await choose("Sort by recent activity");
+  expect(titles()).toEqual([recent.title, middle.title, old.title, oldest.title]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+});
+
 it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对齐", () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(1000);
@@ -397,7 +476,7 @@ it("Image Playground 侧栏会话列表同步支持分段展开与一键全部�
   expect(sidebar.getByRole("button", { name: "More +20 (30)" })).toBeTruthy();
 });
 
-it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，且三点按钮无矩形背景与焦点框", () => {
+it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，且三点按钮无矩形背景与焦点框", async () => {
   const make = (id: string, title: string, updatedAt: number): SessionInfo => ({
     id,
     title,
@@ -456,7 +535,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent.drop(row1);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 2"]);
   expect(useSessionMeta.getState().orderByCwd).toEqual({
-    "/repo/moc": ["s-3", "s-1", "s-2"],
+    "/repo/moc": { ids: ["s-3", "s-1", "s-2"], manual: true },
   });
 
   // 已有会话更新时间戳不打乱手动顺序；新建会话自动置顶。
@@ -501,12 +580,18 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
     );
   });
   expect(useSessionMeta.getState().orderByCwd).toEqual({
-    "/repo/moc": ["s-1", "s-4"],
+    "/repo/moc": { ids: ["s-1", "s-4"], manual: true },
   });
   act(() => {
     useSessions.getState().remove("s-4");
   });
-  expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
+    "/repo/moc": { ids: ["s-1"], manual: true },
+  });
+  // 只剩一条已排序的记录时，也能清除手动模式，避免后续活动重新固定顺序。
+  fireEvent.keyDown(sidebar.getByRole("button", { name: "Workspace actions" }), { key: "Enter" });
+  fireEvent.click(await sidebar.findByRole("menuitem", { name: "Sort by recent activity" }));
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {

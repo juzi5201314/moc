@@ -1871,7 +1871,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               });
           });
         } else {
-          useSessions.getState().bumpSession(sessionId);
+          useSessions.getState().bumpSession(sessionId)?.("completed");
           if (result.id != null) {
             steeringAccepted(sessionId, item, result.id);
           }

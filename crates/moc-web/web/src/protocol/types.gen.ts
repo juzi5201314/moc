@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 57e4ce5f9bd7c3f0
+// schema sha256: 75a4cdcc0434481e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10236,6 +10236,10 @@ export interface WebSessionMeta {
   dismissed_alerts?: {
     [k: string]: WebDismissedAlerts;
   };
+  /**
+   * 明确手动排序的工作区；其余 `order_by_cwd` 仅为旧版快照，不参与默认排序。
+   */
+  manual_order_cwds?: string[];
   order_by_cwd?: {
     [k: string]: string[];
   };
@@ -10306,7 +10310,13 @@ export interface WebSessionMetaPatchParams {
    */
   remove_sessions?: string[];
   /**
-   * 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+   * 保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。
+   */
+  set_manual_order_by_cwd?: {
+    [k: string]: string[];
+  };
+  /**
+   * 迁入旧版会话顺序快照，不覆盖已确认的手动顺序。
    */
   set_order_by_cwd?: {
     [k: string]: string[];

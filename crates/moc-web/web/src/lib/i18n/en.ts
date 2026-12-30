@@ -1905,6 +1905,8 @@ export const en: Record<MsgKey, string> = {
   "sb.reconnecting": "Disconnected; reconnecting…",
   "sb.remove_ws": "Remove",
   "sb.reset_ws_order": "Reset workspace order",
+  "sb.restore_session_order": "Restore previous order",
+  "sb.sort_recent": "Sort by recent activity",
   "sb.running": "Working",
   "sb.status_permission": "Approval needed",
   "sb.status_browser": "Browser needs you",

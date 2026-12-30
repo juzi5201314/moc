@@ -1828,6 +1828,8 @@ export const zh = {
   "sb.reconnecting": "连接已断开，正在重连…",
   "sb.remove_ws": "Remove",
   "sb.reset_ws_order": "Reset workspace order",
+  "sb.restore_session_order": "恢复旧版会话顺序",
+  "sb.sort_recent": "按最近更新排序",
   "sb.running": "Working",
   "sb.status_permission": "等待权限审批",
   "sb.status_browser": "等待操作浏览器",
