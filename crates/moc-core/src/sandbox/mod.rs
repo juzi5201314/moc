@@ -15,7 +15,7 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
-mod denial;
+pub(crate) mod denial;
 pub(crate) use denial::Denial;
 mod host;
 mod paths;
@@ -249,7 +249,7 @@ pub(crate) struct SandboxPolicy {
     /// 只读 Shell 可复用的既有 Cargo 构建目录，启动时复核目录身份。
     pub read_only_target: Option<Directory>,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
-    pub landlock_abi: u32,
+    pub landlock: moc_shared::sandbox::LandlockProfile,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub cancel: Option<tokio_util::sync::CancellationToken>,
@@ -265,6 +265,7 @@ pub(crate) struct SandboxPolicy {
     pub extra_write: Vec<PathBuf>,
     /// 受管/链接工作树自动放行的外部可写挂载（主仓库 `.git`、外部共享缓存目录）。
     pub worktree_write: Vec<PathBuf>,
+    pub turbo: bool,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -335,7 +336,7 @@ impl SandboxPolicy {
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: SessionPermission::Full,
             read_only: false,
             read_only_target: None,
@@ -352,6 +353,7 @@ impl SandboxPolicy {
             extra_read: Vec::new(),
             extra_write: Vec::new(),
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             grant_read: Vec::new(),
@@ -418,7 +420,7 @@ impl SandboxPolicy {
 
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: mode.sandbox_mode(),
             read_only: false,
             read_only_target: None,
@@ -446,6 +448,7 @@ impl SandboxPolicy {
             extra_read,
             extra_write,
             worktree_write: Vec::new(),
+            turbo: false,
             deny_read,
             deny_write,
             grant_read,
@@ -457,6 +460,52 @@ impl SandboxPolicy {
             resolved_write_roots,
             resolved_read_roots,
         }
+    }
+
+    /// 当调用方整体改写策略根列表（例如 Turbo 边界收紧）后，重建预规范化缓存。
+    pub(crate) fn rebuild_resolved_roots(&mut self) {
+        let resolved_workspace = resolve_root(&self.workspace);
+        let resolved_extra_read: Vec<PathBuf> =
+            self.extra_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_extra_write: Vec<PathBuf> =
+            self.extra_write.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_read: Vec<PathBuf> =
+            self.grant_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_write: Vec<PathBuf> =
+            self.grant_write.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_deny_read = self.deny_read.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_deny_write = self.deny_write.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_worktree_write = self
+            .worktree_write
+            .iter()
+            .map(|p| resolve_root(p))
+            .collect();
+
+        let mut write_roots = Vec::with_capacity(
+            1 + resolved_extra_write.len()
+                + resolved_grant_write.len()
+                + self.resolved_worktree_write.len(),
+        );
+        write_roots.push(resolved_workspace.clone());
+        write_roots.extend(resolved_extra_write.iter().cloned());
+        write_roots.extend(resolved_grant_write.iter().cloned());
+        write_roots.extend(self.resolved_worktree_write.iter().cloned());
+        self.resolved_write_roots = write_roots;
+
+        let mut read_roots = Vec::with_capacity(
+            1 + resolved_extra_read.len()
+                + resolved_extra_write.len()
+                + resolved_grant_read.len()
+                + resolved_grant_write.len()
+                + self.resolved_worktree_write.len(),
+        );
+        read_roots.push(resolved_workspace);
+        read_roots.extend(resolved_extra_read);
+        read_roots.extend(resolved_extra_write);
+        read_roots.extend(resolved_grant_read);
+        read_roots.extend(resolved_grant_write);
+        read_roots.extend(self.resolved_worktree_write.iter().cloned());
+        self.resolved_read_roots = read_roots;
     }
 
     /// 自动追加 linked worktree 所需的外部可写挂载（主仓库 `.git` 与共享编译缓存目录）。

@@ -6,7 +6,7 @@ pub(crate) struct ProcessExit {
     status: Status,
     pub timed_out: bool,
     pub killed: bool,
-    pub(crate) denial: Option<crate::sandbox::Denial>,
+    pub(crate) denial: Option<crate::sandbox::denial::Diagnostic>,
     /// scope 创建失败，载荷没有执行。
     limits_failed: bool,
     memory_limited: bool,
@@ -22,9 +22,16 @@ impl ProcessExit {
         status: std::process::ExitStatus,
         timed_out: bool,
         tail: &str,
+        complete_stderr: bool,
         memory_limited: bool,
     ) -> Self {
-        Self::new(Status::Pipe(status), timed_out, tail, memory_limited)
+        Self::new(
+            Status::Pipe(status),
+            timed_out,
+            tail,
+            complete_stderr,
+            memory_limited,
+        )
     }
 
     pub(super) fn pty(
@@ -33,10 +40,16 @@ impl ProcessExit {
         tail: &str,
         memory_limited: bool,
     ) -> Self {
-        Self::new(Status::Pty(status), timed_out, tail, memory_limited)
+        Self::new(Status::Pty(status), timed_out, tail, false, memory_limited)
     }
 
-    fn new(status: Status, timed_out: bool, tail: &str, memory_limited: bool) -> Self {
+    fn new(
+        status: Status,
+        timed_out: bool,
+        tail: &str,
+        complete_stderr: bool,
+        memory_limited: bool,
+    ) -> Self {
         let mut exit = Self {
             status,
             timed_out,
@@ -47,7 +60,7 @@ impl ProcessExit {
         };
         // 成功、超时、信号和资源上限都不能用日志里先前的警告推断拒绝。
         if !timed_out && !exit.limits_failed && exit.code().is_some_and(|c| c != 0 && c != 137) {
-            exit.denial = crate::sandbox::Denial::classify(tail);
+            exit.denial = crate::sandbox::denial::Diagnostic::from_output(tail, complete_stderr);
         }
         exit
     }
@@ -83,7 +96,8 @@ impl ProcessExit {
         allow_full: bool,
         read_only: bool,
     ) -> Option<crate::sandbox::Denial> {
-        let denial = self.denial?;
+        let diagnostic = self.denial.as_ref()?;
+        let denial = diagnostic.kind;
         if self.killed || permission.is_unsandboxed() {
             return None;
         }
@@ -96,7 +110,17 @@ impl ProcessExit {
         } else {
             denial.hint(permission, on_denied, allow_full)
         };
-        let _ = write!(output, "\n\n[sandbox · {}: {hint}]", permission.as_str());
+        let backend = match diagnostic.backend {
+            Some(crate::sandbox::SandboxRunner::Bubblewrap) => " · bwrap",
+            Some(crate::sandbox::SandboxRunner::Seatbelt) => " · Seatbelt",
+            Some(crate::sandbox::SandboxRunner::ProcessContainer) => " · ProcessContainer",
+            None => "",
+        };
+        let _ = write!(
+            output,
+            "\n\n[sandbox · {}{backend}: {hint}]",
+            permission.as_str()
+        );
         Some(denial)
     }
     pub(crate) fn append_diagnostics(&self, output: &mut String) {
@@ -352,7 +376,7 @@ mod tests {
                 let mut exit = if pty {
                     ProcessExit::pty(status.into(), timed_out, "", cap)
                 } else {
-                    ProcessExit::pipe(status, timed_out, "", cap)
+                    ProcessExit::pipe(status, timed_out, "", true, cap)
                 };
                 exit.killed = killed;
                 assert_eq!(exit.code(), code);
@@ -381,18 +405,28 @@ mod tests {
             (libc::SIGTERM, "SIGTERM"),
         ] {
             let status = std::process::ExitStatus::from_raw(signal);
-            let pipe = ProcessExit::pipe(status, false, "", false);
+            let pipe = ProcessExit::pipe(status, false, "", true, false);
             let pty = ProcessExit::pty(status.into(), false, "", false);
             assert_eq!(pipe.signal_name().as_deref(), Some(expected));
             assert_eq!(pty.signal_name().as_deref(), Some(expected));
         }
 
         // 未知 Unix 信号号在 Pipe 下回退为 SIG{signal}，正常退出返回 None。
-        let unknown_pipe =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(60), false, "", false);
+        let unknown_pipe = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(60),
+            false,
+            "",
+            true,
+            false,
+        );
         assert_eq!(unknown_pipe.signal_name().as_deref(), Some("SIG60"));
-        let normal_pipe =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(0), false, "", false);
+        let normal_pipe = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(0),
+            false,
+            "",
+            true,
+            false,
+        );
         assert_eq!(normal_pipe.signal_name(), None);
 
         // PTY 描述串归一（含 macOS 编号后缀）与未知原串回退、空串返回 None。
@@ -422,6 +456,7 @@ mod tests {
                 std::process::ExitStatus::from_raw(libc::SIGTERM),
                 false,
                 "",
+                true,
                 false,
             ),
             ProcessExit::pty(

@@ -55,7 +55,10 @@ pub(crate) async fn wake_for_jobs(
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
     };
-    if record.state.lock().await.boost.is_some() {
+    if {
+        let state = record.state.lock().await;
+        state.boost.is_some() || state.turbo_active()
+    } {
         return;
     }
     let hub = inner.session_hub(&session_id);
@@ -233,11 +236,13 @@ async fn run_owned(
     }
     let runtime = inner.runtime(&session_id).await;
     *runtime.pending_suspend.lock() = None;
+    let is_turbo = run == PromptRun::Turbo
+        || (run == PromptRun::Retry && record.state.lock().await.turbo_active());
     inner.user_cancelled_sessions.write().remove(&session_id);
     {
         let mut steering = runtime.steering.lock().await;
         steering.messages.clear();
-        steering.accepting = Some(op_ctx.operation_id.clone());
+        steering.accepting = (!is_turbo).then(|| op_ctx.operation_id.clone());
     }
     runtime.agent_inbox.lock().await.accepting = true;
     let (parent_id, partner) = {
@@ -490,11 +495,13 @@ async fn run_owned(
             mark_pre_start_error(error.rpc)
         }
     });
-    for entry in
+    let drained =
         super::super::management::drain_steering(&inner, &session_id, &op_ctx.operation_id, true)
-            .await
-            .map_err(to_rpc)?
-    {
+            .await;
+    if is_turbo {
+        crate::turbo::settle(&inner, &op_ctx, &record).await?;
+    }
+    for entry in drained.map_err(to_rpc)? {
         guard.goal_evidence.lock().interrupt();
         op_ctx.emit(SessionUpdate::SteeringApplied {
             id: entry.id,
@@ -670,7 +677,9 @@ async fn run_owned(
             finish_reason,
             FinishReason::Stop | FinishReason::StopSequence
         );
-    let queue_success = normal_stop && sequence_after != sequence_before;
+    let queue_success = normal_stop
+        && sequence_after != sequence_before
+        && !record.state.lock().await.turbo_active();
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
@@ -766,7 +775,10 @@ async fn run_owned(
     if finished_normally
         && !is_subagent
         && runtime.jobs.wants_wake()
-        && record.state.lock().await.boost.is_none()
+        && {
+            let state = record.state.lock().await;
+            state.boost.is_none() && !state.turbo_active()
+        }
         && let Ok(next_guard) =
             inner
                 .operations

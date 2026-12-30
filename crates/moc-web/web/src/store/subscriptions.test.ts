@@ -712,6 +712,7 @@ describe("2.0 订阅同步与断线恢复", () => {
       pending_interactions: 1,
       pending_plans: 0,
       title: "新标题",
+      updated_at_ms: 50,
     };
     const older: SessionStatusSummary = {
       session_id: s.id,
@@ -720,6 +721,7 @@ describe("2.0 订阅同步与断线恢复", () => {
       pending_interactions: 0,
       pending_plans: 0,
       title: "旧标题",
+      updated_at_ms: 20,
     };
 
     rpcState.handlers.get("session/status_updated")?.(newer);
@@ -733,6 +735,37 @@ describe("2.0 订阅同步与断线恢复", () => {
     await useSessions.getState().refresh();
     expect(useSessions.getState().statuses[s.id]?.version).toBe(5);
     expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
+    expect(useSessions.getState().list[0].updated_at_ms).toBe(50);
+  });
+
+  it("其他端删除会话时，删除时间不算新活动，迟到的列表不会把它排回首位", async () => {
+    const recent = { ...makeSession("recent"), updated_at_ms: 2 };
+    const old = makeSession("old");
+    const sessions = [recent, old];
+    useSessions.setState({ list: sessions });
+    vi.mocked(rpc.call).mockResolvedValueOnce({ sessions });
+    const refreshing = useSessions.getState().refresh();
+    useSessions.getState().applyStatus({
+      session_id: old.id,
+      state: "deleted",
+      version: 3,
+      updated_at_ms: 100,
+    });
+    expect(useSessions.getState().list).toEqual([recent]);
+    await refreshing;
+    expect(useSessions.getState().list).toEqual([recent]);
+  });
+
+  it("相同时间的会话按创建时间和 ID 稳定排序，搜索保持手动排序后的相对位置", () => {
+    const a = { ...makeSession("a"), updated_at_ms: 2 };
+    const b = { ...makeSession("b"), updated_at_ms: 2 };
+    const c = { ...makeSession("c"), title: "不匹配", updated_at_ms: 2, created_at_ms: 2 };
+    const ids = (query: string, order = {}) =>
+      groupWorkspaces([b, a, c], [], query, order)[0].sessions.map((session) => session.id);
+    expect(ids("")).toEqual(["c", "a", "b"]);
+    const manual = { [a.cwd]: { ids: ["b", "c"], manual: true } };
+    expect(ids("", manual)).toEqual(["b", "a", "c"]);
+    expect(ids("会话", manual)).toEqual(["b", "a"]);
   });
 
   it("断线重连（含重启 Core 版本号归零）后新连接状态摘要覆盖旧版本并清理陈旧条目", async () => {
@@ -832,6 +865,7 @@ describe("2.0 订阅同步与断线恢复", () => {
     });
     await useSessions.getState().refresh();
     expect(groups()).toEqual([["first"], ["recent", "working"]]);
+    expect(useSessionMeta.getState().orderByCwd).toEqual({});
 
     // 断线前已知会话正在工作，重连时只从 session/list 读到它结束。
     const finished: SessionStatusSummary = {
@@ -845,6 +879,7 @@ describe("2.0 订阅同步与断线恢复", () => {
     await useSessions.getState().refresh();
     expect(groups()).toEqual([["first"], ["working", "recent"]]);
     expect(useSessionMeta.getState().unread[working.id]).toBe(true);
+    expect(useSessionMeta.getState().orderByCwd).toEqual({});
 
     // 重复的结束通知不覆盖之后的手动排序。
     useSessionMeta

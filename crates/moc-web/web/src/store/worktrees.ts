@@ -6,6 +6,8 @@ import type {
   WorkspaceWorktreeCleanResult,
   WorkspaceWorktreeGcResult,
   WorkspaceWorktreeListResult,
+  WorkspaceWorktreeOpenParams,
+  WorkspaceWorktreeOpenResult,
   WorkspaceWorktreePrepareActionResult,
   WorkspaceWorktreeRecreateResult,
   WorkspaceWorktreeRemoveResult,
@@ -13,6 +15,7 @@ import type {
   WorktreePrepareDecision,
   WorktreeWarnings,
 } from "@/protocol/types";
+import { switchWorktreeFiles } from "./files";
 import { useSessions } from "./sessions";
 import { useTranscript } from "./transcript";
 
@@ -34,6 +37,10 @@ export type WorktreesState = {
 
   refresh: (cwd?: string, allRepos?: boolean) => Promise<WorkspaceWorktreeListResult | null>;
   setCreatingDraft: (creating: boolean) => void;
+  openSessionWorktree: (
+    params: WorkspaceWorktreeOpenParams,
+    sourceRoot: string,
+  ) => Promise<WorkspaceWorktreeOpenResult>;
   cleanSessionWorktree: (
     sessionId: string,
     force?: boolean,
@@ -127,6 +134,16 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
   },
 
   setCreatingDraft: (creating) => set({ creatingDraft: creating }),
+
+  openSessionWorktree: async (params, sourceRoot) => {
+    const result = await rpc.call<WorkspaceWorktreeOpenResult>("workspace/worktree_open", params);
+    if (result.outcome === "opened") {
+      switchWorktreeFiles(params.session_id, sourceRoot, result.session.cwd);
+      syncSessionInfo(result.session);
+      void get().checkOverview();
+    }
+    return result;
+  },
 
   cleanSessionWorktree: async (
     sessionId,

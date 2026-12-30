@@ -434,6 +434,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
         | <Ping as Method>::NAME
         | <SessionCancel as Method>::NAME
         | <crate::BoostAbandon as Method>::NAME
+        | <crate::TurboControl as Method>::NAME
         | <SessionBtwCancel as Method>::NAME
         | <SessionPause as Method>::NAME
         | <SessionInteractionReply as Method>::NAME
@@ -451,6 +452,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
         | <crate::SessionShakeMedia as Method>::NAME
         | <SwarmStart as Method>::NAME
         | <crate::BoostStart as Method>::NAME
+        | <crate::TurboStart as Method>::NAME
         | <SessionPlanApprove as Method>::NAME
         | <SessionPlanRevise as Method>::NAME
         | <SessionReask as Method>::NAME

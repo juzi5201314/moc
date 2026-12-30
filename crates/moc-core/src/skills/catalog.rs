@@ -1,7 +1,7 @@
 //! 技能目录使用完整缓存提示；未缓存描述按最大最小公平份额分配预算。
 //! 预算不足时保留每项最小发现提示并明确报告，不按排序剥夺后项描述。
 
-use super::SkillIndex;
+use super::{SkillIndex, SkillMeta};
 use crate::compact::{estimate_tokens, prefix_within_tokens};
 use crate::config::SkillsConfig;
 
@@ -20,19 +20,7 @@ pub fn render(index: &SkillIndex, config: &SkillsConfig, context_window: u64) ->
             if let Some(hint) = index.hints.get(&skill.name) {
                 return (prefix, hint.clone(), hint.clone());
             }
-            let mut full = truncate_chars(
-                &skill.description,
-                config.description_max_chars.max(MIN_DESCRIPTION_CHARS),
-            );
-            if let Some(when) = &skill.when_to_use {
-                full.push_str("; when to use: ");
-                full.push_str(when);
-            }
-            if !skill.globs.is_empty() {
-                full.push_str(" (applies to: ");
-                full.push_str(&skill.globs.join(", "));
-                full.push(')');
-            }
+            let full = uncached_description(skill, config.description_max_chars);
             let minimum = truncate_chars(&full, MIN_DESCRIPTION_CHARS);
             (prefix, full, minimum)
         })
@@ -94,6 +82,21 @@ pub fn render(index: &SkillIndex, config: &SkillsConfig, context_window: u64) ->
     Some(output)
 }
 
+/// 目录和技能面板共用单条描述的截断与触发条件，整表预算另行分配。
+pub(crate) fn uncached_description(skill: &SkillMeta, max_chars: usize) -> String {
+    let mut full = truncate_chars(&skill.description, max_chars.max(MIN_DESCRIPTION_CHARS));
+    if let Some(when) = &skill.when_to_use {
+        full.push_str("; when to use: ");
+        full.push_str(when);
+    }
+    if !skill.globs.is_empty() {
+        full.push_str(" (applies to: ");
+        full.push_str(&skill.globs.join(", "));
+        full.push(')');
+    }
+    full
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let Some((end, _)) = text.char_indices().nth(max_chars) else {
         return text.to_owned();
@@ -104,7 +107,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::SkillMeta;
     use std::{collections::BTreeMap, path::PathBuf};
 
     fn meta(name: &str, description: &str) -> SkillMeta {
@@ -159,6 +161,11 @@ mod tests {
         let text = render(&index, &config(1), 0).unwrap();
         assert_eq!(descriptions(&text)["review"], hint);
         assert_eq!(descriptions(&text)["other"], "Other task instructions");
+
+        // 会话注入的同名内置技能不能沿用被覆盖技能的摘要。
+        index.insert_builtin(meta("review", "Built-in review"));
+        let text = render(&index, &config(1), 0).unwrap();
+        assert_eq!(descriptions(&text)["review"], "Built-in review");
     }
     #[test]
     fn no_model_visible_skills_has_no_catalog() {

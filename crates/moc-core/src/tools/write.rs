@@ -165,6 +165,7 @@ impl Tool for WriteTool {
             let lines = content.lines().count();
             Ok(ToolOutcome {
                 evidence: None,
+                bash_failure: None,
                 content: format!(
                     "Wrote {display} ({lines} lines, {} bytes){notes}",
                     content.len()
@@ -251,7 +252,7 @@ async fn read_previous(
 }
 
 /// 覆盖写入的 diff：任一侧超过展示上限就返回 `None`，不影响整体替换本身。
-fn write_diff(
+pub(crate) fn write_diff(
     path: &Path,
     old: Option<&[u8]>,
     content: &str,

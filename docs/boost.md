@@ -34,6 +34,8 @@ boost_improver = "inherit"
 max_rounds = 1  # 含首轮；0 表示不限
 ```
 
+对话角色可以相互引用。例如设置 `boost_worker = "role:explore"`、`boost_improver = "role:boost_worker"`，两棒就会跟随 Explore 的模型与思考等级。此时 Explore 不能再指向这两棒中的任何一棒，其他不成环的引用仍可选。生图模型、已禁用的角色、本地标题和 Fusion 组合不能作为引用目标。
+
 例如将初做者设为 `local/coder`，改进者设为 `cloud/reviewer:high`，用已配置的供应商、对话模型和思考等级替换示例。选择不同供应商前请确认任务、附件、交接报告可以发往对应服务。两棒需要支持仍在上下文中的媒体。模型和轮数在启动时确定，恢复时不自动改用其他模型。空闲 [Fusion](fusion.md) 会话由 Lead 主持，不派 Sidekick。
 
 ## 权限、停止和恢复

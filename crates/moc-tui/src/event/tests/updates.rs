@@ -246,6 +246,7 @@ fn tool_preview_promotes_in_place_and_cleans_only_unstarted_calls() {
     apply_update(
         &mut app,
         SessionUpdate::ToolFinished {
+            approval: None,
             prompt_id: "p".into(),
             tool_call_id: "exec_1".into(),
             name: "execute".into(),

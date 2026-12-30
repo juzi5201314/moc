@@ -656,13 +656,15 @@ impl Core {
                                     reason: moc_protocol::methods::HistoryResetReason::Compacted,
                                 },
                             );
-                        } else if let Some(te) = entry.transcript_entry() {
+                        } else if let Some(te) =
+                            state.entries.last().and_then(|e| e.message_entry())
+                        {
                             match te.message.role {
-                                moc_llm::Role::User if te.is_plain_user() => {
+                                moc_llm::Role::User if te.is_user_bubble() => {
                                     hub.publish(
                                         active_op,
                                         SessionUpdate::UserMessageCommitted {
-                                            entry: Box::new(te),
+                                            entry: Box::new(te.clone()),
                                         },
                                     );
                                 }
@@ -671,7 +673,7 @@ impl Core {
                                         active_op,
                                         SessionUpdate::AssistantResponseCommitted {
                                             prompt_id: crate::ids::prompt_id(state.prompt_sequence),
-                                            entry: Box::new(te),
+                                            entry: Box::new(te.clone()),
                                         },
                                     );
                                 }

@@ -527,10 +527,14 @@ function TitleLanguageEditor({
 export function fieldValues(doc: SettingsDocument, path: string[]) {
   const explicit = getPath(doc.document, path);
   const inherited = getPath(doc.inherited, path);
-  const compat = path.indexOf("compat");
+  const compat = path[0] === "providers" && path[2] === "models" && path[4] === "compat";
+  const inheritBody =
+    path[5] === "extra_body" &&
+    (getPath(doc.effective, ["providers", path[1], "api"]) === "decisions" ||
+      getPath(doc.effective, [...path.slice(0, 4), "decision"]) !== true);
   const providerDefault =
-    compat >= 0 && (path[compat + 1] === "extra_body" || path[compat + 1] === "headers")
-      ? getPath(doc.effective, [...path.slice(0, 2), ...path.slice(compat + 1)])
+    compat && (inheritBody || path[5] === "headers" || path[5] === "decision_dialect")
+      ? getPath(doc.effective, [...path.slice(0, 2), ...path.slice(5)])
       : undefined;
   const fallback =
     inherited ??
@@ -861,7 +865,11 @@ export function FieldRow({
       />
     );
   } else if (isModelField && leaf === "input") {
-    const inputs = ["text", "image", "audio", "video"];
+    const decision =
+      getPath(doc.effective, [...field.path.slice(0, -1), "decision"]) === true ||
+      (field.path[0] === "providers" &&
+        getPath(doc.effective, ["providers", field.path[1], "api"]) === "decisions");
+    const inputs = decision ? ["text", "image"] : ["text", "image", "audio", "video"];
     const current = explicit ?? fallback;
     const selected = Array.isArray(current) ? current : ["text"];
     const api =

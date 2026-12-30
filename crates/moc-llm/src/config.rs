@@ -254,6 +254,12 @@ pub struct LlmConfig {
     pub protocol: Protocol,
     /// 仅 OpenAI Responses 流式调用使用 Codex WebSocket v2，默认走 HTTP/SSE。
     pub websocket: bool,
+    /// Responses WS 及其 HTTP 降级各自的流重试次数，不含首发。
+    pub stream_max_retries: Option<u32>,
+    /// Responses WebSocket 握手和预热的时限（毫秒）。
+    pub websocket_connect_timeout_ms: Option<u64>,
+    /// Responses WS 发送、等待事件及降级后等待 SSE 事件的时限（毫秒）。
+    pub stream_idle_timeout_ms: Option<u64>,
     /// 接口根地址，含版本前缀，如 `https://api.openai.com/v1`。
     pub base_url: String,
     /// 模型名；Azure 下即 deployment 名。
@@ -280,6 +286,14 @@ pub struct LlmConfig {
 }
 
 impl LlmConfig {
+    pub fn uses_websocket(&self) -> bool {
+        self.websocket && self.protocol == Protocol::OpenAiResponses
+    }
+
+    pub(crate) fn websocket_connect_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.websocket_connect_timeout_ms.unwrap_or(15_000))
+    }
+
     /// 复制配置体并替换模型名（切换模型时的常规操作）。
     pub fn with_model(&self, model: impl Into<String>) -> LlmConfig {
         let mut next = self.clone();

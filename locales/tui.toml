@@ -180,7 +180,9 @@ keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）�
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
+role_follow = { zh = "跟随 %{role}", en = "Follow %{role}" }
 role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
+role_approval_none = { zh = "不使用审批模型", en = "No approval model" }
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
 role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
@@ -461,6 +463,15 @@ boost_resume = { zh = "继续", en = "Resume" }
 boost_abandon = { zh = "放弃本次 Boost", en = "Abandon Boost" }
 boost_confirm = { zh = "确定要放弃本次 Boost？已完成的修改将保留，后续队列保持暂停。", en = "Abandon this Boost? Changes will remain and the queue will stay paused." }
 boost_cancel = { zh = "取消", en = "Cancel" }
+turbo_usage = { zh = "用法：/turbo <任务>。单独输入 /turbo 比较候选。", en = "Usage: /turbo <task>. Use /turbo alone to compare candidates." }
+turbo_empty = { zh = "当前会话还没有 Turbo 任务。", en = "No Turbo task in this session." }
+turbo_pick = { zh = "选用 %{id}", en = "Choose %{id}" }
+turbo_stop = { zh = "终止本次 Turbo", en = "End this Turbo task" }
+turbo_back = { zh = "返回对比", en = "Back to comparison" }
+turbo_refresh = { zh = "刷新进度", en = "Refresh progress" }
+turbo_close = { zh = "关闭", en = "Close" }
+turbo_metrics = { zh = "总计 %{total}s · 等待 %{wait}s · 验收 %{check}s · %{tokens} tokens", en = "%{total}s elapsed · %{wait}s waiting · %{check}s verifying · %{tokens} tokens" }
+turbo_attempt = { zh = "第 %{n} 次 · %{files} 文件 · %{tests} 项检查", en = "Attempt %{n} · %{files} files · %{tests} checks" }
 retry_busy = { zh = "任务运行中，暂时无法重试。", en = "Cannot retry while a task is running." }
 autonomy_usage = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
 autonomy_failed_fmt = { zh = "切换自主级别失败：%{err}", en = "Failed to switch autonomy: %{err}" }
@@ -801,8 +812,10 @@ ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答模式处理", en = "Handle this message as a read-only Q&A" }
 boost.usage = { zh = "<任务>", en = "<task>" }
 boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
+turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
+turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
 retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the current context" }
-compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
+compact_skills.desc = { zh = "为新增或变更的技能生成摘要，或清理缓存", en = "Summarize new or changed skills, or clean the cache" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "手动压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Manually compact context, optionally using a specific model and thinking level" }
 shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
@@ -1507,7 +1520,6 @@ perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No 
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
 perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
 perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
-perm_landlock = { zh = "工作区写权限，共用宿主网络与 HOME，无挂载隔离", en = "Workspace write scope, host network and HOME, no mount isolation" }
 perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
 perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 

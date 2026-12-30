@@ -475,6 +475,12 @@ impl Entry {
                 at_ms,
                 change,
             },
+            EntryPayload::Turbo { summary } => Self::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
+            },
             EntryPayload::PlanFeedback {
                 plan_id,
                 annotations,
@@ -663,6 +669,7 @@ impl Entry {
             | Self::Plan { id, .. }
             | Self::PlanReview { id, .. }
             | Self::Boost { id, .. }
+            | Self::Turbo { id, .. }
             | Self::PlanFeedback { id, .. }
             | Self::ChildTool { id, .. }
             | Self::PtcState { id, .. }
@@ -713,6 +720,7 @@ impl Entry {
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
             | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -755,6 +763,7 @@ impl Entry {
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
             | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -795,6 +804,7 @@ impl Entry {
             | Self::Plan { at_ms, .. }
             | Self::PlanReview { at_ms, .. }
             | Self::Boost { at_ms, .. }
+            | Self::Turbo { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }
             | Self::ChildTool { at_ms, .. }
             | Self::PtcState { at_ms, .. }
@@ -878,6 +888,7 @@ impl Entry {
                     }),
                     _ => false,
                 },
+                plan_execution_start: false,
                 job_notice: job_notice.clone(),
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
@@ -926,6 +937,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,
@@ -954,6 +966,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,

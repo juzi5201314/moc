@@ -5,10 +5,13 @@ use std::path::Path;
 
 use moc_llm::{ContentPart, Message, Role};
 use moc_protocol::{
-    RpcError, SkillInfo, SkillsListParams, SkillsListResult, ToolStatus, TranscriptChildCall,
+    RpcError, RpcErrorCode, SkillCompression, SkillInfo, SkillsListParams, SkillsListResult,
+    ToolStatus, TranscriptChildCall,
 };
 
 use super::{Core, to_rpc};
+use crate::compact::estimate_tokens;
+use crate::skills::catalog::uncached_description;
 
 pub(super) async fn list(
     core: &Core,
@@ -39,18 +42,30 @@ pub(super) async fn list(
             HashSet::new(),
         )
     };
-    let skills = index
-        .list()
-        .map(|skill| SkillInfo {
-            name: skill.name.clone(),
-            description: skill.description.clone(),
-            source: skill.source.clone(),
-            path: skill.skill_file().to_string_lossy().into_owned(),
-            model_invocable: skill.model_invocable,
-            loaded: crate::skills::builtin::swarm_skill(skill) || loaded.contains(&skill.name),
-        })
-        .collect();
-    Ok(SkillsListResult { skills })
+    moc_shared::task::spawn_blocking(move || {
+        let skills = index
+            .list()
+            .map(|skill| SkillInfo {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                compression: index.hints.get(&skill.name).map(|summary| {
+                    let original = uncached_description(skill, index.description_max_chars);
+                    SkillCompression {
+                        summary: summary.clone(),
+                        tokens_before: estimate_tokens(&original),
+                        tokens_after: estimate_tokens(summary),
+                    }
+                }),
+                source: skill.source.clone(),
+                path: skill.skill_file().to_string_lossy().into_owned(),
+                model_invocable: skill.model_invocable,
+                loaded: crate::skills::builtin::swarm_skill(skill) || loaded.contains(&skill.name),
+            })
+            .collect();
+        SkillsListResult { skills }
+    })
+    .await
+    .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))
 }
 
 fn loaded_names(messages: &[Message], children: &[TranscriptChildCall]) -> HashSet<String> {

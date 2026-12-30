@@ -19,29 +19,32 @@ pub(crate) fn has_directory_request(args: &serde_json::Value) -> bool {
 
 impl Request {
     fn resolve(&self, cwd: &Path) -> Result<ShellGrant, ToolError> {
-        let path = cwd.join(&self.path);
-        let directory = Directory::capture(&path)
-            .filter(|dir| {
-                !self.path.trim().is_empty()
-                    && !self.path.contains(char::is_control)
-                    && super::guard::normalize_absolute_path(&dir.resolved)
-                        .is_some_and(|p| p.is_safe_grant_dir())
-                    && dir
-                        .resolved
-                        .to_str()
-                        .is_some_and(|p| p == p.trim() && !p.contains(char::is_control))
-            })
-            .ok_or_else(|| {
-                ToolError::new(
-                    "E_BAD_PAYLOAD",
-                    "Each entry must identify an existing, safe directory",
-                )
-            })?;
-        Ok(ShellGrant {
-            directory,
-            access: self.access,
-        })
+        if self.path.trim().is_empty() || self.path.contains(char::is_control) {
+            return Err(invalid_directory());
+        }
+        safe_grant(&cwd.join(&self.path), self.access)
     }
+}
+
+fn invalid_directory() -> ToolError {
+    ToolError::new(
+        "E_BAD_PAYLOAD",
+        "Each entry must identify an existing, safe directory",
+    )
+}
+
+pub(super) fn safe_grant(path: &Path, access: Access) -> Result<ShellGrant, ToolError> {
+    let directory = Directory::capture(path)
+        .filter(|dir| {
+            super::guard::normalize_absolute_path(&dir.resolved)
+                .is_some_and(|p| p.is_safe_grant_dir())
+                && dir
+                    .resolved
+                    .to_str()
+                    .is_some_and(|p| p == p.trim() && !p.contains(char::is_control))
+        })
+        .ok_or_else(invalid_directory)?;
+    Ok(ShellGrant { directory, access })
 }
 
 pub(super) fn resolve(args: &BashArgs, base: &Path) -> Result<Vec<ShellGrant>, ToolError> {

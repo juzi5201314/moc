@@ -1410,6 +1410,7 @@ image_gen = true
             tool_call_id: "call_1".into(),
             tool_owner: None,
             resume_wait: None,
+            bash_attempt: Default::default(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
             sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -1418,6 +1419,7 @@ image_gen = true
             authorized_paths: Vec::new(),
             approval: None,
             sandbox_scratch: runtime.sandbox_scratch.clone(),
+            turbo: None,
         };
 
         // 1. Plan 只读模式下：省略 output_path 应正常生成到 artifact://images/，并带回预览图。

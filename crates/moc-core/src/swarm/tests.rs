@@ -1940,6 +1940,7 @@ async fn test_tool_ctx(
         tool_call_id: call_id.into(),
         tool_owner: None,
         resume_wait: None,
+        bash_attempt: Default::default(),
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -1948,6 +1949,7 @@ async fn test_tool_ctx(
         authorized_paths: Vec::new(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     }
 }
 

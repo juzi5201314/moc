@@ -385,6 +385,15 @@ impl ResolvedConfig {
         for overlay in overrides {
             merge_value(&mut raw, overlay);
         }
+        // 审批只跟随全局引用链，不受项目对被引用角色的覆盖影响。
+        if layers.project.is_some()
+            && let Some(approval) = raw
+                .get_mut("models")
+                .and_then(|m| m.get_mut("roles"))
+                .and_then(|r| r.get_mut("approval"))
+        {
+            *approval = Value::String(self.roles.approval.clone());
+        }
         Ok((raw, layers))
     }
 

@@ -35,6 +35,7 @@ pub(super) struct ConfigDocument {
     pub agents: AgentsConfig,
     pub swarm: SwarmConfig,
     pub boost: BoostConfig,
+    pub turbo: TurboConfig,
     pub features: FeaturesConfig,
 }
 
@@ -43,6 +44,39 @@ pub(super) struct ConfigDocument {
 pub struct BoostConfig {
     /// 包括第一轮；0 表示不限轮次。
     pub max_rounds: u32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurboStrategy {
+    #[default]
+    Auto,
+    SameDirection,
+    SameModel,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurboConfig {
+    pub max_helpers: usize,
+    pub max_worktrees: usize,
+    pub max_verifications: usize,
+    pub selection: moc_protocol::TurboSelection,
+    pub models: Vec<String>,
+    pub strategy: TurboStrategy,
+}
+
+impl Default for TurboConfig {
+    fn default() -> Self {
+        Self {
+            max_helpers: 6,
+            max_worktrees: 3,
+            max_verifications: 1,
+            selection: Default::default(),
+            models: vec!["inherit".into()],
+            strategy: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

@@ -184,6 +184,14 @@ pub(super) async fn session_set_autonomy(
         .set_autonomy(&params.session_id, params.autonomy)
         .await
         .map_err(to_rpc)?;
+    if from != params.autonomy {
+        core.inner
+            .runtime(&params.session_id)
+            .await
+            .approval
+            .lock()
+            .invalidate();
+    }
     info.lock = None;
     core.inner
         .sessions

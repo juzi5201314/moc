@@ -48,7 +48,7 @@ struct TurnOutline {
 }
 
 fn starts_turn(entry: &TranscriptEntry) -> bool {
-    entry.bash.is_some() || entry.is_plain_user()
+    entry.bash.is_some() || entry.is_user_bubble()
 }
 
 fn visible_reasoning(reasoning: &ReasoningBlock) -> bool {
@@ -368,7 +368,7 @@ pub(super) fn earlier_outline(frozen: &FrozenPageRefs, count: usize) -> Vec<Hist
 
 fn summarize_outline(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<TurnOutline> {
     let head = &frozen.transcript[start];
-    if !head.is_plain_user() {
+    if !head.is_user_bubble() {
         return None;
     }
     let prompt = extract_user_prompt(head);

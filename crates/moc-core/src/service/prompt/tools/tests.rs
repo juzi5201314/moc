@@ -2,6 +2,9 @@ use super::*;
 use crate::service::prompt::tools::authorization::write_preview;
 use crate::service::prompt::tools::authorization::write_targets;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod rerun;
+
 fn workspace(directory: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
     let root = directory.path().join("work");
     let outside = directory.path().join("outside");
@@ -166,13 +169,8 @@ impl crate::tools::Tool for ParallelTestTool {
 
 #[tokio::test]
 async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
-    use crate::service::{
-        Core, CoreConfig,
-        operation::{ClientCapabilitySnapshot, OperationContext},
-        prompt::guard::PromptGuard,
-    };
+    use crate::service::{Core, CoreConfig};
     use crate::session::{SessionCommitEvent, entries::SessionOrigin};
-    use crate::tools::{ToolScope, catalog::ToolCatalog};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -263,72 +261,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         start_b_lock: Arc::clone(&start_b_lock),
         contend: false,
     });
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
-    let catalog = Arc::new(
-        ToolCatalog::new(
-            &core.inner.tools,
-            &moc_mcp::McpSnapshot::default(),
-            Arc::clone(&mcp),
-            vec![tool_b, tool_a],
-            ToolScope::top(),
-        )
-        .unwrap(),
-    );
-    let runtime = core.inner.runtime(&info.id).await;
-    let guard = PromptGuard::new(cancel.child_token(), None);
-    let op = OperationContext::new(
-        "op_test".into(),
-        info.id.clone(),
-        cancel.clone(),
-        ClientCapabilitySnapshot::default(),
-        core.inner.session_hub(&info.id),
-    );
-    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
-    let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
-    let tool_ctx = ToolCtx {
-        session_id: info.id.clone(),
-        prompt_id: "p_1".into(),
-        cwd,
-        paths: record.paths.clone(),
-        config: core.config_snapshot(),
-        state: Arc::clone(&record.state),
-        anchors: Arc::clone(&runtime.anchors),
-        op,
-        cancel,
-        guard,
-        sessions: Arc::clone(&core.inner.sessions),
-        core: Arc::clone(&core.inner),
-        catalog,
-        engine: moc_protocol::SessionEngine::Standard,
-        mode: crate::service::mode::Mode::Default,
-        permission: moc_protocol::SessionPermission::Full,
-        allow_agents: false,
-        subagent: false,
-        user_initiated: true,
-        goal_round: None,
-        nested: false,
-        delivery: None,
-        jobs: Arc::clone(&runtime.jobs),
-        execution_started: Arc::default(),
-        replay_dispatch: None,
-        mcp,
-        skills: Arc::new(crate::skills::SkillIndex::default()),
-        plugins,
-        model: "local".into(),
-        accepts_image: false,
-        tool_call_id: String::new(),
-        tool_owner: None,
-        resume_wait: None,
-        loaded_skills: Arc::clone(&runtime.loaded_skills),
-        sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: runtime.sandbox_grants(&epoch),
-        permission_epoch: epoch,
-        call_grants: crate::sandbox::SandboxGrants::default(),
-        authorized_paths: Vec::new(),
-        approval: None,
-        sandbox_scratch: runtime.sandbox_scratch.clone(),
-    };
+    let tool_ctx = tool_context(&core, &info.id, vec![tool_b, tool_a]).await;
     let calls = vec![
         super::super::ReplayCall {
             owner: "assistant".into(),
@@ -359,6 +292,89 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
     .unwrap();
     assert!(!batch.control_end);
     assert_eq!(record.state.lock().await.tool_calls_since_todo, 2);
+}
+
+async fn tool_context(
+    core: &crate::Core,
+    id: &str,
+    tools: Vec<std::sync::Arc<dyn crate::tools::Tool>>,
+) -> ToolCtx {
+    use crate::service::{
+        operation::{ClientCapabilitySnapshot, OperationContext},
+        prompt::guard::PromptGuard,
+    };
+    use crate::tools::{ToolScope, catalog::ToolCatalog};
+    use std::sync::Arc;
+    let record = core.inner.sessions.get(id).await.unwrap();
+    let cwd = std::path::PathBuf::from(&record.state.lock().await.session.cwd);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
+    let catalog = Arc::new(
+        ToolCatalog::new(
+            &core.inner.tools,
+            &moc_mcp::McpSnapshot::default(),
+            Arc::clone(&mcp),
+            tools,
+            ToolScope::top(),
+        )
+        .unwrap(),
+    );
+    let runtime = core.inner.runtime(id).await;
+    let guard = PromptGuard::new(cancel.child_token(), None);
+    let op = OperationContext::new(
+        "op_test".into(),
+        id.into(),
+        cancel.clone(),
+        ClientCapabilitySnapshot::default(),
+        core.inner.session_hub(id),
+    );
+    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(id).await.unwrap();
+    ToolCtx {
+        session_id: id.into(),
+        prompt_id: "p_1".into(),
+        cwd,
+        paths: record.paths.clone(),
+        config: core.config_snapshot(),
+        state: Arc::clone(&record.state),
+        anchors: Arc::clone(&runtime.anchors),
+        op,
+        cancel,
+        guard,
+        sessions: Arc::clone(&core.inner.sessions),
+        core: Arc::clone(&core.inner),
+        catalog,
+        engine: moc_protocol::SessionEngine::Standard,
+        mode: crate::service::mode::Mode::Default,
+        permission: epoch.mode,
+        allow_agents: false,
+        subagent: false,
+        user_initiated: true,
+        goal_round: None,
+        nested: false,
+        delivery: None,
+        jobs: Arc::clone(&runtime.jobs),
+        execution_started: Arc::default(),
+        replay_dispatch: None,
+        mcp,
+        skills: Arc::new(crate::skills::SkillIndex::default()),
+        plugins,
+        model: "local".into(),
+        accepts_image: false,
+        tool_call_id: String::new(),
+        tool_owner: None,
+        resume_wait: None,
+        bash_attempt: Default::default(),
+        loaded_skills: Arc::clone(&runtime.loaded_skills),
+        sandbox_support: core.inner.sandbox_support.clone(),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
+        call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
+        approval: None,
+        sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
+    }
 }
 
 #[tokio::test]
@@ -506,6 +522,7 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
         tool_call_id: String::new(),
         tool_owner: None,
         resume_wait: None,
+        bash_attempt: Default::default(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -514,6 +531,7 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
         authorized_paths: Vec::new(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     };
 
     // 1. 直接调用 Tool::run 绕过 authorize 时，越界写入必须被拦截。
@@ -684,6 +702,7 @@ async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
         tool_call_id: String::new(),
         tool_owner: None,
         resume_wait: None,
+        bash_attempt: Default::default(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -692,6 +711,7 @@ async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
         authorized_paths: Vec::new(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     });
 
     // 构造 weight > 64 的复杂内联 Python 脚本，触发 32 MiB 独立栈线程分析。

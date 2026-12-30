@@ -10,6 +10,7 @@ import {
   askDelete,
   commitNaming,
   confirmDelete,
+  dirtyEditorFilesForRepo,
   loadDir,
   loadFileContent,
   migrateDraftFiles,
@@ -21,9 +22,11 @@ import {
   saveFile,
   setDraft,
   startNaming,
+  switchWorktreeFiles,
   targetKey,
   useFiles,
 } from "./files";
+import { usePanel } from "./panel";
 
 vi.mock("@/protocol/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/protocol/client")>()),
@@ -186,6 +189,34 @@ function openTab(content: string, modifiedMs: number, draft = content) {
 
 const tab = () => useFiles.getState().bySession.s.tabs[0];
 const flush = () => new Promise((done) => setTimeout(done, 0));
+
+it("切换工作树只重定向当前会话的文件标签，不误改历史 diff 或其他会话草稿", () => {
+  openTab("原文件", 1);
+  const { s } = useFiles.getState().bySession;
+  const other = { ...s, tabs: [{ ...tab(), draft: "另一会话未保存的内容" }] };
+  useFiles.setState({ bySession: { s, other } });
+  const panel = usePanel.getState();
+  for (const id of ["s", "other"]) {
+    panel.openTab(id, { kind: "file", target: tab().target });
+    panel.openTab(id, { kind: "diff", path: PATH });
+  }
+  expect(dirtyEditorFilesForRepo("/w", "/w", "s")).toEqual([]);
+  expect(dirtyEditorFilesForRepo("/w")).toEqual(["a.txt"]);
+  switchWorktreeFiles("s", "/w", "/new");
+  const panels = usePanel.getState().bySession;
+  expect(panels.s.groups.primary.tabs.map((t) => t.ref)).toEqual([
+    { kind: "file", target: { kind: "fs", path: "/new/a.txt" } },
+    { kind: "diff", path: PATH },
+  ]);
+  expect(panels.other.groups.primary.tabs[0].ref).toEqual({
+    kind: "file",
+    target: other.tabs[0].target,
+  });
+  expect(useFiles.getState().bySession.other).toBe(other);
+  expect(useFiles.getState().bySession.s.tabs).toHaveLength(0);
+  panel.dropSession("s");
+  panel.dropSession("other");
+});
 
 it("草稿会话转正迁移编辑缓冲与冲突，加载中的文件改用新会话接收内容", async () => {
   openTab("磁盘", 1, "编辑中");
