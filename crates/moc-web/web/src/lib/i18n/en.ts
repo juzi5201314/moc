@@ -1535,16 +1535,18 @@ export const en: Record<MsgKey, string> = {
   "direct.first":
     "Open this computer’s network address and the port below on your phone, then approve the request here. Or set the address first to get a QR code.",
   "direct.login": "Match the code on your computer and approve sign-in, or enter the Direct Token.",
-  "direct.waiting": "Waiting for approval…",
-  "direct.denied": "Your computer declined this request.",
-  "direct.expired": "This request expired. Request access again.",
-  "direct.busy": "Too many requests or devices. Check Remote on your computer.",
-  "direct.failed": "Could not reach your computer. Try again.",
-  "direct.request": "Request access",
-  "direct.verify": "Do the code and address match your phone?",
-  "direct.pending": "Sign-in request",
-  "direct.allow": "Allow",
-  "direct.deny": "Deny",
+  "approval.waiting": "Waiting for approval…",
+  "approval.denied": "Your computer declined this request.",
+  "approval.expired": "This request expired. Request access again.",
+  "approval.busy":
+    "Too many requests or devices. Try again later or check paired devices on your computer.",
+  "approval.failed": "Could not reach your computer. Try again.",
+  "approval.request": "Request access",
+  "approval.verify":
+    "Approve only if you requested access and both the address and six-digit code match.",
+  "approval.pending": "Sign-in request",
+  "approval.allow": "Allow",
+  "approval.deny": "Deny",
   "direct.name": "Device name",
   "direct.address": "Access address",
   "direct.address_help":
@@ -1569,9 +1571,9 @@ export const en: Record<MsgKey, string> = {
   "direct.restart_lan": "LAN after restart",
   "direct.locked": "Another moc instance owns Direct in this directory. Manage it there.",
   "direct.invalid": "Check the address and proxy IP or make sure the request is still active.",
-  "remote.login": "Open your private login link or scan the QR code in Remote on the host.",
-  "remote.expired":
-    "This link is no longer valid. Copy the current login link from Remote on the host.",
+  "remote.login":
+    "Match the six-digit code on your computer and approve sign-in. Or open a login link or scan the QR code in Remote.",
+  "remote.expired": "This link has expired. Request access or use a new link.",
   "remote.retry": "Retry",
   "remote.copy_failed": "Could not copy. Check clipboard permissions.",
   "remote.install":
@@ -1597,12 +1599,13 @@ export const en: Record<MsgKey, string> = {
   "remote.connecting": "Connecting to the local service…",
   "remote.qr": "One-time pairing QR code",
   "remote.pair_help":
-    "Scan or open the pairing link once within 5 minutes. Bookmark the address above for later visits.",
-  "remote.new_device": "Adding a device? Generating a new link invalidates the previous link.",
+    "Open the address above and approve sign-in on your computer. Or scan the QR code or use the pairing link once within 5 minutes.",
+  "remote.new_device":
+    "Open the address above and approve sign-in on your computer, or generate a new pairing link.",
   "remote.private_qr": "Private login QR code",
   "remote.copy_login": "Copy login link",
   "remote.private_help":
-    "Scan or open the private link to sign in. Revoking a device changes the link but keeps other devices signed in.",
+    "Open the address above and approve sign-in on your computer, or scan to sign in directly. Revoking a device changes the private link but keeps other devices signed in.",
   "remote.reset_link": "Reset link and sign out all devices",
   "remote.copy_pair": "Copy pairing link",
   "remote.generate": "New link",

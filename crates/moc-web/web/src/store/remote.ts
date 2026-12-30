@@ -18,6 +18,7 @@ type Failure =
   | "network";
 
 export type Device = { id: string; name: string; last_used: number; remembered: boolean };
+export type Approval = { id: string; name: string; origin: string; code: string };
 export type DirectStatus = {
   enabled: boolean;
   lan: boolean;
@@ -28,7 +29,7 @@ export type DirectStatus = {
   confirmed: boolean;
   ticket: string | null;
   devices: Device[];
-  pending: { id: string; name: string; origin: string; code: string }[];
+  pending: Approval[];
   error: Failure | null;
 };
 export type RemoteStatus = {
@@ -42,6 +43,7 @@ export type RemoteStatus = {
   profile: { domain: string; auto_start: boolean } | null;
   ticket: string | null;
   devices: Device[];
+  pending: Approval[];
   direct: DirectStatus;
   error: Failure | null;
 };
@@ -50,6 +52,7 @@ type Action =
   | { action: "inspect" | "start_quick" | "forget" }
   | { action: "start_standard"; domain: string; token?: string; auto_start: boolean }
   | { action: "stop"; id: number }
+  | { action: "tunnel_decide"; id: string; allow: boolean }
   | { action: "pair"; id: number }
   | { action: "revoke"; device: string | null }
   | { action: "rename"; device: string; name: string };
@@ -179,6 +182,13 @@ export const useRemote = create<RemoteStore>()((set, get) => ({
     }
   },
 }));
+
+export function decideApproval(direct: boolean, id: string, allow: boolean) {
+  const { act, directAct } = useRemote.getState();
+  return direct
+    ? directAct({ action: "direct_decide", id, allow })
+    : act({ action: "tunnel_decide", id, allow });
+}
 
 function syncDirect() {
   const { status, connected, open, credentials, directPending, directFailure, directAct } =

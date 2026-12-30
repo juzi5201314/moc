@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
 import { type DirectStatus, useRemote } from "@/store/remote";
-import { Copy, Devices } from "./remote-controls";
+import { ApprovalRequests, Copy, Devices } from "./remote-controls";
 
 function DirectAddress({ status, port }: { status: DirectStatus; port: string }) {
   const t = useT();
@@ -140,36 +140,7 @@ export function DirectPanel({ status, port }: { status: DirectStatus; port: stri
           </AlertDescription>
         </Alert>
       )}
-      {pending.map(({ id, name, origin, code }) => (
-        <Alert key={id}>
-          <AlertDescription>
-            <span className="break-all">
-              {name} · {origin}
-            </span>
-            <strong className="font-mono text-heading tabular-nums">
-              {code.slice(0, 3)} {code.slice(3)}
-            </strong>
-            <span>{t("direct.verify")}</span>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                disabled={!!directPending}
-                onClick={() => directAct({ action: "direct_decide", id, allow: true })}
-              >
-                {t("direct.allow")}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!!directPending}
-                onClick={() => directAct({ action: "direct_decide", id, allow: false })}
-              >
-                {t("direct.deny")}
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      ))}
+      <ApprovalRequests direct requests={pending} />
       {!enabled && <p className="text-muted-foreground">{t("direct.intro")}</p>}
       {enabled && (
         <>

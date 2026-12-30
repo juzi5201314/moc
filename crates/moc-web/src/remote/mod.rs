@@ -1,5 +1,6 @@
 //! 每个 Web 进程至多运行一个连接器，回源到已经绑定的工作台地址。
 
+mod approval;
 mod auth;
 mod connector;
 mod direct;
@@ -18,6 +19,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
+use approval::{Approval, Approvals};
 use connector::Connector;
 pub(crate) use direct::Direct;
 use gateway::Gateway;
@@ -70,6 +72,7 @@ struct Snapshot {
     profile: Option<Profile>,
     ticket: Option<String>,
     devices: Vec<auth::DeviceInfo>,
+    pending: Vec<Approval>,
     direct: direct::Status,
     error: Option<Error>,
 }
@@ -87,6 +90,7 @@ struct Active {
     gateway: Option<Arc<Gateway>>,
     url: Option<String>,
     access: auth::Access,
+    approvals: Approvals,
     /// 固定域名运行期间独占配置，避免另一个进程覆盖已撤销的授权。
     standard_lock: Option<File>,
 }
@@ -204,6 +208,7 @@ impl Remote {
             }),
             ticket: inner.link_id(),
             devices: inner.devices(),
+            pending: active.map(|a| a.approvals.pending()).unwrap_or_default(),
             direct,
             error: inner.error,
         }
@@ -307,6 +312,7 @@ impl Remote {
             gateway: None,
             url: None,
             access: auth::Access::default(),
+            approvals: Approvals::tunnel(&self.changes),
             standard_lock: lock,
         });
         inner.error = None;
@@ -363,6 +369,7 @@ impl Remote {
                 .ok_or(Error::Busy)?;
             active.stop.cancel();
             active.access.invalidate();
+            active.approvals.clear();
             // 显式 Stop 取消下次启动；关闭进程或更新重启不改变用户的选择。
             if active.standard()
                 && !self.shutdown.is_cancelled()

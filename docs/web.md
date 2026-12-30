@@ -43,19 +43,23 @@ moc web --cwd ~/project       # 指定初始工作目录
 
 Quick 和 Standard 共用本机工作台的端口。Standard 建议用 `--port` 固定端口；换端口后只需更新 Cloudflare 路由，原私人链接和设备授权仍有效。
 
+Quick 和 Standard 都可以直接打开隧道地址申请登录。在电脑通知或 **Remote** 面板核对访问地址和六位码，点 **Allow** 后，发起申请的浏览器会自动登录。申请 2 分钟内有效。公网地址上的陌生人也能发起申请，**只批准自己发起的登录**。
+
+每分钟同一来源最多新建 3 个申请，整条隧道最多 8 个。达到限制时可稍后重试，或扫描电脑上的二维码登录。
+
 > **私人登录链接相当于工作台密码。** 持有者可读写文件、操作会话并使用本机终端。请只把链接保存到自己的设备，别把它或本机启动链接填入 Cloudflare。
 
 ### Quick：无需 Cloudflare 账号
 
-选择 **Quick → Start**，等待连接成功，直接用另一台设备扫描二维码。临时地址为随机的 `https://….trycloudflare.com`。匿名仅指无需 Cloudflare 账号，打开地址仍要配对。关闭面板或刷新不会关闭隧道；点击 **Stop** 后临时授权失效。下次新建隧道会换域名，需要重新配对。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 适合临时使用，有并发限制，也不支持 SSE；moc 的交互使用 WebSocket。
+选择 **Quick → Start**，连接成功后，在另一台设备打开临时地址 `https://….trycloudflare.com` 申请登录，或扫描一次性二维码。关闭面板或刷新不会关闭隧道；点击 **Stop** 后临时授权失效。下次新建隧道会换域名，需要重新配对。[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 适合临时使用，有并发限制，也不支持 SSE；moc 的交互使用 WebSocket。
 
 ### Standard：固定域名与常用设备
 
 1. 在 **Remote → Standard** 打开 [Cloudflare 隧道仪表板](https://dash.cloudflare.com/?to=/:account/tunnels)。使用你控制的专用隧道，不要与其他服务或其他主机的连接器共用。moc 不会创建 DNS 记录或修改云端路由。
 2. 点击 **复制服务地址**，在 Cloudflare 隧道的已发布应用路由中把域名（如 `moc.example.com`）的根路径指向它。例如运行 `moc web --port 8080` 时填 `http://127.0.0.1:8080`。保留原 Host，启用 HTTPS 和 WebSocket，关闭业务响应、登录页和回源检查的缓存。
 3. 在本机填入域名和 Cloudflare 提供的 **Tunnel Token**。如需长期使用，勾选自动连接，再点击 **Start**。回源验证通过后，下次在同一目录启动 `moc web`（含更新重启）时会自动恢复隧道。
-4. 扫码或点击 **复制登录链接**。同一条 `https://你的域名/#token=…` 可以在多台设备上重复使用。浏览器登录后自动清理地址栏，用独立的安全 Cookie 保持登录并在前台使用时续期。要保存含凭据的书签，请使用面板复制的完整链接。
-5. 本机私有文件 `{config_home}/web-remote.toml` 保存私人链接的密钥、设备凭据摘要和授权信息。启用自动连接时还会保存明文 Tunnel Token。域名或 Tunnel Token 变化后需要使用新链接登录。
+4. 打开 `https://你的域名/` 申请登录，也可扫码或点击 **复制登录链接**。同一条私人链接 `https://你的域名/#token=…` 可以在多台设备上重复使用。登录后浏览器会清理地址栏，用独立的安全 Cookie 保持登录并在前台使用时续期。
+5. 本机私有文件 `{config_home}/web-remote.toml` 保存私人链接的密钥、设备凭据摘要和授权信息。启用自动连接时还会保存明文 Tunnel Token。域名或 Tunnel Token 变化后需要重新登录。
 
 ### 停止、撤销与排查
 

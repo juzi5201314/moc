@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RemoteNotice } from "@/components/remote-notice";
 import { t } from "@/lib/i18n";
 import { clientListeners } from "@/protocol/client";
 import { connectRemote, type RemoteStatus, useRemote } from "@/store/remote";
@@ -15,6 +16,7 @@ const status: RemoteStatus = {
   standard: false,
   profile: null,
   devices: [],
+  pending: [],
   ticket: null,
   error: null,
   direct: {
@@ -31,6 +33,59 @@ const status: RemoteStatus = {
     error: null,
   },
 };
+
+const notice = vi.hoisted(() => Object.assign(vi.fn(), { dismiss: vi.fn(), success: vi.fn() }));
+vi.mock("sonner", () => ({ toast: notice }));
+
+it("电脑面板和通知都能区分直连与隧道的六位码申请", async () => {
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json({ started: null })));
+  vi.stubGlobal("fetch", fetch);
+  const request = {
+    id: "tunnel",
+    origin: "https://moc.example.org",
+    code: "051234",
+    name: "Chrome",
+  };
+  const phone = { ...request, id: "phone", origin: "http://192.168.1.5:7432", code: "123456" };
+  const running: RemoteStatus = {
+    ...status,
+    standard: true,
+    phase: "running",
+    id: 1,
+    url: `${request.origin}/`,
+    pending: [request],
+  };
+  useRemote.setState({
+    status: { ...running, direct: { ...status.direct, enabled: true, pending: [phone] } },
+  });
+  render(
+    <>
+      <RemoteDialog />
+      <RemoteNotice />
+    </>,
+  );
+  expect(screen.getByText("051 234")).toBeTruthy();
+  expect(screen.getByText("123 456")).toBeTruthy();
+  expect(notice).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByText(t("approval.deny"))[0]);
+  fireEvent.click(screen.getAllByText(t("approval.allow"))[1]);
+  await waitFor(() => expect(useRemote.getState().pending).toBeNull());
+  expect(fetch.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([
+    { action: "direct_decide", id: "phone", allow: false },
+    { action: "tunnel_decide", id: "tunnel", allow: true },
+  ]);
+  act(() => useRemote.setState({ open: false, status: { ...running, standard: false } }));
+  expect(notice).toHaveBeenLastCalledWith(
+    "Quick · 051 234",
+    expect.objectContaining({ description: expect.stringContaining(request.origin) }),
+  );
+  await act(async () => notice.mock.lastCall?.[1].cancel.onClick());
+  expect(JSON.parse(fetch.mock.lastCall?.[1].body)).toEqual({
+    action: "tunnel_decide",
+    id: "tunnel",
+    allow: false,
+  });
+});
 
 it("无连接器时可直连；换端口后丢弃迟到的二维码，确认新地址再复制", async () => {
   let old!: (r: Response) => void;

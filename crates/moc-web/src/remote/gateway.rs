@@ -262,7 +262,7 @@ async fn login(Extension(entry): Extension<Entry>, request: Request) -> Response
         return cross_site();
     }
     let (parts, body) = request.into_parts();
-    if parts.uri.path() != "/auth" && !matches!(entry, Entry::Direct { .. }) {
+    if parts.uri.path() != "/auth" && !remote_entry {
         return StatusCode::NOT_FOUND.into_response();
     }
     let limit = if remote_entry { 128 } else { 2 * 1024 * 1024 };
@@ -278,7 +278,11 @@ async fn login(Extension(entry): Extension<Entry>, request: Request) -> Response
             }
         }
         Entry::Remote { remote, id } => match std::str::from_utf8(&body) {
-            Ok(supplied) => auth::login(&remote, id, &parts.headers, supplied).await,
+            Ok(supplied) => {
+                remote
+                    .tunnel_login(id, parts.uri.path(), &parts.headers, supplied)
+                    .await
+            }
             Err(_) => StatusCode::BAD_REQUEST.into_response(),
         },
         Entry::Direct { remote, route } => {

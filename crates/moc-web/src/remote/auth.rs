@@ -1,11 +1,11 @@
-//! Quick 兑换一次性票据。Standard 和 Direct 使用可重置的私人链接，分别签发设备 Cookie。
+//! 各入口独立签发设备 Cookie。Quick 授权只在当前隧道有效，Standard 和 Direct 分别记住设备。
+
+mod login;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::Json;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -69,40 +69,6 @@ pub(super) fn device_cookie(
         text.push_str(&format!("; Max-Age={seconds}"));
     }
     HeaderValue::from_str(&text).expect("凭据只含十六进制字符")
-}
-
-/// 已登录浏览器重开私人书签时复用设备，避免重复创建设备记录。
-pub(super) async fn login(
-    remote: &Remote,
-    id: u64,
-    headers: &HeaderMap,
-    supplied: &str,
-) -> Response {
-    let current = cookie(headers);
-    let check_cookie = matches!(supplied, "" | "renew")
-        || (current.is_some()
-            && remote
-                .inner
-                .lock()
-                .await
-                .active
-                .as_ref()
-                .is_some_and(Active::standard));
-    if check_cookie && let Some(value) = current {
-        match remote.check(id, value, !supplied.is_empty()).await {
-            Ok(Some(value)) => return ([(header::SET_COOKIE, value)], Json(true)).into_response(),
-            Ok(None) => return Json(true).into_response(),
-            Err(StatusCode::UNAUTHORIZED) => {}
-            Err(status) => return status.into_response(),
-        }
-    }
-    if matches!(supplied, "" | "renew") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    match remote.issue(id, supplied, browser_name(headers)).await {
-        Ok(value) => ([(header::SET_COOKIE, value)], Json(true)).into_response(),
-        Err(status) => status.into_response(),
-    }
 }
 
 #[derive(Serialize)]
@@ -322,76 +288,11 @@ impl Remote {
         Ok(pairing)
     }
 
-    #[cfg(test)]
-    async fn exchange(&self, id: u64, value: &str) -> Result<HeaderValue, StatusCode> {
-        self.issue(id, value, "Web".into()).await
-    }
-
-    async fn issue(&self, id: u64, value: &str, name: String) -> Result<HeaderValue, StatusCode> {
-        let mut inner = self.inner.lock().await;
-        let time = now();
-        let active = inner.current(id).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        if active.url.is_none() {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        let remember = active.standard();
-        if remember {
-            let token = inner.private_token().ok_or(StatusCode::UNAUTHORIZED)?;
-            if !constant_time_eq(token.as_bytes(), value.as_bytes()) {
-                return Err(StatusCode::UNAUTHORIZED);
-            }
-            if inner.saved.devices.len() >= MAX_DEVICES {
-                return Err(StatusCode::TOO_MANY_REQUESTS);
-            }
-        } else {
-            active.access.consume(value, time)?;
-        }
-        let value = secret();
-        let device = Device::new(&value, name, None);
-        if remember {
-            let mut saved = inner.saved.clone();
-            saved.devices.push(device);
-            self.save_trust(&mut inner, saved)?;
-        } else {
-            inner
-                .current(id)
-                .map_err(|_| StatusCode::UNAUTHORIZED)?
-                .access
-                .temporary
-                .push(device);
-            self.changed();
-        }
-        Ok(set_cookie(&value, remember))
-    }
-
     pub(super) async fn authorize(&self, id: u64, value: &str) -> Option<CancellationToken> {
         let mut inner = self.inner.lock().await;
         let device = inner.find(id, value)?.0.id.clone();
         let active = inner.active.as_mut()?;
         Some(active.access.connect(device, &active.stop))
-    }
-
-    async fn check(
-        &self,
-        id: u64,
-        value: &str,
-        renew: bool,
-    ) -> Result<Option<HeaderValue>, StatusCode> {
-        let mut inner = self.inner.lock().await;
-        let time = now();
-        let (device, remembered) = inner.find(id, value).ok_or(StatusCode::UNAUTHORIZED)?;
-        if !renew || !remembered || time.saturating_sub(device.last_used) < 3600 {
-            return Ok(None);
-        }
-        let mut saved = inner.saved.clone();
-        let record = saved
-            .devices
-            .iter_mut()
-            .find(|d| d.id == device.id)
-            .expect("受信设备已匹配");
-        record.last_used = time;
-        self.save_trust(&mut inner, saved)?;
-        Ok(Some(set_cookie(value, true)))
     }
 
     pub(super) async fn rename(&self, id: &str, name: &str) -> Result<(), Error> {
@@ -454,6 +355,7 @@ impl Remote {
                 access.disconnect(id);
             } else {
                 access.invalidate();
+                active.approvals.clear();
                 for (_, cancel) in access.connections.drain() {
                     cancel.cancel();
                 }
@@ -469,6 +371,7 @@ impl Remote {
         let Ok(active) = inner.current(id) else {
             return;
         };
+        active.approvals.expire();
         if active
             .access
             .ticket

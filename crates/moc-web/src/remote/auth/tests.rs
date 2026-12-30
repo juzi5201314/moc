@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+mod approval;
 mod direct;
 
 use axum::Router;
@@ -37,6 +38,7 @@ async fn fixture(home: &std::path::Path, standard: bool, port: u16) -> Remote {
         gateway: Some(Gateway::new(HOST.to_owned())),
         url: Some(format!("{ORIGIN}/")),
         access: Access::default(),
+        approvals: crate::remote::Approvals::tunnel(&remote.changes),
         standard_lock: lock,
     });
     drop(inner);
@@ -57,6 +59,15 @@ fn credential(value: &HeaderValue) -> String {
         .next()
         .unwrap()
         .to_string()
+}
+
+fn cookie_pair(response: &reqwest::Response) -> &str {
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -168,8 +179,11 @@ async fn standard_link_is_reusable_port_independent_and_revocable() {
     let remote = fixture(dir.path(), true, crate::DEFAULT_PORT).await;
     let connected = remote.authorize(1, &key).await.unwrap();
     remote.inner.lock().await.saved.devices[0].last_used -= COOKIE_SECONDS;
-    assert!(remote.check(1, &key, false).await.unwrap().is_none());
-    assert!(remote.check(1, &key, true).await.unwrap().is_some());
+    {
+        let mut inner = remote.inner.lock().await;
+        assert!(remote.check(&mut inner, 1, &key, false).unwrap().is_none());
+        assert!(remote.check(&mut inner, 1, &key, true).unwrap().is_some());
+    }
     assert!(remote.store.load().unwrap().devices[0].last_used >= now() - 1);
     let other = credential(&remote.exchange(1, ticket(&pair)).await.unwrap());
     let id = remote.snapshot().await.devices[0].id.clone();

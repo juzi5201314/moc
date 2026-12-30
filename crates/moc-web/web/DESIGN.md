@@ -76,7 +76,7 @@
 
 - **圆角与同心规则**：小控件 `rounded-md`/`rounded-lg`，菜单与卡片 `rounded-xl`，模态框 `rounded-2xl`，输入托盘 22px / 内卡 16px（外半径 = 内半径 + `p-1.5`），用户气泡 18px，发送按钮圆形。
 - **页面导航栏（`AppRail`，52px）**：位于 `chrome` 最左侧，顶部 `MocLogo` 与侧栏头 `h-12` 齐平，下方依次为会话 `/`、Image Playground `/image-playground`、插件 `/plugins`，底部为 Remote、设置与折叠开关。侧栏收起时导航栏常驻。
-- **Remote**：只在本机导航栏和移动抽屉显示，任一入口运行时天线图标用 `brand`，待确认时显示 `waiting` 状态。面板分为 Direct 开关和 Cloudflare 的 Quick / Standard 分段选择。Direct 登录申请显示六位码、浏览器和访问地址，面板关闭时用通知处理。Quick 展示一次性配对码；Standard 和已确认地址的 Direct 使用同一条私人链接复制和生成二维码。二维码保留浅色静区，窄屏时说明和操作换至码下方。
+- **Remote**：只在本机导航栏和移动抽屉显示，任一入口运行时天线图标用 `brand`，待确认时显示 `waiting` 状态。面板分为 Direct 开关和 Cloudflare 的 Quick / Standard 分段选择。三个入口都显示登录申请的六位码、浏览器和访问地址，面板关闭时用通知处理。Quick 展示一次性配对二维码；Standard 和已确认地址的 Direct 使用同一条私人链接复制和生成二维码。二维码保留浅色静区，窄屏时说明和操作换至码下方。
 - **会话栏**：行高 36px；会话列表项为 44px 双行（13px 标题 + 12px 时间/状态，间距 2px），行尾悬停显示操作菜单（同步支持键盘聚焦、右键与触屏）。栏头 `h-12`，底栏展示连接状态，均不画分割线。
 - **产品更新**：连接点只表示在线状态。可更新时在 `moc` 右侧显示版本链接；下载时显示进度，安装后显示重启入口。无更新时不占位、不弹窗。
 - **Tool Reports（`/reports`）**：经 `Settings → Tools → Report` 进入；按 UTC 月份统计去重问题与上报次数，支持按严重程度/工具/类别筛选分组，宽屏详情并排、窄屏接于下方，提供 `Copy as Markdown`。

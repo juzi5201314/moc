@@ -16,7 +16,7 @@ import { Separator } from "@/components/ui/separator";
 import { useT } from "@/lib/i18n";
 import { type RemoteStatus, useRemote } from "@/store/remote";
 import { DirectPanel } from "./direct-panel";
-import { Copy, Devices } from "./remote-controls";
+import { ApprovalRequests, Copy, Devices } from "./remote-controls";
 
 function Address({ value, label }: { value: string; label?: string }) {
   return (
@@ -190,6 +190,7 @@ function Running({ status, id }: { status: RemoteStatus; id: number }) {
       </div>
       {ready && status.url && (
         <>
+          <ApprovalRequests requests={status.pending} />
           {status.standard ? (
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <code className="min-w-0 select-all text-mono break-all">{status.url}</code>

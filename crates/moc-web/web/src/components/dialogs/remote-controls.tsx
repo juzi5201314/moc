@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
-import { type Device, useRemote } from "@/store/remote";
+import { formatCode } from "@/protocol/approval";
+import { type Approval, type Device, decideApproval, useRemote } from "@/store/remote";
 
 export function Copy({ value, label }: { value: string; label?: string }) {
   const t = useT();
@@ -20,6 +22,41 @@ export function Copy({ value, label }: { value: string; label?: string }) {
       {label ?? t("common.copy")}
     </Button>
   );
+}
+
+export function ApprovalRequests({
+  requests,
+  direct = false,
+}: {
+  requests: Approval[];
+  direct?: boolean;
+}) {
+  const t = useT();
+  const busy = useRemote((state) => !!(direct ? state.directPending : state.pending));
+  return requests.map(({ id, name, origin, code }) => (
+    <Alert key={id}>
+      <AlertDescription>
+        <span className="break-all">
+          {name} · {origin}
+        </span>
+        <strong className="font-mono text-heading tabular-nums">{formatCode(code)}</strong>
+        <span>{t("approval.verify")}</span>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={busy} onClick={() => decideApproval(direct, id, true)}>
+            {t("approval.allow")}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => decideApproval(direct, id, false)}
+          >
+            {t("approval.deny")}
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  ));
 }
 
 function DeviceRow({ device, direct }: { device: Device; direct: boolean }) {
