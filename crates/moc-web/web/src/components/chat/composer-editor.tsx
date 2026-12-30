@@ -23,7 +23,15 @@ import {
   placeholder as placeholderText,
   WidgetType,
 } from "@codemirror/view";
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { KBD } from "@/components/common/icon-button";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
@@ -213,27 +221,28 @@ export function handleInputHistory(
 
 const placeholderConf = new Compartment();
 const attributesConf = new Compartment();
-const sizeConf = new Compartment();
 
+// CodeMirror 每次创建主题都会注册新样式。高度由外层变量传入，所有草稿共用同一主题。
 const baseTheme = EditorView.theme({
-  "&": { color: "inherit", backgroundColor: "transparent", fontSize: "inherit" },
+  "&": {
+    color: "inherit",
+    backgroundColor: "transparent",
+    fontSize: "inherit",
+    minHeight: "var(--composer-min-height)",
+  },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowX: "hidden" },
+  ".cm-scroller": {
+    fontFamily: "inherit",
+    lineHeight: "inherit",
+    overflowX: "hidden",
+    overflowY: "auto",
+    maxHeight: "var(--composer-max-height)",
+  },
   ".cm-content": { padding: "16px 16px 6px", caretColor: "var(--foreground)" },
   ".cm-line": { padding: "0" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--foreground)" },
   ".cm-placeholder": { color: "var(--text-tertiary)" },
 });
-
-function sizeTheme(minHeight: number, maxHeight: number): Extension {
-  return EditorView.theme({
-    "&": { minHeight: `${minHeight}px` },
-    ".cm-scroller": {
-      maxHeight: editorMaxHeight(maxHeight),
-      overflowY: "auto",
-    },
-  });
-}
 
 /** 占位文案：反引号包住的按键组合渲染成键帽（`Ctrl+Enter` → Ctrl ↵）。 */
 function placeholderContent(text: string): Extension {
@@ -265,6 +274,7 @@ function placeholderContent(text: string): Extension {
 }
 
 function buildChipDecorations(value: string, chips: EditorChip[], host: SlotHost): DecorationSet {
+  if (!chips.length) return Decoration.none;
   return Decoration.set(
     chips
       .filter((entry) => entry.to <= value.length && entry.from < entry.to)
@@ -307,8 +317,8 @@ export function ComposerEditor({
   const viewRef = useRef<EditorView | null>(null);
   const lastDraftKeyRef = useRef(draftKey);
   const wasPreview = useRef(false);
-  const configRef = useRef({ placeholder, attributes, minHeight, maxHeight });
-  configRef.current = { placeholder, attributes, minHeight, maxHeight };
+  const configRef = useRef({ placeholder, attributes });
+  configRef.current = { placeholder, attributes };
   const handlers = useRef({ onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy });
   handlers.current = { onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy };
   const [slots, setSlots] = useState<ReadonlyMap<HTMLElement, EditorChip>>(new Map());
@@ -342,7 +352,6 @@ export function ComposerEditor({
         ghostHintField,
         placeholderConf.of(placeholderContent(cfg.placeholder)),
         attributesConf.of(EditorView.contentAttributes.of(cfg.attributes)),
-        sizeConf.of(sizeTheme(cfg.minHeight, cfg.maxHeight)),
         Prec.highest(
           EditorView.domEventHandlers({
             keydown: (event, view) =>
@@ -408,21 +417,25 @@ export function ComposerEditor({
     if (!view) return;
     const decorations = buildChipDecorations(value, chips, slotHost.current);
     const ghostDecorations = buildGhostDecorations(value, ghostHint);
-    if (lastDraftKeyRef.current !== draftKey) {
-      lastDraftKeyRef.current = draftKey;
-      wasPreview.current = historyPreview;
-      view.setState(createState.current(value));
-      view.dispatch({
-        annotations: [external.of(true), Transaction.addToHistory.of(false)],
-        effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)],
-      });
-      return;
-    }
+    const changedDraft = lastDraftKeyRef.current !== draftKey;
     const addToHistory = !wasPreview.current && !historyPreview;
     wasPreview.current = historyPreview;
-    const current = view.state.doc.toString();
+    const state = changedDraft ? createState.current(value) : view.state;
+    // 普通键入已经写入 CodeMirror，回传的受控值没有改变装饰时不再派发空事务。
+    const effects = [];
+    if (decorations !== state.field(chipField)) effects.push(setChips.of(decorations));
+    if (ghostDecorations !== state.field(ghostHintField)) {
+      effects.push(setGhostHint.of(ghostDecorations));
+    }
+    if (changedDraft) {
+      lastDraftKeyRef.current = draftKey;
+      // 先装好装饰再替换视图，避免先挂载纯文本又同步读取选区。
+      view.setState(effects.length ? state.update({ effects }).state : state);
+      return;
+    }
+    const current = state.doc.toString();
     if (current === value) {
-      view.dispatch({ effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)] });
+      if (effects.length) view.dispatch({ effects });
       return;
     }
     let start = 0;
@@ -442,7 +455,7 @@ export function ComposerEditor({
         insert: value.slice(start, value.length - end),
       },
       annotations: [external.of(true), Transaction.addToHistory.of(addToHistory)],
-      effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)],
+      effects,
     });
   }, [draftKey, value, chips, ghostHint, historyPreview]);
 
@@ -459,10 +472,6 @@ export function ComposerEditor({
       effects: attributesConf.reconfigure(EditorView.contentAttributes.of(attributes)),
     });
   }, [attributesKey]);
-
-  useEffect(() => {
-    viewRef.current?.dispatch({ effects: sizeConf.reconfigure(sizeTheme(minHeight, maxHeight)) });
-  }, [minHeight, maxHeight]);
 
   useImperativeHandle(
     ref,
@@ -484,7 +493,16 @@ export function ComposerEditor({
   );
 
   return (
-    <div ref={hostRef} className={cn("moc-composer-input w-full", className)}>
+    <div
+      ref={hostRef}
+      className={cn("moc-composer-input w-full", className)}
+      style={
+        {
+          "--composer-min-height": `${minHeight}px`,
+          "--composer-max-height": editorMaxHeight(maxHeight),
+        } as CSSProperties
+      }
+    >
       {[...slots].map(([element, entry]) =>
         createPortal(
           <RefChip

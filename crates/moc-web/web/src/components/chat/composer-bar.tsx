@@ -23,6 +23,7 @@ import {
 import { nanoid } from "nanoid";
 import {
   type DragEvent,
+  memo,
   useEffect,
   useId,
   useLayoutEffect,
@@ -441,6 +442,19 @@ function pluginSlashCommands(plugins: PluginInfo[] | null | undefined): SlashCom
   );
 }
 
+const ModelControls = memo(function ModelControls({ sessionId }: { sessionId: string }) {
+  const context = useTranscript((state) => state.bySession[sessionId]?.context);
+  return (
+    // 以操作按钮占位后的剩余宽度决定模型信息的详略。
+    <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
+      {context && context.context_window > 0 && (
+        <ContextRing sessionId={sessionId} context={context} />
+      )}
+      <ModelPicker sessionId={sessionId} />
+    </div>
+  );
+});
+
 type ComposerBarProps = {
   sessionId: string;
   /** 欢迎页：卡片内嵌在居中列里，不套底部 dock。 */
@@ -529,7 +543,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
   const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
-  const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
   const focusCount = useUi((state) => state.focusComposer);
   const asks = useTranscript((state) => state.asks[sessionId]) ?? EMPTY_ASKS;
@@ -2849,13 +2862,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       </>
                     ) : (
                       <>
-                        {/* 以操作按钮占位后的剩余宽度决定模型信息的详略。 */}
-                        <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
-                          {context && context.context_window > 0 && (
-                            <ContextRing sessionId={sessionId} context={context} />
-                          )}
-                          <ModelPicker sessionId={sessionId} />
-                        </div>
+                        <ModelControls sessionId={sessionId} />
                         {running && !canSend ? null : running && !bashMode ? (
                           // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">

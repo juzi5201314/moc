@@ -685,21 +685,23 @@ it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并�
   expect(content?.getAttribute("aria-placeholder")).toBe("Plain placeholder");
 });
 
-it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
-  const onChange = vi.fn();
-  const baseProps = {
+function editorProps() {
+  return {
     chips: [],
     placeholder: "",
     minHeight: 64,
     maxHeight: 200,
     attributes: { "aria-label": "Send message" },
-    onChange,
+    onChange: vi.fn(),
     onCursor: vi.fn(),
     onKeyDown: () => false,
     onPaste: () => false,
     onCopy: () => false,
   };
+}
 
+it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
+  const baseProps = editorProps();
   const view = render(<ComposerEditor {...baseProps} draftKey="ses-a" value="草稿 A" />);
   const editorDom = view.container.querySelector<HTMLElement>(".cm-editor");
   expect(editorDom).not.toBeNull();
@@ -720,4 +722,33 @@ it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销
     if (cmAfter) undo(cmAfter);
   });
   expect(cmAfter?.state.doc.toString()).toBe("草稿 B");
+});
+
+it("受控输入回传时复用编辑状态，切换草稿仍能添加和清除引用与行内提示", () => {
+  const props = editorProps();
+  const view = render(<ComposerEditor {...props} draftKey="a" value="" />);
+  const editor = view.container.querySelector<HTMLElement>(".cm-editor");
+  const cm = editor && EditorView.findFromDOM(editor);
+  if (!cm) throw new Error("未挂载输入框");
+  act(() => cm.dispatch({ changes: { from: 0, insert: "输入" }, userEvent: "input.type" }));
+  const typed = cm.state;
+  view.rerender(<ComposerEditor {...props} draftKey="a" value="输入" />);
+  expect(cm.state === typed).toBe(true);
+
+  view.rerender(
+    <ComposerEditor
+      {...props}
+      draftKey="b"
+      value="/ask "
+      chips={[{ from: 0, to: 4, chip: { kind: "command", label: "提问" } }]}
+      ghostHint="补充问题"
+    />,
+  );
+  expect(view.getByText("提问")).toBeTruthy();
+  expect(view.getByText("补充问题")).toBeTruthy();
+  view.rerender(<ComposerEditor {...props} draftKey="b" value="/ask " />);
+  expect(view.queryByText("提问")).toBeNull();
+  expect(view.queryByText("补充问题")).toBeNull();
+  expect(cm.state.doc.toString()).toBe("/ask ");
+  expect(props.onChange).toHaveBeenCalledTimes(1);
 });
