@@ -1725,7 +1725,6 @@ export const zh = {
   "pr.cancel": "停止审查",
   "pr.focus": "审查重点（可选）",
   "pr.model": "审查模型",
-  "pr.model_default": "审查模型 · 角色默认",
   "pr.usage_pending": "等待上游返回用量",
   "pr.usage_unknown": "未收到用量",
   "pr.view_agent": "查看审查子代理",

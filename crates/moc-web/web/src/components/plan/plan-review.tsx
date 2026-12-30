@@ -495,6 +495,7 @@ export function PlanReview({
           <PlanAudit
             key={plan.plan_id}
             sessionId={sessionId}
+            sourceModel={sourceModel}
             plan={plan}
             latest={latest}
             details={details}

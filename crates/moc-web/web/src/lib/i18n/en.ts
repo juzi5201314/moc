@@ -1793,7 +1793,6 @@ export const en: Record<MsgKey, string> = {
   "pr.cancel": "Stop review",
   "pr.focus": "Review focus (optional)",
   "pr.model": "Review model",
-  "pr.model_default": "Review model · Role default",
   "pr.usage_pending": "Waiting for token usage",
   "pr.usage_unknown": "Usage unavailable",
   "pr.view_agent": "View reviewer",

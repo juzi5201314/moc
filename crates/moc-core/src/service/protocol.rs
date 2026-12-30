@@ -1716,7 +1716,23 @@ impl AgentService for Core {
             {
                 last.summary = *live;
             }
-            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
+            // 项目配置不可用时仍可查阅历史。
+            let reviewer_model = self
+                .inner
+                .project_config(std::path::Path::new(&state.session.cwd))
+                .ok()
+                .and_then(|config| {
+                    let role = &config.roles.plan_reviewer;
+                    if role == crate::config::ROLE_INHERIT {
+                        Some(role.clone())
+                    } else {
+                        Some(config.resolve_model(role).ok()?.selector)
+                    }
+                });
+            Ok(moc_protocol::SessionPlanReviewsResult {
+                reviews,
+                reviewer_model,
+            })
         })
     }
 

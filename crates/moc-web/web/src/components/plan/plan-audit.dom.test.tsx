@@ -51,6 +51,7 @@ it("审查面板只展示一次最新进度，历史、子代理和停止操作�
   const ui = render(
     <PlanAudit
       sessionId="session"
+      sourceModel="test/planner:low"
       plan={{
         plan_id: "plan",
         path: "local://plan.md",
@@ -81,6 +82,72 @@ it("审查面板只展示一次最新进度，历史、子代理和停止操作�
   expect(call).toHaveBeenLastCalledWith("session/plan_review_cancel", {
     session_id: "session",
     review_id: active.review_id,
+  });
+});
+
+it("审查模型区分继承、角色默认和手动选择", async ({ onTestFinished }) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const config = {
+    agents: [],
+    cwd: "/tmp",
+    models: [{ id: "test/auditor", display_name: "auditor", thinking_levels: ["high"] }],
+    model_levels: { "test/auditor": "high" },
+  };
+  useConnection.setState({ config });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    useConnection.setState({ config: null });
+  });
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ reviews: [], reviewer_model: "inherit" });
+  const panel = (sourceModel: string) => (
+    <PlanAudit
+      sessionId="session"
+      sourceModel={sourceModel}
+      plan={{
+        plan_id: "plan",
+        path: "local://plan.md",
+        title: "计划",
+        markdown: "",
+        status: "submitted",
+      }}
+      disabled={false}
+      readOnly={false}
+      hasDrafts={false}
+      jump={vi.fn()}
+    />
+  );
+  const ui = render(panel("fusion:test/planner:low+test/worker:high"));
+  const picker = ui.getByRole("button", { name: t("pr.model") });
+  await waitFor(() => expect(picker.textContent).toBe("planner (inherit) · low"));
+  ui.rerender(panel("test/other:medium"));
+  expect(picker.textContent).toBe("other (inherit) · medium");
+  fireEvent.click(picker);
+  expect(ui.getByRole("option", { name: "other (inherit) · medium" })).toBeTruthy();
+  fireEvent.click(ui.getByRole("option", { name: "auditor" }));
+  expect(picker.textContent).toBe("auditor · high");
+  call.mockResolvedValue({ reviews: [], reviewer_model: "test/reviewer:high" });
+  await act(async () => useConnection.setState({ config: { ...config } }));
+  expect(picker.textContent).toBe("auditor · high");
+  fireEvent.click(picker);
+  fireEvent.click(await ui.findByRole("option", { name: "reviewer (default) · high" }));
+  expect(picker.textContent).toBe("reviewer (default) · high");
+  await act(async () => fireEvent.click(ui.getByRole("button", { name: t("pr.start") })));
+  expect(call).toHaveBeenLastCalledWith("session/plan_review", {
+    session_id: "session",
+    plan_id: "plan",
+    model: undefined,
+    focus: undefined,
   });
 });
 
@@ -244,6 +311,7 @@ it("补充和风险执行保留原提交标识，执行前必须二次确认", a
     .mockResolvedValue({ ...summary, phase: "revising" });
   const props = {
     sessionId: "session",
+    sourceModel: "test/planner:low",
     plan: {
       plan_id: "plan",
       version: 2,

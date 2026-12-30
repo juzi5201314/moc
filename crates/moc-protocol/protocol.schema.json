@@ -12390,6 +12390,13 @@
     },
     "SessionPlanReviewsResult": {
       "properties": {
+        "reviewer_model": {
+          "description": "当前项目新审查的默认模型（含思考等级）；`inherit` 表示跟随主会话，Fusion 取 Lead。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reviews": {
           "items": {
             "$ref": "#/$defs/PlanReview"
