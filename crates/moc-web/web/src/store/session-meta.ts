@@ -41,7 +41,8 @@ const PATCH_DEBOUNCE_MS = 50;
 
 export type DropEdge = "before" | "after";
 
-type OrderByCwd = Record<string, string[]>;
+/** 旧版快照混合了自动发现、活动和拖动顺序，只有经过明确选择的顺序才生效。 */
+export type OrderByCwd = Record<string, { ids: string[]; manual: boolean }>;
 type UnreadMap = Record<string, true>;
 type TodoMap = Record<string, true>;
 
@@ -140,11 +141,12 @@ function toWireDismissed(entry: DismissedSessionAlerts): WebDismissedAlerts {
 }
 
 function fromWireMeta(wire: WebSessionMeta): SessionMetaData {
+  const manual = new Set(wire.manual_order_cwds);
   const orderByCwd: OrderByCwd = {};
   for (const [cwd, ids] of Object.entries(wire.order_by_cwd ?? {})) {
     if (!cwd) continue;
     const clean = sanitizeIds(ids);
-    if (clean.length > 0) orderByCwd[cwd] = clean;
+    if (clean.length > 0) orderByCwd[cwd] = { ids: clean, manual: manual.has(cwd) };
   }
   const unread: UnreadMap = {};
   for (const id of sanitizeIds(wire.unread)) unread[id] = true;
@@ -176,7 +178,7 @@ function loadLegacyOrder(): OrderByCwd {
     for (const [cwd, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!cwd) continue;
       const ids = sanitizeIds(value);
-      if (ids.length > 0) out[cwd] = ids;
+      if (ids.length > 0) out[cwd] = { ids, manual: false };
     }
     return out;
   } catch {
@@ -265,7 +267,9 @@ function clearLegacyStorage(): void {
 function legacyDataToPatch(data: SessionMetaData): WebSessionMetaPatchParams {
   const patch: WebSessionMetaPatchParams = {};
   if (Object.keys(data.orderByCwd).length > 0) {
-    patch.set_order_by_cwd = { ...data.orderByCwd };
+    patch.set_order_by_cwd = Object.fromEntries(
+      Object.entries(data.orderByCwd).map(([cwd, order]) => [cwd, order.ids]),
+    );
   }
   if (data.recentWorkspaces.length > 0) {
     patch.add_recent_workspaces = [...data.recentWorkspaces];
@@ -324,7 +328,7 @@ function mergeDismissedAlerts(
 function isPatchEmpty(patch: WebSessionMetaPatchParams | null | undefined): boolean {
   if (!patch) return true;
   return (
-    (!patch.set_order_by_cwd || Object.keys(patch.set_order_by_cwd).length === 0) &&
+    (!patch.set_manual_order_by_cwd || Object.keys(patch.set_manual_order_by_cwd).length === 0) &&
     (!patch.add_recent_workspaces || patch.add_recent_workspaces.length === 0) &&
     patch.set_workspace_order === undefined &&
     (!patch.set_unread || Object.keys(patch.set_unread).length === 0) &&
@@ -357,10 +361,10 @@ function dropSessionFromPatch(patch: WebSessionMetaPatchParams, id: string): voi
     delete patch.clear_dismissed_alerts[id];
     patch.clear_dismissed_alerts = pruneEmptyRecord(patch.clear_dismissed_alerts);
   }
-  if (patch.set_order_by_cwd) {
-    for (const [cwd, ids] of Object.entries(patch.set_order_by_cwd)) {
+  if (patch.set_manual_order_by_cwd) {
+    for (const [cwd, ids] of Object.entries(patch.set_manual_order_by_cwd)) {
       if (ids.includes(id)) {
-        patch.set_order_by_cwd[cwd] = ids.filter((item) => item !== id);
+        patch.set_manual_order_by_cwd[cwd] = ids.filter((item) => item !== id);
       }
     }
   }
@@ -380,7 +384,9 @@ function combinePatches(
   if (isPatchEmpty(delta)) return base;
   if (isPatchEmpty(base)) return delta ? { ...delta } : null;
   const next: WebSessionMetaPatchParams = {
-    ...(base?.set_order_by_cwd ? { set_order_by_cwd: { ...base.set_order_by_cwd } } : {}),
+    ...(base?.set_manual_order_by_cwd
+      ? { set_manual_order_by_cwd: { ...base.set_manual_order_by_cwd } }
+      : {}),
     ...(base?.add_recent_workspaces
       ? { add_recent_workspaces: [...base.add_recent_workspaces] }
       : {}),
@@ -412,11 +418,15 @@ function combinePatches(
       : {}),
   };
 
-  if (delta?.set_order_by_cwd) {
-    next.set_order_by_cwd ??= {};
-    for (const [cwd, ids] of Object.entries(delta.set_order_by_cwd)) {
-      next.set_order_by_cwd[cwd] = [...ids];
-      for (const id of ids) unremoveSession(next, id);
+  if (delta?.set_manual_order_by_cwd) {
+    next.set_manual_order_by_cwd ??= {};
+    for (const [cwd, ids] of Object.entries(delta.set_manual_order_by_cwd)) {
+      next.set_manual_order_by_cwd[cwd] = [...ids];
+      for (const id of ids) {
+        unremoveSession(next, id);
+        // Core 最后执行裁剪，旧的存活快照不能删掉这次排序中新增或迁入的会话。
+        if (next.prune_live_cwd_by_id) next.prune_live_cwd_by_id[id] = cwd;
+      }
     }
   }
 
@@ -535,18 +545,19 @@ function combinePatches(
 
 /** 在本地副本上重放未落盘的乐观补丁，避免服务端回包或他端广播闪回旧视图。 */
 function applyPatchLocal(base: SessionMetaData, patch: WebSessionMetaPatchParams): SessionMetaData {
-  const orderByCwd: OrderByCwd = { ...base.orderByCwd };
+  let orderByCwd = base.orderByCwd;
   const unread: UnreadMap = { ...base.unread };
   const todos: TodoMap = { ...base.todos };
   const dismissedAlerts: DismissedAlertMap = { ...base.dismissedAlerts };
   let workspaceOrder = [...base.workspaceOrder];
   let recentWorkspaces = [...base.recentWorkspaces];
 
-  if (patch.set_order_by_cwd) {
-    for (const [cwd, ids] of Object.entries(patch.set_order_by_cwd)) {
+  if (patch.set_manual_order_by_cwd) {
+    orderByCwd = { ...orderByCwd };
+    for (const [cwd, ids] of Object.entries(patch.set_manual_order_by_cwd)) {
       const clean = sanitizeIds(ids);
       if (clean.length === 0) delete orderByCwd[cwd];
-      else orderByCwd[cwd] = clean;
+      else orderByCwd[cwd] = { ids: clean, manual: true };
     }
   }
 
@@ -604,13 +615,9 @@ function applyPatchLocal(base: SessionMetaData, patch: WebSessionMetaPatchParams
   }
 
   if (patch.remove_sessions?.length) {
-    for (const id of patch.remove_sessions) {
-      for (const [cwd, ids] of Object.entries(orderByCwd)) {
-        if (!ids.includes(id)) continue;
-        const filtered = ids.filter((item) => item !== id);
-        if (filtered.length === 0) delete orderByCwd[cwd];
-        else orderByCwd[cwd] = filtered;
-      }
+    const removed = new Set(patch.remove_sessions);
+    orderByCwd = filterOrders(orderByCwd, (id) => !removed.has(id));
+    for (const id of removed) {
       delete unread[id];
       delete todos[id];
       delete dismissedAlerts[id];
@@ -619,11 +626,7 @@ function applyPatchLocal(base: SessionMetaData, patch: WebSessionMetaPatchParams
 
   if (patch.prune_live_cwd_by_id) {
     const live = patch.prune_live_cwd_by_id;
-    for (const [cwd, ids] of Object.entries(orderByCwd)) {
-      const filtered = ids.filter((id) => live[id] === cwd);
-      if (filtered.length === 0) delete orderByCwd[cwd];
-      else orderByCwd[cwd] = filtered;
-    }
+    orderByCwd = filterOrders(orderByCwd, (id, cwd) => live[id] === cwd);
     for (const id of Object.keys(unread)) {
       if (!(id in live)) delete unread[id];
     }
@@ -644,12 +647,25 @@ function applyPatchLocal(base: SessionMetaData, patch: WebSessionMetaPatchParams
   return { orderByCwd, unread, todos, dismissedAlerts, workspaceOrder, recentWorkspaces };
 }
 
+/** 仅在实际裁剪时复制，保留工作区顺序的来源。 */
+function filterOrders(orders: OrderByCwd, keep: (id: string, cwd: string) => boolean): OrderByCwd {
+  let next = orders;
+  for (const [cwd, order] of Object.entries(orders)) {
+    const ids = order.ids.filter((id) => keep(id, cwd));
+    if (ids.length === order.ids.length) continue;
+    if (next === orders) next = { ...orders };
+    if (ids.length === 0) delete next[cwd];
+    else next[cwd] = { ...order, ids };
+  }
+  return next;
+}
+
 /** 按保存的 ID 顺序排列条目，未记录的条目保留传入时的相对顺序。 */
 export function applyStoredOrder<T>(
   items: T[],
   order: readonly string[] | undefined,
   keyOf: (item: T) => string,
-  unranked: "first" | "last" = "first",
+  unranked: "in-place" | "last" = "in-place",
 ): T[] {
   if (!order?.length || items.length <= 1) return items;
   const remaining = new Map(items.map((item) => [keyOf(item), item]));
@@ -662,9 +678,10 @@ export function applyStoredOrder<T>(
     if (remaining.size === 0) return ranked;
   }
   if (ranked.length === 0) return items;
-  return unranked === "first"
-    ? [...remaining.values(), ...ranked]
-    : [...ranked, ...remaining.values()];
+  if (unranked === "last") return [...ranked, ...remaining.values()];
+  // 新会话、补入的历史会话及 Core 裁剪掉的长尾各留在其时间位置，只替换有明确顺序的槽位。
+  let index = 0;
+  return items.map((item) => (remaining.has(keyOf(item)) ? item : ranked[index++]));
 }
 
 /**
@@ -719,8 +736,12 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
-function moveToFront(ids: readonly string[], id: string): string[] {
-  return [id, ...ids.filter((item) => item !== id)];
+function saveManualOrder(cwd: string, ids: string[]) {
+  const orderByCwd = { ...useSessionMeta.getState().orderByCwd };
+  if (ids.length === 0) delete orderByCwd[cwd];
+  else orderByCwd[cwd] = { ids, manual: true };
+  useSessionMeta.setState({ orderByCwd });
+  enqueuePatch({ set_manual_order_by_cwd: { [cwd]: ids } });
 }
 
 // ---------- Core 持久化同步队列 ----------
@@ -749,6 +770,14 @@ function adoptDocument(doc: WebSessionMetaDocument): void {
   }
   if (pendingPatch) {
     next = applyPatchLocal(next, pendingPatch);
+  }
+  // 未改变的顺序沿用原引用，重连或其他元数据广播不算一次新的拖动。
+  const current = useSessionMeta.getState().orderByCwd;
+  for (const [cwd, order] of Object.entries(next.orderByCwd)) {
+    const previous = current[cwd];
+    if (previous?.manual === order.manual && sameList(previous.ids, order.ids)) {
+      next.orderByCwd[cwd] = previous;
+    }
   }
   useSessionMeta.setState(next);
 }
@@ -888,12 +917,14 @@ export type SessionMetaState = SessionMetaData & {
   /** 对应维度离开提醒态或开启新一轮运行时，清理陈旧消隐记录，允许后续新提醒再次显现。 */
   clearDismissedAlerts: (sessionId: string, mask?: DismissedAlertClearMask) => void;
   removeSession: (sessionId: string) => void;
-  /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
+  /** 明确采用旧版快照，或清除本工作区的手动顺序。 */
+  restoreSessionOrder: (cwd: string) => void;
+  resetSessionOrder: (cwd: string) => void;
+  /** 仅记录工作区首次出现的次序，不保存自动排序的会话列表。 */
   trackSessions: (sessions: readonly SessionInfo[]) => void;
-  /** 已显示的空工作区也占据稳定位置，不随会话活动改变。 */
   trackEmptyWorkspaces: (cwds: readonly string[]) => void;
-  /** 发出用户消息或工作结束时，仅上提工作区内的会话。 */
-  bumpSession: (cwd: string, sessionId: string) => void;
+  /** 仅在手动顺序中上提发送或结束工作的会话。 */
+  bumpSession: (cwd: string, sessionId: string) => (() => void) | undefined;
   /** 用服务端权威存活会话集做 GC 裁剪，清理已删除或迁移目录的陈旧记录。 */
   prune: (liveCwdById: ReadonlyMap<string, string>, keepWorkspaces?: readonly string[]) => void;
 };
@@ -929,46 +960,20 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     if (!cwd) return;
     const moved = moveSessionIdInGroup(currentIds, get().todos, fromId, targetId, edge);
     if (!moved || moved.length <= 1) return;
-    const orderByCwd = { ...get().orderByCwd, [cwd]: moved };
-    set({ orderByCwd });
-    enqueuePatch({ set_order_by_cwd: { [cwd]: moved } });
+    saveManualOrder(cwd, moved);
+  },
+
+  restoreSessionOrder: (cwd) => {
+    const order = get().orderByCwd[cwd];
+    if (order && !order.manual) saveManualOrder(cwd, order.ids);
+  },
+
+  resetSessionOrder: (cwd) => {
+    if (get().orderByCwd[cwd]) saveManualOrder(cwd, []);
   },
 
   trackSessions: (sessions) => {
-    const { orderByCwd, recentWorkspaces } = get();
-    const idsByCwd = new Map<string, string[]>();
-    for (const session of sessions) {
-      const key = workspaceKey(session);
-      const ids = idsByCwd.get(key);
-      if (ids) ids.push(session.id);
-      else idsByCwd.set(key, [session.id]);
-    }
-    let nextOrder: OrderByCwd | undefined;
-    const changedOrders: Record<string, string[]> = {};
-    for (const [cwd, ids] of idsByCwd) {
-      const previous = orderByCwd[cwd] ?? [];
-      const known = new Set(previous);
-      const added = ids.filter((id) => !known.has(id));
-      if (added.length === 0) continue;
-      nextOrder ??= { ...orderByCwd };
-      const updated = [...added, ...previous];
-      nextOrder[cwd] = updated;
-      changedOrders[cwd] = updated;
-    }
-    const knownWorkspaces = new Set(recentWorkspaces);
-    const newWorkspaces = [...idsByCwd.keys()].filter((cwd) => !knownWorkspaces.has(cwd));
-    const nextWorkspaces =
-      newWorkspaces.length > 0 ? [...recentWorkspaces, ...newWorkspaces] : null;
-    if (nextOrder || nextWorkspaces) {
-      set({
-        orderByCwd: nextOrder ?? orderByCwd,
-        recentWorkspaces: nextWorkspaces ?? recentWorkspaces,
-      });
-      enqueuePatch({
-        ...(Object.keys(changedOrders).length > 0 ? { set_order_by_cwd: changedOrders } : {}),
-        ...(newWorkspaces.length > 0 ? { add_recent_workspaces: newWorkspaces } : {}),
-      });
-    }
+    get().trackEmptyWorkspaces([...new Set(sessions.map(workspaceKey))]);
   },
 
   trackEmptyWorkspaces: (cwds) => {
@@ -983,12 +988,14 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
 
   bumpSession: (cwd, sessionId) => {
     if (!cwd || !sessionId || sessionId === "draft-session") return;
-    const { orderByCwd } = get();
-    const ids = orderByCwd[cwd] ?? [];
-    if (ids[0] === sessionId) return;
-    const bumped = moveToFront(ids, sessionId);
-    set({ orderByCwd: { ...orderByCwd, [cwd]: bumped } });
-    enqueuePatch({ set_order_by_cwd: { [cwd]: bumped } });
+    const order = get().orderByCwd[cwd];
+    if (!order?.manual || order.ids[0] === sessionId) return;
+    const ids = [sessionId, ...order.ids.filter((id) => id !== sessionId)];
+    saveManualOrder(cwd, ids);
+    return () => {
+      const current = get().orderByCwd[cwd];
+      if (current?.manual && sameList(current.ids, ids)) saveManualOrder(cwd, order.ids);
+    };
   },
 
   reorderWorkspaces: (currentCwds, fromCwd, targetCwd, edge) => {
@@ -1097,17 +1104,8 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   removeSession: (sessionId) => {
     if (!sessionId) return;
     const { orderByCwd, unread, todos, dismissedAlerts } = get();
-    let orderChanged = false;
-    const nextOrder: OrderByCwd = {};
-    for (const [cwd, ids] of Object.entries(orderByCwd)) {
-      if (!ids.includes(sessionId)) {
-        nextOrder[cwd] = ids;
-        continue;
-      }
-      orderChanged = true;
-      const filtered = ids.filter((id) => id !== sessionId);
-      if (filtered.length > 0) nextOrder[cwd] = filtered;
-    }
+    const nextOrder = filterOrders(orderByCwd, (id) => id !== sessionId);
+    const orderChanged = nextOrder !== orderByCwd;
 
     const unreadChanged = Boolean(unread[sessionId]);
     let nextUnread = unread;
@@ -1143,17 +1141,8 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   prune: (liveCwdById, keepWorkspaces) => {
     const { orderByCwd, unread, todos, dismissedAlerts, workspaceOrder, recentWorkspaces } = get();
 
-    let orderChanged = false;
-    const nextOrder: OrderByCwd = {};
-    for (const [cwd, ids] of Object.entries(orderByCwd)) {
-      const filtered = ids.filter((id) => liveCwdById.get(id) === cwd);
-      if (filtered.length === 0) {
-        orderChanged = true;
-        continue;
-      }
-      if (!sameList(ids, filtered)) orderChanged = true;
-      nextOrder[cwd] = filtered;
-    }
+    const nextOrder = filterOrders(orderByCwd, (id, cwd) => liveCwdById.get(id) === cwd);
+    const orderChanged = nextOrder !== orderByCwd;
 
     let unreadChanged = false;
     const nextUnread: UnreadMap = {};

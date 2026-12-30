@@ -237,7 +237,7 @@ pub(crate) fn build_load_page_result(
             } else if initial && !entries.is_empty() {
                 // 末轮本身超出首屏预算。提问单独投影，不改变正文游标或割裂工具调用与结果。
                 let start = frozen.turns[count - 1].start;
-                if frozen.transcript[start].is_plain_user() {
+                if frozen.transcript[start].is_user_bubble() {
                     let mut user = (*frozen.transcript[start]).clone();
                     let projection = preview::project_entry(&mut user);
                     if !projection.deferred.is_empty() {

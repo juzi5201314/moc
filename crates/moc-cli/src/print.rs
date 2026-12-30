@@ -494,6 +494,7 @@ mod tests {
             prompt_id: "p1".into(),
         }));
         collector.handle(&update(SessionUpdate::ToolFinished {
+            approval: None,
             prompt_id: "p1".into(),
             tool_call_id: "call_1".into(),
             name: "bash".into(),

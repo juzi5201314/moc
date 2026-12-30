@@ -91,6 +91,14 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     azureApiVersion: "2025-04-01-preview",
   },
   {
+    key: "typesafe",
+    label: "TypeSafe Jev",
+    id: "typesafe",
+    api: "decisions",
+    baseUrl: "https://api.typesafe.ai/v1",
+    apiKeyHint: "env:TYPESAFE_API_KEY",
+  },
+  {
     key: "custom",
     label: "Custom",
     id: "",
@@ -178,6 +186,14 @@ function applyGemini25ThinkingBudget(
 /** 构造由发现或推断得到的模型初始配置（只写有别于默认模板的字段）。 */
 export function modelEntryFromCatalog(model: CatalogModel, api?: string): Record<string, unknown> {
   const entry: Record<string, unknown> = {};
+  if (model.decision_dialect || api === "decisions") {
+    if (api !== "decisions") {
+      entry.decision = true;
+      entry.compat = { decision_dialect: model.decision_dialect };
+    }
+    if (model.input) entry.input = model.input;
+    return entry;
+  }
   if (model.image_gen) {
     entry.image_gen = true;
     return entry;
@@ -222,6 +238,7 @@ function bareModelName(modelId: string): string {
 
 /** 手动输入模型 ID 时按常见模型家族推断默认字段，未知 ID 返回 `{}`。 */
 export function inferModelEntry(modelId: string, api?: string): Record<string, unknown> {
+  if (api === "decisions") return {};
   const name = bareModelName(modelId);
   if (!name) return {};
   if (

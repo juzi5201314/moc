@@ -253,6 +253,7 @@ async fn split_turn_indexes_the_prompt_and_changes_before_loading_older_entries(
                 &info.id,
                 Message::tool_result(id, "ok", false),
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: id.into(),
                     status: ToolStatus::Completed,
                     duration_ms: None,
@@ -1219,6 +1220,7 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
                 },
                 output: "clean".into(),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "bash-1".into(),
                     status: moc_protocol::ToolStatus::Completed,
                     duration_ms: Some(12),

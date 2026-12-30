@@ -347,9 +347,9 @@ pub enum PlanStatus {
 
 /// 一条计划批注。
 ///
-/// 批注锚定在某个计划版本的行区间上：`body` 是用户写的整段正文，允许在其中
-/// 使用 ```` ```suggestion ```` 围栏直接给出「把这几行替换成……」，语义与
-/// GitHub PR suggestion 一致；`quote` 只是用户实际选中的文本，供界面回显。
+/// 行区间定位计划源码，`quote` 标明用户在渲染后的正文中选中了哪段文字，
+/// 供界面标记和模型修订时区分同一行的多条批注。`body` 保留用户意见原文，
+/// 其中的 `suggestion` 围栏表示对所引源码行的替换建议。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
@@ -219,24 +219,83 @@ it("Plan 在关闭档且没有决策时仍可调档，提交计划或退出模�
   expect(view.queryByLabelText(levelName("off"))).toBeNull();
 });
 
-it("大量决策时仅显示最新短签，早期项折叠到 +N 浮层并支持搜索与展开完整问答", () => {
+it("决策栏优先显示最新回答，浮层支持搜索和展开原问题", () => {
   seedSession(true, "balanced", makeDecisions(16));
-  const { getByLabelText, getByPlaceholderText, getByText, queryByText } = mount();
+  const view = mount();
+  expect(view.getByRole("button", { name: /Topic16:\s*Full answer number 16/ })).toBeTruthy();
+  expect(view.queryByText("Full question number 16?")).toBeNull();
 
-  // 最新项可见且仅展示短签（不直接泄露长问题句子）。
-  expect(getByText("Val16")).toBeTruthy();
-  expect(queryByText("Full question number 16?")).toBeNull();
-
-  // 打开折叠浮层：超过 10 条时自动出现搜索框，可过滤并点击展开完整问答。
-  fireEvent.click(getByLabelText(t("grill.decisions_overflow", { n: 16 })));
-  const search = getByPlaceholderText(t("grill.search_placeholder"));
+  fireEvent.click(view.getByLabelText(t("grill.decisions_overflow", { n: 16 })));
+  const list = within(view.getByRole("dialog"));
+  const search = list.getByPlaceholderText(t("grill.search_placeholder"));
   fireEvent.change(search, { target: { value: "Topic3" } });
-  expect(getByText("Topic3")).toBeTruthy();
-  expect(queryByText("Topic16")).toBeNull();
+  expect(list.getByText("Full answer number 3")).toBeTruthy();
+  expect(list.queryByText("Topic16")).toBeNull();
+  fireEvent.click(list.getByText("Topic3"));
+  expect(list.getByText("Full question number 3?")).toBeTruthy();
+  expect(list.getByText("Full answer number 3")).toBeTruthy();
+});
 
-  fireEvent.click(getByText("Topic3"));
-  expect(getByText("Full question number 3?")).toBeTruthy();
-  expect(getByText("Full answer number 3")).toBeTruthy();
+it("决策栏和浮层优先展示原答，保留自定义回答与换行，缺少原答时显示短签", () => {
+  const answer = "仅允许已确认的目录\n其余目录单独审批";
+  seedSession(true, "off", [
+    { id: "a", topic: "上下文", value: "接近 Co…", answer: "接近 Codex 的上下文策略" },
+    { id: "b", topic: "回退", value: "完整回退" },
+    { id: "c", topic: "审批", value: "Custom", answer },
+  ]);
+  const view = mount();
+  const chip = view.getByRole("button", { name: /审批:\s*仅允许已确认的目录/ });
+  expect(chip.textContent).toContain(answer);
+  fireEvent.click(chip);
+  const list = within(view.getByRole("dialog"));
+  expect(list.getByText("接近 Codex 的上下文策略")).toBeTruthy();
+  expect(list.getByText("完整回退")).toBeTruthy();
+  expect(list.getByText(answer, { normalizer: (text) => text })).toBeTruthy();
+  expect(list.queryByText("Custom")).toBeNull();
+});
+
+it("宽度变化时保留最新回答，空间恢复后显示之前的决策", () => {
+  const resize = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private callback: () => void;
+      constructor(callback: () => void) {
+        this.callback = callback;
+      }
+      observe(element: Element) {
+        resize.set(element, this.callback);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  seedSession(true, "balanced", makeDecisions(3));
+  const view = mount();
+  const trigger = view.getByLabelText(t("grill.decisions_overflow", { n: 3 }));
+  const track = trigger.parentElement as HTMLElement;
+  const sizes = track.firstElementChild as HTMLElement;
+  sizes.style.fontSize = "11px";
+  track.style.columnGap = "6px";
+  for (const [index, child] of Array.from(sizes.children).entries()) {
+    vi.spyOn(child, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, index < 2 ? 50 : 220),
+    );
+  }
+  const setWidth = (width: number) => {
+    vi.spyOn(track, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width));
+    act(() => resize.get(track)?.());
+  };
+  setWidth(300);
+  expect(trigger.textContent).toBe("+2");
+  expect(view.queryByRole("button", { name: /Topic2:/ })).toBeNull();
+  expect(view.getByRole("button", { name: /Topic3:/ })).toBeTruthy();
+  setWidth(750);
+  expect(trigger.textContent).toBe(t("grill.decisions_count", { n: 3 }));
+  expect(view.getAllByRole("button", { name: /Topic\d:/ })).toHaveLength(3);
+  setWidth(180);
+  expect(trigger.textContent).toBe("+2");
+  expect(view.getByRole("button", { name: /Topic3:/ })).toBeTruthy();
 });
 
 it("右侧强度菜单支持点击即时调用 session/set_grill 热切换", async () => {

@@ -190,8 +190,10 @@ async fn parent_snapshot(
 }
 
 pub(crate) mod boost;
+pub(crate) mod managed;
 pub(crate) mod plan_review;
 mod spawn;
+pub(crate) mod turbo;
 pub(crate) use spawn::spawn;
 pub(crate) mod delivery;
 mod lifecycle;
@@ -252,6 +254,10 @@ pub(crate) enum SpawnProfile {
     Boost {
         model: String,
         owner: crate::session::entries::BoostOwner,
+    },
+    Turbo {
+        model: String,
+        boundary: std::sync::Arc<crate::turbo::Boundary>,
     },
     PlanReviewer {
         model: Option<String>,

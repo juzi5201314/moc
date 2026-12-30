@@ -1,23 +1,24 @@
-//! 受管 Git Worktree 的 6 个 JSON-RPC 服务端处理器。
+//! 受管 Git Worktree 的 JSON-RPC 服务端处理器。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use moc_i18n::t;
 use moc_protocol::methods::{
-    SessionDeleteParams, SessionUpdate, SessionWorktreeMeta, SessionWorktreeStatus,
+    SessionDeleteParams, SessionInfo, SessionUpdate, SessionWorktreeMeta, SessionWorktreeStatus,
     WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
     WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult, WorktreeDeleteAction,
-    WorktreePrepareDecision,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorktreeDeleteAction, WorktreePrepareDecision,
 };
 use moc_protocol::{RequestContext, RpcError, RpcErrorCode};
 
 use super::errors::write_lease_error;
 use super::{Core, invalid_params, session_api, to_rpc};
+use crate::session::{SessionRecord, state::SessionNotice};
 use crate::worktree::{
-    gc, git_ops, hydrate, lifecycle,
+    gc, git_ops, hydrate, lifecycle, open,
     registry::{Registration, RepoGuard},
 };
 
@@ -28,6 +29,84 @@ pub(super) async fn workspace_worktree_list(
     gc::list_worktrees(&core.inner, &params)
         .await
         .map_err(to_rpc)
+}
+
+pub(super) async fn workspace_worktree_open(
+    core: &Core,
+    ctx: RequestContext,
+    params: WorkspaceWorktreeOpenParams,
+) -> Result<WorkspaceWorktreeOpenResult, RpcError> {
+    let inner = &core.inner;
+    let id = &params.session_id;
+    inner.ensure_control_allowed(ctx.connection_id(), id)?;
+    if crate::worktree::session_busy(inner, id).await
+        || inner.live_agent_protected_ids().await.contains(id)
+    {
+        return Err(RpcError::of(RpcErrorCode::SessionBusy));
+    }
+    let record = inner.sessions.get(id).await.map_err(to_rpc)?;
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
+    let _idle = inner.operations.close_idle(id)?;
+    inner
+        .sessions
+        .ensure_write_lease(id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|err| write_lease_error(core, id, &record, err))?;
+    let info = {
+        let state = record.state.lock().await;
+        if state.turbo_active() || state.boost.is_some() {
+            return Err(RpcError::of(RpcErrorCode::SessionBusy));
+        }
+        state.session_info()
+    };
+    if info.is_subagent() || params.base_branch.trim().is_empty() {
+        return Err(RpcError::of(RpcErrorCode::InvalidParams));
+    }
+    let cwd = Path::new(&info.cwd);
+    let config = inner.project_config(cwd).map_err(to_rpc)?;
+    inner
+        .check_session_policy(&config, info.permission)
+        .map_err(to_rpc)?;
+    let source = super::git::find_repo_root_fast(cwd)
+        .ok_or_else(|| invalid_params(t!("core.worktree.err_not_a_repo").into_owned()))?;
+    let guard = match info.worktree.as_ref().map(|wt| (wt.status, wt)) {
+        Some((SessionWorktreeStatus::Active, wt)) => {
+            let (guard, row) = lifecycle::lock_session(inner, wt).await.map_err(to_rpc)?;
+            if row.path != source {
+                return Err(RpcError::of(RpcErrorCode::InvalidRequest));
+            }
+            guard
+        }
+        None | Some((SessionWorktreeStatus::DetachedMain, _)) => {
+            let repo = git_ops::resolve_main_repo_root(cwd).await.map_err(to_rpc)?;
+            RepoGuard::acquire(&config.home, &repo)
+                .await
+                .map_err(to_rpc)?
+        }
+        _ => return Err(RpcError::of(RpcErrorCode::InvalidRequest)),
+    };
+    // 等待已开始的原地切换结束。此后本会话的提示锁会阻止源目录被再次切换。
+    drop(inner.git_switch_lock.lock().await);
+    let created = match open::open(&guard, &config, &record, &source, &params)
+        .await
+        .map_err(to_rpc)?
+    {
+        open::Open::Preview(result) => return Ok(result),
+        open::Open::Created(row) => *row,
+    };
+    let session = finish_worktree(core, id, &record, &guard, created).await?;
+    let mut state = record.state.lock().await;
+    if !state.transcript.is_empty() {
+        const PREFIX: &str = "The user switched this session to a new worktree";
+        state.notices.retain(|n| !n.text.starts_with(PREFIX));
+        state.notices.push(SessionNotice::new(format!(
+            "{PREFIX} at `{}`. The original workspace is unchanged. Use the new directory and re-read files before editing.", session.cwd
+        )));
+    }
+    Ok(WorkspaceWorktreeOpenResult::Opened {
+        session: Box::new(session),
+    })
 }
 
 pub(super) async fn workspace_worktree_prepare_action(
@@ -341,14 +420,27 @@ pub(super) async fn workspace_worktree_recreate(
         branch: Some(wt.branch.clone()),
         ..Default::default()
     };
-    let mut created = git_ops::create_worktree(&guard, &config, &spec, Some(&wt))
+    let created = git_ops::create_worktree(&guard, &config, &spec, Some(&wt))
         .await
         .map_err(to_rpc)?;
-    created.creator_lock = Some(record.paths.lock_file(&params.session_id));
-    created.save(home, &guard).map_err(to_rpc)?;
+    let session = finish_worktree(core, &params.session_id, &record, &guard, created).await?;
+    Ok(WorkspaceWorktreeRecreateResult { session })
+}
+
+async fn finish_worktree(
+    core: &Core,
+    id: &str,
+    record: &SessionRecord,
+    guard: &RepoGuard,
+    mut created: Registration,
+) -> Result<SessionInfo, RpcError> {
+    created.creator_lock = Some(record.paths.lock_file(id));
+    created
+        .save(&core.inner.config().home, guard)
+        .map_err(to_rpc)?;
     let wt_config = core.inner.project_config(&created.path).map_err(to_rpc)?;
-    let hub = core.inner.session_hub_if_present(&params.session_id);
-    let hydrate_res = hydrate::hydrate_worktree(&guard, &mut created, &wt_config, |p| {
+    let hub = core.inner.session_hub_if_present(id);
+    let hydrate_res = hydrate::hydrate_worktree(guard, &mut created, &wt_config, |p| {
         if let Some(ref hub) = hub {
             hub.publish(
                 None,
@@ -381,14 +473,14 @@ pub(super) async fn workspace_worktree_recreate(
     let updated = core
         .inner
         .sessions
-        .update_worktree(&params.session_id, next_cwd, Some(next_meta))
+        .update_worktree(id, next_cwd, Some(next_meta))
         .await
         .map_err(to_rpc)?;
-    let runtime = core.inner.runtime(&params.session_id).await;
+    let runtime = core.inner.runtime(id).await;
     runtime.anchors.invalidate_all();
     runtime.invalidate_context_files();
 
-    Ok(WorkspaceWorktreeRecreateResult { session: updated })
+    Ok(updated)
 }
 
 pub(super) async fn workspace_worktree_remove(

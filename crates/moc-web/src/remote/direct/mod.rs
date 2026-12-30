@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use super::approval::{Approval, Approvals};
 use super::storage::{Device, Store};
 use super::{Error, auth};
-use approval::{Approval, Pending};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -78,7 +78,7 @@ pub(crate) struct Direct {
     cookie: String,
     stop: CancellationToken,
     access: auth::Access,
-    requests: Vec<Pending>,
+    pub(super) approvals: Approvals,
     timer_active: bool,
     pub(super) shutdown: CancellationToken,
     pub(super) changes: watch::Sender<()>,
@@ -132,19 +132,21 @@ impl Direct {
             Ok(file)
         });
         let shutdown = CancellationToken::new();
+        let changes = watch::channel(()).0;
+        let cookie = format!("moc-direct-{}", &scope[..24]);
         Self {
             store,
             lease,
             listening_lan: config.enabled && config.lan,
             config,
             port: 0,
-            cookie: format!("moc-direct-{}", &scope[..24]),
+            approvals: Approvals::direct(&changes, &cookie),
+            cookie,
             stop: shutdown.child_token(),
             access: auth::Access::default(),
-            requests: Vec::new(),
+            changes,
             timer_active: false,
             shutdown,
-            changes: watch::channel(()).0,
         }
     }
 
@@ -182,7 +184,7 @@ impl Direct {
     fn disconnect(&mut self) {
         self.stop.cancel();
         self.stop = self.shutdown.child_token();
-        self.requests.clear();
+        self.approvals.clear();
         self.timer_active = false;
         self.access = auth::Access::default();
         self.changed();
@@ -286,7 +288,7 @@ impl Direct {
                 .iter()
                 .map(|device| device.info(true))
                 .collect(),
-            pending: self.pending(),
+            pending: self.approvals.pending(),
             error: self.lease.as_ref().err().copied(),
         }
     }

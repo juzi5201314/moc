@@ -68,6 +68,7 @@ pub(crate) fn fixed_roles_for(
                 | preset::PLAN_REVIEWER
                 | super::boost::WORKER
                 | super::boost::IMPROVER
+                | super::turbo::ROLE
         ) || declaration.model == "none"
         {
             continue;
@@ -124,6 +125,7 @@ pub(crate) fn descriptions_for(
                     | preset::PLAN_REVIEWER
                     | super::boost::WORKER
                     | super::boost::IMPROVER
+                    | super::turbo::ROLE
             )
         {
             descriptions.insert(role.name, role.description);

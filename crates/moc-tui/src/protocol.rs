@@ -34,6 +34,7 @@ pub enum AppEvent {
     Queue(Box<crate::queue::Reply>),
     Swarm(Box<crate::event::swarm::Reply>),
     Boost(Box<crate::event::boost::Reply>),
+    Turbo(Box<crate::event::turbo::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
     /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
@@ -46,6 +47,7 @@ pub enum AppEvent {
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
         boost: Option<moc_protocol::BoostSummary>,
+        turbo: Option<moc_protocol::TurboSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
         last_review: Option<Box<moc_protocol::PlanReviewSummary>>,

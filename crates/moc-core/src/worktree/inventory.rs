@@ -24,7 +24,7 @@ pub(super) fn associated(info: &SessionInfo, id: &str) -> bool {
     })
 }
 
-pub(super) async fn busy(inner: &CoreInner, id: &str) -> bool {
+pub(crate) async fn busy(inner: &CoreInner, id: &str) -> bool {
     inner.operations.is_session_busy(id)
         || inner
             .session_hub_if_present(id)

@@ -1184,7 +1184,7 @@ fn decode_base64(data: &str) -> Result<(Cow<'_, str>, Vec<u8>), LlmError> {
     Ok((compact, bytes))
 }
 
-fn decode_image_bytes(
+pub(crate) fn decode_image_bytes(
     bytes: &[u8],
 ) -> Result<(ImageFormat, image::metadata::Orientation, DynamicImage), LlmError> {
     if bytes.len() > MAX_INPUT_BYTES {

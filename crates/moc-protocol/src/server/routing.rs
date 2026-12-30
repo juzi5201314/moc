@@ -333,6 +333,12 @@ define_routes![
         workspace_worktree_list
     ),
     (
+        WorkspaceWorktreeOpen,
+        WorkspaceWorktreeOpen,
+        handle_workspace_worktree_open,
+        workspace_worktree_open
+    ),
+    (
         WorkspaceWorktreePrepareAction,
         WorkspaceWorktreePrepareAction,
         handle_workspace_worktree_prepare_action,
@@ -476,6 +482,14 @@ define_routes![
         BoostAbandon,
         handle_boost_abandon,
         boost_abandon
+    ),
+    (TurboStart, TurboStart, handle_turbo_start, turbo_start),
+    (TurboView, TurboView, handle_turbo_view, turbo_view),
+    (
+        TurboControl,
+        TurboControl,
+        handle_turbo_control,
+        turbo_control
     ),
     (SwarmStart, SwarmStart, handle_swarm_start, swarm_start),
     (

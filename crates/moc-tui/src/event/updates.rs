@@ -511,6 +511,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 super::boost::hint(app);
             }
         }
+        SessionUpdate::TurboChanged { turbo } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::turbo::update(app, &session, Some(turbo));
+            }
+        }
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
         SessionUpdate::WorktreePrepareProgress {
             phase,
@@ -638,6 +643,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.clear_transient_notice();
             app.finish_retry_wait();
             app.start_generation();
+        }
+        SessionUpdate::GenerationDiscarded { .. } => {
+            app.provider_wait = None;
+            app.clear_transient_notice();
+            app.finish_retry_wait();
+            app.discard_generation();
         }
         SessionUpdate::GenerationRetry {
             message,
@@ -768,6 +779,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::ToolFinished {
+            approval: _,
             tool_call_id,
             name,
             parent_tool_call_id,

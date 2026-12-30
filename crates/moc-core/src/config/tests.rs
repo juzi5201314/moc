@@ -142,6 +142,13 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     let global = ResolvedConfig::load(&boot).unwrap();
     let inherited = global.for_project(&project).unwrap();
     assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
+    // 项目旧配置要迁移成显式工作区，而不是删除后继承全局 Full。
+    let config = project.join(".moc/config.toml");
+    let legacy = "[sandbox]\ndefault_mode='landlock'\n";
+    fs::write(&config, legacy).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert_eq!(view.document["sandbox"]["default_mode"], "workspace");
+    assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
     fs::write(
         project.join(".moc/config.toml"),
         "[sandbox]\ndefault_mode='workspace_only'\nexternal_network=false\n",
@@ -1332,6 +1339,65 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("tools.report.enabled"));
+}
+
+#[test]
+fn model_role_references_follow_project_overrides_and_reject_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), Vec::new());
+    let load = |roles: &str| {
+        let settings = toml::from_str(&format!(
+            "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+             [providers.p.models.m]\n[models.roles]\n{roles}"
+        ))
+        .unwrap();
+        ResolvedConfig::load_with_settings(&boot, Some(settings))
+    };
+    let cfg = load(
+        "explore='role:browser'\nbrowser='role:boost_worker'\nboost_worker='p/m:low'\n\
+         title='role:explore'\nplan_reviewer='role:explore'\nboost_improver='role:plan_reviewer'\n\
+         approval='role:boost_worker'",
+    )
+    .unwrap();
+    assert_eq!(cfg.roles.boost_improver, "p/m:low");
+    assert_eq!(
+        cfg.resolve_title_model("p/m:high")
+            .unwrap()
+            .unwrap()
+            .selector,
+        "p/m:low"
+    );
+    fs::create_dir(dir.path().join(".moc")).unwrap();
+    let project = dir.path().join(".moc/config.toml");
+    fs::write(&project, "[models.roles]\nboost_worker='inherit'").unwrap();
+    let local = cfg.for_project(dir.path()).unwrap();
+    assert_eq!(local.roles.explore, "inherit");
+    assert_eq!(local.roles.plan_reviewer, "inherit");
+    assert_eq!(local.roles.approval, "p/m:low");
+    fs::write(&project, "[models.roles]\nboost_worker='role:explore'").unwrap();
+    let error = cfg
+        .for_project(dir.path())
+        .err()
+        .unwrap()
+        .detail()
+        .to_owned();
+    assert!(
+        error.contains("explore -> browser -> boost_worker -> explore"),
+        "{error}"
+    );
+
+    for roles in [
+        "title='role:title'",
+        "explore='role:browser'\nbrowser='role:explore'",
+        "explore='role:image_gen'",
+        "image_gen='role:explore'",
+        "browser='role:missing'",
+        "browser='role:title'\ntitle='local'",
+        "title='role:explore'\nexplore='none'",
+        "approval='role:browser'",
+    ] {
+        assert!(load(roles).is_err(), "{roles}");
+    }
 }
 
 #[test]

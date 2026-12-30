@@ -5,12 +5,15 @@ import { useI18n } from "@/lib/i18n";
 import { invalidateGitBranch, resetGitBranchCache } from "@/lib/use-git-branch";
 import { rpc } from "@/protocol/client";
 import type {
+  SessionInfo,
   WorkspaceGitBranchesResult,
   WorkspaceGitBranchResult,
   WorkspaceGitSwitchParams,
   WorkspaceGitSwitchResult,
+  WorkspaceWorktreeOpenParams,
 } from "@/protocol/types";
 import { useSessions } from "@/store/sessions";
+import { useTranscript } from "@/store/transcript";
 import { GitBranchPicker } from "./git-branch-picker";
 
 const initialLocale = useI18n.getState().locale;
@@ -285,4 +288,88 @@ it("欢迎页分支下拉支持进入新工作树表单、切换 Worktree 胶囊
   await waitFor(() => {
     expect(useSessions.getState().draftSession?.worktree).toBeUndefined();
   });
+});
+
+it("同一目录有其他会话运行时，顶栏可新建工作树，取消不切换，确认只复制勾选项", async () => {
+  const info: SessionInfo = {
+    id: "idle",
+    title: "待切换的会话",
+    cwd: "/shared",
+    model: "test/model",
+    engine: "standard",
+    autonomy: "default",
+    permission: "full",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: true,
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  };
+  useTranscript.getState().ensureView(info);
+  const requests: WorkspaceWorktreeOpenParams[] = [];
+  callSpy.mockImplementation(async (method: string, params?: unknown) => {
+    if (method === "workspace/git_branch") return { branch: "main", root: info.cwd };
+    if (method === "workspace/git_branches") {
+      return {
+        in_repo: true,
+        root: info.cwd,
+        current: "main",
+        status: { staged: 0, unstaged: 1, untracked: 1, conflicted: 0 },
+        busy_sessions: ["并行任务"],
+        local: [{ name: "main", current: true }],
+        remote: [{ name: "origin/base", remote: "origin", branch: "base" }],
+      };
+    }
+    if (method === "workspace/worktree_open") {
+      const request = params as WorkspaceWorktreeOpenParams;
+      requests.push(request);
+      if (!request.confirmation) {
+        return {
+          outcome: "needs_confirmation",
+          revision: "v1",
+          files: [
+            { path: "src/app.ts", recorded: true, copy_id: "app" },
+            { path: "notes.txt", recorded: false, copy_id: "notes" },
+            { path: "conflict.ts", recorded: true },
+          ],
+        };
+      }
+      return { outcome: "opened", session: { ...info, cwd: "/worktree" } };
+    }
+    if (method === "workspace/worktree_list") return { worktrees: [] };
+    throw new Error(`意外调用：${method}`);
+  });
+  const view = render(<GitBranchPicker cwd={info.cwd} variant="header" sessionId={info.id} />);
+  const preview = async () => {
+    fireEvent.click(await view.findByRole("button", { name: /main/ }));
+    const open = await view.findByRole("button", { name: "Open in new worktree: origin/base" });
+    fireEvent.click(view.getByRole("option", { name: /origin\/base/ }));
+    expect(callSpy).not.toHaveBeenCalledWith("workspace/git_switch", expect.anything());
+    fireEvent.click(open);
+    fireEvent.change(await view.findByLabelText("Branch name"), { target: { value: "feat/task" } });
+    fireEvent.click(view.getByRole("button", { name: "Use worktree" }));
+    await view.findByRole("dialog", { name: "在新工作树中继续此会话？" });
+  };
+  await preview();
+  expect(view.getByRole("checkbox", { name: "src/app.ts" }).getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  expect(view.getByRole("checkbox", { name: "notes.txt" }).getAttribute("aria-checked")).toBe(
+    "false",
+  );
+  expect(view.getByRole("checkbox", { name: "conflict.ts" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+  expect(requests).toHaveLength(1);
+  expect(useTranscript.getState().bySession.idle.info.cwd).toBe(info.cwd);
+  await preview();
+  fireEvent.click(view.getByRole("button", { name: "Copy & switch" }));
+  await waitFor(() => expect(useTranscript.getState().bySession.idle.info.cwd).toBe("/worktree"));
+  expect(requests[2]).toEqual({
+    session_id: info.id,
+    base_branch: "origin/base",
+    remote: true,
+    branch: "feat/task",
+    confirmation: { revision: "v1", copy_ids: ["app"] },
+  });
+  useTranscript.getState().drop(info.id);
 });

@@ -143,6 +143,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "plan",
     "plan_review",
     "boost",
+    "turbo",
     "plan_feedback",
     "child_tool",
     "ptc_state",
@@ -560,6 +561,16 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 change,
             })
         }
+        "turbo" => {
+            let summary = take_required(&mut map, "summary")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "summary"])?;
+            Ok(Entry::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
+            })
+        }
         "plan_feedback" => {
             let plan_id = take_required(&mut map, "plan_id")?;
             let annotations = take_required(&mut map, "annotations")?;
@@ -893,6 +904,7 @@ mod tests {
                 evidence: None,
                 message: moc_llm::Message::tool_result("call_1", "unknown", true),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "call_1".into(),
                     status: ToolStatus::Cancelled,
                     duration_ms: None,

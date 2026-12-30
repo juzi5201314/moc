@@ -228,6 +228,7 @@ async fn fork_at_assistant_and_user_messages_handles_cut_boundaries_and_empty_fi
             &source.id,
             Message::tool_result("call_1", "ok", false),
             Some(ToolExecution {
+                approval: None,
                 tool_call_id: "call_1".into(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(10),

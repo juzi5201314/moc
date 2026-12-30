@@ -339,6 +339,7 @@ fn unique_editor_target(name: &str, args: &[Arg]) -> Option<(&'static str, Arg)>
             return None;
         };
         Some(Arg {
+            raw: String::new(),
             value: target.value.clone(),
             glob: target.glob,
         })
@@ -378,6 +379,7 @@ fn strip_bsd_sed_empty_suffix(args: &[Arg]) -> Vec<Arg> {
     while index < args.len() {
         let arg = &args[index];
         out.push(Arg {
+            raw: String::new(),
             value: arg.value.clone(),
             glob: arg.glob,
         });
@@ -482,6 +484,7 @@ fn literal_write(seg: &Simple, first: bool, scope: &Scope) -> Option<Vec<Suggest
         let target = target.as_ref()?;
         let Operand::Workspace(path) = operand(
             &Arg {
+                raw: String::new(),
                 value: Some(target.clone()),
                 glob: false,
             },

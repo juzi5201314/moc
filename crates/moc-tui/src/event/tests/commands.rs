@@ -765,6 +765,25 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
 }
 
 #[tokio::test]
+async fn turbo_preserves_blocked_input_and_previews_without_starting() {
+    let (_core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    app.prompt.insert_str_raw("/turbo /ask nested");
+    commit_prompt(&mut app, &connection);
+    assert!(!app.prompt_running);
+    assert_eq!(app.prompt_text(), "/turbo /ask nested");
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo 调查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    app.prompt_running = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo");
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.is_empty());
+    assert!(app.turbo_drafts.is_empty());
+}
+#[tokio::test]
 async fn boost_preserves_rejected_drafts_and_offers_id_bound_recovery() {
     let (core, connection, mut app, _root) = setup_test_app_keeping_root().await;
     let session = app.session.as_ref().unwrap().id.clone();
@@ -1041,6 +1060,7 @@ async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
         goal_round: None,
         reminder: None,
         plan_execution: false,
+        plan_execution_start: false,
         job_notice: None,
         swarm_wake: None,
         response: None,

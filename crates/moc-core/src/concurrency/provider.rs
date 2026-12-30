@@ -85,10 +85,7 @@ impl crate::ResolvedModel {
     }
 
     pub(crate) fn recovery_limit(&self) -> Option<usize> {
-        [self.max_concurrency, self.model_max_concurrency]
-            .into_iter()
-            .filter(|limit| *limit != 0)
-            .min()
+        recovery_limit(self.max_concurrency, self.model_max_concurrency)
     }
 }
 
@@ -104,15 +101,36 @@ struct Limits {
 
 impl From<&crate::ResolvedModel> for Limits {
     fn from(model: &crate::ResolvedModel) -> Self {
-        let (id, limit) = match &model.rate_scope {
-            RateScope::Provider => (Arc::from(model.model_id.as_str()), model.max_concurrency),
-            RateScope::Model(id) => (Arc::clone(id), model.recovery_limit().unwrap_or(0)),
+        Self::for_model(
+            &model.model_id,
+            model.max_concurrency,
+            model.model_max_concurrency,
+            &model.rate_scope,
+        )
+    }
+}
+
+fn recovery_limit(provider: usize, model: usize) -> Option<usize> {
+    [provider, model]
+        .into_iter()
+        .filter(|limit| *limit != 0)
+        .min()
+}
+
+impl Limits {
+    fn for_model(model_id: &str, provider: usize, model_limit: usize, scope: &RateScope) -> Self {
+        let (id, limit) = match scope {
+            RateScope::Provider => (Arc::from(model_id), provider),
+            RateScope::Model(id) => (
+                Arc::clone(id),
+                recovery_limit(provider, model_limit).unwrap_or(0),
+            ),
         };
         Self {
-            provider: model.max_concurrency,
+            provider,
             model: id,
-            model_limit: model.model_max_concurrency,
-            scope: model.rate_scope.clone(),
+            model_limit,
+            scope: scope.clone(),
             scope_limit: limit,
             probe_deadline: None,
         }
@@ -435,6 +453,30 @@ impl ProviderGate {
             pacing_cap,
             cancel,
             on_wait,
+        )
+        .await
+    }
+
+    pub(crate) async fn acquire_decision(
+        self: &Arc<Self>,
+        model: &crate::ResolvedDecisionModel,
+        cancel: &CancellationToken,
+    ) -> Option<ProviderPermit> {
+        let limits = Limits::for_model(
+            &model.config.model,
+            model.max_concurrency,
+            model.model_max_concurrency,
+            &model.rate_scope,
+        );
+        let pacing_cap =
+            Duration::from_secs_f64(model.config.retry.max_backoff_secs.clamp(0.001, 0.25));
+        self.acquire_with_notice(
+            limits,
+            RequestPriority::Interactive,
+            0,
+            pacing_cap,
+            cancel,
+            |_| {},
         )
         .await
     }

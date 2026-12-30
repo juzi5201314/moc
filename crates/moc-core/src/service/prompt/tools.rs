@@ -20,6 +20,7 @@ pub(crate) use crate::session::entries::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX
 /// 完整结果在提交时已经写入 transcript，这里只在批次收尾前短暂保留发送通知所需的副本；
 /// 批次里先完成的工具不再等待后一个工具结束。
 struct CommittedTool {
+    approval: Option<moc_protocol::ApprovalSummary>,
     status: ToolStatus,
     duration_ms: u64,
     diff: Option<moc_protocol::methods::ToolDiff>,
@@ -43,8 +44,7 @@ fn note_protocol_fault(stop_reason: &mut Option<RpcError>, committed: &Committed
 
 /// 执行一次工具并把完成的结果立即提交，只有持久化失败才返回错误。
 async fn run_step(
-    inner: &CoreInner,
-    ctx: &ToolCtx,
+    mut ctx: ToolCtx,
     item: &super::ReplayCall,
     start: Instant,
     budget: Option<crate::tools::output::CallBudget>,
@@ -64,12 +64,12 @@ async fn run_step(
     } else {
         None
     };
-    let mut call_ctx = ctx.clone();
-    call_ctx.tool_call_id.clone_from(&call.id);
-    call_ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
-    call_ctx.execution_started = std::sync::Arc::default();
+    ctx.tool_call_id.clone_from(&call.id);
+    ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
+    ctx.execution_started = std::sync::Arc::default();
+    ctx.op.approval = Default::default();
     // write 已只返回完整回执；控制协议及其他结构化工具没有可独立裁剪的正文。
-    call_ctx.delivery = budget
+    ctx.delivery = budget
         .filter(|_| {
             matches!(
                 call.name.as_str(),
@@ -77,29 +77,29 @@ async fn run_step(
             )
         })
         .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
-    call_ctx.resume_wait.clone_from(&item.wait);
+    ctx.resume_wait.clone_from(&item.wait);
     let (outcome, protocol_fault) =
-        match execute_tool(inner, &call_ctx, call, item.wait.is_none()).await {
+        match execute_tool(&ctx.core, &ctx, call, item.wait.is_none()).await {
             Ok(outcome) => (outcome, None),
             Err(CoreError::Protocol(message)) => (
-                if call_ctx.started() {
+                if ctx.started() {
                     unknown_outcome(&call.id)
                 } else {
                     ToolOutcome::failure("E_PROTOCOL", message.clone())
                 },
                 Some(message),
             ),
-            Err(error) if call_ctx.started() => {
+            Err(error) if ctx.started() => {
                 tracing::warn!(%error, tool = %call.name, "工具启动后未能提交结果");
                 (unknown_outcome(&call.id), None)
             }
             Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
         };
-    let recovery = outcome.recovery(call_ctx.started(), item.wait.as_ref());
+    let recovery = outcome.recovery(ctx.started(), item.wait.as_ref());
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let mut committed = commit_outcome_with_scope(
-        inner,
-        &call_ctx,
+        &ctx.core,
+        &ctx,
         call,
         outcome,
         duration_ms,
@@ -355,6 +355,7 @@ async fn commit_outcome_with_scope(
             .error_code
             .as_deref()
             .is_some_and(|code| code.starts_with("E_REPLAY_"));
+    let approval = ctx.op.approval.summary.lock().clone();
     inner
         .sessions
         .append_tool_result(
@@ -364,6 +365,7 @@ async fn commit_outcome_with_scope(
                 content: vec![ContentPart::ToolResult(result.clone())].into(),
             },
             ToolExecution {
+                approval: approval.clone(),
                 tool_call_id: call.id.clone(),
                 status,
                 duration_ms: Some(duration_ms),
@@ -382,6 +384,7 @@ async fn commit_outcome_with_scope(
     }
     let suspend_turn = matches!(outcome.control, ToolControl::SuspendTurn { .. });
     Ok(CommittedTool {
+        approval,
         status,
         duration_ms,
         diff: outcome.diff,
@@ -403,6 +406,7 @@ pub(super) struct ToolBatchResult {
 
 mod authorization;
 mod authorization_scopes;
+mod rerun;
 use authorization::authorize;
 use authorization::check_bash_guard;
 use authorization::denied_outcome;
@@ -554,11 +558,32 @@ async fn run_forwarded_suggestion(
     {
         return Ok(error.into_outcome());
     }
-    let checked = match ctx.checked() {
+    let mut checked = match ctx.checked() {
         Ok(checked) => checked,
         Err(error) => return Ok(error.into_outcome()),
     };
+    if checked.config.roles.approval != "none" {
+        checked.op.approval.bind(&sub_args);
+    }
     let ctx = &checked;
+    if name == "bash"
+        && !ctx.permission.is_unsandboxed()
+        && let Some(command) = sub_args["command"].as_str()
+    {
+        let cwd = crate::tools::bash::resolve_cwd(&ctx.cwd, sub_args["cwd"].as_str());
+        if let Some(outcome) = check_bash_guard(
+            ctx,
+            Some(call_id),
+            command,
+            ctx.command_shell().ok().map(|s| s.kind),
+            cwd.as_deref().unwrap_or(&ctx.cwd),
+            &sub_args,
+        )
+        .await?
+        {
+            return Ok(outcome);
+        }
+    }
     let execution = match authorize(ctx, call_id, name, &sub_args).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
@@ -785,6 +810,7 @@ async fn forward_to_builtins(
     content.push_str(&notice);
     Ok(ToolOutcome {
         evidence: None,
+        bash_failure: None,
         content: ToolOutput::Verbatim(content),
         is_error: any_error,
         structured_content: None,
@@ -844,6 +870,9 @@ async fn refresh_permission(ctx: &mut ToolCtx) -> Result<(), CoreError> {
     ctx.sandbox_grants = owner.sandbox_grants(&epoch);
     ctx.permission = epoch.mode;
     ctx.permission_epoch = epoch;
+    if let Some(boundary) = ctx.turbo.clone() {
+        boundary.bind(ctx);
+    }
     Ok(())
 }
 
@@ -854,6 +883,12 @@ async fn checked_tool(
 ) -> Result<std::sync::Arc<dyn crate::tools::Tool>, ToolOutcome> {
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
+    if ctx.catalog.turbo() && ctx.turbo.is_none() {
+        return Err(ToolOutcome::failure(
+            "E_TURBO_OWNER",
+            "No active Turbo directory capability",
+        ));
+    }
     let config = &ctx.config;
     if ctx.catalog.scope_permits("boost") {
         let phase = ctx
@@ -1095,7 +1130,7 @@ async fn execute_tool(
 }
 
 /// `None` 仅表示授权已过期且工具尚未启动。
-async fn run_authorized(
+pub(crate) async fn run_authorized(
     ctx: &ToolCtx,
     call: &moc_llm::ToolCall,
     args: &Value,
@@ -1116,10 +1151,13 @@ async fn run_authorized(
     {
         return Ok(Some(error.into_outcome()));
     }
-    let checked = match ctx.checked() {
+    let mut checked = match ctx.checked() {
         Ok(checked) => checked,
         Err(error) => return Ok(Some(error.into_outcome())),
     };
+    if checked.config.roles.approval != "none" {
+        checked.op.approval.bind(args);
+    }
     let ctx = &checked;
     let config = &ctx.config;
     let name = call.name.as_str();
@@ -1222,12 +1260,29 @@ async fn run_authorized(
                 Ok(Some(prepared)) => {
                     history_view = prepared.history_view;
                     args.to_mut()["command"] = Value::String(prepared.command);
+                    if !ctx.permission.is_unsandboxed()
+                        && let Some(outcome) = check_bash_guard(
+                            ctx,
+                            Some(&call.id),
+                            args["command"].as_str().unwrap(),
+                            Some(shell.kind),
+                            resolved_cwd.as_deref().unwrap_or(&ctx.cwd),
+                            &args,
+                        )
+                        .await?
+                    {
+                        return Ok(Some(outcome));
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => return Ok(Some(error.into_outcome())),
             }
         }
     }
+    if checked.config.roles.approval != "none" && matches!(args, std::borrow::Cow::Owned(_)) {
+        checked.op.approval.bind(&args);
+    }
+    let ctx = &checked;
     ctx.anchors
         .restore(&ctx.paths.sidecar)
         .await
@@ -1258,6 +1313,13 @@ async fn run_authorized(
         return Ok(Some(error.into_outcome()));
     }
     let mut execution_ctx = ctx.clone();
+    if ctx.turbo.is_some() && execution.permission != moc_protocol::SessionPermission::WorkspaceOnly
+    {
+        return Ok(Some(ToolOutcome::failure(
+            "E_MODE",
+            "Turbo cannot widen the sandbox",
+        )));
+    }
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
     execution_ctx.tool_call_id = call.id.clone();
@@ -1317,6 +1379,10 @@ async fn run_authorized(
     })?;
     match result {
         Ok(Ok(mut outcome)) => {
+            // 首轮已执行，重跑结果（含权限变化）不再进入外层未派发重试循环。
+            if let Some(failure) = outcome.bash_failure.take() {
+                outcome = rerun::finish(&execution_ctx, &args, tool, outcome, *failure).await;
+            }
             if outcome.diff.is_some() {
                 ctx.guard.record_change();
             }
@@ -1430,6 +1496,7 @@ enum Authorization {
     Allowed(AllowedExecution),
     /// 用户拒绝了本次操作。
     Denied,
+    ModelDenied,
     /// 沙盒策略硬拒绝；不发起权限询问。
     SandboxDenied(String),
     /// 前端不支持权限询问，拿不到一次性授权。
@@ -1467,6 +1534,7 @@ const WRITE_PREVIEW_LINES: usize = 40;
 const WRITE_PREVIEW_BYTES: usize = 4096;
 
 enum PermissionAnswer {
+    ModelDenied,
     Unavailable,
     Selected(String),
     Dismissed,
@@ -1576,6 +1644,7 @@ pub(super) async fn persist_tool_result_with_images(
                 .into(),
             },
             ToolExecution {
+                approval: None,
                 tool_call_id,
                 status,
                 duration_ms: Some(duration_ms),

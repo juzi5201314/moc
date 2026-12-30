@@ -583,9 +583,6 @@ pub fn sandbox_contract(
         SessionPermission::WorkspaceOnly => {
             "Restrict external reads. Use the workspace, synthetic HOME, runtime and approved paths."
         }
-        SessionPermission::Landlock => {
-            "Writes are restricted to the workspace and approved paths. Host files remain readable; no private HOME or network isolation."
-        }
     };
     let mut sharing = String::new();
     if !permission.is_unsandboxed() && !read_only_agent {
@@ -640,7 +637,7 @@ pub fn sandbox_contract(
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
-        "Request an existing directory with additional_directory {path, access: read|write}, or up to 8 together with additional_directories, plus justification instead of widening the sandbox. SIGKILL, exit 137 and timeouts alone do not justify escalation. Check network and OS restrictions separately. Never auto-retry or escalate an unavailable sandbox."
+        "No automatic prompt means no decision, not refusal. When access is needed, request it directly, even before running: additional_directory {path, access: read|write} or additional_directories (up to 8 existing directories), plus justification. No detour or repeat failure is required. Respect refusals; do not re-request or bypass them. SIGKILL, exit 137 and timeouts alone do not justify escalation. Check network and OS restrictions separately. Never retry or escalate an unavailable sandbox."
     };
     let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
         (SessionPermission::Full | SessionPermission::Yolo, _, _)
@@ -649,7 +646,7 @@ pub fn sandbox_contract(
             "Only if directory grants are insufficient, request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
         }
         (SessionPermission::WorkspaceOnly, _, false) => {
-            "For access denials only sandbox_permissions=workspace is available. Escalation to full is disabled."
+            "If directory grants cannot suffice, request sandbox_permissions=workspace with justification. Full is disabled."
         }
         (_, _, true) => {
             "Request sandbox_permissions=full with justification only when narrower access cannot suffice."
@@ -1263,6 +1260,7 @@ mod tests {
         assert!(text.contains("sandbox_permissions"));
         assert!(text.contains("justification"));
         assert!(text.contains("SIGKILL, exit 137 and timeouts alone do not justify escalation"));
+        assert!(text.contains("No automatic prompt") && text.contains("even before running"));
 
         let yolo = sandbox_contract(SessionPermission::Yolo, &config, true, true);
         assert!(yolo.contains("Shell network access is enabled"));

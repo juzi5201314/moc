@@ -299,6 +299,9 @@ pub struct SessionPlanReviewsParams {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SessionPlanReviewsResult {
     pub reviews: Vec<PlanReview>,
+    /// 当前项目新审查的默认模型（含思考等级）；`inherit` 表示跟随主会话，Fusion 取 Lead。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
 }
 
 macro_rules! client_method {

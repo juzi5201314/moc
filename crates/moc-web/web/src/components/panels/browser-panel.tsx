@@ -9,9 +9,11 @@ import {
   CrosshairIcon,
   DownloadIcon,
   GlobeIcon,
+  HandIcon,
   Loader2Icon,
   LockIcon,
   MoreHorizontalIcon,
+  MousePointer2Icon,
   PlusIcon,
   RotateCwIcon,
   SearchIcon,
@@ -147,7 +149,8 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
   const state = view?.state;
   const active = Boolean(state?.active);
   const mode = state?.control_mode ?? "agent";
-  const interactive = active && (mode !== "agent" || !state?.agent_busy);
+  const agentWorking = active && mode === "agent" && Boolean(state?.agent_busy);
+  const interactive = active && !agentWorking;
   const waiting = mode === "waiting_for_user" || Boolean(state?.agent_waiting_control);
   const { canvasRef, connected, hasFrame, send } = useBrowserStream(sessionId);
 
@@ -291,7 +294,7 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
     ? t("br.ai_waiting")
     : mode === "human"
       ? t("br.mode_human")
-      : state?.agent_busy
+      : agentWorking
         ? t("br.mode_agent")
         : t("br.mode_idle");
 
@@ -367,7 +370,9 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
                   title={tab.url}
                   onClick={() => send({ type: "tab", action: "switch", target_id: tab.id })}
                 >
-                  {tab.is_loading ? (
+                  {tab.active && agentWorking ? (
+                    <MousePointer2Icon className="size-3 shrink-0 fill-current text-brand" />
+                  ) : tab.is_loading ? (
                     <Loader2Icon className="size-3 shrink-0 text-brand motion-safe:animate-spin" />
                   ) : tab.favicon ? (
                     <img
@@ -652,17 +657,6 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
               <CameraIcon className="size-3.5" />
             </IconButton>
 
-            {!waiting && (
-              <Button
-                size="xs"
-                variant={mode === "agent" ? "secondary" : "success"}
-                disabled={draft}
-                onClick={() => void control(mode === "agent" ? "takeover" : "release")}
-              >
-                {mode === "agent" ? t("br.takeover") : t("br.return_ai")}
-              </Button>
-            )}
-
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button size="icon-xs" variant="ghost" aria-label={t("br.more")}>
@@ -671,6 +665,12 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
+                  {mode === "agent" && !agentWorking && !waiting && (
+                    <DropdownMenuItem disabled={draft} onSelect={() => void control("takeover")}>
+                      <HandIcon className="size-3.5" />
+                      {t("br.keep_manual")}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     disabled={!canInput}
                     onSelect={() => setFindOpen((prev) => !prev)}
@@ -757,7 +757,7 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
             <Button
               size="xs"
               variant="success"
-              className="self-start"
+              className="self-start rounded-full px-2.5"
               onClick={() => void control("release")}
             >
               {t("br.resume_ai")}
@@ -846,7 +846,7 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
         hint={view?.lastHint ?? null}
         send={send}
         cssCursor={view?.cssCursor ?? "default"}
-        agentBusy={Boolean(state?.agent_busy)}
+        agentBusy={agentWorking}
         cursorState={state?.cursor_state ?? "idle"}
         lastActionLabel={state?.last_action_label ?? null}
         pageTheme={state?.page_theme ?? "light"}
@@ -879,15 +879,20 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
       {active && (
         <div className="shrink-0">
           <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-1 text-2xs text-muted-foreground">
-            <span
-              className={cn(
-                "truncate",
-                waiting && "text-warn",
-                mode === "agent" && state?.agent_busy && "text-brand",
-              )}
-            >
+            <span className={cn("truncate", waiting && "text-warn", agentWorking && "text-brand")}>
               {connected ? stateLabel : t("br.disconnected")}
             </span>
+            {mode === "human" && !waiting && (
+              <Button
+                size="xs"
+                variant="success"
+                className="rounded-full px-2.5"
+                disabled={draft}
+                onClick={() => void control("release")}
+              >
+                {t("br.return_ai")}
+              </Button>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button

@@ -148,7 +148,7 @@ fn read_only_subagent(app: &App, session_id: &str) -> bool {
         view.info.status == AgentStatus::Archived
             || matches!(
                 view.info.preset.as_deref(),
-                Some("plan-reviewer" | "boost-worker" | "boost-improver")
+                Some("plan-reviewer" | "boost-worker" | "boost-improver" | "turbo-helper")
             )
     })
 }

@@ -92,7 +92,10 @@ export function GitBranchPanel({
       {data && busySessions.length > 0 && (
         <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
           <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span>{t("git.blocked_busy", { sessions: busySessions.join(", ") })}</span>
+          <span>
+            {t("git.blocked_busy", { sessions: busySessions.join(", ") })}
+            {allowWorktreePick && ` ${t("git.busy_worktree")}`}
+          </span>
         </div>
       )}
       {data && busySessions.length === 0 && data.in_progress && (

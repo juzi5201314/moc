@@ -6,15 +6,17 @@
 // 标记，标题/列表/表格/代码的样式就只有一份。
 
 import { PlusIcon } from "lucide-react";
-import type { CSSProperties, ElementType, MouseEvent } from "react";
+import type { CSSProperties, ElementType } from "react";
 import {
   createContext,
   isValidElement,
   type ReactNode,
   useContext,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -31,46 +33,52 @@ import {
 } from "@/components/common/markdown-refs";
 import { MarkdownBreak } from "@/components/common/plain-lines";
 import { useT } from "@/lib/i18n";
-import { type PlanLineRange, rangeFromSelection } from "@/lib/plan-annotation";
+import {
+  type ColoredNote,
+  colorNotes,
+  type PlanLineRange,
+  type ReviewNote,
+  rangeFromSelection,
+} from "@/lib/plan-annotation";
 import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { cn } from "@/lib/utils";
-import type { PlanAnnotation } from "@/protocol/types";
+import type { ThreadInteraction } from "./plan-annotation-thread";
+import { MarkInteraction, markQuotes, noteStyle } from "./plan-note-marks";
+
+type RenderThread = (notes: ColoredNote[], interaction?: ThreadInteraction) => ReactNode;
 
 type Props = {
   markdown: string;
   sessionId?: string;
-  /** 兼容旧调用方：未拆分时默认视为草稿批注集合。 */
-  annotations?: PlanAnnotation[];
-  /** 本地未提交草稿批注（品牌色左引导线）。 */
-  draftAnnotations?: PlanAnnotation[];
-  /** 已提交历史批注（中性灰左引导线）。 */
-  submittedAnnotations?: PlanAnnotation[];
+  notes?: ReviewNote[];
+  editorId?: string;
+  highlightedId?: string | null;
   /** 点击某个块左侧的「+」时给出该块的源码行范围。 */
   onAnnotate?: (range: PlanLineRange) => void;
   /** 在正文里拖选后松手时给出选区对应的源码行范围（兼容旧签名）。 */
   onSelectText?: (range: PlanLineRange) => void;
-  /** 内联锚定渲染：给定块的专属行范围，返回挂在该块正下方的批注卡片或编辑器。 */
-  renderBlockFooter?: (range: PlanLineRange) => ReactNode;
+  renderThread?: RenderThread;
   className?: string;
 };
 
 type BlockProps = ExtraProps & { children?: ReactNode; className?: string };
 
-type AnnotateContextValue = {
-  draftLines: Set<number>;
-  submittedLines: Set<number>;
-  countInRange: (range: PlanLineRange) => number;
-  onAnnotate?: (range: PlanLineRange) => void;
-  renderBlockFooter?: (range: PlanLineRange) => ReactNode;
-};
+const AnnotateContext = createContext<
+  Pick<Props, "notes" | "onAnnotate" | "editorId" | "highlightedId">
+>({});
+const ThreadContext = createContext<RenderThread | undefined>(undefined);
 
-const EMPTY_SET = new Set<number>();
-
-const AnnotateContext = createContext<AnnotateContextValue>({
-  draftLines: EMPTY_SET,
-  submittedLines: EMPTY_SET,
-  countInRange: () => 0,
-});
+// 编辑器每次输入只更新批注槽，不重新解析 Markdown 或拆分原文。
+function ThreadSlot({
+  notes,
+  interaction,
+}: {
+  notes: ColoredNote[];
+  interaction: ThreadInteraction;
+}) {
+  const render = useContext(ThreadContext);
+  return render?.(notes, interaction);
+}
 
 // 处于 li 或 blockquote 内时，内层 p 不再重复挂载 gutter 按钮与内联槽，避免嵌套冲突与遮挡。
 const InsideBlockHost = createContext(false);
@@ -108,15 +116,7 @@ function ownRange(node: ExtraProps["node"], tag: ElementType): PlanLineRange | n
   return full;
 }
 
-function rangeHasLine(lines: Set<number>, range: PlanLineRange | null): boolean {
-  if (!range || lines.size === 0) return false;
-  for (let line = range.startLine; line <= range.endLine; line += 1) {
-    if (lines.has(line)) return true;
-  }
-  return false;
-}
-
-/** 块级渲染：保留原标签与属性，附带行范围、无死角悬停轨道、伪元素批注竖线与内联批注槽。 */
+/** 选区与批注共享块内激活状态；跨段或无法唯一定位时才画左侧引导线。 */
 function Annotated({
   tag,
   node,
@@ -126,77 +126,102 @@ function Annotated({
   ...props
 }: BlockProps & { tag: ElementType; nestChildren?: boolean }) {
   const t = useT();
-  const { draftLines, submittedLines, countInRange, onAnnotate, renderBlockFooter } =
-    useContext(AnnotateContext);
+  const { notes, onAnnotate, editorId, highlightedId } = useContext(AnnotateContext);
   const insideHost = useContext(InsideBlockHost);
-
-  // `li` 内的嵌套子 `li` 是独立宿主；`li`/`blockquote` 内的 `p` 退化为纯行锚点，不重复挂按钮。
-  const suppressHost = insideHost && tag === "p";
   const range = ownRange(node, tag);
-  const fullRange = sourceRange(node);
-  const hasDraft = !suppressHost && rangeHasLine(draftLines, range);
-  const hasSubmitted = !suppressHost && !hasDraft && rangeHasLine(submittedLines, range);
-  const annotatedKind = hasDraft ? "draft" : hasSubmitted ? "submitted" : undefined;
-  const noteCount = !suppressHost && range ? countInRange(range) : 0;
-  const footer = !suppressHost && range && renderBlockFooter ? renderBlockFooter(range) : null;
-  const interactive = !suppressHost && Boolean(onAnnotate || renderBlockFooter);
-
-  const Tag = tag;
-  const body = nestChildren ? (
-    <InsideBlockHost.Provider value={true}>{children}</InsideBlockHost.Provider>
-  ) : (
-    children
+  const host = range && !(insideHost && tag === "p") ? range : null;
+  const [collapsed, setCollapsed] = useState(false);
+  const [hovered, hover] = useState<string>();
+  const [selected, select] = useState<string>();
+  const threadId = useId();
+  const thread = useRef<HTMLDivElement>(null);
+  const { startLine, endLine } = host ?? {};
+  const items = useMemo(() => {
+    if (!notes?.length || !startLine || !endLine) return [];
+    return colorNotes(notes.filter((n) => n.end_line >= startLine && n.end_line <= endLine));
+  }, [notes, startLine, endLine]);
+  const { body: marked, blocks } = useMemo(
+    () => markQuotes(children, items, startLine ?? 0),
+    [children, items, startLine],
   );
-
+  const editing = items.find((n) => n.id === editorId)?.id;
+  const jumping = items.find((n) => n.id === highlightedId)?.id;
+  useLayoutEffect(() => {
+    if (editing || jumping) setCollapsed(false);
+  }, [editing, jumping]);
+  const activeId = hovered ?? jumping ?? editing ?? selected;
+  const reveal = (id: string) => {
+    select(id);
+    setCollapsed(false);
+    requestAnimationFrame(() => {
+      const row = thread.current?.querySelector<HTMLElement>(
+        `[data-annotation-id="${CSS.escape(id)}"]`,
+      );
+      row?.querySelector<HTMLElement>("textarea, .moc-note-number")?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ block: "nearest" });
+    });
+  };
+  const add = host && onAnnotate ? () => onAnnotate(host) : undefined;
+  const toggleLabel = t(collapsed ? "pm.expand" : "pm.collapse", { n: items.length });
   const gutter =
-    !suppressHost && onAnnotate && range ? (
-      <span className="moc-plan-gutter" data-has-notes={noteCount > 0 ? "true" : undefined}>
+    host && (items.length || add) ? (
+      <span className="moc-plan-gutter" data-has-notes={items.length ? "true" : undefined}>
         <button
           type="button"
-          aria-label={t("pm.aria", { start: range.startLine, end: range.endLine })}
-          title={t("pm.title", { start: range.startLine, end: range.endLine })}
-          onClick={(event: MouseEvent<HTMLButtonElement>) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onAnnotate(range);
-          }}
-          className={cn(
-            "flex size-5 items-center justify-center rounded-md text-2xs leading-none transition-colors outline-none",
-            noteCount > 0
-              ? "bg-brand/12 font-medium tabular-nums text-brand hover:bg-brand/20"
-              : "bg-accent text-muted-foreground hover:bg-foreground/[0.09] hover:text-foreground",
-          )}
+          aria-label={
+            items.length ? toggleLabel : t("pm.aria", { start: host.startLine, end: host.endLine })
+          }
+          title={
+            items.length ? toggleLabel : t("pm.title", { start: host.startLine, end: host.endLine })
+          }
+          aria-controls={items.length ? threadId : undefined}
+          aria-expanded={items.length ? !collapsed : undefined}
+          onClick={items.length ? () => setCollapsed((value) => !value) : add}
+          className="flex size-5 items-center justify-center rounded-md bg-accent text-2xs leading-none tabular-nums text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:text-foreground"
         >
-          {noteCount > 0 ? noteCount : <PlusIcon className="size-3" />}
+          {items.length || <PlusIcon className="size-3" />}
         </button>
       </span>
     ) : null;
-
-  // `<li>` 可以合法包含块级 `<div>`，且 `<ul>/<ol>` 直接子元素只能是 `<li>`；
-  // 其它块（h1–h6、p、blockquote、pre、table）则把内联批注槽作为紧邻兄弟渲染以保持 HTML 合法。
+  const footer = items.length ? (
+    <div id={threadId} ref={thread} hidden={collapsed}>
+      <ThreadSlot notes={items} interaction={{ activeId, hover, select, add }} />
+    </div>
+  ) : null;
+  const content = items.length ? (
+    <MarkInteraction.Provider value={{ activeId, hover, reveal }}>
+      {marked}
+    </MarkInteraction.Provider>
+  ) : (
+    children
+  );
+  const body = nestChildren ? (
+    <InsideBlockHost.Provider value={true}>{content}</InsideBlockHost.Provider>
+  ) : (
+    content
+  );
+  const block = blocks.find((note) => note.id === activeId) ?? blocks[0];
+  const crossed =
+    host && notes?.some((n) => n.start_line <= host.endLine && n.end_line > host.endLine);
+  const Tag = tag;
+  const blockProps = {
+    ...props,
+    className: cn(host && (onAnnotate || items.length || crossed) && "moc-plan-block", className),
+    "data-annotated": block || crossed ? "" : undefined,
+    style: block ? noteStyle(block.color) : undefined,
+    "data-line-start": range?.startLine,
+    "data-line-end": range?.endLine,
+  };
+  // li 的批注须放在列表项内，其余批注与正文块平级。
   if (tag === "li") {
     return (
-      <li
-        {...(props as Record<string, unknown>)}
-        className={cn(interactive && "moc-plan-block", className)}
-        data-annotated={annotatedKind}
-        data-line-start={fullRange?.startLine}
-        data-line-end={fullRange?.endLine}
-      >
+      <li {...blockProps}>
         {gutter}
         {body}
         {footer}
       </li>
     );
   }
-
-  const blockProps = {
-    ...props,
-    className: cn(interactive && "moc-plan-block", className),
-    "data-annotated": annotatedKind,
-    "data-line-start": fullRange?.startLine,
-    "data-line-end": fullRange?.endLine,
-  };
   return (
     <>
       {typeof tag === "string" && /^h[1-6]$/.test(tag) ? (
@@ -331,62 +356,29 @@ const components = {
   tr: TableRow,
 } as unknown as Components;
 
-function collectCoveredLines(list: readonly PlanAnnotation[]): Set<number> {
-  const lines = new Set<number>();
-  for (const annotation of list) {
-    for (
-      let line = annotation.start_line;
-      line <= annotation.end_line && lines.size < 4096;
-      line += 1
-    ) {
-      lines.add(line);
-    }
-  }
-  return lines;
-}
-
 export function PlanMarkdown({
   markdown,
   sessionId,
-  annotations,
-  draftAnnotations,
-  submittedAnnotations,
+  notes,
+  editorId,
+  highlightedId,
   onAnnotate,
   onSelectText,
-  renderBlockFooter,
+  renderThread,
   className,
 }: Props) {
-  const effectiveDrafts = draftAnnotations ?? annotations ?? [];
-  const effectiveSubmitted = submittedAnnotations ?? [];
-
-  const draftLines = useMemo(() => collectCoveredLines(effectiveDrafts), [effectiveDrafts]);
-  const submittedLines = useMemo(
-    () => collectCoveredLines(effectiveSubmitted),
-    [effectiveSubmitted],
+  const context = useMemo(
+    () => ({ notes, onAnnotate, editorId, highlightedId }),
+    [notes, onAnnotate, editorId, highlightedId],
   );
-
-  const context = useMemo<AnnotateContextValue>(() => {
-    const all = [...effectiveDrafts, ...effectiveSubmitted];
-    return {
-      draftLines,
-      submittedLines,
-      countInRange: (range) =>
-        all.filter(
-          (annotation) =>
-            annotation.end_line >= range.startLine && annotation.end_line <= range.endLine,
-        ).length,
-      onAnnotate,
-      renderBlockFooter,
-    };
-  }, [
-    draftLines,
-    submittedLines,
-    effectiveDrafts,
-    effectiveSubmitted,
-    onAnnotate,
-    renderBlockFooter,
-  ]);
-
+  const document = useMemo(
+    () => (
+      <Markdown remarkPlugins={planRemarkPlugins} components={components}>
+        {markdown}
+      </Markdown>
+    ),
+    [markdown],
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: 只把文字选区换算成源码行
     <div
@@ -405,9 +397,7 @@ export function PlanMarkdown({
     >
       <MarkdownSessionContext.Provider value={sessionId ?? null}>
         <AnnotateContext.Provider value={context}>
-          <Markdown remarkPlugins={planRemarkPlugins} components={components}>
-            {markdown}
-          </Markdown>
+          <ThreadContext.Provider value={renderThread}>{document}</ThreadContext.Provider>
         </AnnotateContext.Provider>
       </MarkdownSessionContext.Provider>
     </div>

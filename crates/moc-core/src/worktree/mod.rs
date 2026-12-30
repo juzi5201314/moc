@@ -7,12 +7,16 @@ mod cache;
 mod inspect;
 mod inventory;
 pub(crate) mod lifecycle;
+pub(crate) mod open;
 pub(crate) mod registry;
+
+pub(crate) use inventory::busy as session_busy;
 
 pub mod gc;
 pub mod git_ops;
 pub mod hydrate;
 pub mod reflink;
+pub(crate) mod turbo;
 
 /// 登记簿中的创建信息，不从检出目录恢复授权。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -65,6 +65,7 @@ import { usePanel } from "@/store/panel";
 import { draftPermission, permissionKey, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { controlTurbo, openTurbo } from "@/store/turbo";
 import { openSettings, useUi } from "@/store/ui";
 
 const GRILL_ORDER: GrillIntensity[] = ["off", "quick", "balanced", "deep"];
@@ -673,6 +674,20 @@ export function runSlash(
           .then(() => toast(t("slash.perm_set", { label: t(PERMISSION_LABEL[mode]) })))
           .catch((error) => toast.error(t("slash.perm_failed", { error: errorText(error) })));
       }
+      break;
+    }
+    case "turbo": {
+      if (invocation.branchKind === "text") {
+        const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+        if (submitted) stashSubmittedDraft(sessionId, submitted);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+          turbo: true,
+          ...uploadOpts,
+        });
+      } else if (invocation.choicePath[0] === "off") {
+        if (view?.turbo) void controlTurbo(sessionId, view.turbo, { kind: "abandon" });
+        else toast(t("turbo.empty"));
+      } else openTurbo(sessionId);
       break;
     }
     case "boost": {

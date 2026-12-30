@@ -335,9 +335,11 @@ impl SessionTable {
             }
             let freeze_old = {
                 let mut state = record.state.lock().await;
+                let moved = matches!(&entry, Entry::WorktreeChange { cwd, .. } if *cwd != state.session.cwd);
                 state.apply_entry_with_error(entry.clone(), runtime_error);
-                if let Entry::PermissionChange { permission, .. } = &entry {
-                    record.sync_permission(*permission, true);
+                if moved || matches!(entry, Entry::PermissionChange { .. }) {
+                    // 切换工作目录后，原工作区的临时目录授权不再适用。
+                    record.sync_permission(state.permission, true);
                 }
                 // 在持有 `record.state` 锁期间同步触发提交钩子，保证历史与运行投影切换无空窗。
                 if let Some(hook) = &commit_hook {
@@ -636,6 +638,16 @@ impl SessionTable {
             if gate.is_some() {
                 // 回退、重做或重新提问可以保留接力记录，但不能沿用被截断任务的控制权。
                 super::entries::detach_unfinished_boost(&mut entries);
+                for entry in &mut entries {
+                    if let Entry::Message { turn, .. } = entry
+                        && matches!(
+                            turn.as_deref(),
+                            Some(super::entries::TurnCommit::Turbo { .. })
+                        )
+                    {
+                        *turn = None;
+                    }
+                }
             }
             let replay_entries = entries.clone();
             let mut state =

@@ -8,9 +8,9 @@ import { WelcomeView } from "@/components/chat/welcome";
 import { WorktreeBanner } from "@/components/chat/worktree-banner";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
-import { DirectNotice } from "@/components/direct-notice";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
+import { RemoteNotice } from "@/components/remote-notice";
 import { settingsDialog } from "@/components/settings/settings-entry";
 import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
@@ -409,7 +409,7 @@ export function App() {
           <SessionAlertSyncHost />
           <SketchModalHost />
           <Toaster />
-          <DirectNotice />
+          <RemoteNotice />
         </TooltipProvider>
       </LazyMotion>
     </MotionConfig>

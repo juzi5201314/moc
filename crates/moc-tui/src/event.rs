@@ -136,6 +136,7 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
 
 pub(crate) mod boost;
 mod bootstrap;
+pub(crate) mod turbo;
 pub(crate) use bootstrap::attach_and_notify;
 use bootstrap::bootstrap;
 use bootstrap::init_logging;
@@ -790,6 +791,7 @@ async fn event_loop(
                     }
                     Some(AppEvent::Swarm(reply)) => swarm::apply(app, connection, *reply),
                     Some(AppEvent::Boost(reply)) => boost::apply(app, connection, *reply),
+                    Some(AppEvent::Turbo(reply)) => turbo::apply(app, connection, *reply),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
                     Some(AppEvent::SessionAttached {
                         session_id,
@@ -799,6 +801,7 @@ async fn event_loop(
                         recoverable,
                         swarm,
                         boost,
+                        turbo,
                         last_outcome,
                         grill_decisions,
                         last_review,
@@ -806,6 +809,7 @@ async fn event_loop(
                     }) => {
                         crate::queue::attached(app, connection, &session_id, queue, main_operation_id);
                         boost::update(app, &session_id, boost);
+                        turbo::update(app,&session_id,turbo);
                         if let Some(old_sub) = app
                             .attached_sessions
                             .insert(session_id.clone(), subscription_id.clone())

@@ -405,8 +405,12 @@ persistent_expired = { zh = "持续推理已到截止时间，请开始新一轮
 persistent_rewritten = { zh = "上游将持续推理强度从 disabled 改写为 %{effort}，已停止请求；请检查中转思考等级映射。", en = "Upstream rewrote persistent reasoning effort from disabled to %{effort}; request stopped. Check gateway effort mapping." }
 resp_stream_json = { zh = "Responses 流数据不是合法 JSON：%{err}", en = "Responses stream data is not valid JSON: %{err}" }
 ws_upgrade = { zh = "上游未完成有效的 WebSocket 握手（HTTP %{status}）", en = "Invalid WebSocket handshake (HTTP %{status})" }
+ws_url = { zh = "无效的 WebSocket 地址", en = "Invalid WebSocket URL" }
+ws_connect_timeout = { zh = "WebSocket 握手超过 %{secs} 秒", en = "WebSocket handshake timed out after %{secs}s" }
+ws_send_timeout = { zh = "发送 WebSocket 请求超时", en = "WebSocket request upload timed out" }
+ws_peer_limit = { zh = "请求超过上游 WebSocket 消息大小限制", en = "Request exceeds the upstream WebSocket message size limit" }
 ws_frame = { zh = "Responses WebSocket 只接受 JSON 文本帧", en = "Responses WebSocket expects JSON text frames" }
-ws_idle = { zh = "等待 WebSocket 事件超过 %{secs} 秒", en = "No WebSocket event for %{secs}s" }
+responses_idle = { zh = "等待 %{transport} 事件超过 %{secs} 秒", en = "No %{transport} event for %{secs}s" }
 ws_limit = { zh = "WebSocket 请求体为 %{bytes} 字节，超过 %{max} 字节上限，未发送。", en = "WebSocket request not sent: %{bytes} bytes exceeds the %{max}-byte limit." }
 chat_cache_ttl = { zh = "Chat 协议的显式缓存只支持 30m，收到 %{value}", en = "The Chat protocol's explicit cache only supports 30m; got %{value}" }
 chat_index_missing = { zh = "Chat 工具调用增量缺少 index", en = "Chat tool-call delta is missing its index" }

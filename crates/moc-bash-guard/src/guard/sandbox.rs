@@ -1,4 +1,4 @@
-//! OS 沙盒负责读写范围。直接清空工作区、共享根或系统关键目录仍要单独确认。
+//! 沙盒只禁止整体删除系统根和家目录。其余范围交给操作系统和权限策略。
 
 use std::path::Path;
 
@@ -14,19 +14,23 @@ pub(super) fn inspect(source: &str, ctx: &GuardContext<'_>) -> Option<DangerFind
     if let Some(kind @ (ShellKind::PowerShell | ShellKind::Cmd)) = ctx.shell_kind {
         return windows::inspect_sandbox(source, kind, ctx);
     }
-    if !source.contains("rm") && !source.contains("-delete") {
-        return None;
-    }
-    let tree = syntax::tree(source)?;
-    // 词法视图会把 ~、$HOME 等展开标成动态。只复用完整分析器的关键目标，
-    // 普通动态路径仍由 OS 沙盒处理，不因此申请整条命令的权限。
-    if source.contains(['~', '$'])
-        && let super::GuardOutcome::Confirm(findings) =
-            posix::inspect_posix_detailed(source, ctx.workspace, ctx.cwd, ctx.env, 0).outcome
-        && let Some(hit) = findings.into_iter().find(|f| !f.allow_session)
+    // 复用语义分析器的静态路径（包括内联脚本），忽略所有一般性危险判断。
+    if let super::GuardOutcome::Confirm(findings) =
+        posix::inspect_posix_detailed(source, ctx.workspace, ctx.cwd, ctx.env, 0).outcome
+        && let Some(hit) = findings
+            .into_iter()
+            .filter(|f| !f.snippet.contains("-delete"))
+            .find(|f| match &f.kind {
+                super::DangerKind::DeletePath { normalized, .. } => normalized.system_or_home(),
+                super::DangerKind::DeletePaths { normalized, .. } => {
+                    normalized.iter().any(|p| p.system_or_home())
+                }
+                _ => false,
+            })
     {
         return Some(hit);
     }
+    let tree = syntax::tree(source)?;
     let mut cwd = Some(ctx.cwd.to_owned());
     for item in &tree.items {
         for (i, (_, pipe)) in item.chain.iter().enumerate() {
@@ -63,14 +67,22 @@ pub(super) fn inspect(source: &str, ctx: &GuardContext<'_>) -> Option<DangerFind
                     }
                     "find" => {
                         let target = match args {
+                            [dir, depth, one, delete]
+                                if depth.value.as_deref() == Some("-mindepth")
+                                    && one.value.as_deref() == Some("1")
+                                    && delete.value.as_deref() == Some("-delete") =>
+                            {
+                                dir.value
+                                    .as_deref()
+                                    .unwrap_or_else(|| dir.raw.trim_matches('"'))
+                            }
                             [delete] if delete.value.as_deref() == Some("-delete") => ".",
                             [dir, delete]
                                 if delete.value.as_deref() == Some("-delete") && !dir.glob =>
                             {
-                                let Some(path) = dir.value.as_deref() else {
-                                    continue;
-                                };
-                                path
+                                dir.value
+                                    .as_deref()
+                                    .unwrap_or_else(|| dir.raw.trim_matches('"'))
                             }
                             _ => continue,
                         };
@@ -96,8 +108,12 @@ fn rm_root(
     let mut recursive = false;
     let mut hit = None;
     for arg in args {
-        let Some(value) = arg.value.as_deref() else {
-            continue;
+        let unquoted;
+        let value = if let Some(value) = arg.value.as_deref() {
+            value
+        } else {
+            unquoted = arg.raw.replace('"', "");
+            &unquoted
         };
         if options && value.starts_with('-') {
             options = value != "--";
@@ -120,33 +136,31 @@ pub(super) fn root(
     {
         return None;
     }
-    if cwd.is_none() && !paths::is_absolute_or_tilde(target) {
-        return None;
-    }
     let normalized = paths::normalize_target(target, false, ctx.workspace, cwd.unwrap_or(ctx.cwd));
-    let risk = if paths::is_critical_path_literal(target)
-        || normalized.as_ref().is_some_and(|path| path.is_critical())
-    {
-        TargetRisk::Critical
-    } else {
-        let path = normalized.as_ref()?;
-        let same = |root: &Path| {
-            paths::normalize_absolute_path(root)
-                .is_some_and(|r| path.is_same_or_descendant(&r) && !path.is_strict_descendant(&r))
-        };
-        if same(ctx.workspace) {
-            TargetRisk::WorkspaceRoot
-        } else if ctx
-            .allowed_dirs
-            .iter()
-            .filter_map(|r| r.existing_mount_path())
-            .any(same)
-        {
-            TargetRisk::Critical
-        } else {
+    let lower = target.to_ascii_lowercase();
+    let alias = [
+        "~",
+        "$home",
+        "${home}",
+        "$env:home",
+        "$env:userprofile",
+        "%userprofile%",
+        "%systemdrive%",
+        "$env:systemdrive",
+    ]
+    .iter()
+    .any(|prefix| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|tail| matches!(tail, "" | "/" | "\\" | "/*" | "\\*" | "/." | "\\."))
+    });
+    if !alias && !normalized.as_ref().is_some_and(|p| p.system_or_home()) {
+        if !alias && cwd.is_none() && !paths::is_absolute_or_tilde(target) {
             return None;
         }
-    };
+        return None;
+    }
+    let risk = TargetRisk::Critical;
     Some(finding_for_target_risk(
         risk,
         target,
@@ -155,7 +169,7 @@ pub(super) fn root(
         Some((0, source.chars().count())),
         None,
         false,
-        "safety_guard:workspace_root",
+        "sandbox:protected_root",
         true,
     ))
 }

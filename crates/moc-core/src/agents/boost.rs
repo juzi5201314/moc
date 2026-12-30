@@ -1,9 +1,8 @@
 //! Boost 只借用普通子代理的生命周期。身份由根检查点签发，不注册为可委托角色。
-use super::{SpawnProfile, ToolPolicy, lifecycle};
-use crate::service::{CoreInner, operation::OperationContext, to_rpc};
+use super::{SpawnProfile, ToolPolicy};
+use crate::service::{CoreInner, to_rpc};
 use crate::session::entries::{AgentSessionMeta, BoostOwner};
-use moc_protocol::{BoostKind, BoostPhase, PromptResult, RpcError, SessionInfo};
-use std::sync::Arc;
+use moc_protocol::{BoostKind, BoostPhase, RpcError, SessionInfo};
 
 pub(crate) const WORKER: &str = "boost-worker";
 pub(crate) const IMPROVER: &str = "boost-improver";
@@ -91,29 +90,4 @@ pub(crate) async fn create(
     .await
     .map(|(session, _)| session)
     .map_err(to_rpc)
-}
-
-pub(crate) async fn run(
-    inner: &Arc<CoreInner>,
-    op: &OperationContext,
-    info: &SessionInfo,
-    lock: tokio::sync::OwnedMutexGuard<()>,
-    input: Option<moc_llm::Message>,
-) -> Result<PromptResult, RpcError> {
-    let (finished, done) = tokio::sync::oneshot::channel();
-    lifecycle::launch(
-        inner.clone(),
-        op.capabilities.clone(),
-        info,
-        Some(lock),
-        lifecycle::Turn::Boost {
-            input,
-            cancel: op.cancel.child_token(),
-            finished,
-        },
-    )
-    .await
-    .map_err(to_rpc)?;
-    done.await
-        .map_err(|_| to_rpc(crate::CoreError::Cancelled))?
 }

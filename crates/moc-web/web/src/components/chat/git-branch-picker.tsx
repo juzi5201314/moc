@@ -34,10 +34,13 @@ import type {
   GitWorktreeStatus,
   WorkspaceGitBranchesResult,
   WorkspaceGitSwitchResult,
+  WorktreeOpenConfirmation,
 } from "@/protocol/types";
 import { dirtyEditorFilesForRepo, refreshRepoFiles } from "@/store/files";
 import { setDraftWorktree } from "@/store/lifecycle";
 import { useSessions } from "@/store/sessions";
+import { useWorktrees } from "@/store/worktrees";
+import { SessionWorktreeDialog, type WorktreeReview } from "./session-worktree-dialog";
 
 const LazyGitBranchPanel = lazy(() =>
   import("./git-branch-panel").then((module) => ({ default: module.GitBranchPanel })),
@@ -85,11 +88,13 @@ function formatDirtySummary(t: typeof translateFn, status: GitWorktreeStatus): s
 export function GitBranchPicker({
   cwd,
   variant,
+  sessionId,
   disabled,
   disabledReason,
 }: {
   cwd: string | undefined;
   variant: "welcome" | "header";
+  sessionId?: string;
   disabled?: boolean;
   disabledReason?: string;
 }) {
@@ -109,6 +114,7 @@ export function GitBranchPicker({
   const [wtStep, setWtStep] = useState<WorktreeDraftStep | null>(null);
   const [wtBranchName, setWtBranchName] = useState("");
   const [wtCarryDirty, setWtCarryDirty] = useState(false);
+  const [wtReview, setWtReview] = useState<WorktreeReview | null>(null);
 
   const loadBranches = useCallback(async () => {
     if (!cwd) return;
@@ -171,7 +177,7 @@ export function GitBranchPicker({
     busySessions.length > 0 || Boolean(data?.in_progress) || (data?.status.conflicted ?? 0) > 0;
   const dirtyNow = data ? hasDirtyChanges(data.status) : false;
   const canCreate = Boolean(trimmedQuery) && !exactLocalExists && !hardBlocked;
-  const allowWorktreePick = variant === "welcome" && !data?.unborn;
+  const allowWorktreePick = (variant === "welcome" || !!sessionId) && !data?.unborn;
 
   const openWorktreeStep = (baseBranch: string, remote: boolean, isCurrent: boolean) => {
     setWtStep({ baseBranch, remote, isCurrent });
@@ -187,16 +193,51 @@ export function GitBranchPicker({
     );
   };
 
-  const commitWorktreeDraft = () => {
-    if (!wtStep) return;
-    setDraftWorktree({
-      baseBranch: wtStep.baseBranch,
-      remote: wtStep.remote,
-      branch: wtBranchName.trim() || undefined,
-      carryDirty: !wtStep.remote && wtStep.isCurrent && dirtyNow ? wtCarryDirty : false,
-    });
+  const commitWorktree = async (confirmation?: WorktreeOpenConfirmation) => {
+    if (!wtStep || switching || disabled) return;
+    const branch = wtBranchName.trim() || undefined;
     setOpen(false);
-    setWtStep(null);
+    if (variant === "welcome") {
+      setDraftWorktree({
+        baseBranch: wtStep.baseBranch,
+        remote: wtStep.remote,
+        branch,
+        carryDirty: !wtStep.remote && wtStep.isCurrent && dirtyNow && wtCarryDirty,
+      });
+      setWtStep(null);
+      return;
+    }
+    if (!sessionId) return;
+    const unsaved = dirtyEditorFilesForRepo(cwd, repoRoot, sessionId);
+    if (unsaved.length) {
+      setWtReview({ unsaved });
+      return;
+    }
+    setSwitching(true);
+    try {
+      const { openSessionWorktree } = useWorktrees.getState();
+      const result = await openSessionWorktree(
+        {
+          session_id: sessionId,
+          base_branch: wtStep.baseBranch,
+          remote: wtStep.remote,
+          branch,
+          confirmation,
+        },
+        repoRoot ?? cwd,
+      );
+      if (result.outcome === "needs_confirmation") {
+        setWtReview({ ...result, base: wtStep.baseBranch, refreshed: !!confirmation });
+      } else {
+        setWtReview(null);
+        setWtStep(null);
+        if (result.session.worktree?.status === "active") toast.success(t("wt.recreated_toast"));
+      }
+    } catch (error) {
+      toast.error(t("wt.action_failed", { error: errorText(error) }));
+    } finally {
+      setSwitching(false);
+    }
   };
 
   const executeSwitch = async (options: {
@@ -384,7 +425,7 @@ export function GitBranchPicker({
                       if (event.nativeEvent.isComposing) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
-                        commitWorktreeDraft();
+                        void commitWorktree();
                       }
                     }}
                     placeholder={t("wt.branch_placeholder")}
@@ -392,7 +433,10 @@ export function GitBranchPicker({
                   />
                 </div>
 
-                {!wtStep.remote && wtStep.isCurrent && dirtyNow && (
+                {variant === "header" && (
+                  <p className="text-xs text-muted-foreground">{t("wt.continue_here")}</p>
+                )}
+                {variant === "welcome" && !wtStep.remote && wtStep.isCurrent && dirtyNow && (
                   <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-accent/55 px-2.5 py-2 text-xs">
                     <input
                       type="checkbox"
@@ -415,7 +459,12 @@ export function GitBranchPicker({
                   <Button size="xs" variant="ghost" onClick={() => setWtStep(null)}>
                     {t("common.cancel")}
                   </Button>
-                  <Button size="xs" variant="default" onClick={commitWorktreeDraft}>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={disabled || switching}
+                    onClick={() => void commitWorktree()}
+                  >
                     {t("wt.use_worktree")}
                   </Button>
                 </div>
@@ -471,6 +520,14 @@ export function GitBranchPicker({
           </Tooltip>
         )}
       </span>
+
+      <SessionWorktreeDialog
+        review={wtReview}
+        busy={switching}
+        disabled={disabled}
+        onCancel={() => setWtReview(null)}
+        onConfirm={(confirmation) => void commitWorktree(confirmation)}
+      />
 
       <Dialog
         open={confirm !== null}

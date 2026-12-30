@@ -59,23 +59,19 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
 
 /// 只对明确注册的内置命令协商就绪帧，保留自定义 Worker 的原协议。
 pub(crate) fn worker_command() -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
-    let support = super::detect();
-    if let Some(error) = support.failure("worker") {
-        return Err(std::io::Error::other(error.to_owned()));
-    }
-    worker_with_abi(support.worker_abi)
+    worker_with_abi(super::detect().worker_abi)
 }
 
 fn worker_with_abi(abi: u32) -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
     use std::os::fd::AsRawFd;
     let file = launch::executable()?;
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    command.env_clear().arg("--ptc-worker");
-    let ready = (abi > 0).then(|| {
-        command.arg(format!("--landlock-v1={abi}"));
-        worker_ready(abi)
-    });
-    Ok((command, ready))
+    // 0 表示探测后明确不加固。仍校验内置 Worker 的就绪帧，不能让它自行重新探测。
+    command
+        .env_clear()
+        .arg("--ptc-worker")
+        .arg(format!("--landlock-v1={abi}"));
+    Ok((command, Some(worker_ready(abi))))
 }
 fn worker_ready(abi: u32) -> [u8; 6] {
     [b'M', b'O', b'C', b'W', 1, abi as u8]
@@ -93,20 +89,28 @@ pub fn restrict_worker() -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("invalid Worker startup protocol"))
         })
         .transpose()?;
-    // 只保留三条标准流；不让 Worker 继续使用已经打开的宿主文件或 Socket。
-    if required.is_some() || rules::abi().is_ok() {
-        anyhow::ensure!(
-            unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } == 0,
-            "cannot close inherited Worker descriptors"
-        );
+    // 老内核可能没有 close_range，仍应关闭宿主继承的非标准描述符。
+    if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
+        let mut fds = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/fd")? {
+            let fd = entry?.file_name().to_string_lossy().parse::<i32>()?;
+            if fd > 2 {
+                fds.push(fd);
+            }
+        }
+        // 单线程启动阶段；先释放 read_dir 自身的句柄，再关闭其余描述符。
+        for fd in fds {
+            unsafe { libc::close(fd) };
+        }
     }
-    if let Some(abi) = required {
+    let abi = required.unwrap_or_else(|| rules::abi().unwrap_or_default());
+    if abi != 0 {
         rules::worker(abi)?;
+    }
+    if required.is_some() {
         let mut stdout = std::io::stdout().lock();
         stdout.write_all(&worker_ready(abi))?;
         stdout.flush()?;
-    } else if let Ok(abi) = rules::abi() {
-        rules::worker(abi)?;
     }
     Ok(())
 }
@@ -134,7 +138,6 @@ fn unavailable(detail: impl Into<String>) -> ToolError {
 
 pub(super) fn limits_key(mode: SessionPermission) -> &'static str {
     match mode {
-        SessionPermission::Landlock => "landlock-limits",
         SessionPermission::Workspace => "workspace-limits",
         SessionPermission::WorkspaceOnly => "workspace-only-limits",
         _ => unreachable!("只有受限模式需要描述符交接"),
@@ -198,28 +201,6 @@ pub(crate) fn wrap_argv(
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
     policy.prepare_paths()?;
-    if policy.mode == SessionPermission::Landlock {
-        if !policy.network.external()
-            || !policy.deny_read.is_empty()
-            || !policy.deny_write.is_empty()
-            || policy.landlock_abi < 3
-        {
-            return Err(unavailable("incompatible Landlock policy"));
-        }
-        let mut tail = tail.into_iter();
-        let program = tail
-            .next()
-            .ok_or_else(|| unavailable("missing executable"))?;
-        return Ok(WrappedCommand {
-            program,
-            args: tail.collect(),
-            target: Vec::new(),
-            tree: Tree::new(policy),
-            envs: scratch.target_env(policy),
-            scratch: Some(scratch),
-            overlay_work: None,
-        });
-    }
     let mut args: Vec<OsString> = Vec::new();
     push_args(
         &mut args,
@@ -451,9 +432,7 @@ mod tests {
         let mut run = policy(mode);
         run.workspace = work.path().into();
         run.network = crate::sandbox::ShellNetwork::Loopback;
-        if support.profile(mode, false) != Default::default() {
-            run.landlock_abi = support.landlock_abi;
-        }
+        run.landlock = support.profile(mode, run.network);
         test_output(
             &run,
             vec![
@@ -488,14 +467,12 @@ mod tests {
             );
         }
         let mut run = policy(mode);
-        if support.profile(mode, true) != Default::default() {
-            run.landlock_abi = support.landlock_abi;
-        }
+        assert_eq!(support.profile(mode, run.network), Default::default());
         // 在外层工作区重新探测并启动 moc 沙盒，覆盖内层私有状态目录的创建。
         if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_some() {
             run.workspace = std::env::current_dir().unwrap();
-            let script =
-                "test -f secret && test ! -s secret && ! ( : >> secret ) && printf ok > marker";
+            // ln 不会像 mv 那样在 EXDEV 时退回复制，直接验证跨目录操作。
+            let script = "test -f secret && test ! -s secret && ! ( : >> secret ) && printf ok > marker && mkdir stage && ln marker stage/output";
             test_output(&run, vec!["/bin/sh".into(), "-c".into(), script.into()]).unwrap();
             return;
         }
