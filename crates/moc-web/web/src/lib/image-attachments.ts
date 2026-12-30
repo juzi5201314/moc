@@ -33,6 +33,17 @@ export function resolvePersistentImageSrc(src: string): string {
   return `data:${base64.media_type};base64,${base64.data}`;
 }
 
+function decodeImageBytes(data: string): Uint8Array<ArrayBuffer> {
+  // 原生解码直接写入字节数组，避免首次显示大图时分配中间字符串并逐字节复制。
+  if ("fromBase64" in Uint8Array && typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(data);
+  }
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 function createBase64BlobUrl(base64: Base64Image): string | null {
   if (
     base64.data.length < BLOB_URL_MIN_CHARS ||
@@ -46,9 +57,7 @@ function createBase64BlobUrl(base64: Base64Image): string | null {
     return null;
   }
   try {
-    const binary = atob(base64.data);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const bytes = decodeImageBytes(base64.data);
     const url = URL.createObjectURL(new Blob([bytes], { type: base64.media_type }));
     blobSourceRefs.set(url, new WeakRef(base64));
     blobCleanup.register(base64, url);
