@@ -13,17 +13,19 @@ import { saveNextSketchVersion } from "@/store/sketch-artifacts";
 import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
+const INLINE_IMAGE_URL_RE = /^(?:data:|blob:)/i;
+
 /**
  * 序列化待保存至 `artifact://sketches/<name>.json` 的文档：
- * 保留全部矢量元素与元信息，若底图是超大内联 `data:` Base64 则剔除以防污染模型上下文（视觉由 `#N` PNG 传递）。
+ * 保留全部矢量元素与元信息，若底图是内联 `data:` Base64 或会话内 `blob:` 地址则剔除以防污染上下文或跨重载失效（视觉由 `#N` PNG 传递）。
  */
 export function serializeSketchForArtifact(doc: SketchDocument, title?: string): string {
   const cleanedBg =
-    doc.backgroundImage && !doc.backgroundImage.src.startsWith("data:")
+    doc.backgroundImage && !INLINE_IMAGE_URL_RE.test(doc.backgroundImage.src)
       ? doc.backgroundImage
       : null;
   const cleanedElements = doc.elements.map((el) =>
-    el.kind === "image" && el.src.startsWith("data:") ? { ...el, src: "" } : el,
+    el.kind === "image" && INLINE_IMAGE_URL_RE.test(el.src) ? { ...el, src: "" } : el,
   );
   const payload: SketchDocument = {
     ...doc,

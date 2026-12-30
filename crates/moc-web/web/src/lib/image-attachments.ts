@@ -3,10 +3,69 @@ import { t } from "@/lib/i18n";
 import type { ImageSource } from "@/protocol/types";
 import type { Attachment as ComposerAttachment } from "@/store/composer";
 
-export function imageSrc(source: ImageSource): string {
+type Base64Image = Extract<ImageSource, { Base64: unknown }>["Base64"];
+
+// 超过 4 KiB 的 Base64 图片按对象身份缓存为短 Blob URL，避免在 React Fiber 与 DOM 属性中反复展平拷贝大字符串。
+const BLOB_URL_MIN_CHARS = 4096;
+const cachedImageSrc = new WeakMap<Base64Image, string>();
+const blobSourceRefs = new Map<string, WeakRef<Base64Image>>();
+const blobCleanup =
+  typeof FinalizationRegistry !== "undefined"
+    ? new FinalizationRegistry<string>((url) => {
+        blobSourceRefs.delete(url);
+        if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(url);
+        }
+      })
+    : null;
+
+/** 返回持久化安全的图片地址（外链原样返回，Base64 拼为 `data:` URI），供画板持久化与导出使用。 */
+export function imageDataUrl(source: ImageSource): string {
   return "Url" in source
     ? source.Url
     : `data:${source.Base64.media_type};base64,${source.Base64.data}`;
+}
+
+/** 将 `imageSrc` 生成的会话内 `blob:` 地址按需还原为持久化 `data:` URI；其他地址原样返回。 */
+export function resolvePersistentImageSrc(src: string): string {
+  const base64 = blobSourceRefs.get(src)?.deref();
+  if (!base64) return src;
+  return `data:${base64.media_type};base64,${base64.data}`;
+}
+
+function createBase64BlobUrl(base64: Base64Image): string | null {
+  if (
+    base64.data.length < BLOB_URL_MIN_CHARS ||
+    !blobCleanup ||
+    typeof WeakRef === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function" ||
+    typeof atob !== "function" ||
+    typeof Blob === "undefined"
+  ) {
+    return null;
+  }
+  try {
+    const binary = atob(base64.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: base64.media_type }));
+    blobSourceRefs.set(url, new WeakRef(base64));
+    blobCleanup.register(base64, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function imageSrc(source: ImageSource): string {
+  if ("Url" in source) return source.Url;
+  const base64 = source.Base64;
+  const cached = cachedImageSrc.get(base64);
+  if (cached !== undefined) return cached;
+  const resolved = createBase64BlobUrl(base64) ?? `data:${base64.media_type};base64,${base64.data}`;
+  cachedImageSrc.set(base64, resolved);
+  return resolved;
 }
 
 /** origin 仅供草稿定位原图。发给模型的 name 是文件路径、资源 URI 或图片说明，不能用带鉴权的预览地址。 */

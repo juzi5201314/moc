@@ -76,7 +76,7 @@ import {
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { imageSrc, readImage } from "@/lib/image-attachments";
+import { imageDataUrl, imageSrc, readImage } from "@/lib/image-attachments";
 import {
   COMPACT_CURRENT_MODEL,
   formatModelLabel,
@@ -1591,7 +1591,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       sessionId: realSession,
       sourceUri: image.sketchUri,
       initialDocument: image.sketch,
-      backgroundImage: image.sketch ? undefined : { src: imageSrc(image.source), name: image.name },
+      backgroundImage: image.sketch
+        ? undefined
+        : { src: imageDataUrl(image.source), name: image.name },
       defaultCanvasMode: "infinite",
       draftScope: "chat",
       defaultName: image.name,
@@ -2649,9 +2651,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
 
                 <div ref={editorBoxRef}>
-                  {/* 草稿切换时重建 CodeMirror，撤销和重做不能跨会话或题目。 */}
+                  {/* 切换草稿时复用 CodeMirror 视图并重建 EditorState，隔离撤销栈且避免整实例销毁重建。 */}
                   <ComposerEditor
-                    key={draftKey}
+                    draftKey={draftKey}
                     ref={editorRef}
                     value={text}
                     historyPreview={draftBeforePreview(draft) !== draft}

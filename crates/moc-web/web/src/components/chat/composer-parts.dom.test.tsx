@@ -1,3 +1,5 @@
+import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -681,4 +683,41 @@ it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并�
   view.rerender(<ComposerEditor {...baseProps} placeholder="Plain placeholder" />);
   expect(view.container.querySelectorAll(".cm-placeholder kbd")).toHaveLength(0);
   expect(content?.getAttribute("aria-placeholder")).toBe("Plain placeholder");
+});
+
+it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
+  const onChange = vi.fn();
+  const baseProps = {
+    chips: [],
+    placeholder: "",
+    minHeight: 64,
+    maxHeight: 200,
+    attributes: { "aria-label": "Send message" },
+    onChange,
+    onCursor: vi.fn(),
+    onKeyDown: () => false,
+    onPaste: () => false,
+    onCopy: () => false,
+  };
+
+  const view = render(<ComposerEditor {...baseProps} draftKey="ses-a" value="草稿 A" />);
+  const editorDom = view.container.querySelector<HTMLElement>(".cm-editor");
+  expect(editorDom).not.toBeNull();
+
+  // 在草稿 A 内产生可撤销历史。
+  view.rerender(<ComposerEditor {...baseProps} draftKey="ses-a" value="草稿 A 补充" />);
+  const cmBefore = EditorView.findFromDOM(editorDom as HTMLElement);
+  expect(cmBefore?.state.doc.toString()).toBe("草稿 A 补充");
+
+  // 切换到草稿 B：保留同一 .cm-editor DOM 节点，但撤销不会回退到草稿 A。
+  view.rerender(<ComposerEditor {...baseProps} draftKey="ses-b" value="草稿 B" />);
+  expect(view.container.querySelector(".cm-editor")).toBe(editorDom);
+  const cmAfter = EditorView.findFromDOM(editorDom as HTMLElement);
+  expect(cmAfter).toBe(cmBefore);
+  expect(cmAfter?.state.doc.toString()).toBe("草稿 B");
+
+  act(() => {
+    if (cmAfter) undo(cmAfter);
+  });
+  expect(cmAfter?.state.doc.toString()).toBe("草稿 B");
 });

@@ -114,7 +114,12 @@ import {
   type SessionView,
 } from "@/lib/transcript-model";
 import { assistantTurnForkEntryId, formatDuration, type Segment, type Turn } from "@/lib/turn";
-import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
+import {
+  findNearestHistoryRailIndex,
+  mergeTurnRailItems,
+  type TurnRailItem,
+  turnRailAnchorKey,
+} from "@/lib/turn-rail";
 import { historyWorkParts, type TurnPart, turnTimeline, type WorkRun } from "@/lib/turn-timeline";
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
@@ -807,7 +812,9 @@ function TranscriptRows({
     initialOffset,
     initialMeasurementsCache: initialSnapshot?.measurements,
     anchorTo: useEndAnchor ? "end" : "start",
-    overscan: 5,
+    // 每轮常包含长正文与代码块，前后各保留 2 轮即可覆盖多屏缓冲并控制滚屏峰值 DOM 规模。
+    overscan: 2,
+    useFlushSync: false,
     gap,
     paddingStart,
     paddingEnd,
@@ -1026,6 +1033,96 @@ function TranscriptRows({
     () => (compact ? [] : mergeTurnRailItems(view.historyWindow?.outline, liveRailTurns)),
     [compact, view.historyWindow?.outline, liveRailTurns],
   );
+  const turnIdToRailIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < railItems.length; i++) {
+      const item = railItems[i];
+      if (item.kind === "live") map.set(item.turnId, i);
+    }
+    return map;
+  }, [railItems]);
+  const railLookupRef = useRef({
+    virtualizer,
+    rows,
+    railItems,
+    turnIdToRailIndex,
+    paddingStart,
+    memory: viewport.memory,
+  });
+  railLookupRef.current = {
+    virtualizer,
+    rows,
+    railItems,
+    turnIdToRailIndex,
+    paddingStart,
+    memory: viewport.memory,
+  };
+  // 基于虚拟器缓存偏移与行高直接 O(log n) 定位当前轮次，避免滚屏帧内 querySelectorAll 与 getBoundingClientRect 强制回流。
+  const resolveRailActiveIndex = useCallback((probePx: number): number | null => {
+    const {
+      virtualizer: v,
+      rows: currentRows,
+      railItems: items,
+      turnIdToRailIndex: byTurn,
+      paddingStart: start,
+      memory,
+    } = railLookupRef.current;
+    if (items.length <= 1) return items.length - 1;
+    const scrollTop = v.scrollOffset;
+    const viewportHeight = v.scrollRect?.height ?? 0;
+    const totalSize = v.getTotalSize();
+    if (scrollTop === null || viewportHeight <= 0 || totalSize <= 0) return null;
+    const maxScroll = Math.max(0, totalSize - viewportHeight);
+    if (maxScroll > 0 && maxScroll - scrollTop <= 12) return items.length - 1;
+
+    const probeOffset = Math.max(0, scrollTop + probePx);
+    const hit = v.getVirtualItemForOffset(probeOffset);
+    if (!hit) return null;
+    const row = currentRows[hit.index];
+    if (!row) return null;
+    if (row.kind === "perm") return items.length - 1;
+    if (row.kind === "history") {
+      const history = memory.history;
+      if (history && history.heights.total > 0) {
+        const localY = Math.max(0, Math.min(history.heights.total - 1, probeOffset - start));
+        const page = history.heights.at(localY);
+        const pageTop = history.heights.top(page);
+        const pageSize = Math.max(1, history.heights.size(page));
+        const slot = Math.min(
+          TURNS_PER_PAGE - 1,
+          Math.floor(((localY - pageTop) / pageSize) * TURNS_PER_PAGE),
+        );
+        const nearest = findNearestHistoryRailIndex(items, page * TURNS_PER_PAGE + slot);
+        if (nearest >= 0) return nearest;
+      }
+      if (row.history.count > 0 && hit.size > 0) {
+        const ratio = Math.max(0, Math.min(0.999, (probeOffset - hit.start) / hit.size));
+        const nearest = findNearestHistoryRailIndex(items, Math.floor(ratio * row.history.count));
+        if (nearest >= 0) return nearest;
+      }
+      return 0;
+    }
+    const direct = byTurn.get(row.turnId);
+    if (direct !== undefined) return direct;
+    for (let i = hit.index - 1; i >= 0; i--) {
+      const prev = currentRows[i];
+      if (prev.kind === "turn") {
+        const idx = byTurn.get(prev.turnId);
+        if (idx !== undefined) return idx;
+      } else if (prev.kind === "history") {
+        const nearest = findNearestHistoryRailIndex(items, prev.history.count - 1);
+        if (nearest >= 0) return nearest;
+      }
+    }
+    for (let i = hit.index + 1; i < currentRows.length; i++) {
+      const next = currentRows[i];
+      if (next.kind === "turn") {
+        const idx = byTurn.get(next.turnId);
+        if (idx !== undefined) return idx;
+      }
+    }
+    return null;
+  }, []);
   const cancelJumpRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelJumpRef.current?.(), []);
   const beginReading = useCallback(() => {
@@ -1149,7 +1246,8 @@ function TranscriptRows({
   );
   const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
 
-  const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
+  // 提前于 IntersectionObserver 的 prefetch 触发线挂载顶部哨兵（与 overscan 解耦），确保缩小 overscan 后仍能提前预取历史。
+  const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch * 1.5;
 
   return (
     <>
@@ -1204,6 +1302,7 @@ function TranscriptRows({
           contentElement={viewport.content}
           historyPaddingStart={paddingStart}
           historyMemory={readHistoryMemory}
+          resolveActiveIndex={resolveRailActiveIndex}
           onJump={jumpToRailItem}
         />
       )}

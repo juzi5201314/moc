@@ -28,6 +28,8 @@ type Props = {
   contentElement: () => HTMLElement | null;
   historyPaddingStart: number;
   historyMemory: () => ThreadWindowMemory["history"];
+  /** 可选：基于虚拟器缓存偏移直接解析当前轮次下标，免去每帧 DOM 扫描与强制回流。 */
+  resolveActiveIndex?: (probePx: number) => number | null;
   onJump: (item: TurnRailItem) => void;
 };
 
@@ -37,6 +39,7 @@ export const TurnRail = memo(function TurnRail({
   contentElement,
   historyPaddingStart,
   historyMemory,
+  resolveActiveIndex,
   onJump,
 }: Props) {
   const t = useT();
@@ -126,6 +129,13 @@ export const TurnRail = memo(function TurnRail({
     if (!scroller) return;
 
     const sample = () => {
+      if (resolveActiveIndex) {
+        const resolved = resolveActiveIndex(ACTIVE_PROBE_PX);
+        if (resolved !== null) {
+          setActiveIndex(resolved);
+          return;
+        }
+      }
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       if (maxScroll > 0 && maxScroll - scroller.scrollTop <= 12) {
         setActiveIndex(items.length - 1);
@@ -193,7 +203,7 @@ export const TurnRail = memo(function TurnRail({
       scroller.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [items, keyToIndex, scrollElement, historyMemory, historyPaddingStart]);
+  }, [items, keyToIndex, scrollElement, historyMemory, historyPaddingStart, resolveActiveIndex]);
 
   // 轮数减少（如回退）时钳制下标，避免越界。
   const safeActive = items.length === 0 ? -1 : Math.min(Math.max(0, activeIndex), items.length - 1);

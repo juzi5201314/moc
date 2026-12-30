@@ -35,11 +35,20 @@ export function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
+const clockFormatters: Partial<Record<"zh" | "en", Intl.DateTimeFormat>> = {};
+
 export function clockTime(atMs: number): string {
-  return new Date(atMs).toLocaleTimeString(currentLocale() === "zh" ? "zh-CN" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  if (!Number.isFinite(atMs)) return new Date(atMs).toLocaleTimeString();
+  const locale = currentLocale() === "zh" ? "zh" : "en";
+  let formatter = clockFormatters[locale];
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    clockFormatters[locale] = formatter;
+  }
+  return formatter.format(atMs);
 }
 
 /** 字节数 → `512 B` / `1.25 KiB` / `3.40 MiB`（与 core `inspect::size` 同口径）。 */
