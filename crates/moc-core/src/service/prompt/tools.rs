@@ -79,7 +79,7 @@ async fn run_step(
         .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
     call_ctx.resume_wait.clone_from(&item.wait);
     let (outcome, protocol_fault) =
-        match execute_tool(inner, &call_ctx, call, item.wait.is_none()).await {
+        match Box::pin(execute_tool(inner, &call_ctx, call, item.wait.is_none())).await {
             Ok(outcome) => (outcome, None),
             Err(CoreError::Protocol(message)) => (
                 if call_ctx.started() {
@@ -559,7 +559,7 @@ async fn run_forwarded_suggestion(
         Err(error) => return Ok(error.into_outcome()),
     };
     let ctx = &checked;
-    let execution = match authorize(ctx, call_id, name, &sub_args).await? {
+    let execution = match Box::pin(authorize(ctx, call_id, name, &sub_args)).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
     };
@@ -1075,7 +1075,7 @@ async fn execute_tool(
     }
     loop {
         if let Some(mut outcome) =
-            run_authorized(&active, call, &args, tool.as_ref(), hooks).await?
+            Box::pin(run_authorized(&active, call, &args, tool.as_ref(), hooks)).await?
         {
             if let ToolControl::SuspendTurn {
                 wait: Some(ToolWait::Execute { arguments, .. }),
@@ -1236,7 +1236,7 @@ async fn run_authorized(
         .map_err(|error| {
             CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
         })?;
-    let execution = match authorize(ctx, &call.id, name, &args).await? {
+    let execution = match Box::pin(authorize(ctx, &call.id, name, &args)).await? {
         Authorization::Allowed(execution) => execution,
         Authorization::Interrupted
             if !ctx.cancel.is_cancelled() && ctx.permission_epoch.changed.is_cancelled() =>

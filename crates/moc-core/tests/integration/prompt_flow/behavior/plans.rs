@@ -400,7 +400,9 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     .await;
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "写计划").await;
-    let plan = h.load(&id).await.plans.pop().unwrap();
+    let mut parent = h.load(&id).await;
+    let parent_permission = parent.session.permission;
+    let plan = parent.plans.pop().unwrap();
     let request = SessionPlanReviewParams {
         session_id: id.clone(),
         plan_id: plan.plan_id.clone(),
@@ -521,7 +523,7 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     };
     assert!(snapshot.active_operation.is_some());
     assert_eq!(snapshot.session.model, "test/auditor:off");
-    assert_eq!(snapshot.session.permission, SessionPermission::Full);
+    assert_eq!(snapshot.session.permission, parent_permission);
     h.client
         .call::<SessionDetach>(SessionDetachParams {
             session_id: reviewer.id.clone(),
