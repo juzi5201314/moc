@@ -44,7 +44,7 @@ import { cn } from "@/lib/utils";
 import type { ResourceListEntry } from "@/protocol/types";
 import { rememberResourceTitles } from "@/store/files";
 import { useTranscript } from "@/store/transcript";
-import { CHIP } from "./composer-parts";
+import { CHIP } from "./composer-layout";
 
 function ArtifactMenuIcon({ item }: { item: SessionArtifactItem }) {
   if (item.kind === "plan") return <ListChecksIcon />;

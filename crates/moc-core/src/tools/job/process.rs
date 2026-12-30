@@ -154,6 +154,7 @@ impl JobManager {
             group: Some(group),
             permit,
             attached,
+            foreground_only: ctx.boost_foreground(),
             announce: Announce {
                 events: Arc::clone(&ctx.op.events),
                 tool_display: ctx.op.tool_display.clone(),
@@ -316,6 +317,7 @@ impl JobManager {
                     ctx.permission,
                     ctx.config.sandbox.on_denied,
                     ctx.config.sandbox.allow_unsandboxed,
+                    ctx.read_only_sandbox(),
                 );
                 exit.append_diagnostics(&mut diagnostics);
             }

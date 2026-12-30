@@ -912,6 +912,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "wait_agent",
             "yield",
             "sidekick",
+            "boost",
             "swarm",
             "post_message",
             "read_board",

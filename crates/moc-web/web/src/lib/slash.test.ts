@@ -460,6 +460,15 @@ describe("slash 注册表语义", () => {
           params: [{ name: "question", kind: "text", required: true, description: "q" }],
         }),
       ),
+      fromMeta(
+        meta({
+          name: "boost",
+          usage: "<task>",
+          rejectNestedCommand: true,
+          availableDuringTask: false,
+          params: [{ name: "task", kind: "text", required: true, description: "task" }],
+        }),
+      ),
     ];
 
     const call = vi.spyOn(rpc, "call").mockResolvedValue({});
@@ -467,7 +476,13 @@ describe("slash 注册表语义", () => {
       useTranscript.getState().ensureView(baseInfo);
 
       // 1. 多余参数与缺失前提在清空草稿前拒绝，零 RPC 且保留草稿。
-      for (const bad of ["/debuginfo extra", "/swarm off", "/swarm off extra"]) {
+      for (const bad of [
+        "/debuginfo extra",
+        "/swarm off",
+        "/swarm off extra",
+        "/boost",
+        "/boost /ask test",
+      ]) {
         useComposer.getState().setText(sid, bad);
         vi.mocked(toast).mockClear();
         call.mockClear();
@@ -508,6 +523,26 @@ describe("slash 注册表语义", () => {
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
 
+      // Boost 保留附件并走独立主操作，不能走普通提示或忙碌队列。
+      call.mockClear();
+      expect(runSlash(sid, "/boost", commands, undefined, fakeAttachments)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/boost 查证 #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/boost 查证 #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("boost/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("查证") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/prompt")).toBe(false);
       // 4. `/ask` 与 `/swarm <task>` 透传附件至 `session/prompt`。
       call.mockClear();
       expect(

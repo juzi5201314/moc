@@ -45,7 +45,20 @@ pub(super) async fn prepare(
     record: &Arc<crate::session::SessionRecord>,
     run: &PromptRun,
 ) -> Result<Prepared, RpcError> {
-    if *run == PromptRun::Swarm {
+    let boost = record.state.lock().await.boost.is_some();
+    if *run == PromptRun::Boost {
+        crate::service::control::check_session_action(
+            inner,
+            &params.session_id,
+            crate::service::control::SessionAction::BoostStart,
+        )
+        .await?;
+    } else if boost {
+        if *run != PromptRun::Retry {
+            return Err(crate::service::control::ControlConflict::BoostConflict.into_rpc());
+        }
+        super::boost::resume(inner, op, record).await?;
+    } else if *run == PromptRun::Swarm {
         let state = record.state.lock().await;
         crate::swarm::check_start(&state).map_err(to_rpc)?;
     } else {
@@ -139,7 +152,7 @@ pub(super) async fn prepare(
         .map_err(to_rpc)?
         .mode;
     inner
-        .check_session_policy(&params.session_id, project_config, initial_mode)
+        .check_session_policy(project_config, initial_mode)
         .map_err(to_rpc)?;
     let model = project_config
         .resolve_model(&state_snapshot.model)
@@ -155,6 +168,7 @@ pub(super) async fn prepare(
         _ => None,
     };
     let user_message = match run {
+        PromptRun::Normal if op.boost_input.is_some() => op.boost_input.as_deref().cloned(),
         // 审查材料是冻结的证据，不得按用户输入解析其中的 @路径 或展开附件。
         PromptRun::Normal if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) => {
             let Some(InputPart::Text { text }) = params.input.pop() else {
@@ -163,6 +177,7 @@ pub(super) async fn prepare(
             Some(Message::user_text(text))
         }
         PromptRun::Normal
+        | PromptRun::Boost
         | PromptRun::AgentUserWake
         | PromptRun::Swarm
         | PromptRun::SwarmWake(Some(_)) => {
@@ -202,6 +217,7 @@ pub(super) async fn prepare(
             // 先完成搭档可能触发的预切换压缩，再改写 Lead 日志；搭档任务本身延后到
             // PromptStarted 和 MCP 宽限等待之后再启动，防止快速失败导致 replay_calls 损坏。
             if *run == PromptRun::Retry
+                && !boost
                 && !state_snapshot.session.is_subagent()
                 && state_snapshot.swarm.is_none()
                 && effective_mode == crate::service::mode::Mode::Default
@@ -282,7 +298,11 @@ pub(super) async fn prepare(
                     )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
-            let resumed = if *run == PromptRun::SwarmRetry || op.review.is_some() {
+            let resumed = if boost
+                || *run == PromptRun::SwarmRetry
+                || op.review.is_some()
+                || crate::agents::boost::managed(state_snapshot.session.agent_preset.as_deref())
+            {
                 Vec::new()
             } else {
                 crate::agents::resume_suspended_descendants(
@@ -389,7 +409,7 @@ pub(super) async fn prepare(
         .await
         .map_err(to_rpc)?
         .mode;
-    let plugin_context = crate::service::plugin_events::context(
+    let mut plugin_context = crate::service::plugin_events::context(
         &params.session_id,
         &state_snapshot.session.cwd,
         engine,
@@ -398,6 +418,7 @@ pub(super) async fn prepare(
         &model.selector,
         state_snapshot.session.is_subagent(),
     );
+    plugin_context.writable &= !state_snapshot.read_only_agent;
     let agent_meta = params.agent_message.clone();
     let goal_meta = params.goal_round.clone();
     let source = if agent_meta.is_some() {
@@ -427,6 +448,10 @@ pub(super) async fn prepare(
         ));
     }
     let user_message = match user_message {
+        Some(message) if op.boost_input.is_some() => {
+            user_input = UserInput::Generated;
+            Some(message)
+        }
         Some(message) => {
             let original_text = message.text();
             let generated = params.session_id.starts_with(crate::ids::REVIEW_PREFIX)
@@ -475,7 +500,10 @@ pub(super) async fn prepare(
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
                 && !params.enter_goal
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
+                && !matches!(
+                    run,
+                    PromptRun::Boost | PromptRun::Swarm | PromptRun::SwarmWake(_)
+                )
                 && message.text().starts_with("/skill:")
             {
                 let effective_caps = inner
@@ -508,6 +536,7 @@ pub(super) async fn prepare(
     let first_prompt = matches!(
         run,
         PromptRun::Normal
+            | PromptRun::Boost
             | PromptRun::AgentUserWake
             | PromptRun::Swarm
             | PromptRun::SwarmWake(Some(_))
@@ -586,7 +615,20 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
-                if params.enter_goal {
+                if *run == PromptRun::Boost {
+                    user_entry_id = Some(
+                        super::boost::start(
+                            inner,
+                            record,
+                            op,
+                            project_config,
+                            user_message.clone(),
+                            user_input,
+                        )
+                        .await?,
+                    );
+                    state_snapshot.boost_root = true;
+                } else if params.enter_goal {
                     let runtime = inner.runtime(&params.session_id).await;
                     let _goal_op = runtime.goal_op.lock().await;
                     let objective = goal_objective.as_deref().unwrap_or_default();

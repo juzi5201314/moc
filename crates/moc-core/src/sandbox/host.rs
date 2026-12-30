@@ -68,16 +68,22 @@ impl Identity {
 }
 
 impl Item {
-    fn access(&self, mode: Mode) -> Option<Access> {
-        match (self.source, mode) {
-            (_, Mode::Full | Mode::Yolo) => None,
-            (Source::Temporary, _) => Some(Access::Write),
-            (Source::Entry, Mode::WorkspaceOnly) => Some(Access::Read),
+    fn access(&self, policy: &SandboxPolicy) -> Option<Access> {
+        match (self.source, policy.mode) {
+            (_, Mode::Full | Mode::Yolo) => return None,
+            (Source::Temporary, _) => (),
+            (Source::Entry, Mode::WorkspaceOnly) => return Some(Access::Read),
             #[cfg(windows)]
-            (Source::Toolchain, _) => Some(Access::Read),
-            (Source::Entry, _) | (_, Mode::WorkspaceOnly) => None,
-            _ => Some(Access::Write),
+            (Source::Toolchain, _) => return Some(Access::Read),
+            (Source::Entry, _) | (_, Mode::WorkspaceOnly) => return None,
+            _ => (),
         }
+        if policy.read_only
+            && (self.source == Source::Toolchain || policy.overlaps_project(&self.path))
+        {
+            return Some(Access::Read);
+        }
+        Some(Access::Write)
     }
 
     fn active(&self) -> bool {
@@ -126,7 +132,10 @@ impl HostPaths {
                 .into_iter()
                 .all(|source| {
                     self.items.iter().any(|i| {
-                        i.source == source && i.active() && !policy.denied(&i.path, Access::Write)
+                        i.source == source
+                            && i.access(policy) == Some(Access::Write)
+                            && i.active()
+                            && !policy.denied(&i.path, Access::Write)
                     })
                 })
     }
@@ -134,7 +143,7 @@ impl HostPaths {
     pub(super) fn roots<'a>(&'a self, policy: &'a SandboxPolicy) -> impl Iterator<Item = Root<'a>> {
         let shared = self.pnpm_ready(policy);
         self.items.iter().filter_map(move |item| {
-            let access = item.access(policy.mode)?;
+            let access = item.access(policy)?;
             if matches!(
                 item.source,
                 Source::PnpmLock | Source::PnpmStore | Source::PnpmData
@@ -152,6 +161,22 @@ impl HostPaths {
 }
 
 impl SandboxPolicy {
+    /// 可写父目录会覆盖只读子目录，反向重叠也不能把项目目录当成宿主缓存。
+    fn overlaps_project(&self, path: &Path) -> bool {
+        let overlaps = |root: &Path| super::is_within(root, path) || super::is_within(path, root);
+        overlaps(&self.workspace)
+            || self
+                .worktree_write
+                .iter()
+                .filter_map(|p| p.parent())
+                .any(overlaps)
+    }
+
+    pub(super) fn shared_tmp(&self) -> Option<&Path> {
+        self.host.tmp.as_deref().filter(|path| {
+            !self.denied(path, Access::Write) && !(self.read_only && self.overlaps_project(path))
+        })
+    }
     /// 预览不创建缓存，不把尚未校验身份的候选路径标成已就绪。
     pub(crate) fn cache_diagnostics(&self) -> String {
         use moc_i18n::t;
@@ -195,8 +220,7 @@ impl SandboxPolicy {
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn tool_env(&self, private: &Path, vars: &mut Vec<(OsString, OsString)>) {
-        let strict = self.mode == Mode::WorkspaceOnly;
-        let shared = !strict && self.host.tools;
+        let shared = self.mode != Mode::WorkspaceOnly && self.host.tools;
         let pnpm = self.host.pnpm_ready(self);
         let mut env = if shared {
             self.host.env.clone()
@@ -205,7 +229,14 @@ impl SandboxPolicy {
         };
         env.entry("XDG_CACHE_HOME")
             .or_insert_with(|| private.join("cache").into());
-        if strict {
+        if self.read_only {
+            let target = self
+                .read_only_target
+                .as_ref()
+                .map_or_else(|| private.join("target"), |dir| dir.resolved.clone());
+            env.insert("CARGO_TARGET_DIR", target.into());
+        }
+        if self.mode == Mode::WorkspaceOnly || (self.read_only && !shared) {
             if let Some(rustup) = self.host.env.get("RUSTUP_HOME") {
                 env.insert("RUSTUP_HOME", rustup.clone());
             }
@@ -287,7 +318,7 @@ impl SandboxPolicy {
         windows::prepare(self)?;
         #[cfg(unix)]
         for item in &self.host.items {
-            let Some(access) = item.access(self.mode) else {
+            let Some(access) = item.access(self) else {
                 continue;
             };
             if self.denied(&item.path, access) {
@@ -298,7 +329,8 @@ impl SandboxPolicy {
                 Source::PnpmLock | Source::PnpmStore | Source::PnpmData
             ) && self.host.items.iter().any(|i| {
                 matches!(i.source, Source::PnpmLock | Source::PnpmStore)
-                    && self.denied(&i.path, Access::Write)
+                    && (i.access(self) != Some(Access::Write)
+                        || self.denied(&i.path, Access::Write))
             }) {
                 continue;
             }

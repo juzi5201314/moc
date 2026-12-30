@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_llm::{
-    Auth, EndpointStyle, LlmConfig, MaxTokensField, Protocol, ReasoningEcho,
-    ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect,
-    WireConfig,
+    Auth, EndpointStyle, LlmConfig, MaxTokensField, Protocol, ReasoningEcho, ResponseFormatDialect,
+    RetryPolicy, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect, WireConfig,
 };
 use serde::Deserialize;
 
@@ -122,6 +121,8 @@ pub struct FusionModels {
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
     pub plan_reviewer: String,
+    pub boost_worker: String,
+    pub boost_improver: String,
     pub explore: String,
     pub title: String,
     pub title_fallback_to_main: bool,
@@ -134,6 +135,8 @@ impl Default for ModelRoles {
         Self {
             explore: ROLE_INHERIT.into(),
             plan_reviewer: ROLE_INHERIT.into(),
+            boost_worker: ROLE_INHERIT.into(),
+            boost_improver: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
             title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
@@ -1250,15 +1253,25 @@ pub(super) fn validate_models(
             )
         })?;
     }
-    if catalog.roles.plan_reviewer != ROLE_INHERIT {
-        resolve_one(providers, &catalog.roles.plan_reviewer, None).map_err(|error| {
-            CoreError::Config(format!("models.roles.plan_reviewer: {}", error.detail()))
-        })?;
+    for (role, selector) in [
+        ("plan_reviewer", &catalog.roles.plan_reviewer),
+        ("boost_worker", &catalog.roles.boost_worker),
+        ("boost_improver", &catalog.roles.boost_improver),
+    ] {
+        if selector != ROLE_INHERIT {
+            resolve_one(providers, selector, None).map_err(|error| {
+                CoreError::Config(format!("models.roles.{role}: {}", error.detail()))
+            })?;
+        }
     }
     if catalog.roles.image_gen != ROLE_NONE {
         resolve_image_one(providers, &catalog.roles.image_gen).map_err(|error| {
             CoreError::Config(
-                t!("core.err.image_gen_model_unparsable", detail = error.detail()).into_owned(),
+                t!(
+                    "core.err.image_gen_model_unparsable",
+                    detail = error.detail()
+                )
+                .into_owned(),
             )
         })?;
     }

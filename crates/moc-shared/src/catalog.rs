@@ -169,6 +169,8 @@ fn rank(key: &str) -> usize {
         "title_fallback_to_main" => 2,
         "browser" => 3,
         "plan_reviewer" => 4,
+        "boost_worker" => 5,
+        "boost_improver" => 6,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具

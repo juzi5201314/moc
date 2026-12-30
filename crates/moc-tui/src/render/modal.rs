@@ -941,8 +941,7 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
             let cow_label = match (state.cow_supported, state.fs_label.as_deref()) {
                 (Some(true), Some(fs)) => format!("{} ({fs})", t!("tui.worktree.cow_supported")),
                 (Some(true), None) => t!("tui.worktree.cow_supported").into_owned(),
-                (Some(false), Some(fs)) => format!("{} ({fs})", t!("tui.worktree.cow_fallback")),
-                (Some(false), None) => t!("tui.worktree.cow_fallback").into_owned(),
+                (Some(false), _) => t!("tui.worktree.cow_fallback").into_owned(),
                 (None, _) => "—".to_owned(),
             };
             let summary = t!(
@@ -1068,17 +1067,17 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     let dirty = crate::modal::dirty_file_count(&entry.status);
                     let mut tags = Vec::new();
                     if entry.locked {
-                        tags.push("active".to_owned());
+                        tags.push("in use".to_owned());
                     }
                     if entry.orphan {
-                        tags.push("orphan".to_owned());
+                        tags.push("unlinked".to_owned());
                     }
                     if entry.merged {
                         tags.push("merged".to_owned());
                     }
                     if entry.kept {tags.push(t!("tui.worktree.kept").into_owned());}
                     if let Some(err)=&entry.cleanup_error {tags.push(err.clone());} else if dirty>0 {
-                        tags.push(format!("{dirty} dirty"));
+                        tags.push(format!("{dirty} changed"));
                     } else {
                         tags.push("clean".to_owned());
                     }

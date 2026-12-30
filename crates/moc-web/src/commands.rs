@@ -387,6 +387,24 @@ const ASK_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: None,
 }];
 
+const BOOST_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "task",
+    kind: ParamKind::Text,
+    required: true,
+    accepts_text: false,
+    description: "web.commands.boost.param.task.desc",
+    placeholder: "web.commands.boost.param.task.placeholder",
+    default_behavior: "",
+    default_conflicts: &[],
+    default_requires: &[],
+    default_available_during_task: None,
+    choices: &[],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: None,
+}];
+
 const COMPACT_SKILLS_CLEANUP_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "scope",
     kind: ParamKind::Choice,
@@ -656,6 +674,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::Autonomy => AUTONOMY_PARAMS,
         CommandId::Permission => PERMISSION_PARAMS,
         CommandId::Ask => ASK_PARAMS,
+        CommandId::Boost => BOOST_PARAMS,
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
         CommandId::Shake => SHAKE_PARAMS,
@@ -771,6 +790,9 @@ mod tests {
                 "不支持的变体 {id:?} 不应出现在 WebUI 投影中"
             );
         }
-        assert_eq!(commands().len() + unsupported.len(), BuiltinCommandId::ALL.len());
+        assert_eq!(
+            commands().len() + unsupported.len(),
+            BuiltinCommandId::ALL.len()
+        );
     }
 }

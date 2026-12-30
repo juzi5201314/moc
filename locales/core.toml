@@ -227,9 +227,25 @@ desc = { zh = "标题模型重试后仍失败时，改用当前会话的主模�
 label = { zh = "plan-reviewer", en = "plan-reviewer" }
 desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承主模型。", en = "Model for independent plan review and arbitration. Inherits the lead model by default." }
 
+[core.boost]
+conflict = { zh = "Boost 需要空闲的主会话。请先结束冲突的任务，或继续、放弃已挂起的 Boost。", en = "Boost requires an idle root session. Finish conflicting work or resume or abandon the suspended Boost first." }
+usage = { zh = "用法：/boost <任务>，不能嵌套命令。", en = "Usage: /boost <task>. Nested commands are not supported." }
+invalid = { zh = "Boost 无法确认任务或交付记录，已停止接力。", en = "Boost stopped because the task or handoff could not be verified." }
+no_decision = { zh = "主代理未按 Boost 阶段要求提交决定。", en = "The lead did not submit a valid Boost decision." }
+[core.config.fields.models_roles_boost_worker]
+label = { zh = "Boost 初做者", en = "Boost worker" }
+desc = { zh = "每轮先执行任务。默认继承主模型；切换供应商会发送任务和附件。", en = "Starts each round. Inherits the lead by default. The chosen provider receives the task and attachments." }
+
+[core.config.fields.models_roles_boost_improver]
+label = { zh = "Boost 改进者", en = "Boost improver" }
+desc = { zh = "复核并修正初稿。默认继承主模型；所选供应商会收到任务、附件和交接报告。", en = "Checks and corrects the first attempt. Inherits the lead by default. The provider receives the task, attachments and report." }
+
+[core.config.fields.boost_max_rounds]
+label = { zh = "Boost 轮数上限", en = "Boost round limit" }
+desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
 [core.config.fields.plan_review_mode]
 label = { zh = "计划审查", en = "Plan review" }
-desc = { zh = "可手动启动或提交后自动审查，按实际模型用量计费。不可实现主张始终自动复核。新审查者和仲裁者使用 Full（非 YOLO），可联网、运行 Bash、使用已启用的 Fetch 和 MCP，能读写本机或远程数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. New reviewers and arbitrators use Full (not YOLO), with network access, Bash and enabled Fetch and MCP tools. They can read or modify local or remote data." }
+desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
 
 [core.config.opt.plan_review]
 manual = { zh = "手动", en = "Manual" }
@@ -2079,51 +2095,51 @@ desc = { zh = "受管工作树存放根目录；留空默认 ~/.moc/worktrees。
 
 [core.config.fields.worktree_branch_prefix]
 label = { zh = "Branch Prefix", en = "Branch Prefix" }
-desc = { zh = "未指定分支名时自动生成新分支的前缀（如 moc/）。", en = "Prefix for auto-generated branch names when none is specified (e.g. moc/)." }
+desc = { zh = "自动生成的分支名以此前缀开头，如 moc/。", en = "Prefix for generated branch names, e.g. moc/." }
 
 [core.config.fields.worktree_cargo_target]
-label = { zh = "Cargo target Strategy", en = "Cargo target Strategy" }
-desc = { zh = "Rust 项目 target/ 缓存复用方式：默认共享主仓库 target/，零增量空间且免冷编译。", en = "How Rust projects reuse target/ cache: defaults to sharing the main repo's target/ with zero extra disk." }
+label = { zh = "Cargo Target", en = "Cargo Target" }
+desc = { zh = "选择 Cargo 构建目录，默认共享主仓库的 target/。", en = "Choose the Cargo build directory. By default, worktrees share the main repo’s target/ directory." }
 
 [core.config.fields.worktree_cow_clone_deps]
-label = { zh = "CoW Clone Dependencies", en = "CoW Clone Dependencies" }
-desc = { zh = "在支持 CoW（APFS/Btrfs/XFS/ReFS）的文件系统上，写时复制克隆 node_modules、.venv、vendor 等目录。", en = "Copy-on-write clone node_modules, .venv, vendor, etc. on CoW-capable filesystems (APFS/Btrfs/XFS/ReFS)." }
+label = { zh = "Copy-on-Write Dependencies", en = "Copy-on-Write Dependencies" }
+desc = { zh = "尝试用写时复制（CoW）克隆 node_modules、.venv 等目录。", en = "Use copy-on-write (CoW) to clone existing directories such as node_modules and .venv when available." }
 
 [core.config.fields.worktree_offline_install_fallback]
-label = { zh = "Offline Install Fallback", en = "Offline Install Fallback" }
-desc = { zh = "不支持 CoW 时（如 ext4/NTFS），按锁文件自动执行 pnpm/uv/bun 离线快速装配。", en = "On non-CoW filesystems (e.g. ext4/NTFS), run offline pnpm/uv/bun install from global hardlink stores." }
+label = { zh = "Offline Install", en = "Offline Install" }
+desc = { zh = "依赖目录未能克隆时，按锁文件用 pnpm、bun 或 uv 离线安装。", en = "If a dependency directory was not cloned, use the lockfile to install offline with pnpm, bun, or uv." }
 
 [core.config.fields.worktree_copy_ignored]
 label = { zh = "Copy Ignored Files", en = "Copy Ignored Files" }
-desc = { zh = "创建工作树时默认复制（优先 CoW）的本地忽略文件或 glob（如 .env、.env.local）。", en = "Gitignored local files or globs copied (CoW-preferred) into new worktrees (e.g. .env, .env.local)." }
+desc = { zh = "从主仓库复制匹配的文件，如 .env。支持 glob，单个文件最大 10 MiB。", en = "Copy matching files such as .env from the main repo. Supports glob patterns and files up to 10 MiB each." }
 
 [core.config.fields.worktree_symlink]
 label = { zh = "Symlink Paths", en = "Symlink Paths" }
-desc = { zh = "显式建立符号链接（Windows 为目录联接）指向主仓库的相对路径。", en = "Relative paths explicitly symlinked (or junctioned on Windows) to the main repository." }
+desc = { zh = "填写相对路径，在工作树中创建指向主仓库的链接。", en = "Enter relative paths to link back to the main repo." }
 
 [core.config.fields.worktree_env]
 label = { zh = "Environment Variables", en = "Environment Variables" }
-desc = { zh = "注入到工作树会话（Agent Bash、!cmd 与 WebUI 终端）的额外环境变量，支持 ${WORKTREE_PATH} 与 ${REPO_ROOT}。", en = "Extra environment variables injected into worktree sessions (Agent Bash, !cmd, and WebUI terminals); supports ${WORKTREE_PATH} and ${REPO_ROOT}." }
+desc = { zh = "工作树内的命令和终端共用这些变量，支持 ${WORKTREE_PATH} 和 ${REPO_ROOT}。", en = "Worktree commands and terminals share these variables. Values can use ${WORKTREE_PATH} and ${REPO_ROOT}." }
 
 [core.config.fields.worktree_setup]
-label = { zh = "Setup Commands (Advanced)", en = "Setup Commands (Advanced)" }
-desc = { zh = "可选高级项：拉出工作树并复原依赖后按序执行的初始化命令，默认留空。", en = "Optional commands run sequentially after creating a worktree and hydrating dependencies; empty by default." }
+label = { zh = "Setup Commands", en = "Setup Commands" }
+desc = { zh = "依赖准备好后依次执行。每条命令限时 180 秒。", en = "Run in order after dependencies are ready. Each command has a 180-second timeout." }
 
 [core.config.fields.worktree_auto_gc_enabled]
-label = { zh = "Auto-Clean Merged Worktrees", en = "Auto-Clean Merged Worktrees" }
-desc = { zh = "开启零风险自动回收：仅清理已合并（或零提交）、工作区完全干净且无活跃锁的受管工作树，聊天记录完整保留。", en = "Enable zero-risk auto-cleanup for merged (or zero-commit), clean, unlocked managed worktrees while preserving transcripts." }
+label = { zh = "Automatic Cleanup", en = "Automatic Cleanup" }
+desc = { zh = "仅清理空闲、无本地改动且已合并或没有新提交的工作树，保留会话历史。", en = "Remove idle, clean worktrees with merged changes or no new commits. Session history is kept." }
 
 [core.config.fields.worktree_auto_gc_grace_hours]
-label = { zh = "Auto-Clean Grace (Hours)", en = "Auto-Clean Grace (Hours)" }
-desc = { zh = "满足零风险回收条件的工作树在空闲超过该小时数后自动回收（默认 72 小时）。", en = "Idle grace period in hours before an eligible merged, clean worktree is auto-cleaned (default 72h)." }
+label = { zh = "Cleanup Grace Period (Hours)", en = "Cleanup Grace Period (Hours)" }
+desc = { zh = "没有新提交的工作树和闲置共享缓存默认保留 24 小时。已合并的工作树无需等待。", en = "The default grace period is 24 hours for worktrees with no new commits and unused shared caches. Merged worktrees skip this wait." }
 
 [core.config.fields.worktree_warn_max_per_repo]
-label = { zh = "Per-Repo Warning Count", en = "Per-Repo Warning Count" }
-desc = { zh = "单仓库活跃受管工作树超过此数量时在界面显示轻提醒（0 表示关闭）。", en = "Show a subtle reminder when active managed worktrees for a repo exceed this count (0 disables)." }
+label = { zh = "Worktrees per Repo", en = "Worktrees per Repo" }
+desc = { zh = "单个仓库的工作树数量超过此值时提醒。设为 0 关闭提醒。", en = "Warn when the number of worktrees in a repo exceeds this limit. Set to 0 to disable warnings." }
 
 [core.config.fields.worktree_warn_max_disk_mib]
-label = { zh = "Disk Warning Threshold (MiB)", en = "Disk Warning Threshold (MiB)" }
-desc = { zh = "全部受管工作树磁盘占用超过此值（MiB）时在界面显示轻提醒（0 表示关闭）。", en = "Show a subtle reminder when total managed worktree disk usage exceeds this MiB threshold (0 disables)." }
+label = { zh = "Disk Threshold (MiB)", en = "Disk Threshold (MiB)" }
+desc = { zh = "工作树总占用超过此值时提醒。闲置共享缓存超过此值可提前清理。设为 0 关闭容量检查。", en = "Warn when total usage exceeds this limit. Unused shared caches over the limit can be removed early. Set to 0 to disable size checks." }
 
 [core.worktree]
 err_invalid_branch_prefix = { zh = "worktree.branch_prefix `%{prefix}` 包含非法字符或路径片段", en = "worktree.branch_prefix `%{prefix}` contains invalid characters or path segments" }
@@ -2135,23 +2151,23 @@ err_base_not_found = { zh = "找不到基线分支 `%{base}`", en = "Base branch
 err_branch_exists = { zh = "分支 `%{branch}` 已存在，请换一个名称或留空自动生成", en = "Branch `%{branch}` already exists; pick another name or leave blank to auto-generate" }
 err_invalid_branch = { zh = "分支名 `%{branch}` 不符合 Git 命名规范", en = "Branch name `%{branch}` is not a valid Git branch name" }
 err_git_failed = { zh = "Git 工作树操作失败：%{error}", en = "Git worktree operation failed: %{error}" }
-err_carry_dirty_failed = { zh = "带入主工作树未提交改动失败：%{error}", en = "Failed to carry uncommitted changes into the new worktree: %{error}" }
+err_carry_dirty_failed = { zh = "复制主仓库未提交的改动失败：%{error}", en = "Failed to copy uncommitted changes: %{error}" }
 err_not_managed = { zh = "该会话未关联受管工作树", en = "This session is not associated with a managed worktree" }
 err_not_found = { zh = "找不到指定的受管工作树：%{id}", en = "Managed worktree not found: %{id}" }
-err_locked_by_active = { zh = "该工作树仍有活跃会话正在运行或持锁，请先停止后再清理", en = "This worktree is held by an active session; stop or unload it before cleaning" }
-err_shared_by_sessions = { zh = "该工作树仍被其他 %{count} 个会话共享，暂无法直接移除目录", en = "This worktree is still shared by %{count} other session(s) and cannot be removed yet" }
+err_locked_by_active = { zh = "工作树正在使用中。请先停止任务或卸载关联会话。", en = "Worktree in use. Stop running tasks or unload linked sessions first." }
+err_shared_by_sessions = { zh = "另有 %{count} 个会话在使用此工作树，暂时无法移除目录。", en = "Other sessions still use this worktree (%{count}). Detach them before removing the directory." }
 err_dirty_or_unmerged = { zh = "工作树存在未提交改动或未合并提交，请确认处理方式后再删除", en = "Worktree has uncommitted changes or unmerged commits; confirm how to proceed before removing" }
-err_prepare_failed_block = { zh = "工作树依赖复原或 setup 失败，请先选择忽略继续、重试或取消并删除工作树", en = "Worktree preparation failed; choose Ignore & continue, Retry, or Rollback & delete first" }
-err_cleaned_block = { zh = "该会话的工作树已回收（只读历史），请先重建工作树或切换到主仓库继续", en = "This session's worktree was cleaned (read-only history); recreate the worktree or switch to the main repository first" }
+err_prepare_failed_block = { zh = "工作树准备失败。请重试、忽略错误继续，或删除会话和工作树。", en = "Worktree preparation failed. Retry, ignore the error and continue, or delete the session and worktree." }
+err_cleaned_block = { zh = "当前会话只读。重建工作树或切回主仓库即可继续。", en = "This session is read-only. Recreate the worktree or switch to the main repo to continue." }
 phase_creating = { zh = "正在创建 Git 工作树…", en = "Creating Git worktree…" }
-phase_carry_dirty = { zh = "正在复制主目录未提交改动…", en = "Copying uncommitted changes from main worktree…" }
-phase_copy_ignored = { zh = "正在复制忽略文件与符号链接…", en = "Copying ignored files and symlinks…" }
-phase_hydrating_deps = { zh = "正在复原编译与依赖缓存…", en = "Hydrating build and dependency caches…" }
-phase_setup = { zh = "正在执行自定义 setup 命令…", en = "Running custom setup commands…" }
+phase_carry_dirty = { zh = "正在复制未提交的改动…", en = "Copying uncommitted changes…" }
+phase_copy_ignored = { zh = "正在复制文件并创建链接…", en = "Copying files and creating links…" }
+phase_hydrating_deps = { zh = "正在准备构建缓存和依赖…", en = "Preparing build caches and dependencies…" }
+phase_setup = { zh = "正在执行初始化命令…", en = "Running setup commands…" }
 phase_ready = { zh = "工作树已就绪", en = "Worktree ready" }
 guard_summary_shared_cache = { zh = "清空工作树共享编译缓存", en = "Clear shared worktree build cache" }
-guard_reason_cargo_clean = { zh = "当前工作树正共享外部 Cargo target 缓存，执行全局 `cargo clean`（未指定 `-p`/`--package`）会清空主仓库与其他工作树的编译产物。", en = "This worktree shares an external Cargo target cache; running global `cargo clean` (without `-p`/`--package`) will wipe build artifacts shared with the main repo and other worktrees." }
-guard_reason_delete_cache = { zh = "该命令会删除或清空工作树共享缓存目录 %{path}，将影响主仓库与其他工作树的编译缓存。", en = "This command deletes or empties the shared worktree cache directory %{path}, affecting build caches shared with the main repo and other worktrees." }
+guard_reason_cargo_clean = { zh = "此工作树与其他目录共用 Cargo 构建缓存。直接运行 `cargo clean` 会清空整个缓存。可用 `-p` 或 `--package` 指定包。", en = "This worktree uses a shared Cargo build cache. Running `cargo clean` clears the entire cache. Use `-p` or `--package` to select a package." }
+guard_reason_delete_cache = { zh = "此命令会清空或删除共享构建缓存 %{path}，影响所有使用它的工作树。", en = "This command clears or deletes the shared build cache at %{path}, affecting every worktree that uses it." }
 
 [core.degradation]
 summary_tokens = { zh = "token %{ratio}×", en = "token %{ratio}×" }

@@ -290,6 +290,7 @@ async fn agent_preset_declarations_collect_top_level_registrations() {
         agents.registerPreset({
             name: 'scout',
             description: '只读调查',
+            readOnly: true,
             systemPrompt: '只读侦查，返回 path:line 证据。',
             tools: { deny: ['edit', 'write', 'spawn_agent'] },
         });
@@ -307,6 +308,9 @@ async fn agent_preset_declarations_collect_top_level_registrations() {
     assert_eq!(host.info()[0].error, None);
     let presets = host.agent_preset_declarations();
     assert_eq!(presets.len(), 3);
+    assert!(presets["scout"].read_only);
+    assert!(!presets["narrow"].read_only);
+    assert!(!presets["plain"].read_only);
     assert_eq!(
         presets["scout"].deny,
         Some(vec!["edit".into(), "write".into(), "spawn_agent".into()])
@@ -318,6 +322,22 @@ async fn agent_preset_declarations_collect_top_level_registrations() {
     assert!(presets["plain"].allow.is_none() && presets["plain"].deny.is_none());
 }
 
+#[tokio::test]
+async fn agent_preset_declaration_rejects_non_boolean_read_only() {
+    let temp = tempfile::tempdir().unwrap();
+    install(
+        temp.path(),
+        "bad",
+        r#"
+        import { agents } from 'moc';
+        agents.registerPreset({name:'reader', description:'读文件', systemPrompt:'Read.', readOnly:'false'});
+        export default {};
+    "#,
+    );
+    let host = PluginHost::start(temp.path(), temp.path(), &settings(), &[]).await;
+    assert!(host.info()[0].error.as_ref().unwrap().contains("readOnly"));
+    assert!(host.agent_preset_declarations().is_empty());
+}
 #[tokio::test]
 async fn agent_preset_declaration_rejects_allow_and_deny_together() {
     let temp = tempfile::tempdir().unwrap();

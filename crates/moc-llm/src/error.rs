@@ -493,9 +493,8 @@ impl ApiError {
         {
             use RequestStage::*;
             let hint = match request.stage {
-                Inference | WebSocket | VideoRead => {
-                    return status::explanation(self.status, self.kind);
-                }
+                Inference | WebSocket => return status::explanation(self.status, self.kind),
+                VideoView => t!("llm.request.video_view_hint"),
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
                 FinishUpload | FileStatus => t!("llm.request.file_status_hint"),

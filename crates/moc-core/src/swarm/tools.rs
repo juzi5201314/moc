@@ -34,6 +34,11 @@ impl Role {
     pub(crate) fn define(self, def: &mut ToolDef) {
         let actions = self.actions();
         def.parameters["properties"]["action"]["enum"] = json!(actions);
+        if let Self::Member(kind) = self
+            && crate::agents::preset::read_only_member(kind)
+        {
+            def.parameters["properties"]["kind"]["enum"] = json!(["explore", "review"]);
+        }
         if !actions.contains(&"add") {
             def.description = Some("Read this swarm's roster and board status. Use only the actions listed for your role.".into());
         }

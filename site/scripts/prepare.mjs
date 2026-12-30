@@ -25,6 +25,7 @@ const DOC_META = {
   web: { sidebar: '浏览器界面（WebUI）', order: 3 },
   fusion: { sidebar: 'Fusion 双模型分工', order: 4 },
   'plan-review': { sidebar: '独立计划审查', order: 5 },
+  boost: { sidebar: 'Boost 接力（/boost）', order: 5.5 },
   swarm: { sidebar: '蜂群协作（/swarm）', order: 6 },
   worktree: { sidebar: '受管 Git Worktree（/worktree）', order: 7 },
   browser: { sidebar: '浏览器协作与侧栏', order: 8 },
@@ -164,6 +165,7 @@ moc 是一款用 Rust 编写的本地 AI 编码助手，以终端界面（TUI）
 
 - [Fusion 双模型分工](/docs/fusion/) — Lead 主模型负责架构与验收，Sidekick 执行搭档分担边界清晰的子任务
 - [独立计划审查](/docs/plan-review/) — 用不继承主代理推理历史的只读会话按 P0–P3 审稿，支持僵持仲裁与不可实现目标复核
+- [Boost 接力（/boost）](/docs/boost/) — 两名工作者依次初做、复核和修正，主代理验收
 - [蜂群协作（/swarm）](/docs/swarm/) — 在同一工作区组建多成员与有序消息板协作、互审与看板管理（含计费与无文件锁边界）
 - [受管 Git Worktree（/worktree）](/docs/worktree/) — 在独立受管工作树中开启多分支并行会话，内置编译缓存复用、CoW 依赖复原与零风险自动回收
 - [浏览器协作与侧栏](/docs/browser/) — 共享本机 Chromium 实例、跨帧操作、元素拾取与随时人工接管（Take over）

@@ -1,7 +1,3 @@
-// 受管工作树管理器弹窗（`/worktree` 与侧栏仓库角标打开）：
-// 支持 Current repo / All repos 切换，展示分支、关联会话、ahead/behind、已合并、脏状态、磁盘占用、
-// CoW 文件系统探测、轻提醒、单个清理/强删以及「一键清理全部已合并且干净工作树」。
-
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -162,7 +158,7 @@ export function WorktreesDialog() {
                 }}
               >
                 <Settings2Icon className="size-3.5" />
-                {t("sd.worktrees")}
+                {t("sb.settings")}
               </Button>
               <Button
                 size="xs"
@@ -195,7 +191,8 @@ export function WorktreesDialog() {
               {cowSupported !== null && (
                 <Badge variant={cowSupported ? "brand" : "secondary"} className="gap-1">
                   <SparklesIcon className="size-3" />
-                  {fsLabel || (cowSupported ? t("wt.cow_supported") : t("wt.cow_fallback"))}
+                  {cowSupported ? t("wt.cow_supported") : t("wt.cow_fallback")}
+                  {cowSupported && fsLabel ? ` (${fsLabel})` : ""}
                 </Badge>
               )}
             </span>
@@ -216,7 +213,6 @@ export function WorktreesDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        {/* 轻提醒条 */}
         {warnings &&
           (warnings.repo_count_exceeded || warnings.disk_exceeded || warnings.orphan_count > 0) && (
             <div className="shrink-0 space-y-1 border-b border-border-subtle bg-warn/10 px-5 py-2.5 text-xs text-warn">
@@ -243,7 +239,6 @@ export function WorktreesDialog() {
             </div>
           )}
 
-        {/* 脏/未合并工作树强制删除二次确认内嵌卡片 */}
         {confirmEntry && (
           <div className="shrink-0 space-y-2.5 border-b border-border-subtle bg-destructive/5 px-5 py-3 text-xs">
             <div className="flex items-start gap-2">
@@ -411,7 +406,6 @@ export function WorktreesDialog() {
                       </div>
                     </div>
 
-                    {/* 关联会话快捷跳转 */}
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {(entry.sessions ?? []).length === 0 ? (
                         <span className="text-2xs text-text-tertiary">{t("wt.no_sessions")}</span>

@@ -81,12 +81,21 @@ impl ProcessExit {
         permission: moc_protocol::SessionPermission,
         on_denied: crate::config::OnDenied,
         allow_full: bool,
+        read_only: bool,
     ) -> Option<crate::sandbox::Denial> {
         let denial = self.denial?;
         if self.killed || permission.is_unsandboxed() {
             return None;
         }
-        let hint = denial.hint(permission, on_denied, allow_full);
+        let hint = if read_only
+            && matches!(
+                denial,
+                crate::sandbox::Denial::Path | crate::sandbox::Denial::Unknown
+            ) {
+            "Possible access denial. Use TMPDIR or permitted caches. If another write is required, report the command, path and reason to the parent agent. Do not escalate."
+        } else {
+            denial.hint(permission, on_denied, allow_full)
+        };
         let _ = write!(output, "\n\n[sandbox · {}: {hint}]", permission.as_str());
         Some(denial)
     }
@@ -295,7 +304,7 @@ mod tests {
     fn denial_hints_respect_policy_and_do_not_echo_output() {
         use crate::config::OnDenied::{Ask, Deny};
         use moc_protocol::SessionPermission::{Full, Workspace};
-        let hints = |tail: &str, mode, denied, allow| {
+        let hints = |tail: &str, mode, denied, allow, read_only| {
             let exit = ProcessExit::pty(
                 portable_pty::ExitStatus::with_exit_code(1),
                 false,
@@ -303,19 +312,21 @@ mod tests {
                 false,
             );
             let mut text = String::new();
-            exit.append_sandbox(&mut text, mode, denied, allow);
+            exit.append_sandbox(&mut text, mode, denied, allow, read_only);
             text
         };
         let path = "open /sensitive-file: permission denied";
-        let text = hints(path, Workspace, Ask, false);
+        let text = hints(path, Workspace, Ask, true, true);
+        assert!(text.contains("parent agent") && !text.contains("additional_directory"));
+        let text = hints(path, Workspace, Ask, false, false);
         assert!(text.contains("additional_directory") && !text.contains("sensitive-file"));
-        assert!(!hints(path, Workspace, Deny, false).contains("additional_directory"));
-        assert!(hints(path, Full, Ask, true).is_empty());
+        assert!(!hints(path, Workspace, Deny, false, false).contains("additional_directory"));
+        assert!(hints(path, Full, Ask, true, false).is_empty());
         for tail in [
             "sandbox_apply: Operation not permitted",
             "network is unreachable",
         ] {
-            let text = hints(tail, Workspace, Ask, true);
+            let text = hints(tail, Workspace, Ask, true, false);
             assert!(
                 !text.is_empty()
                     && !text.contains("sandbox_permissions")

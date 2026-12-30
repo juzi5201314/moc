@@ -1,7 +1,6 @@
 //! 音视频只在请求准备阶段解析成线上内容，历史和上下文检查均不触发上传。
 use crate::{ChatRequest, Client, ContentPart, EndpointStyle, LlmConfig, LlmError, Protocol, Role};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::FutureExt;
 pub use moc_llm_types::{Media, mime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,8 +18,7 @@ use tokio::{
 #[cfg(test)]
 mod tests;
 mod upload;
-mod video;
-pub use video::VideoReadUsage;
+pub mod video;
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -84,7 +82,6 @@ fn io_error(error: std::io::Error) -> LlmError {
 #[derive(Default)]
 pub(crate) struct PreparedMedia {
     blocks: Vec<(Media, Value)>,
-    pub(crate) video_reads: Vec<VideoReadUsage>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,7 +111,10 @@ impl Blocks<'_> {
     }
 }
 
-// 同一客户端的并发重放共用文件引用或分析结果。缓存键仅保留摘要。
+// 限制原始媒体的峰值内存，不占用普通请求的图片预处理许可。
+static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+// 同一客户端的并发重放共用文件引用。缓存键仅保留摘要。
 type Entry = Arc<OnceCell<(Instant, String)>>;
 #[derive(Default)]
 pub(crate) struct UploadCache(Mutex<HashMap<[u8; 32], Entry>>);
@@ -171,29 +171,23 @@ impl UploadCache {
         &self,
         client: &Client,
         cfg: &LlmConfig,
-        req: &mut ChatRequest,
+        req: &ChatRequest,
     ) -> Result<PreparedMedia, LlmError> {
         let mut attachments = Vec::new();
-        for (index, message) in req.messages.iter().enumerate() {
-            if message.role != Role::User || !message.content.has_media() {
-                continue;
-            }
-            message.content.with_parts(|parts| {
-                let mut prompt = None;
-                for (part_index, part) in parts.iter().enumerate() {
-                    if let ContentPart::Media(media) = part {
-                        let read = (cfg.protocol == Protocol::OpenAiResponses && media.is_video())
-                            .then(|| prompt.get_or_insert_with(|| video::prompt(parts)).clone());
-                        attachments.push((index, part_index, media.as_ref().clone(), read));
+        for message in &req.messages {
+            if message.role == Role::User && message.content.has_media() {
+                message.content.with_parts(|parts| {
+                    for part in parts {
+                        if let ContentPart::Media(media) = part {
+                            attachments.push(media.as_ref().clone());
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         if attachments.is_empty() {
             return Ok(PreparedMedia::default());
         }
-        // 限制原始媒体的峰值内存，不占用普通请求的图片预处理许可。
-        static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let max = req
             .options
             .max_request_bytes
@@ -203,7 +197,7 @@ impl UploadCache {
         let headers = crate::codec::common_headers(cfg, req).into_vec();
         let mut remaining = max;
         let mut prepared = PreparedMedia::default();
-        for (index, part_index, media, read) in attachments {
+        for media in attachments {
             let mime = mime(Path::new(&media.path))
                 .ok_or_else(|| LlmError::Encode("无法识别音视频格式".into()))?;
             let video = media.is_video();
@@ -218,7 +212,7 @@ impl UploadCache {
                 )));
             }
             let encoded_size = media.size.div_ceil(3) * 4;
-            let permit = WORKERS.acquire().await.expect("媒体并发门不会关闭");
+            let _permit = WORKERS.acquire().await.expect("媒体并发门不会关闭");
             let block = match cfg.protocol {
                 Protocol::OpenAiChat
                     if matches!(mime, "audio/mpeg" | "audio/wav") && encoded_size <= remaining =>
@@ -252,15 +246,9 @@ impl UploadCache {
                         .await?;
                     if cfg.protocol == Protocol::GeminiGenerateContent {
                         json!({"fileData":{"mimeType":mime,"fileUri":id}})
-                    } else if let Some(prompt) = read {
-                        drop(permit);
-                        // 隔离非流式推理的异步状态，避免所有主请求都携带一份子请求状态机。
-                        let text = self
-                            .read_video(client, cfg, req, &id, &prompt, &mut prepared.video_reads)
-                            .boxed()
-                            .await?;
-                        req.messages[index].content[part_index] = ContentPart::Text(text);
-                        continue;
+                    } else if video {
+                        // 文件 ID 只用于网关取片，模型只见当前附件的稳定引用。
+                        video::marker(&media)
                     } else {
                         json!({"type":"input_audio","file_id":id})
                     }

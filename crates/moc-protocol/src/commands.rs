@@ -534,6 +534,7 @@ pub enum BuiltinCommandId {
     Agents,
     Approve,
     Ask,
+    Boost,
     Autonomy,
     Btw,
     Cancel,
@@ -580,6 +581,7 @@ impl BuiltinCommandId {
         Self::Agents,
         Self::Approve,
         Self::Ask,
+        Self::Boost,
         Self::Autonomy,
         Self::Btw,
         Self::Cancel,
@@ -626,6 +628,7 @@ impl BuiltinCommandId {
             Self::Agents => "agents",
             Self::Approve => "approve",
             Self::Ask => "ask",
+            Self::Boost => "boost",
             Self::Autonomy => "autonomy",
             Self::Btw => "btw",
             Self::Cancel => "cancel",
@@ -1356,6 +1359,35 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .needs_session(false),
             FrontendCommandOverride::new(FrontendTarget::Cli, 15, "cli.commands.ask.desc")
                 .usage("cli.commands.ask.usage"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Boost,
+        name: "boost",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: false,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+            SessionConflictTag::PlanActive,
+            SessionConflictTag::GoalActive,
+            SessionConflictTag::FusionPending,
+        ],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 90, "tui.commands.boost.desc")
+                .usage("tui.commands.boost.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 90, "web.commands.boost.desc")
+                .usage("web.commands.boost.usage"),
         ],
     },
     BuiltinCommandEntry {
@@ -2748,7 +2780,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 41);
+        assert_eq!(BuiltinCommandId::ALL.len(), 42);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2782,8 +2814,8 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 37),
-            (FrontendTarget::Web, 36),
+            (FrontendTarget::Tui, 38),
+            (FrontendTarget::Web, 37),
             (FrontendTarget::Cli, 28),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS

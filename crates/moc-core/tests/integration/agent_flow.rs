@@ -130,6 +130,7 @@ fn text_response(text: &str) -> ResponseTemplate {
 }
 
 mod behavior;
+mod boost;
 mod configuration;
 mod delivery;
 mod fusion;

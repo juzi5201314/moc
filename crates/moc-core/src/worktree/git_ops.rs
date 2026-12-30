@@ -415,7 +415,7 @@ async fn carry_dirty_changes(repo_root: &Path, wt_path: &Path) -> Result<(), Cor
     Ok(())
 }
 
-/// 不以递归删目录兜底。Git 拒绝（锁、子模块、新改动等）就保留登记等待重试。
+/// Git 因锁、子模块或新改动拒绝移除时，保留目录和登记以便重试。
 pub(super) async fn remove(
     row: &Registration,
     state: &super::inspect::Snapshot,

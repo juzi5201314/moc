@@ -217,6 +217,8 @@ it("加载失败或未连接时保留完整分类导航", () => {
   const nav = within(view.getByRole("navigation"));
   fireEvent.click(nav.getByRole("button", { name: "Providers" }));
   expect(view.getByText(/offline/)).toBeTruthy();
+  fireEvent.click(nav.getByRole("button", { name: "Worktrees" }));
+  expect(view.getByRole("heading", { name: "Worktrees" })).toBeTruthy();
   fireEvent.click(nav.getByRole("button", { name: "General" }));
   expect(view.getByRole("button", { name: "Dark" })).toBeTruthy();
 });
