@@ -70,6 +70,7 @@ type DirectAction =
 type Pairing = { id: string; link: string; expires: number | null };
 type Credentials = { id: string; token: string; link: string | null };
 type Reply = { started: number | null; pairing: Pairing | null; direct: Credentials | null };
+type Panel = { entry: "Direct" | "Cloudflare"; view: "scan" | "settings" };
 
 function post(request: Action | DirectAction) {
   return fetch(authedUrl("/remote"), {
@@ -83,6 +84,8 @@ function post(request: Action | DirectAction) {
 
 type RemoteStore = {
   open: boolean;
+  panel: Panel | null;
+  togglePanel: (entry: Panel["entry"], view: Panel["view"]) => void;
   connected: boolean;
   status: RemoteStatus | null;
   pending: Action["action"] | null;
@@ -100,6 +103,11 @@ type RemoteStore = {
 
 export const useRemote = create<RemoteStore>()((set, get) => ({
   open: false,
+  panel: null,
+  togglePanel(entry, view) {
+    const { panel } = get();
+    set({ panel: panel?.entry === entry && panel.view === view ? null : { entry, view } });
+  },
   connected: false,
   status: null,
   pending: null,
@@ -146,7 +154,7 @@ export const useRemote = create<RemoteStore>()((set, get) => ({
   },
   setOpen(open) {
     if (isRemote) return;
-    set({ open, failure: null, directFailure: null });
+    set({ open, panel: null, failure: null, directFailure: null });
     if (open) syncDirect();
     else set({ credentials: null, directEpoch: get().directEpoch + 1 });
     if (!open && get().status?.standard) set({ pairing: null });
@@ -222,9 +230,24 @@ export function connectRemote() {
   return subscribeStatus<RemoteStatus>(
     "/remote/ws",
     (status) => {
-      const { connected, pairing, credentials, open, act } = useRemote.getState();
+      const {
+        connected,
+        pairing,
+        credentials,
+        open,
+        act,
+        panel,
+        status: previous,
+      } = useRemote.getState();
+      // 入口重启或地址变化后，不能沿用上一次展开的登录码。
+      const sameEntry =
+        panel?.entry === "Direct"
+          ? status.direct.enabled &&
+            (panel.view === "settings" || previous?.direct.ticket === status.direct.ticket)
+          : previous?.id === status.id;
       useRemote.setState({
         status,
+        panel: sameEntry ? panel : null,
         connected: true,
         pairing: status.ticket === pairing?.id ? pairing : null,
         credentials: status.direct.ticket === credentials?.id ? credentials : null,
@@ -236,6 +259,7 @@ export function connectRemote() {
     () =>
       useRemote.setState((state) => ({
         connected: false,
+        panel: null,
         credentials: null,
         directFailure: null,
         directEpoch: state.directEpoch + 1,

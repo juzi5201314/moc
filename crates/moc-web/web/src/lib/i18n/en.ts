@@ -1527,11 +1527,16 @@ export const en: Record<MsgKey, string> = {
   "remote.title": "Remote",
   "remote.mode": "Tunnel mode",
   "remote.warning":
-    "Approved devices can edit files, control sessions, and use this computer’s terminal. Keep login links and tokens private.",
-  "direct.intro":
-    "Use your LAN or existing private network without Cloudflare. Direct resumes when you start moc web in this directory.",
+    "Approved devices can read and edit files, control sessions, and use this computer’s terminal.",
+  "remote.approval_hint": "Open the address on your phone, then check the six-digit code here.",
+  "remote.settings": "{name} settings",
+  "remote.copy_address": "Copy address",
+  "remote.scan": "Show QR code",
+  "remote.hide_qr": "Hide QR code",
+  "direct.enabled": "On",
+  "direct.intro": "Connect over your LAN or private network without Cloudflare.",
   "direct.first":
-    "Open this computer’s network address and the port below on your phone, then approve the request here. Or set the address first to get a QR code.",
+    "Open this computer’s network address on port {port} on your phone, or set the address in Direct settings to get a QR code.",
   "direct.login": "Match the code on your computer and approve sign-in, or enter the Direct Token.",
   "approval.waiting": "Waiting for approval…",
   "approval.denied": "Your computer declined this request.",
@@ -1557,13 +1562,15 @@ export const en: Record<MsgKey, string> = {
   "direct.check_port":
     "The local port changed. Check the new address and forwarding target before copying or scanning.",
   "direct.confirm": "Confirm address",
-  "direct.link_help":
-    "Scan or open the private link to sign in. Revoking a device rotates the token and link without signing out other devices.",
+  "direct.revoke_help":
+    "This device will be signed out. The Direct Token and private link will change. Other devices will stay signed in.",
   "direct.copy_token": "Copy Direct Token",
   "direct.settings": "Address and network settings",
   "direct.lan": "Listen on all IPv4 interfaces after restart (LAN)",
   "direct.http": "HTTP is not encrypted. Use a trusted LAN or encrypted private network.",
-  "direct.reset": "Reset Direct Token and sign out all Direct devices",
+  "direct.reset": "Reset Direct Token",
+  "direct.reset_help":
+    "The old token and private link will stop working. All Direct devices will be signed out.",
   "direct.listening": "Listening on",
   "direct.restart_local": "Loopback only after restart",
   "direct.restart_lan": "LAN after restart",
@@ -1580,16 +1587,26 @@ export const en: Record<MsgKey, string> = {
   "remote.detect": "Check again",
   "remote.dashboard": "Open Cloudflare Tunnels",
   "remote.route":
-    "Route the hostname’s root path to the service URL below. Preserve the original Host. Once connected, copy your private login link.",
+    "Route the hostname’s root path to the service URL below. Preserve the original Host.",
   "remote.copy_origin": "Copy service URL",
   "remote.domain": "Hostname",
   "remote.keep_token": "Leave blank to reuse the configured token",
   "remote.auto_start": "Save the Tunnel Token and connect when moc web starts in this directory",
+  "remote.auto_on": "Auto-connect on",
+  "remote.auto_off": "Auto-connect off",
   "remote.forget": "Forget configuration and devices",
+  "remote.forget_help":
+    "This removes the saved Standard configuration, private link, and device authorizations. You’ll need to set up the tunnel again.",
   "remote.quick":
-    "No Cloudflare account needed. Devices must pair with the temporary hostname again each time you start a new tunnel.",
+    "No Cloudflare account needed. Each new tunnel gets a temporary hostname and requires devices to pair again.",
   "remote.start": "Start",
   "remote.stop": "Stop",
+  "remote.stop_title": "Stop the {mode} tunnel?",
+  "remote.stop_quick":
+    "The temporary address and pairing link will expire. All Quick devices will be signed out.",
+  "remote.stop_standard":
+    "The tunnel will disconnect and auto-connect will turn off. The private link and device authorizations will be kept.",
+  "remote.active": "Running",
   "remote.running": "Remote is on",
   "remote.starting": "Connecting and checking the origin…",
   "remote.stopping": "Disconnecting…",
@@ -1597,19 +1614,29 @@ export const en: Record<MsgKey, string> = {
   "remote.connecting": "Connecting to the local service…",
   "remote.qr": "One-time pairing QR code",
   "remote.pair_help":
-    "Open the address above and approve sign-in on your computer. Or scan the QR code or use the pairing link once within 5 minutes.",
-  "remote.new_device":
-    "Open the address above and approve sign-in on your computer, or generate a new pairing link.",
+    "Scan or open the pairing link to sign in directly. It works once within 5 minutes of creation.",
+  "remote.new_device": "Generate a one-time pairing link and QR code.",
+  "remote.replace_pair": "The current pairing link and QR code will stop working immediately.",
   "remote.private_qr": "Private login QR code",
-  "remote.copy_login": "Copy login link",
+  "remote.copy_login": "Copy private link",
   "remote.private_help":
-    "Open the address above and approve sign-in on your computer, or scan to sign in directly. Revoking a device changes the private link but keeps other devices signed in.",
-  "remote.reset_link": "Reset link and sign out all devices",
+    "The QR code and private link sign you in without approval. Keep them private.",
+  "remote.reset_link": "Reset private link",
+  "remote.reset_help":
+    "The old private link will stop working and all Standard devices will be signed out.",
   "remote.copy_pair": "Copy pairing link",
   "remote.generate": "New link",
   "remote.devices": "Paired devices",
-  "remote.revoke_all": "Revoke all",
+  "remote.no_devices": "No paired devices yet.",
+  "remote.revoke_all": "Revoke all tunnel devices",
+  "remote.revoke_all_help":
+    "All Quick and Standard devices will be signed out. Existing pairing and private links will stop working. Direct is unaffected.",
   "remote.revoke": "Revoke",
+  "remote.revoke_title": "Revoke {mode} access for {name}?",
+  "remote.revoke_standard":
+    "This device will be signed out. The Standard private link will change. Other devices will stay signed in.",
+  "remote.revoke_quick":
+    "This device will be signed out of the Quick tunnel. Other devices will stay signed in.",
   "remote.trusted": "Trusted",
   "remote.temporary": "This tunnel only",
   "remote.error.invalid": "Check your configuration and token length.",

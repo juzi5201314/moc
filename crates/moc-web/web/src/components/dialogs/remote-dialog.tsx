@@ -1,4 +1,3 @@
-import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { SegmentedControl } from "@/components/settings/settings-controls";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -16,7 +15,8 @@ import { Separator } from "@/components/ui/separator";
 import { useT } from "@/lib/i18n";
 import { type RemoteStatus, useRemote } from "@/store/remote";
 import { DirectPanel } from "./direct-panel";
-import { ApprovalRequests, Copy, Devices } from "./remote-controls";
+import { ApprovalRequests, ConfirmAction, Copy, Devices } from "./remote-controls";
+import { LoginCode, RemoteEntry } from "./remote-entry";
 
 function Address({ value, label }: { value: string; label?: string }) {
   return (
@@ -144,7 +144,6 @@ function Setup({ status }: { status: RemoteStatus }) {
         <p className="text-muted-foreground">{t("remote.quick")}</p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {standard && profile && <Forget />}
         <Button type="submit" disabled={!!pending}>
           {t("remote.start")}
         </Button>
@@ -153,128 +152,134 @@ function Setup({ status }: { status: RemoteStatus }) {
   );
 }
 
-function Forget() {
-  const t = useT();
-  const { pending, act } = useRemote();
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      disabled={!!pending}
-      onClick={() => act({ action: "forget" })}
-    >
-      {t("remote.forget")}
-    </Button>
-  );
-}
-
-function Running({ status, id }: { status: RemoteStatus; id: number }) {
+function TunnelLogin({ status, id }: { status: RemoteStatus; id: number }) {
   const t = useT();
   const { pending, pairing, act } = useRemote();
   const current = pairing && pairing.id === status.ticket ? pairing : null;
-  const ready = status.phase === "running";
+  const generate = () => act({ action: "pair", id });
+  if (status.standard) {
+    return current ? (
+      <LoginCode mode="Standard" link={current.link} />
+    ) : (
+      <Button size="sm" disabled={!!pending} onClick={generate}>
+        {t(pending ? "common.loading" : "remote.retry")}
+      </Button>
+    );
+  }
   return (
-    <div className="flex min-w-0 flex-col gap-3 text-ui">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span role="status">
-          {status.standard ? "Standard" : "Quick"} · {t(`remote.${status.phase}`)}
-        </span>
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={!!pending || status.phase === "stopping"}
-          onClick={() => act({ action: "stop", id })}
-        >
-          {t("remote.stop")}
+    <LoginCode mode="Quick" link={current?.link ?? null}>
+      {status.ticket ? (
+        <ConfirmAction
+          label={t("remote.generate")}
+          description={t("remote.replace_pair")}
+          variant="ghost"
+          disabled={!!pending}
+          onConfirm={generate}
+        />
+      ) : (
+        <Button size="sm" disabled={!!pending} onClick={generate}>
+          {t("remote.generate")}
         </Button>
-      </div>
-      {ready && status.url && (
-        <>
-          <ApprovalRequests requests={status.pending} />
-          {status.standard ? (
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <code className="min-w-0 select-all text-mono break-all">{status.url}</code>
-              {current && <Copy value={current.link} label={t("remote.copy_login")} />}
-            </div>
-          ) : (
-            <Address value={status.url} />
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-4">
-            {current && (
-              <QRCodeSVG
-                value={current.link}
-                size={164}
-                marginSize={4}
-                title={t(status.standard ? "remote.private_qr" : "remote.qr")}
-                className="mx-auto h-auto max-w-full rounded-lg"
-              />
-            )}
-            <div className="flex min-w-0 flex-1 basis-52 flex-col gap-3">
-              {status.standard ? (
-                <>
-                  <p className="text-muted-foreground">{t("remote.private_help")}</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!current && !pending && (
-                      <Button size="sm" onClick={() => act({ action: "pair", id })}>
-                        {t("remote.retry")}
-                      </Button>
-                    )}
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      disabled={!!pending}
-                      onClick={() => act({ action: "revoke", device: null })}
-                    >
-                      {t("remote.reset_link")}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p className="text-muted-foreground">
-                    {t(current ? "remote.pair_help" : "remote.new_device")}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {current && <Copy value={current.link} label={t("remote.copy_pair")} />}
-                    <Button
-                      variant={current ? "ghost" : "secondary"}
-                      size="sm"
-                      disabled={!!pending}
-                      onClick={() => act({ action: "pair", id })}
-                    >
-                      {t("remote.generate")}
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </>
       )}
-    </div>
+    </LoginCode>
   );
 }
 
-function Tunnel({ status }: { status: RemoteStatus }) {
-  if (status.id !== null) return <Running status={status} id={status.id} />;
-  if (!status.installed)
+function TunnelSettings({ status }: { status: RemoteStatus }) {
+  const t = useT();
+  const { pending, act } = useRemote();
+  return (
+    <>
+      {status.standard && status.profile && (
+        <p className="text-muted-foreground">
+          Standard · {t(status.profile.auto_start ? "remote.auto_on" : "remote.auto_off")}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {(status.standard || status.devices.length > 0) && (
+          <ConfirmAction
+            label={t(status.standard ? "remote.reset_link" : "remote.revoke_all")}
+            description={t(status.standard ? "remote.reset_help" : "remote.revoke_all_help")}
+            disabled={!!pending}
+            onConfirm={() => act({ action: "revoke", device: null })}
+          />
+        )}
+        {status.id === null && status.profile && (
+          <ConfirmAction
+            label={t("remote.forget")}
+            description={t("remote.forget_help")}
+            disabled={!!pending}
+            onConfirm={() => act({ action: "forget" })}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
+function TunnelSetup({ status }: { status: RemoteStatus }) {
+  const t = useT();
+  if (status.installed === null) {
     return (
-      <>
-        <Install platform={status.platform} />
-        {status.profile && <Forget />}
-      </>
+      <p role="status" className="text-muted-foreground">
+        {t("remote.connecting")}
+      </p>
     );
+  }
+  if (!status.installed) return <Install platform={status.platform} />;
   return <Setup key={JSON.stringify(status.profile)} status={status} />;
+}
+
+function Tunnel({ status }: { status: RemoteStatus }) {
+  const t = useT();
+  const { pending, act, failure } = useRemote();
+  const { id, standard, phase } = status;
+  const mode = standard ? "Standard" : "Quick";
+  const error = failure ?? status.error;
+  const ready = phase === "running" && id !== null;
+  const hasSettings = standard || status.devices.length > 0 || (id === null && !!status.profile);
+  const state = phase === "running" ? t("remote.active") : t(`remote.${phase}`);
+  return (
+    <RemoteEntry
+      name="Cloudflare"
+      state={id === null ? state : `${mode} · ${state}`}
+      action={
+        id !== null && (
+          <ConfirmAction
+            key={id}
+            label={t("remote.stop")}
+            title={t("remote.stop_title", { mode })}
+            description={t(standard ? "remote.stop_standard" : "remote.stop_quick")}
+            disabled={!!pending || phase === "stopping"}
+            onConfirm={() => act({ action: "stop", id })}
+          />
+        )
+      }
+      settings={hasSettings && <TunnelSettings key={id} status={status} />}
+      address={ready ? status.url : null}
+      login={ready && <TunnelLogin status={status} id={id} />}
+    >
+      {id === null && <TunnelSetup status={status} />}
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{t(`remote.error.${error}`)}</AlertDescription>
+        </Alert>
+      )}
+    </RemoteEntry>
+  );
 }
 
 export default function RemoteDialog() {
   const t = useT();
-  const { status, open, connected, setOpen, failure } = useRemote();
-  const error = failure ?? status?.error;
+  const { status, open, connected, setOpen } = useRemote();
+  const hasAddress =
+    status &&
+    ((status.direct.enabled && status.direct.confirmed && status.direct.address) ||
+      (status.phase === "running" && status.url));
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
-        <DialogHeader className="min-w-0 pr-6">
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto max-sm:p-4">
+        <DialogHeader className="min-w-0 gap-1 pr-6 text-left">
           <DialogTitle>{t("remote.title")}</DialogTitle>
           <DialogDescription>{t("remote.warning")}</DialogDescription>
         </DialogHeader>
@@ -284,22 +289,15 @@ export default function RemoteDialog() {
           </p>
         ) : (
           <>
+            <ApprovalRequests status={status} />
+            {hasAddress && !status.direct.pending.length && !status.pending.length && (
+              <p className="text-ui">{t("remote.approval_hint")}</p>
+            )}
             <DirectPanel status={status.direct} port={new URL(status.origin_url).port || "80"} />
             <Separator />
-            <h2 className="text-ui font-medium">Cloudflare</h2>
-            {status.installed === null ? (
-              <p role="status" className="text-ui text-muted-foreground">
-                {t("remote.connecting")}
-              </p>
-            ) : (
-              <Tunnel status={status} />
-            )}
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{t(`remote.error.${error}`)}</AlertDescription>
-              </Alert>
-            )}
-            <Devices devices={status.devices} reset={!status.standard} />
+            <Tunnel status={status} />
+            <Separator />
+            <Devices status={status} />
           </>
         )}
       </DialogContent>
