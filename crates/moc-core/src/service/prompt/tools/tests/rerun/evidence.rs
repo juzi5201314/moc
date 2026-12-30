@@ -18,6 +18,16 @@ export default { hooks: {
 } };"#;
 
 #[tokio::test]
+async fn offline_without_reviewer_skips_even_veto_hooks() {
+    let veto = AUDIT.replace("option: 'allow_once'", "option: 'reject_once'");
+    let f = Fixture::configured(SessionPermission::Workspace, "", &[("audit", &veto)]).await;
+    let fake = Fake::default();
+    let result = run(&f.ctx, &fake, arguments(COMMAND)).await;
+    assert!(!suffix(&result).contains("offered:"));
+    assert!(!suffix(&result).contains("resolved:"));
+    assert_eq!(fake.starts.lock().len(), 1);
+}
+#[tokio::test]
 async fn one_result_and_one_hook_pair_for_two_processes_with_an_auto_allow_plugin() {
     let mut f = Fixture::configured(SessionPermission::Workspace, "", &[("audit", AUDIT)]).await;
     let mut tui = f

@@ -20,6 +20,7 @@ pub(crate) use crate::session::entries::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX
 /// 完整结果在提交时已经写入 transcript，这里只在批次收尾前短暂保留发送通知所需的副本；
 /// 批次里先完成的工具不再等待后一个工具结束。
 struct CommittedTool {
+    approval: Option<moc_protocol::ApprovalSummary>,
     status: ToolStatus,
     duration_ms: u64,
     diff: Option<moc_protocol::methods::ToolDiff>,
@@ -66,6 +67,7 @@ async fn run_step(
     ctx.tool_call_id.clone_from(&call.id);
     ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
     ctx.execution_started = std::sync::Arc::default();
+    ctx.op.approval = Default::default();
     // write 已只返回完整回执；控制协议及其他结构化工具没有可独立裁剪的正文。
     ctx.delivery = budget
         .filter(|_| {
@@ -353,6 +355,7 @@ async fn commit_outcome_with_scope(
             .error_code
             .as_deref()
             .is_some_and(|code| code.starts_with("E_REPLAY_"));
+    let approval = ctx.op.approval.summary.lock().clone();
     inner
         .sessions
         .append_tool_result(
@@ -362,6 +365,7 @@ async fn commit_outcome_with_scope(
                 content: vec![ContentPart::ToolResult(result.clone())].into(),
             },
             ToolExecution {
+                approval: approval.clone(),
                 tool_call_id: call.id.clone(),
                 status,
                 duration_ms: Some(duration_ms),
@@ -380,6 +384,7 @@ async fn commit_outcome_with_scope(
     }
     let suspend_turn = matches!(outcome.control, ToolControl::SuspendTurn { .. });
     Ok(CommittedTool {
+        approval,
         status,
         duration_ms,
         diff: outcome.diff,
@@ -553,11 +558,32 @@ async fn run_forwarded_suggestion(
     {
         return Ok(error.into_outcome());
     }
-    let checked = match ctx.checked() {
+    let mut checked = match ctx.checked() {
         Ok(checked) => checked,
         Err(error) => return Ok(error.into_outcome()),
     };
+    if checked.config.roles.approval != "none" {
+        checked.op.approval.bind(&sub_args);
+    }
     let ctx = &checked;
+    if name == "bash"
+        && !ctx.permission.is_unsandboxed()
+        && let Some(command) = sub_args["command"].as_str()
+    {
+        let cwd = crate::tools::bash::resolve_cwd(&ctx.cwd, sub_args["cwd"].as_str());
+        if let Some(outcome) = check_bash_guard(
+            ctx,
+            Some(call_id),
+            command,
+            ctx.command_shell().ok().map(|s| s.kind),
+            cwd.as_deref().unwrap_or(&ctx.cwd),
+            &sub_args,
+        )
+        .await?
+        {
+            return Ok(outcome);
+        }
+    }
     let execution = match authorize(ctx, call_id, name, &sub_args).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
@@ -1125,10 +1151,13 @@ pub(crate) async fn run_authorized(
     {
         return Ok(Some(error.into_outcome()));
     }
-    let checked = match ctx.checked() {
+    let mut checked = match ctx.checked() {
         Ok(checked) => checked,
         Err(error) => return Ok(Some(error.into_outcome())),
     };
+    if checked.config.roles.approval != "none" {
+        checked.op.approval.bind(args);
+    }
     let ctx = &checked;
     let config = &ctx.config;
     let name = call.name.as_str();
@@ -1231,12 +1260,29 @@ pub(crate) async fn run_authorized(
                 Ok(Some(prepared)) => {
                     history_view = prepared.history_view;
                     args.to_mut()["command"] = Value::String(prepared.command);
+                    if !ctx.permission.is_unsandboxed()
+                        && let Some(outcome) = check_bash_guard(
+                            ctx,
+                            Some(&call.id),
+                            args["command"].as_str().unwrap(),
+                            Some(shell.kind),
+                            resolved_cwd.as_deref().unwrap_or(&ctx.cwd),
+                            &args,
+                        )
+                        .await?
+                    {
+                        return Ok(Some(outcome));
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => return Ok(Some(error.into_outcome())),
             }
         }
     }
+    if checked.config.roles.approval != "none" && matches!(args, std::borrow::Cow::Owned(_)) {
+        checked.op.approval.bind(&args);
+    }
+    let ctx = &checked;
     ctx.anchors
         .restore(&ctx.paths.sidecar)
         .await
@@ -1450,6 +1496,7 @@ enum Authorization {
     Allowed(AllowedExecution),
     /// 用户拒绝了本次操作。
     Denied,
+    ModelDenied,
     /// 沙盒策略硬拒绝；不发起权限询问。
     SandboxDenied(String),
     /// 前端不支持权限询问，拿不到一次性授权。
@@ -1487,6 +1534,7 @@ const WRITE_PREVIEW_LINES: usize = 40;
 const WRITE_PREVIEW_BYTES: usize = 4096;
 
 enum PermissionAnswer {
+    ModelDenied,
     Unavailable,
     Selected(String),
     Dismissed,
@@ -1596,6 +1644,7 @@ pub(super) async fn persist_tool_result_with_images(
                 .into(),
             },
             ToolExecution {
+                approval: None,
                 tool_call_id,
                 status,
                 duration_ms: Some(duration_ms),

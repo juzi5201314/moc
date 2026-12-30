@@ -334,11 +334,26 @@ impl TranscriptEntry {
     }
 }
 
+/// 一次执行权限裁决的摘要，不含请求、证据及模型自由文本。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalSummary {
+    pub model: String,
+    pub verdict: String,
+    pub fallback: Option<String>,
+    pub source: String,
+    pub duration_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
 /// 一次工具执行的终态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolExecution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalSummary>,
     /// 对应的 [`crate::ToolCall::id`]。
     pub tool_call_id: String,
     /// 终态。

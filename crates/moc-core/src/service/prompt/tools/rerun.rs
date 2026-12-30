@@ -90,9 +90,11 @@ pub(super) async fn finish(
                 ),
             );
         }
-        RerunAnswer::Declined | RerunAnswer::Vetoed => {
+        RerunAnswer::Declined | RerunAnswer::Vetoed | RerunAnswer::ModelDenied => {
             let who = if matches!(answer, RerunAnswer::Vetoed) {
                 "Plugin veto"
+            } else if matches!(answer, RerunAnswer::ModelDenied) {
+                "Approval model denied"
             } else {
                 "User declined"
             };

@@ -49,6 +49,7 @@ async fn finish_committed_tool(
         observations.push(observation);
     }
     let CommittedTool {
+        approval,
         status,
         duration_ms,
         diff,
@@ -72,6 +73,7 @@ async fn finish_committed_tool(
         tool_ctx.state.lock().await.count_tool_call_for_todo();
     }
     tool_ctx.op.emit(SessionUpdate::ToolFinished {
+        approval,
         prompt_id: prompt_id.to_owned(),
         tool_call_id: call.id.clone(),
         name: call.name.clone(),

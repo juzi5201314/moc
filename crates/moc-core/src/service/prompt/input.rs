@@ -180,6 +180,8 @@ pub(super) async fn prepare(
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
+    let original = crate::service::approval::direct_text(&params.input);
+    let executing = plan_execution.is_some();
     let swarm_wake = match run {
         PromptRun::SwarmWake(meta) => meta.clone(),
         _ => None,
@@ -566,6 +568,7 @@ pub(super) async fn prepare(
             | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
+    let direct = !matches!(user_input, UserInput::Generated) && op.managed_input.is_none();
     if params.enter_goal && user_message.is_none() {
         return Err(crate::service::invalid_params(format!(
             "GOAL_INVALID_OBJECTIVE: {}",
@@ -759,6 +762,14 @@ pub(super) async fn prepare(
                     }
                 }
             }
+        }
+        if !state_snapshot.session.is_subagent() && !executing && direct {
+            let runtime = inner.runtime(&params.session_id).await;
+            runtime.approval.lock().start(
+                original,
+                user_entry_id.clone(),
+                op.capabilities.review_origin,
+            );
         }
         if *run == PromptRun::Swarm {
             crate::swarm::start(inner, op, user_message.text(), project_config)

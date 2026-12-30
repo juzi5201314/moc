@@ -721,6 +721,8 @@ function ChatModelSelectorRow({
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
+  const approval = field.path[1] === "roles" && field.path[2] === "approval";
+  if (approval && scope === "project") return null;
   const inheritOnly =
     field.path[1] === "roles" &&
     ["plan_reviewer", "boost_worker", "boost_improver"].includes(field.path[2]);
@@ -754,6 +756,7 @@ function ChatModelSelectorRow({
   else if ((explorer || browserRole || inheritOnly) && fallbackText === "inherit")
     fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
+  else if (approval && fallbackText === "none") fallbackLabel = t("common.off");
   else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
   else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
   else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
@@ -817,6 +820,8 @@ function ChatModelSelectorRow({
     displayLabel = fallbackLabel;
   } else if (swarmSelection) {
     displayLabel = swarmSelection.label;
+  } else if (approval && selector === "none") {
+    displayLabel = t("common.off");
   } else if ((explorer || browserRole) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {

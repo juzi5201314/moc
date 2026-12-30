@@ -192,6 +192,7 @@ impl CoreInner {
 
 /// 一次授权和启动共享的只读凭据；不能从模式名或缓存命中推导。
 pub(crate) struct LaunchPolicy {
+    pub reviews: parking_lot::Mutex<Vec<super::approval::Binding>>,
     core: Arc<CoreInner>,
     pub config: Arc<ResolvedConfig>,
     generation: u64,
@@ -242,6 +243,7 @@ impl LaunchPolicy {
             current.sandbox = view.sandbox;
         }
         let check = Arc::new(Self {
+            reviews: Default::default(),
             core: ctx.core.clone(),
             config,
             generation,
@@ -271,11 +273,20 @@ impl LaunchPolicy {
         {
             return Err(changed());
         }
+        *updated.reviews.lock() = self.reviews.lock().clone();
         Ok(updated)
     }
 
     pub(crate) fn validate(&self, target: Mode) -> Result<(), CoreError> {
         let view = self.core.view(&self.config.cwd)?;
+        if !self
+            .reviews
+            .lock()
+            .iter()
+            .all(super::approval::Binding::valid)
+        {
+            return Err(changed());
+        }
         if self.generation != view.generation || self.config.policy != view.snapshot {
             return Err(changed());
         }

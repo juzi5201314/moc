@@ -35,6 +35,7 @@ pub(crate) struct SuspendExecutionMeta {
 
 /// 已加载会话的运行时状态，只在内存里，不写入 JSONL。
 pub(crate) struct SessionRuntime {
+    pub approval: parking_lot::Mutex<approval::Task>,
     /// 仅蜂群根会话按需创建；所有成员共用这一把串行提交锁。
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
     pub turbo: crate::turbo::Runtime,
@@ -80,6 +81,7 @@ pub(crate) struct SessionRuntime {
     pub pending_suspend: parking_lot::Mutex<Option<SuspendExecutionMeta>>,
 }
 
+pub(crate) mod approval;
 pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;

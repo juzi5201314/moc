@@ -218,6 +218,7 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
         }
         // 恢复条目的终态（含 denied / cancelled）
         if let Some(ToolExecution {
+            approval: _,
             tool_call_id,
             status,
             duration_ms,
@@ -515,6 +516,7 @@ mod tests {
                     })],
                 },
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: "call_1".into(),
                     status: ToolStatus::Completed,
                     duration_ms: Some(12),

@@ -16,6 +16,7 @@ exit_first = { zh = "请先用 /swarm off 退出蜂群，再切换工作模式",
 [core.config]
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
 network_global_only = { zh = "[network] 只能写入全局配置或 --config 指定的文件", en = "[network] is only allowed in global settings or an explicit --config file" }
+approval_global_only = { zh = "审批模型只能在全局设置中配置", en = "The approval model is global only" }
 invalid_network = { zh = "network.{key} 应为 system、direct 或不含凭据的 HTTP(S)、SOCKS5、SOCKS5H 代理 URL；组件还可选 inherit", en = "network.{key} expects system, direct, or an HTTP(S), SOCKS5 or SOCKS5H proxy URL without credentials. Components also accept inherit." }
 invalid_no_proxy = { zh = "network.no_proxy 每项应为一个域名、IP 或 CIDR 网段", en = "Each network.no_proxy entry must be a single domain, IP address or CIDR range" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
@@ -274,6 +275,9 @@ desc = { zh = "每轮先执行任务。默认继承主模型；切换供应商�
 label = { zh = "Boost 改进者", en = "Boost improver" }
 desc = { zh = "复核并修正初稿。默认继承主模型；所选供应商会收到任务、附件和交接报告。", en = "Checks and corrects the first attempt. Inherits the lead by default. The provider receives the task, attachments and report." }
 
+[core.config.fields.models_roles_approval]
+label = { zh = "权限审批", en = "Permission review" }
+desc = { zh = "仅限全局。向所选供应商发送操作、用户需求和受限上下文，可能产生费用。无人值守时由模型裁决；无结论则按原规则处理，可能弹窗。", en = "Global only. Sends actions, user requests and limited context to this provider. Charges may apply. Unattended decisions are automatic; inconclusive reviews may still prompt." }
 [core.config.fields.boost_max_rounds]
 label = { zh = "Boost 轮数上限", en = "Boost round limit" }
 desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
@@ -888,11 +892,11 @@ desc = { zh = "将只读文件 bash 命令自动转发到内置工具，并引�
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }
-desc = { zh = "沙盒内提醒直接清空工作区；Full 下检查语法陷阱和删除目标。", en = "Warn on direct workspace wipes in the sandbox. In Full, check syntax traps and deletion targets." }
+desc = { zh = "Full 会话检查语法陷阱和删除目标。沙盒始终禁止删除或清空系统根、家目录。", en = "Check syntax traps and deletion targets in Full sessions. The sandbox always blocks deleting or clearing system and home roots." }
 
 [core.config.keys.deny_patterns]
 label = { zh = "Deny Patterns", en = "Deny Patterns" }
-desc = { zh = "自定义正则替换默认规则，沙盒内命中也需确认。", en = "Custom patterns replace the defaults and require confirmation even in the sandbox." }
+desc = { zh = "Full 会话使用自定义正则替换默认确认规则。", en = "Replace confirmation patterns for Full sessions." }
 
 [core.config.keys.head_bytes]
 label = { zh = "Head Bytes", en = "Head Bytes" }

@@ -181,6 +181,7 @@ opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
 role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
 role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
+role_approval_none = { zh = "不使用审批模型", en = "No approval model" }
 role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
 role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }

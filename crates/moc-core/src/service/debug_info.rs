@@ -270,6 +270,7 @@ mod tests {
             transcript.push(entry(
                 Message::tool_result(*id, "", true),
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: (*id).into(),
                     status,
                     duration_ms: None,

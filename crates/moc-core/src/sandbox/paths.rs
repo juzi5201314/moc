@@ -75,10 +75,6 @@ pub(crate) struct ShellGrant {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Source {
-    Workspace,
-    Explicit,
-    Remembered,
-    Shell,
     Temporary,
     Cache,
     Toolchain,
@@ -93,7 +89,6 @@ pub(crate) enum Source {
 pub(crate) struct Root<'a> {
     pub path: &'a Path,
     pub access: Access,
-    pub source: Source,
 }
 
 impl SandboxPolicy {
@@ -123,18 +118,13 @@ impl SandboxPolicy {
         let mut roots = vec![Root {
             path: &self.workspace,
             access: Write,
-            source: Source::Workspace,
         }];
         for (paths, access) in [
             (&self.extra_read, Read),
             (&self.extra_write, Write),
             (&self.worktree_write, Write),
         ] {
-            roots.extend(paths.iter().map(|path| Root {
-                path,
-                access,
-                source: Source::Explicit,
-            }));
+            roots.extend(paths.iter().map(|path| Root { path, access }));
         }
         roots.extend(
             self.allowed_dirs
@@ -143,7 +133,6 @@ impl SandboxPolicy {
                 .map(|path| Root {
                     path,
                     access: Write,
-                    source: Source::Remembered,
                 }),
         );
         roots.extend(
@@ -153,7 +142,6 @@ impl SandboxPolicy {
                 .map(|item| Root {
                     path: &item.resolved,
                     access: Read,
-                    source: Source::Remembered,
                 }),
         );
         if shell {
@@ -164,7 +152,6 @@ impl SandboxPolicy {
                     .map(|g| Root {
                         path: &g.directory.resolved,
                         access: g.access,
-                        source: Source::Shell,
                     }),
             );
         }
@@ -177,7 +164,6 @@ impl SandboxPolicy {
                 roots.push(Root {
                     path: &target.resolved,
                     access: Write,
-                    source: Source::Cache,
                 });
             }
         }

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 7a5568a6e7c1fc00
+// schema sha256: 4ff5b8290763e517
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1669,6 +1669,7 @@ export type SessionUpdate =
       type: "tool_started";
     }
   | {
+      approval?: ApprovalSummary | null;
       /**
        * 参数 JSON 原文；与 [`SessionUpdate::ToolStarted`] 同源，供前端补建缺席的调用块。
        */
@@ -2733,6 +2734,21 @@ export interface AgentWaitResult {
    * 等待窗口到期时仍无终态或待投递消息。
    */
   timed_out: boolean;
+}
+/**
+ * 一次执行权限裁决的摘要，不含请求、证据及模型自由文本。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalSummary".
+ */
+export interface ApprovalSummary {
+  duration_ms: number;
+  fallback?: string | null;
+  input_tokens: number;
+  model: string;
+  output_tokens: number;
+  source: string;
+  verdict: string;
 }
 /**
  * 一个问题对应的选择或自定义输入。
@@ -5156,6 +5172,7 @@ export interface SwarmWakeMeta {
  * via the `definition` "ToolExecution".
  */
 export interface ToolExecution {
+  approval?: ApprovalSummary | null;
   /**
    * 工具产出的结构化 diff；随 transcript 持久化，历史回放据此显示改动。
    */
@@ -9489,6 +9506,7 @@ export interface SessionUpdateParams {
         type: "tool_started";
       }
     | {
+        approval?: ApprovalSummary | null;
         /**
          * 参数 JSON 原文；与 [`SessionUpdate::ToolStarted`] 同源，供前端补建缺席的调用块。
          */

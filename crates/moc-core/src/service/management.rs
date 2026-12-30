@@ -29,6 +29,7 @@ impl CoreInner {
 
 /// 一条已接受、但还没在安全边界写入会话的补充消息。
 pub(crate) struct PendingSteering {
+    pub original: Option<String>,
     pub entry_id: String,
     /// 当前提示内单调递增的 ID；前端用它撤回。
     pub id: u64,
@@ -75,6 +76,7 @@ pub(super) async fn steer(
             id: None,
         });
     }
+    let original = super::approval::direct_text(&params.input);
     let message = super::prompt::request::project_input(
         params.input,
         model.capabilities,
@@ -133,6 +135,7 @@ pub(super) async fn steer(
     steering.next_id += 1;
     let id = steering.next_id;
     let pending = PendingSteering {
+        original,
         entry_id: crate::ids::entry_id(),
         id,
         message,
@@ -218,6 +221,7 @@ pub(super) async fn drain_steering(
             hub.publish(None, moc_protocol::SessionUpdate::QueueChanged { queue });
         }
         runtime.turbo.delivered(&entry.entry_id).await?;
+        runtime.approval.lock().steer(entry.original);
         let epoch = inner.sessions.permission(session).await?;
         super::prompt::request::grant_referenced_files(
             &entry.message,

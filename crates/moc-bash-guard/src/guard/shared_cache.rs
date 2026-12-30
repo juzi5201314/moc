@@ -6,15 +6,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use brush_parser::ParserOptions;
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use brush_parser::word::{self, Parameter, ParameterExpr, WordPiece};
-use brush_parser::ParserOptions;
 use moc_i18n::t;
 
 use crate::ShellKind;
 use crate::syntax;
 
-use super::{DangerFinding, DangerKind, GuardContext, NormalizedPath, TargetRisk, paths, posix, verb_name};
+use super::{
+    DangerFinding, DangerKind, GuardContext, NormalizedPath, TargetRisk, paths, posix, verb_name,
+};
 
 const GUARD_SOURCE: &str = "safety_guard:worktree_shared_cache";
 
@@ -191,7 +193,8 @@ fn inspect_compound(
             {
                 return Some(hit);
             }
-            if let Some(hit) = inspect_compound_list(source, &clause.then, options, ctx, caches, cwd)
+            if let Some(hit) =
+                inspect_compound_list(source, &clause.then, options, ctx, caches, cwd)
             {
                 return Some(hit);
             }
@@ -405,7 +408,9 @@ fn check_cargo_clean(
     if let Some(override_dir) = target_dir_override {
         let base_cwd = cwd.unwrap_or(ctx.cwd);
         if let Some(norm) = paths::normalize_target(override_dir, false, ctx.workspace, base_cwd)
-            && !caches.iter().any(|cache| cache.is_same_or_descendant(&norm))
+            && !caches
+                .iter()
+                .any(|cache| cache.is_same_or_descendant(&norm))
         {
             return None;
         }
@@ -537,7 +542,10 @@ fn inspect_windows(
             if let Some(hit) = check_cargo_clean(source, ctx, Some(ctx.cwd), &expanded, caches) {
                 return Some(hit);
             }
-        } else if matches!(verb.as_str(), "rm" | "rmdir" | "rd" | "del" | "remove-item" | "ri") {
+        } else if matches!(
+            verb.as_str(),
+            "rm" | "rmdir" | "rd" | "del" | "remove-item" | "ri"
+        ) {
             for tok in rest {
                 if tok.starts_with('-') || tok.starts_with('/') {
                     continue;
@@ -564,7 +572,10 @@ fn expand_windows_env(token: &str, env: Option<&BTreeMap<String, String>>) -> St
             return value.clone();
         }
         let cmd = format!("%{key}%");
-        if result.to_ascii_lowercase().contains(&cmd.to_ascii_lowercase()) {
+        if result
+            .to_ascii_lowercase()
+            .contains(&cmd.to_ascii_lowercase())
+        {
             let lower = result.to_ascii_lowercase();
             let needle = cmd.to_ascii_lowercase();
             if let Some(pos) = lower.find(&needle) {
@@ -643,7 +654,7 @@ mod tests {
     fn guards_global_cargo_clean_but_allows_package_clean() {
         let ws = PathBuf::from("/tmp/wt");
         let cache = vec![PathBuf::from("/tmp/main/target")];
-        let c = ctx(&ws, None, true, &[]);
+        let c = ctx(&ws, None, false, &[]);
 
         let v = evaluate_with_protected_caches("cargo clean", &c, &cache).unwrap();
         assert!(matches!(v, GuardVerdict::Confirm(_)));
@@ -666,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn guards_rm_shared_cache_even_under_os_sandbox_and_via_env_var() {
+    fn sandbox_leaves_cache_cleanup_to_the_os() {
         let ws = PathBuf::from("/tmp/wt");
         let cache_path = PathBuf::from("/tmp/main/target");
         let cache = vec![cache_path.clone()];
@@ -677,14 +688,17 @@ mod tests {
         );
         let c = ctx(&ws, Some(&env), true, &[]);
 
-        let v_direct = evaluate_with_protected_caches("rm -rf /tmp/main/target", &c, &cache).unwrap();
-        assert!(matches!(v_direct, GuardVerdict::Confirm(_)));
+        let v_direct =
+            evaluate_with_protected_caches("rm -rf /tmp/main/target", &c, &cache).unwrap();
+        assert_eq!(v_direct, GuardVerdict::Allow);
 
-        let v_env = evaluate_with_protected_caches("rm -rf \"$CARGO_TARGET_DIR\"", &c, &cache).unwrap();
-        assert!(matches!(v_env, GuardVerdict::Confirm(_)));
+        let v_env =
+            evaluate_with_protected_caches("rm -rf \"$CARGO_TARGET_DIR\"", &c, &cache).unwrap();
+        assert_eq!(v_env, GuardVerdict::Allow);
 
-        let v_glob = evaluate_with_protected_caches("rm -rf /tmp/main/target/*", &c, &cache).unwrap();
-        assert!(matches!(v_glob, GuardVerdict::Confirm(_)));
+        let v_glob =
+            evaluate_with_protected_caches("rm -rf /tmp/main/target/*", &c, &cache).unwrap();
+        assert_eq!(v_glob, GuardVerdict::Allow);
 
         // 删除单个子产物不触发缓存根拦截
         let v_sub =

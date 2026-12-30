@@ -340,6 +340,8 @@ pub enum SessionUpdate {
     },
     /// 一次工具调用结束。
     ToolFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<crate::ApprovalSummary>,
         /// prompt ID。
         prompt_id: String,
         /// 调用 ID。
@@ -758,6 +760,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
             arguments: req,
         },
         "tool_finished" => ToolFinished {
+            approval: opt,
             prompt_id: req,
             tool_call_id: req,
             name: req,
@@ -1046,6 +1049,7 @@ mod tests {
             ),
             (
                 SessionUpdate::ToolFinished {
+                    approval: None,
                     prompt_id: "prompt_1".into(),
                     tool_call_id: "call_9".into(),
                     name: "bash".into(),
@@ -1067,6 +1071,7 @@ mod tests {
             ),
             (
                 SessionUpdate::ToolFinished {
+                    approval: None,
                     prompt_id: "prompt_1".into(),
                     tool_call_id: "call_9".into(),
                     name: "edit".into(),

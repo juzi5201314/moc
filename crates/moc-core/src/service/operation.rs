@@ -18,6 +18,8 @@ const MAX_CONCURRENT_BTW_PER_SESSION: usize = 1;
 /// 客户端交互与 UI 能力快照（随在线控制连接动态刷新，断连时保留最近一次快照）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientCapabilitySnapshot {
+    /// 首次准入时的来源，不能随其他控制端的能力改变。
+    pub review_origin: bool,
     pub ask_requests: bool,
     pub permission_requests: bool,
     pub frontend: String,
@@ -27,6 +29,7 @@ pub(crate) struct ClientCapabilitySnapshot {
 impl Default for ClientCapabilitySnapshot {
     fn default() -> Self {
         Self {
+            review_origin: false,
             ask_requests: false,
             permission_requests: false,
             frontend: "moc-core".into(),
@@ -104,6 +107,7 @@ impl Recovery {
 /// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
 #[derive(Clone)]
 pub(crate) struct OperationContext {
+    pub approval: crate::service::approval::Call,
     pub operation_id: String,
     pub session_id: String,
     pub cancel: CancellationToken,
@@ -128,6 +132,7 @@ impl OperationContext {
         events: Arc<SessionEventHub>,
     ) -> Self {
         Self {
+            approval: Default::default(),
             operation_id,
             session_id,
             cancel,

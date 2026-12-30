@@ -317,6 +317,7 @@ async fn write(
                     return Err(conflict());
                 }
                 let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+                next.items.last_mut().unwrap().review_origin = caps.review_origin;
                 payload = bytes.map(|data| (id.clone(), data));
                 (QueueChange::Enqueue, id)
             } else if let QueueAction::Shell { command, .. } = action
@@ -369,6 +370,7 @@ async fn write(
                 return Err(conflict());
             }
             let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+            next.items.last_mut().unwrap().review_origin = caps.review_origin;
             payload = bytes.map(|data| (id.clone(), data));
             next.items.rotate_right(1);
             interrupt = Some(target_operation_id);

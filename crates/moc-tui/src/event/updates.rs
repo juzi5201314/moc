@@ -779,6 +779,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::ToolFinished {
+            approval: _,
             tool_call_id,
             name,
             parent_tool_call_id,

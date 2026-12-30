@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod approval;
 mod evidence;
 
 const COMMAND: &str = "mkdir -p ../outside/cache";

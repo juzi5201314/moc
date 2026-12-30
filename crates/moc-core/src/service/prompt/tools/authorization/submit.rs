@@ -1,9 +1,10 @@
-//! 普通申请可由插件代答一次；失败后从头执行的申请只能由合格控制端批准。
+//! 不同来源共用审批和结算，回退时保留原来的插件与本人控制约束。
 use super::{CoreError, PermissionAnswer, ToolCtx};
 use crate::sandbox::{
     Access,
     denial::{Operation, Reason},
 };
+use crate::service::approval::{Review, Scope, Verdict};
 use crate::service::{
     interactions::{InteractionOutcome, Reviewer},
     plugin_events,
@@ -17,6 +18,7 @@ use moc_protocol::methods::{
 
 pub(in crate::service::prompt::tools) enum RerunAnswer {
     Approved,
+    ModelDenied,
     Declined,
     Vetoed,
     Interrupted,
@@ -26,18 +28,21 @@ pub(in crate::service::prompt::tools) enum RerunAnswer {
 
 /// 发起来源携带原始权限范围；审批约束不从弹窗文案或模型提供的 ID 推断。
 enum Request<'a> {
-    Explicit(Box<PermissionRequestParams>),
+    Explicit(Box<PermissionRequestParams>, Scope<'a>),
     Rerun(&'a Failure),
 }
 
 enum Reply {
     Interaction(PermissionAnswer),
     Plugin(String),
+    NotAsked,
+    ModelDenied,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn ask_permission(
     ctx: &ToolCtx,
+    scope: Scope<'_>,
     tool_call_id: &str,
     tool_name: &str,
     title: String,
@@ -61,7 +66,15 @@ pub(super) async fn ask_permission(
         options,
     };
     Ok(
-        match submit(ctx, Request::Explicit(Box::new(params))).await? {
+        match submit(
+            ctx,
+            Request::Explicit(Box::new(params), scope),
+            Review::select(ctx, tool_name).await,
+        )
+        .await?
+        {
+            Reply::NotAsked => PermissionAnswer::Unavailable,
+            Reply::ModelDenied => PermissionAnswer::ModelDenied,
             Reply::Plugin(option) => PermissionAnswer::Selected(option),
             Reply::Interaction(answer) => answer,
         },
@@ -73,14 +86,20 @@ pub(in crate::service::prompt::tools) async fn ask_rerun(
     failure: &Failure,
 ) -> RerunAnswer {
     let root = ctx.core.root_session_id(&ctx.session_id).await;
+    let review = Review::select(ctx, "bash").await;
     if root != ctx.session_id
-        || !ctx
-            .core
-            .personal_control(&ctx.core.session_hub(&root), None)
+        || review.is_none()
+            && !ctx
+                .core
+                .personal_control(&ctx.core.session_hub(&root), None)
     {
         return RerunAnswer::NotAsked;
     }
-    match submit(ctx, Request::Rerun(failure)).await {
+    match submit(ctx, Request::Rerun(failure), review).await {
+        Ok(Reply::NotAsked) => RerunAnswer::NotAsked,
+        Ok(Reply::ModelDenied | Reply::Interaction(PermissionAnswer::ModelDenied)) => {
+            RerunAnswer::ModelDenied
+        }
         Ok(Reply::Interaction(PermissionAnswer::Selected(option))) if option == "allow_once" => {
             RerunAnswer::Approved
         }
@@ -158,13 +177,21 @@ fn rerun_params(ctx: &ToolCtx, failure: &Failure) -> PermissionRequestParams {
     }
 }
 
-async fn submit(ctx: &ToolCtx, request: Request<'_>) -> Result<Reply, CoreError> {
+async fn submit(
+    ctx: &ToolCtx,
+    request: Request<'_>,
+    review: Option<Review>,
+) -> Result<Reply, CoreError> {
     if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX) {
         return Ok(Reply::Interaction(PermissionAnswer::Unavailable));
     }
-    let (params, reviewer) = match request {
-        Request::Explicit(params) => (*params, Reviewer::Standard),
-        Request::Rerun(failure) => (rerun_params(ctx, failure), Reviewer::Personal),
+    let (mut params, mut reviewer, scope) = match request {
+        Request::Explicit(params, scope) => (*params, Reviewer::Standard, scope),
+        Request::Rerun(failure) => (
+            rerun_params(ctx, failure),
+            Reviewer::Personal,
+            Scope::Rerun(failure),
+        ),
     };
     let request_id = params.request_id.clone();
     let plugin_context = ctx.plugin_call_context();
@@ -209,16 +236,71 @@ async fn submit(ctx: &ToolCtx, request: Request<'_>) -> Result<Reply, CoreError>
         _ = ctx.permission_epoch.changed.cancelled() => None,
         option = ctx.plugins.permission_requested(&event, &plugin_context) => option,
     };
-    let reply = if let Some(option) = plugin
-        && (reviewer == Reviewer::Standard || option == "reject_once")
-    {
-        Reply::Plugin(option)
+    let mut source = "policy";
+    let reply = if plugin.as_deref() == Some("reject_once") {
+        source = "plugin";
+        Reply::Plugin("reject_once".into())
     } else if ctx.cancel.is_cancelled() || ctx.permission_epoch.changed.is_cancelled() {
         Reply::Interaction(PermissionAnswer::Interrupted)
     } else {
-        Reply::Interaction(interact(ctx, params, reviewer).await)
+        let verdict = match &review {
+            Some(r) => {
+                let decision: futures_util::future::BoxFuture<'_, Verdict> =
+                    Box::pin(r.decide(ctx, &params, scope));
+                Some(decision.await)
+            }
+            None => None,
+        };
+        match verdict {
+            Some(Verdict::Allow) => {
+                source = "model";
+                Reply::Interaction(PermissionAnswer::Selected("allow_once".into()))
+            }
+            Some(Verdict::Deny | Verdict::Limit) => {
+                source = "model";
+                Reply::ModelDenied
+            }
+            Some(Verdict::Invalid | Verdict::Verify) => {
+                Reply::Interaction(PermissionAnswer::Interrupted)
+            }
+            other => {
+                if other == Some(Verdict::Human) {
+                    reviewer = Reviewer::Personal;
+                    params
+                        .options
+                        .retain(|o| matches!(o.id.as_str(), "allow_once" | "reject_once"));
+                }
+                if reviewer == Reviewer::Standard
+                    && let Some(option) = plugin
+                {
+                    source = "plugin";
+                    Reply::Plugin(option)
+                } else if reviewer == Reviewer::Personal
+                    && !ctx.core.personal_control(
+                        &ctx.core
+                            .session_hub(&ctx.core.root_session_id(&ctx.session_id).await),
+                        None,
+                    )
+                {
+                    source = "unavailable";
+                    Reply::NotAsked
+                } else {
+                    let answer = interact(ctx, params, reviewer, review.as_ref()).await;
+                    source = match answer {
+                        PermissionAnswer::Unavailable => "unavailable",
+                        PermissionAnswer::Interrupted => "interrupted",
+                        _ => "user",
+                    };
+                    Reply::Interaction(answer)
+                }
+            }
+        }
     };
+    if let Some(summary) = ctx.op.approval.summary.lock().as_mut() {
+        summary.source = source.into();
+    }
     let selected = match &reply {
+        Reply::ModelDenied => Some("reject_once"),
         Reply::Interaction(PermissionAnswer::Selected(option)) | Reply::Plugin(option) => {
             Some(option.as_str())
         }
@@ -239,6 +321,7 @@ async fn interact(
     ctx: &ToolCtx,
     params: PermissionRequestParams,
     reviewer: Reviewer,
+    review: Option<&Review>,
 ) -> PermissionAnswer {
     if reviewer == Reviewer::Standard
         && !ctx
@@ -250,6 +333,10 @@ async fn interact(
         return PermissionAnswer::Unavailable;
     }
     let request_id = params.request_id.clone();
+    if review.is_some_and(|r| !r.valid(ctx)) {
+        return PermissionAnswer::Interrupted;
+    }
+    let changed = review.map(|r| r.changed.clone()).unwrap_or_default();
     ctx.op.emit(SessionUpdate::PermissionRequested {
         prompt_id: ctx.prompt_id.clone(),
         request_id: request_id.clone(),
@@ -259,6 +346,7 @@ async fn interact(
     let outcome = tokio::select! {
         biased;
         _ = ctx.permission_epoch.changed.cancelled() => InteractionOutcome::Cancelled,
+        _=changed.cancelled()=>InteractionOutcome::Cancelled,
         outcome = ctx.core.request_permission_interaction(&op, params, reviewer) => outcome,
     };
     let (option_id, answer) = match outcome {

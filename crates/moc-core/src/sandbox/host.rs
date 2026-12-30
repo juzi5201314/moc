@@ -154,7 +154,6 @@ impl HostPaths {
             }
             item.active().then_some(Root {
                 path: &item.path,
-                source: item.source,
                 access,
             })
         })

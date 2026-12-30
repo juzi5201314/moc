@@ -227,6 +227,7 @@ const MODEL_REF_PATHS: readonly { label: string; path: string[] }[] = [
   { label: "models.roles.plan_reviewer", path: ["models", "roles", "plan_reviewer"] },
   { label: "models.roles.boost_worker", path: ["models", "roles", "boost_worker"] },
   { label: "models.roles.boost_improver", path: ["models", "roles", "boost_improver"] },
+  { label: "models.roles.approval", path: ["models", "roles", "approval"] },
   { label: "models.roles.image_gen", path: ["models", "roles", "image_gen"] },
   { label: "models.fusion.lead", path: ["models", "fusion", "lead"] },
   { label: "models.fusion.sidekick", path: ["models", "fusion", "sidekick"] },

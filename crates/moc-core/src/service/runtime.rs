@@ -59,6 +59,7 @@ impl SessionRuntime {
             ),
             loaded_skills: Arc::new(RwLock::new(std::collections::HashSet::new())),
             steering: Mutex::new(management::Steering::default()),
+            approval: Default::default(),
             agent_inbox: Mutex::new(crate::agents::AgentInbox::default()),
             agent_finishing: AtomicBool::new(false),
             agent_finish_notify: tokio::sync::Notify::new(),
@@ -328,6 +329,7 @@ impl CoreInner {
             .unwrap_or_else(|| frontend_fallback.to_owned());
         let web_widgets = frontend == "webui";
         ClientCapabilitySnapshot {
+            review_origin: matches!(frontend.as_str(), "tui" | "webui"),
             ask_requests: caps.ask_requests,
             permission_requests: caps.permission_requests,
             frontend,
@@ -349,6 +351,7 @@ impl CoreInner {
                 let caps_table = self.capabilities.read();
                 let clients_table = self.clients.read();
                 let mut merged = ClientCapabilitySnapshot {
+                    review_origin: fallback.review_origin,
                     ask_requests: false,
                     permission_requests: false,
                     frontend: fallback.frontend.clone(),
@@ -376,7 +379,10 @@ impl CoreInner {
         if let Some(runtime) = self.runtimes.lock().await.get(&root_id).cloned()
             && let Some(cached) = runtime.last_control_caps.lock().clone()
         {
-            return cached;
+            return ClientCapabilitySnapshot {
+                review_origin: fallback.review_origin,
+                ..cached
+            };
         }
         fallback.clone()
     }

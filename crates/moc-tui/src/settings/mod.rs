@@ -425,6 +425,7 @@ fn model_role(path: &[String]) -> Option<&str> {
                         | "plan_reviewer"
                         | "boost_worker"
                         | "boost_improver"
+                        | "approval"
                 ) =>
         {
             Some(role)
@@ -454,6 +455,7 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             options.extend(swarm_role_options());
             options
         }
+        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
         "plan_reviewer" | "boost_worker" | "boost_improver" => {
             vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
         }

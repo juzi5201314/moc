@@ -60,8 +60,10 @@ impl SettingsPanel {
         }
         if self.scope == moc_protocol::ConfigScope::Project {
             // 本地重建目录也会看到全局生效值，不能从项目页或搜索结果改写代理。
-            self.fields
-                .retain(|field| !field.path.first().is_some_and(|root| root == "network"));
+            self.fields.retain(|field| {
+                !field.path.first().is_some_and(|root| root == "network")
+                    && field.path != ["models", "roles", "approval"]
+            });
         }
         // 保存回执和本地目录都只有 Auto；保留当前面板已探测的选项，不重新扫描。
         for old in previous {

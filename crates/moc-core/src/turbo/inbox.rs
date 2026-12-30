@@ -127,6 +127,7 @@ impl Live {
                 continue;
             }
             steering.messages.push_back(PendingSteering {
+                original: None,
                 entry_id: receipt.entry.clone(),
                 id: receipt.id,
                 message: self.input(&receipt.entry)?,

@@ -904,6 +904,7 @@ mod tests {
                 evidence: None,
                 message: moc_llm::Message::tool_result("call_1", "unknown", true),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "call_1".into(),
                     status: ToolStatus::Cancelled,
                     duration_ms: None,

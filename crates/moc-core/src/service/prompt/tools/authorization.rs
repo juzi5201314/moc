@@ -10,6 +10,7 @@ use super::authorization_scopes::{
 };
 use crate::error::CoreError;
 use crate::sandbox::CommandPattern;
+use crate::service::approval::Scope;
 use crate::tools::ToolControl;
 use crate::tools::ToolCtx;
 use crate::tools::ToolOutcome;
@@ -34,6 +35,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
             "E_PERMISSION_DENIED",
             "The user denied this operation".to_owned(),
         ),
+        Authorization::ModelDenied => ("E_PERMISSION_DENIED", "Approval denied. Do not retry or bypass this decision; use a narrower alternative.".into()),
         Authorization::SandboxDenied(message) => ("E_SANDBOX_DENIED", message),
         Authorization::Unavailable => (
             "E_PERMISSION_UNAVAILABLE",
@@ -67,24 +69,22 @@ pub(super) async fn check_bash_guard(
 ) -> Result<Option<ToolOutcome>, CoreError> {
     use crate::tools::bash::{GuardContext, GuardVerdict, guard_command_with_protected_caches};
 
-    let requests_full_escalation =
-        args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
-    let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
-    let extra_env = args
-        .get("env")
-        .filter(|_| !os_sandboxed)
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                .collect::<std::collections::BTreeMap<String, String>>()
-        });
+    let os_sandboxed = !ctx.permission.is_unsandboxed();
+    let extra_env = args.get("env").and_then(Value::as_object).map(|map| {
+        map.iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+            .collect::<std::collections::BTreeMap<String, String>>()
+    });
     const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
         let grants = ctx.sandbox_grants.read().dangerous.clone();
-        let mut protected_caches = crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config);
-        let mut merged_env = if protected_caches.is_empty() {
+        let protected_caches = if os_sandboxed {
+            Vec::new()
+        } else {
+            crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config)
+        };
+        let merged_env = if protected_caches.is_empty() {
             None
         } else {
             let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &config);
@@ -98,42 +98,6 @@ pub(super) async fn check_bash_guard(
                 Some(map)
             }
         };
-        let mut allowed_dirs = config.sandbox.allowed_dirs.clone();
-        if os_sandboxed {
-            let policy = ctx.sandbox_policy();
-            if let Some(target) = &policy.read_only_target {
-                if !protected_caches.contains(&target.resolved) {
-                    protected_caches.push(target.resolved.clone());
-                }
-                merged_env.get_or_insert_default().insert(
-                    "CARGO_TARGET_DIR".into(),
-                    target.resolved.to_string_lossy().into_owned(),
-                );
-            }
-            for root in policy.roots(true) {
-                if root.access == crate::sandbox::Access::Write
-                    && !matches!(
-                        root.source,
-                        crate::sandbox::Source::Workspace | crate::sandbox::Source::Remembered
-                    )
-                    && let Some(path) = root.path.to_str()
-                    && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
-                {
-                    allowed_dirs.push(rule);
-                }
-            }
-            // 护栏先于目录审批；本次申请的根也不能整目录清空。
-            if let Ok(Some(grants)) = crate::tools::bash::requested_directories(args, &ctx.cwd) {
-                for grant in grants {
-                    if grant.access == crate::sandbox::Access::Write
-                        && let Some(path) = grant.directory.resolved.to_str()
-                        && let Ok(rule) = moc_bash_guard::rules::parse_allowed_dir_rule(path)
-                    {
-                        allowed_dirs.push(rule);
-                    }
-                }
-            }
-        }
         let guard_ctx = GuardContext {
             shell_kind,
             workspace: &ctx.cwd,
@@ -143,7 +107,7 @@ pub(super) async fn check_bash_guard(
             deny_patterns: &config.tools.bash.deny_patterns,
             explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
             grants: &grants,
-            allowed_dirs: &allowed_dirs,
+            allowed_dirs: &config.sandbox.allowed_dirs,
             allowed_commands: &config.sandbox.allowed_commands,
             os_sandboxed,
         };
@@ -217,6 +181,7 @@ async fn confirm_dangerous(
     let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     match ask_permission(
         ctx,
+        Scope::Dangerous,
         tool_call_id,
         "bash",
         title,
@@ -229,6 +194,7 @@ async fn confirm_dangerous(
     .await?
     {
         PermissionAnswer::Unavailable => Ok(DangerousConfirm::Denied(Authorization::Unavailable)),
+        PermissionAnswer::ModelDenied => Ok(DangerousConfirm::Denied(Authorization::ModelDenied)),
         PermissionAnswer::Dismissed => Ok(DangerousConfirm::Denied(Authorization::Denied)),
         PermissionAnswer::Interrupted => Ok(DangerousConfirm::Denied(Authorization::Interrupted)),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
@@ -562,6 +528,7 @@ pub(super) async fn request_paths(
     let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     match ask_permission(
         ctx,
+        Scope::Paths(&targets, access),
         tool_call_id,
         tool_name,
         title,
@@ -574,6 +541,7 @@ pub(super) async fn request_paths(
     .await?
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
+        PermissionAnswer::ModelDenied => Ok(Authorization::ModelDenied),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
         PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
@@ -702,6 +670,7 @@ pub(super) async fn authorize_bash(
     };
     match ask_permission(
         ctx,
+        Scope::Elevate(target),
         tool_call_id,
         "bash",
         t!(
@@ -719,6 +688,7 @@ pub(super) async fn authorize_bash(
     .await?
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
+        PermissionAnswer::ModelDenied => Ok(Authorization::ModelDenied),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
         PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {

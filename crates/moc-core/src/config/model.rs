@@ -126,6 +126,7 @@ pub struct FusionModels {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
+    pub approval: String,
     pub plan_reviewer: String,
     pub boost_worker: String,
     pub boost_improver: String,
@@ -139,6 +140,7 @@ pub struct ModelRoles {
 impl Default for ModelRoles {
     fn default() -> Self {
         Self {
+            approval: ROLE_NONE.into(),
             explore: ROLE_INHERIT.into(),
             plan_reviewer: ROLE_INHERIT.into(),
             boost_worker: ROLE_INHERIT.into(),
@@ -1322,6 +1324,11 @@ pub(super) fn validate_models(
             CoreError::Config(
                 t!("core.err.browser_agent_unparsable", detail = error.detail()).into_owned(),
             )
+        })?;
+    }
+    if catalog.roles.approval != ROLE_NONE {
+        resolve_one(providers, &catalog.roles.approval, None).map_err(|error| {
+            CoreError::Config(format!("models.roles.approval: {}", error.detail()))
         })?;
     }
     for (role, selector) in [

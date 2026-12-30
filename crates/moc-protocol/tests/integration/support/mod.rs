@@ -378,6 +378,7 @@ fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
                 ))],
             },
             tool: (index == 4).then(|| ToolExecution {
+                approval: None,
                 tool_call_id: "call_1".to_owned(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(12),
@@ -518,6 +519,7 @@ impl ScriptedService {
             &updates,
             session_id,
             SessionUpdate::ToolFinished {
+                approval: None,
                 prompt_id: prompt_id.to_owned(),
                 tool_call_id: tool_call_id.to_owned(),
                 name: "bash".to_owned(),

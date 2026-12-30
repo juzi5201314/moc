@@ -615,6 +615,51 @@
       ],
       "type": "object"
     },
+    "ApprovalSummary": {
+      "additionalProperties": false,
+      "description": "一次执行权限裁决的摘要，不含请求、证据及模型自由文本。",
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fallback": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "verdict",
+        "source",
+        "duration_ms",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "type": "object"
+    },
     "AskAnswer": {
       "additionalProperties": false,
       "description": "一个问题对应的选择或自定义输入。",
@@ -14124,6 +14169,16 @@
         {
           "description": "一次工具调用结束。",
           "properties": {
+            "approval": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ApprovalSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "arguments": {
               "description": "参数 JSON 原文；与 [`SessionUpdate::ToolStarted`] 同源，供前端补建缺席的调用块。",
               "type": "string"
@@ -17265,6 +17320,16 @@
       "additionalProperties": false,
       "description": "一次工具执行的终态。",
       "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diff": {
           "anyOf": [
             {

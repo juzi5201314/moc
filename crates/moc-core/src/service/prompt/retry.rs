@@ -732,6 +732,7 @@ mod tests {
             images: Vec::new(),
         };
         let mut tool = moc_protocol::ToolExecution {
+            approval: None,
             tool_call_id: call.id.clone(),
             status: ToolStatus::Cancelled,
             duration_ms: None,

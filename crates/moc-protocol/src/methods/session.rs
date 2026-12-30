@@ -338,6 +338,7 @@ pub use usage::SessionUsageParams;
 pub use usage::SessionUsageResult;
 pub use usage::UsageSource;
 mod transcript;
+pub use transcript::ApprovalSummary;
 pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
 pub use transcript::DegradationNoticeInfo;

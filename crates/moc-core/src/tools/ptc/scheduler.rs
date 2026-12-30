@@ -157,6 +157,7 @@ async fn perform_recorded(
     };
     let dispatch = Arc::new(Dispatch::new(journal, &request));
     let mut ctx = ctx.clone();
+    ctx.op.approval = Default::default();
     ctx.execution_started = Arc::default();
     ctx.replay_dispatch = Some(Arc::clone(&dispatch));
     ctx.resume_wait = wait;
@@ -345,6 +346,7 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
             ctx.state.lock().await.count_tool_call_for_todo();
         }
         ctx.op.emit(SessionUpdate::ToolFinished {
+            approval: ctx.op.approval.summary.lock().clone(),
             prompt_id: ctx.prompt_id.clone(),
             tool_call_id: call_id.clone(),
             name,

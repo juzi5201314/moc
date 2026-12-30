@@ -177,6 +177,7 @@ fn rank(key: &str) -> usize {
         "plan_reviewer" => 4,
         "boost_worker" => 5,
         "boost_improver" => 6,
+        "approval" => 7,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具

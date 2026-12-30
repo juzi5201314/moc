@@ -31,6 +31,8 @@ ptc = true
 recent = 5
 
 [models.roles]
+# 全局权限审批，仅接受单个对话模型。
+approval = "none"
 explore = "inherit"
 title = "inherit"
 # 标题模型重试后仍失败时，改用当前会话的主模型生成标题

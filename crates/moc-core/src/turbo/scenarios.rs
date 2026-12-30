@@ -174,6 +174,7 @@ fn best_waits_and_first_verified_cancels_only_its_group() {
 
 fn input(id: u64) -> PendingSteering {
     PendingSteering {
+        original: None,
         id,
         entry_id: format!("entry-{id}"),
         operation_id: "start".into(),
