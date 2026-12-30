@@ -134,7 +134,10 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             "Boost is over. Its role and handoffs no longer apply.",
         ));
     }
-    if let Some(text) = crate::turbo::reminder(record).await? {
+    if let Some(mut text) = crate::turbo::reminder(record).await? {
+        if engine == moc_protocol::SessionEngine::Ptc {
+            text.push_str("\nUse await tools.turbo({...}) alone in execute. Except for inspect, the action runs after successful script exit and execute returns its result.");
+        }
         candidates.push(Reminder::durable(reminder::key::TURBO, text));
     } else {
         candidates.push(Reminder::retract(
@@ -220,7 +223,10 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     }
     candidates.push(Reminder::durable(
         reminder::key::SANDBOX,
-        if surface.has("bash") {
+        if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
+            let access = if boundary.readonly { "read-only" } else { "writable" };
+            format!("Turbo sandbox: the assigned workspace is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.")
+        } else if surface.has("bash") {
             sandbox_contract(
                 permission,
                 &project_config.sandbox,

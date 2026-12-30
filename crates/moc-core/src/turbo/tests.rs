@@ -89,12 +89,18 @@ async fn dirty_checkout_isolation_merge_and_crash_recovery() {
     let mut final_image = current.clone();
     store.apply(&mut final_image, &choices[1]).await.unwrap();
     let mut journal = Journal::new(delta(&current, &final_image));
-    journal.prepare(&store, &repo).unwrap();
+    // 已经验收完才收到进度询问；用户在恢复交付前修改了补丁之外的依赖。
+    fs::write(project.join("extra"), "new dependency").unwrap();
+    assert!(journal.prepare(&store, &repo, &current).await.is_err());
+    assert!(!store.dir.join("delivery.json").exists());
+    assert_eq!(fs::read(&file).unwrap(), b"before\n2\n3\n4\nuser\n");
+    fs::write(project.join("extra"), "untracked").unwrap();
+    journal.prepare(&store, &repo, &current).await.unwrap();
     journal.write(&store, &repo).unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"B\n2\n3\n4\nuser\n");
     assert!(!Journal::recover(&store, &repo).unwrap());
     assert_eq!(fs::read(&file).unwrap(), b"before\n2\n3\n4\nuser\n");
-    journal.prepare(&store, &repo).unwrap();
+    journal.prepare(&store, &repo, &current).await.unwrap();
     journal.write(&store, &repo).unwrap();
     journal.finish(&store).unwrap();
     assert!(Journal::recover(&store, &repo).unwrap());

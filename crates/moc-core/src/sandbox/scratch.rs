@@ -102,7 +102,7 @@ impl SandboxScratch {
     /// 私有临时空间在 bwrap 中覆盖 /tmp，其他情况直接使用私有目录的真实路径。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn private_tmp(&self, policy: &super::SandboxPolicy) -> &Path {
-        if cfg!(target_os = "linux") && policy.host.tmp.is_none() {
+        if cfg!(target_os = "linux") && policy.host_tmp().is_none() {
             Path::new("/tmp")
         } else {
             &self.tmp

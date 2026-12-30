@@ -71,6 +71,7 @@ impl Item {
     fn access(&self, policy: &SandboxPolicy) -> Option<Access> {
         match (self.source, policy.mode) {
             (_, Mode::Full | Mode::Yolo) => return None,
+            (Source::Temporary, _) if policy.turbo => return None,
             (Source::Temporary, _) => (),
             (Source::Entry, Mode::WorkspaceOnly) => return Some(Access::Read),
             #[cfg(windows)]
@@ -172,8 +173,13 @@ impl SandboxPolicy {
                 .any(overlaps)
     }
 
+    /// Turbo 的临时空间只属于本次助手或验收，环境变量和挂载表必须采用同一选择。
+    pub(super) fn host_tmp(&self) -> Option<&Path> {
+        self.host.tmp.as_deref().filter(|_| !self.turbo)
+    }
+
     pub(super) fn shared_tmp(&self) -> Option<&Path> {
-        self.host.tmp.as_deref().filter(|path| {
+        self.host_tmp().filter(|path| {
             !self.denied(path, Access::Write) && !(self.read_only && self.overlaps_project(path))
         })
     }

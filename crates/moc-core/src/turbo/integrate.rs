@@ -16,9 +16,20 @@ pub(super) async fn merge(
     image: &mut Image,
     patch: &Patch,
     owner: &str,
+    acceptance: &[&Patch],
 ) -> Result<bool> {
+    let validate = async |merged: &Image| -> Result<()> {
+        // 最后一项是本组合入的验收。前置组已核对过，只在本次补丁触及其验收文件时重查。
+        for (i, tests) in acceptance.iter().enumerate() {
+            if i + 1 == acceptance.len() || tests.keys().any(|path| patch.contains_key(path)) {
+                verify::preserve_acceptance(store, merged, tests).await?;
+            }
+        }
+        Ok(())
+    };
     let paths = store.merge(image, patch, true).await?;
     if paths.is_empty() {
+        validate(image).await?;
         return Ok(false);
     }
     let ctx = ctx.ok_or_else(|| error("前置任务有冲突"))?;
@@ -29,21 +40,11 @@ pub(super) async fn merge(
     if file.try_exists()? {
         let saved: Patch = load(&file)?;
         store.apply(image, &saved).await?;
+        validate(image).await?;
         return Ok(true);
     }
     let repo = task.repo.as_ref().ok_or_else(|| error("缺少仓库"))?;
-    let request: Message = load(
-        &store
-            .dir
-            .join(format!("input-{}.json", task.summary.task_id)),
-    )?;
-    let mut parts = request.content.to_vec();
-    for receipt in &task.receipts {
-        if receipt.decision.as_ref().is_some_and(|d| !d.is_empty()) {
-            let msg: Message = load(&store.dir.join(format!("input-{}.json", receipt.entry)))?;
-            parts.extend(msg.content.iter().cloned());
-        }
-    }
+    let mut parts = task.helper_parts(ctx).await?;
     let names = paths
         .iter()
         .map(|s| {
@@ -91,6 +92,7 @@ pub(super) async fn merge(
         if ctx.cancel.is_cancelled() {
             return Err(crate::CoreError::Cancelled);
         }
+        validate(&merged).await?;
         persist(&file, &change)?;
         *image = merged;
         if let Some(live) = runtime.turbo.gate.lock().await.as_mut() {

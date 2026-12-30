@@ -9,7 +9,7 @@ use crate::{
     goal::progress::ToolSignal,
     service::prompt::guard::{ToolCycles, observe_tool},
     session::entries::{EntryPayload, ToolWait},
-    tools::{ToolControl, ToolCtx, ToolOutcome},
+    tools::{ToolControl, ToolCtx, ToolError, ToolOutcome},
 };
 use moc_protocol::{SessionUpdate, ToolStatus, methods::session::TranscriptChildCall};
 use moc_ptc_protocol::wire::*;
@@ -477,6 +477,7 @@ pub(super) async fn run(
     let mut input = Vec::new();
     let mut images = Vec::new();
     let mut recorded_tools = false;
+    let mut turbo = None;
     let mut cycles = ToolCycles::default();
     let mut outcome;
     'drive: loop {
@@ -494,6 +495,10 @@ pub(super) async fn run(
                 break;
             }
         };
+        if turbo.is_some() && (next_id != 1 || !step.requests.is_empty()) {
+            outcome = ToolOutcome::failure("E_TURBO", "Submit a Turbo action alone in execute");
+            break;
+        }
         for request in step.requests {
             if u64::from(request.id) != next_id {
                 outcome = ToolOutcome::failure(
@@ -601,6 +606,12 @@ pub(super) async fn run(
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);
+            if let ToolControl::Turbo(decision) = tool.control {
+                tool.control = ToolControl::Continue;
+                if result.is_ok() && !tool.is_error {
+                    turbo = Some(decision);
+                }
+            }
             if tool.control != ToolControl::Continue
                 || tool
                     .error_code
@@ -676,6 +687,15 @@ pub(super) async fn run(
         }
     }
     guest.shutdown().await;
+    // JS 已成功退出并归还并发槽，助手与终验改由根操作负责，不受脚本超时或子令牌回收影响。
+    if let Some(decision) = turbo
+        && !outcome.is_error
+    {
+        return decision
+            .submit(ctx)
+            .await
+            .unwrap_or_else(ToolError::into_outcome);
+    }
     let cancelled =
         ctx.cancel.is_cancelled() && outcome.error_code.as_deref() == Some("E_CANCELLED");
     let replay_fault = outcome.error_code.as_deref().is_some_and(is_replay_fault);

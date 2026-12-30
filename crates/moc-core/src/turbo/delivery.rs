@@ -1,7 +1,7 @@
 //! 整批预检、逐路径比较替换。未完成的写入只撤回仍匹配后镜像的文件。
 use super::{
     Result, error, load, persist,
-    snapshot::{Blob, Patch, Store, safe_path, set_mode},
+    snapshot::{Blob, Image, Patch, Store, safe_path, set_mode},
     sync_dir,
 };
 use crate::worktree::{registry::RepoGuard, turbo::Repo};
@@ -28,7 +28,11 @@ impl Journal {
         persist(&store.dir.join("delivery.json"), self)
     }
 
-    pub fn prepare(&self, store: &Store, repo: &Repo) -> Result<()> {
+    pub async fn prepare(&self, store: &Store, repo: &Repo, verified_base: &Image) -> Result<()> {
+        // 回答进度问题期间验收可以先结束；拿到提交锁后再核对整个受测基线，包括补丁外依赖。
+        if store.capture(&repo.root, Some(verified_base)).await? != *verified_base {
+            return Err(error("Workspace changed during integration; verify again"));
+        }
         for (p, (before, after)) in &self.patch {
             if before.iter().chain(after).any(|b| b.link) {
                 return Err(error(format!("不自动交付符号链接：{p}")));
@@ -122,6 +126,7 @@ impl Journal {
         ctx: &crate::tools::ToolCtx,
         store: &Store,
         repo: &Repo,
+        verified_base: &Image,
     ) -> Result<()> {
         let paths = self.paths(repo)?;
         let _files =
@@ -132,8 +137,11 @@ impl Journal {
         if Self::recover(store, repo)? {
             return Err(error("已交付，不能再次写入"));
         }
-        self.prepare(store, repo)?;
-        if let Err(e) = self.write(store, repo).and_then(|()| self.finish(store)) {
+        self.prepare(store, repo, verified_base).await?;
+        if let Err(e) = super::workspace::authorize(ctx, repo, &self.patch)
+            .and_then(|()| self.write(store, repo))
+            .and_then(|()| self.finish(store))
+        {
             if !Self::recover(store, repo)? {
                 return Err(e);
             }

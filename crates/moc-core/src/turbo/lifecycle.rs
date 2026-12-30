@@ -117,7 +117,6 @@ pub(crate) async fn start(
         checks: Vec::new(),
     };
     let mut live = Live::new(task, store, op, config.cwd.clone());
-    live.save_input(&id, &message).map_err(to_rpc)?;
     live.flush().map_err(to_rpc)?;
     let summary = live.task.summary.clone();
     queue::append_task(
@@ -223,7 +222,9 @@ pub(crate) async fn resume(
         }
         live.task.writing = false;
         if live.task.summary.phase.active() {
-            live.validate_inputs(&config).await.map_err(to_rpc)?;
+            live.validate_inputs(&config, record)
+                .await
+                .map_err(to_rpc)?;
         }
     }
     live.save(inner).await.map_err(to_rpc)?;
@@ -255,18 +256,29 @@ pub(crate) async fn settle(
     drop(state);
     live.task.summary.tokens += current.saturating_sub(live.task.root_tokens);
     live.task.root_tokens = current;
+    let compact = match live.task.summary.phase {
+        TurboPhase::Abandoned => {
+            queue::abandon_managed(inner, record, &op.session_id, &live.task.summary.task_id)
+                .await?;
+            let config = inner
+                .project_config(&live.boundary.source)
+                .map_err(to_rpc)?;
+            super::checkouts::abandon(&config, &mut live.task, &live.store).await
+        }
+        TurboPhase::Delivered => {
+            let config = inner
+                .project_config(&live.boundary.source)
+                .map_err(to_rpc)?;
+            super::checkouts::reclaim(&config, &live.task, &live.store)
+                .await
+                .map_err(to_rpc)?;
+            true
+        }
+        _ => false,
+    };
     live.save(inner).await.map_err(to_rpc)?;
-    if !live.task.summary.phase.active() {
-        let config = inner
-            .project_config(&live.boundary.source)
-            .map_err(to_rpc)?;
-        super::checkouts::reclaim(&config, &live.task, &live.store)
-            .await
-            .map_err(to_rpc)?;
+    if compact {
         live.store.compact(&live.task).map_err(to_rpc)?;
-    }
-    if live.task.summary.phase == TurboPhase::Abandoned {
-        queue::abandon_managed(inner, record, &op.session_id, &live.task.summary.task_id).await?;
     }
     Ok(())
 }
@@ -366,14 +378,7 @@ pub(crate) async fn control(
     }
     let cwd = std::path::PathBuf::from(&record.state.lock().await.session.cwd);
     let config = inner.project_config(&cwd).map_err(to_rpc)?;
-    if let Some(repo) = &task.repo {
-        let scoped = super::workspace::restrict_config(&store, repo, &config).map_err(to_rpc)?;
-        super::checkouts::reclaim(&config, &task, &scoped)
-            .await
-            .map_err(to_rpc)?;
-    }
-    task.summary.phase = TurboPhase::Abandoned;
-    task.summary.message = "用户已终止".into();
+    let compact = super::checkouts::abandon(&config, &mut task, &store).await;
     task.refresh();
     super::persist(&store.dir.join("task.json"), &task).map_err(to_rpc)?;
     queue::abandon_managed(inner, &record, &task.session, &params.task_id).await?;
@@ -387,7 +392,9 @@ pub(crate) async fn control(
         )
         .await
         .map_err(to_rpc)?;
-    store.compact(&task).map_err(to_rpc)?;
+    if compact {
+        store.compact(&task).map_err(to_rpc)?;
+    }
     inner.session_hub(&task.session).publish(
         None,
         SessionUpdate::TurboChanged {

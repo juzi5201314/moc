@@ -182,6 +182,7 @@ pub(super) async fn compose(
         }
     }
     let mut commands = Vec::new();
+    let mut acceptance = Vec::new();
     let mut resolved = false;
     for g in &task.groups[..end] {
         if !need.contains(&g.plan.id) || g.plan.research {
@@ -189,6 +190,7 @@ pub(super) async fn compose(
         }
         let chosen = g.winner().ok_or_else(|| error("前置任务未选定"))?;
         commands.extend(g.tester().commands.iter().cloned());
+        acceptance.push(&g.tester().change);
         resolved |= super::integrate::merge(
             ctx,
             task,
@@ -196,6 +198,7 @@ pub(super) async fn compose(
             &mut image,
             &chosen.tested,
             &chosen.info.id,
+            &acceptance,
         )
         .await?;
     }
@@ -251,7 +254,7 @@ pub(super) fn detail(task: &Task, store: &Store, id: &str) -> Result<String> {
             break;
         }
     }
-    let patch = diff(store, Path::new(""), &item.change)?;
+    let patch = diff(store, Path::new(""), item.preview())?;
     for file in patch.files {
         let _ = writeln!(text, "\n--- a/{}\n+++ b/{}", file.path, file.path);
         for h in file.hunks {
@@ -291,8 +294,14 @@ pub(super) async fn prepare_delivery(
     let patch = delta(&source, &combined);
     authorize(ctx, repo, &patch)?;
     let latest = store.capture(&repo.root, Some(&source)).await?;
+    if latest == source {
+        return Ok((latest, combined));
+    }
     let mut output = latest.clone();
     store.apply(&mut output, &patch).await?;
+    for group in &task.groups {
+        super::verify::preserve_acceptance(store, &output, &group.tester().change).await?;
+    }
     Ok((latest, output))
 }
 

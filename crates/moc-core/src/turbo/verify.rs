@@ -1,7 +1,7 @@
 //! 只从受限 Bash 的真实退出证据生成检查结果，不接受模型报告的退出码。
 use super::{
     Result, error,
-    snapshot::{Image, Store, fingerprint},
+    snapshot::{Blob, Image, Patch, Store, fingerprint},
     task::{Check, Task},
     workspace::Workspace,
 };
@@ -130,12 +130,71 @@ pub(super) async fn verify_image(
     result
 }
 
+/// 在快照对象上取完整差异，不用前端有行数上限的展示 diff。独立标记新增行，避开 +++ 文件头。
+async fn acceptance_diff(store: &Store, base: &Blob, file: &Blob) -> Result<String> {
+    store.text(file)?;
+    let diff = crate::worktree::turbo::git(
+        &store.dir.join("objects"),
+        &[
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--text",
+            "--unified=0",
+            "--output-indicator-new=>",
+            "--",
+            &base.hash,
+            &file.hash,
+        ],
+    )
+    .await?;
+    if !matches!(diff.code, Some(0 | 1)) {
+        return Err(error(diff.stderr));
+    }
+    String::from_utf8(diff.stdout).map_err(error)
+}
+
+/// 相对同一基线比较，不能用原有的同名断言抵消新断言。每段新增行都必须按原顺序完整保留。
+pub(super) async fn preserve_acceptance(store: &Store, image: &Image, tests: &Patch) -> Result<()> {
+    for (path, (base, expected)) in tests {
+        let lost = || error(format!("合成结果未保留独立验收：{path}"));
+        let (Some(expected), Some(actual)) = (expected, image.get(path)) else {
+            return Err(lost());
+        };
+        if expected == actual {
+            continue;
+        }
+        let (expected, actual) = if let Some(base) = base {
+            store.text(base)?;
+            (
+                acceptance_diff(store, base, expected).await?,
+                acceptance_diff(store, base, actual).await?,
+            )
+        } else {
+            // 新增文件的全部内容就是一个验收块。
+            (store.text(expected)?, store.text(actual)?)
+        };
+        let added = |line: &str| base.is_none() || line.starts_with('>');
+        let expected = expected.lines().collect::<Vec<_>>();
+        let actual = actual.lines().collect::<Vec<_>>();
+        let mut remaining = actual.as_slice();
+        for block in expected.chunk_by(|a, b| added(a) == added(b)) {
+            if added(block[0]) {
+                let start = remaining
+                    .windows(block.len())
+                    .position(|w| w == block)
+                    .ok_or_else(lost)?;
+                remaining = &remaining[start + block.len()..];
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 原有测试只能增补；对嵌在源码里的断言也拒绝明显的删除和跳过。
-pub(super) fn protect_tests(
-    store: &Store,
-    change: &super::snapshot::Patch,
-    tester: bool,
-) -> Result<()> {
+pub(super) fn protect_tests(store: &Store, change: &Patch, tester: bool) -> Result<()> {
     for (name, (before, after)) in change {
         let path = name.to_ascii_lowercase();
         let test = path.split('/').any(|s| {

@@ -3,12 +3,12 @@ use super::{
     Result,
     delivery::Journal,
     error, scheduler,
-    snapshot::delta,
+    snapshot::{Image, delta},
     task::{Plan, Task},
     verify, workspace,
 };
 use crate::service::to_rpc;
-use crate::tools::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
+use crate::tools::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, schema};
 use futures_util::future::BoxFuture;
 use moc_protocol::{RpcError, SessionUpdate, TurboPhase, TurboSelection};
 use serde::Deserialize;
@@ -16,7 +16,24 @@ use serde_json::{Value, json};
 
 pub(crate) struct TurboTool;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    id: String,
+    action: Action,
+}
+
+impl Decision {
+    pub(crate) async fn submit(self, ctx: &ToolCtx) -> std::result::Result<ToolOutcome, ToolError> {
+        if ctx.permission_epoch.changed.is_cancelled() {
+            return Err(ToolError::permission_changed());
+        }
+        dispatch(ctx, &self.id, self.action)
+            .await
+            .map_err(|e| ToolError::new("E_TURBO", e.to_string()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Plan {
@@ -55,7 +72,7 @@ impl Tool for TurboTool {
         "turbo"
     }
     fn description(&self) -> &'static str {
-        "Coordinate the active Turbo task. Submit one action at a time. Only Core verifies and writes changes."
+        "Coordinate Turbo. Only Core verifies and writes back. In execute, submit each non-inspect action as the only host call; execute returns the result after the script exits successfully."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -87,15 +104,21 @@ impl Tool for TurboTool {
         mut args: Value,
     ) -> BoxFuture<'a, std::result::Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
-            let id = args
-                .as_object_mut()
-                .and_then(|o| o.remove("task_id"))
-                .ok_or_else(|| ToolError::new("E_BAD_PAYLOAD", "Missing task_id"))?;
+            let Some(Value::String(id)) = args.as_object_mut().and_then(|o| o.remove("task_id"))
+            else {
+                return Err(ToolError::new("E_BAD_PAYLOAD", "Missing task_id"));
+            };
             let action = serde_json::from_value(args)
                 .map_err(|e| ToolError::new("E_BAD_PAYLOAD", e.to_string()))?;
-            dispatch(ctx, id.as_str().unwrap_or_default(), action)
-                .await
-                .map_err(|e| ToolError::new("E_TURBO", e.to_string()))
+            let decision = Decision { id, action };
+            if ctx.nested && !matches!(decision.action, Action::Inspect { .. }) {
+                let mut outcome = ToolOutcome::success(
+                    "Turbo action queued until the script exits successfully.",
+                );
+                outcome.control = ToolControl::Turbo(Box::new(decision));
+                return Ok(outcome);
+            }
+            decision.submit(ctx).await
         })
     }
 }
@@ -173,7 +196,8 @@ async fn dispatch(ctx: &ToolCtx, id: &str, action: Action) -> Result<ToolOutcome
             return scheduler::drive(ctx).await.map(ToolOutcome::success);
         }
         Action::Inspect { candidate } => {
-            return workspace::detail(&live.task, &live.store, &candidate).map(ToolOutcome::success);
+            return workspace::detail(&live.task, &live.store, &candidate)
+                .map(ToolOutcome::success);
         }
         Action::Select { candidate, reason } => {
             if live.task.config.selection != TurboSelection::Best {
@@ -227,7 +251,7 @@ async fn dispatch(ctx: &ToolCtx, id: &str, action: Action) -> Result<ToolOutcome
 
 struct FinalResult {
     checks: Vec<super::task::Check>,
-    journal: Option<Journal>,
+    journal: Option<(Journal, Image)>,
 }
 
 pub(super) struct FinalCheck {
@@ -263,10 +287,7 @@ async fn check_final(
             .flat_map(|g| g.tester().commands.iter().cloned())
             .collect::<Vec<_>>();
         checks = verify::verify_image(ctx, task, store, &output, &commands, "final").await?;
-        if store.capture(&repo.root, Some(&latest)).await? != latest {
-            return Err(error("Workspace changed during integration; verify again"));
-        }
-        journal = Some(Journal::new(delta(&latest, &output)));
+        journal = Some((Journal::new(delta(&latest, &output)), latest));
     }
     for g in task.groups.iter().filter(|g| g.plan.research) {
         let work = workspace::Workspace::open(ctx, repo, store, "research", None).await?;
@@ -342,12 +363,12 @@ async fn deliver(ctx: &ToolCtx, task: Task, store: super::snapshot::Store) -> Re
         live.save(&ctx.core).await?;
         return Err(e);
     }
-    if let Some(mut journal) = journal {
+    if let Some((mut journal, verified_base)) = journal {
         workspace::authorize(ctx, repo, &journal.patch)?;
         outcome.diff = Some(workspace::diff(&store, &repo.root, &journal.patch)?);
         live.task.writing = true;
         live.flush()?;
-        if let Err(e) = journal.commit(ctx, &store, repo).await {
+        if let Err(e) = journal.commit(ctx, &store, repo, &verified_base).await {
             live.task.writing = store.dir.join("delivery.json").exists();
             live.pause(&e.to_string());
             live.save(&ctx.core).await?;

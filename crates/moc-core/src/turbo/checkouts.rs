@@ -98,6 +98,29 @@ pub(super) async fn reclaim(config: &ResolvedConfig, task: &Task, store: &Store)
     Ok(())
 }
 
+/// 回收失败只影响临时目录清理，不能让用户失去终止任务的能力。
+/// 未冻结的工作树连同原始快照一起保留，供用户核对。
+pub(super) async fn abandon(config: &ResolvedConfig, task: &mut Task, store: &Store) -> bool {
+    task.summary.phase = moc_protocol::TurboPhase::Abandoned;
+    task.summary.message = "用户已终止".into();
+    let Some(repo) = &task.repo else {
+        return true;
+    };
+    let cleanup = async {
+        let scoped = super::workspace::restrict_config(store, repo, config)?;
+        reclaim(config, task, &scoped).await
+    }
+    .await;
+    if let Err(e) = cleanup {
+        task.summary.message = format!(
+            "用户已终止，临时目录未清理：{}（{e}）",
+            directory(config, store).display()
+        );
+        return false;
+    }
+    true
+}
+
 /// 基线构建是唯一的缓存来源。只复制不含外部链接的副本，绝不让候选挂载可变的公共 target。
 pub(super) fn seed_path(store: &Store, image: &Image, commands: &[String]) -> Result<PathBuf> {
     let inputs = image

@@ -61,7 +61,7 @@ pub(super) struct Receipt {
     pub withdrawn: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
     pub id: String,
@@ -96,6 +96,20 @@ pub(super) struct Version {
     pub report: String,
     pub checks: Vec<Check>,
     pub feedback: String,
+}
+
+impl Version {
+    /// 已通过的候选展示实际受测版本，返工、失败和未验收时展示作者的工作副本。
+    pub fn preview(&self) -> &Patch {
+        if matches!(
+            self.info.status,
+            TurboStatus::Passed | TurboStatus::Selected
+        ) {
+            &self.tested
+        } else {
+            &self.change
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -185,8 +199,12 @@ impl Task {
         self.summary.elapsed_ms = now_ms().saturating_sub(self.summary.started_ms);
         self.summary.candidates = self
             .groups
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.info.clone()))
+            .iter_mut()
+            .flat_map(|g| &mut g.versions)
+            .map(|version| {
+                version.info.files = version.preview().len() as u32;
+                version.info.clone()
+            })
             .collect();
     }
 }

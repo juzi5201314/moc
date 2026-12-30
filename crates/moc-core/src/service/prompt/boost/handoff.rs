@@ -60,10 +60,7 @@ async fn project(
             ) {
                 continue;
             }
-            let mut message = state.transcript[index].message.clone();
-            if index < state.media_start {
-                crate::compact::images::omit_media(&mut message);
-            }
+            let message = crate::agents::managed::project_input(&state, index);
             if index != start {
                 parts.push(ContentPart::Text("\nUser follow-up:\n".into()));
             }

@@ -66,15 +66,10 @@ impl Live {
         None
     }
 
-    fn message(&self, i: usize, j: usize) -> Result<Message> {
+    async fn message(&self, ctx: &ToolCtx, i: usize, j: usize) -> Result<Message> {
         let group = &self.task.groups[i];
         let v = &group.versions[j];
-        let mut parts = self.input(&self.task.summary.task_id)?.content.to_vec();
-        for r in &self.task.receipts {
-            if r.decision.as_deref().is_some_and(|s| !s.is_empty()) {
-                parts.extend(self.input(&r.entry)?.content.iter().cloned());
-            }
-        }
+        let mut parts = self.task.helper_parts(ctx).await?;
         let duty = match (group.plan.research, v.tester) {
             (true, true) => {
                 "Independently seek counterexamples. Supply repeatable, read-only commands to verify primary sources and key claims. Do not write."
@@ -138,7 +133,6 @@ impl Live {
                     return Err(error("基线指纹不一致"));
                 }
                 g.base = base;
-                v.info.files = change.len() as u32;
                 v.change = change;
                 v.commands = report.commands;
                 v.report = report.evidence;
@@ -273,6 +267,7 @@ async fn execute(
             &mut image,
             &tester.change,
             &v.info.id,
+            &[&tester.change],
         )
         .await?;
         if !g.plan.research {
@@ -330,7 +325,7 @@ pub(super) async fn drive(ctx: &ToolCtx) -> Result<String> {
             let input = if checking {
                 None
             } else {
-                Some(live.message(i, j)?)
+                Some(live.message(ctx, i, j).await?)
             };
             let g = &mut live.task.groups[i];
             let generation = g.generation;

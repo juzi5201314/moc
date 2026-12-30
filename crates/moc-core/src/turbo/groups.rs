@@ -181,7 +181,6 @@ impl Live {
                 v.checks.clear();
                 v.change.clear();
                 v.tested.clear();
-                v.info.files = 0;
                 v.info.tests = 0;
                 v.feedback.clear();
                 v.commands.clear();

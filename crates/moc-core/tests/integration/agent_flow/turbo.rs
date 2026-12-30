@@ -84,6 +84,7 @@ async fn same_file_candidates_and_independent_tester() {
         let tools = tool_names(body);
         if tools.contains(&"turbo") {
             assert!(!tools.contains(&"write") && !tools.contains(&"spawn_agent"));
+            assert!(tools.contains(&"execute") && tools.contains(&"bash") && tools.contains(&"skill"));
             let task_id = messages.split("task_id=").nth(1).unwrap().split(' ').next().unwrap();
             return match lead.fetch_add(1,Ordering::SeqCst) {
                 0 => call("turbo",json!({"task_id":task_id,"action":"plan","write":true,"groups":[{"id":"q","objective":"fix queue","bug":true,"directions":["locking","deduplication"]}]})),
@@ -94,6 +95,7 @@ async fn same_file_candidates_and_independent_tester() {
             };
         }
         assert!(tools.contains(&"yield") && !tools.contains(&"spawn_agent") && !tools.contains(&"job"));
+        assert!(tools.contains(&"execute") && tools.contains(&"todo") && tools.contains(&"skill"));
         let tester = messages.contains("Direction: Independent acceptance");
         let good = messages.contains("Direction: deduplication");
         let results=body["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").count();
@@ -366,6 +368,123 @@ async fn first_verified_resumes_the_same_task_and_resolves_only_internal_conflic
     assert_eq!(
         std::fs::read_to_string(root.join("queue.rs")).unwrap(),
         "flag=ready\ntest \"$flag\" = ready\n"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn ptc_resume_projects_media_and_waits_for_isolated_helpers() {
+    let sandbox = moc_core::sandbox::detect();
+    if !sandbox.supports(SessionPermission::WorkspaceOnly) {
+        return;
+    }
+    assert!(support::require_moc_bin("Turbo PTC 验收"));
+    let upstream = MockServer::start().await;
+    let h = Harness::with_sandbox_support(
+        &upstream.uri(),
+        "openai_chat",
+        "test/vision:off",
+        "inherit",
+        "[providers.test.models.vision]\ncontext_window=100000\ninput=['text','image']\n[turbo]\nselection='first_verified'\nmax_helpers=1\n[tools.ptc]\nmax_concurrent_runs=1",
+        sandbox,
+    )
+    .await;
+    let id = h.session(SessionEngine::Ptc).await;
+    let lead = AtomicUsize::new(0);
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let seen = helpers.clone();
+    mount_router(&upstream, move |body| {
+        let messages = body["messages"].to_string();
+        assert_eq!(tool_names(body), ["execute"]);
+        let script = |code: String| {
+            call("execute", json!({"description":"检查候选与验收","code":code,"timeout_secs":1}))
+        };
+        if messages.contains("Turbo group: q") {
+            assert!(!messages.contains("old.png"));
+            assert!(messages.contains("Fix the retry bug"));
+            seen.fetch_add(1, Ordering::SeqCst);
+            let tester = messages.contains("Direction: Independent acceptance");
+            let write = if tester {
+                json!({"path":"check.sh","content":"test -w \"$TMPDIR\" && grep -qx ready queue.rs\n"})
+            } else {
+                json!({"path":"queue.rs","content":"ready\n"})
+            };
+            let checks = if tester { vec!["sh check.sh"] } else { vec![] };
+            let result = json!({"report":"done","result":{"status":"done","evidence":"queue.rs","commands":checks}});
+            return script(format!("await tools.write({write}); await tools.yield({result});"))
+                .set_delay(Duration::from_millis(1200));
+        }
+        let n = lead.fetch_add(1, Ordering::SeqCst);
+        if matches!(n, 1 | 7..) {
+            return text_response("DONE");
+        }
+        let task_id = messages.split("task_id=").nth(1).unwrap().split(' ').next().unwrap();
+        let action = match n {
+            0 => json!({"task_id":task_id,"action":"pause","reason":"wait"}),
+            2 => return script(r#"
+                await tools.bash({command:'test ! -w . && test -w "$TMPDIR"', description:'验证只读工作区与私有临时目录'});
+                await tools.write({path:'root-write',content:'forbidden'});
+            "#.into()),
+            3 | 4 => {
+                assert!(messages.contains("E_MODE"), "{:?}", body["messages"].as_array().unwrap().last());
+                // 任一脚本若提前提交暂停，紧接着的 plan 就会被拒绝。
+                let pause = json!({"task_id":task_id,"action":"pause","reason":"discard"});
+                let action = format!("await tools.turbo({pause});");
+                return if n == 3 {
+                    script(format!("{action} throw new Error('discard');"))
+                } else {
+                    script(format!("{action} {action}"))
+                };
+            }
+            5 => json!({"task_id":task_id,"action":"plan","write":true,"groups":[{"id":"q","objective":"retry","bug":true,"directions":["guard"]}]}),
+            _ => {
+                assert!(!messages.contains("E_TIMEOUT"));
+                json!({"task_id":task_id,"action":"deliver","reason":"verified"})
+            }
+        };
+        script(format!("return await tools.turbo({action});"))
+    })
+    .await;
+    let mut request = task(&id);
+    request.input.push(InputPart::Image {
+        source: moc_llm::ImageSource::Url("https://example.invalid/old.png".into()),
+        detail: None,
+    });
+    h.client.call::<TurboStart>(request).await.unwrap();
+    let removed = h
+        .client
+        .call::<SessionShakeMedia>(SessionShakeMediaParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed.removed, 1);
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let view = h
+        .client
+        .call::<TurboView>(TurboViewParams {
+            session_id: id,
+            candidate: Some("q.1".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        view.turbo.as_ref().unwrap().phase,
+        TurboPhase::Delivered,
+        "{view:?}"
+    );
+    assert_eq!(helpers.load(Ordering::SeqCst), 2);
+    assert!(!h.root.path().join("work/root-write").exists());
+    assert_eq!(view.turbo.as_ref().unwrap().candidates[1].files, 2);
+    assert!(view.detail.unwrap().contains("+test -w"));
+    assert_eq!(
+        std::fs::read(h.root.path().join("work/queue.rs")).unwrap(),
+        b"ready\n"
     );
     h.close().await;
 }

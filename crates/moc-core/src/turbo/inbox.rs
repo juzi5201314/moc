@@ -1,19 +1,48 @@
 //! 收件和写入共用 gate；先保存载荷和清单再回执。消息在根模型明确处理前一直阻止选择。
 use super::{
     Result, error, load, persist,
-    task::{Live, Receipt, Runtime},
+    task::{Live, Receipt, Runtime, Task},
 };
 use crate::service::management::{PendingSteering, Steering};
-use crate::session::SessionRecord;
-use moc_llm::Message;
+use crate::session::{SessionRecord, state::SessionState};
+use moc_llm::{ContentPart, Message};
 use std::path::PathBuf;
+
+impl Task {
+    fn project_inputs(&self, state: &SessionState, validate: bool) -> Result<Vec<Message>> {
+        let mut entries = state.transcript.iter().enumerate();
+        let followups = self.receipts.iter().filter(|r| {
+            r.delivered
+                && !r.withdrawn
+                && (validate || r.decision.as_ref().is_some_and(|d| !d.is_empty()))
+        });
+        std::iter::once(&self.summary.task_id)
+            .chain(followups.map(|r| &r.entry))
+            .map(|id| {
+                let (i, _) = entries
+                    .find(|(_, e)| e.id == *id)
+                    .ok_or_else(|| error("任务输入缺少会话记录"))?;
+                Ok(crate::agents::managed::project_input(state, i))
+            })
+            .collect()
+    }
+
+    pub async fn helper_parts(&self, ctx: &crate::tools::ToolCtx) -> Result<Vec<ContentPart>> {
+        let state = ctx.state.lock().await;
+        let mut parts = Vec::new();
+        for message in self.project_inputs(&state, false)? {
+            parts.extend(message.content.iter().cloned());
+        }
+        Ok(parts)
+    }
+}
 
 impl Live {
     fn payload(&self, entry: &str) -> PathBuf {
         self.store.dir.join(format!("input-{entry}.json"))
     }
 
-    pub fn input(&self, entry: &str) -> Result<Message> {
+    fn input(&self, entry: &str) -> Result<Message> {
         if !entry
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -23,15 +52,24 @@ impl Live {
         load(&self.payload(entry))
     }
 
-    pub async fn validate_inputs(&self, config: &crate::ResolvedConfig) -> Result<()> {
-        for entry in std::iter::once(&self.task.summary.task_id).chain(
-            self.task
-                .receipts
-                .iter()
-                .filter(|r| !r.withdrawn)
-                .map(|r| &r.entry),
-        ) {
-            let message = self.input(entry)?;
+    pub async fn validate_inputs(
+        &self,
+        config: &crate::ResolvedConfig,
+        record: &SessionRecord,
+    ) -> Result<()> {
+        let messages = {
+            let state = record.state.lock().await;
+            self.task.project_inputs(&state, true)?
+        };
+        // 未追加的收件仍以检查点为准；已投递的附件只校验当前模型能看到的部分。
+        let pending = self
+            .task
+            .receipts
+            .iter()
+            .filter(|r| !r.withdrawn && !r.delivered)
+            .map(|r| self.input(&r.entry));
+        for message in messages.into_iter().map(Ok).chain(pending) {
+            let message = message?;
             for name in std::iter::once(&self.task.parent).chain(&self.task.pool) {
                 crate::service::prompt::boost::compatible(
                     &message,
@@ -54,10 +92,6 @@ impl Live {
         Ok(())
     }
 
-    pub fn save_input(&self, entry: &str, message: &Message) -> Result<()> {
-        persist(&self.payload(entry), message)
-    }
-
     pub fn accept(&mut self, pending: &PendingSteering) -> Result<()> {
         self.validate(&pending.operation_id)?;
         if self
@@ -68,7 +102,7 @@ impl Live {
         {
             return Err(error("补充序号已失效"));
         }
-        self.save_input(&pending.entry_id, &pending.message)?;
+        persist(&self.payload(&pending.entry_id), &pending.message)?;
         self.task.receipts.push(Receipt {
             id: pending.id,
             entry: pending.entry_id.clone(),
@@ -89,18 +123,15 @@ impl Live {
     pub fn restore(&self, steering: &mut Steering) -> Result<()> {
         for receipt in &self.task.receipts {
             steering.next_id = steering.next_id.max(receipt.id);
-            if receipt.withdrawn || receipt.decision.is_some() {
+            if receipt.withdrawn || receipt.delivered || receipt.decision.is_some() {
                 continue;
             }
-            let message = self.input(&receipt.entry)?;
-            if !receipt.delivered {
-                steering.messages.push_back(PendingSteering {
-                    entry_id: receipt.entry.clone(),
-                    id: receipt.id,
-                    message,
-                    operation_id: self.op.operation_id.clone(),
-                });
-            }
+            steering.messages.push_back(PendingSteering {
+                entry_id: receipt.entry.clone(),
+                id: receipt.id,
+                message: self.input(&receipt.entry)?,
+                operation_id: self.op.operation_id.clone(),
+            });
         }
         Ok(())
     }

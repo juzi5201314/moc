@@ -154,10 +154,7 @@ pub(super) async fn create_child(
     let (model, mut agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
     agent_meta.read_only |= parent.read_only_agent();
     // 浏览器与独立审查不继承父会话的 PTC / CLM 引擎。
-    let child_engine = if reviewer
-        || turbo.is_some()
-        || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE)
-    {
+    let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
         moc_protocol::SessionEngine::Standard
     } else {
         parent.engine

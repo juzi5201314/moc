@@ -71,6 +71,8 @@ pub enum ToolControl {
     #[default]
     Continue,
     EndTurn,
+    /// PTC 释放脚本槽位后才由根操作调度，避免助手反过来等待父脚本退出。
+    Turbo(Box<crate::turbo::Decision>),
     SuspendTurn {
         wait: Option<crate::session::entries::ToolWait>,
     },
@@ -161,6 +163,10 @@ impl ToolOutcome {
         previous: Option<&crate::session::entries::ToolWait>,
     ) -> Option<crate::session::entries::ToolRecovery> {
         use crate::session::entries::ToolRecovery;
+        // 子调用只排队；脚本挂起时还没提交，重试须重新授权。真正的调度结果由外层 execute 结算。
+        if matches!(self.control, ToolControl::Turbo(_)) {
+            return Some(ToolRecovery::NotDispatched);
+        }
         if let ToolControl::SuspendTurn { wait } = &self.control {
             return Some(wait.clone().map_or(ToolRecovery::NotDispatched, |wait| {
                 ToolRecovery::Suspended { wait }
@@ -577,6 +583,8 @@ impl ToolScope {
         config: &crate::config::ResolvedConfig,
         roles: std::collections::BTreeMap<String, String>,
     ) -> Self {
+        let turbo_worker =
+            state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE);
         Self {
             swarm: state.swarm,
             plan_reviewer: state.session.agent_preset.as_deref()
@@ -584,7 +592,7 @@ impl ToolScope {
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
             turbo_root: state.turbo_root,
-            turbo_worker: state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE),
+            turbo_worker,
             boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
             read_only_agent: state.read_only_agent || state.boost_root || state.turbo_root,
             read_only_turn: false,
@@ -592,6 +600,7 @@ impl ToolScope {
             control_agents: state.swarm.is_none()
                 && !state.boost_root
                 && !state.turbo_root
+                && !turbo_worker
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
                     state.session.agent_preset.as_deref(),
@@ -611,10 +620,9 @@ impl ToolScope {
     }
 
     fn permits_tool(&self, tool: &dyn Tool) -> bool {
-        if (self.turbo_root || self.turbo_worker) && !matches!(tool.origin(), ToolOrigin::Builtin) {
-            return false;
-        }
         match tool.origin() {
+            // MCP 服务不受本地目录能力约束；插件只能经只读桥调用本地工具。
+            ToolOrigin::Mcp if self.turbo_root || self.turbo_worker => false,
             ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
             ToolOrigin::Plugin if self.plan_reviewer => false,
             _ => self.permits(tool.name()),
@@ -624,13 +632,11 @@ impl ToolScope {
         if name == "turbo" {
             return self.turbo_root;
         }
-        if self.turbo_root {
-            return matches!(name, "read" | "grep" | "find" | "todo");
-        }
-        if self.turbo_worker
-            && !matches!(
+        // 沿用普通工具权限，但不能绕过 Turbo 调度、切换任务模式或留下后台进程。
+        if (self.turbo_root || self.turbo_worker)
+            && matches!(
                 name,
-                "read" | "grep" | "find" | "bash" | "edit" | "write" | "yield"
+                "job" | "message_agent" | "plan" | "exit_plan" | "create_goal" | "update_goal"
             )
         {
             return false;
@@ -779,8 +785,14 @@ impl ToolScope {
             role.define(&mut definition);
         }
         if tool.name() == "bash" {
-            if self.evidence_reviewer {
-                definition.description = Some("Run a foreground evidence probe. Do not change files or services; prefer native read tools. No background jobs or interactive approvals.".into());
+            if self.evidence_reviewer || self.turbo_root || self.turbo_worker {
+                definition.description = Some(if self.evidence_reviewer {
+                    "Run a foreground evidence probe. Do not change files or services; prefer native read tools. No background jobs or interactive approvals."
+                } else if self.read_only_agent {
+                    "Run a foreground check in the read-only Turbo workspace. No background jobs or additional directories."
+                } else {
+                    "Run a foreground command in the isolated Turbo workspace. No background jobs or additional directories."
+                }.into());
                 if let Some(properties) = definition.parameters["properties"].as_object_mut() {
                     for key in [
                         "async",

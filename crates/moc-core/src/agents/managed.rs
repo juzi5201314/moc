@@ -13,6 +13,15 @@ pub(crate) fn managed(preset: Option<&str>) -> bool {
     super::boost::managed(preset) || preset == Some(super::turbo::ROLE)
 }
 
+/// 以根会话的媒体边界投影原始用户输入，保留正文，不重新解析附件或技能。
+pub(crate) fn project_input(state: &SessionState, index: usize) -> moc_llm::Message {
+    let mut message = state.transcript[index].message.clone();
+    if index < state.media_start {
+        crate::compact::images::omit_media(&mut message);
+    }
+    message
+}
+
 fn invalid() -> RpcError {
     crate::service::invalid_params("Invalid managed helper delivery")
 }

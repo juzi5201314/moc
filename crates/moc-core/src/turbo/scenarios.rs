@@ -61,14 +61,6 @@ fn fixture(path: &Path) -> Live {
         &operation("start"),
         path.to_owned(),
     );
-    live.save_input(
-        "request",
-        &Message {
-            role: Role::User,
-            content: vec![ContentPart::Text("fix queue".into())].into(),
-        },
-    )
-    .unwrap();
     live.task.groups = live
         .task
         .plan(
@@ -257,4 +249,77 @@ async fn durable_steering_and_withdrawal_survive_a_new_operation() {
     message.operation_id = "resumed".into();
     assert!(live.accept(&message).is_err());
     assert_eq!(restore().task.receipts.len(), 3);
+}
+
+#[tokio::test]
+async fn composition_keeps_the_testers_additions_and_shows_the_verified_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut live = fixture(dir.path());
+    live.task.groups.truncate(1);
+    live.choose("api.1", "validated", false).unwrap();
+    let store = &live.store;
+    let blob = |text: &str| {
+        fs::write(dir.path().join("queue.sh"), text).unwrap();
+        store.read(dir.path(), "queue.sh").unwrap().unwrap()
+    };
+    let base = Image::from([("queue.sh".into(), blob("flag=broken\n"))]);
+    persist(&store.dir.join("start.json"), &base).unwrap();
+    let patch = |text| delta(&base, &Image::from([("queue.sh".into(), blob(text))]));
+    let versions = &mut live.task.groups[0].versions;
+    versions[0].change = patch("flag=broken\ntest \"$flag\" = ready\n");
+    versions[1].change = patch("flag=ready\n");
+    versions[1].tested = versions[1].change.clone();
+    assert!(
+        workspace::compose(None, &live.task, store, None)
+            .await
+            .is_err()
+    );
+    live.task.groups[0].versions[1].tested = patch("flag=ready\ntest \"$flag\" = ready\n");
+    workspace::compose(None, &live.task, store, None)
+        .await
+        .unwrap();
+    let detail = workspace::detail(&live.task, store, "api.1").unwrap();
+    assert!(detail.contains("+test \"$flag\" = ready"), "{detail}");
+
+    let script = |text| Image::from([("check.sh".into(), blob(text))]);
+    let tests = delta(&Image::new(), &script("set -e\ntest \"$flag\" = ready\n"));
+    let interrupted = script("set -e\nexit 0\ntest \"$flag\" = ready\n");
+    assert!(
+        super::verify::preserve_acceptance(store, &interrupted, &tests)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn abandon_retains_unfrozen_files_without_locking_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("project");
+    fs::create_dir(&cwd).unwrap();
+    let config = crate::ResolvedConfig::load(&crate::CoreConfig {
+        cwd: cwd.clone(),
+        home: dir.path().join("home"),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut live = fixture(&dir.path().join("request"));
+    let repo = crate::worktree::turbo::Repo::open(&cwd, true)
+        .await
+        .unwrap();
+    let trees = super::checkouts::directory(&config, &live.store);
+    fs::create_dir_all(&trees).unwrap();
+    let tree = repo.create(&config.home, &trees, "api.1").await.unwrap();
+    super::checkouts::freeze(&tree, &live.store, &Image::new()).unwrap();
+    let file = tree.path.join("unfinished");
+    fs::write(&file, "in progress").unwrap();
+    live.task.repo = Some(repo);
+    assert!(!super::checkouts::abandon(&config, &mut live.task, &live.store).await);
+    assert_eq!(live.task.summary.phase, moc_protocol::TurboPhase::Abandoned);
+    assert!(
+        live.task
+            .summary
+            .message
+            .contains(tree.path.to_str().unwrap())
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"in progress");
 }

@@ -14,7 +14,7 @@ mod scheduler;
 mod task;
 mod verify;
 mod workspace;
-pub(crate) use command::{TurboTool, reminder};
+pub(crate) use command::{Decision, TurboTool, reminder};
 pub(crate) use lifecycle::{control, resume, settle, start, validate_input, view};
 pub(crate) use task::Runtime;
 

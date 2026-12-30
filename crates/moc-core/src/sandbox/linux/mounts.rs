@@ -72,7 +72,7 @@ impl Tree {
                 }
             }
         }
-        if policy.host.tmp.is_none() {
+        if policy.host_tmp().is_none() {
             add(
                 Path::new("/tmp"),
                 Kind::Scratch,
