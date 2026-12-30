@@ -769,6 +769,7 @@ impl CoreInner {
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Ask { params },
+                super::interactions::Reviewer::Standard,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )
@@ -780,15 +781,22 @@ impl CoreInner {
         &self,
         op: &OperationContext,
         params: moc_protocol::methods::PermissionRequestParams,
+        reviewer: super::interactions::Reviewer,
     ) -> super::interactions::InteractionOutcome {
         let root_id = self.root_session_id(&op.session_id).await;
         let target_hub = self.session_hub(&root_id);
+        if reviewer == super::interactions::Reviewer::Personal
+            && !self.personal_control(&target_hub, None)
+        {
+            return super::interactions::InteractionOutcome::Unavailable(None);
+        }
         self.interactions
             .request(
                 target_hub,
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Permission { params },
+                reviewer,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )

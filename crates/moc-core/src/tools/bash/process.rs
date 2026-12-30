@@ -295,7 +295,11 @@ impl Process {
                 super::super::job::copy_output(stderr, reader_log),
                 write_input
             );
-            output.and(errors).and(input)
+            // stdout 与 stderr 仍共用原日志；只有纯 stderr 才能核对报错目标。
+            let stdout = output?;
+            let stderr = errors?;
+            input?;
+            Ok::<_, std::io::Error>(!stdout && stderr)
         });
         let completion = Box::pin(async move {
             let _keepalive = keepalive;
@@ -340,25 +344,27 @@ impl Process {
             tokio::task::spawn_blocking(move || cleanup.finish_descendants())
                 .await
                 .map_err(|e| ToolError::new("E_BASH_KILL", e.to_string()))??;
-            match tokio::time::timeout(drain_grace, &mut reader).await {
+            let complete_stderr = match tokio::time::timeout(drain_grace, &mut reader).await {
                 Ok(joined) => joined
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?,
                 Err(_) => {
                     tracing::warn!("子进程已退出但 stdout 仍被占用，停止读取输出");
                     reader.abort();
+                    false
                 }
-            }
+            };
             if let Some(group) = completion_group.take() {
                 group.mark_reaped_if_empty();
             }
             log.finish()
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
-            let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+            let (tail, intact) = log.diagnostic_tail(complete_stderr);
             Ok(ProcessExit::pipe(
                 status,
                 timed_out,
                 &tail,
+                intact,
                 limits.is_some_and(|limits| {
                     cfg!(target_os = "linux")
                         && limits.memory_max_bytes > 0
@@ -783,7 +789,7 @@ fn run_pty(
     }
     let status = waited?;
     group.mark_reaped_if_empty();
-    let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+    let (tail, _) = log.diagnostic_tail(false);
     Ok(ProcessExit::pty(
         status,
         timed_out,

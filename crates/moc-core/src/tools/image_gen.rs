@@ -1414,6 +1414,7 @@ image_gen = true
             tool_call_id: "call_1".into(),
             tool_owner: None,
             resume_wait: None,
+            bash_attempt: Default::default(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
             sandbox_grants: runtime.sandbox_grants(&epoch),

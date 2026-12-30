@@ -94,6 +94,8 @@ pub struct ToolOutcome {
     pub diff: Option<moc_protocol::methods::ToolDiff>,
     /// 只随对应结果落盘，不投影给插件、脚本或前端。
     pub(crate) evidence: Option<Box<crate::session::entries::ToolEvidence>>,
+    /// 本次 Bash 的已核对失败，仅供实际执行入口消费，不落盘或转交插件。
+    pub(crate) bash_failure: Option<Box<bash::rerun::Failure>>,
 }
 
 impl ToolOutcome {
@@ -108,6 +110,7 @@ impl ToolOutcome {
             status: None,
             diff: None,
             evidence: None,
+            bash_failure: None,
         }
     }
 
@@ -122,6 +125,7 @@ impl ToolOutcome {
             status: None,
             diff: None,
             evidence: None,
+            bash_failure: None,
         }
     }
 
@@ -136,6 +140,7 @@ impl ToolOutcome {
             status: None,
             diff: None,
             evidence: None,
+            bash_failure: None,
         }
     }
 
@@ -153,6 +158,7 @@ impl ToolOutcome {
             status: Some(moc_protocol::methods::ToolStatus::Cancelled),
             diff: None,
             evidence: None,
+            bash_failure: None,
         }
     }
 
@@ -249,6 +255,7 @@ impl ToolError {
             status: (self.code == "E_CANCELLED").then_some(moc_protocol::ToolStatus::Cancelled),
             diff: None,
             evidence: self.evidence,
+            bash_failure: None,
         }
     }
 }
@@ -308,6 +315,7 @@ pub struct ToolCtx {
     pub(crate) tool_owner: Option<Arc<str>>,
     /// 接续等待只走当前授权，不再执行原派发及其插件钩子。
     pub(crate) resume_wait: Option<crate::session::entries::ToolWait>,
+    pub(crate) bash_attempt: bash::rerun::Attempt,
     /// 本会话已加载的 skill 名。
     pub loaded_skills: Arc<parking_lot::RwLock<crate::skills::LoadedSkills>>,
     /// 当前平台的沙盒能力。

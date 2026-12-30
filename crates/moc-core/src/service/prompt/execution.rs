@@ -336,6 +336,8 @@ pub(super) fn run_prompt_locked<'a>(
                 final_reason = FinishReason::Cancelled;
                 break 'turns;
             }
+            // 恢复批次也包含 wait=None 的 NotDispatched，不能按单项等待状态判断。
+            let replaying = replay_calls.is_some();
             let (calls, epoch, budget) = match replay_calls.take() {
                 // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
                 Some(tail) => {
@@ -1286,6 +1288,11 @@ pub(super) fn run_prompt_locked<'a>(
                 tool_call_id: String::new(),
                 tool_owner: None,
                 resume_wait: None,
+                bash_attempt: if replaying {
+                    crate::tools::bash::rerun::Attempt::Replay
+                } else {
+                    crate::tools::bash::rerun::Attempt::First
+                },
                 loaded_skills: Arc::clone(&runtime.loaded_skills),
                 sandbox_support: inner.sandbox_support.clone(),
                 sandbox_grants: grants_owner.sandbox_grants(&epoch),

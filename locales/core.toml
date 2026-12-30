@@ -1910,6 +1910,16 @@ perm_dirs_session = { zh = "本会话允许这些目录", en = "Allow these fold
 perm_dirs_note = { zh = "按每行标注的权限一起批准或拒绝。仅限 Shell，不写入永久规则。", en = "Approve or deny these folders together with the access shown on each line. Shell only, no permanent rules." }
 perm_dir_read_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读取，不含写入和删除。", en = "Once and session grants apply to Shell only. Remembering also lets file tools read, not write or delete." }
 perm_dir_write_note = { zh = "本次或会话授权仅限 Shell。永久授权也允许文件工具读写，并免确认删除目录内的普通子项。", en = "Once and session grants apply to Shell only. Remembering also allows file tools to read and write, and ordinary child entries to be deleted without prompting." }
+rerun_title = { zh = "授权并重跑命令？", en = "Grant access and rerun the command?" }
+rerun_allow = { zh = "授权并重跑一次", en = "Grant access and rerun once" }
+rerun_mkdir = { zh = "创建目录", en = "Create directory" }
+rerun_ls = { zh = "列出目录", en = "List directory" }
+rerun_stat = { zh = "读取目录属性", en = "Read directory metadata" }
+rerun_readonly = { zh = "文件系统只读", en = "read-only file system" }
+rerun_not_permitted = { zh = "不允许此操作", en = "operation not permitted" }
+rerun_denied = { zh = "权限不足", en = "permission denied" }
+rerun_summary = { zh = "原进程已退出（退出码 %{code}），之前的改动不会回滚。授权后将从头执行一次。\n程序报告%{reason}，以下操作超出当前沙盒权限。\n%{operation}：%{target}\n工作目录：%{cwd}", en = "The first process exited (code %{code}). Earlier changes will not be rolled back. Approval restarts the command from the beginning.\nThe program reported %{reason}. This operation is outside the current sandbox permissions.\n%{operation}: %{target}\nWorking directory: %{cwd}" }
+rerun_note = { zh = "目录权限：%{access}，仅限这次重跑。", en = "Directory access: %{access}, for this rerun only." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }
 btw_max_turns = { zh = "旁路历史最多保留 %{max} 轮", en = "Aside history keeps at most %{max} turns" }
 btw_no_text = { zh = "当前模型不支持文本旁路问答", en = "Current model does not support text aside Q&A" }

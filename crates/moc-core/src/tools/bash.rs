@@ -29,6 +29,7 @@ pub(crate) use guard::{
     evaluate_with_protected_caches as guard_command_with_protected_caches,
 };
 mod process;
+pub(crate) mod rerun;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -265,6 +266,7 @@ impl Tool for BashTool {
         let description = description_for(crate::shell::detect());
         let directory = serde_json::json!({
             "type":"object", "additionalProperties":false,
+            "description":"Request an existing directory relative to cwd with justification, before execution or after a failure. No automatic prompt is not a refusal; no repeat failure is needed.",
             "properties":{"path":{"type":"string","minLength":1},"access":{"type":"string","enum":["read","write"]}},
             "required":["path","access"],
         });
@@ -289,7 +291,7 @@ impl Tool for BashTool {
                     "sandbox_permissions":{
                         "type":"string",
                         "enum":["workspace","full"],
-                        "description":"Request a wider sandbox mode after a denial. Must be paired with justification and is only honored with user approval."
+                        "description":"Request a wider mode with justification only if directory grants cannot suffice and policy permits. Requires approval."
                     },
                     "justification":{
                         "type":"string",
@@ -403,6 +405,7 @@ impl Tool for BashTool {
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
             policy.cancel = Some(ctx.cancel.clone());
             args.proxy = ctx.core.config().network.bash.clone();
+            let snapshot = rerun::before_launch(ctx, &args, &cwd, &shell, &policy)?;
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
@@ -426,14 +429,12 @@ impl Tool for BashTool {
                     if ctx.goal_round.is_some() && log.output_elided() {
                         ctx.guard.goal_evidence.lock().interrupt();
                     }
-                    let mut outcome = exit_outcome(
+                    let mut outcome = rerun::foreground_exit(
+                        ctx,
+                        snapshot,
                         output_path,
                         result?,
                         timeout.map_or(0, |value| value.as_secs()),
-                        ctx.permission,
-                        ctx.config.sandbox.on_denied,
-                        ctx.config.sandbox.allow_unsandboxed,
-                        ctx.read_only_sandbox(),
                     );
                     if foreground.slots_full
                         && let ToolOutput::File { suffix, .. } = &mut outcome.content
@@ -846,6 +847,7 @@ mod tests {
                 timed_out,
                 "permission denied",
                 true,
+                true,
             );
             let outcome = exit_outcome(
                 "out.log".into(),
@@ -876,6 +878,7 @@ mod tests {
             std::process::ExitStatus::from_raw(libc::SIGTERM),
             false,
             "",
+            true,
             false,
         );
         killed.killed = true;
@@ -893,8 +896,13 @@ mod tests {
         assert_eq!(outcome.error_code.as_deref(), Some("E_KILLED"));
 
         // 普通非零退出保持 is_error=true + E_BASH_EXIT，确保 PTC 异常控制流不断。
-        let nonzero =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(7 << 8), false, "", false);
+        let nonzero = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(7 << 8),
+            false,
+            "",
+            true,
+            false,
+        );
         let outcome = exit_outcome(
             path,
             nonzero,

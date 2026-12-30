@@ -15,7 +15,7 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
-mod denial;
+pub(crate) mod denial;
 pub(crate) use denial::Denial;
 mod host;
 mod paths;

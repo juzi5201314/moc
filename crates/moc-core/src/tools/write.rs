@@ -163,6 +163,7 @@ impl Tool for WriteTool {
             let lines = content.lines().count();
             Ok(ToolOutcome {
                 evidence: None,
+                bash_failure: None,
                 content: format!(
                     "Wrote {display} ({lines} lines, {} bytes){notes}",
                     content.len()

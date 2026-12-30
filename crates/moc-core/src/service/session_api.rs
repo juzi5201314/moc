@@ -961,7 +961,9 @@ pub(super) async fn session_interaction_reply(
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     }
-    core.inner.interactions.reply(params)
+    core.inner
+        .interactions
+        .reply(&core.inner, ctx.connection_id(), params)
 }
 
 pub(super) async fn session_reask(

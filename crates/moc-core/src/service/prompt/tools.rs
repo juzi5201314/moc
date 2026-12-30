@@ -401,6 +401,7 @@ pub(super) struct ToolBatchResult {
 
 mod authorization;
 mod authorization_scopes;
+mod rerun;
 use authorization::authorize;
 use authorization::check_bash_guard;
 use authorization::denied_outcome;
@@ -783,6 +784,7 @@ async fn forward_to_builtins(
     content.push_str(&notice);
     Ok(ToolOutcome {
         evidence: None,
+        bash_failure: None,
         content: ToolOutput::Verbatim(content),
         is_error: any_error,
         structured_content: None,
@@ -1331,6 +1333,10 @@ pub(crate) async fn run_authorized(
     })?;
     match result {
         Ok(Ok(mut outcome)) => {
+            // 首轮已执行，重跑结果（含权限变化）不再进入外层未派发重试循环。
+            if let Some(failure) = outcome.bash_failure.take() {
+                outcome = rerun::finish(&execution_ctx, &args, tool, outcome, *failure).await;
+            }
             if outcome.diff.is_some() {
                 ctx.guard.record_change();
             }

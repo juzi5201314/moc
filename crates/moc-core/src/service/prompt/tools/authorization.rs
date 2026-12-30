@@ -1,4 +1,5 @@
 mod directory;
+mod submit;
 use super::AllowedExecution;
 use super::Authorization;
 use super::PermissionAnswer;
@@ -14,9 +15,10 @@ use crate::tools::ToolCtx;
 use crate::tools::ToolOutcome;
 use crate::tools::bash::DangerousGrant;
 use moc_i18n::t;
-use moc_protocol::methods::SessionUpdate;
 use moc_protocol::methods::ToolStatus;
 use serde_json::Value;
+use submit::ask_permission;
+pub(super) use submit::{RerunAnswer, ask_rerun};
 
 /// 危险命令确认结果：区分整条命令已获准与局部范围豁免（后者需复检剩余未豁免危险项）。
 enum DangerousConfirm {
@@ -42,6 +44,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
     };
     ToolOutcome {
         evidence: None,
+        bash_failure: None,
         content: format!("[{code}] {message}").into(),
         is_error: true,
         structured_content: None,
@@ -812,135 +815,4 @@ async fn save_approval(
         }
     }
     Ok(())
-}
-
-/// 发起一次权限询问；前端不支持时返回 Unavailable，用户关闭弹窗按 Dismissed。
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn ask_permission(
-    ctx: &ToolCtx,
-    tool_call_id: &str,
-    tool_name: &str,
-    title: String,
-    body: Option<String>,
-    details: Option<moc_protocol::methods::PermissionDetails>,
-    diff: Option<moc_protocol::methods::ToolDiff>,
-    dangerous: bool,
-    options: Vec<moc_protocol::methods::PermissionOption>,
-) -> Result<PermissionAnswer, CoreError> {
-    if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX) {
-        return Ok(PermissionAnswer::Unavailable);
-    }
-    let request_id = crate::ids::entry_id();
-    // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
-    let plugin_context = ctx.plugin_call_context();
-    // 权限钩子可写插件状态，和工具钩子共用同一条派发记录。
-    if plugin_context.writable
-        && (ctx
-            .plugins
-            .has_hook(moc_plugin::HookKind::PermissionRequested)
-            || ctx
-                .plugins
-                .has_hook(moc_plugin::HookKind::PermissionResolved))
-    {
-        super::prepare_dispatch(ctx, true)
-            .await
-            .map_err(|error| CoreError::Tool(error.to_string()))?;
-        if ctx.cancel.is_cancelled() || ctx.permission_epoch.changed.is_cancelled() {
-            return Ok(PermissionAnswer::Interrupted);
-        }
-        super::start_dispatch(ctx);
-    }
-    let event = crate::service::plugin_events::permission_request_payload(
-        &ctx.prompt_id,
-        &request_id,
-        tool_call_id,
-        tool_name,
-        &title,
-        body.as_deref(),
-        &options,
-    );
-    let option = tokio::select! {
-        biased;
-        _ = ctx.cancel.cancelled() => return Ok(PermissionAnswer::Interrupted),
-        _ = ctx.permission_epoch.changed.cancelled() => return Ok(PermissionAnswer::Interrupted),
-        option = ctx.plugins.permission_requested(&event, &plugin_context) => option,
-    };
-    if let Some(option) = option {
-        crate::service::plugin_events::permission_resolved(
-            &ctx.plugins,
-            &plugin_context,
-            &ctx.prompt_id,
-            &request_id,
-            Some(&option),
-        )
-        .await;
-        return Ok(PermissionAnswer::Selected(option));
-    }
-    let caps = ctx
-        .core
-        .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
-        .await;
-    if !caps.permission_requests {
-        return Ok(PermissionAnswer::Unavailable);
-    }
-    ctx.op.emit(SessionUpdate::PermissionRequested {
-        prompt_id: ctx.prompt_id.clone(),
-        request_id: request_id.clone(),
-        tool_call_id: tool_call_id.to_owned(),
-    });
-    let op = ctx.op.with_cancel(ctx.cancel.clone());
-    let request = ctx.core.request_permission_interaction(
-        &op,
-        moc_protocol::methods::PermissionRequestParams {
-            session_id: ctx.session_id.clone(),
-            prompt_id: ctx.prompt_id.clone(),
-            request_id: request_id.clone(),
-            tool_call_id: tool_call_id.to_owned(),
-            tool_name: tool_name.to_owned(),
-            title,
-            body,
-            details,
-            diff,
-            dangerous,
-            options,
-        },
-    );
-    // 只撤销当前权限请求；独立的 ask、整轮提示和已启动的进程均不受影响。
-    let outcome = tokio::select! {
-        biased;
-        _ = ctx.permission_epoch.changed.cancelled() => crate::service::interactions::InteractionOutcome::Cancelled,
-        outcome = request => outcome,
-    };
-    let (selected, answer) = match outcome {
-        crate::service::interactions::InteractionOutcome::Answered(
-            moc_protocol::methods::InteractionAnswer::Permission { result },
-        ) => (
-            Some(result.option_id.clone()),
-            PermissionAnswer::Selected(result.option_id),
-        ),
-        crate::service::interactions::InteractionOutcome::Unavailable(_) => {
-            (None, PermissionAnswer::Unavailable)
-        }
-        crate::service::interactions::InteractionOutcome::Cancelled => {
-            (None, PermissionAnswer::Interrupted)
-        }
-        crate::service::interactions::InteractionOutcome::Dismissed
-        | crate::service::interactions::InteractionOutcome::Answered(_) => {
-            (None, PermissionAnswer::Dismissed)
-        }
-    };
-    ctx.op.emit(SessionUpdate::PermissionResolved {
-        prompt_id: ctx.prompt_id.clone(),
-        request_id: request_id.clone(),
-        option_id: selected.clone(),
-    });
-    crate::service::plugin_events::permission_resolved(
-        &ctx.plugins,
-        &plugin_context,
-        &ctx.prompt_id,
-        &request_id,
-        selected.as_deref(),
-    )
-    .await;
-    Ok(answer)
 }
