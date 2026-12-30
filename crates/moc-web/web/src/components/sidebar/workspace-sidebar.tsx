@@ -92,7 +92,7 @@ import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 import { SessionTime } from "./session-time";
 
-/** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
+/** 每个工作区默认展示的普通会话数；置顶的 Todo 不占名额。 */
 const VISIBLE_SESSIONS = 6;
 /** 侧栏内容匹配展示的会话数上限。 */
 const SEARCH_CONTENT_ITEMS = 8;
@@ -408,6 +408,7 @@ export function WorkspaceSidebar() {
   }, [allGroups, query, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
+  const normalLimit = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
   const { hits: contentHits } = useSessionSearch(query, SEARCH_CONTENT_ITEMS);
@@ -573,9 +574,7 @@ export function WorkspaceSidebar() {
                 else break;
               }
               const normalCount = group.sessions.length - todoCount;
-              const base = attentionOnly
-                ? group.sessions.length
-                : Math.max(query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS, todoCount);
+              const base = attentionOnly ? group.sessions.length : todoCount + normalLimit;
               const extraCount = attentionOnly ? 0 : (extraShown[group.cwd] ?? 0);
               const visible = group.sessions.slice(0, base + extraCount);
               const hidden = group.sessions.length - visible.length;

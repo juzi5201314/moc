@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -506,6 +506,31 @@ it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对�
     formatted.mockRestore();
     vi.useRealTimers();
   }
+});
+
+function expectVisibleSessions(numbers: number[]) {
+  const titles = screen
+    .getAllByRole("button", { name: /^会话 \d+$/ })
+    .map((row) => row.getAttribute("aria-label"));
+  expect(titles).toEqual(numbers.map((n) => `会话 ${n}`));
+}
+
+it("Todo 数量超过默认额度时仍额外显示 6 个普通会话，More 和 Collapse 只影响普通会话", () => {
+  const sessions = sidebarSessions(14);
+  useSessions.setState({ list: sessions });
+  for (const session of sessions.slice(7)) useSessionMeta.getState().markTodo(session.id);
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+  const initial = [8, 9, 10, 11, 12, 13, 14, 1, 2, 3, 4, 5, 6];
+  expectVisibleSessions(initial);
+  fireEvent.click(sidebar.getByRole("button", { name: "More (1)" }));
+  expectVisibleSessions([...initial, 7]);
+  fireEvent.click(sidebar.getAllByRole("button", { name: "Collapse" })[0]);
+  expectVisibleSessions(initial);
 });
 
 it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
@@ -1120,22 +1145,18 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
   );
   fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
-  const visibleTitles = () =>
-    sidebar
-      .getAllByRole("button", { name: /^会话 \d+$/ })
-      .map((el) => el.getAttribute("aria-label"));
-  expect(visibleTitles()).toEqual(["会话 1", "会话 2", "会话 3", "会话 4", "会话 5", "会话 6"]);
+  expectVisibleSessions([1, 2, 3, 4, 5, 6]);
 
-  // 原本折叠在 More 后的会话 8 标为 Todo 后立即置顶可见。
+  // 会话 8 从 More 移到顶部，原先可见的 6 个普通会话仍全部可见。
   act(() => useSessionMeta.getState().markTodo("s-8"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 1", "会话 2", "会话 3", "会话 4", "会话 5"]);
+  expectVisibleSessions([8, 1, 2, 3, 4, 5, 6]);
 
   // 新建会话或已有会话活跃上提时，Todo 会话仍稳居最顶。
   act(() => {
     useSessions.getState().upsert(make("s-9", "会话 9", 900));
     useSessions.getState().bumpSession("s-2");
   });
-  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+  expectVisibleSessions([8, 2, 9, 1, 3, 4, 5]);
 
   // 单个 Todo 不可拖入常规区，且常规区内部拖动不破坏 Todo 原本在底层顺序中的位置。
   const rowOf = (name: string) => {
@@ -1162,7 +1183,7 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
   fireEvent.drop(rowOf("会话 8"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+  expectVisibleSessions([8, 2, 9, 1, 3, 4, 5]);
 
   // 常规区内部可正常拖拽：把会话 9 拖到会话 2 上方。
   fireEvent.dragStart(rowOf("会话 9"));
@@ -1171,31 +1192,31 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
   fireEvent.drop(rowOf("会话 2"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 9", "会话 2", "会话 1", "会话 3", "会话 4"]);
+  expectVisibleSessions([8, 9, 2, 1, 3, 4, 5]);
 
   // 标为 Done 后立即按底层顺序回到原位（会话 8 回到 More 之后）。
   act(() => useSessionMeta.getState().markDone("s-8"));
-  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 3", "会话 4", "会话 5"]);
+  expectVisibleSessions([9, 2, 1, 3, 4, 5]);
 
   // 多个 Todo 之间可互相拖拽排序，标为 Done 后按调整后的相对顺序参与常规排序。
   act(() => {
     useSessionMeta.getState().markTodo("s-8");
     useSessionMeta.getState().markTodo("s-3");
   });
-  expect(visibleTitles()).toEqual(["会话 3", "会话 8", "会话 9", "会话 2", "会话 1", "会话 4"]);
+  expectVisibleSessions([3, 8, 9, 2, 1, 4, 5, 6]);
   fireEvent.dragStart(rowOf("会话 8"));
   fireEvent(
     rowOf("会话 3"),
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
   fireEvent.drop(rowOf("会话 3"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 3", "会话 9", "会话 2", "会话 1", "会话 4"]);
+  expectVisibleSessions([8, 3, 9, 2, 1, 4, 5, 6]);
 
   act(() => {
     useSessionMeta.getState().markDone("s-8");
     useSessionMeta.getState().markDone("s-3");
   });
-  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 8", "会话 3", "会话 4"]);
+  expectVisibleSessions([9, 2, 1, 8, 3, 4]);
 });
 
 it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色蓝字状态", () => {
