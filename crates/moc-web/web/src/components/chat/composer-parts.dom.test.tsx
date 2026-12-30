@@ -672,6 +672,8 @@ it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并�
   );
 
   const content = view.container.querySelector(".cm-content");
+  const desktop = view.container.querySelector<HTMLElement>(".moc-composer-input");
+  expect(desktop?.style.getPropertyValue("--composer-max-height")).not.toContain("3lh");
   expect(content?.getAttribute("aria-placeholder")).toBe(
     "Interrupt and send, or press Ctrl+Enter to queue",
   );
@@ -699,6 +701,64 @@ function editorProps() {
     onCopy: () => false,
   };
 }
+
+it("手机输入框按实际折行显示悬浮图标，展开不改选区，切换或清空草稿后收起", () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  let resize: (height: number) => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        if (!target.classList.contains("cm-content")) return;
+        resize = (height) => {
+          const contentRect = new DOMRect(0, 0, 300, height);
+          this.callback([{ target, contentRect } as ResizeObserverEntry], this);
+        };
+      }
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  const props = { ...editorProps(), value: "自动折行的长草稿" };
+  const view = render(<ComposerEditor {...props} draftKey="a" />);
+  const content = view.getByRole("textbox");
+  content.style.lineHeight = "24px";
+  const cm = EditorView.findFromDOM(content) as EditorView;
+  const maxHeight = () => cm.dom.parentElement?.style.getPropertyValue("--composer-max-height");
+  act(() => resize(72));
+  expect(view.queryByRole("button")).toBeNull();
+  expect(maxHeight()).toContain("3lh");
+  act(() => resize(96));
+  const toggle = view.getByRole("button");
+  act(() => cm.dispatch({ selection: { anchor: 2, head: 4 } }));
+  expect(fireEvent.pointerDown(toggle)).toBe(false);
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(maxHeight()).not.toContain("3lh");
+  expect(cm.state.selection.main).toMatchObject({ anchor: 2, head: 4 });
+  fireEvent.click(toggle);
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(toggle);
+  act(() => resize(72));
+  expect(view.queryByRole("button")).toBeNull();
+  act(() => resize(96));
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(view.getByRole("button"));
+  view.rerender(<ComposerEditor {...props} draftKey="b" />);
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(view.getByRole("button"));
+  view.rerender(<ComposerEditor {...props} draftKey="b" value="" />);
+  expect(view.queryByRole("button")).toBeNull();
+  expect(maxHeight()).toContain("3lh");
+});
 
 it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
   const baseProps = editorProps();

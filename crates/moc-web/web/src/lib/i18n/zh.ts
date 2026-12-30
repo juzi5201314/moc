@@ -283,6 +283,8 @@ export const zh = {
   "cb.path_only_hint": "当前模型未启用该媒体输入，仅发送文件路径和大小。",
   "cb.uploading": "正在上传…",
   "cb.input": "Send message",
+  "cb.expand_input": "展开输入框",
+  "cb.collapse_input": "收起输入框",
   "cb.stop_gen": "Stop",
   "cb.steer_send": "Steer",
   "cb.send": "Send message",

@@ -292,6 +292,8 @@ export const en: Record<MsgKey, string> = {
     "This media input is disabled for the current model. Only the file path and size will be sent.",
   "cb.uploading": "Uploading…",
   "cb.input": "Send message",
+  "cb.expand_input": "Expand message input",
+  "cb.collapse_input": "Collapse message input",
   "cb.stop_gen": "Stop",
   "cb.steer_send": "Steer",
   "cb.send": "Send message",
