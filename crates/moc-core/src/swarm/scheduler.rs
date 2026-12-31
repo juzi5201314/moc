@@ -391,6 +391,20 @@ pub(crate) async fn begin(
     }
     if actor != COORDINATOR {
         tx.attach_tree(tx.state.member(&actor)?, id).await?;
+        // 工蜂的简报和看板引用的是协调者的 local://，冷恢复时也要补齐本会话副本。
+        let plan = {
+            let parent = tx.record.state.lock().await;
+            parent.executing_plan().and_then(|(plan, at)| {
+                let run = crate::tools::acceptance::active(&parent)?;
+                (run.strategy == moc_protocol::PlanStrategy::Swarm
+                    && run.approval.contract.plan_id == plan.plan_id
+                    && parent.transcript[at].message.text() == tx.state.view.goal)
+                    .then(|| plan.clone())
+            })
+        };
+        if let Some(plan) = plan {
+            crate::service::mode::materialize_plan(record, &plan).await?;
+        }
     }
     if actor == COORDINATOR {
         let state = record.state.lock().await;

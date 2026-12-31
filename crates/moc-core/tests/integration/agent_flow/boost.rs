@@ -3,6 +3,7 @@ use super::*;
 use moc_protocol::methods::*;
 
 mod control;
+mod plan;
 
 fn task(id: &str) -> BoostStartParams {
     BoostStartParams {

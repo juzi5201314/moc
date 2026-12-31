@@ -1,0 +1,180 @@
+//! 从计划审批入口启动多代理执行，核对各自会话内的计划引用。
+use super::*;
+use moc_protocol::methods::*;
+
+pub(super) async fn contract(h: &Harness, id: &str) -> SessionPlanContractResult {
+    h.client
+        .call::<SessionPlanContract>(SessionPlanContractParams {
+            session_id: id.into(),
+            plan_ids: vec![],
+        })
+        .await
+        .unwrap()
+}
+
+pub(super) async fn draft(upstream: &MockServer) -> (Harness, String, PlanInfo) {
+    let draft = support::tool_stream(vec![
+        (
+            "save",
+            "plan",
+            json!({"title":"检查接口","markdown":"核对 PLAN_MARKER\n## 验收\n- [ ] 读取计划 ⇒ 包含接口标记"}),
+        ),
+        (
+            "submit",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"boost"}),
+        ),
+    ]);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(draft, "text/event-stream"))
+        .up_to_n_times(1)
+        .mount(upstream)
+        .await;
+    let h =
+        Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=false").await;
+    let id = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&id, "制定接口检查计划").await;
+    let plan = h.load(&id).await.plans.pop().unwrap();
+    (h, id, plan)
+}
+
+pub(super) async fn execute(
+    h: &Harness,
+    id: &str,
+    strategy: PlanStrategy,
+) -> OperationOutcomeSummary {
+    let approval = contract(h, id).await.approvals.pop().unwrap();
+    let mut events = h.events.subscribe();
+    let execution = h
+        .client
+        .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            session_id: id.into(),
+            plan_id: approval.contract.plan_id,
+            approval_snapshot: Some(approval.snapshot),
+            action: PlanAction::Execute,
+            execution_strategy: Some(strategy),
+            auto_execute: true,
+            execution_engine: None,
+            execution_model: None,
+            accept_risk: None,
+        })
+        .await
+        .unwrap();
+    let op = execution.started_operation_id.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let SessionUpdate::OperationFinished { outcome } = events.recv().await.unwrap()
+                && outcome.operation_id == op
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn call(name: &str, args: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        support::tool_stream(vec![("step", name, args)]),
+        "text/event-stream",
+    )
+}
+
+fn tool_output(body: &Value) -> Option<&Value> {
+    body["messages"]
+        .as_array()?
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .map(|m| &m["content"])
+}
+
+#[tokio::test]
+async fn swarm_member_can_read_the_approved_plan() {
+    let upstream = MockServer::start().await;
+    let (h, id, plan) = draft(&upstream).await;
+    let (send, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let n = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["messages"].to_string().contains("You are @reader.") {
+            if let Some(output) = tool_output(body) {
+                send.send(output.clone()).unwrap();
+                return call("swarm_wait", json!({}));
+            }
+            return call("read", json!({"path":plan.path}));
+        }
+        if n.fetch_add(1, Ordering::SeqCst) == 0 {
+            return call(
+                "swarm",
+                json!({"action":"add","name":"reader","kind":"execute","group":"g",
+                    "task":format!("Check {}",plan.path)}),
+            );
+        }
+        text_response("已派工")
+    })
+    .await;
+    let outcome = execute(&h, &id, PlanStrategy::Swarm).await;
+    let output = tokio::time::timeout(Duration::from_secs(8), reads.recv())
+        .await
+        .unwrap_or_else(|_| panic!("工蜂未读取计划：{outcome:?}"))
+        .unwrap();
+    assert!(output.to_string().contains("PLAN_MARKER"), "{output}");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn turbo_candidates_and_tester_can_read_the_approved_plan() {
+    if !moc_core::sandbox::detect().supports(SessionPermission::WorkspaceOnly) {
+        return;
+    }
+    let upstream = MockServer::start().await;
+    let (h, id, plan) = draft(&upstream).await;
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let seen = reads.clone();
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        let messages = body["messages"].to_string();
+        if tool_names(body).contains(&"turbo") {
+            let task = messages
+                .split_once("task_id=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            return match lead.fetch_add(1, Ordering::SeqCst) {
+                0 => call(
+                    "turbo",
+                    json!({"task_id":task,"action":"plan","write":true,"groups":[
+                        {"id":"g","objective":"inspect","directions":["api","tests"]}
+                    ]}),
+                ),
+                1 => call(
+                    "turbo",
+                    json!({"task_id":task,"action":"pause","reason":"暂停验证"}),
+                ),
+                _ => text_response("暂停"),
+            };
+        }
+        if let Some(output) = tool_output(body) {
+            seen.lock().push(output.clone());
+            return call(
+                "yield",
+                json!({"report":"检查完成","result":{"status":"blocked","evidence":"仅核对计划","commands":[]}}),
+            );
+        }
+        assert!(messages.contains(&plan.path));
+        call("read", json!({"path":plan.path}))
+    })
+    .await;
+    let outcome = execute(&h, &id, PlanStrategy::Turbo).await;
+    let results = reads.lock().clone();
+    assert_eq!(results.len(), 3, "{outcome:?}");
+    assert!(
+        results
+            .iter()
+            .all(|r| r.to_string().contains("PLAN_MARKER")),
+        "{results:?}"
+    );
+    h.close().await;
+}

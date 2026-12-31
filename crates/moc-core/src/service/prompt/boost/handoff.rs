@@ -46,6 +46,7 @@ async fn project(
     id: &str,
 ) -> Result<Message, RpcError> {
     let mut parts = Vec::new();
+    let mut plan = None;
     {
         let state = root.state.lock().await;
         let start = state
@@ -54,11 +55,18 @@ async fn project(
             .position(|e| e.id == cp.summary.task_id)
             .ok_or_else(invalid)?;
         for index in start..state.transcript.len() {
-            if !matches!(
-                state.user_input_source(index),
-                Some(UserInput::Manual | UserInput::BeforeSkill(_))
-            ) {
-                continue;
+            match state.user_input_source(index) {
+                Some(UserInput::Manual | UserInput::BeforeSkill(_)) => {}
+                // 计划只可作为本次任务的起点，不能从历史计划或后续消息借用。
+                Some(UserInput::PlanExecution(_)) if index == start => {
+                    let (approved, _) = state
+                        .executing_plan()
+                        .filter(|(_, at)| *at == start)
+                        .ok_or_else(invalid)?;
+                    plan = Some(approved.clone());
+                }
+                _ if index == start => return Err(invalid()),
+                _ => continue,
             }
             let message = crate::agents::managed::project_input(&state, index);
             if index != start {
@@ -69,6 +77,11 @@ async fn project(
     }
     if parts.is_empty() {
         return Err(invalid());
+    }
+    if let Some(plan) = plan {
+        crate::service::mode::materialize_plan(dest, &plan)
+            .await
+            .map_err(to_rpc)?;
     }
     let task = Message {
         role: Role::User,

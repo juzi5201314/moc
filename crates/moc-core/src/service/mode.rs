@@ -471,6 +471,25 @@ pub(crate) async fn run_plan_approve_with_lock(
     Ok(result)
 }
 
+/// `local://` 按会话解析，执行者只拿到本次批准的计划快照。
+pub(crate) async fn materialize_plan(
+    record: &crate::session::SessionRecord,
+    plan: &PlanInfo,
+) -> Result<(), CoreError> {
+    let dir = record.paths.plans();
+    let path = dir.join(format!("{}.md", plan.plan_id));
+    // 工蜂可能反复唤醒，只复用与批准内容一致的副本。
+    if tokio::fs::read(&path)
+        .await
+        .is_ok_and(|bytes| bytes == plan.markdown.as_bytes())
+    {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::write(path, &plan.markdown).await?;
+    Ok(())
+}
+
 async fn approve_plan_body(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
@@ -556,17 +575,8 @@ async fn approve_plan_body(
             .ensure_write_lease(&fork.id, &fork_record, &op.capabilities.frontend)
             .await
             .map_err(to_rpc)?;
-        let fork_path = fork_record
-            .paths
-            .plans()
-            .join(format!("{}.md", plan.plan_id));
-        tokio::fs::create_dir_all(fork_record.paths.plans())
+        materialize_plan(&fork_record, &plan)
             .await
-            .map_err(CoreError::Io)
-            .map_err(to_rpc)?;
-        tokio::fs::write(&fork_path, &plan.markdown)
-            .await
-            .map_err(CoreError::Io)
             .map_err(to_rpc)?;
         inner
             .sessions
