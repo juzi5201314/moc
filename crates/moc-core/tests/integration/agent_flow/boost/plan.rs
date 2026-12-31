@@ -4,8 +4,24 @@ use moc_core::session::{entries::Entry, store::SessionStore};
 
 use super::super::plan::{contract, draft, execute};
 
+enum WorkerLog {
+    Header,
+    NeverStarted,
+    LostAfterStart,
+}
+
 #[tokio::test]
 async fn approved_plan_reaches_both_workers_and_resumes_after_restart() {
+    for log in [
+        WorkerLog::Header,
+        WorkerLog::NeverStarted,
+        WorkerLog::LostAfterStart,
+    ] {
+        resume_plan(log).await;
+    }
+}
+
+async fn resume_plan(log: WorkerLog) {
     let upstream = MockServer::start().await;
     let (h, id, plan) = draft(&upstream).await;
     let uri = plan.path.clone();
@@ -55,14 +71,39 @@ async fn approved_plan_reaches_both_workers_and_resumes_after_restart() {
     assert!(cp.suspended.is_some());
     assert_eq!(bodies.lock().len(), 2, "第一棒未收到执行指令：{outcome:?}");
     let h = h.restart_for("webui").await;
-    // 还原旧版失败点：根已保存工作者 ID，子会话还没写入输入和计划文件。
     let worker = cp.worker.as_deref().unwrap();
-    super::super::delivery::cut_before(&h, worker, |e| matches!(e, Entry::Message { .. })).await;
     let store = SessionStore::new(h.root.path().join("sessions"));
     let paths = store.find(worker).await.unwrap().unwrap();
-    let name = plan.path.strip_prefix("local://").unwrap();
-    std::fs::remove_file(paths.plans().join(name)).unwrap();
+    match log {
+        WorkerLog::Header => {
+            super::super::delivery::cut_before(&h, worker, |e| matches!(e, Entry::Message { .. }))
+                .await;
+            std::fs::remove_dir_all(&paths.sidecar).unwrap();
+        }
+        WorkerLog::NeverStarted => {
+            // 旧版先保存 ID，投影计划时失败，磁盘上只有锁，没有日志和工作者目录。
+            std::fs::remove_file(&paths.transcript).unwrap();
+            std::fs::remove_dir_all(&paths.sidecar).unwrap();
+            assert!(paths.lock_file(worker).exists());
+        }
+        WorkerLog::LostAfterStart => {
+            std::fs::remove_file(&paths.transcript).unwrap();
+            assert!(paths.plans().is_dir());
+        }
+    }
     assert_eq!(snapshot(&h, &id).await.boost.as_ref(), Some(&cp));
+    if matches!(log, WorkerLog::LostAfterStart) {
+        let retry = h
+            .client
+            .call::<SessionRetry>(SessionRetryParams {
+                session_id: id.clone(),
+            })
+            .await;
+        assert!(retry.is_err());
+        assert_eq!(bodies.lock().len(), 2, "不能重跑可能已执行的工作者");
+        h.close().await;
+        return;
+    }
     let result = super::super::suspension::retry_parent(&h, &id).await;
     assert_eq!(result.message.text(), "DONE");
     assert!(snapshot(&h, &id).await.boost.is_none());
@@ -70,8 +111,20 @@ async fn approved_plan_reaches_both_workers_and_resumes_after_restart() {
         contract(&h, &id).await.run.unwrap().status,
         PlanRunStatus::Completed
     );
+    let first = h
+        .updates
+        .lock()
+        .iter()
+        .find_map(|update| match update {
+            SessionUpdate::BoostChanged { boost: Some(s) } if s.phase == BoostPhase::Improve => {
+                s.worker.clone()
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first == worker, matches!(log, WorkerLog::Header));
     assert!(
-        transcript_entries(&h, worker)
+        transcript_entries(&h, &first)
             .await
             .iter()
             .any(|e| matches!(e, Entry::AgentYield { .. }))

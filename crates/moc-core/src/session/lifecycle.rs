@@ -194,9 +194,19 @@ impl SessionTable {
 
     /// 返回已加载会话；磁盘会话按需读入。
     pub async fn get(&self, session_id: &str) -> Result<Arc<SessionRecord>, CoreError> {
+        self.get_optional(session_id)
+            .await?
+            .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))
+    }
+
+    /// 只有内存和磁盘都没有记录时才返回 None，锁冲突和读取失败原样传播。
+    pub(crate) async fn get_optional(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<Arc<SessionRecord>>, CoreError> {
         if let Some(record) = self.records.read().get(session_id).cloned() {
             record.accessed.store(now_ms(), Ordering::Relaxed);
-            return Ok(record);
+            return Ok(Some(record));
         }
         self.load_record(session_id).await
     }
@@ -206,7 +216,7 @@ impl SessionTable {
     pub(super) async fn load_record(
         &self,
         session_id: &str,
-    ) -> Result<Arc<SessionRecord>, CoreError> {
+    ) -> Result<Option<Arc<SessionRecord>>, CoreError> {
         let gate = {
             let mut loading = self.loading.lock();
             loading.retain(|_, gate| gate.strong_count() > 0);
@@ -222,13 +232,11 @@ impl SessionTable {
         let _loading = gate.lock().await;
         if let Some(record) = self.records.read().get(session_id).cloned() {
             record.accessed.store(now_ms(), Ordering::Relaxed);
-            return Ok(record);
+            return Ok(Some(record));
         }
-        let paths = self
-            .store
-            .find(session_id)
-            .await?
-            .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
+        let Some(paths) = self.store.find(session_id).await? else {
+            return Ok(None);
+        };
         // 单飞门闩内先取得所有权；只有写入升级才核对队列和修复残尾。
         let ownership = self
             .locking
@@ -329,7 +337,7 @@ impl SessionTable {
         for removed in &evicted {
             self.cache_record_listing(removed).await;
         }
-        Ok(record)
+        Ok(Some(record))
     }
 
     /// 仅返回当前已驻留内存的会话句柄，绝不触发磁盘冷加载。
