@@ -5860,6 +5860,15 @@
               ],
               "description": "精度提示；`None` 交给上游默认。"
             },
+            "number": {
+              "description": "草稿里引用这张图的 `#N`。排队期间其他消息可能先提交，最终编号由会话分配。",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "source": {
               "$ref": "#/$defs/ImageSource",
               "description": "图片来源。"
@@ -11948,6 +11957,13 @@
             "$ref": "#/$defs/TodoPhase"
           },
           "type": "array"
+        },
+        "user_image_count": {
+          "default": 0,
+          "description": "整个会话已提交的用户图片数，不随历史分页或图片预览省略而变化。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -12045,6 +12061,13 @@
         "truncated": {
           "description": "是否因 `max_entries` 截断。",
           "type": "boolean"
+        },
+        "user_image_count": {
+          "default": 0,
+          "description": "整个会话已提交的用户图片数，不受 `max_entries` 影响。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

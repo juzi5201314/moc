@@ -2945,6 +2945,7 @@ CROSS-MODEL-SUMMARY-MARKER\n",
                     text: "请检查 src/app.rs 与这张截图".into(),
                 },
                 InputPart::Image {
+                    number: None,
                     source: tiny_png,
                     detail: None,
                 },

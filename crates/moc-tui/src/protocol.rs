@@ -225,6 +225,7 @@ pub enum AppEvent {
     RewindLoaded(anyhow::Result<moc_protocol::methods::SessionLoadPageResult>),
     Loaded(
         moc_protocol::SessionInfo,
+        usize,
         Vec<crate::transcript::Entry>,
         bool,
         Option<String>,

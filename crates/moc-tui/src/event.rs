@@ -583,6 +583,7 @@ async fn event_loop(
                                                 attach_and_notify(&client, &events, &info.id, false).await;
                                             let _ = events.send(AppEvent::Loaded(
                                                 info,
+                                                0,
                                                 Vec::new(),
                                                 false,
                                                 None,
@@ -926,7 +927,16 @@ async fn event_loop(
 
 /// 应用会话加载回执；先关闭当前窗口，再清理离开会话的待答请求。
 fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent) {
-    let AppEvent::Loaded(info, blocks, has_more, before_entry_id, todos, read_only, goal) = event
+    let AppEvent::Loaded(
+        info,
+        user_image_count,
+        blocks,
+        has_more,
+        before_entry_id,
+        todos,
+        read_only,
+        goal,
+    ) = event
     else {
         unreachable!("仅处理会话加载回执");
     };
@@ -935,6 +945,7 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     let id = info.id.clone();
     let lock_holder = info.lock.clone();
     app.switch_session(info, blocks);
+    app.prompt.image_base = user_image_count;
     if let Some(review) = app.attached_reviews.remove(&id) {
         updates::restore_review(app, *review);
     }

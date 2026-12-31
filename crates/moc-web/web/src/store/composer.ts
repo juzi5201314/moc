@@ -18,6 +18,8 @@ export type Attachment = {
   id: string;
   name: string;
   source: ImageSource;
+  /** 草稿中的会话编号，取回队列项或恢复草稿时随正文同步调整。 */
+  number?: number;
   detail?: ImageDetail;
   /** 选区裁图和批注一起排队、编辑或删除，发送时再按最终图片顺序编号。 */
   comment?: ImageComment;
@@ -76,7 +78,7 @@ export type ComposerState = {
   addPaste: (sessionId: string, paste: TextPaste) => void;
   updatePaste: (sessionId: string, id: string, content: string) => void;
   removePaste: (sessionId: string, id: string) => void;
-  addImage: (sessionId: string, image: Attachment) => void;
+  addImage: (sessionId: string, image: Attachment, base?: number) => number;
   /** 原地更新已有图片附件（草图二次编辑/底图标注替换模式，保持 `#N` 序号不变）。 */
   updateImage: (sessionId: string, id: string, patch: Partial<Omit<Attachment, "id">>) => void;
   /** 删除图片并改写正文：它的 `#N` 引用随之删除，后面的序号依次前移。 */
@@ -96,6 +98,23 @@ export type ComposerState = {
 };
 
 const EMPTY: Draft = { text: "", images: [], files: [] };
+
+export function imageBase(images: Attachment[]): number {
+  return (images[0]?.number ?? 1) - 1;
+}
+
+/** 只移动草稿自己的引用，不改已提交消息的 #N。 */
+export function rebaseDraftImages(draft: Draft, base: number): Draft {
+  const old = imageBase(draft.images);
+  if (!draft.images.length || old === base) return draft;
+  return {
+    ...draft,
+    text: remapImageRefs(draft.text, old + draft.images.length, (n) =>
+      n > old ? n - old + base : n,
+    ),
+    images: draft.images.map((image, index) => ({ ...image, number: base + index + 1 })),
+  };
+}
 
 /** 本次提交前暂存的原始草稿：若后端在持久化前拒绝发送，立即无损还原回输入框。 */
 const submittedDrafts = new Map<string, Draft>();
@@ -157,13 +176,20 @@ export const useComposer = create<ComposerState>()((set) => ({
         },
       };
     }),
-  addImage: (sessionId, image) =>
+  addImage: (sessionId, image, base = 0) => {
+    let number = 0;
     set((state) => {
-      const draft = state.drafts[sessionId] ?? EMPTY;
+      const draft = rebaseDraftImages(state.drafts[sessionId] ?? EMPTY, base);
+      number = base + draft.images.length + 1;
       return {
-        drafts: { ...state.drafts, [sessionId]: { ...draft, images: [...draft.images, image] } },
+        drafts: {
+          ...state.drafts,
+          [sessionId]: { ...draft, images: [...draft.images, { ...image, number }] },
+        },
       };
-    }),
+    });
+    return number;
+  },
   updateImage: (sessionId, id, patch) =>
     set((state) => {
       const draft = state.drafts[sessionId];
@@ -181,15 +207,20 @@ export const useComposer = create<ComposerState>()((set) => ({
   removeImage: (sessionId, id) =>
     set((state) => {
       const draft = state.drafts[sessionId] ?? EMPTY;
-      const removed = draft.images.findIndex((image) => image.id === id) + 1;
-      if (removed === 0) return {};
-      const text = remapImageRefs(draft.text, draft.images.length, (n) =>
+      const index = draft.images.findIndex((image) => image.id === id);
+      if (index < 0) return {};
+      const base = imageBase(draft.images);
+      const removed = base + index + 1;
+      const text = remapImageRefs(draft.text, base + draft.images.length, (n) =>
         n === removed ? null : n > removed ? n - 1 : n,
       );
+      const images = draft.images
+        .filter((image) => image.id !== id)
+        .map((image, i) => (i < index ? image : { ...image, number: base + i + 1 }));
       return {
         drafts: {
           ...state.drafts,
-          [sessionId]: { ...draft, text, images: draft.images.filter((image) => image.id !== id) },
+          [sessionId]: { ...draft, text, images },
         },
       };
     }),
@@ -300,14 +331,17 @@ export function splitDraftImages(
   acceptsImages: boolean,
 ): { send: Draft; keep: Draft } {
   if (acceptsImages || draft.images.length === 0) return { send: draft, keep: EMPTY };
+  const base = imageBase(draft.images);
   return {
     send: {
       ...draft,
-      text: remapImageRefs(draft.text, draft.images.length, () => null).trim(),
+      text: remapImageRefs(draft.text, base + draft.images.length, (n) =>
+        n > base ? null : n,
+      ).trim(),
       images: [],
     },
     keep: {
-      text: draft.images.map((_, index) => `#${index + 1}`).join(" "),
+      text: draft.images.map((_, index) => `#${base + index + 1}`).join(" "),
       images: draft.images,
       files: [],
     },
@@ -324,11 +358,16 @@ export function retainDraftImages(sessionId: string, images: Attachment[]): void
 }
 
 /** 打包图片与已上传的按路径引用文件；Ask 补充附件与普通消息共用同一协议片段。 */
-export function toAttachments(images: Attachment[], files: ComposerFile[]): InputPart[] {
+export function toAttachments(
+  images: Attachment[],
+  files: ComposerFile[],
+  includeNumber = false,
+): InputPart[] {
   const parts: InputPart[] = [];
   for (const image of images)
     parts.push({
       type: "image",
+      ...(includeNumber && image.number ? { number: image.number } : {}),
       source: image.source,
       ...(image.detail ? { detail: image.detail } : {}),
     });
@@ -345,13 +384,14 @@ function originalImageIndex(images: Attachment[], origin: string): number {
 
 /** 批注作为普通正文发送；来源不使用 @ 引用，否则 core 会把整张原图也展开。 */
 export function withImageComments(text: string, images: Attachment[]): string {
+  const base = imageBase(images);
   for (const [index, image] of images.entries()) {
     if (!image.comment) continue;
     const { origin, name, region, text: body } = image.comment;
     const { x, y, width, height, imageWidth, imageHeight } = region;
     const parent = originalImageIndex(images, origin);
-    const source = parent >= 0 ? `#${parent + 1}` : JSON.stringify(name);
-    const note = `#${index + 1} (crop of ${source}, ${imageWidth}×${imageHeight} px, top-left x=${x} y=${y}, width=${width} height=${height}): ${body}`;
+    const source = parent >= 0 ? `#${base + parent + 1}` : JSON.stringify(name);
+    const note = `#${base + index + 1} (crop of ${source}, ${imageWidth}×${imageHeight} px, top-left x=${x} y=${y}, width=${width} height=${height}): ${body}`;
     // 文件名和批注里的 @ 也是字面内容，按 core 的引用规则转义。
     text += (text ? "\n" : "") + note.replace(/(\s)@/g, "$1@@");
   }
@@ -363,7 +403,7 @@ export function toInput(text: string, images: Attachment[], files: ComposerFile[
   const parts: InputPart[] = [];
   text = withImageComments(text, images);
   if (text) parts.push({ type: "text", text });
-  parts.push(...toAttachments(images, files));
+  parts.push(...toAttachments(images, files, true));
   return parts;
 }
 
@@ -379,7 +419,8 @@ function sameImage(left: ImageSource, right: ImageSource): boolean {
  * 把另一份内容（队列项、剪贴板）的图片与文件并入草稿，并改写其文本里的引用：
  * 普通图片同内容复用原序号，裁图保留各自的批注，文件同路径复用、重名改名。
  */
-export function absorbRefs(base: Draft, extra: Draft): Draft {
+export function absorbRefs(base: Draft, extra: Draft, offset = imageBase(base.images)): Draft {
+  const previous = imageBase(extra.images);
   const images = [...base.images];
   const imageMap = new Map<number, number>();
   extra.images.forEach((image, index) => {
@@ -388,7 +429,7 @@ export function absorbRefs(base: Draft, extra: Draft): Draft {
       : images.findIndex(
           (existing) => !existing.comment && sameImage(existing.source, image.source),
         );
-    if (same < 0) images.push({ ...image, id: nanoid() });
+    if (same < 0) images.push({ ...image, id: nanoid(), number: offset + images.length + 1 });
     imageMap.set(index + 1, same < 0 ? images.length : same + 1);
   });
   // 若原图一并取回，选区跟随它的新附件 ID。
@@ -413,7 +454,10 @@ export function absorbRefs(base: Draft, extra: Draft): Draft {
     fileMap.set(file.name, name);
   }
   const text = remapFileRefs(
-    remapImageRefs(extra.text, extra.images.length, (n) => imageMap.get(n) ?? n),
+    remapImageRefs(extra.text, previous + extra.images.length, (n) => {
+      const local = imageMap.get(n - previous);
+      return local ? offset + local : n;
+    }),
     extra.files.map((file) => file.name),
     (name) => fileMap.get(name) ?? name,
   );

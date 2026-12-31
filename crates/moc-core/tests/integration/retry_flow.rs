@@ -825,6 +825,7 @@ async fn invalid_image_is_rejected_before_persisting_user_message() {
         .call::<SessionPrompt>(PromptParams {
             session_id: id.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Base64 {
                     media_type: "image/png".into(),
                     data: "bm90LWEtcG5n".into(),
@@ -873,10 +874,12 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
     std::fs::write(h.root.path().join("work/shot.png"), b"png-bytes").unwrap();
     for part in [
         InputPart::Image {
+            number: None,
             source: moc_llm::ImageSource::Url("https://example.invalid/image.png".into()),
             detail: None,
         },
         InputPart::Image {
+            number: None,
             source: moc_llm::ImageSource::Base64 {
                 media_type: "image/png".into(),
                 data: "cG5nLWJ5dGVz".into(),

@@ -91,13 +91,17 @@ export async function appendSketchToSession(
     }
   }
 
-  const index = composer.addImage(sessionId, {
-    id: nanoid(),
-    name: result.file.name,
-    source: { Base64: { media_type: result.mediaType, data: result.base64 } },
-    sketch: result.document,
-    sketchUri: savedUri ?? undefined,
-  });
+  const index = composer.addImage(
+    sessionId,
+    {
+      id: nanoid(),
+      name: result.file.name,
+      source: { Base64: { media_type: result.mediaType, data: result.base64 } },
+      sketch: result.document,
+      sketchUri: savedUri ?? undefined,
+    },
+    useTranscript.getState().bySession[sessionId]?.userImageCount,
+  );
   let currentText = useComposer.getState().drafts[sessionId]?.text ?? "";
   let next = insertToken(currentText, currentText.length, `#${index}`);
   currentText = next.text;

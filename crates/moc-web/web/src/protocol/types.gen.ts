@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e2af57a713cf5242
+// schema sha256: 95b08196e2251e4e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -201,6 +201,10 @@ export type InputPart =
        * 精度提示；`None` 交给上游默认。
        */
       detail?: ImageDetail | null;
+      /**
+       * 草稿里引用这张图的 `#N`。排队期间其他消息可能先提交，最终编号由会话分配。
+       */
+      number?: number | null;
       /**
        * 图片来源。
        */
@@ -7189,6 +7193,10 @@ export interface SessionLoadPageResult {
   redo_tip_entry_id?: string | null;
   session: SessionInfo;
   todos?: TodoPhase[];
+  /**
+   * 整个会话已提交的用户图片数，不随历史分页或图片预览省略而变化。
+   */
+  user_image_count?: number;
 }
 /**
  * 一条会话的元信息。
@@ -8142,6 +8150,10 @@ export interface SessionLoadResult {
    * 是否因 `max_entries` 截断。
    */
   truncated: boolean;
+  /**
+   * 整个会话已提交的用户图片数，不受 `max_entries` 影响。
+   */
+  user_image_count?: number;
 }
 /**
  * 一条会话的元信息。

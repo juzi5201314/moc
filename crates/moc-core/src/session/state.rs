@@ -247,6 +247,8 @@ pub struct SessionState {
     pub(crate) title_automatic: bool,
     /// 只统计用户主动发起的请求，回放与回退时随日志重建。
     pub(crate) manual_turns: usize,
+    /// 按会话图片编号减一索引到（转写下标，正文块下标），随日志回放重建。
+    pub(crate) user_images: Arc<Vec<(usize, usize)>>,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
@@ -672,6 +674,7 @@ impl SessionState {
             title_provisional: false,
             title_automatic: false,
             manual_turns: 0,
+            user_images: Arc::new(Vec::new()),
             entries: Arc::new(Vec::new()),
             transcript: Arc::new(Vec::new()),
             has_fusion: crate::config::model::is_fusion_selector(model),
@@ -872,6 +875,13 @@ impl SessionState {
             } = &entry
             {
                 projected.plan_execution_start = self.is_opening_plan(id);
+            }
+            if projected.is_user_bubble() && projected.message.content.has_images() {
+                let positions =
+                    super::images::number(&mut projected.message, self.user_images.len());
+                let index = self.transcript.len();
+                Arc::make_mut(&mut self.user_images)
+                    .extend(positions.into_iter().map(|part| (index, part)));
             }
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);

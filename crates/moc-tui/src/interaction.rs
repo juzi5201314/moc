@@ -98,6 +98,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             .await;
                             let _ = events.send(AppEvent::Loaded(
                                 session,
+                                0,
                                 Vec::new(),
                                 false,
                                 None,

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use moc_llm::{
-    ContentPart, ImageGenError, ImageGenParams, ImageInputFile, ImageSource, Protocol, Role,
-    ToolDef, inspect_image_bytes, make_tool_preview_image, validate_image_bytes,
+    ContentPart, ImageGenError, ImageGenParams, ImageInputFile, ImageSource, Protocol, ToolDef,
+    inspect_image_bytes, make_tool_preview_image, validate_image_bytes,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,7 +150,7 @@ impl Tool for ImageGenTool {
                         "type": "array",
                         "maxItems": MAX_REFERENCE_IMAGES,
                         "items": { "type": "string" },
-                        "description": "Optional reference or edit source images (up to 5). Each entry may be a local file path, an artifact:// URI (e.g. artifact://images/..., artifact://browser/...), '#N' for the N-th attached image in the latest user message with images, or 'recent:N' for the N-th most recent image in the conversation (1 = latest)."
+                        "description": "Optional reference or edit source images (up to 5). Each entry may be a local file path, an artifact:// URI (e.g. artifact://images/..., artifact://browser/...), '#N' for user image N in this session (1-based across messages), or 'recent:N' for the N-th most recent image in the conversation (1 = latest)."
                     },
                     "aspect_ratio": {
                         "type": "string",
@@ -687,35 +687,23 @@ async fn load_user_history_image(
     ctx: &ToolCtx,
     one_based: usize,
 ) -> Result<ImageInputFile, ToolError> {
-    let source = {
+    let (message, part) = {
         let state = ctx.state.lock().await;
-        let messages = crate::compact::replay::model_messages(&state, None, None);
-        messages
-            .iter()
-            .rev()
-            .filter(|m| m.role == Role::User)
-            .find_map(|m| {
-                let mut imgs = m.content.iter().filter_map(|part| match part {
-                    ContentPart::Image { source, .. } => Some(source.clone()),
-                    _ => None,
-                });
-                let first = imgs.next()?;
-                if one_based == 1 {
-                    return Some(Some(first));
-                }
-                Some(imgs.nth(one_based - 2))
-            })
-            .flatten()
+        let Some(&(index, part)) = state.user_images.get(one_based - 1) else {
+            return Err(ToolError::new(
+                "E_NOT_FOUND",
+                format!("user image `#{one_based}` was not found in this session"),
+            ));
+        };
+        (state.transcript[index].message.clone(), part)
     };
-    let Some(source) = source else {
-        return Err(ToolError::new(
-            "E_NOT_FOUND",
-            format!(
-                "conversation image `#{one_based}` was not found in the latest user message with images"
-            ),
-        ));
-    };
-    image_source_to_input(&source, &format!("user-image-{one_based}"))
+    // 只在锁外解码命中的那一条冷历史，不依赖当前模型上下文的保留范围。
+    message.content.with_parts(|parts| {
+        let ContentPart::Image { source, .. } = &parts[part] else {
+            unreachable!("会话图片索引必须指向图片块")
+        };
+        image_source_to_input(source, &format!("user-image-{one_based}"))
+    })
 }
 
 async fn load_recent_history_image(
@@ -1340,7 +1328,7 @@ image_gen = true
             .append_user_input(
                 &info.id,
                 moc_llm::Message {
-                    role: Role::User,
+                    role: moc_llm::Role::User,
                     content: vec![
                         ContentPart::Text("edit this".into()),
                         ContentPart::Image {
@@ -1424,6 +1412,38 @@ image_gen = true
             sandbox_scratch: runtime.sandbox_scratch.clone(),
             turbo: None,
         };
+
+        // 最新消息里的 URL 不可直接用于生图，不能盖掉先前的 #1。
+        core.inner
+            .sessions
+            .append_user_input(
+                &info.id,
+                moc_llm::Message {
+                    role: moc_llm::Role::User,
+                    content: vec![ContentPart::Image {
+                        source: ImageSource::Url("https://example.invalid/second.png".into()),
+                        detail: None,
+                    }]
+                    .into(),
+                },
+                crate::session::entries::UserInput::Manual,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            load_user_history_image(&base_ctx, 2)
+                .await
+                .unwrap_err()
+                .code,
+            "E_BAD_PAYLOAD"
+        );
+        assert_eq!(
+            load_user_history_image(&base_ctx, 3)
+                .await
+                .unwrap_err()
+                .code,
+            "E_NOT_FOUND"
+        );
 
         // 1. Plan 只读模式下：省略 output_path 应正常生成到 artifact://images/，并带回预览图。
         let outcome = ImageGenTool

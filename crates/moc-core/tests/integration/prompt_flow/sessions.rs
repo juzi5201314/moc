@@ -758,6 +758,7 @@ input=['text']\n";
         .call::<SessionPrompt>(PromptParams {
             session_id: id.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -832,6 +833,7 @@ input=['text']\n";
         .call::<SessionPrompt>(PromptParams {
             session_id: id2.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -864,6 +866,7 @@ input=['text']\n";
             session_id: id3.clone(),
             input: vec![
                 InputPart::Image {
+                    number: None,
                     source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                     detail: None,
                 },

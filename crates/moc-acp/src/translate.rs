@@ -663,6 +663,7 @@ pub(crate) fn input_part(block: &ContentBlock) -> Result<InputPart, acp::Error> 
             text: text.text.clone(),
         }),
         ContentBlock::Image(image) => Ok(InputPart::Image {
+            number: None,
             source: ImageSource::Base64 {
                 media_type: image.mime_type.clone(),
                 data: image.data.clone(),

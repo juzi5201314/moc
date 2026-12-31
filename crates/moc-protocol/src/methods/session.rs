@@ -687,6 +687,9 @@ pub struct SessionLoadPageParams {
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadPageResult {
     pub session: SessionInfo,
+    /// 整个会话已提交的用户图片数，不随历史分页或图片预览省略而变化。
+    #[serde(default)]
+    pub user_image_count: usize,
     pub entries: Vec<TranscriptEntry>,
     /// 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,6 +730,9 @@ pub struct SessionLoadPageResult {
 pub struct SessionLoadResult {
     /// 会话元信息（含锁投影）。
     pub session: SessionInfo,
+    /// 整个会话已提交的用户图片数，不受 `max_entries` 影响。
+    #[serde(default)]
+    pub user_image_count: usize,
     /// transcript 条目；`truncated` 为真时只含最新的 `max_entries` 条。
     pub entries: Vec<TranscriptEntry>,
     /// 是否因 `max_entries` 截断。

@@ -108,6 +108,7 @@ import {
   type Block,
   finishLabel,
   incompleteNoticeInfo,
+  messageImageNumbers,
   messageImages,
   messageText,
   type SessionView,
@@ -296,6 +297,7 @@ function useBodyExpansion(block: Extract<Block, { kind: "user" }>, sessionId: st
     toggle: () => setExpanded(!expanded),
     text: full ? messageText(full.message) : block.text,
     images: full ? messageImages(full.message) : block.images,
+    imageNumbers: full ? messageImageNumbers(full.message) : block.imageNumbers,
     imagesPending: full ? 0 : (block.omittedImages ?? 0),
     loading: expanded && Boolean(block.textOmitted) && !full,
     reader,
@@ -1491,6 +1493,7 @@ function InitialParentTask({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="mb-2"
       />
@@ -1569,12 +1572,14 @@ const ImageThumbs = memo(function ImageThumbs({
   sessionId,
   messageId,
   images,
+  imageNumbers,
   pending = 0,
   className,
 }: {
   sessionId: string;
   messageId: string;
   images: ImageSource[];
+  imageNumbers?: number[];
   /** 轻量历史里尚未补回的图片；先占位，避免补回后正文被推动。 */
   pending?: number;
   className?: string;
@@ -1585,7 +1590,7 @@ const ImageThumbs = memo(function ImageThumbs({
     <div className={cn("flex flex-wrap gap-2", className)}>
       {images.map((image, index) => {
         const src = imageSrc(image);
-        const target = messageImageTarget(sessionId, messageId, index);
+        const target = messageImageTarget(sessionId, messageId, index, imageNumbers?.[index]);
         return (
           <ImagePreview
             key={target.origin}
@@ -1609,7 +1614,7 @@ const ImageThumbs = memo(function ImageThumbs({
                 />
                 {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
                 <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                  #{index + 1}
+                  #{imageNumbers?.[index] ?? index + 1}
                 </span>
               </button>
             )}
@@ -1663,6 +1668,7 @@ function UserMessage({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="justify-end"
       />
@@ -1726,6 +1732,7 @@ function UserMessage({
               messageId={block.entryId ?? block.id}
               text={text}
               images={body.images}
+              imageNumbers={body.imageNumbers}
               attachments={block.attachments ?? []}
             />
           )}

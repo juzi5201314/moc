@@ -350,6 +350,7 @@ pub(super) fn dispatch_command(
                                 .await;
                         let _ = events.send(AppEvent::Loaded(
                             info,
+                            0,
                             Vec::new(),
                             false,
                             None,
@@ -1376,6 +1377,7 @@ pub(super) fn apply_permission(
                                 .await;
                         let _ = events.send(AppEvent::Loaded(
                             info,
+                            0,
                             Vec::new(),
                             false,
                             None,

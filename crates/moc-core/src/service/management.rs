@@ -66,7 +66,10 @@ pub(super) async fn steer(
             t!("core.err.skills_maintaining_busy").into_owned(),
         ));
     }
-    let snapshot = record.state.lock().await.metadata();
+    let (snapshot, image_base) = {
+        let state = record.state.lock().await;
+        (state.metadata(), state.user_images.len())
+    };
     let config = inner.project_config(Path::new(&snapshot.session.cwd))?;
     let model = config.resolve_model(&snapshot.model)?;
     let runtime = inner.runtime(&params.session_id).await;
@@ -82,6 +85,7 @@ pub(super) async fn steer(
     }
     let original = super::approval::direct_text(&params.input);
     let message = super::prompt::request::project_input(
+        image_base,
         params.input,
         model.capabilities,
         Path::new(&snapshot.session.cwd),

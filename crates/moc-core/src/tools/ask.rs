@@ -321,6 +321,7 @@ async fn format_ask_answers(
         parts.extend(answer.attachments.iter().cloned());
 
         match crate::service::prompt::request::project_input(
+            0,
             parts,
             crate::ModelCapabilities {
                 image: run_ctx.accepts_image,
@@ -995,6 +996,7 @@ mod tests {
                     selected: vec!["A".into()],
                     custom: Some("按 #1 与 @note.txt 调整".into()),
                     attachments: vec![InputPart::Image {
+                        number: None,
                         source: img1.clone(),
                         detail: None,
                     }],
@@ -1005,6 +1007,7 @@ mod tests {
                     custom: Some("看 #1 和 #spec.md".into()),
                     attachments: vec![
                         InputPart::Image {
+                            number: None,
                             source: img2.clone(),
                             detail: None,
                         },

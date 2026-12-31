@@ -4,6 +4,7 @@ mod archive;
 pub(crate) mod delivery;
 pub mod entries;
 mod history_cache;
+pub(crate) mod images;
 pub use moc_shared::lock;
 pub(crate) mod log;
 pub mod maintenance;

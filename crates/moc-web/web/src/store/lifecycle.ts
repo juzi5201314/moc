@@ -16,9 +16,11 @@ import {
   historyDiffs,
   hydrateLastOutcome,
   hydrateLiveOperation,
+  indexUserImages,
   invalidateActiveToolIndex,
   isCompacting,
   joinHistoryPages,
+  messageImageNumbers,
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
@@ -415,6 +417,9 @@ function applySnapshotToStores(
           "p0-",
           page.chat ?? undefined,
         );
+        view.userImageCount = page.user_image_count ?? 0;
+        view.userImages = undefined;
+        indexUserImages(view, view.blocks);
         view.diffs = historyDiffs(view.blocks, page.chat?.earlier_changes);
         view.olderFailed = false;
         view.historyWindow = historyWindow(page);
@@ -754,6 +759,7 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
     draft.loadingOlder = false;
     draft.olderFailed = failed;
     if (!oldest) return;
+    indexUserImages(draft, older);
     // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
     const { blocks, diffs, jobs, partialUserId } = useTranscript.getState().bySession[sessionId];
     const cursor = historyCursor(oldest);
@@ -1645,7 +1651,8 @@ export async function forkSession(
         text: restored.text,
         images: restored.images.map((source, index) => ({
           id: `${restored.id}:image:${index}`,
-          name: `Image ${index + 1}`,
+          number: restored.imageNumbers?.[index],
+          name: `Image ${restored.imageNumbers?.[index] ?? index + 1}`,
           source,
         })),
         files: (restored.attachments ?? []).flatMap((attachment, index) =>
@@ -1699,6 +1706,12 @@ export async function rewind(
   });
   await reopenWith(sessionId);
   if (restoreText !== undefined) {
+    const numbers =
+      full?.kind === "entry"
+        ? messageImageNumbers(full.entry.message)
+        : original?.kind === "user"
+          ? original.imageNumbers
+          : undefined;
     useComposer.getState().restore(sessionId, {
       text: restoreText,
       images:
@@ -1706,7 +1719,8 @@ export async function rewind(
           ? (full?.kind === "entry" ? messageImages(full.entry.message) : original.images).map(
               (source, index) => ({
                 id: `${original.id}:image:${index}`,
-                name: `Image ${index + 1}`,
+                number: numbers?.[index],
+                name: `Image ${numbers?.[index] ?? index + 1}`,
                 source,
               }),
             )

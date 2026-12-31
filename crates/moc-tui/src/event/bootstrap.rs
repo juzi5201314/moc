@@ -60,6 +60,7 @@ pub(super) type BootstrapLoad = (
     Vec<crate::transcript::Entry>,
     bool,
     Option<String>,
+    usize,
 );
 
 /// 拉取模型目录并建立/恢复初始会话；失败给出可见错误但继续运行（用户可退出）。
@@ -112,7 +113,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                 }
                 let info =
                     crate::protocol::new_session(client, app.preferences.yolo, params).await?;
-                (info, Vec::new(), false, None)
+                (info, Vec::new(), false, None, 0)
             }
             Some(session_id) => {
                 let session_id = match session_id {
@@ -149,14 +150,20 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     &loaded.entries,
                     &loaded.child_calls,
                 );
-                (loaded.session, blocks, loaded.has_more, before_entry_id)
+                (
+                    loaded.session,
+                    blocks,
+                    loaded.has_more,
+                    before_entry_id,
+                    loaded.user_image_count,
+                )
             }
         };
         Ok(Some(loaded))
     }
     .await;
     match outcome {
-        Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
+        Ok(Some((info, blocks, _has_more, _before_entry_id, user_image_count))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
                 let (
                     pending,
@@ -222,6 +229,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
             });
             refresh_git_branch(app, &info.cwd);
             app.switch_session(info, blocks);
+            app.prompt.image_base = user_image_count;
             if let Some(err) = prepare_failed_err {
                 app.push_note(
                     t!("tui.worktree.prepare_failed_banner_fmt", err = err).into_owned(),
@@ -296,6 +304,7 @@ pub(super) async fn create_attached(
     let session = info.id.clone();
     let _ = events.send(AppEvent::Loaded(
         info,
+        0,
         Vec::new(),
         false,
         None,
@@ -472,6 +481,7 @@ pub(super) async fn load_display_page(
         plan_pages.push(older.plans);
     }
     Ok(SessionLoadResult {
+        user_image_count: page.user_image_count,
         session: page.session,
         entries: page.entries,
         truncated: page.has_more,

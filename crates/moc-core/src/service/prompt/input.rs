@@ -134,7 +134,14 @@ pub(super) async fn prepare(
     if run.is_swarm_wake() || *run == PromptRun::SwarmRetry {
         crate::service::queue::swarm_wake(inner, record, op).await?;
     }
-    let (mut state_snapshot, title_snapshot, has_plan, plan_execution, hidden_execution) = {
+    let (
+        mut state_snapshot,
+        title_snapshot,
+        has_plan,
+        plan_execution,
+        hidden_execution,
+        image_base,
+    ) = {
         let state = record.state.lock().await;
         // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
         let plan_execution = match (run, params.input.as_slice()) {
@@ -155,6 +162,7 @@ pub(super) async fn prepare(
             !state.plans.is_empty(),
             plan_execution,
             hidden_execution,
+            state.user_images.len(),
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -210,6 +218,7 @@ pub(super) async fn prepare(
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
+                image_base,
                 std::mem::take(&mut params.input),
                 model.capabilities,
                 std::path::Path::new(&state_snapshot.session.cwd),

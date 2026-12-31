@@ -309,6 +309,10 @@ impl SessionTable {
                         moc_i18n::t!("core.swarm.stale").into_owned(),
                     ));
                 }
+                // 在追加锁内按实际提交顺序定号，撤回或校验失败的输入不占号。
+                if let EntryPayload::UserInput { message, .. } = &mut payload {
+                    super::images::number(message, state.user_images.len());
+                }
                 let mut entry = Entry::from_payload(payload, state.last_entry_id.clone(), now_ms());
                 if let (Some(reserved), Entry::Message { id, .. }) = (&reserved, &mut entry) {
                     id.clone_from(reserved);

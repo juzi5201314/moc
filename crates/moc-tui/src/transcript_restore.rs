@@ -301,9 +301,22 @@ pub(crate) fn content_text(parts: &[ContentPart]) -> String {
     let mut out = String::new();
     let mut images = 0usize;
     let mut previous_text = false;
+    let mut label = None;
     for part in parts {
+        let previous_label = label.take();
         match part {
             ContentPart::Text(text) => {
+                if let Some(number) = moc_shared::attach::image_number(text) {
+                    label = Some(number);
+                    continue;
+                }
+                if let Some(number) = previous_label
+                    && text == "[image omitted]"
+                {
+                    out.push_str(&format!("[image#{number}]"));
+                    previous_text = false;
+                    continue;
+                }
                 if let Some(marker) = attachment_marker(text) {
                     if marker.is_empty() {
                         continue;
@@ -322,7 +335,7 @@ pub(crate) fn content_text(parts: &[ContentPart]) -> String {
                 previous_text = true;
             }
             ContentPart::Image { .. } => {
-                images += 1;
+                images = previous_label.unwrap_or(images + 1);
                 out.push_str(&format!("[image#{images}]"));
                 previous_text = false;
             }

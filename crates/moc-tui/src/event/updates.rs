@@ -1182,7 +1182,22 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 return;
             }
             let session_id = app.session.as_ref().map(|s| s.id.as_str()).unwrap_or("");
-            let text = entry.message.text();
+            let text = crate::transcript_restore::content_text(&entry.message.content);
+            if let Some(last) = entry
+                .message
+                .content
+                .windows(2)
+                .rev()
+                .find_map(|parts| match parts {
+                    [
+                        moc_protocol::ContentPart::Text(text),
+                        moc_protocol::ContentPart::Image { .. },
+                    ] => moc_shared::attach::image_number(text),
+                    _ => None,
+                })
+            {
+                app.prompt.set_image_base(app.prompt.image_base.max(last));
+            }
             let queued = app
                 .queue_views
                 .get(session_id)

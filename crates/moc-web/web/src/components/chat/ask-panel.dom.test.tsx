@@ -529,11 +529,37 @@ it.each([
     SESSION_ID,
     [
       ...(sent ? [{ type: "text", text: sent }] : []),
-      { type: "image", source: { Url: "data:image/png;base64,AAAA" } },
+      { type: "image", number: 1, source: { Url: "data:image/png;base64,AAAA" } },
     ],
     {},
   );
   expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("");
+});
+
+it("已有两张历史图片时，下一条消息从 #3 开始，历史引用不变", () => {
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.userImageCount = 2;
+  });
+  const composer = useComposer.getState();
+  const source = { Url: "data:image/png;base64,AAAA" };
+  composer.addImage(SESSION_ID, { id: "next", name: "next.png", source }, 2);
+  composer.setText(SESSION_ID, "比较 #1 和 #3");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  expect(view.getAllByText("#3").length).toBeGreaterThan(1);
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  expect(send).toHaveBeenCalledWith(
+    SESSION_ID,
+    [
+      { type: "text", text: "比较 #1 和 #3" },
+      { type: "image", number: 3, source },
+    ],
+    {},
+  );
 });
 
 it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
@@ -634,7 +660,7 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
     SESSION_ID,
     [
       { type: "text", text: "#1" },
-      { type: "image", source: image.source },
+      { type: "image", number: 1, source: image.source },
     ],
     {},
   );

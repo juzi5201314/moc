@@ -130,7 +130,9 @@ import {
   askDraftKey,
   type Attachment as ComposerAttachment,
   type ComposerFile,
+  imageBase,
   type PendingItem,
+  rebaseDraftImages,
   retainDraftImages,
   splitDraftImages,
   stashSubmittedDraft,
@@ -288,7 +290,7 @@ function DraftImage({
               </button>
               {/* 正文用 `#N` 指代这张图 */}
               <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                #{index + 1}
+                #{image.number ?? index + 1}
               </span>
               {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
               <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
@@ -574,6 +576,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const text = draft?.text ?? "";
   const images = draft?.images ?? EMPTY_IMAGES;
+  const committedImages = useTranscript((state) => state.bySession[draftKey]?.userImageCount);
+  const historyImages = useTranscript((state) => state.bySession[draftKey]?.userImages);
+  const base = images.length ? imageBase(images) : (committedImages ?? 0);
+  const imageCount = base + images.length;
+  useLayoutEffect(() => {
+    if (committedImages === undefined || committedImages === base) return;
+    const composer = useComposer.getState();
+    const draft = composer.drafts[draftKey];
+    if (draft) composer.restore(draftKey, rebaseDraftImages(draft, committedImages));
+  }, [draftKey, base, committedImages]);
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const hasAttachments = images.length > 0 || files.length > 0;
@@ -790,10 +802,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     () =>
       bashMode
         ? []
-        : scanRefs(text, { command, imageCount: images.length, fileNames }).filter(
+        : scanRefs(text, { command, imageCount, fileNames }).filter(
             (span) => typingAt === null || typingAt < span.from || typingAt > span.to,
           ),
-    [bashMode, text, command, images.length, fileNames, typingAt],
+    [bashMode, text, command, imageCount, fileNames, typingAt],
   );
   const resourceTokens = useMemo(
     () => [...new Set(spans.filter((span) => span.kind === "resource").map((span) => span.token))],
@@ -838,16 +850,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         ];
       }
       if (span.kind === "image") {
-        const image = images[Number(span.token.slice(1)) - 1];
-        return image
+        const n = Number(span.token.slice(1));
+        const image = images[n - base - 1];
+        const source = image?.source ?? historyImages?.[n]?.source;
+        return source || n <= base
           ? [
               {
                 ...at,
                 chip: {
                   kind: "image",
                   label: span.token,
-                  detail: image.name,
-                  thumb: imageSrc(image.source),
+                  detail: image?.name,
+                  thumb: source && imageSrc(source),
                 },
               },
             ]
@@ -903,7 +917,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       to,
       chip: {
         kind: "paste",
-        label: `#${images.length + visiblePastes.indexOf(paste) + 1}`,
+        label: `#${imageCount + visiblePastes.indexOf(paste) + 1}`,
         detail: `${t("cb.pasted_text")} · ${t("cb.paste_stats", paste)}`,
       },
     });
@@ -1490,8 +1504,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const results = await Promise.allSettled(pictures.map(readImage));
       for (const result of results) {
         if (result.status !== "fulfilled") continue;
-        useComposer.getState().addImage(targetKey, result.value);
-        insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+        const number = useComposer
+          .getState()
+          .addImage(
+            targetKey,
+            result.value,
+            useTranscript.getState().bySession[targetKey]?.userImageCount,
+          );
+        insertRef(`#${number}`, targetKey);
       }
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed > 0) toast.error(t("cb.read_failed", { n: failed }));
@@ -1561,14 +1581,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
       }
     } else {
-      composer.addImage(targetKey, {
-        id: nanoid(),
-        name: result.file.name,
-        source,
-        sketch: result.document,
-        sketchUri: savedUri ?? undefined,
-      });
-      insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+      const number = composer.addImage(
+        targetKey,
+        {
+          id: nanoid(),
+          name: result.file.name,
+          source,
+          sketch: result.document,
+          sketchUri: savedUri ?? undefined,
+        },
+        useTranscript.getState().bySession[targetKey]?.userImageCount,
+      );
+      insertRef(`#${number}`, targetKey);
       if (savedUri) insertRef(savedUri, targetKey);
     }
     requestAnimationFrame(() => editorRef.current?.focus());
@@ -1641,7 +1665,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const payload = JSON.parse(raw) as RefsPayload;
       const composer = useComposer.getState();
       const current = composer.drafts[draftKey] ?? { text: "", images: [], files: [] };
-      const absorbed = absorbRefs(current, payload);
+      const absorbed = absorbRefs(current, payload, base);
       composer.restore(draftKey, {
         ...current,
         images: absorbed.images,
@@ -1680,7 +1704,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const onCopy = (event: ClipboardEvent, view: EditorView, cut: boolean): boolean => {
     const { from, to } = view.state.selection.main;
     const slice = view.state.sliceDoc(from, to);
-    const refs = scanRefs(slice, { imageCount: images.length, fileNames }).filter(
+    const refs = scanRefs(slice, { imageCount, fileNames }).filter(
       (span) => span.kind === "image" || span.kind === "file-ref",
     );
     const selectedPastes = [
@@ -1691,15 +1715,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const order = new Map<number, number>();
     for (const span of refs) {
       const n = Number(span.token.slice(1));
-      if (span.kind !== "image" || order.has(n)) continue;
-      picked.push(images[n - 1]);
-      order.set(n, picked.length);
+      if (span.kind !== "image" || n <= base || order.has(n)) continue;
+      const number = base + picked.length + 1;
+      picked.push({ ...images[n - base - 1], number });
+      order.set(n, number);
     }
     const names = new Set(
       refs.filter((span) => span.kind === "file-ref").map((span) => span.token.slice(1)),
     );
     const payload: RefsPayload = {
-      text: remapImageRefs(slice, images.length, (n) => order.get(n) ?? n),
+      text: remapImageRefs(slice, imageCount, (n) => order.get(n) ?? n),
       images: picked,
       pastes: selectedPastes,
       // 还没上传的浏览器文件无法跨输入框传递，只带有路径的文件。
@@ -2595,7 +2620,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
                 <PastePreviews
                   pastes={visiblePastes}
-                  imageCount={images.length}
+                  imageCount={imageCount}
                   onChange={(id, content) =>
                     useComposer.getState().updatePaste(draftKey, id, content)
                   }
