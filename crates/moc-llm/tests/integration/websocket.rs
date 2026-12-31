@@ -12,7 +12,9 @@ use tokio_tungstenite::tungstenite::{
     Message as Frame,
     handshake::server::{Request, Response},
 };
-use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
+use tokio_tungstenite::{WebSocketStream, accept_hdr_async, accept_hdr_async_with_config};
+use tungstenite::extensions::compression::deflate::DeflateConfig;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode};
 
 type Socket = WebSocketStream<TcpStream>;
 
@@ -177,6 +179,13 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
     let server = tokio::spawn(async move {
         let mut socket = accept(&listener).await;
         receive(&mut socket).await;
+        // 不可解析的帧和未识别的无状态码通知都不是本次响应的终态。
+        socket.send(Frame::text("{")).await.unwrap();
+        send(
+            &mut socket,
+            json!({"type":"error","error":{"code":"unrecognized_notice"}}),
+        )
+        .await;
         send(
             &mut socket,
             json!({"type":"response.output_text.delta","delta":"一"}),
@@ -191,7 +200,8 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
         assert_eq!(delta["previous_response_id"], "r1");
         send(
             &mut socket,
-            json!({"type":"error","status":400,"error":{"code":"previous_response_not_found"}}),
+            json!({"type":"error","status":400,"headers":{"Retry-After":"30"},
+                "error":{"code":"previous_response_not_found","headers":{"retry-after":"2"}}}),
         )
         .await;
         for _ in 0..2 {
@@ -216,12 +226,9 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
         .unwrap();
     req.messages
         .extend([first.message, Message::user_text("继续")]);
-    assert!(
-        stream(&client, &cfg, &req, &turn)
-            .await
-            .unwrap_err()
-            .is_retryable()
-    );
+    let lost = stream(&client, &cfg, &req, &turn).await.unwrap_err();
+    assert!(lost.is_retryable());
+    assert_eq!(lost.retry_after(), Some(Duration::from_secs(2)));
     let interrupted = stream(&client, &cfg, &req, &turn)
         .await
         .unwrap()
@@ -229,5 +236,118 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
     assert_eq!(interrupted.message.text(), "片段");
     let broken = stream(&client, &cfg, &req, &turn).await.unwrap();
     assert!(broken.finish().await.is_err());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn websocket_prewarm_negotiates_deflate_and_only_sends_history_once() {
+    for history in [0, 2] {
+        let (listener, cfg, mut req) = setup().await;
+        if history != 0 {
+            req.messages.splice(
+                1..1,
+                [
+                    Message::user_text("之前"),
+                    Message::assistant_text("已完成"),
+                ],
+            );
+        }
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut config = WebSocketConfig::default();
+            config.extensions.permessage_deflate = Some(DeflateConfig::default());
+            let mut socket = accept_hdr_async_with_config(
+                tcp,
+                |req: &Request, res: Response| {
+                    for headers in [req.headers(), res.headers()] {
+                        assert!(
+                            headers["sec-websocket-extensions"]
+                                .to_str()
+                                .unwrap()
+                                .starts_with("permessage-deflate")
+                        );
+                    }
+                    Ok(res)
+                },
+                Some(config),
+            )
+            .await
+            .unwrap();
+            let prewarm = receive(&mut socket).await;
+            assert_eq!(prewarm["generate"], false);
+            assert_eq!(prewarm["input"].as_array().unwrap().len(), history);
+            send(&mut socket, json!({"type":"response.completed","response":{"id":"warm","output":[],"status":"completed"}})).await;
+            let real = receive(&mut socket).await;
+            assert!(real.get("generate").is_none());
+            assert_eq!(real["previous_response_id"], "warm");
+            assert_eq!(real["input"].as_array().unwrap().len(), 1);
+            assert_eq!(real["input"][0]["content"][0]["text"], "报时");
+            send(
+                &mut socket,
+                json!({"type":"response.completed","response":{"id":"real","status":"completed"}}),
+            )
+            .await;
+        });
+        let client = Client::new();
+        let turn = ResponsesSession::default().turn("session", "one");
+        let prepared = client.prepare_stream(&cfg, &req).await.unwrap();
+        client.prewarm_websocket(&cfg, &req, &prepared, &turn).await;
+        client.prewarm_websocket(&cfg, &req, &prepared, &turn).await;
+        client
+            .stream_once_in_turn(&cfg, &req, &prepared, &turn)
+            .await
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn websocket_size_rejection_requires_an_advertised_limit_or_early_close() {
+    let (listener, cfg, req) = setup().await;
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut limited = accept_hdr_async(tcp, |_: &Request, mut res: Response| {
+            res.headers_mut()
+                .insert("x-codex-websocket-max-message-bytes", "1".parse().unwrap());
+            Ok(res)
+        })
+        .await
+        .unwrap();
+        assert!(!matches!(limited.next().await, Some(Ok(Frame::Text(_)))));
+        for late in [false, true] {
+            let mut socket = accept(&listener).await;
+            receive(&mut socket).await;
+            if late {
+                send(&mut socket, json!({"type":"response.metadata"})).await;
+            }
+            socket
+                .close(Some(CloseFrame {
+                    code: CloseCode::Size,
+                    reason: "too large".into(),
+                }))
+                .await
+                .unwrap();
+        }
+    });
+    let client = Client::new();
+    for immediate in [true, true, false] {
+        let turn = ResponsesSession::default().turn("session", "one");
+        let mut budget = moc_llm::retry::RetryBudget::default();
+        budget.configure_stream(&cfg, &turn);
+        budget.begin_attempt();
+        let error = stream(&client, &cfg, &req, &turn).await.unwrap_err();
+        assert_eq!(
+            matches!(error, moc_llm::LlmError::WebsocketMessageTooLarge),
+            immediate
+        );
+        let wait = budget.next_retry(&cfg.retry, error).unwrap();
+        assert_eq!(
+            wait.notice == moc_llm::retry::RetryNotice::Fallback,
+            immediate
+        );
+    }
     server.await.unwrap();
 }

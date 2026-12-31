@@ -35,7 +35,35 @@ pub(crate) enum InteractionOutcome {
     Unavailable(Option<String>),
 }
 
+/// 内部结算约束，不信任调用者传回的前端名称、展示字段或合并能力。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reviewer {
+    Standard,
+    Personal,
+}
+
+impl super::CoreInner {
+    /// 只用于选择受信任前端的交互形态，不是身份认证。
+    pub(crate) fn personal_control(&self, root: &SessionEventHub, required: Option<u64>) -> bool {
+        let online = root.active_control_connections();
+        let capabilities = self.capabilities.read();
+        let clients = self.clients.read();
+        online.into_iter().any(|id| {
+            required.is_none_or(|wanted| id == wanted)
+                && capabilities
+                    .get(&id)
+                    .is_some_and(|caps| caps.permission_requests)
+                && clients.get(&id).is_some_and(|client| {
+                    matches!(
+                        (client.name.as_str(), client.frontend.as_str()),
+                        ("moc-tui", "tui") | ("moc-web", "webui")
+                    )
+                })
+        })
+    }
+}
 struct PendingEntry {
+    reviewer: Reviewer,
     interaction: PendingInteraction,
     target_hub: Arc<SessionEventHub>,
     sender: Option<oneshot::Sender<InteractionOutcome>>,
@@ -85,6 +113,7 @@ impl InteractionRegistry {
         source_session_id: String,
         operation_id: String,
         payload: InteractionPayload,
+        reviewer: Reviewer,
         cancel: &CancellationToken,
         observer: Option<&UnboundedSender<(bool, Instant)>>,
     ) -> InteractionOutcome {
@@ -93,6 +122,7 @@ impl InteractionRegistry {
             source_session_id,
             operation_id,
             payload,
+            reviewer,
             observer.cloned(),
         );
         let outcome = tokio::select! {
@@ -116,6 +146,7 @@ impl InteractionRegistry {
         source_session_id: String,
         operation_id: String,
         payload: InteractionPayload,
+        reviewer: Reviewer,
         observer: Option<UnboundedSender<(bool, Instant)>>,
     ) -> (
         String,
@@ -141,6 +172,7 @@ impl InteractionRegistry {
                 interaction_id.clone(),
                 PendingEntry {
                     interaction: interaction.clone(),
+                    reviewer,
                     target_hub: Arc::clone(&target_hub),
                     sender: Some(tx),
                     observer,
@@ -164,6 +196,8 @@ impl InteractionRegistry {
     /// 原子结算 `session/interaction_reply`；多窗口并发回复时保证 first-writer-wins。
     pub(crate) fn reply(
         &self,
+        core: &super::CoreInner,
+        connection_id: u64,
         params: SessionInteractionReplyParams,
     ) -> Result<SessionInteractionReplyResult, RpcError> {
         let settled = {
@@ -189,6 +223,15 @@ impl InteractionRegistry {
                 return Err(RpcError::new(
                     RpcErrorCode::InvalidParams.code(),
                     "interaction does not belong to this operation",
+                ));
+            }
+            // 必须在取走槽位之前核对实际根会话，包括拒绝、取消和不可用答复。
+            if entry.reviewer == Reviewer::Personal
+                && !core.personal_control(&entry.target_hub, Some(connection_id))
+            {
+                return Err(RpcError::new(
+                    RpcErrorCode::SessionLocked.code(),
+                    "This permission requires a live TUI or WebUI controller",
                 ));
             }
             validate_resolution(&entry.interaction.payload, &params.resolution)?;

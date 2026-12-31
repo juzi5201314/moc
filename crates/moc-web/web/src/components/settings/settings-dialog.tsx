@@ -8,6 +8,7 @@ import {
   CpuIcon,
   DollarSignIcon,
   FileTextIcon,
+  GitForkIcon,
   GlobeIcon,
   HardDriveIcon,
   ImageIcon,
@@ -54,6 +55,7 @@ import { flushSettings, useActiveSettings, useSettings } from "./settings-store"
 const providers = settingsModule(() => import("./providers").then((m) => m.ProvidersSection));
 const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
 const sandbox = settingsModule(() => import("./sandbox-section").then((m) => m.SandboxSection));
+const worktrees = settingsModule(() => import("./worktree-section").then((m) => m.WorktreeSection));
 const imagePlayground = settingsModule(() =>
   import("@/components/image-playground/playground-settings").then(
     (m) => m.ImagePlaygroundSettingsSection,
@@ -180,6 +182,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         fields: byPath("sandbox"),
       },
       {
+        id: "worktrees",
+        label: "sd.worktrees",
+        description: "sd.worktrees_desc",
+        icon: <GitForkIcon />,
+        fields: byPath("worktree"),
+      },
+      {
         id: "context",
         label: "sd.context",
         description: "sd.context_desc",
@@ -210,7 +219,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.session",
         description: "sd.session_desc",
         icon: <HardDriveIcon />,
-        fields: byPath("session", "plan"),
+        fields: byPath("session", "plan", "boost", "turbo"),
       },
       {
         id: "advanced",
@@ -300,6 +309,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
     labelKey: "ss.tool_display",
     descKey: "ss.tool_display_desc",
     keywords: "tool detail hidden brief 工具 展开",
+  },
+  {
+    section: "general",
+    labelKey: "ss.work_collapse",
+    descKey: "ss.work_collapse_desc",
+    keywords: "worked workflow collapse expand previous turns 工作流 折叠 展开 最新一轮",
   },
   {
     section: "general",
@@ -629,6 +644,10 @@ function SearchResults({
               <SettingsContent source={sandbox}>
                 {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} onlyMatched />}
               </SettingsContent>
+            ) : section.id === "worktrees" ? (
+              <SettingsContent source={worktrees}>
+                {(Worktrees) => <Worktrees doc={doc} fields={fields} onlyMatched />}
+              </SettingsContent>
             ) : (
               <FieldList fields={fields} doc={doc} includeAdvanced />
             )}
@@ -742,6 +761,12 @@ export function SettingsDialog() {
           {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} />}
         </SettingsContent>
       );
+    if (section === "worktrees")
+      return (
+        <SettingsContent source={worktrees}>
+          {(Worktrees) => <Worktrees doc={doc} fields={fields} />}
+        </SettingsContent>
+      );
     return (
       <div className="space-y-6">
         {section === "plugins" && <PluginsOverview />}
@@ -780,7 +805,7 @@ export function SettingsDialog() {
             )}
           </label>
         </div>
-        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
+        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto overscroll-contain px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
           {NAV.map((group) => (
             <div key={group.group} className="flex shrink-0 md:block">
               <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
@@ -860,7 +885,7 @@ export function SettingsDialog() {
         </header>
         <div
           ref={scrollRef}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-popover px-4 py-4 [contain:layout_paint] [overflow-wrap:anywhere] will-change-scroll md:px-7 md:py-5"
         >
           {error && (doc || query) && !local && (
             <p className="mb-3 text-xs text-destructive">{t("sd.load_failed", { error })}</p>

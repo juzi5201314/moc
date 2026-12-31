@@ -468,13 +468,31 @@ fn find_parent_group(
 
 /// R：删除该项在当前文件中的设置，回到默认值。
 fn reset_field(panel: &mut SettingsPanel, app: &mut App, connection: &EmbeddedConnection) {
+    if matches!(
+        panel.row(),
+        Some(RowKind::Action(ProviderAction::ModelKind))
+    ) && let (Some(pid), Some(mid)) = (&panel.providers.selected, &panel.providers.editing_model)
+    {
+        let path = [
+            "providers".into(),
+            pid.clone(),
+            "models".into(),
+            mid.clone(),
+        ];
+        let label = t!("tui.form.reset_fmt", label = t!("tui.decision.kind")).into_owned();
+        let _ = panel.commit(&label, app, connection, |panel| {
+            panel.put_model_kind(&path, None);
+            Ok(Store::of(&path))
+        });
+        return;
+    }
     let Some(field) = panel.field().cloned() else {
         return;
     };
     let label = t!("tui.form.reset_fmt", label = field.label).into_owned();
     let path = field.path.clone();
     let _ = panel.commit(&label, app, connection, |panel| {
-        panel.remove_value(&path);
+        panel.put(&path, None);
         Ok(Store::of(&path))
     });
 }

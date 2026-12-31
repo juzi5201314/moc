@@ -2,15 +2,6 @@ use super::*;
 use axum::extract::ConnectInfo;
 use serde_json::{Value, json};
 
-fn cookie_pair(response: &reqwest::Response) -> &str {
-    response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-}
-
 #[tokio::test]
 async fn direct_approval_is_single_use_bound_to_origin_and_independent_of_tunnel() {
     let dir = tempfile::tempdir().unwrap();

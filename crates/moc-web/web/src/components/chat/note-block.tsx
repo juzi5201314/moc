@@ -23,7 +23,14 @@ import {
   TooltipTrigger,
   useHasTooltipProvider,
 } from "@/components/ui/tooltip";
-import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
+import {
+  clockTime,
+  formatBytes,
+  formatDuration,
+  formatTokenDelta,
+  formatTokens,
+  localDateTime,
+} from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
 import { findNote } from "@/lib/transcript-notes";
@@ -1016,13 +1023,6 @@ function SkillsCompactView({ data }: { data: SkillsCompactNoteData }) {
 }
 
 // ---------- 上下文压缩居中发丝分隔条 ----------
-
-/** 阶段净变化：减少用 U+2212 减号，与 DiffStat 同符号。 */
-function formatTokenDelta(before: number, after: number): string {
-  if (after === before) return "0";
-  const magnitude = formatTokens(Math.abs(after - before));
-  return after < before ? `−${magnitude}` : `+${magnitude}`;
-}
 
 export function CompactionDivider({ block }: { block: Extract<Block, { kind: "status" }> }) {
   const t = useT();

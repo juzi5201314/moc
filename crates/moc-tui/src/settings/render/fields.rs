@@ -260,6 +260,8 @@ pub(super) fn draw_fields(
                             _ => theme.accent_model,
                         },
                         ProviderAction::Manual
+                        | ProviderAction::ModelKind
+                        | ProviderAction::TestDecision(_)
                         | ProviderAction::FilterModels
                         | ProviderAction::AddParam
                         | ProviderAction::Clone
@@ -475,6 +477,8 @@ pub(super) fn draw_fields(
         Some(RowKind::Action(action)) => Footer {
             description: match action {
                 ProviderAction::Test => t!("tui.settings.act_test"),
+                ProviderAction::ModelKind => t!("core.config.keys.decision.desc"),
+                ProviderAction::TestDecision(_) => t!("tui.decision.test_desc"),
                 ProviderAction::Fetch => t!("tui.settings.act_fetch"),
                 ProviderAction::Manual => t!("tui.settings.act_manual"),
                 ProviderAction::FilterModels => t!("tui.settings.act_filter_models"),

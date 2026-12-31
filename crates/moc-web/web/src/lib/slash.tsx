@@ -65,6 +65,7 @@ import { usePanel } from "@/store/panel";
 import { draftPermission, permissionKey, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { controlTurbo, openTurbo } from "@/store/turbo";
 import { openSettings, useUi } from "@/store/ui";
 
 const GRILL_ORDER: GrillIntensity[] = ["off", "quick", "balanced", "deep"];
@@ -295,6 +296,13 @@ export function runSlash(
 
   const invocation = resolveCommandInvocation(text, commands, ctx, features, { hasAttachments });
   if (!invocation) return false;
+  if (invocation.command.name === "boost" && !invocation.command.plugin && view?.boost?.suspended) {
+    useTranscript.getState().mutate(sessionId, (current) => {
+      current.boostDismissed = false;
+    });
+    toast(t("boost.suspended"));
+    return true;
+  }
   if (invocation.errorToast) {
     toast(invocation.errorToast);
     return true;
@@ -548,6 +556,16 @@ export function runSlash(
     }
     case "debuginfo":
     case "session":
+      if (command.name === "session" && args === "env") {
+        void rpc
+          .call<{ generation: number }>("session/environment", { session_id: sessionId })
+          .then(({ generation }) =>
+            rpc.call("session/environment", { session_id: sessionId, bind_generation: generation }),
+          )
+          .then(() => toast.success(t("slash.environment_bound")))
+          .catch((error) => toast.error(errorText(error)));
+        break;
+      }
       void runInspectionNote(sessionId, command.name);
       break;
     case "compact-skills":
@@ -570,7 +588,7 @@ export function runSlash(
       useUi.getState().set({ palette: true });
       break;
     case "close":
-      // 与标签关闭同一套：运行中先 cancel 等收尾，再 unload 放租约、关标签。
+      // 只解除当前视图的订阅。
       void closeSession(sessionId).catch((error) =>
         toast.error(t("slash.close_failed", { error: errorText(error) })),
       );
@@ -578,17 +596,22 @@ export function runSlash(
     case "plan": {
       const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
       const grill = ctx.planActive ? undefined : submitted?.planGrill;
-      if (invocation.promptText || hasAttachments) {
+      const raw = invocation.promptText ?? "";
+      const flag = /^--(boost|swarm|turbo|normal)?(?:\s+|$)/.exec(raw);
+      const planningStrategy = flag?.[1] as import("@/protocol/types").PlanStrategy | undefined;
+      const text = flag ? raw.slice(flag[0].length) : raw;
+      if (text || hasAttachments) {
         if (submitted) stashSubmittedDraft(sessionId, submitted);
-        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        void sendPrompt(sessionId, toInput(text, sendingImages, sendingFiles), {
           enterPlan: true,
+          planningStrategy,
           grill,
           ...uploadOpts,
         });
         break;
       }
-      const active = !ctx.planActive;
-      void togglePlanMode(sessionId, active, grill)
+      const active = !!planningStrategy || !ctx.planActive;
+      void togglePlanMode(sessionId, active, grill, planningStrategy)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })
@@ -666,6 +689,29 @@ export function runSlash(
           .then(() => toast(t("slash.perm_set", { label: t(PERMISSION_LABEL[mode]) })))
           .catch((error) => toast.error(t("slash.perm_failed", { error: errorText(error) })));
       }
+      break;
+    }
+    case "turbo": {
+      if (invocation.branchKind === "text") {
+        const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+        if (submitted) stashSubmittedDraft(sessionId, submitted);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+          turbo: true,
+          ...uploadOpts,
+        });
+      } else if (invocation.choicePath[0] === "off") {
+        if (view?.turbo) void controlTurbo(sessionId, view.turbo, { kind: "abandon" });
+        else toast(t("turbo.empty"));
+      } else openTurbo(sessionId);
+      break;
+    }
+    case "boost": {
+      const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+      if (submitted) stashSubmittedDraft(sessionId, submitted);
+      void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        boost: true,
+        ...uploadOpts,
+      });
       break;
     }
     case "ask":
@@ -895,6 +941,12 @@ export function runSlash(
     case "monitor":
       useUi.getState().set({ monitor: true });
       break;
+    case "worktree": {
+      const info = useTranscript.getState().bySession[sessionId]?.info;
+      const cwd = info?.worktree?.repo_root || info?.cwd || undefined;
+      useUi.getState().set({ worktrees: { open: true, cwd } });
+      break;
+    }
   }
   return true;
 }

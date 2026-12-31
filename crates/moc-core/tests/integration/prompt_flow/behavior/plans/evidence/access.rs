@@ -72,7 +72,7 @@ async fn plan_review_collects_independent_evidence_without_interactive_tools() {
     )
     .await;
     let config = format!(
-        "[plan.review]\nmode='auto'\n[tools.bash]\ndeny_patterns=['guard_probe']\n[mcp.servers.probe]\nurl='{}/mcp'",
+        "[sandbox]\ndefault_mode='full'\n[plan.review]\nmode='auto'\n[tools.bash]\ndeny_patterns=['guard_probe']\n[mcp.servers.probe]\nurl='{}/mcp'",
         mcp.uri()
     );
     let h = Harness::new(&upstream.uri(), "openai_chat", &config).await;
@@ -106,6 +106,123 @@ async fn plan_review_collects_independent_evidence_without_interactive_tools() {
     h.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_review_and_arbitration_obey_root_bash_permissions() {
+    use moc_core::session::entries::Entry;
+    use moc_protocol::SessionPermission::{Full, Workspace, WorkspaceOnly, Yolo};
+    for permission in [Full, Yolo, Workspace, WorkspaceOnly] {
+        if !permission.is_unsandboxed() && !moc_core::sandbox::detect().supports(permission) {
+            eprintln!("跳过不可用后端 {permission:?}");
+            continue;
+        }
+        let upstream = MockServer::builder().start().await;
+        let [plan, review, attempt, verify, judge] = external_rounds();
+        let probe = |actor: &str| {
+            support::tool_stream(vec![
+                (
+                    "probe",
+                    "bash",
+                    json!({"description":"核对权限","command":format!("printf started; printf test > {actor}"),"force_bash":true}),
+                ),
+                (
+                    "guard",
+                    "bash",
+                    json!({"description":"核对护栏","command":"printf guard_probe"}),
+                ),
+                (
+                    "bg",
+                    "bash",
+                    json!({"description":"拒绝后台","command":"printf bg", "async":true}),
+                ),
+                (
+                    "request",
+                    "bash",
+                    json!({"description":"拒绝目录申请","command":"printf blocked", "additional_directory":{"path":".","access":"read"},"justification":"read"}),
+                ),
+            ])
+        };
+        support::mount_tool_rounds(
+            &upstream,
+            [
+                plan,
+                probe("reviewer"),
+                review,
+                attempt,
+                verify,
+                probe("arbiter"),
+                judge,
+            ],
+        )
+        .await;
+        let h = Harness::new(
+            &upstream.uri(),
+            "openai_chat",
+            "[plan.review]\nmode='auto'\n[tools.bash]\ndeny_patterns=['guard_probe']",
+        )
+        .await;
+        let root = h.session_plan(SessionEngine::Standard).await;
+        h.client
+            .call::<SessionSetPermission>(SessionSetPermissionParams {
+                session_id: root.clone(),
+                permission,
+                clear_grants: false,
+                policy_version: None,
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), h.prompt(&root, "确认部署条件"))
+            .await
+            .expect("审查不得等待交互");
+        let current = reviews(&h, &root).await.pop().unwrap();
+        assert_eq!(current.summary.phase, PlanReviewPhase::NeedsInput);
+        let history = support::transcript_entries(&h, &root).await;
+        let arbiter = history
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::PlanReview { checkpoint, .. }
+                    if checkpoint.step == PlanReviewPhase::Arbitrating =>
+                {
+                    checkpoint.handoff.as_ref().map(|h| &h.actor)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for (actor, id) in [
+            ("reviewer", current.summary.agent_id.as_ref().unwrap()),
+            ("arbiter", arbiter),
+        ] {
+            let child = support::transcript_entries(&h, id).await;
+            let result = |call: &str| {
+                child
+                    .iter()
+                    .find_map(|entry| match entry {
+                        Entry::Message { message, .. } => {
+                            message.tool_results().find(|r| r.tool_call_id == call)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            assert!(
+                result("probe").content.contains("started"),
+                "{actor} {permission:?}: {}",
+                result("probe").content
+            );
+            assert_eq!(
+                h.root.path().join("work").join(actor).exists(),
+                permission.is_unsandboxed()
+            );
+            let guard = result("guard");
+            assert_eq!(guard.is_error, permission == Full, "{actor} {permission:?}");
+            if permission != Full {
+                assert!(guard.content.contains("guard_probe"));
+            }
+            assert!(result("bg").is_error && result("request").is_error);
+        }
+        h.close().await;
+    }
+}
 #[tokio::test]
 async fn plan_review_only_blocks_ask_during_automatic_revision() {
     assert!(support::require_moc_bin("自动修订提问限制"));

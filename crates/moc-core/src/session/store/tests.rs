@@ -16,6 +16,16 @@ fn cwd_and_timestamp_paths_are_stable() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn native_verbatim_cwd_encodes_as_a_single_directory_name() {
+    assert_eq!(encode_path(Path::new(r"\\?\C:\work")), "--%3F-C%3A-work");
+    assert_eq!(
+        encode_path(Path::new(r"\\?\UNC\host\share\%3F")),
+        "--%3F-UNC-host-share-%253F"
+    );
+}
+
 #[tokio::test]
 async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
     use super::super::entries::EntryPayload;
@@ -665,6 +675,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
     };
 
     let plan = |plan_id: &str, status: PlanStatus, version: u32| EntryPayload::Plan {
+        contract: None,
         plan_id: plan_id.into(),
         title: "计划".into(),
         path: format!("local://{plan_id}.md"),
@@ -698,7 +709,15 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         1
     );
     assert_eq!(
-        append(plan("plan_2", PlanStatus::Approved, 2), 106).await,
+        append(EntryPayload::PlanMode { active: false }, 106).await,
+        0
+    );
+    assert_eq!(
+        append(EntryPayload::PlanMode { active: true }, 107).await,
+        0
+    );
+    assert_eq!(
+        append(plan("plan_2", PlanStatus::Approved, 2), 108).await,
         0
     );
 }

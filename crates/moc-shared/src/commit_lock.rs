@@ -28,10 +28,14 @@ pub async fn lock_commit_paths(
     source: &Path,
     target: Option<&Path>,
 ) -> Vec<MutexGuard<'static, ()>> {
-    let mut slots = vec![commit_lock_slot(source)];
-    if let Some(target) = target {
-        slots.push(commit_lock_slot(target));
-    }
+    lock_commit_batch(std::iter::once(source).chain(target)).await
+}
+
+/// 批量提交按锁槽而非路径排序，哈希冲突和同一路径只上锁一次。
+pub async fn lock_commit_batch<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Vec<MutexGuard<'static, ()>> {
+    let mut slots: Vec<_> = paths.into_iter().map(commit_lock_slot).collect();
     slots.sort_unstable();
     slots.dedup();
 

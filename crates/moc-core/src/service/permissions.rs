@@ -161,7 +161,6 @@ impl CoreInner {
 
     pub(crate) fn check_session_policy(
         &self,
-        id: &str,
         config: &ResolvedConfig,
         mode: Mode,
     ) -> Result<(), CoreError> {
@@ -169,10 +168,7 @@ impl CoreInner {
         if !config.policy.same_settings(&view.snapshot) {
             return Err(changed());
         }
-        if !id.starts_with(crate::ids::REVIEW_PREFIX) {
-            self.require_mode(config, mode)?;
-        }
-        Ok(())
+        self.require_mode(config, mode)
     }
 
     fn require_mode(&self, config: &ResolvedConfig, mode: Mode) -> Result<(), CoreError> {
@@ -196,11 +192,12 @@ impl CoreInner {
 
 /// 一次授权和启动共享的只读凭据；不能从模式名或缓存命中推导。
 pub(crate) struct LaunchPolicy {
+    pub reviews: parking_lot::Mutex<Vec<super::approval::Binding>>,
     core: Arc<CoreInner>,
     pub config: Arc<ResolvedConfig>,
     generation: u64,
     source: Mode,
-    legacy_review: bool,
+    read_only: bool,
     #[cfg(windows)]
     shell: std::sync::OnceLock<crate::sandbox::windows::Bound>,
 }
@@ -230,8 +227,13 @@ impl LaunchPolicy {
     }
     pub(crate) fn capture(ctx: &crate::tools::ToolCtx) -> Result<Arc<Self>, CoreError> {
         let generation = *ctx.core.policy_epoch.read();
-        let mut config = ctx.core.project_config(&ctx.cwd)?;
-        let view = ctx.core.view(&ctx.cwd)?;
+        let source = if ctx.turbo.is_some() {
+            &ctx.config.cwd
+        } else {
+            &ctx.cwd
+        };
+        let mut config = ctx.core.project_config(source)?;
+        let view = ctx.core.view(source)?;
         if generation != view.generation || !config.policy.same_settings(&view.snapshot) {
             return Err(changed());
         }
@@ -241,14 +243,14 @@ impl LaunchPolicy {
             current.sandbox = view.sandbox;
         }
         let check = Arc::new(Self {
+            reviews: Default::default(),
             core: ctx.core.clone(),
             config,
             generation,
             source: ctx.permission,
+            read_only: ctx.read_only_sandbox(),
             #[cfg(windows)]
             shell: Default::default(),
-            legacy_review: ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
-                && !ctx.catalog.evidence_reviewer(),
         });
         check.validate(ctx.permission)?;
         Ok(check)
@@ -271,11 +273,20 @@ impl LaunchPolicy {
         {
             return Err(changed());
         }
+        *updated.reviews.lock() = self.reviews.lock().clone();
         Ok(updated)
     }
 
     pub(crate) fn validate(&self, target: Mode) -> Result<(), CoreError> {
         let view = self.core.view(&self.config.cwd)?;
+        if !self
+            .reviews
+            .lock()
+            .iter()
+            .all(super::approval::Binding::valid)
+        {
+            return Err(changed());
+        }
         if self.generation != view.generation || self.config.policy != view.snapshot {
             return Err(changed());
         }
@@ -285,11 +296,10 @@ impl LaunchPolicy {
                 .check(&self.config.tools.bash.shell)
                 .map_err(|_| changed())?;
         }
-        if !self.legacy_review {
-            self.core.require_mode(&self.config, self.source)?;
-        }
+        self.core.require_mode(&self.config, self.source)?;
         if target.sandbox_mode() != self.source.sandbox_mode() {
-            if !self.source.can_widen_to(target)
+            if self.read_only
+                || !self.source.can_widen_to(target)
                 || self.config.sandbox.on_denied == crate::config::OnDenied::Deny
                 || (target == Mode::Full && !self.config.sandbox.allow_unsandboxed)
             {

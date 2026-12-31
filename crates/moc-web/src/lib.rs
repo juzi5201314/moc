@@ -50,7 +50,7 @@ pub fn generate_token() -> String {
 }
 
 /// `moc web` 的启动参数。
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct WebOptions {
     /// 优先监听端口；默认只绑定回环。`0` 表示由系统分配。
     pub port: u16,
@@ -67,7 +67,83 @@ pub struct WebOptions {
     pub log_path: Option<std::path::PathBuf>,
 }
 
-/// 仅在用户确认重启后返回实际监听端口；信号退出不触发重启。
+/// 启动端持有实际监听套接字，客户地址由本机可信适配器提供。
+pub async fn frontend_listener(
+    home: &std::path::Path,
+    options: &mut WebOptions,
+) -> anyhow::Result<TcpListener> {
+    let direct = remote::Direct::prepare(home, &options.cwd);
+    let (listener, _) = bind(direct.bind_ip(), options.port, options.fallback).await?;
+    options.port = listener.local_addr()?.port();
+    Ok(listener)
+}
+
+pub fn announce(options: &WebOptions) {
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    let mut url = reqwest::Url::parse(&format!("http://{addr}/")).expect("回环地址");
+    url.query_pairs_mut().append_pair("token", &options.token);
+    let url = url.as_str();
+    println!("{}", t!("web.err.started", url = url));
+    if let Some(log_path) = &options.log_path {
+        println!(
+            "{}",
+            t!("web.err.log_file", path = log_path.display().to_string())
+        );
+    }
+    if options.open_browser
+        && let Err(error) = browser::open(url)
+    {
+        tracing::warn!(%error, "自动打开浏览器失败");
+    }
+    println!("{}", t!("web.err.stop_hint"));
+}
+
+pub type Incoming = (tokio::io::DuplexStream, std::net::SocketAddr);
+pub struct PrivateListener(
+    pub tokio::sync::mpsc::Receiver<Incoming>,
+    pub std::net::SocketAddr,
+);
+#[derive(Clone)]
+struct Peer(std::net::SocketAddr);
+impl axum::serve::Listener for PrivateListener {
+    type Io = tokio::io::DuplexStream;
+    type Addr = std::net::SocketAddr;
+    async fn accept(&mut self) -> Incoming {
+        match self.0.recv().await {
+            Some(client) => client,
+            None => std::future::pending().await,
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(self.1)
+    }
+}
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PrivateListener>>
+    for Peer
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, PrivateListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+pub async fn run_private(
+    core: Arc<dyn WebHost>,
+    options: WebOptions,
+    service: Arc<dyn moc_shared::update::UpdateService>,
+    shutdown: impl Future<Output = ()>,
+    incoming: tokio::sync::mpsc::Receiver<Incoming>,
+) -> anyhow::Result<Option<u16>> {
+    let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    serve(
+        core,
+        options,
+        service,
+        shutdown,
+        PrivateListener(incoming, addr),
+        addr,
+    )
+    .await
+}
 pub async fn run(
     core: Arc<dyn WebHost>,
     options: WebOptions,
@@ -91,6 +167,53 @@ pub async fn run(
     }
     tracing::info!(addr = %bound, "moc web 已启动");
 
+    announce(&WebOptions {
+        port: addr.port(),
+        ..options.clone()
+    });
+    serve(
+        core,
+        options,
+        service,
+        shutdown,
+        PrivateListenerProxy(listener),
+        addr,
+    )
+    .await
+}
+
+struct PrivateListenerProxy(TcpListener);
+impl axum::serve::Listener for PrivateListenerProxy {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        axum::serve::Listener::accept(&mut self.0).await
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.0.local_addr()
+    }
+}
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PrivateListenerProxy>>
+    for Peer
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, PrivateListenerProxy>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+async fn serve<L: axum::serve::Listener<Addr = std::net::SocketAddr>>(
+    core: Arc<dyn WebHost>,
+    options: WebOptions,
+    service: Arc<dyn moc_shared::update::UpdateService>,
+    shutdown: impl Future<Output = ()>,
+    listener: L,
+    addr: std::net::SocketAddr,
+) -> anyhow::Result<Option<u16>>
+where
+    for<'a> Peer: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
+{
+    let home = core.config_home();
+    let direct = remote::Direct::prepare(&home, &options.cwd);
     let server = core.server(bridge::options());
     let activity = Arc::new(tokio::sync::Notify::new());
     let restart = CancellationToken::new();
@@ -113,28 +236,23 @@ pub async fn run(
     };
     let reclaim_task = spawn_idle_reclaim(activity);
 
-    let mut url = reqwest::Url::parse(&format!("http://{addr}/"))?;
-    url.query_pairs_mut().append_pair("token", &options.token);
-    let url = url.as_str();
-    println!("{}", t!("web.err.started", url = url));
-    if let Some(log_path) = &options.log_path {
-        println!(
-            "{}",
-            t!("web.err.log_file", path = log_path.display().to_string())
-        );
-    }
-    if options.open_browser {
-        match browser::open(url) {
-            Ok(true) => println!("{}", t!("web.err.opened")),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "自动打开浏览器失败"),
-        }
-    }
-    println!("{}", t!("web.err.stop_hint"));
     let serving = axum::serve(
         listener,
         routes(state, Arc::from(options.token), remote.clone())
-            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            .layer(axum::middleware::from_fn(
+                |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    if let Some(peer) = req
+                        .extensions()
+                        .get::<axum::extract::ConnectInfo<Peer>>()
+                        .cloned()
+                    {
+                        req.extensions_mut()
+                            .insert(axum::extract::ConnectInfo(peer.0.0));
+                    }
+                    next.run(req).await
+                },
+            ))
+            .into_make_service_with_connect_info::<Peer>(),
     )
     .with_graceful_shutdown(restart.clone().cancelled_owned());
     // 先让重启请求收到响应。长时间占用的 HTTP 流不能阻止端口交接。
@@ -263,6 +381,7 @@ fn business_routes() -> Router<AppState> {
         .route("/pty/{id}", delete(terminal::remove))
         .route("/pty/{id}/ws", get(terminal::attach))
         .route("/browser/{session_id}/ws", get(browser_ws::attach))
+        .route("/browser/{session_id}/personal", get(browser_ws::personal))
         .route(
             "/browser/{session_id}/downloads/{download_id}",
             get(browser_ws::download_file),

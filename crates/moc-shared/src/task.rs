@@ -23,7 +23,10 @@ type BoxAny = Box<dyn Any + Send + 'static>;
 /// 统一处理返回 `()` 的异步任务派发，只在 `moc-shared` 内实例化一份 Tokio 任务 harness。
 #[inline(never)]
 pub fn spawn_boxed(future: BoxUnitFuture) -> JoinHandle<()> {
-    tokio::spawn(future)
+    tokio::spawn(crate::environment::run(
+        crate::environment::current(),
+        future,
+    ))
 }
 
 /// 装箱后派发返回 `()` 的异步任务，避免调用方重复单态化 `tokio::runtime::task::*`。
@@ -38,7 +41,10 @@ where
 /// 在指定 Tokio 运行时句柄上派发已装箱的 `()` 异步任务。
 #[inline(never)]
 pub fn spawn_on_boxed(handle: &Handle, future: BoxUnitFuture) -> JoinHandle<()> {
-    handle.spawn(future)
+    handle.spawn(crate::environment::run(
+        crate::environment::current(),
+        future,
+    ))
 }
 
 /// 装箱后在指定运行时句柄上派发返回 `()` 的异步任务。
@@ -90,7 +96,8 @@ impl Future for ErasedBlockingHandle {
                             return Poll::Ready(Ok(value));
                         }
                         Poll::Ready(Err(_)) => {
-                            let prev = std::mem::replace(&mut self.state, ErasedBlockingState::Done);
+                            let prev =
+                                std::mem::replace(&mut self.state, ErasedBlockingState::Done);
                             if let ErasedBlockingState::Waiting { handle, .. } = prev {
                                 self.state = ErasedBlockingState::Joining(handle);
                             }
@@ -116,12 +123,11 @@ impl Future for ErasedBlockingHandle {
 }
 
 #[inline(never)]
-fn spawn_blocking_erased(
-    f: Box<dyn FnOnce() -> BoxAny + Send + 'static>,
-) -> ErasedBlockingHandle {
+fn spawn_blocking_erased(f: Box<dyn FnOnce() -> BoxAny + Send + 'static>) -> ErasedBlockingHandle {
+    let env = crate::environment::current();
     let (tx, rx) = oneshot::channel::<BoxAny>();
     let handle = tokio::task::spawn_blocking(move || {
-        let value = f();
+        let value = crate::environment::scope(env, f);
         let _ = tx.send(value);
     });
     ErasedBlockingHandle {
@@ -162,10 +168,13 @@ impl<R: 'static> Future for BlockingHandle<R> {
 }
 
 #[inline(never)]
-fn spawn_erased(future: Pin<Box<dyn Future<Output = BoxAny> + Send + 'static>>) -> ErasedBlockingHandle {
+fn spawn_erased(
+    future: Pin<Box<dyn Future<Output = BoxAny> + Send + 'static>>,
+) -> ErasedBlockingHandle {
     let (tx, rx) = oneshot::channel::<BoxAny>();
+    let env = crate::environment::current();
     let handle = tokio::spawn(async move {
-        let value = future.await;
+        let value = crate::environment::run(env, future).await;
         let _ = tx.send(value);
     });
     ErasedBlockingHandle {
@@ -216,7 +225,9 @@ mod tests {
         .expect("spawn 完成");
         assert_eq!(rx.await.unwrap(), 42);
 
-        let value = spawn_blocking(|| "ok".to_owned()).await.expect("阻塞任务成功");
+        let value = spawn_blocking(|| "ok".to_owned())
+            .await
+            .expect("阻塞任务成功");
         assert_eq!(value, "ok");
 
         let panic_err = spawn_blocking(|| -> i32 { panic!("boom") })
@@ -224,7 +235,9 @@ mod tests {
             .expect_err("panic 必须透传为 JoinError");
         assert!(panic_err.is_panic());
 
-        let async_value = spawn_result(async { 7usize }).await.expect("异步返回值任务成功");
+        let async_value = spawn_result(async { 7usize })
+            .await
+            .expect("异步返回值任务成功");
         assert_eq!(async_value, 7);
 
         let async_panic = spawn_result(async {

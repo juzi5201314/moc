@@ -150,7 +150,9 @@ pub(super) fn recursive_force_prefix(matched: &str) -> Option<&str> {
     None
 }
 
-fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMatcher>>, GuardError> {
+fn compiled_matchers(
+    patterns: &[String],
+) -> Result<Arc<Vec<grep_regex::RegexMatcher>>, GuardError> {
     type Cache = HashMap<Vec<String>, Arc<Vec<grep_regex::RegexMatcher>>>;
 
     const MAX_CACHED_RULE_SETS: usize = 16;
@@ -163,9 +165,8 @@ fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMat
     let compiled = patterns
         .iter()
         .map(|pattern| {
-            grep_regex::RegexMatcher::new(pattern).map_err(|error| {
-                GuardError(format!("dangerous-command rule is invalid: {error}"))
-            })
+            grep_regex::RegexMatcher::new(pattern)
+                .map_err(|error| GuardError(format!("dangerous-command rule is invalid: {error}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let compiled = Arc::new(compiled);

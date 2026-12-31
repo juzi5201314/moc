@@ -277,7 +277,13 @@ async fn resolve(
     let accepted = result
         .as_ref()
         .and_then(|r| r.receipt.as_ref())
-        .is_some_and(|r| r.request_id == marker.request_id && r.change == marker.change);
+        .is_some_and(|r| {
+            // 请求在途时开始压缩，Core 会将中断转为普通排队。
+            r.request_id == marker.request_id
+                && (r.change == marker.change
+                    || (marker.change == QueueChange::Interrupt
+                        && r.change == QueueChange::Enqueue))
+        });
     reply.result = result;
     if accepted || rejected {
         reply.settled = Some(path.clone());

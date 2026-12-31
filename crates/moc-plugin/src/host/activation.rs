@@ -40,7 +40,12 @@ impl PluginHost {
         settings: &'a Settings,
         reserved: &'a [&'a str],
     ) -> Pin<Box<dyn Future<Output = Arc<Self>> + Send + 'a>> {
-        Self::start_inner(InventorySource::Scan { cwd, home }, settings, reserved, None)
+        Self::start_inner(
+            InventorySource::Scan { cwd, home },
+            settings,
+            reserved,
+            None,
+        )
     }
 
     #[inline(never)]

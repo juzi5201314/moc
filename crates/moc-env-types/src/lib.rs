@@ -18,6 +18,7 @@ pub enum ChildKind {
 
 type ConfigureChild = dyn Fn(ChildKind, &mut std::process::Command) + Send + Sync;
 static CONFIGURE_CHILD: std::sync::OnceLock<Box<ConfigureChild>> = std::sync::OnceLock::new();
+pub mod environment;
 
 impl ChildKind {
     pub fn register(configure: impl Fn(Self, &mut std::process::Command) + Send + Sync + 'static) {
@@ -26,6 +27,7 @@ impl ChildKind {
 
     pub fn command(self, program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
         let mut command = std::process::Command::new(program);
+        environment::configure(&mut command);
         if let Some(configure) = CONFIGURE_CHILD.get() {
             configure(self, &mut command);
         }

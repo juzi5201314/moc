@@ -98,11 +98,7 @@ fn requirement_notice(cmd: &str, tag: moc_protocol::commands::SessionRequirement
             t!("tui.cmd.requires_goal_resumable_fmt", cmd = cmd).into_owned()
         }
         SessionRequirementTag::PlanActive => {
-            if cmd == "confirm-plan" {
-                t!("tui.plan.not_plan_mode").into_owned()
-            } else {
-                t!("tui.cmd.requires_plan_active_fmt", cmd = cmd).into_owned()
-            }
+            t!("tui.cmd.requires_plan_active_fmt", cmd = cmd).into_owned()
         }
         SessionRequirementTag::PlanPresent => {
             t!("tui.cmd.requires_plan_present_fmt", cmd = cmd).into_owned()
@@ -136,6 +132,38 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
     let (name, rest) = line
         .split_once(char::is_whitespace)
         .unwrap_or((line.as_str(), ""));
+    if name == "/session" && rest.trim() == "env" {
+        let Some(sid) = app.session.as_ref().map(|s| s.id.clone()) else {
+            app.set_notice(t!("tui.common.no_session"));
+            return;
+        };
+        let client = connection.client.clone();
+        let events = app.events.clone();
+        moc_shared::task::spawn(async move {
+            use moc_protocol::{SessionEnvironment, SessionEnvironmentParams};
+            let result = async {
+                let current = client
+                    .call::<SessionEnvironment>(SessionEnvironmentParams {
+                        session_id: sid.clone(),
+                        bind_generation: None,
+                    })
+                    .await?;
+                client
+                    .call::<SessionEnvironment>(SessionEnvironmentParams {
+                        session_id: sid,
+                        bind_generation: Some(current.generation),
+                    })
+                    .await
+            }
+            .await;
+            let text = match result {
+                Ok(_) => "使用本端启动环境".to_owned(),
+                Err(error) => error.to_string(),
+            };
+            let _ = events.send(AppEvent::Notice(text));
+        });
+        return;
+    }
     let resolved = match app.commands.resolve(name) {
         Some(CommandRef::Builtin(spec)) => ResolvedCommand::Builtin(spec),
         Some(CommandRef::Plugin(command)) => ResolvedCommand::Plugin(command.clone()),
@@ -270,11 +298,16 @@ pub(super) fn dispatch_command(
                 app.set_notice(t!("tui.common.no_session"));
                 return;
             };
+            let Some(subscription_id) = app.attached_sessions.get(&session_id).cloned() else {
+                let _ = app.events.send(AppEvent::SessionClosed { session_id });
+                return;
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
             moc_shared::task::spawn(async move {
                 match client
-                    .call::<moc_protocol::SessionUnload>(moc_protocol::SessionUnloadParams {
+                    .call::<moc_protocol::SessionDetach>(moc_protocol::SessionDetachParams {
+                        subscription_id,
                         session_id: session_id.clone(),
                     })
                     .await
@@ -307,13 +340,27 @@ pub(super) fn dispatch_command(
         }
         CommandId::Config => crate::settings::open(app, connection),
         CommandId::New => {
+            let worktree = match super::worktrees::parse_new_worktree_args(rest) {
+                Ok(spec) => spec,
+                Err(usage) => {
+                    app.set_notice(usage);
+                    return;
+                }
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
             let yolo = app.preferences.yolo;
             let (cwd, engine, fast_mode) = app
                 .session
                 .as_ref()
-                .map(|session| (Some(session.cwd.clone()), session.engine, session.fast_mode))
+                .map(|session| {
+                    let base = session
+                        .worktree
+                        .as_ref()
+                        .map(|wt| wt.repo_root.clone())
+                        .unwrap_or_else(|| session.cwd.clone());
+                    (Some(base), session.engine, session.fast_mode)
+                })
                 .unwrap_or((None, SessionEngine::Standard, false));
             moc_shared::task::spawn(async move {
                 match crate::protocol::new_session(
@@ -329,6 +376,7 @@ pub(super) fn dispatch_command(
                         plan_active: false,
                         grill: GrillIntensity::Off,
                         fast_mode,
+                        worktree,
                     },
                 )
                 .await
@@ -339,6 +387,7 @@ pub(super) fn dispatch_command(
                                 .await;
                         let _ = events.send(AppEvent::Loaded(
                             info,
+                            0,
                             Vec::new(),
                             false,
                             None,
@@ -355,6 +404,7 @@ pub(super) fn dispatch_command(
                 }
             });
         }
+        CommandId::Worktree => super::worktrees::command(app, connection, rest),
         CommandId::Mcp => {
             let trimmed = rest.trim();
             if trimmed.is_empty() {
@@ -556,6 +606,8 @@ pub(super) fn dispatch_command(
         CommandId::Grill => grill_command(app, connection, rest),
         CommandId::Goal => goal_command(app, connection, rest),
         CommandId::Swarm => super::swarm::command(app, connection, rest),
+        CommandId::Boost => super::boost::command(app, connection, rest),
+        CommandId::Turbo => super::turbo::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
         CommandId::Retry => retry(app, connection),
         CommandId::Model => app.open_model_picker(),
@@ -656,6 +708,20 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     let mut strip_end = text.len() - after_cmd.trim_start().len();
     let rest = after_cmd.trim();
 
+    if spec.id == CommandId::Turbo
+        && (rest.is_empty()
+            || rest == "off"
+            || app.read_only
+            || app.busy()
+            || app.turbo().is_some_and(|s| s.phase.active()))
+    {
+        super::turbo::command(app, connection, &rest.to_owned());
+        return;
+    }
+    if spec.id == CommandId::Boost && (rest.is_empty() || app.read_only || app.boost().is_some()) {
+        super::boost::command(app, connection, &rest.to_owned());
+        return;
+    }
     let mut grill_intensity: Option<GrillIntensity> = None;
     if spec.id == CommandId::Grill {
         let (first, tail) = rest
@@ -710,6 +776,8 @@ pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnecti
     draft.replace_range(0..strip_end, "", false);
 
     match spec.id {
+        CommandId::Boost => super::boost::submit(app, connection, draft),
+        CommandId::Turbo => super::turbo::submit(app, connection, draft),
         CommandId::Ask => {
             crate::queue::submit_with_mode(
                 app,
@@ -769,20 +837,20 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
         app.set_notice(t!("tui.common.no_session"));
         return;
     };
-    let text = rest.trim();
+    let (planning_strategy, text) = moc_protocol::PlanStrategy::parse_prefix(rest.trim());
     if !text.is_empty() {
         send_plan_prompt(
             app,
             connection,
-            text.to_owned(),
+            rest.trim().to_owned(),
             vec![moc_protocol::InputPart::Text {
-                text: text.to_owned(),
+                text: rest.trim().to_owned(),
             }],
             None,
         );
         return;
     }
-    let active = !session.plan_active;
+    let active = planning_strategy.is_some() || !session.plan_active;
     if active {
         app.entering_plan = Some(GrillIntensity::Off);
     }
@@ -792,6 +860,7 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
     moc_shared::task::spawn(async move {
         if let Err(error) = client
             .call::<SessionPlanMode>(SessionPlanModeParams {
+                planning_strategy,
                 session_id: session_id.clone(),
                 active,
             })
@@ -1273,8 +1342,6 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
         }
         "full" => (SessionPermission::Full, false),
         "yolo" => (SessionPermission::Yolo, false),
-        #[cfg(target_os = "linux")]
-        "landlock" => (SessionPermission::Landlock, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
         _ => {
@@ -1347,6 +1414,7 @@ pub(super) fn apply_permission(
                                 .await;
                         let _ = events.send(AppEvent::Loaded(
                             info,
+                            0,
                             Vec::new(),
                             false,
                             None,

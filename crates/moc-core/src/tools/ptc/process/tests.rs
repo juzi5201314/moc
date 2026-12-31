@@ -60,10 +60,11 @@ async fn kernel_launch_worker_ready_before_start_and_restart() {
     let Some(support) = crate::sandbox::linux::kernel_test_support() else {
         return;
     };
-    if support.landlock_abi == 0 {
-        return;
+    if support.worker_abi == 0 {
+        assert_eq!(support.worker, moc_shared::sandbox::WorkerIsolation::Absent);
+    } else {
+        assert_eq!(support.worker_abi, support.landlock_abi, "{support:?}");
     }
-    assert_eq!(support.worker_abi, support.landlock_abi, "{support:?}");
     let command = crate::PtcWorkerCommand::builtin(std::env::current_exe().unwrap());
     for _ in 0..2 {
         let host = PtcHost::new(command.clone());

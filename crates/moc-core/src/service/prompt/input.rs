@@ -45,7 +45,33 @@ pub(super) async fn prepare(
     record: &Arc<crate::session::SessionRecord>,
     run: &PromptRun,
 ) -> Result<Prepared, RpcError> {
-    if *run == PromptRun::Swarm {
+    let boost = record.state.lock().await.boost.is_some();
+    let turbo = record.state.lock().await.turbo_active();
+    if *run == PromptRun::Turbo {
+        crate::service::control::check_session_action(
+            inner,
+            &params.session_id,
+            crate::service::control::SessionAction::TurboStart,
+        )
+        .await?;
+    } else if turbo {
+        if *run != PromptRun::Retry {
+            return Err(crate::service::control::ControlConflict::TurboConflict.into_rpc());
+        }
+        crate::turbo::resume(inner, op, record).await?;
+    } else if *run == PromptRun::Boost {
+        crate::service::control::check_session_action(
+            inner,
+            &params.session_id,
+            crate::service::control::SessionAction::BoostStart,
+        )
+        .await?;
+    } else if boost {
+        if *run != PromptRun::Retry {
+            return Err(crate::service::control::ControlConflict::BoostConflict.into_rpc());
+        }
+        super::boost::resume(inner, op, record).await?;
+    } else if *run == PromptRun::Swarm {
         let state = record.state.lock().await;
         crate::swarm::check_start(&state).map_err(to_rpc)?;
     } else {
@@ -105,20 +131,38 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
         }
     }
-    let (mut state_snapshot, title_snapshot, has_plan, plan_execution) = {
+    if run.is_swarm_wake() || *run == PromptRun::SwarmRetry {
+        crate::service::queue::swarm_wake(inner, record, op).await?;
+    }
+    let (
+        mut state_snapshot,
+        title_snapshot,
+        has_plan,
+        plan_execution,
+        hidden_execution,
+        image_base,
+    ) = {
         let state = record.state.lock().await;
         // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
         let plan_execution = match (run, params.input.as_slice()) {
-            (PromptRun::Normal, [InputPart::Text { text }]) if !state.plan_active => {
+            (
+                PromptRun::Normal | PromptRun::Swarm | PromptRun::Turbo | PromptRun::Boost,
+                [InputPart::Text { text }],
+            ) if !state.plan_active => {
                 execution_path(text).and_then(|path| state.pending_execution_id(path))
             }
             _ => None,
         };
+        let hidden_execution = plan_execution
+            .as_deref()
+            .is_some_and(|id| !state.is_opening_plan(id));
         (
             state.metadata(),
             super::title::auto_snapshot(record, &state),
             !state.plans.is_empty(),
             plan_execution,
+            hidden_execution,
+            state.user_images.len(),
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -139,7 +183,7 @@ pub(super) async fn prepare(
         .map_err(to_rpc)?
         .mode;
     inner
-        .check_session_policy(&params.session_id, project_config, initial_mode)
+        .check_session_policy(project_config, initial_mode)
         .map_err(to_rpc)?;
     let model = project_config
         .resolve_model(&state_snapshot.model)
@@ -150,11 +194,14 @@ pub(super) async fn prepare(
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
+    let original = crate::service::approval::direct_text(&params.input);
+    let executing = plan_execution.is_some();
     let swarm_wake = match run {
         PromptRun::SwarmWake(meta) => meta.clone(),
         _ => None,
     };
     let user_message = match run {
+        PromptRun::Normal if op.managed_input.is_some() => op.managed_input.as_deref().cloned(),
         // 审查材料是冻结的证据，不得按用户输入解析其中的 @路径 或展开附件。
         PromptRun::Normal if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) => {
             let Some(InputPart::Text { text }) = params.input.pop() else {
@@ -163,12 +210,15 @@ pub(super) async fn prepare(
             Some(Message::user_text(text))
         }
         PromptRun::Normal
+        | PromptRun::Boost
+        | PromptRun::Turbo
         | PromptRun::AgentUserWake
         | PromptRun::Swarm
         | PromptRun::SwarmWake(Some(_)) => {
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
+                image_base,
                 std::mem::take(&mut params.input),
                 model.capabilities,
                 std::path::Path::new(&state_snapshot.session.cwd),
@@ -202,6 +252,8 @@ pub(super) async fn prepare(
             // 先完成搭档可能触发的预切换压缩，再改写 Lead 日志；搭档任务本身延后到
             // PromptStarted 和 MCP 宽限等待之后再启动，防止快速失败导致 replay_calls 损坏。
             if *run == PromptRun::Retry
+                && !boost
+                && !turbo
                 && !state_snapshot.session.is_subagent()
                 && state_snapshot.swarm.is_none()
                 && effective_mode == crate::service::mode::Mode::Default
@@ -282,7 +334,12 @@ pub(super) async fn prepare(
                     )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
-            let resumed = if *run == PromptRun::SwarmRetry || op.review.is_some() {
+            let resumed = if boost
+                || turbo
+                || *run == PromptRun::SwarmRetry
+                || op.review.is_some()
+                || crate::agents::managed::managed(state_snapshot.session.agent_preset.as_deref())
+            {
                 Vec::new()
             } else {
                 crate::agents::resume_suspended_descendants(
@@ -389,7 +446,7 @@ pub(super) async fn prepare(
         .await
         .map_err(to_rpc)?
         .mode;
-    let plugin_context = crate::service::plugin_events::context(
+    let mut plugin_context = crate::service::plugin_events::context(
         &params.session_id,
         &state_snapshot.session.cwd,
         engine,
@@ -398,6 +455,7 @@ pub(super) async fn prepare(
         &model.selector,
         state_snapshot.session.is_subagent(),
     );
+    plugin_context.writable &= !state_snapshot.read_only_agent;
     let agent_meta = params.agent_message.clone();
     let goal_meta = params.goal_round.clone();
     let source = if agent_meta.is_some() {
@@ -427,6 +485,10 @@ pub(super) async fn prepare(
         ));
     }
     let user_message = match user_message {
+        Some(message) if op.managed_input.is_some() => {
+            user_input = UserInput::Generated;
+            Some(message)
+        }
         Some(message) => {
             let original_text = message.text();
             let generated = params.session_id.starts_with(crate::ids::REVIEW_PREFIX)
@@ -475,7 +537,13 @@ pub(super) async fn prepare(
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
                 && !params.enter_goal
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
+                && !matches!(
+                    run,
+                    PromptRun::Boost
+                        | PromptRun::Turbo
+                        | PromptRun::Swarm
+                        | PromptRun::SwarmWake(_)
+                )
                 && message.text().starts_with("/skill:")
             {
                 let effective_caps = inner
@@ -508,11 +576,14 @@ pub(super) async fn prepare(
     let first_prompt = matches!(
         run,
         PromptRun::Normal
+            | PromptRun::Boost
+            | PromptRun::Turbo
             | PromptRun::AgentUserWake
             | PromptRun::Swarm
             | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
+    let direct = !matches!(user_input, UserInput::Generated) && op.managed_input.is_none();
     if params.enter_goal && user_message.is_none() {
         return Err(crate::service::invalid_params(format!(
             "GOAL_INVALID_OBJECTIVE: {}",
@@ -586,7 +657,33 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
-                if params.enter_goal {
+                if *run == PromptRun::Turbo {
+                    user_entry_id = Some(
+                        crate::turbo::start(
+                            inner,
+                            record,
+                            op,
+                            project_config,
+                            user_message.clone(),
+                            user_input,
+                        )
+                        .await?,
+                    );
+                    state_snapshot.turbo_root = true;
+                } else if *run == PromptRun::Boost {
+                    user_entry_id = Some(
+                        super::boost::start(
+                            inner,
+                            record,
+                            op,
+                            project_config,
+                            user_message.clone(),
+                            user_input,
+                        )
+                        .await?,
+                    );
+                    state_snapshot.boost_root = true;
+                } else if params.enter_goal {
                     let runtime = inner.runtime(&params.session_id).await;
                     let _goal_op = runtime.goal_op.lock().await;
                     let objective = goal_objective.as_deref().unwrap_or_default();
@@ -640,7 +737,6 @@ pub(super) async fn prepare(
                     };
                     op.emit(SessionUpdate::GoalChanged { goal: current });
                 } else {
-                    let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
                     let entry = if state_snapshot.session.is_subagent() {
                         inner
                             .sessions
@@ -654,7 +750,7 @@ pub(super) async fn prepare(
                             )
                             .await
                             .map_err(to_rpc)?
-                    } else if *run == PromptRun::Normal {
+                    } else if *run == PromptRun::Normal || executing {
                         crate::service::queue::append_input(
                             inner,
                             record,
@@ -671,7 +767,7 @@ pub(super) async fn prepare(
                             .await
                             .map_err(to_rpc)?
                     };
-                    user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
+                    user_entry_id = (!hidden_execution).then(|| entry.id().to_owned());
                     if *run == PromptRun::AgentUserWake {
                         op.emit(SessionUpdate::SteeringApplied {
                             id: 0,
@@ -681,6 +777,14 @@ pub(super) async fn prepare(
                     }
                 }
             }
+        }
+        if !state_snapshot.session.is_subagent() && !executing && direct {
+            let runtime = inner.runtime(&params.session_id).await;
+            runtime.approval.lock().start(
+                original,
+                user_entry_id.clone(),
+                op.capabilities.review_origin,
+            );
         }
         if *run == PromptRun::Swarm {
             crate::swarm::start(inner, op, user_message.text(), project_config)

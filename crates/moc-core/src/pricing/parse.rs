@@ -176,20 +176,20 @@ pub fn parse_litellm(value: &Value) -> Vec<CatalogPriceEntry> {
             .map(|s| s.trim().to_ascii_lowercase())
             .unwrap_or_default();
         // LiteLLM key 既可能是 `gpt-4o` 也可能是 `anthropic/claude-sonnet-4-5` 或 `openrouter/openai/gpt-5`。
-        let (provider, model_id, canonical_id) = if let Some((prefix, rest)) = raw_key.split_once('/')
-        {
-            let prefix_lower = prefix.to_ascii_lowercase();
-            let provider = if !provider_field.is_empty() {
-                provider_field
+        let (provider, model_id, canonical_id) =
+            if let Some((prefix, rest)) = raw_key.split_once('/') {
+                let prefix_lower = prefix.to_ascii_lowercase();
+                let provider = if !provider_field.is_empty() {
+                    provider_field
+                } else {
+                    prefix_lower
+                };
+                // 若去掉一级路由前缀后仍是 `lab/model`（如 `openrouter/openai/gpt-5`），把后段保留为 canonical_id。
+                let canonical_id = rest.contains('/').then(|| rest.to_owned());
+                (provider, rest.to_owned(), canonical_id)
             } else {
-                prefix_lower
+                (provider_field, raw_key.clone(), None)
             };
-            // 若去掉一级路由前缀后仍是 `lab/model`（如 `openrouter/openai/gpt-5`），把后段保留为 canonical_id。
-            let canonical_id = rest.contains('/').then(|| rest.to_owned());
-            (provider, rest.to_owned(), canonical_id)
-        } else {
-            (provider_field, raw_key.clone(), None)
-        };
         let deprecated = obj
             .get("deprecation_date")
             .and_then(Value::as_str)

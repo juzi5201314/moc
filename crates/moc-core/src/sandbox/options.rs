@@ -42,7 +42,8 @@ fn protections(
     if !moc_shared::sandbox::HOST_MODES.contains(&mode) {
         return Err(t!("core.err.permission_unavailable").into_owned());
     }
-    if (config.network || mode == Mode::Landlock) && !support.supports(mode) {
+    let network = config.shell_network();
+    if network.external() && !support.supports(mode) {
         return Err(support
             .failure(mode.as_str())
             .map(str::to_owned)
@@ -55,70 +56,54 @@ fn protections(
     #[cfg(not(target_os = "linux"))]
     let _ = limits;
     let mut features = Vec::new();
-    if mode == Mode::Landlock {
-        if support.landlock_abi < 3 {
-            return Err("Landlock ABI < 3".into());
-        }
-        for (conflict, field) in [
-            (!config.network, "sandbox.network=false"),
-            (
-                !config.deny_read_paths.is_empty(),
-                "sandbox.deny_read_paths",
-            ),
-            (
-                !config.deny_write_paths.is_empty(),
-                "sandbox.deny_write_paths",
-            ),
-        ] {
-            if conflict {
-                return Err(t!("core.err.sandbox_conflict", field = field).into_owned());
-            }
-        }
-        features.push("bash_guard");
-    } else {
-        if !config.network {
-            if !support.offline_modes.contains(&mode) {
-                return Err(
-                    t!("core.err.sandbox_conflict", field = "sandbox.network=false").into_owned(),
-                );
-            }
-            features.push("network_isolation");
-        }
-        features.extend(["bash_guard", "restricted_writes"]);
-        if mode == Mode::WorkspaceOnly {
-            features.push("restricted_reads");
-        }
-        let overlay = mode == Mode::Workspace && config.overlay_home && support.home_overlay;
-        if overlay {
-            features.push("home_overlay");
-        }
-        #[cfg(target_os = "linux")]
-        super::linux::validate_mounts(mode, cwd, config, overlay)?;
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            let policy = super::SandboxPolicy::new(
-                mode,
-                cwd.into(),
-                config,
-                &Default::default(),
-                &Default::default(),
-                None,
+    if !config.network {
+        if !support.offline_modes.contains(&mode) {
+            return Err(
+                t!("core.err.sandbox_conflict", field = "sandbox.network=false").into_owned(),
             );
-            #[cfg(target_os = "macos")]
-            super::macos::validate(&policy).map_err(|e| e.to_string())?;
-            #[cfg(windows)]
-            super::windows::validate(&policy).map_err(|e| e.to_string())?;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let _ = cwd;
+        features.push("network_isolation");
     }
-    let profile = support.profile(mode, config.network);
+    if network == super::ShellNetwork::Loopback {
+        if !support.loopback_modes.contains(&mode) {
+            return Err(t!(
+                "core.err.sandbox_conflict",
+                field = "sandbox.external_network=false"
+            )
+            .into_owned());
+        }
+        features.push("loopback_only");
+    }
+    features.extend(["bash_guard", "restricted_writes"]);
+    if mode == Mode::WorkspaceOnly {
+        features.push("restricted_reads");
+    }
+    let overlay = mode == Mode::Workspace && config.overlay_home && support.home_overlay;
+    if overlay {
+        features.push("home_overlay");
+    }
+    #[cfg(target_os = "linux")]
+    super::linux::validate_mounts(mode, cwd, config, overlay)?;
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let policy = super::SandboxPolicy::new(
+            mode,
+            cwd.into(),
+            config,
+            &Default::default(),
+            &Default::default(),
+            None,
+        );
+        #[cfg(target_os = "macos")]
+        super::macos::validate(&policy).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        super::windows::validate(&policy).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = cwd;
+    let profile = support.profile(mode, network);
     if profile.writes {
-        features.push(if mode == Mode::Landlock {
-            "landlock_write"
-        } else {
-            "write_filter"
-        });
+        features.push("write_filter");
     }
     if profile.signals {
         features.push("signals");
@@ -168,37 +153,50 @@ mod tests {
         support.offline_modes.clear();
         support.modes.push(Mode::Workspace);
         assert!(!check(&support, &cfg).available);
+        cfg.network = true;
+        cfg.external_network = false;
+        assert!(!check(&support, &cfg).available);
+        support.loopback_modes.push(Mode::Workspace);
+        assert!(
+            check(&support, &cfg)
+                .protections
+                .iter()
+                .any(|s| s == "loopback_only")
+        );
+        let loopback = crate::sandbox::ShellNetwork::Loopback;
+        support.pty_modes.push((Mode::Workspace, loopback));
+        support.nested_workspace = Some(Err("nested probe failed".into()));
+        let report = support.diagnostics().join("\n");
+        assert!(report.contains("nested probe failed"));
+        assert!(report.contains(&format!("workspace ({})", loopback.label())));
+        assert!(check(&support, &cfg).available);
+        cfg.network = false;
+        assert!(!check(&support, &cfg).available);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn independent_capabilities_do_not_substitute_for_each_other() {
+    fn optional_filters_never_replace_the_workspace() {
+        use super::super::ShellNetwork;
         let mut support = SandboxSupport::full_only();
-        let mut cfg = crate::sandbox::tests::config();
-        let check = |s: &SandboxSupport, m, c: &ResolvedSandboxConfig| {
-            option(s, m, Path::new("/work"), c, false)
-        };
-        assert!(!check(&support, Mode::Landlock, &cfg).available);
-        support.modes.push(Mode::Landlock);
-        for abi in [2, 3, 7, 9, 10] {
-            support.landlock_abi = abi;
-            assert_eq!(check(&support, Mode::Landlock, &cfg).available, abi >= 3);
-            assert!(!check(&support, Mode::Workspace, &cfg).available);
-        }
-        support.modes.push(Mode::WorkspaceOnly);
-        assert!(!check(&support, Mode::Workspace, &cfg).available);
-        for abi in [3, 7, 9, 10] {
-            support.landlock_abi = abi;
+        let cfg = crate::sandbox::tests::config();
+        let check = |s: &SandboxSupport, m| option(s, m, Path::new("/work"), &cfg, false);
+        support.landlock_abi = 9;
+        assert!(!check(&support, Mode::Workspace).available);
+        support.modes.extend([Mode::Workspace, Mode::WorkspaceOnly]);
+        for abi in [0, 2, 3, 6, 9] {
             support.profiles.clear();
-            support.record(Mode::WorkspaceOnly, true, abi);
-            let flags = check(&support, Mode::WorkspaceOnly, &cfg).protections;
+            support.record(Mode::Workspace, ShellNetwork::Open, abi);
+            support.record(Mode::WorkspaceOnly, ShellNetwork::Open, abi);
+            let normal = check(&support, Mode::Workspace);
+            assert!(normal.available);
+            assert!(!normal.protections.iter().any(|s| s == "signals"));
+            let strict = check(&support, Mode::WorkspaceOnly);
+            assert!(strict.available);
+            let flags = strict.protections;
+            assert_eq!(flags.iter().any(|s| s == "write_filter"), abi >= 3);
             assert_eq!(flags.iter().any(|s| s == "abstract_socket"), abi >= 6);
             assert_eq!(flags.iter().any(|s| s == "pathname_socket"), abi >= 9);
         }
-        cfg.network = false;
-        assert!(!check(&support, Mode::Landlock, &cfg).available);
-        cfg.network = true;
-        cfg.deny_read_paths.push("/uncreated".into());
-        assert!(!check(&support, Mode::Landlock, &cfg).available);
     }
 }

@@ -366,8 +366,9 @@ impl ResolvedConfig {
         let mut layers = self.policy.layers.clone();
         let mut raw = self.base_raw.clone();
         layers.project = None;
-        if !same_config(&self.home, cwd)
-            && let Some(project) = optional(&cwd.join(".moc/config.toml"))?
+        let project_root = super::editor::effective_project_root(cwd);
+        if !same_config(&self.home, &project_root)
+            && let Some(project) = optional(&project_root.join(".moc/config.toml"))?
         {
             super::network::reject_project(&project)?;
             layers.project = Some(Fields::of(&project));
@@ -383,6 +384,15 @@ impl ResolvedConfig {
         }
         for overlay in overrides {
             merge_value(&mut raw, overlay);
+        }
+        // 审批只跟随全局引用链，不受项目对被引用角色的覆盖影响。
+        if layers.project.is_some()
+            && let Some(approval) = raw
+                .get_mut("models")
+                .and_then(|m| m.get_mut("roles"))
+                .and_then(|r| r.get_mut("approval"))
+        {
+            *approval = Value::String(self.roles.approval.clone());
         }
         Ok((raw, layers))
     }
@@ -417,7 +427,7 @@ impl ResolvedConfig {
             CoreError::Config(t!("core.err.field_invalid", error = error).into_owned())
         })?;
         let sandbox = super::resolve_sandbox(&config)?;
-        super::validate_sandbox_boundaries(&sandbox, cwd)?;
+        super::validate_sandbox_boundaries(&sandbox, cwd, &self.worktree_dir)?;
         #[cfg(windows)]
         let shell = raw
             .get("tools")

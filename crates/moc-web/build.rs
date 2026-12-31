@@ -48,7 +48,15 @@ const PRECOMPRESSED_EXTENSIONS: &[&str] = &[
 
 /// 纯文本 Web 资源扩展名：启用 Brotli UTF-8 文本模式进一步提升压缩率。
 const TEXT_EXTENSIONS: &[&str] = &[
-    "css", "html", "js", "json", "mjs", "svg", "txt", "webmanifest", "xml",
+    "css",
+    "html",
+    "js",
+    "json",
+    "mjs",
+    "svg",
+    "txt",
+    "webmanifest",
+    "xml",
 ];
 
 fn main() {
@@ -178,9 +186,7 @@ fn compress_brotli(path: &Path, body: &[u8], quality: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() / 2);
     {
         let mut writer = brotli::CompressorWriter::with_params(&mut out, 4096, &params);
-        writer
-            .write_all(body)
-            .expect("brotli 压缩 web 资源失败");
+        writer.write_all(body).expect("brotli 压缩 web 资源失败");
     }
     out
 }
@@ -202,8 +208,9 @@ fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], quality: u32) -> Vec
     }
 
     let next_index = AtomicUsize::new(0);
-    let results_mutex: Vec<std::sync::Mutex<Option<Vec<u8>>>> =
-        (0..assets.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    let results_mutex: Vec<std::sync::Mutex<Option<Vec<u8>>>> = (0..assets.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {

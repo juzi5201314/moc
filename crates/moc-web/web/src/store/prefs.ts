@@ -20,6 +20,7 @@ import type {
   WebSketchStyle,
   WebState,
   WebStateDocument,
+  WebWorkCollapse,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
 import { resetThreadDetail } from "./thread-scroll";
@@ -77,6 +78,7 @@ export type Prefs = {
   thinkingDetail: WebDetailLevel;
   /** 工具块显示档位。 */
   toolDetail: WebDetailLevel;
+  workCollapse: WebWorkCollapse;
   /** 允许在主对话中渲染交互式 widget，并向模型暴露组件能力与文档。 */
   widgets: boolean;
   /** 允许在主对话中渲染矢量画板 sketch，并向模型暴露画板能力与文档。 */
@@ -167,6 +169,7 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     permission: prefs.permission,
     thinking_detail: prefs.thinkingDetail,
     tool_detail: prefs.toolDetail,
+    work_collapse: prefs.workCollapse,
     widgets: prefs.widgets,
     sketches: prefs.sketches,
     sketch_style: prefs.sketchStyle,
@@ -198,6 +201,7 @@ function fromWire(state: WebState): Prefs {
     permission: state.permission ?? "full",
     thinkingDetail: state.thinking_detail ?? "brief",
     toolDetail: state.tool_detail === "hidden" ? "hidden" : "brief",
+    workCollapse: state.work_collapse ?? "previous",
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
@@ -262,6 +266,7 @@ async function sync(): Promise<void> {
     permission,
     thinkingDetail,
     toolDetail,
+    workCollapse,
     widgets,
     sketches,
     sketchStyle,
@@ -286,6 +291,7 @@ async function sync(): Promise<void> {
           permission,
           thinkingDetail,
           toolDetail,
+          workCollapse,
           widgets,
           sketches,
           sketchStyle,
@@ -391,6 +397,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   permission: "full",
   thinkingDetail: "brief",
   toolDetail: "brief",
+  workCollapse: "previous",
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",

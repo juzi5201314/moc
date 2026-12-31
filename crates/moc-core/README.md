@@ -45,17 +45,27 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **会话标题**：`[models.roles].title` 默认继承主模型，`local` 仅用本地规则。未指定标题等级时，支持 `off` 的模型关闭思考，其余使用模型默认等级。`[session].title_language` 控制标题语言（默认 `auto`）。首条只有寒暄或“继续”等指代时，先显示临时标题，等用户提出具体请求再命名。启用标题模型时，第 3、6 轮及此后每 5 轮会根据当前标题和最近 5 条用户请求评估主题变化。手动改名后锁定，主动重新生成可恢复自动更新。图文输入最多附一张预览，纯图最多两张；不支持图片的标题模型只收到 `[image]` 占位和已有正文。
 - **标题回退**：在 `Roles → Session Title` 下开启 `Title Fallback`（`[models.roles].title_fallback_to_main`，默认关闭），专用标题模型重试失败后会改用当前会话的主模型（Fusion 取 Lead）。每个模型按自己的重试策略执行，含排队和退避最多 30 秒。
 - **在线价格目录（`[models.pricing]`）**：默认开启自动匹配（`auto = true`，每 24 小时从 `models.dev` / `litellm` / `openrouter` 或自定义 HTTP(S) JSON 源刷新至 `$MOC_HOME/pricing-cache.json`），支持 `aliases` 绑定私有模型 ID；模型自身显式配置的 `pricing` 始终优先。
-- **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
+- **聊天协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
 - **思考强度与快速档位**：`thinking_levels` 列出全部可选等级，未设置 API 默认强度时以首项为默认值。上例的模型必须开启思考；允许关闭时将 `off` 加入列表。自定义等级可通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；Gemini 发送 `serviceTier = "priority"`，其余协议发送 `service_tier = "fast"`）。
 - **通配默认与兼容项**：`[defaults.models]` 支持 glob 匹配，按模式具体度合并，具体模型字段优先。`[providers.<id>.models.<model>.compat]` 提供 `supports_prompt_cache_key`、`requires_reasoning_content_for_all_assistant_turns`、`requires_reasoning_content_for_tool_calls` 与 `requires_assistant_content_for_tool_calls` 等兼容开关。
 - **超时、重试与并发**：`connect_timeout_secs` 默认 20 秒，仅限建连；`timeout_secs` 默认不设。默认最多尝试 10 次，退避 0.5–300 秒并带抖动，遵循 `Retry-After`。`providers.<id>.max_concurrency` 跨会话限制供应商总并发，模型 `max_concurrency` 独立限制该模型；`rate_limit_scope` 默认按供应商共享限流，可选 `model` 隔离 429 冷却和探测。详见[模型运行参数](../../docs/api-parameters.md#模型运行参数)。
 - **提示缓存（`providers.<id>.cache`）**：支持 `auto`（默认）、`short`、`long`、`off`。Anthropic 在静态系统前缀末块、指令边界与最后一条持久历史消息上放置缓存断点；OpenAI 兼容协议使用稳定会话路由键。提示词片段按顺序组装为单一 system 消息（含 `intro`、`output format` 等命名片段）。
 
+### 决策模型
+
+可使用专用供应商 `api = "decisions"`，或仅对混合网关的某个模型设置 `decision = true`。模型 `compat.decision_dialect` 优先于供应商 `decision_dialect`，默认 `system_one`。参见[两种配置示例与六种兼容格式](../../docs/api-parameters.md#决策模型)。
+
+嵌入方通过 `ResolvedConfig::available_decision_models()` 列出已启用的模型，使用 `resolve_decision_model("gateway/typesafe/jev-1.16")` 精确解析。第一个斜线之后是完整模型 ID，不附加思考等级。调用 `Core::decide(cwd, selector, &request, &cancel).await` 可按问题 ID 取得概率、单选、等级评分或拒答。请求使用 `moc_llm::DecisionRequest`，图片需显式提供 `ImageSource::Base64` 并为模型声明图片输入。请求可取消，复用供应商和模型的并发门禁，只在明确限流或过载时按配置重试。
+
+决策不参与会话、角色或自动路由。设置页的 `config/manage` 仅允许对已保存的模型运行固定样例，不接收自定义推理输入。
 ### 指令文件与技能目录
 
 - **AGENTS.md**：按配置加载用户全局与工作区指令文件；`@路径` 导入限定在同一指令根内展开（单文件 ≤ 1 MiB、单入口累计 ≤ 4 MiB、默认深度 5 层、总预算默认 16,000 tokens）。
 - **技能（Skills）**：按优先级从 `.moc/skills`、`.agents/skills`、`$MOC_HOME/skills`、`~/.agents/skills` 及 `skills.dirs` 发现，同名按优先级遮蔽，正文通过 `skill` 工具按需读取。常驻目录预算取上下文窗口 `skills.catalog_budget_percent`（默认 1%）与 `skills.catalog_budget_min_tokens`（默认 8,000）的较大值，采用最大最小公平份额分配描述长度。
-- **`/compact-skills`**：支持 `compact`（默认，增量压缩）、`force`（全量重压）、`cleanup`（清理失效来源缓存）与 `cleanup all`（清空缓存）。使用当前模型生成单行 ≤ 160 字符的英文触发摘要，经跨进程独占锁与全量校验后原子写入 `$MOC_HOME/cache/skill-descriptions.json`。
+- **`/compact-skills`**：手动为模型可调用的技能生成单行英文触发摘要（≤ 160 字符）。默认只处理缺失或过期的摘要。全部命中时不调用模型，也不改写缓存。
+  - 按技能真实路径隔离缓存。技能名、描述、`when-to-use`、`paths`（或 `globs`）和压缩提示词参与指纹。描述和触发提示忽略首尾空白。只改正文、参考文件或切换模型可复用摘要；想用当前模型全部重写时运行 `/compact-skills force`。
+  - `/compact-skills cleanup` 删除来源已不存在的摘要，以及当前项目中触发信息已变化的可调用技能摘要。`/compact-skills cleanup all` 清空所有项目的缓存，也可重置损坏的缓存。
+  - 压缩期间持有跨进程写锁。所有批次通过校验且待压缩技能的来源、触发信息与可调用状态仍有效时，才原子写入 `$MOC_HOME/cache/skill-descriptions.json`。
 
 ## 工具、执行编排与扩展
 
@@ -141,8 +151,8 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 
 ### 权限与计划语义
 
-- **沙盒与 Bash 护栏**：工作区由 Linux bwrap 或 macOS Seatbelt 隔离；限制外部读取对应 `workspace_only`。Linux 按实测能力叠加 Landlock，也允许独立选择 `landlock` 写保护。轻量模式与 Full 使用完整护栏，只有 YOLO 跳过检查。详见[沙盒与路径权限](../../docs/sandbox.md)。
-- **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；支持 `/grill` 需求访谈与独立计划审查（`[plan.review]` / 专用 `plan-reviewer` 角色，见 [docs/plan-review.md](../../docs/plan-review.md)）。审批支持当前会话执行、压缩后执行、新会话执行与标记不执行（`reject`，可通过 `restore` 恢复待审）；切换计划模式不改变当前模型。
+- **沙盒与 Bash 护栏**：Linux 工作区使用 bwrap，macOS 使用 Seatbelt；限制外部读取对应 `workspace_only`。Linux 仅在严格工作区、受限网络和内置 Worker 中按实测能力启用 Landlock。只有 YOLO 跳过护栏。详见[沙盒与路径权限](../../docs/sandbox.md)。
+- **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；支持 `/grill` 需求访谈与独立计划审查（`[plan.review]` / 专用 `plan-reviewer` 角色，见 [docs/plan-review.md](../../docs/plan-review.md)）。退出计划模式不改变当前模型，待审或待修订的计划自动归档。待审和归档计划均可在当前会话执行、压缩后执行或在新会话执行。
 
 ### 循环保护与请求时限
 

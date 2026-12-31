@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""moc 一键发布辅助脚本：最小预检、版本递推、提交汇总、Release Notes 回写与补发诊断。"""
+"""moc 发布辅助：最小预检、版本候选、提交汇总、中文说明回写与发布验收。"""
 
 import argparse
 from collections import defaultdict
@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
+from urllib.request import Request, urlopen
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -58,13 +60,20 @@ def run_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProce
     )
 
 
-def parse_github_repo() -> str | None:
-    res = run_cmd(["git", "remote", "get-url", "origin"], check=False)
+# 安装脚本与自更新固定读取这个仓库；不能把 fork 的发布当作上游发布。
+UPSTREAM = "juzi5201314/moc"
+
+
+def parse_github_repo(*, push: bool = False) -> str | None:
+    flags = ["--push", "--all"] if push else []
+    res = run_cmd(["git", "remote", "get-url", *flags, "origin"], check=False)
     if res.returncode != 0:
         return None
-    url = res.stdout.strip()
-    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
-    return match.group(1) if match else None
+    match = re.fullmatch(
+        r"(?:https://|(?:ssh://)?git@)github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?",
+        res.stdout.strip(), re.IGNORECASE,
+    )
+    return match.group(1).lower() if match else None
 
 
 def list_semver_tags() -> list[str]:
@@ -84,7 +93,7 @@ def list_semver_tags() -> list[str]:
 
 
 def suggest_next_versions(tags: list[str]) -> list[str]:
-    existing = set(tags)
+    existing = {repo_release.version_key(tag) for tag in tags}
     if not tags:
         candidates = ["v0.1.0-beta.1", "v0.1.0"]
     else:
@@ -115,11 +124,9 @@ def suggest_next_versions(tags: list[str]) -> list[str]:
 
     result: list[str] = []
     for item in candidates:
-        if item in existing or item in result:
-            continue
         try:
-            repo_release.version_key(item)
-            result.append(item)
+            if repo_release.version_key(item) not in existing and item not in result:
+                result.append(item)
         except ValueError:
             continue
     return result
@@ -143,9 +150,8 @@ def find_base_tag(tags: list[str], target_tag: str | None) -> str | None:
 def remote_tag_commit_sha(tag: str) -> str | None:
     res = run_cmd(
         ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
-        check=False,
     )
-    if res.returncode != 0 or not res.stdout.strip():
+    if not res.stdout.strip():
         return None
     peeled: str | None = None
     direct: str | None = None
@@ -194,25 +200,37 @@ def group_commits(commits: list[tuple[str, str]]) -> dict[str, list[str]]:
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
+    status = run_cmd([
+        "git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
+    ]).stdout.splitlines()
+    if status:
+        print(f"工作区存在 {len(status)} 项未提交变更；先处理这些变更，再重新预检。")
+        for line in status[:15]:
+            print(f"- {line}")
+        return 2
+
     blockers: list[str] = []
     warnings: list[str] = []
-
     branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-    head_sha = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
-    head_short = head_sha[:8]
-    head_subject = run_cmd(["git", "log", "-1", "--format=%s", "HEAD"]).stdout.strip()
-
+    if branch == "HEAD":
+        print("当前处于 detached HEAD，请切回拟发布分支后再发布。", file=sys.stderr)
+        return 2
     if branch != "master":
         warnings.append(f"当前分支为 `{branch}`，常规发布应在 `master` 分支进行。")
 
-    status = run_cmd(["git", "status", "--porcelain"]).stdout.splitlines()
-    if status:
-        blockers.append(f"工作区存在 {len(status)} 项未提交变更，请先提交或清理后再打 tag。")
-
-    if not args.no_fetch:
-        fetch_res = run_cmd(["git", "fetch", "--tags", "origin"], check=False)
+    head_sha = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
+    head_short = head_sha[:8]
+    head_subject = run_cmd(["git", "log", "-1", "--format=%s", "HEAD"]).stdout.strip()
+    repo = parse_github_repo()
+    if repo != UPSTREAM or parse_github_repo(push=True) != UPSTREAM:
+        blockers.append(f"origin 的拉取和推送地址都必须指向 GitHub 上游 {UPSTREAM}。")
+    elif args.no_fetch:
+        blockers.append("离线预检仅供分析；发布前必须去掉 --no-fetch，确认远端状态。")
+    else:
+        refspec = f"refs/heads/{branch}:refs/remotes/origin/{branch}"
+        fetch_res = run_cmd(["git", "fetch", "--tags", "origin", refspec], check=False)
         if fetch_res.returncode != 0:
-            warnings.append(f"`git fetch --tags origin` 失败：{fetch_res.stderr.strip() or '网络不可用'}")
+            blockers.append(f"无法同步远端分支和 tag：{fetch_res.stderr.strip()}")
 
     ahead = behind = None
     upstream_ref = f"origin/{branch}"
@@ -227,14 +245,18 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 )
             elif ahead > 0:
                 warnings.append(
-                    f"本地 `{branch}` 领先 `{upstream_ref}` {ahead} 个提交；确认后需先 `git push origin {branch}` 再推 tag。"
+                    f"本地 `{branch}` 领先 `{upstream_ref}` {ahead} 个提交；版本确认时需说明这些提交将随发布一起推送。"
                 )
     else:
-        warnings.append(f"远端不存在分支 `{upstream_ref}`。")
+        blockers.append(f"无法确认远端分支 `{upstream_ref}`，请先确认发布分支与远端配置。")
 
-    gh_auth = run_cmd(["gh", "auth", "status"], check=False)
-    if gh_auth.returncode != 0:
-        blockers.append("`gh` 未登录或不可用，无法回写 GitHub Release Notes（请先执行 `gh auth login`）。")
+    if not args.no_fetch and not blockers:
+        gh_repo = run_cmd([
+            "gh", "repo", "view", "--json", "nameWithOwner,viewerPermission",
+        ])
+        info = json.loads(gh_repo.stdout)
+        if info["nameWithOwner"].lower() != UPSTREAM or info["viewerPermission"] not in {"WRITE", "MAINTAIN", "ADMIN"}:
+            blockers.append(f"gh 未指向 {UPSTREAM} 或没有写权限，请检查默认仓库与 gh auth status。")
 
     tags = list_semver_tags()
     latest_tag = tags[-1] if tags else None
@@ -251,14 +273,12 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         except ValueError as err:
             blockers.append(str(err))
         else:
-            local_sha = local_tag_commit_sha(target_tag)
-            remote_sha = None if args.no_fetch else remote_tag_commit_sha(target_tag)
-            if local_sha or remote_sha:
-                remote_desc = "未查远端" if args.no_fetch else (remote_sha[:8] if remote_sha else "无")
-                blockers.append(
-                    f"tag `{target_tag}` 已存在（local={local_sha[:8] if local_sha else '无'}, "
-                    f"remote={remote_desc}）；已发布 tag 不可覆盖，如需补发请改用 `inspect`。"
-                )
+            if target_tag in tags or (not blockers and remote_tag_commit_sha(target_tag)):
+                blockers.append(f"tag `{target_tag}` 已存在，不可覆盖；如需补发请改用 `inspect`。")
+            elif any(repo_release.version_key(tag) == target_key for tag in tags):
+                blockers.append(f"已有与 `{target_tag}` 优先级相同的版本；自更新忽略构建元数据。")
+            elif not blockers and fetch_release(target_tag):
+                blockers.append(f"GitHub 已有 `{target_tag}` 的 Release 或草稿，请先检查。")
             is_stable = target_key[3]
             if is_stable:
                 will_be_latest = latest_stable is None or target_key > repo_release.version_key(latest_stable)
@@ -269,26 +289,25 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 warnings.append(f"目标版本 `{target_tag}` 低于当前最高 tag `{latest_tag}`，请确认是否为旧分支补发。")
 
     base_tag = args.base if args.base else find_base_tag(tags, target_tag if target_key else None)
-    if args.base and not local_tag_commit_sha(args.base):
-        blockers.append(f"指定的基准 tag `{args.base}` 不存在。")
+    base_valid = not args.base or (args.base in tags and is_ancestor(f"refs/tags/{args.base}"))
+    if not base_valid:
+        blockers.append(f"指定的基准 tag `{args.base}` 不存在或不是 HEAD 的祖先。")
 
-    commits = collect_commits(base_tag, "HEAD") if not (args.base and not local_tag_commit_sha(args.base)) else []
+    commits = collect_commits(base_tag, "HEAD") if base_valid else []
     grouped = group_commits(commits)
-    repo = parse_github_repo()
 
     print("# 发布预检摘要\n")
     print(f"- **仓库**：`{repo or REPO_ROOT.name}`")
-    print(f"- **分支 / HEAD**：`{branch}` @ `{head_short}` — {head_subject}")
+    print(f"- **分支 / HEAD**：`{branch}` @ `{head_sha}` — {head_subject}")
     if upstream_ok and ahead is not None and behind is not None:
-        print(f"- **远端同步**：相对 `{upstream_ref}` ahead={ahead}, behind={behind}")
-    print(f"- **工作区**：{'干净' if not status else f'有 {len(status)} 项未提交变更'}")
-    if status:
-        for line in status[:15]:
-            print(f"  - `{line}`")
-        if len(status) > 15:
-            print(f"  - ...（其余 {len(status) - 15} 项省略）")
+        remote_head = run_cmd(["git", "rev-parse", upstream_ref]).stdout.strip()
+        print(f"- **远端同步**：相对 `{upstream_ref}` @ `{remote_head}` ahead={ahead}, behind={behind}")
+    print("- **工作区**：干净")
+    manifest = REPO_ROOT / "crates/moc-cli/Cargo.toml"
+    cargo_version = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["version"]
+    print(f"- **本地产品版本**：moc-cli `{cargo_version}`；选定版本后同步 Cargo.toml 与 Cargo.lock")
     print(f"- **当前最新 tag**：`{latest_tag or '无'}`（最新稳定版：`{latest_stable or '无'}`）")
-    print(f"- **建议下一版本**：{', '.join(f'`{v}`' for v in suggestions)}")
+    print(f"- **机械递增候选**：{', '.join(f'`{v}`' for v in suggestions)}（最终建议需结合提交正文与当前实现）")
     if target_tag:
         print(f"- **目标版本**：`{target_tag}`（{channel_desc or '格式非法'}）")
     print(f"- **变更对比基线**：`{base_tag or '初始提交'}` → `HEAD`（共 {len(commits)} 条提交）")
@@ -329,6 +348,7 @@ def find_release_runs(tag: str, tag_sha: str | None, limit: int = 15) -> list[di
             "list",
             "--workflow",
             "release.yml",
+            "--event", "push", "--branch", tag,
             "--limit",
             str(limit),
             "--json",
@@ -339,18 +359,10 @@ def find_release_runs(tag: str, tag_sha: str | None, limit: int = 15) -> list[di
     if res.returncode != 0 or not res.stdout.strip():
         return []
     runs = json.loads(res.stdout)
-    matched = []
-    for run in runs:
-        if (
-            run.get("headBranch") == tag
-            or tag in (run.get("displayTitle") or "")
-            or (tag_sha and run.get("headSha") == tag_sha)
-        ):
-            matched.append(run)
-    return matched
+    return [run for run in runs if run.get("headBranch") == tag and run.get("headSha") == tag_sha]
 
 
-def fetch_release(tag: str) -> dict | None:
+def fetch_releases() -> list[dict]:
     """按 scripts/release.py 同口径分页查询，稳定支持草稿与已公开 Release。"""
     res = run_cmd(
         ["gh", "api", "repos/{owner}/{repo}/releases?per_page=100", "--paginate", "--slurp"],
@@ -359,8 +371,11 @@ def fetch_release(tag: str) -> dict | None:
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or f"gh api 退出码 {res.returncode}")
     pages = json.loads(res.stdout)
-    releases = [item for page in pages for item in page]
-    return repo_release.find_release(tag, releases)
+    return [item for page in pages for item in page]
+
+
+def fetch_release(tag: str) -> dict | None:
+    return repo_release.find_release(tag, fetch_releases())
 
 
 def fetch_latest_release_tag() -> str | None:
@@ -368,7 +383,11 @@ def fetch_latest_release_tag() -> str | None:
         ["gh", "api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name"],
         check=False,
     )
-    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+    if res.returncode != 0:
+        if "HTTP 404" in res.stderr:
+            return None
+        raise RuntimeError(res.stderr.strip() or "无法查询 GitHub Latest")
+    return res.stdout.strip() or None
 
 
 def cmd_publish_notes(args: argparse.Namespace) -> int:
@@ -520,6 +539,87 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def verify_release_metadata(
+    tag: str, release: dict, releases: list[dict], latest: str | None, notes: str,
+) -> list[str]:
+    """只判断发布数据；构建结论由 agent 核对本次 release.yml 运行。"""
+    issues = []
+    expected = {
+        name
+        for platform in repo_release.PLATFORMS
+        for name in repo_release.platform_asset_names(tag, platform)
+    }
+    assets = {asset["name"]: asset for asset in release.get("assets", [])}
+    missing = sorted(expected - assets.keys())
+    extra = sorted(assets.keys() - expected)
+    if missing:
+        issues.append(f"缺少附件：{', '.join(missing)}")
+    if extra:
+        issues.append(f"存在矩阵外附件：{', '.join(extra)}")
+    for name in sorted(expected & assets.keys()):
+        asset = assets[name]
+        if asset.get("state") != "uploaded" or asset.get("size", 0) <= 0:
+            issues.append(f"附件尚未上传完成或内容为空：{name}")
+    if release.get("draft") is not False:
+        issues.append("Release 仍为草稿")
+    if release.get("prerelease") != (not repo_release.version_key(tag)[3]):
+        issues.append("Release 预发布标记与版本号不一致")
+    body = (release.get("body") or "").replace("\r\n", "\n").strip()
+    if not re.search(r"[\u4e00-\u9fff]", notes) or body != notes.strip():
+        issues.append("缺少中文 changelog 或 Release 正文与发布提交不一致")
+    if repo_release.release_is_latest(tag, releases):
+        if latest != tag:
+            issues.append(f"GitHub Latest 应为 {tag}，当前为 {latest or '无'}")
+    elif latest == tag:
+        issues.append(f"预发布或旧版本 {tag} 不应覆盖 Latest")
+    return issues
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    repo_release.version_key(args.tag)
+    local_sha = local_tag_commit_sha(args.tag)
+    remote_sha = remote_tag_commit_sha(args.tag)
+    if local_sha != args.sha or remote_sha != args.sha:
+        print("本地 tag、远端 tag 与已确认的发布提交不一致；停止验收。", file=sys.stderr)
+        return 1
+
+    manifest = tomllib.loads(run_cmd(["git", "show", f"{args.sha}:crates/moc-cli/Cargo.toml"]).stdout)
+    lock = tomllib.loads(run_cmd(["git", "show", f"{args.sha}:Cargo.lock"]).stdout)
+    locked = [package["version"] for package in lock["package"] if package["name"] == "moc-cli"]
+    if manifest["package"]["version"] != args.tag[1:] or locked != [args.tag[1:]]:
+        print("发布提交中的 moc-cli Cargo.toml、Cargo.lock 与 tag 版本不一致。", file=sys.stderr)
+        return 1
+
+    releases = fetch_releases()
+    release = repo_release.find_release(args.tag, releases)
+    if not release:
+        print(f"Release 尚不存在：{args.tag}", file=sys.stderr)
+        return 1
+    notes = run_cmd(["git", "show", f"{args.sha}:docs/releases/{args.tag}.md"]).stdout
+    latest = fetch_latest_release_tag()
+    issues = verify_release_metadata(args.tag, release, releases, latest, notes)
+    if issues:
+        for issue in issues:
+            print(f"- {issue}", file=sys.stderr)
+        return 1
+
+    # 仅请求小体积脚本，不安装程序；大附件的版本与哈希已由发布构建验证。
+    for name in ("install", "install.ps1"):
+        expected = subprocess.check_output(["git", "show", f"{args.sha}:distribution/{name}"], cwd=REPO_ROOT)
+        request = Request(f"https://moc.harnes.si/{name}", headers={"User-Agent": "moc-release-check"})
+        with urlopen(request, timeout=20) as response:
+            actual = response.read()
+        if actual != expected:
+            print(f"线上 /{name} 与发布提交不一致；请检查安装入口部署。", file=sys.stderr)
+            return 1
+        print(f"- 线上 /{name} 可达，内容与发布提交一致")
+
+    print(f"- Release、版本和安装入口验收通过：{release['html_url']}")
+    print(f"- {len(repo_release.PLATFORMS)} 个平台共 {len(release['assets'])} 个附件齐全；GitHub Latest：{latest or '无'}")
+    print("- 各平台的自更新二进制和校验文件均已发布，客户端按通道选版。")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -532,19 +632,30 @@ def main() -> int:
     p_notes = sub.add_parser("publish-notes", help="等待 Release 就绪并将中文 Release Notes 写回 GitHub")
     p_notes.add_argument("tag", help="已推送的发布 tag")
     p_notes.add_argument("--notes-file", required=True, help="Release Notes Markdown 文件路径")
-    p_notes.add_argument("--timeout", type=int, default=120, help="等待草稿 Release 出现的超时秒数")
+    p_notes.add_argument("--timeout", type=int, default=45, help="本轮等待草稿 Release 出现的秒数；超时后可继续执行")
     p_notes.add_argument("--interval", type=int, default=4, help="轮询间隔秒数")
     p_notes.add_argument("--no-wait", action="store_true", help="不等待，直接编辑已有 Release")
 
     p_inspect = sub.add_parser("inspect", help="诊断已有 tag 的附件完整度与失败补发方案")
     p_inspect.add_argument("tag", help="已有发布 tag")
 
+    p_verify = sub.add_parser("verify", help="验收版本、Release 附件、中文说明、Latest 与线上安装入口")
+    p_verify.add_argument("tag", help="已完成发布构建的 tag")
+    p_verify.add_argument("--sha", required=True, help="推送前记录的发布提交完整 SHA")
+
     args = parser.parse_args()
-    if args.command == "preflight":
-        return cmd_preflight(args)
-    if args.command == "publish-notes":
-        return cmd_publish_notes(args)
-    return cmd_inspect(args)
+    try:
+        if args.command == "preflight":
+            return cmd_preflight(args)
+        if args.command == "publish-notes":
+            return cmd_publish_notes(args)
+        if args.command == "verify":
+            return cmd_verify(args)
+        return cmd_inspect(args)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
+        detail = err.stderr if isinstance(err, subprocess.CalledProcessError) else str(err)
+        print(f"发布检查失败：{detail}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

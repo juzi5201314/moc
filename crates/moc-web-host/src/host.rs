@@ -27,6 +27,9 @@ pub type WebImageRequest = Box<
         + Send,
 >;
 
+/// 只能在当前宿主中消费一次；等待请求体期间不持有会话。
+pub type FileAccess = Box<dyn Send + Sync>;
+pub type UploadTicket = Box<dyn FnOnce() -> BoxFuture<'static, Result<FileAccess, String>> + Send>;
 /// Web 前端依赖的核心宿主契约。
 pub trait WebHost: Send + Sync + 'static {
     fn config_home(&self) -> PathBuf;
@@ -38,10 +41,15 @@ pub trait WebHost: Send + Sync + 'static {
     /// 查询所有会话的（活动操作、运行中作业）数量。传入已确认的作业数时，
     /// 若空闲且没有新增作业，在同一次判定内封住后续操作准入。
     fn restart_activity(&self, confirmed_jobs: Option<usize>) -> BoxFuture<'_, (usize, usize)>;
+    fn read_access<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<FileAccess, String>>;
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<PathBuf, String>>;
+    fn upload_ticket<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<UploadTicket, String>>;
     fn session_browser_dir<'a>(
         &'a self,
         session_id: &'a str,
@@ -67,4 +75,8 @@ pub trait WebHost: Send + Sync + 'static {
         swarm_id: &'a str,
         seq: u64,
     ) -> BoxFuture<'a, Result<PathBuf, String>>;
+    /// 计算受管/链接工作树应注入到 WebUI 终端 PTY 的环境变量（如 `CARGO_TARGET_DIR` 与 `[worktree.env]`）。
+    fn worktree_env(&self, _cwd: &std::path::Path) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }

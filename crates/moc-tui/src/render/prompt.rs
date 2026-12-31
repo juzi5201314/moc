@@ -354,11 +354,11 @@ pub(crate) fn prompt_selection_text(app: &App) -> &str {
 /// 运行中且输入框有内容时，图例改为 queue 键位及其当前动作：默认排队（Enter 按偏好补充或中断），
 /// `queue_on_enter` 时为补充或中断；未绑定 queue 键时返回 `None`，仍显示停止。
 pub(crate) fn queue_legend(app: &App) -> Option<(String, Cow<'static, str>)> {
-    if !app.prompt_running || app.prompt.is_empty() {
+    if (!app.prompt_running && app.compaction_progress.is_none()) || app.prompt.is_empty() {
         return None;
     }
     let keys = app.preferences.keybindings.get("queue")?;
-    let tip = if !app.preferences.queue_on_enter {
+    let tip = if app.compaction_progress.is_some() || !app.preferences.queue_on_enter {
         t!("tui.prompt.queue")
     } else if app.preferences.active_submit == ActiveSubmit::Interrupt {
         t!("tui.prompt.interrupt")
@@ -387,7 +387,10 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     let mut model = app.model_display();
     let mut status = app.mode_label();
     let engine_cells = cell_width(&status);
-    let grill = app.grill_level();
+    // 窄屏优先保留模型名，关闭的追问模式随快捷键提示一起折叠。
+    let grill = app
+        .grill_level()
+        .filter(|level| level.is_active() || inner >= 64);
     if let Some(level) = grill {
         status.push_str("·grill:");
         status.push_str(level.as_str());

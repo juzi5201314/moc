@@ -417,39 +417,8 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
     } else {
         let yolo = app.preferences.yolo;
         moc_shared::task::spawn(async move {
-            let result = async {
-                let info = crate::protocol::new_session(
-                    &client,
-                    yolo,
-                    SessionNewParams {
-                        permission: None,
-                        policy_version: None,
-                        cwd: None,
-                        model: None,
-                        title: None,
-                        engine: SessionEngine::Standard,
-                        plan_active: false,
-                        grill: moc_protocol::GrillIntensity::Off,
-                        fast_mode: false,
-                    },
-                )
-                .await?;
-                super::bootstrap::attach_and_notify(&client, &events, &info.id, false).await?;
-                Ok::<_, moc_protocol::RpcCallError>(info)
-            }
-            .await;
-            match result {
-                Ok(info) => {
-                    let session = info.id.clone();
-                    let _ = events.send(AppEvent::Loaded(
-                        info,
-                        Vec::new(),
-                        false,
-                        None,
-                        Vec::new(),
-                        false,
-                        None,
-                    ));
+            match super::bootstrap::create_attached(&client, &events, yolo).await {
+                Ok(session) => {
                     let _ = events.send(AppEvent::Swarm(Box::new(Reply::Created {
                         session,
                         display,

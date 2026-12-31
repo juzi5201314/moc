@@ -192,7 +192,11 @@ it("文件反向拖选按原图裁切，批注可编辑、删除，不附加整�
         type: "text",
         text: '对齐地图\n#1 (crop of "/repo/shot.png", 1000×600 px, top-left x=0 y=120, width=800 height=300): 改成草地',
       },
-      { type: "image", source: { Base64: { media_type: "image/png", data: btoa("crop") } } },
+      {
+        type: "image",
+        number: 1,
+        source: { Base64: { media_type: "image/png", data: btoa("crop") } },
+      },
     ]);
     fireEvent.click(view.getByRole("button", { name: t("ic.edit", { text: "改成草地" }) }));
     fireEvent.click(view.getByRole("button", { name: t("common.delete") }));

@@ -60,7 +60,6 @@ import { cn } from "@/lib/utils";
 import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
-import { dismissPendingPlans } from "@/store/actions";
 import { useBrowser } from "@/store/browser";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
@@ -75,10 +74,15 @@ import { usePrefs } from "@/store/prefs";
 import {
   type DropEdge,
   moveSessionId,
-  moveSessionIdInGroup,
+  moveSessionIdInZone,
   useSessionMeta,
 } from "@/store/session-meta";
-import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
+import {
+  filterWorkspaces,
+  groupWorkspaces,
+  orderWorkspaceSessions,
+  useSessions,
+} from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -86,7 +90,7 @@ import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 import { SessionTime } from "./session-time";
 
-/** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
+/** 每个工作区默认展示的普通会话数；置顶的 Todo 不占名额。 */
 const VISIBLE_SESSIONS = 6;
 /** 侧栏内容匹配展示的会话数上限。 */
 const SEARCH_CONTENT_ITEMS = 8;
@@ -273,6 +277,7 @@ export function WorkspaceSidebar() {
   const workspaces = usePrefs((state) => state.workspaces);
   const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
+  const todoOrderByCwd = useSessionMeta((state) => state.todoOrderByCwd);
   const todos = useSessionMeta((state) => state.todos);
   const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
   const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
@@ -307,12 +312,41 @@ export function WorkspaceSidebar() {
     updateDropTarget(null);
   };
 
-  const commitDrop = (cwd: string, baseIds: readonly string[]) => {
+  type GroupOrderMeta = {
+    todoIds: string[];
+    activeIds: ReadonlySet<string>;
+    readBaseIds: string[];
+    readSet: ReadonlySet<string>;
+  };
+
+  const canDropInGroup = (
+    meta: GroupOrderMeta | undefined,
+    fromId: string,
+    targetId: string,
+    edge: DropEdge,
+  ): boolean => {
+    if (!meta) return false;
+    const fromTodo = Boolean(todos[fromId]);
+    const targetTodo = Boolean(todos[targetId]);
+    if (fromTodo || targetTodo) {
+      return fromTodo && targetTodo && Boolean(moveSessionId(meta.todoIds, fromId, targetId, edge));
+    }
+    return Boolean(
+      moveSessionIdInZone(meta.readBaseIds, (id) => meta.readSet.has(id), fromId, targetId, edge),
+    );
+  };
+
+  const commitDrop = (cwd: string, meta: GroupOrderMeta | undefined) => {
     const source = dragSourceRef.current;
     const target = dropTargetRef.current;
     clearDrag();
-    if (!source || !target || source.cwd !== cwd || target.cwd !== cwd) return;
-    useSessionMeta.getState().reorder(cwd, baseIds, source.id, target.id, target.edge);
+    if (!source || !target || !meta || source.cwd !== cwd || target.cwd !== cwd) return;
+    const store = useSessionMeta.getState();
+    if (store.todos[source.id] && store.todos[target.id]) {
+      store.reorderTodos(cwd, meta.todoIds, source.id, target.id, target.edge);
+      return;
+    }
+    store.reorder(cwd, meta.readBaseIds, source.id, target.id, target.edge, meta.readSet);
   };
 
   // 工作区整组拖动排序：与会话行拖动分开记录来源，两者互不响应。
@@ -348,29 +382,12 @@ export function WorkspaceSidebar() {
       groupWorkspaces(
         [...Object.values(extra), ...list],
         [...workspaces, ...(defaultWorkspace ? [defaultWorkspace] : [])],
-        query,
-        orderByCwd,
+        "",
+        {},
         workspaceOrder,
         recentWorkspaces,
       ),
-    [
-      list,
-      extra,
-      workspaces,
-      defaultWorkspace,
-      query,
-      orderByCwd,
-      workspaceOrder,
-      recentWorkspaces,
-    ],
-  );
-  const allGroups = useMemo(
-    () =>
-      baseGroups.map((group) => {
-        const sessions = pinTodoSessions(group.sessions, todos);
-        return sessions === group.sessions ? group : { ...group, sessions };
-      }),
-    [baseGroups, todos],
+    [list, extra, workspaces, defaultWorkspace, workspaceOrder, recentWorkspaces],
   );
   const resolvedById = useMemo(() => {
     const map = new Map<string, ResolvedSessionStatus>();
@@ -388,16 +405,29 @@ export function WorkspaceSidebar() {
   useEffect(() => {
     if (attentionOnly && attentionCount === 0) setAttentionOnly(false);
   }, [attentionOnly, attentionCount]);
-  const baseIdsByCwd = useMemo(
-    () =>
-      new Map(
-        baseGroups.map((group) => [group.cwd, group.sessions.map((item) => item.id)] as const),
-      ),
-    [baseGroups],
-  );
+  const { allGroups, orderMetaByCwd } = useMemo(() => {
+    const orderMetaByCwd = new Map<string, GroupOrderMeta>();
+    const allGroups = baseGroups.map((group) => {
+      const result = orderWorkspaceSessions(group.sessions, {
+        statuses: resolvedById,
+        todos,
+        todoOrder: todoOrderByCwd[group.cwd],
+        manualOrder: orderByCwd[group.cwd],
+      });
+      orderMetaByCwd.set(group.cwd, {
+        todoIds: result.todoIds,
+        activeIds: result.activeIds,
+        readBaseIds: result.readBaseIds,
+        readSet: new Set(result.readIds),
+      });
+      return { ...group, sessions: result.sessions };
+    });
+    return { allGroups, orderMetaByCwd };
+  }, [baseGroups, orderByCwd, todoOrderByCwd, resolvedById, todos]);
   const groups = useMemo(() => {
-    if (!attentionOnly) return allGroups;
-    return allGroups
+    const matches = filterWorkspaces(allGroups, query);
+    if (!attentionOnly) return matches;
+    return matches
       .map((group) => ({
         ...group,
         sessions: group.sessions.filter((session) => {
@@ -406,9 +436,10 @@ export function WorkspaceSidebar() {
         }),
       }))
       .filter((group) => group.sessions.length > 0);
-  }, [allGroups, attentionOnly, resolvedById]);
+  }, [allGroups, query, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
+  const normalLimit = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
   const { hits: contentHits } = useSessionSearch(query, SEARCH_CONTENT_ITEMS);
@@ -568,21 +599,21 @@ export function WorkspaceSidebar() {
             )}
             {groups.map((group) => {
               const isFolded = !attentionOnly && expandedWorkspaces[group.cwd] !== true;
-              let todoCount = 0;
-              for (const item of group.sessions) {
-                if (todos[item.id]) todoCount += 1;
-                else break;
-              }
-              const normalCount = group.sessions.length - todoCount;
-              const base = attentionOnly
-                ? group.sessions.length
-                : Math.max(query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS, todoCount);
+              const todoCount = group.sessions.reduce(
+                (count, item) => (todos[item.id] ? count + 1 : count),
+                0,
+              );
+              const base = attentionOnly ? group.sessions.length : todoCount + normalLimit;
               const extraCount = attentionOnly ? 0 : (extraShown[group.cwd] ?? 0);
               const visible = group.sessions.slice(0, base + extraCount);
               const hidden = group.sessions.length - visible.length;
               const canCollapse =
                 !attentionOnly && !isFolded && extraCount > 0 && visible.length > base;
-              const baseIds = baseIdsByCwd.get(group.cwd) ?? [];
+              const orderMeta = orderMetaByCwd.get(group.cwd);
+              const visibleReadCount = visible.reduce(
+                (count, item) => (orderMeta?.readSet.has(item.id) ? count + 1 : count),
+                0,
+              );
               const hiddenAttention =
                 !attentionOnly && !isFolded && hidden > 0
                   ? summarizeStatuses(
@@ -697,6 +728,40 @@ export function WorkspaceSidebar() {
                           {group.name}
                         </span>
                       </button>
+                      {(() => {
+                        const wtIds = new Set(
+                          group.sessions.flatMap((s) =>
+                            s.worktree?.managed &&
+                            s.worktree.status !== "cleaned" &&
+                            s.worktree.status !== "detached_main"
+                              ? [s.worktree.id]
+                              : [],
+                          ),
+                        );
+                        if (wtIds.size === 0) return null;
+                        return (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  useUi.getState().set({
+                                    worktrees: { open: true, cwd: group.cwd },
+                                  });
+                                }}
+                                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-brand/10 px-1.5 text-2xs font-medium tabular-nums text-brand transition-colors hover:bg-brand/15 group-hover/ws:hidden group-focus-within/ws:hidden"
+                              >
+                                <GitForkIcon className="size-2.5" />
+                                {wtIds.size}
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="right" className="pointer-events-none">
+                              {t("wt.manage")}
+                            </TooltipContent>
+                          </Tooltip>
+                        );
+                      })()}
                       {isFolded && group.sessions.length > 0 && (
                         <WorkspaceFoldedBadge sessions={group.sessions} active={active} />
                       )}
@@ -771,14 +836,16 @@ export function WorkspaceSidebar() {
                       onDrop={(event) => {
                         if (dragSourceRef.current?.cwd !== group.cwd) return;
                         event.preventDefault();
-                        commitDrop(group.cwd, baseIds);
+                        commitDrop(group.cwd, orderMeta);
                       }}
                     >
                       {visible.map((session) => {
+                        const isTodo = Boolean(todos[session.id]);
+                        const isActive = Boolean(orderMeta?.activeIds.has(session.id));
                         const canDragRow =
                           !query.trim() &&
                           !attentionOnly &&
-                          (todos[session.id] ? todoCount > 1 : normalCount > 1);
+                          (isTodo ? todoCount > 1 : !isActive && visibleReadCount > 1);
                         return (
                           <SessionRow
                             key={session.id}
@@ -829,9 +896,7 @@ export function WorkspaceSidebar() {
                               const rect = event.currentTarget.getBoundingClientRect();
                               const edge: DropEdge =
                                 event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                              if (
-                                moveSessionIdInGroup(baseIds, todos, source.id, session.id, edge)
-                              ) {
+                              if (canDropInGroup(orderMeta, source.id, session.id, edge)) {
                                 updateDropTarget({ cwd: group.cwd, id: session.id, edge });
                               } else {
                                 updateDropTarget(null);
@@ -841,7 +906,7 @@ export function WorkspaceSidebar() {
                               if (dragSourceRef.current?.cwd !== group.cwd) return;
                               event.preventDefault();
                               event.stopPropagation();
-                              commitDrop(group.cwd, baseIds);
+                              commitDrop(group.cwd, orderMeta);
                             }}
                             onDragEnd={clearDrag}
                           />
@@ -910,6 +975,7 @@ function WorkspaceMenu({
   sessionCount: number;
 }) {
   const t = useT();
+  const order = useSessionMeta((state) => state.orderByCwd[cwd]);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -924,6 +990,14 @@ function WorkspaceMenu({
       <DropdownMenuContent align="start" className="w-48">
         <DropdownMenuItem
           onSelect={() => {
+            useUi.getState().set({ worktrees: { open: true, cwd } });
+          }}
+        >
+          <GitForkIcon />
+          {t("wt.manage")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
             void navigator.clipboard.writeText(cwd);
             toast.success(t("sb.path_copied"));
           }}
@@ -931,6 +1005,18 @@ function WorkspaceMenu({
           <CopyIcon />
           {t("sb.copy_path")}
         </DropdownMenuItem>
+        {order && (order.manual || order.ids.length > 1) && (
+          <DropdownMenuItem
+            onSelect={() => {
+              const meta = useSessionMeta.getState();
+              if (order.manual) meta.resetSessionOrder(cwd);
+              else meta.restoreSessionOrder(cwd);
+            }}
+          >
+            <RotateCcwIcon />
+            {order.manual ? t("sb.sort_recent") : t("sb.restore_session_order")}
+          </DropdownMenuItem>
+        )}
         {sessionCount > 0 ? (
           <DropdownMenuItem
             variant="destructive"
@@ -1232,7 +1318,6 @@ function SessionRow({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
   const [forking, setForking] = useState(false);
-  const [markingDone, setMarkingDone] = useState(false);
   const isRunning = runningInView || localCompacting || resolved.category === "running";
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
@@ -1264,25 +1349,8 @@ function SessionRow({
       key: "mark-done",
       icon: <CheckCircle2Icon />,
       label: translate("sb.mark_done"),
-      disabled: markingDone || !resolved.canMarkDone,
-      onSelect: () => {
-        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.dismissible);
-        if (!resolved.canDismissPlans) {
-          markDone();
-          return;
-        }
-        setMarkingDone(true);
-        dismissPendingPlans(session.id)
-          .then(markDone)
-          .catch((error: unknown) =>
-            toast.error(
-              translate("sb.mark_done_failed", {
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            ),
-          )
-          .finally(() => setMarkingDone(false));
-      },
+      disabled: !resolved.canMarkDone,
+      onSelect: () => useSessionMeta.getState().markDone(session.id, resolved.dismissible),
     },
     {
       key: "fork",
@@ -1433,22 +1501,39 @@ function SessionRow({
           </span>
           <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7 max-md:pr-7">
             <span className="truncate text-ui text-sidebar-foreground">{title}</span>
-            <span
-              className={cn(
-                "truncate text-xs tabular-nums",
-                resolved.tone === "warn"
-                  ? "text-warn"
-                  : resolved.tone === "destructive"
-                    ? "text-destructive"
-                    : resolved.kind === "todo" ||
-                        (resolved.tone === "brand" && resolved.category !== "unread")
-                      ? "font-medium text-brand"
-                      : active
-                        ? "text-muted-foreground"
-                        : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
+            <span className="flex min-w-0 items-center gap-1.5">
+              {session.worktree && (
+                <span
+                  className={cn(
+                    "inline-flex max-w-[96px] shrink-0 items-center gap-0.5 truncate font-mono text-2xs",
+                    session.worktree.status === "cleaned"
+                      ? "text-text-tertiary line-through"
+                      : session.worktree.status === "prepare_failed"
+                        ? "text-warn"
+                        : "text-brand",
+                  )}
+                >
+                  <GitForkIcon className="size-2.5 shrink-0" />
+                  <span className="truncate">{session.worktree.branch}</span>
+                </span>
               )}
-            >
-              {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
+              <span
+                className={cn(
+                  "min-w-0 truncate text-xs tabular-nums",
+                  resolved.tone === "warn"
+                    ? "text-warn"
+                    : resolved.tone === "destructive"
+                      ? "text-destructive"
+                      : resolved.kind === "todo" ||
+                          (resolved.tone === "brand" && resolved.category !== "unread")
+                        ? "font-medium text-brand"
+                        : active
+                          ? "text-muted-foreground"
+                          : "text-text-tertiary group-hover/session:text-muted-foreground group-focus-within/session:text-muted-foreground group-has-[[data-state=open]]/session:text-muted-foreground group-data-[state=open]/session:text-muted-foreground",
+                )}
+              >
+                {resolved.label ?? <SessionTime atMs={session.updated_at_ms} />}
+              </span>
             </span>
           </span>
           <div

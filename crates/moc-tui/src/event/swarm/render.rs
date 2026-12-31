@@ -87,7 +87,8 @@ impl Rows {
                 .push(Line::styled(v.clone(), Style::new().fg(color)));
         }
         let clipped = truncate(format!("{}…", wrapped[max_lines - 1]), self.width).into_owned();
-        self.lines.push(Line::styled(clipped, Style::new().fg(color)));
+        self.lines
+            .push(Line::styled(clipped, Style::new().fg(color)));
         true
     }
     fn item(&mut self, index: usize, selected: bool, text: String, theme: &Theme) {
@@ -249,9 +250,13 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             i,
             selected,
             format!(
-                "{} {check}{} · {}  {}  {}  ({})",
+                "{} {check}{}{} · {}  {}  {}  ({})",
                 if selected { "›" } else { " " },
                 member.name,
+                member
+                    .workspace
+                    .as_ref()
+                    .map_or_else(String::new, |task| format!(" [⎇ {task}]")),
                 kind(member),
                 status(member),
                 member.model,
@@ -295,7 +300,10 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
                         } else {
                             tr("next")
                         };
-                        r.line(format!("{action}  @{}  → {next}", target.name), t.text_primary);
+                        r.line(
+                            format!("{action}  @{}  → {next}", target.name),
+                            t.text_primary,
+                        );
                     }
                 }
                 recovery::Confirm::Kill => {
@@ -646,7 +654,11 @@ fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
                 keys.push((Char('e'), "expand"));
             }
             Tab::Overview => {
-                keys.extend([(Char('e'), "expand"), (Char('#'), "jump"), (Char('i'), "preview")]);
+                keys.extend([
+                    (Char('e'), "expand"),
+                    (Char('#'), "jump"),
+                    (Char('i'), "preview"),
+                ]);
             }
             Tab::Messages => keys.extend([
                 (Char('/'), "filter"),
@@ -765,6 +777,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             )
         },
     );
+    let title = app
+        .worktree_reminder
+        .as_ref()
+        .map_or_else(|| title.clone(), |note| format!("{note} · {title}"));
     let panel = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(t.border_active))
@@ -793,13 +809,14 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         );
         s.hits.push((tab, KeyCode::Char((b'1' + i as u8) as char)));
     }
-    let footer_h = if s.tab == Tab::Members && s.batch.is_some() && inner.height > 8 && inner.width < 72 {
-        3
-    } else if inner.height > 8 {
-        2
-    } else {
-        1
-    };
+    let footer_h =
+        if s.tab == Tab::Members && s.batch.is_some() && inner.height > 8 && inner.width < 72 {
+            3
+        } else if inner.height > 8 {
+            2
+        } else {
+            1
+        };
     let mut body = Rect::new(
         inner.x,
         inner.y + 1,
@@ -850,65 +867,65 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(b) = &s.view {
         match s.tab {
             Tab::Overview => overview(s, b, &mut r, t),
-                Tab::Members => roster(s, b, &mut r, t),
-                Tab::Messages => messages(s, b, &mut r, t, body.height as usize),
-                Tab::Usage => {
-                    if let Some(usage) = &app.session_usage
-                        && let Some(swarm) = usage
-                            .swarm
-                            .as_ref()
-                            .filter(|u| u.swarm_id == b.summary.swarm_id)
-                    {
-                        r.line(
-                            format!(
-                                "{}  {} tokens",
-                                t!("tui.usage.title"),
-                                usage
-                                    .total
-                                    .input_tokens
-                                    .saturating_add(usage.total.output_tokens)
-                            ),
-                            t.text_primary,
-                        );
-                        for line in super::super::usage::swarm_lines(swarm, &app.models, r.width) {
-                            let color = if line.starts_with(' ') {
-                                t.text_secondary
-                            } else {
-                                t.accent_model
-                            };
-                            r.line(line, color);
-                        }
-                    } else {
-                        r.line(tr("none"), t.text_secondary);
-                    }
-                }
-                Tab::Graph => {
-                    graph(s, b, &mut r, t);
-                    s.slider = Rect::new(body.x, body.bottom() - 1, body.width, 1);
-                    body.height -= 1;
-                    let n = usize::from(body.width - 1);
-                    let pos = s
-                        .step
-                        .map_or(n, |i| i * n / s.posts.len().saturating_sub(1).max(1))
-                        .min(n);
-                    frame.render_widget(
-                        Paragraph::new(format!("{}●{}", "━".repeat(pos), "─".repeat(n - pos)))
-                            .style(Style::new().fg(t.accent_model)),
-                        s.slider,
+            Tab::Members => roster(s, b, &mut r, t),
+            Tab::Messages => messages(s, b, &mut r, t, body.height as usize),
+            Tab::Usage => {
+                if let Some(usage) = &app.session_usage
+                    && let Some(swarm) = usage
+                        .swarm
+                        .as_ref()
+                        .filter(|u| u.swarm_id == b.summary.swarm_id)
+                {
+                    r.line(
+                        format!(
+                            "{}  {} tokens",
+                            t!("tui.usage.title"),
+                            usage
+                                .total
+                                .input_tokens
+                                .saturating_add(usage.total.output_tokens)
+                        ),
+                        t.text_primary,
                     );
-                }
-                Tab::Raw => {
-                    s.max_scroll = s
-                        .raw
-                        .lines()
-                        .count()
-                        .saturating_sub(usize::from(body.height));
-                    s.scroll = s.scroll.min(s.max_scroll);
-                    for line in s.raw.lines().skip(s.scroll).take(body.height as usize) {
-                        r.lines.push(Line::raw(line.to_owned()));
+                    for line in super::super::usage::swarm_lines(swarm, &app.models, r.width) {
+                        let color = if line.starts_with(' ') {
+                            t.text_secondary
+                        } else {
+                            t.accent_model
+                        };
+                        r.line(line, color);
                     }
+                } else {
+                    r.line(tr("none"), t.text_secondary);
                 }
             }
+            Tab::Graph => {
+                graph(s, b, &mut r, t);
+                s.slider = Rect::new(body.x, body.bottom() - 1, body.width, 1);
+                body.height -= 1;
+                let n = usize::from(body.width - 1);
+                let pos = s
+                    .step
+                    .map_or(n, |i| i * n / s.posts.len().saturating_sub(1).max(1))
+                    .min(n);
+                frame.render_widget(
+                    Paragraph::new(format!("{}●{}", "━".repeat(pos), "─".repeat(n - pos)))
+                        .style(Style::new().fg(t.accent_model)),
+                    s.slider,
+                );
+            }
+            Tab::Raw => {
+                s.max_scroll = s
+                    .raw
+                    .lines()
+                    .count()
+                    .saturating_sub(usize::from(body.height));
+                s.scroll = s.scroll.min(s.max_scroll);
+                for line in s.raw.lines().skip(s.scroll).take(body.height as usize) {
+                    r.lines.push(Line::raw(line.to_owned()));
+                }
+            }
+        }
     } else {
         r.line(
             if s.flight || app.prompt_running {
@@ -957,7 +974,10 @@ mod tests {
         assert!(r.fold_line(long, 3, false, Color::White));
         assert_eq!(r.lines.len(), 3);
         let last = r.lines[2].to_string();
-        assert!(last.ends_with('…'), "expected trailing ellipsis, got {last:?}");
+        assert!(
+            last.ends_with('…'),
+            "expected trailing ellipsis, got {last:?}"
+        );
         assert!(last.width() <= 20);
 
         r.lines.clear();

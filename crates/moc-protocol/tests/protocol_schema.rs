@@ -139,6 +139,7 @@ fn register_all(
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);
+    client::<SessionPlanContract>(generator, client_map);
     client::<SessionPlanReview>(generator, client_map);
     client::<SessionPlanReviewCancel>(generator, client_map);
     client::<SessionPlanReviews>(generator, client_map);
@@ -184,6 +185,11 @@ fn register_all(
     client::<SessionShakeMedia>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
+    client::<BoostStart>(generator, client_map);
+    client::<BoostAbandon>(generator, client_map);
+    client::<TurboStart>(generator, client_map);
+    client::<TurboView>(generator, client_map);
+    client::<TurboControl>(generator, client_map);
     client::<SwarmControl>(generator, client_map);
     client::<SwarmView>(generator, client_map);
     client::<SwarmMessages>(generator, client_map);
@@ -195,6 +201,7 @@ fn register_all(
     client::<SessionSetFastMode>(generator, client_map);
     client::<SessionDismissDegradation>(generator, client_map);
     client::<SessionUnlock>(generator, client_map);
+    client::<SessionEnvironment>(generator, client_map);
     client::<SessionUsage>(generator, client_map);
     client::<SessionDebugInfo>(generator, client_map);
     client::<SessionExport>(generator, client_map);
@@ -216,6 +223,15 @@ fn register_all(
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);
     client::<WorkspaceGitSwitch>(generator, client_map);
+    // worktree.rs
+    client::<WorkspaceWorktreeList>(generator, client_map);
+    client::<WorkspaceWorktreeOpen>(generator, client_map);
+    client::<WorkspaceWorktreePrepareAction>(generator, client_map);
+    client::<WorkspaceWorktreeClean>(generator, client_map);
+    client::<WorkspaceWorktreeRecreate>(generator, client_map);
+    client::<WorkspaceWorktreeRemove>(generator, client_map);
+    client::<WorkspaceWorktreeGc>(generator, client_map);
+    client::<WorkspaceSwarmCleanup>(generator, client_map);
 }
 
 // ---------- 源码预处理（独立扫描器，与注册表/schema 双向核对） ----------

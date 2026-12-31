@@ -84,6 +84,8 @@ pub(super) struct State {
     pub notified_failed_members: BTreeSet<String>,
     #[serde(default)]
     pub notified_failed_models: BTreeSet<String>,
+    #[serde(default)]
+    pub workspaces: BTreeMap<String, super::workspace::Task>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,8 +131,10 @@ pub(crate) struct Store {
     base_generation: u64,
     last_delta: Option<Position>,
     pub(super) live: Option<ClientCapabilitySnapshot>,
+    pub(super) frozen: HashSet<String>,
     pub(super) timer: Option<CancellationToken>,
     pub(super) running: HashSet<String>,
+    pub(super) preparing: bool,
     /// 正在 `AgentSupervisor` 后台队列中静默等待自动恢复的工蜂子会话 ID。
     pub(super) recovering: HashSet<String>,
     pub(super) blocked: HashSet<String>,
@@ -279,6 +283,12 @@ impl Store {
         })
     }
 
+    pub(super) fn committed(
+        record: &SessionRecord,
+        commit: Commit,
+    ) -> Result<Option<State>, CoreError> {
+        Ok(Self::load(record, commit)?.data.take())
+    }
     fn load(record: &SessionRecord, commit: Commit) -> Result<Self, CoreError> {
         let pos = commit.position;
         if pos.end > pos.snapshot {
@@ -727,8 +737,24 @@ impl Tx {
             } else {
                 Store::default()
             };
+            if let Some(state) = store.data.as_mut() {
+                state.filter_retired(&inner.config().home)?;
+            }
         }
         let fresh = initial.is_some();
+        if fresh
+            && (store.preparing
+                || !store.frozen.is_empty()
+                || store.data.as_ref().is_some_and(|s| {
+                    s.workspaces
+                        .values()
+                        .any(|t| t.stage == super::workspace::Stage::Closing)
+                }))
+        {
+            return Err(invalid(
+                "Previous workspace cleanup is still running. Retry after it finishes.",
+            ));
+        }
         if fresh
             && store
                 .data
@@ -796,6 +822,7 @@ impl Tx {
             summary.version += 1;
         }
         summary.revision += 1;
+        self.state.seal_tasks();
         compact_killed_members(&mut self.state, &[], false);
         let summary = self.state.view.summary.clone();
         let file_path = path(&self.record, &summary)?;
@@ -997,7 +1024,27 @@ impl Tx {
                 },
             )
             .await?;
-        self.staged.ids.retain(|id| !commit.sessions.contains(id));
+        let attached = std::mem::take(&mut self.staged.ids);
+        self.staged.ids.extend(
+            attached
+                .iter()
+                .filter(|id| !commit.sessions.contains(id))
+                .cloned(),
+        );
+        for m in &state.view.members {
+            let (Some(name), Some(id)) = (&m.workspace, &m.session_id) else {
+                continue;
+            };
+            if attached.contains(id)
+                && let Some(t) = state.workspaces.get(name)
+                && t.ready()
+                && let Err(error) =
+                    crate::worktree::swarm::activate(&self.inner.config().home, &t.binding, id)
+                        .await
+            {
+                tracing::warn!(%id, %error, "蜂群成员已提交，调度时重新核对工作树绑定");
+            }
+        }
         if let Some(roll) = rolled {
             // 根会话提交已写入磁盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
             let old_base_path = roll.old_base_path;
@@ -1057,6 +1104,13 @@ impl Tx {
         }
         let dispatch =
             self.store.live.is_some() && (resumed || !state.mail.is_empty()) && !summary.paused;
+        let trees = !self.store.preparing
+            && state.workspaces.values().any(|t| {
+                matches!(
+                    t.stage,
+                    super::workspace::Stage::Queued | super::workspace::Stage::Closing
+                )
+            });
         self.store.data = Some(state);
         for id in &commit.sessions {
             self.inner.publish_session_update(
@@ -1069,6 +1123,9 @@ impl Tx {
         }
         self.store.commit = Some(commit);
         drop(self.store);
+        if trees {
+            super::workspace::wake(&self.inner, &self.root, &summary.swarm_id);
+        }
         if dispatch {
             super::scheduler::kick(&self.inner, &self.root, &summary.swarm_id);
         }

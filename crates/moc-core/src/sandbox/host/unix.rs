@@ -33,7 +33,7 @@ fn system_owner(m: &fs::Metadata) -> bool {
     m.uid() == 0 || *ROOT.get_or_init(|| fs::metadata("/").ok().map(|m| m.uid())) == Some(m.uid())
 }
 
-pub(super) fn valid_lock(m: &fs::Metadata) -> bool {
+pub(super) fn valid_private_dir(m: &fs::Metadata) -> bool {
     m.is_dir() && m.uid() == uid() && m.mode() & 0o777 == 0o700
 }
 
@@ -259,7 +259,7 @@ impl HostPaths {
                             && ((meta.uid() == uid() && meta.mode() & 0o300 == 0o300)
                                 || (system_owner(&meta) && meta.mode() & 0o1003 == 0o1003))
                     }
-                    Source::PnpmLock => valid_lock(&meta),
+                    Source::PnpmLock | Source::BuildCache => valid_private_dir(&meta),
                     _ => meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o002 == 0,
                 };
                 if !valid {
@@ -346,15 +346,18 @@ pub(in crate::sandbox) fn private_session() -> io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     let host = Host::capture();
     let shared = host.resolve(true, true);
-    let runtime = host
-        .paths
-        .get("XDG_RUNTIME_DIR")
-        .filter(|p| runtime(p))
-        .cloned();
-    let state = host.paths.get("XDG_STATE_HOME").cloned();
+    let runtime_dir = host.paths.get("XDG_RUNTIME_DIR").filter(|p| runtime(p));
+    let state = host.paths.get("XDG_STATE_HOME");
     let home = host.home.map(|p| p.join(".local/state"));
-    for base in [runtime, state, home].into_iter().flatten() {
-        let Some(base) = super::super::resolve_access_path(&base) else {
+    let bases = [runtime_dir, state, home.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::as_path);
+    // 外层工作区把 /var/tmp 挂到会话私有目录。宿主共享的 /var/tmp 不满足属主和写权限检查。
+    #[cfg(target_os = "linux")]
+    let bases = bases.chain(std::iter::once(Path::new("/var/tmp")).filter(|p| runtime(p)));
+    for base in bases {
+        let Some(base) = super::super::resolve_access_path(base) else {
             continue;
         };
         let path = base.join("moc/sandbox");
@@ -366,7 +369,7 @@ pub(in crate::sandbox) fn private_session() -> io::Result<tempfile::TempDir> {
             continue;
         }
         if let Ok(dir) = secure_dir(&path)
-            && valid_lock(&dir.metadata()?)
+            && valid_private_dir(&dir.metadata()?)
             && path.canonicalize()? == path
             && let Ok(session) = tempfile::Builder::new()
                 .prefix("session-")

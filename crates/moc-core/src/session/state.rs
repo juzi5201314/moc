@@ -188,10 +188,14 @@ pub(crate) struct SessionMetadata {
     pub prompt_sequence: u64,
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
+    pub read_only_agent: bool,
+    pub boost_root: bool,
+    pub turbo_root: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
     pub review_revision: bool,
     pub swarm: Option<crate::swarm::Role>,
+    pub isolated_swarm: bool,
 }
 
 /// 上游实测上下文锚点：来自最近一次有效主对话响应，可从日志无损恢复并支持 `shake` 影子扣减。
@@ -242,6 +246,8 @@ pub struct SessionState {
     pub(crate) title_automatic: bool,
     /// 只统计用户主动发起的请求，回放与回退时随日志重建。
     pub(crate) manual_turns: usize,
+    /// 按会话图片编号减一索引到（转写下标，正文块下标），随日志回放重建。
+    pub(crate) user_images: Arc<Vec<(usize, usize)>>,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
@@ -267,6 +273,9 @@ pub struct SessionState {
     pub grill: GrillIntensity,
     /// 当前 Plan 周期内累计的访谈决策短签列表；退出 plan 自动清空。
     pub grill_decisions: Vec<GrillDecision>,
+    pub planning_strategy: moc_protocol::PlanStrategy,
+    pub research: Option<moc_protocol::PlanResearch>,
+    pub plan_run: Option<moc_protocol::PlanRun>,
     pub permission: SessionPermission,
     pub model: String,
     pub todos: Vec<TodoPhase>,
@@ -277,6 +286,10 @@ pub struct SessionState {
     pub plans: Arc<Vec<PlanInfo>>,
     pub(crate) reviews: Arc<Vec<moc_protocol::PlanReviewSummary>>,
     pub(crate) review: Option<Arc<super::entries::ReviewCheckpoint>>,
+    pub(crate) boost: Option<Arc<super::entries::BoostCheckpoint>>,
+    pub(crate) turbo: Option<Arc<moc_protocol::TurboSummary>>,
+    pub(crate) boost_ended: bool,
+    pub(crate) boost_media: Option<(String, Box<super::entries::BoostMedia>)>,
     pub(crate) review_turn: Option<ReviewTurn>,
     /// 本会话实际执行的计划下标及其指令在 transcript 中的位置。计划原位更新，
     /// 用户消息不参与工具结果重排，回退或派生会话时随日志重建。
@@ -365,6 +378,9 @@ pub struct SessionState {
 use super::entries::ReviewTurn;
 
 impl SessionState {
+    pub(crate) fn turbo_active(&self) -> bool {
+        self.turbo.as_ref().is_some_and(|s| s.phase.active())
+    }
     pub(crate) fn count_tool_call_for_todo(&mut self) {
         self.tool_calls_since_todo = self.tool_calls_since_todo.saturating_add(1);
     }
@@ -425,6 +441,9 @@ impl SessionState {
             ask.then_some(moc_protocol::PromptMode::Ask),
         )
     }
+    pub(crate) fn read_only_agent(&self) -> bool {
+        self.agent.as_ref().is_some_and(|meta| meta.is_read_only())
+    }
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -465,11 +484,48 @@ impl SessionState {
         None
     }
 
+    pub(crate) fn is_opening_plan(&self, id: &str) -> bool {
+        super::stored::opening_plan(&self.entries).is_some_and(|(plan_id, ..)| plan_id == id)
+    }
+
+    pub(crate) fn active_plan_run(&self) -> Option<&moc_protocol::PlanRun> {
+        use moc_protocol::PlanRunStatus;
+        self.plan_run.as_ref().filter(|run| {
+            !matches!(
+                run.status,
+                PlanRunStatus::Completed | PlanRunStatus::Cancelled
+            )
+        })
+    }
+
     pub(crate) fn executing_plan(&self) -> Option<(&PlanInfo, usize)> {
         let (plan, index) = self.plan_execution?;
         debug_assert!(plan < self.plans.len() && self.transcript[index].plan_execution);
         let plan = &self.plans[plan];
         (plan.status == PlanStatus::Approved).then_some((plan, index))
+    }
+
+    fn apply_plan_mode(&mut self, active: bool) {
+        self.plan_active = active;
+        self.session.plan_active = active;
+        if active {
+            return;
+        }
+        self.review = None;
+        self.planning_strategy = Default::default();
+        self.research = None;
+        self.grill = GrillIntensity::Off;
+        self.session.grill = GrillIntensity::Off;
+        self.grill_decisions.clear();
+        // 以模式切换为归档边界，重放旧日志时也不会复活上次待审的计划。
+        self.session.pending_plans = 0;
+        if self.plans.iter().any(|plan| plan.status.is_pending()) {
+            for plan in Arc::make_mut(&mut self.plans).iter_mut() {
+                if plan.status.is_pending() {
+                    plan.status = PlanStatus::Archived;
+                }
+            }
+        }
     }
 
     /// 旧会话的计划正文只留在原始日志，回放时把它投影为只读引用。
@@ -561,6 +617,10 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            isolated_swarm: self.swarm_member().is_some_and(|m| m.workspace.is_some()),
+            read_only_agent: self.read_only_agent(),
+            boost_root: self.boost.is_some(),
+            turbo_root: self.turbo_active(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),
             tool_policy: self
@@ -622,6 +682,7 @@ impl SessionState {
             title_provisional: false,
             title_automatic: false,
             manual_turns: 0,
+            user_images: Arc::new(Vec::new()),
             entries: Arc::new(Vec::new()),
             transcript: Arc::new(Vec::new()),
             has_fusion: crate::config::model::is_fusion_selector(model),
@@ -637,6 +698,9 @@ impl SessionState {
             plan_active: engine.legacy_enters_plan(),
             grill: GrillIntensity::Off,
             grill_decisions: Vec::new(),
+            planning_strategy: Default::default(),
+            research: None,
+            plan_run: None,
             permission: *permission,
             model: model.clone(),
             // 以 plan 创建（旧持久模式或会话恢复）时，header 记录的就是会话自身模型。
@@ -646,6 +710,10 @@ impl SessionState {
             plans: Arc::new(Vec::new()),
             reviews: Arc::default(),
             review: None,
+            boost: None,
+            turbo: None,
+            boost_ended: false,
+            boost_media: None,
             review_turn: None,
             plan_execution: None,
             child_calls: Arc::new(Vec::new()),
@@ -809,6 +877,20 @@ impl SessionState {
         let entry_at_ms = entry.at_ms();
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry_at_ms);
         let mut projected = entry.transcript_entry().map(|mut projected| {
+            if let Entry::Message {
+                user_input: Some(UserInput::PlanExecution(id)),
+                ..
+            } = &entry
+            {
+                projected.plan_execution_start = self.is_opening_plan(id);
+            }
+            if projected.is_user_bubble() && projected.message.content.has_images() {
+                let positions =
+                    super::images::number(&mut projected.message, self.user_images.len());
+                let index = self.transcript.len();
+                Arc::make_mut(&mut self.user_images)
+                    .extend(positions.into_iter().map(|part| (index, part)));
+            }
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
             }
@@ -819,6 +901,7 @@ impl SessionState {
         match &entry {
             Entry::Header { .. } => {}
             Entry::Message {
+                id,
                 message,
                 tool,
                 finish_reason,
@@ -851,6 +934,20 @@ impl SessionState {
                     )
                 ) {
                     self.review = None;
+                    self.boost_ended = false;
+                }
+                if let Some(TurnCommit::Boost { checkpoint }) = turn.as_deref()
+                    && (checkpoint.summary.task_id == *id
+                        || self.boost.as_ref().is_some_and(|active| {
+                            active.summary.task_id == checkpoint.summary.task_id
+                        }))
+                {
+                    self.boost = Some(Arc::new((**checkpoint).clone()));
+                }
+                if let Some(TurnCommit::Turbo { summary }) = turn.as_deref()
+                    && summary.task_id == *id
+                {
+                    self.turbo = Some(Arc::new((**summary).clone()));
                 }
                 // 提醒是模型内部状态，不是用户提示：算进 `prompt_sequence` 会让 prompt ID 错位。
                 // goal 续跑轮与蜂群系统唤醒都是完整提示（需要独立 prompt_id 并清空上轮终态），照常计数。
@@ -885,6 +982,18 @@ impl SessionState {
                     } else {
                         self.last_finish_reason = Some(reason.clone());
                         self.last_finish_at_ms = Some(entry_at_ms);
+                        // 最终答复落盘后若进程未及写入 End，冷加载也不能再发一次。
+                        if self.replaying
+                            && message.role == Role::Assistant
+                            && matches!(reason, FinishReason::Stop | FinishReason::StopSequence)
+                            && message.tool_calls().next().is_none()
+                            && self.boost.as_ref().is_some_and(|cp| {
+                                cp.summary.phase == moc_protocol::BoostPhase::Answer
+                            })
+                        {
+                            self.boost = None;
+                            self.boost_ended = true;
+                        }
                     }
                 }
                 if matches!(turn.as_deref(), Some(TurnCommit::Candidate { .. })) {
@@ -1056,6 +1165,10 @@ impl SessionState {
                 self.pending_sidekick = None;
                 self.fusion_handoff = None;
                 self.swarm = None;
+                self.boost = None;
+                self.turbo = None;
+                self.boost_ended = false;
+                self.boost_media = None;
                 self.swarm_usage.clear();
                 self.pending_agent_result_notices.clear();
             }
@@ -1064,7 +1177,42 @@ impl SessionState {
                 // 剥离旧思考块会改变下一轮实际重放的历史负载，作废旧上游锚点。
                 self.anchor = None;
             }
-            Entry::MediaBoundary { .. } => {
+            Entry::Boost { change, .. } => match change {
+                super::entries::BoostChange::Advance(cp) => {
+                    if self
+                        .boost
+                        .as_ref()
+                        .is_some_and(|active| active.summary.task_id == cp.summary.task_id)
+                    {
+                        self.boost = Some(Arc::new((**cp).clone()));
+                    }
+                }
+                super::entries::BoostChange::End { task, abandoned } => {
+                    if self
+                        .boost
+                        .as_ref()
+                        .is_some_and(|cp| cp.summary.task_id == *task)
+                    {
+                        self.boost = None;
+                        self.boost_ended = true;
+                        if *abandoned {
+                            self.last_finish_reason = Some(FinishReason::Cancelled);
+                            self.last_suspend = None;
+                        }
+                    }
+                }
+            },
+            Entry::Turbo { summary, .. } => {
+                if self.turbo.as_ref().is_some_and(|s| {
+                    s.task_id == summary.task_id
+                        && s.version <= summary.version
+                        && (s.phase.active() || s.phase == summary.phase)
+                }) {
+                    self.turbo = Some(Arc::new((**summary).clone()));
+                }
+            }
+            Entry::MediaBoundary { id, boost, .. } => {
+                self.boost_media = boost.clone().map(|marker| (id.clone(), marker));
                 self.media_start = self.transcript.len();
                 self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
                 self.anchor = None;
@@ -1086,13 +1234,7 @@ impl SessionState {
                 let engine_changed = self.engine != next;
                 self.engine = next;
                 self.session.engine = next;
-                self.plan_active = plan;
-                self.session.plan_active = plan;
-                if !plan {
-                    self.grill = GrillIntensity::Off;
-                    self.session.grill = GrillIntensity::Off;
-                    self.grill_decisions.clear();
-                }
+                self.apply_plan_mode(plan);
                 if engine_changed || next != SessionEngine::ClmExperimental {
                     self.clm_context = None;
                 }
@@ -1106,16 +1248,23 @@ impl SessionState {
             Entry::FastModeChange { enabled, .. } => {
                 self.session.fast_mode = *enabled;
             }
-            Entry::PlanMode { active, .. } => {
-                self.plan_active = *active;
-                if !active {
-                    self.review = None;
-                }
-                self.session.plan_active = *active;
-                if !*active {
-                    self.grill = GrillIntensity::Off;
-                    self.session.grill = GrillIntensity::Off;
-                    self.grill_decisions.clear();
+            Entry::WorktreeChange { cwd, worktree, .. } => {
+                self.session.cwd = cwd.clone();
+                self.session.worktree = worktree.clone();
+            }
+            Entry::PlanMode { active, .. } => self.apply_plan_mode(*active),
+            Entry::PlanActivity { activity, .. } => {
+                use super::entries::PlanActivity::*;
+                match activity.as_ref() {
+                    Strategy(s) => {
+                        self.planning_strategy = *s;
+                        self.research = None;
+                    }
+                    Research(r) => self.research = Some(r.clone()),
+                    Run(r) if r.target_session_id == self.session.id => {
+                        self.plan_run = Some(r.clone())
+                    }
+                    Run(_) => {}
                 }
             }
             Entry::GrillChange { intensity, .. } => {
@@ -1217,7 +1366,7 @@ impl SessionState {
                 ..
             } => {
                 // 状态变更条目只带自己关心的字段：批注与「上一版」保留已有投影，
-                // 只有明确给出上一版时才覆盖，避免批准/拒绝之类的状态重写把它们冲掉。
+                // 只有明确给出上一版时才覆盖，避免批准时把它们冲掉。
                 let existing = self.plans.iter().find(|plan| plan.plan_id == *plan_id);
                 let touches_approved = *status == PlanStatus::Approved
                     || existing.is_some_and(|plan| plan.status == PlanStatus::Approved);

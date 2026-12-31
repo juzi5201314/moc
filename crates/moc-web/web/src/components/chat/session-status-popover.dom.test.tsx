@@ -35,6 +35,7 @@ const skills: SkillsListResult = {
     {
       name: "rust",
       description: "Rust 开发规范",
+      compression: { summary: "检查 Rust 变更", tokens_before: 1284, tokens_after: 84 },
       source: "project .moc/skills (/repo)",
       path: "/repo/.moc/skills/rust/SKILL.md",
       loaded: true,
@@ -159,6 +160,35 @@ describe("会话状态单浮层（原地钻取）", () => {
     fireEvent.click(await screen.findByRole("button", { name: /rust/ }));
     expect(openFile).toHaveBeenCalledWith("s", { kind: "resource", uri: "skill://rust/SKILL.md" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("技能名后只显示有效摘要的 token 变化，技能更新后恢复最新描述", async () => {
+    mount();
+    act(() => useUi.getState().set({ statusPopover: { sessionId: "s", kind: "skills" } }));
+    await screen.findByText("检查 Rust 变更");
+    expect(screen.getByText("rust").nextElementSibling).toBe(screen.getByText("−1.2k toks"));
+    expect(screen.getAllByText(/ toks$/)).toHaveLength(1);
+    expect(screen.queryByText("Rust 开发规范")).toBeNull();
+
+    const search = screen.getByPlaceholderText("Search skills…");
+    for (const value of ["开发规范", "检查 Rust"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText("rust")).toBeTruthy();
+      expect(screen.queryByText("design")).toBeNull();
+    }
+    fireEvent.change(search, { target: { value: "" } });
+
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      skills: [
+        { ...skills.skills[0], description: "仅检查 Rust 测试", compression: null },
+        skills.skills[1],
+      ],
+    } satisfies SkillsListResult);
+    act(() => useConnection.setState((state) => ({ skillsRevision: state.skillsRevision + 1 })));
+    await screen.findByText("仅检查 Rust 测试");
+    expect(screen.queryByText("检查 Rust 变更")).toBeNull();
+    expect(screen.queryByText(/ toks$/)).toBeNull();
+    expect(screen.getByText("Loaded")).toBeTruthy();
   });
 
   it("斜杠命令直达各子视图，草稿显示 — tps 且不创建会话", async () => {

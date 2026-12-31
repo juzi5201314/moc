@@ -69,7 +69,9 @@ export default defineConfig({
           items: [
             { label: 'Fusion 双模型分工', slug: 'docs/fusion' },
             { label: '独立计划审查', slug: 'docs/plan-review' },
+            { label: 'Boost 接力（/boost）', slug: 'docs/boost' },
             { label: '蜂群协作（/swarm）', slug: 'docs/swarm' },
+            { label: '受管 Git Worktree（/worktree）', slug: 'docs/worktree' },
             { label: '浏览器协作与侧栏', slug: 'docs/browser' },
           ],
         },

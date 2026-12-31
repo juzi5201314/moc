@@ -227,7 +227,7 @@ fn parse_canonical_id(digits: &str) -> Option<u32> {
 }
 
 /// `[image#N]` / `[paste#N]` 占位：返回 (范围, 类别, 序号)。
-fn placeholders(text: &str) -> Vec<(Range<usize>, RefKind, u32)> {
+pub(crate) fn placeholders(text: &str) -> Vec<(Range<usize>, RefKind, u32)> {
     let mut out = Vec::new();
     for (marker, kind) in [("[image#", RefKind::Image), ("[paste#", RefKind::Paste)] {
         for (start, _) in text.match_indices(marker) {
@@ -261,13 +261,18 @@ pub fn prompt_refs(app: &App) -> Vec<RefChip> {
             label: token.trim_start_matches('/').to_owned(),
         });
     }
+    let mut number = prompt.image_base;
     for (range, kind, id) in placeholders(text) {
         let label = match kind {
-            RefKind::Image if prompt.images.iter().any(|chip| chip.id == id) => {
-                format!("#{id}")
+            RefKind::Image if prompt.has_image_marker(id) => {
+                number += 1;
+                format!("#{number}")
             }
             RefKind::Paste => match prompt.paste_lines(id) {
-                Some(_) => format!("#{id}"),
+                Some(_) => {
+                    number += 1;
+                    format!("#{number}")
+                }
                 None => continue,
             },
             _ => continue,

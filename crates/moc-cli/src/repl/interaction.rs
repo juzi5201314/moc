@@ -12,7 +12,6 @@ use moc_protocol::methods::InputPart;
 use moc_protocol::methods::PermissionRequestParams;
 use moc_protocol::methods::PermissionResult;
 use moc_protocol::methods::PlanAction;
-use moc_protocol::methods::PlanStatus;
 use moc_protocol::methods::SessionCancel;
 use moc_protocol::methods::SessionCancelParams;
 use moc_protocol::methods::SessionInfo;
@@ -43,7 +42,7 @@ pub(super) async fn approve_plan(
         .plans
         .iter()
         .rev()
-        .find(|plan| plan.status == PlanStatus::Submitted)
+        .find(|plan| plan.status.can_approve())
         .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.inter.no_plan")))?;
     // `new` 可带目标引擎：`/approve new ptc`；缺省使用当前会话引擎。
     let (verb, engine_arg) = command
@@ -60,12 +59,28 @@ pub(super) async fn approve_plan(
                 Some(parse_engine(engine_arg)?)
             },
         ),
-        "reject" if engine_arg.is_empty() => (PlanAction::Reject, None),
         _ => bail!("{}", t!("cli.cmd.usage_approve")),
     };
     let prev_id = session.id.clone();
+    let approval_snapshot = client
+        .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+            session_id: session.id.clone(),
+            plan_ids: vec![plan.plan_id.clone()],
+        })
+        .await?
+        .approvals
+        .into_iter()
+        .next()
+        .map(|a| {
+            for item in a.contract.acceptance {
+                println!("{} ⇒ {}", item.step, item.expected);
+            }
+            a.snapshot
+        });
     let approved = client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot,
             session_id: session.id.clone(),
             plan_id: plan.plan_id.clone(),
             action,
@@ -133,7 +148,10 @@ pub(super) async fn send_prompt_with_plan(
     enter_plan: bool,
     max_turns: Option<u32>,
 ) -> anyhow::Result<moc_protocol::methods::PromptResult> {
-    send_prompt_with_options(client, session_id, prompt, mode, enter_plan, false, max_turns).await
+    send_prompt_with_options(
+        client, session_id, prompt, mode, enter_plan, false, max_turns,
+    )
+    .await
 }
 
 pub(super) async fn send_prompt_with_goal(

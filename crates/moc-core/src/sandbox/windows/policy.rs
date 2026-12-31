@@ -5,7 +5,7 @@ use super::{
     volumes::{self, Volume},
 };
 use crate::{
-    sandbox::{Access, SandboxPolicy, is_within},
+    sandbox::{Access, SandboxPolicy, ShellNetwork, is_within},
     tools::ToolError,
 };
 use moc_protocol::SessionPermission as Mode;
@@ -21,7 +21,7 @@ use std::{
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sandbox) struct Rules {
-    pub(super) network: bool,
+    pub(super) network: ShellNetwork,
     read: Vec<String>,
     write: Vec<String>,
     deny: Vec<String>,
@@ -75,7 +75,7 @@ impl Table {
         self.0.insert(key(path), (path.into(), effective));
     }
 
-    fn finish(self, network: bool) -> Result<Rules, ToolError> {
+    fn finish(self, network: ShellNetwork) -> Result<Rules, ToolError> {
         let mut rules = Rules {
             read: vec![],
             write: vec![],
@@ -301,7 +301,11 @@ pub(in crate::sandbox) fn compile(
             return Err(unavailable("required runtime path is denied"));
         }
     }
-    table.finish(!worker && policy.network)
+    table.finish(if worker {
+        ShellNetwork::Off
+    } else {
+        policy.network
+    })
 }
 
 #[cfg(test)]

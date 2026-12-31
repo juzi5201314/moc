@@ -24,6 +24,7 @@ pub(super) struct ConfigDocument {
     pub limits: LimitsConfig,
     pub system_prompt: SystemPromptConfig,
     pub git: GitConfig,
+    pub worktree: WorktreeConfig,
     pub context_files: ContextFilesConfig,
     pub workspace: WorkspaceConfig,
     pub session: SessionDocument,
@@ -33,13 +34,81 @@ pub(super) struct ConfigDocument {
     pub web_fetch: WebFetchConfig,
     pub agents: AgentsConfig,
     pub swarm: SwarmConfig,
+    pub boost: BoostConfig,
+    pub turbo: TurboConfig,
     pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoostConfig {
+    /// 包括第一轮；0 表示不限轮次。
+    pub max_rounds: u32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurboStrategy {
+    #[default]
+    Auto,
+    SameDirection,
+    SameModel,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurboConfig {
+    pub max_helpers: usize,
+    pub max_worktrees: usize,
+    pub max_verifications: usize,
+    pub selection: moc_protocol::TurboSelection,
+    pub models: Vec<String>,
+    pub strategy: TurboStrategy,
+}
+
+impl Default for TurboConfig {
+    fn default() -> Self {
+        Self {
+            max_helpers: 6,
+            max_worktrees: 3,
+            max_verifications: 1,
+            selection: Default::default(),
+            models: vec!["inherit".into()],
+            strategy: Default::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanConfig {
     pub review: ReviewConfig,
+    pub unattended_strategy: UnattendedStrategy,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnattendedStrategy {
+    #[default]
+    Normal,
+    Recommended,
+    Boost,
+    Swarm,
+    Turbo,
+}
+impl UnattendedStrategy {
+    pub fn resolve(
+        self,
+        recommended: Option<moc_protocol::PlanStrategy>,
+    ) -> Option<moc_protocol::PlanStrategy> {
+        use moc_protocol::PlanStrategy::*;
+        Some(match self {
+            Self::Normal => Normal,
+            Self::Boost => Boost,
+            Self::Swarm => Swarm,
+            Self::Turbo => Turbo,
+            Self::Recommended => recommended?,
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -60,6 +129,7 @@ pub enum ReviewMode {
 #[serde(default, deny_unknown_fields)]
 pub struct SwarmConfig {
     pub max_members: usize,
+    pub max_worktrees: usize,
     pub require_approval: bool,
     pub models: BTreeMap<moc_protocol::methods::SwarmKind, String>,
 }
@@ -68,6 +138,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             max_members: 16,
+            max_worktrees: 3,
             require_approval: false,
             models: BTreeMap::new(),
         }
@@ -211,8 +282,10 @@ pub enum OnDenied {
 pub struct SandboxConfig {
     /// 新会话的初始权限，默认使用工作区沙盒。
     pub default_mode: SessionPermission,
-    /// 沙盒内 bash 是否允许网络。关闭后 Linux 使用独立网络命名空间，macOS 拒绝所有网络。
+    /// 沙盒 Shell 网络总开关，关闭时不允许外部网络或宿主回环。
     pub network: bool,
+    /// 允许外部联网。仅在开启网络时生效；关闭后只允许回环连接。
+    pub external_network: bool,
     /// 沙盒拒绝时的策略。
     pub on_denied: OnDenied,
     /// 是否允许模型申请 `full`（沙盒外）执行一次。
@@ -241,6 +314,7 @@ impl Default for SandboxConfig {
         Self {
             default_mode: SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
@@ -409,7 +483,7 @@ pub(super) fn validate_web_fetch(config: &WebFetchConfig) -> Result<(), CoreErro
     deny_unknown_fields
 )]
 pub enum ShakeTarget {
-    /// 扣除 `fixed_tokens` 后净可用容量的百分比（默认 `17%`，兼容小窗口并贴近 300k→60k / 500k→89k）。
+    /// 在固定开销之上，按触发线以内净可用容量的百分比计算。
     NetPercent(u64),
     /// 模型上下文窗口的百分比。
     Percent(u64),
@@ -419,7 +493,7 @@ pub enum ShakeTarget {
 
 impl Default for ShakeTarget {
     fn default() -> Self {
-        Self::NetPercent(17)
+        Self::NetPercent(35)
     }
 }
 
@@ -524,6 +598,110 @@ pub struct SystemPromptConfig {
 pub struct GitConfig {
     /// 开启后，创建 git commit 时追加 `Co-authored-by: myowncode-agent[bot]` 协作者 trailer。
     pub co_author: bool,
+}
+
+/// Rust Cargo `target/` 缓存复用策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoTargetStrategy {
+    /// 共享主仓库的 `target/`，由 Cargo 的文件锁协调并发构建。
+    #[default]
+    SharedMain,
+    /// 尝试以写时复制方式克隆主仓库的 `target/`，未能克隆时共享该目录。
+    CowOrShared,
+    /// 同一仓库的工作树共享 `<worktree_dir>/<repo-key>/.shared-target`。
+    SharedPool,
+    /// 不共享，每个工作树使用独立 `target/`。
+    Isolated,
+}
+
+/// `[worktree]` 受管工作树与分层缓存配置。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorktreeConfig {
+    /// 受管工作树根目录；为空时默认 `~/.moc/worktrees`。
+    pub base_dir: String,
+    /// 自动生成分支名前缀（默认 `moc/`）。
+    pub branch_prefix: String,
+    /// Rust Cargo `target/` 复用策略。
+    pub cargo_target: CargoTargetStrategy,
+    /// 尝试用写时复制克隆 `node_modules`、`.venv` 等依赖目录。
+    pub cow_clone_deps: bool,
+    /// 依赖目录未能克隆时，按锁文件用 `pnpm`、`bun` 或 `uv` 离线安装。
+    pub offline_install_fallback: bool,
+    /// 从主仓库复制到新工作树的文件名或 glob。
+    pub copy_ignored: Vec<String>,
+    /// 链接到主仓库的相对路径。
+    pub symlink: Vec<String>,
+    /// 工作树内的 Bash 工具、手动命令和 WebUI 终端共用的环境变量。
+    pub env: BTreeMap<String, String>,
+    /// 依赖准备好后依次执行的命令。
+    pub setup: Vec<String>,
+    /// 自动清理空闲、无本地改动、已合并或没有新提交的工作树，保留会话历史。
+    pub auto_gc_enabled: bool,
+    /// 没有新提交的工作树和闲置共享缓存的回收宽限期（小时）。
+    pub auto_gc_grace_hours: u64,
+    /// 单个仓库的工作树数量提醒阈值（0 表示关闭）。
+    pub warn_max_per_repo: u32,
+    /// 工作树占用提醒和闲置共享缓存的清理阈值（MiB，0 表示关闭容量检查）。
+    pub warn_max_disk_mib: u64,
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self {
+            base_dir: String::new(),
+            branch_prefix: "moc/".into(),
+            cargo_target: CargoTargetStrategy::SharedMain,
+            cow_clone_deps: true,
+            offline_install_fallback: true,
+            copy_ignored: vec![".env".into(), ".env.local".into(), ".env.*.local".into()],
+            symlink: Vec::new(),
+            env: BTreeMap::new(),
+            setup: Vec::new(),
+            auto_gc_enabled: true,
+            auto_gc_grace_hours: 24,
+            warn_max_per_repo: 5,
+            warn_max_disk_mib: 2048,
+        }
+    }
+}
+
+pub(super) fn validate_worktree(config: &WorktreeConfig) -> Result<(), CoreError> {
+    let prefix = config.branch_prefix.trim();
+    if prefix
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+        || prefix.contains("..")
+        || prefix.starts_with('/')
+        || prefix.contains('\\')
+    {
+        return Err(CoreError::Config(
+            t!("core.worktree.err_invalid_branch_prefix", prefix = prefix).into_owned(),
+        ));
+    }
+    for entry in &config.symlink {
+        let trimmed = entry.trim();
+        let path = std::path::Path::new(trimmed);
+        if trimmed.is_empty()
+            || path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(CoreError::Config(
+                t!("core.worktree.err_invalid_relative_path", path = entry).into_owned(),
+            ));
+        }
+    }
+    for key in config.env.keys() {
+        if key.trim().is_empty() || key.contains('=') || key.chars().any(char::is_control) {
+            return Err(CoreError::Config(
+                t!("core.worktree.err_invalid_env_key", key = key).into_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]

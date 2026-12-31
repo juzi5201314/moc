@@ -20,6 +20,8 @@ struct ReadScope {
     denied: Vec<PathBuf>,
     #[serde(default)]
     shell: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     #[serde(default)]
     identities: Vec<crate::sandbox::Directory>,
 }
@@ -42,6 +44,7 @@ impl ReadScope {
             .collect();
         Self {
             mode: policy.mode,
+            read_only: policy.read_only,
             workspace: policy.workspace,
             roots,
             shell,
@@ -57,6 +60,7 @@ impl ReadScope {
 
     fn still_readable(&self, current: &SandboxPolicy) -> bool {
         current.mode.covers(self.mode)
+            && (!self.shell || !current.read_only || self.read_only)
             && self.workspace == current.workspace
             && self.identities.iter().all(|identity| identity.active())
             && current
@@ -75,12 +79,16 @@ impl ReadScope {
 
 #[cfg(test)]
 #[test]
-fn replay_does_not_cross_incomparable_sandboxes() {
+fn replay_respects_tighter_workspace_and_read_only_permissions() {
     let mut policy = SandboxPolicy::full(PathBuf::from("/work"));
     policy.mode = SessionPermission::Workspace;
     let scope = ReadScope::capture(policy.clone(), true);
-    policy.mode = SessionPermission::Landlock;
+    policy.mode = SessionPermission::WorkspaceOnly;
     assert!(!scope.still_readable(&policy));
+    assert!(ReadScope::capture(policy.clone(), true).still_readable(&policy));
+    let writable = ReadScope::capture(policy.clone(), true);
+    policy.read_only = true;
+    assert!(!writable.still_readable(&policy));
     assert!(ReadScope::capture(policy.clone(), true).still_readable(&policy));
 }
 

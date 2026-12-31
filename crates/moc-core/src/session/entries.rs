@@ -7,7 +7,9 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod boost;
 mod evidence;
+pub use boost::*;
 pub use evidence::{AskRecord, AskSource, ToolEvidence};
 mod recovery;
 pub use recovery::{FusionWait, ToolRecovery, ToolWait};
@@ -90,6 +92,12 @@ pub enum TurnCommit {
     Input {
         ask: bool,
         max_turns: Option<u32>,
+    },
+    Boost {
+        checkpoint: Box<BoostCheckpoint>,
+    },
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
     },
     /// 候选和继续执行的决定与同一条工具结果或正文提交。
     Candidate {
@@ -240,6 +248,9 @@ pub enum Entry {
         /// spawn 时解析的 agent preset 快照；普通子代理为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentSessionMeta>,
+        /// 受管工作树元信息；普通目录会话与旧日志为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
         title: String,
         created_at_ms: u64,
     },
@@ -449,12 +460,32 @@ pub enum Entry {
         previous_plan_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<Box<ReviewOrigin>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        activity: Box<PlanActivity>,
     },
     PlanReview {
         id: String,
         parent_id: Option<String>,
         at_ms: u64,
         checkpoint: Box<ReviewCheckpoint>,
+    },
+    Boost {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        change: BoostChange,
+    },
+    Turbo {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        summary: Box<moc_protocol::TurboSummary>,
     },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
@@ -524,6 +555,8 @@ pub enum Entry {
         id: String,
         parent_id: Option<String>,
         at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boost: Option<Box<BoostMedia>>,
     },
     /// 子代理 `yield` 交付结果持久化快照；跨重启仍可为父会话提供完整报告、结构化输出与文件变更。
     AgentYield {
@@ -583,6 +616,15 @@ pub enum Entry {
         detail: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminated_jobs: Vec<String>,
+    },
+    /// 受管工作树状态或目录变更（准备完成/失败、回收、重建、切回主仓库）。
+    WorktreeChange {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
     },
     /// 疑似上游路由异常或模型降智的实验性检测提醒（同 `wave_id` 的后续条目原地更新证据，不重复展示）。
     DegradationNotice {
@@ -720,6 +762,10 @@ pub enum EntryPayload {
     FastModeChange {
         enabled: bool,
     },
+    WorktreeChange {
+        cwd: String,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    },
     TitleChange {
         title: String,
         provisional: bool,
@@ -737,9 +783,16 @@ pub enum EntryPayload {
         version: u32,
         previous_plan_id: Option<String>,
         review: Option<Box<ReviewOrigin>>,
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        activity: Box<PlanActivity>,
     },
     PlanReview {
         checkpoint: Box<ReviewCheckpoint>,
+    },
+    Boost {
+        change: BoostChange,
     },
     /// 用户提交的审阅批注；只更新计划投影，不进入模型 transcript。
     PlanFeedback {
@@ -769,6 +822,10 @@ pub enum EntryPayload {
     ResetBoundary,
     ReasoningBoundary,
     MediaBoundary,
+    BoostMedia(BoostMedia),
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
+    },
     SwarmCommit {
         commit: Box<crate::swarm::Commit>,
     },
@@ -897,10 +954,19 @@ pub enum ReviewInput {
     Revision { reminder: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanActivity {
+    Strategy(moc_protocol::PlanStrategy),
+    Research(moc_protocol::PlanResearch),
+    Run(moc_protocol::PlanRun),
+}
 /// 只信任随成功工具结果写入的快照，不从工作文件或展示文案推断提交。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReviewTurn {
     pub draft: Option<moc_protocol::PlanInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Box<moc_protocol::PlanContract>>,
     pub response: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<moc_protocol::PlanEvidence>,
@@ -945,6 +1011,7 @@ impl EntryPayload {
             version: plan.version,
             previous_plan_id: plan.previous_plan_id.clone(),
             review: None,
+            contract: None,
         }
     }
 }
@@ -966,6 +1033,9 @@ pub struct AgentSessionMeta {
     /// 固定角色名（含 Fusion sidekick）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// 角色和上级委托共同确定的只读上限，独立于会话当前的沙盒档位。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// preset 注入 `<subagent>` 块的系统提示片段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -980,9 +1050,25 @@ pub struct AgentSessionMeta {
     pub workflow_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<crate::swarm::MemberRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<BoostOwner>,
 }
 
 impl AgentSessionMeta {
+    pub(crate) fn is_read_only(&self) -> bool {
+        use crate::agents::preset;
+        // 旧会话没有只读字段，只认保留角色和真实蜂群身份。
+        self.read_only
+            || matches!(
+                self.preset.as_deref(),
+                Some(preset::EXPLORER_ROLE | preset::PLAN_REVIEWER)
+            )
+            || self
+                .swarm
+                .as_ref()
+                .and_then(|member| member.kind)
+                .is_some_and(preset::read_only_member)
+    }
     pub fn retired_actor(&self) -> bool {
         self.workflow_run.is_some()
             || self
@@ -993,6 +1079,7 @@ impl AgentSessionMeta {
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {
         self.preset.is_none()
+            && !self.read_only
             && self.prompt.is_none()
             && self.tool_policy.is_none()
             && self.output_schema.is_none()
@@ -1066,6 +1153,20 @@ mod tagged_de;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::Boost {
+            change: BoostChange::Advance(cp),
+            ..
+        } = entry
+        {
+            ids.extend(
+                cp.summary
+                    .worker
+                    .iter()
+                    .chain(&cp.summary.improver)
+                    .cloned(),
+            );
+            continue;
+        }
         if let Entry::PlanReview { checkpoint, .. } = entry {
             ids.extend(checkpoint.child.iter().cloned());
             continue;

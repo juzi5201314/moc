@@ -55,6 +55,12 @@ pub(crate) async fn wake_for_jobs(
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
     };
+    if {
+        let state = record.state.lock().await;
+        state.boost.is_some() || state.turbo_active()
+    } {
+        return;
+    }
     let hub = inner.session_hub(&session_id);
     let op_ctx = OperationContext::new(
         guard.operation_id.clone(),
@@ -162,6 +168,23 @@ async fn run_owned(
     if record.retired_actor() {
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
+    if let Some(wt) = record.state.lock().await.session.worktree.as_ref() {
+        match wt.status {
+            moc_protocol::SessionWorktreeStatus::PrepareFailed => {
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    moc_i18n::t!("core.worktree.err_prepare_failed_block").into_owned(),
+                ));
+            }
+            moc_protocol::SessionWorktreeStatus::Cleaned => {
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    moc_i18n::t!("core.worktree.err_cleaned_block").into_owned(),
+                ));
+            }
+            _ => {}
+        }
+    }
     let session_id = params.session_id.clone();
     let op_kind = if matches!(run, PromptRun::Retry | PromptRun::SwarmRetry) {
         OperationKind::Retry
@@ -213,11 +236,13 @@ async fn run_owned(
     }
     let runtime = inner.runtime(&session_id).await;
     *runtime.pending_suspend.lock() = None;
+    let is_turbo = run == PromptRun::Turbo
+        || (run == PromptRun::Retry && record.state.lock().await.turbo_active());
     inner.user_cancelled_sessions.write().remove(&session_id);
     {
         let mut steering = runtime.steering.lock().await;
         steering.messages.clear();
-        steering.accepting = Some(op_ctx.operation_id.clone());
+        steering.accepting = (!is_turbo).then(|| op_ctx.operation_id.clone());
     }
     runtime.agent_inbox.lock().await.accepting = true;
     let (parent_id, partner) = {
@@ -242,6 +267,8 @@ async fn run_owned(
     guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
+    let is_boost = run == PromptRun::Boost
+        || (run == PromptRun::Retry && record.state.lock().await.boost.is_some());
     let sequence_before = record.state.lock().await.prompt_sequence;
     let mut result = Box::pin(super::review::run(&inner, &scoped_op, &record, params, run)).await;
     if !op_ctx.cancel.is_cancelled() {
@@ -458,6 +485,11 @@ async fn run_owned(
             .await
             .map_err(to_rpc)?;
     }
+    let boost_allows_completion = if is_boost && prompt_started {
+        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?
+    } else {
+        record.state.lock().await.boost.is_none()
+    };
     let result = result.map_err(|error| {
         if prompt_started {
             error.rpc
@@ -465,11 +497,13 @@ async fn run_owned(
             mark_pre_start_error(error.rpc)
         }
     });
-    for entry in
+    let drained =
         super::super::management::drain_steering(&inner, &session_id, &op_ctx.operation_id, true)
-            .await
-            .map_err(to_rpc)?
-    {
+            .await;
+    if is_turbo {
+        crate::turbo::settle(&inner, &op_ctx, &record).await?;
+    }
+    for entry in drained.map_err(to_rpc)? {
         guard.goal_evidence.lock().interrupt();
         op_ctx.emit(SessionUpdate::SteeringApplied {
             id: entry.id,
@@ -494,7 +528,7 @@ async fn run_owned(
         )
         .await
     {
-        let context = crate::service::plugin_events::context(
+        let mut context = crate::service::plugin_events::context(
             &session_id,
             &plugin_state.session.cwd,
             plugin_state.engine,
@@ -503,6 +537,7 @@ async fn run_owned(
             &plugin_state.model,
             plugin_state.session.is_subagent(),
         );
+        context.writable &= !plugin_state.read_only_agent;
         let (prompt_id, finish_reason_opt, usage, error) = match &result {
             Ok(outcome) => (
                 outcome.prompt_id.clone(),
@@ -549,6 +584,9 @@ async fn run_owned(
         error_text,
     );
 
+    if !plugin_state.session.is_subagent() {
+        crate::worktree::gc::schedule(&inner, plugin_state.session.cwd.clone());
+    }
     inner.user_cancelled_sessions.write().remove(&session_id);
     // 后台命令完成不能替用户重试失败的 Fusion，也不能在只读查询后唤醒待恢复的搭档。
     let hold_fusion = crate::config::model::is_fusion_selector(&plugin_state.model)
@@ -622,6 +660,31 @@ async fn run_owned(
         crate::swarm::after_root(&inner, &op_ctx, finished_normally, interrupted, failure)
             .await
             .map_err(to_rpc)?;
+        let bound = record
+            .state
+            .lock()
+            .await
+            .active_plan_run()
+            .is_some_and(|r| r.strategy == moc_protocol::PlanStrategy::Swarm);
+        if bound
+            && crate::swarm::summary(&inner, &session_id)
+                .await
+                .is_some_and(|s| s.phase == moc_protocol::SwarmPhase::Complete)
+        {
+            let ok = finished_normally && !op_ctx.cancel.is_cancelled();
+            crate::service::contract::settle(&inner, &record, ok).await?;
+            let _ = crate::service::queue::finish(
+                &inner,
+                &record,
+                &op_ctx,
+                &mut op_guard,
+                prompt_lock,
+                ok,
+                effective_caps,
+            )
+            .await?;
+            return result;
+        }
         // 释放旧操作后复查邮箱；交叉发帖可能恰好落在旧锁的最后一个窗口中。
         drop(prompt_lock);
         drop(op_guard);
@@ -641,21 +704,25 @@ async fn run_owned(
             finish_reason,
             FinishReason::Stop | FinishReason::StopSequence
         );
-    let queue_success = normal_stop && sequence_after != sequence_before;
+    let queue_success = normal_stop
+        && sequence_after != sequence_before
+        && boost_allows_completion
+        && !record.state.lock().await.turbo_active();
+    crate::service::contract::settle(&inner, &record, queue_success).await?;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
-        let require_review = inner
+        let config = inner
             .project_config(std::path::Path::new(&plugin_state.session.cwd))
-            .map_err(to_rpc)?
-            .auto_plan_review;
+            .map_err(to_rpc)?;
+        let require_review = config.auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
                 .plans
                 .last()
-                .filter(|plan| plan.status == PlanStatus::Submitted)
+                .filter(|plan| state.plan_active && plan.status == PlanStatus::Submitted)
                 .filter(|plan| {
                     state
                         .reviews
@@ -669,9 +736,16 @@ async fn run_owned(
                             review.phase == moc_protocol::PlanReviewPhase::Passed
                         })
                 })
-                .map(|plan| plan.plan_id.clone())
+                .and_then(|plan| {
+                    let a = crate::service::contract::approval(&state, plan);
+                    let strategy = config.unattended_strategy.resolve(
+                        a.as_ref()
+                            .map(|x| x.contract.recommended_execution_strategy),
+                    )?;
+                    Some((plan.plan_id.clone(), strategy, a.map(|x| x.snapshot)))
+                })
         };
-        if let Some(plan_id) = submitted_plan_id
+        if let Some((plan_id, strategy, approval_snapshot)) = submitted_plan_id
             && let Some(next_guard) = crate::service::queue::approval(
                 &inner,
                 &record,
@@ -697,6 +771,8 @@ async fn run_owned(
                     next_op,
                     next_guard,
                     SessionPlanApproveParams {
+                        execution_strategy: Some(strategy),
+                        approval_snapshot,
                         session_id: session_id.clone(),
                         plan_id,
                         action: PlanAction::ExecuteCompacted,
@@ -737,6 +813,10 @@ async fn run_owned(
     if finished_normally
         && !is_subagent
         && runtime.jobs.wants_wake()
+        && {
+            let state = record.state.lock().await;
+            state.boost.is_none() && !state.turbo_active()
+        }
         && let Ok(next_guard) =
             inner
                 .operations

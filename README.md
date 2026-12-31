@@ -106,8 +106,9 @@ cargo build --release
 ### 计划、协作与会话
 
 - **计划模式与独立审查**：用 `/plan` 起草、逐段批注并修订方案；可启动独立审查轮次复核计划后再执行（[计划审查](docs/plan-review.md)）。
-- **持久目标与多代理**：用 `/goal` 持续多轮推进目标；支持独立子代理并行处理，以及 `/swarm` 在同一工作区内多成员分工与看板查看（[蜂群](docs/swarm.md)）。
-- **会话操作**：支持 `/btw` 旁路追问、`/fork` 分叉会话、原地回退与恢复历史消息、中断后续跑，以及多窗口同时打开同一会话（其余窗口以只读方式浏览）。
+- **持久目标与多代理**：用 `/goal` 持续多轮推进目标；支持独立子代理并行处理，以及 `/swarm` 共享目录或按任务隔离工作树、分批验收和写回（[蜂群](docs/swarm.md)）。
+- **一次性接力**：`/boost <任务>` 让两名工作者依次执行、复核和改进，再由主代理验收（[Boost](docs/boost.md)）。
+- **会话操作**：支持 `/btw` 旁路追问、`/fork` 分叉会话、受管 Git Worktree 多分支并行会话（[Worktree](docs/worktree.md)）、原地回退与恢复历史消息、中断后续跑，以及多窗口同时打开同一会话（其余窗口以只读方式浏览）。
 
 ### 权限、上下文与扩展
 
@@ -146,8 +147,10 @@ moc --print "总结近期改动"  # 非交互单次执行
 | 发送 / 换行 | `Enter` / `Shift+Enter` |
 | 打开设置 / 切换模型 | `Ctrl+G`（`/config`） / `Ctrl+P`（`/model`，WebUI 为 `Alt+P`） |
 | 计划 / 持久目标 / 蜂群 | `/plan` / `/goal` / `/swarm` |
+| 两棒接力与验收 | `/boost <任务>` |
 | 调整沙盒权限 / 自主程度 | `/permission` / `/autonomy` |
 | 旁路追问 / 分叉会话 | `/btw <问题>` / `/fork` |
+| 受管工作树管理 | `/worktree`（或 `moc -w [base]` / `/new --worktree [base]`） |
 | 上下文分布 / 用量 / 导出 Markdown | `/context` / `/usage` / `/export [path]` |
 | 停止生成 / 续跑 | TUI 按 `Esc`，WebUI 点 `Stop` / 输入 `/retry` 或在 WebUI 点 `Resume` |
 | 运行本机 Shell 命令 | `!<命令>`（写入上下文）/ `!!<命令>`（仅本地显示） |
@@ -167,7 +170,7 @@ moc --print "总结近期改动"  # 非交互单次执行
 |---|---|
 | 开始使用 | [快速上手](docs/getting-started.md) · [下载、通道与发布流程](docs/release.md) |
 | 双端界面 | [终端界面（TUI）](docs/tui.md) · [浏览器界面（WebUI）](docs/web.md) |
-| moc 独有工作流 | [Fusion 双模型分工](docs/fusion.md) · [独立计划审查](docs/plan-review.md) · [蜂群协作](docs/swarm.md) · [浏览器协作与侧栏](docs/browser.md) |
+| moc 独有工作流 | [Fusion 双模型分工](docs/fusion.md) · [独立计划审查](docs/plan-review.md) · [Boost 接力](docs/boost.md) · [蜂群协作](docs/swarm.md) · [受管 Git Worktree](docs/worktree.md) · [浏览器协作与侧栏](docs/browser.md) |
 | 控制、压缩与扩展 | [沙盒与路径权限](docs/sandbox.md) · [命令资源限制与后台任务](docs/limits.md) · [上下文压缩](docs/compaction.md) · [本地插件系统](docs/plugins.md) |
 | 模型接入与排错 | [API 请求参数与运行并发](docs/api-parameters.md) · [图片与音视频输入](docs/images.md) · [上游错误与自动重试](docs/http-errors.md) |
 | 维护、评测与边缘 | [上下文压缩测评](docs/compaction-lab.md) · [ACP 协议服务（非主要目标）](docs/acp.md) · [开发规范与架构（AGENTS.md）](AGENTS.md) |

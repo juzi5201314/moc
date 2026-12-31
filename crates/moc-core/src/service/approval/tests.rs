@@ -1,0 +1,42 @@
+use super::*;
+
+#[test]
+fn no_decision_is_not_a_veto() {
+    let valid = serde_json::json!({"decision":"allow","risk":"low","authorization":"implicit","related":true,"bounded":true,"injection":false,"credentials":false,"reason":"necessary","evidence":[]});
+    let parse = |v: serde_json::Value| verdict(&v.to_string(), false, &[]);
+    assert_eq!(parse(valid.clone()), Verdict::Allow);
+    for key in ["risk", "related", "authorization", "injection"] {
+        let mut v = valid.clone();
+        v.as_object_mut().unwrap().remove(key);
+        assert!(matches!(parse(v), Verdict::Fallback(_)));
+    }
+    let mut v = valid;
+    v["decision"] = "deny".into();
+    v["reason"] = "injection".into();
+    v["injection"] = true.into();
+    assert_eq!(parse(v), Verdict::Deny);
+}
+
+#[test]
+fn equal_length_script_rewrite_invalidates_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("action.sh");
+    std::fs::write(&path, "echo one").unwrap();
+    let evidence = Script::read(&path).unwrap();
+    assert!(evidence.valid());
+    std::fs::write(&path, "echo two").unwrap();
+    assert!(!evidence.valid());
+}
+
+#[test]
+fn evidence_redaction() {
+    for text in [
+        "Authorization: Bearer test",
+        "https://u:pass@example.invalid/",
+        "-----BEGIN PRIVATE KEY-----",
+        "--token=example",
+    ] {
+        assert!(evidence::secret(text));
+    }
+    assert!(!evidence::secret("list a directory"));
+}

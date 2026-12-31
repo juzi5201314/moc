@@ -35,8 +35,11 @@ pub(crate) struct SuspendExecutionMeta {
 
 /// 已加载会话的运行时状态，只在内存里，不写入 JSONL。
 pub(crate) struct SessionRuntime {
+    pub approval: parking_lot::Mutex<approval::Task>,
     /// 仅蜂群根会话按需创建；所有成员共用这一把串行提交锁。
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
+    pub turbo: crate::turbo::Runtime,
+    pub turbo_boundary: parking_lot::RwLock<Option<Arc<crate::turbo::Boundary>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
     /// 主对话独占的 Responses 连接；不同会话和子代理不能共享续接状态。
@@ -78,6 +81,7 @@ pub(crate) struct SessionRuntime {
     pub pending_suspend: parking_lot::Mutex<Option<SuspendExecutionMeta>>,
 }
 
+pub(crate) mod approval;
 pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;
@@ -92,13 +96,16 @@ pub(crate) use plugin_support::plugin_tools_of;
 mod bootstrap;
 mod observation;
 pub use observation::{CallOutcome, CallPhase, ModelCall};
+mod decision;
 mod errors;
+mod frontend;
 mod runtime;
 pub(crate) use errors::invalid_params;
 pub(crate) use errors::protocol_to_rpc;
 pub(crate) use errors::to_rpc;
 
 struct CachedPluginHost {
+    canonical_cwd: PathBuf,
     host: Arc<moc_plugin::PluginHost>,
     last_checked: tokio::time::Instant,
 }
@@ -134,69 +141,84 @@ impl PluginHostCache {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    pub(crate) fn remove(&mut self, canonical_key: &std::path::Path) {
-        self.entries.remove(canonical_key);
+    pub(crate) fn remove(&mut self, scope_key: &std::path::Path) {
+        self.entries.remove(scope_key);
         self.canonical_keys
-            .retain(|_, target| target.as_path() != canonical_key);
+            .retain(|_, target| target.as_path() != scope_key);
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn remove_if_same(
+        &mut self,
+        scope_key: &std::path::Path,
+        expected: &Arc<moc_plugin::PluginHost>,
+    ) {
+        if self
+            .entries
+            .get(scope_key)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.host, expected))
+        {
+            self.remove(scope_key);
+        }
     }
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
 
-    pub(crate) fn get(&self, cwd: &std::path::Path) -> Option<Arc<moc_plugin::PluginHost>> {
-        if let Some(entry) = self.entries.get(cwd) {
+    pub(crate) fn get(&self, scope_key: &std::path::Path) -> Option<Arc<moc_plugin::PluginHost>> {
+        if let Some(entry) = self.entries.get(scope_key) {
             return Some(Arc::clone(&entry.host));
         }
-        let key = self.canonical_keys.get(cwd)?;
+        let key = self.canonical_keys.get(scope_key)?;
         self.entries.get(key).map(|entry| Arc::clone(&entry.host))
     }
 
     pub(crate) fn get_fresh(
         &self,
-        cwd: &std::path::Path,
+        raw_scope_key: &std::path::Path,
         now: tokio::time::Instant,
         ttl: std::time::Duration,
     ) -> Option<(PathBuf, Arc<moc_plugin::PluginHost>)> {
-        if let Some(entry) = self.entries.get(cwd) {
+        if let Some(entry) = self.entries.get(raw_scope_key) {
             if now.saturating_duration_since(entry.last_checked) < ttl {
-                return Some((cwd.to_path_buf(), Arc::clone(&entry.host)));
+                return Some((entry.canonical_cwd.clone(), Arc::clone(&entry.host)));
             }
             return None;
         }
-        let key = self.canonical_keys.get(cwd)?;
+        let key = self.canonical_keys.get(raw_scope_key)?;
         let entry = self.entries.get(key)?;
         if now.saturating_duration_since(entry.last_checked) < ttl {
-            return Some((key.clone(), Arc::clone(&entry.host)));
+            return Some((entry.canonical_cwd.clone(), Arc::clone(&entry.host)));
         }
         None
     }
 
     pub(crate) fn refresh_if_matching(
         &mut self,
-        raw_cwd: &std::path::Path,
-        canonical_key: &std::path::Path,
+        raw_scope_key: &std::path::Path,
+        scope_key: &std::path::Path,
         stamp: u64,
         now: tokio::time::Instant,
     ) -> Option<Arc<moc_plugin::PluginHost>> {
-        let entry = self.entries.get_mut(canonical_key)?;
+        let entry = self.entries.get_mut(scope_key)?;
         if entry.host.stamp() != stamp {
             return None;
         }
         entry.last_checked = now;
         let host = Arc::clone(&entry.host);
-        if raw_cwd != canonical_key {
+        if raw_scope_key != scope_key {
             self.canonical_keys
-                .insert(raw_cwd.to_path_buf(), canonical_key.to_path_buf());
+                .insert(raw_scope_key.to_path_buf(), scope_key.to_path_buf());
         }
         Some(host)
     }
 
     pub(crate) fn insert(
         &mut self,
-        raw_cwd: &std::path::Path,
-        canonical_key: PathBuf,
+        raw_scope_key: &std::path::Path,
+        scope_key: PathBuf,
+        canonical_cwd: PathBuf,
         host: Arc<moc_plugin::PluginHost>,
         now: tokio::time::Instant,
         expected_generation: u64,
@@ -204,13 +226,14 @@ impl PluginHostCache {
         if self.generation != expected_generation {
             return;
         }
-        if raw_cwd != canonical_key.as_path() {
+        if raw_scope_key != scope_key.as_path() {
             self.canonical_keys
-                .insert(raw_cwd.to_path_buf(), canonical_key.clone());
+                .insert(raw_scope_key.to_path_buf(), scope_key.clone());
         }
         self.entries.insert(
-            canonical_key,
+            scope_key,
             CachedPluginHost {
+                canonical_cwd,
                 host,
                 last_checked: now,
             },
@@ -220,6 +243,7 @@ impl PluginHostCache {
 
 /// core 进程内共享状态。
 pub(crate) struct CoreInner {
+    pub(super) frontends: frontend::Frontends,
     pub config: RwLock<Arc<ResolvedConfig>>,
     pub boot: CoreConfig,
     pub injected_settings: Option<toml::Value>,
@@ -260,7 +284,7 @@ pub(crate) struct CoreInner {
     /// 每个项目的 MCP 配置解析错误（例如 `mcp.json` 语法错误）；成功解析后清除。
     pub mcp_config_errors: RwLock<HashMap<PathBuf, String>>,
     /// 接收 `mcp/status_updated` 扇出的连接表；死连接在发送失败时惰性剔除。
-    pub mcp_status_sinks: Arc<parking_lot::Mutex<HashMap<u64, UpdateSink>>>,
+    pub mcp_status_sinks: Arc<parking_lot::Mutex<HashMap<u64, (u64, UpdateSink)>>>,
     /// 监听各项目 MCP 状态版本号并扇出给前端的后台任务。
     pub mcp_watchers: Mutex<tokio::task::JoinSet<()>>,
     pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
@@ -310,12 +334,18 @@ pub(crate) struct CoreInner {
     pub pricing: Arc<crate::pricing::PricingService>,
     /// 后台在线模型价格定时同步循环是否已启动。
     pub pricing_sync_started: AtomicBool,
+    /// 上次后台检查工作树回收条件的时间（Unix 毫秒）。
+    pub last_worktree_gc_ms: AtomicU64,
+    pub worktree_report: parking_lot::Mutex<(u64, u32, u64)>,
+    pub swarm_cleanup: parking_lot::Mutex<HashMap<u64, crate::worktree::swarm::cleanup::Ticket>>,
+    pub worktree_departures: parking_lot::Mutex<std::collections::HashSet<String>>,
 }
 
 /// 代理运行时，通过协议层的 [`moc_protocol::AgentService`] 对外提供服务。
 #[derive(Clone)]
 pub struct Core {
     pub(crate) inner: Arc<CoreInner>,
+    pub(crate) frontend: Option<Arc<frontend::Registration>>,
 }
 
 /// 各前端共用的具体服务端句柄（协议层 `Server` 已按 `dyn AgentService` 类型擦除）。
@@ -411,7 +441,7 @@ pub(crate) mod browser_api;
 mod config_api;
 mod debug_info;
 pub(crate) mod export;
-mod git;
+pub(crate) mod git;
 pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
@@ -422,6 +452,7 @@ mod session_api;
 mod session_config;
 mod skills_api;
 mod usage;
+mod worktree_api;
 
 mod protocol;
 
@@ -447,9 +478,10 @@ mod compression_tests;
 mod bash;
 mod btw;
 mod context;
+pub(crate) mod contract;
 mod executables;
 mod history;
-mod management;
+pub(crate) mod management;
 pub(crate) mod mode;
 pub(crate) mod model;
 pub(crate) mod prompt;

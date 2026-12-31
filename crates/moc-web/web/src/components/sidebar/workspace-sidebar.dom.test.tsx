@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlaygroundSidebar } from "@/components/image-playground/playground-sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -75,6 +75,7 @@ afterEach(() => {
   usePrefs.setState(initialPrefs, true);
   useSessionMeta.setState({
     orderByCwd: {},
+    todoOrderByCwd: {},
     unread: {},
     todos: {},
     dismissedAlerts: {},
@@ -271,6 +272,275 @@ function sidebarSessions(count: number): SessionInfo[] {
   }));
 }
 
+it("未拖拽时按最近更新排序，列表刷新和后台更新不固化会话顺序", async () => {
+  const now = Date.now();
+  const [working, old, recent, other] = sidebarSessions(4).map((session, index) => ({
+    ...session,
+    updated_at_ms: now - [0, 13 * 60, 14 * 60, 11 * 60][index] * 60_000,
+  }));
+  const call = vi.spyOn(rpc, "call");
+  try {
+    call.mockResolvedValueOnce({
+      sessions: [working, old, recent, { ...other, updated_at_ms: now - 15 * 3_600_000 }],
+    });
+    await useSessions.getState().refresh();
+    call.mockResolvedValueOnce({
+      sessions: [working, { ...recent, updated_at_ms: now - 25 * 60_000 }, other, old],
+    });
+    await useSessions.getState().refresh();
+    useSessions.getState().applyStatus({
+      session_id: working.id,
+      version: 1,
+      state: "running",
+      active_operation_kind: "prompt",
+      active_operation_id: "op",
+    });
+    useLayout.setState({ expandedWorkspaces: { [working.cwd]: true } });
+    const sidebar = render(
+      <TooltipProvider>
+        <WorkspaceSidebar />
+      </TooltipProvider>,
+    );
+    const rows = () =>
+      sidebar.getAllByRole("button", { name: /^会话 \d+$/ }).map((row) => {
+        const title = row.getAttribute("aria-label") ?? "";
+        return row.parentElement?.textContent?.slice(title.length);
+      });
+    expect(rows()).toEqual(["Working", "25m ago", "11h ago", "13h ago"]);
+    act(() => {
+      useSessions.getState().applyStatus({
+        session_id: old.id,
+        version: 1,
+        state: "idle",
+        updated_at_ms: now - 60_000,
+      });
+    });
+    expect(rows()).toEqual(["Working", "1m ago", "25m ago", "11h ago"]);
+    expect(useSessionMeta.getState().orderByCwd).toEqual({});
+  } finally {
+    call.mockRestore();
+  }
+});
+
+it("Working 与未读结果按时间混排，已读结果排在两者之后", async () => {
+  const now = Date.now();
+  const [active, result, background] = sidebarSessions(3).map((session, index) => ({
+    ...session,
+    updated_at_ms: now - [2, 28, 40][index] * 60_000,
+  }));
+  useLayout.setState({ expandedWorkspaces: { [active.cwd]: true } });
+  useSessions.setState({ list: [active, result, background] });
+  useTabs.setState({ active: active.id });
+  useTranscript.setState({ activity: { [active.id]: { running: true } } });
+  const running = {
+    session_id: background.id,
+    state: "running",
+    active_operation_kind: "prompt",
+    active_operation_id: "op",
+    active_operation_started_at_ms: background.updated_at_ms,
+  } as const;
+  // 浏览器时钟快于服务端，收到开工时间后不能继续用本地发送时间排序。
+  useSessions.getState().bumpSession(background.id);
+  useSessions.getState().applyStatus({ ...running, version: 1 });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const titles = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .map((row) => row.getAttribute("aria-label"));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+  expect(sidebar.getAllByText("Working")).toHaveLength(2);
+  expect(sidebar.getByText("28m ago")).toBeTruthy();
+
+  act(() => useSessionMeta.getState().markUnread(result.id));
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+  act(() => {
+    useSessions.getState().applyStatus({ ...running, version: 2, updated_at_ms: now });
+  });
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+
+  // 重新加载时，后台会话的进度时间比另外两条都新，仍应按本轮开工时间排序。
+  const call = vi.spyOn(rpc, "call").mockResolvedValueOnce({
+    sessions: [{ ...background, updated_at_ms: now }, active, result],
+    statuses: [{ ...running, version: 2, updated_at_ms: now }],
+  });
+  try {
+    await act(async () => {
+      useSessions.setState({ list: [], statuses: {} });
+      await useSessions.getState().refresh();
+    });
+  } finally {
+    call.mockRestore();
+  }
+  expect(titles()).toEqual([active.title, result.title, background.title]);
+  act(() => useSessionMeta.getState().markRead(result.id));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+
+  // 后台完成时以完成时间参与混排，读完后即使时间最新也让位给仍在工作的会话。
+  act(() => {
+    useSessions.getState().applyStatus({ session_id: background.id, version: 3, state: "idle" });
+  });
+  expect(titles()).toEqual([background.title, active.title, result.title]);
+  act(() => useSessionMeta.getState().markRead(background.id));
+  expect(titles()).toEqual([active.title, background.title, result.title]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+});
+
+it("手动排序模式下仍严格保持 Todo > 运行中/未读 > 已读，未读变已读后立刻落到运行中之下", () => {
+  const sessions = sidebarSessions(8);
+  const [todo, recent, secondRead] = sessions;
+  const [working, unread] = sessions.slice(-2);
+  const now = Date.now();
+  const compactingSession = { ...working, updated_at_ms: now - 5 * 60_000 };
+  const unreadSession = { ...unread, updated_at_ms: now };
+  const list = [
+    todo,
+    recent,
+    secondRead,
+    ...sessions.slice(3, 6),
+    compactingSession,
+    unreadSession,
+  ];
+  useLayout.setState({ expandedWorkspaces: { [todo.cwd]: true } });
+  useSessions.setState({ list });
+  useSessionMeta.getState().markTodo(todo.id);
+  useSessionMeta.getState().markUnread(unreadSession.id);
+  useSessions.getState().applyStatus({
+    session_id: compactingSession.id,
+    version: 1,
+    state: "running",
+    activity_kind: "compacting",
+    active_operation_id: "op-compact",
+    active_operation_kind: "compact",
+    active_operation_started_at_ms: compactingSession.updated_at_ms,
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const top = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .slice(0, 5)
+      .map((row) => row.getAttribute("aria-label"));
+  const rowOf = (name: string) => {
+    const row = sidebar.getByRole("button", { name }).parentElement;
+    if (!row) throw new Error(`会话行缺失: ${name}`);
+    row.getBoundingClientRect = () =>
+      ({
+        top: 100,
+        height: 44,
+        bottom: 144,
+        left: 0,
+        right: 200,
+        width: 200,
+        x: 0,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    return row;
+  };
+
+  // 未读（最新时间）与压缩中（较早开工）同属活跃区，按时间混排在 Todo 之下、已读之上。
+  expect(top()).toEqual([
+    todo.title,
+    unreadSession.title,
+    compactingSession.title,
+    recent.title,
+    secondRead.title,
+  ]);
+
+  // 活跃/未读行不可拖动，已读行也不能拖到运行中或未读行上方。
+  expect(rowOf(compactingSession.title).getAttribute("draggable")).toBe("false");
+  expect(rowOf(unreadSession.title).getAttribute("draggable")).toBe("false");
+  fireEvent.dragStart(rowOf(recent.title));
+  fireEvent(
+    rowOf(compactingSession.title),
+    new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
+  );
+  fireEvent.drop(rowOf(compactingSession.title));
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+
+  // 在已读分区内拖动开启手动排序；不把未读/运行中会话冻结进手动顺序。
+  fireEvent.dragStart(rowOf(secondRead.title));
+  fireEvent(
+    rowOf(recent.title),
+    new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
+  );
+  fireEvent.drop(rowOf(recent.title));
+  expect(useSessionMeta.getState().orderByCwd[todo.cwd]?.manual).toBe(true);
+  expect(top()).toEqual([
+    todo.title,
+    unreadSession.title,
+    compactingSession.title,
+    secondRead.title,
+    recent.title,
+  ]);
+
+  // 即使历史手动顺序把该会话记在第 0 位，点进去变已读后仍必须立即落回压缩中/运行中会话之下。
+  act(() => {
+    useSessionMeta.setState((state) => ({
+      orderByCwd: {
+        ...state.orderByCwd,
+        [todo.cwd]: {
+          manual: true,
+          ids: [unreadSession.id, compactingSession.id, secondRead.id, recent.id],
+        },
+      },
+    }));
+  });
+  act(() => useSessionMeta.getState().markRead(unreadSession.id));
+  expect(top()).toEqual([
+    todo.title,
+    compactingSession.title,
+    unreadSession.title,
+    secondRead.title,
+    recent.title,
+  ]);
+
+  act(() => useSessionMeta.getState().resetSessionOrder(todo.cwd));
+  expect(top()).toEqual([
+    todo.title,
+    compactingSession.title,
+    unreadSession.title,
+    recent.title,
+    secondRead.title,
+  ]);
+});
+
+it("旧版顺序不自动生效，可在工作区菜单恢复并切回按最近更新排序", async () => {
+  const [recent, middle, old, oldest] = sidebarSessions(4);
+  const cwd = recent.cwd;
+  useLayout.setState({ expandedWorkspaces: { [cwd]: true } });
+  useSessions.setState({ list: [old, recent, middle], extra: { [oldest.id]: oldest } });
+  useSessionMeta.setState({
+    orderByCwd: { [cwd]: { ids: [old.id, middle.id], manual: false } },
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const titles = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .map((row) => row.getAttribute("aria-label"));
+  const choose = async (name: string) => {
+    fireEvent.keyDown(sidebar.getByRole("button", { name: "Workspace actions" }), { key: "Enter" });
+    fireEvent.click(await sidebar.findByRole("menuitem", { name }));
+  };
+  expect(titles()).toEqual([recent.title, middle.title, old.title, oldest.title]);
+  await choose("Restore previous order");
+  expect(titles()).toEqual([recent.title, old.title, middle.title, oldest.title]);
+  await choose("Sort by recent activity");
+  expect(titles()).toEqual([recent.title, middle.title, old.title, oldest.title]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+});
+
 it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对齐", () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(1000);
@@ -327,6 +597,31 @@ it("相对时间只刷新视口内的会话，滚入或恢复聚焦时立即对�
     formatted.mockRestore();
     vi.useRealTimers();
   }
+});
+
+function expectVisibleSessions(numbers: number[]) {
+  const titles = screen
+    .getAllByRole("button", { name: /^会话 \d+$/ })
+    .map((row) => row.getAttribute("aria-label"));
+  expect(titles).toEqual(numbers.map((n) => `会话 ${n}`));
+}
+
+it("Todo 数量超过默认额度时仍额外显示 6 个普通会话，More 和 Collapse 只影响普通会话", () => {
+  const sessions = sidebarSessions(14);
+  useSessions.setState({ list: sessions });
+  for (const session of sessions.slice(7)) useSessionMeta.getState().markTodo(session.id);
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+  const initial = [8, 9, 10, 11, 12, 13, 14, 1, 2, 3, 4, 5, 6];
+  expectVisibleSessions(initial);
+  fireEvent.click(sidebar.getByRole("button", { name: "More (1)" }));
+  expectVisibleSessions([...initial, 7]);
+  fireEvent.click(sidebar.getAllByRole("button", { name: "Collapse" })[0]);
+  expectVisibleSessions(initial);
 });
 
 it("超长会话列表按段增量展开，展开多次后可从吸顶头或底部一键全部折叠", () => {
@@ -397,7 +692,7 @@ it("Image Playground 侧栏会话列表同步支持分段展开与一键全部�
   expect(sidebar.getByRole("button", { name: "More +20 (30)" })).toBeTruthy();
 });
 
-it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，且三点按钮无矩形背景与焦点框", () => {
+it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，且三点按钮无矩形背景与焦点框", async () => {
   const make = (id: string, title: string, updatedAt: number): SessionInfo => ({
     id,
     title,
@@ -456,7 +751,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent.drop(row1);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 2"]);
   expect(useSessionMeta.getState().orderByCwd).toEqual({
-    "/repo/moc": ["s-3", "s-1", "s-2"],
+    "/repo/moc": { ids: ["s-3", "s-1", "s-2"], manual: true },
   });
 
   // 已有会话更新时间戳不打乱手动顺序；新建会话自动置顶。
@@ -501,12 +796,18 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
     );
   });
   expect(useSessionMeta.getState().orderByCwd).toEqual({
-    "/repo/moc": ["s-1", "s-4"],
+    "/repo/moc": { ids: ["s-1", "s-4"], manual: true },
   });
   act(() => {
     useSessions.getState().remove("s-4");
   });
-  expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
+    "/repo/moc": { ids: ["s-1"], manual: true },
+  });
+  // 只剩一条已排序的记录时，也能清除手动模式，避免后续活动重新固定顺序。
+  fireEvent.keyDown(sidebar.getByRole("button", { name: "Workspace actions" }), { key: "Enter" });
+  fireEvent.click(await sidebar.findByRole("menuitem", { name: "Sort by recent activity" }));
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
@@ -818,7 +1119,7 @@ it("支持失败状态展示、右键菜单标记 Todo 与 Done，以及折叠�
   expect(sidebar.queryByText("Failed")).toBeNull();
 });
 
-it("待审计划可通过标为已完成清除，且新计划恢复待审提示", async () => {
+it("标为已完成只清除提醒，不加载或审批计划，新计划仍提示", async () => {
   const session: SessionInfo = {
     id: "s-plan",
     title: "待审会话",
@@ -842,30 +1143,7 @@ it("待审计划可通过标为已完成清除，且新计划恢复待审提示"
     waiting_kind: "plan",
     pending_plans: 2,
   });
-  let pending = 2;
-  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
-    if (method === "session/load") {
-      return {
-        plans: [
-          { plan_id: "p1", status: "submitted" },
-          { plan_id: "p2", status: "submitted" },
-          { plan_id: "p3", status: "approved" },
-        ],
-      };
-    }
-    if (method === "session/plan_approve") {
-      pending -= 1;
-      useSessions.getState().applyStatus({
-        session_id: session.id,
-        version: 3 - pending,
-        state: "idle",
-        waiting_kind: pending ? "plan" : undefined,
-        pending_plans: pending,
-      });
-      return { session_id: session.id };
-    }
-    throw new Error(`Unexpected RPC: ${method}`);
-  });
+  const call = vi.spyOn(rpc, "call");
   try {
     const sidebar = render(
       <TooltipProvider>
@@ -879,17 +1157,8 @@ it("待审计划可通过标为已完成清除，且新计划恢复待审提示"
     const done = sidebar.getByRole("menuitem", { name: "Mark as done" });
     expect(done.getAttribute("aria-disabled")).not.toBe("true");
     await act(async () => fireEvent.click(done));
-    expect(call.mock.calls).toEqual([
-      ["session/load", { session_id: session.id, max_entries: 0, read_only: true }],
-      [
-        "session/plan_approve",
-        { session_id: session.id, plan_id: "p1", action: "reject", auto_execute: false },
-      ],
-      [
-        "session/plan_approve",
-        { session_id: session.id, plan_id: "p2", action: "reject", auto_execute: false },
-      ],
-    ]);
+    expect(call.mock.calls.map(([method]) => method)).not.toContain("session/load");
+    expect(call.mock.calls.map(([method]) => method)).not.toContain("session/plan_approve");
     expect(row.parentElement?.querySelector('[data-indicator="idle"]')).toBeTruthy();
     expect(sidebar.queryByText("Plan ready")).toBeNull();
     act(() =>
@@ -935,22 +1204,18 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
   );
   fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
 
-  const visibleTitles = () =>
-    sidebar
-      .getAllByRole("button", { name: /^会话 \d+$/ })
-      .map((el) => el.getAttribute("aria-label"));
-  expect(visibleTitles()).toEqual(["会话 1", "会话 2", "会话 3", "会话 4", "会话 5", "会话 6"]);
+  expectVisibleSessions([1, 2, 3, 4, 5, 6]);
 
-  // 原本折叠在 More 后的会话 8 标为 Todo 后立即置顶可见。
+  // 会话 8 从 More 移到顶部，原先可见的 6 个普通会话仍全部可见。
   act(() => useSessionMeta.getState().markTodo("s-8"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 1", "会话 2", "会话 3", "会话 4", "会话 5"]);
+  expectVisibleSessions([8, 1, 2, 3, 4, 5, 6]);
 
   // 新建会话或已有会话活跃上提时，Todo 会话仍稳居最顶。
   act(() => {
     useSessions.getState().upsert(make("s-9", "会话 9", 900));
     useSessions.getState().bumpSession("s-2");
   });
-  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+  expectVisibleSessions([8, 2, 9, 1, 3, 4, 5]);
 
   // 单个 Todo 不可拖入常规区，且常规区内部拖动不破坏 Todo 原本在底层顺序中的位置。
   const rowOf = (name: string) => {
@@ -977,40 +1242,46 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
   fireEvent.drop(rowOf("会话 8"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+  expectVisibleSessions([8, 2, 9, 1, 3, 4, 5]);
 
-  // 常规区内部可正常拖拽：把会话 9 拖到会话 2 上方。
-  fireEvent.dragStart(rowOf("会话 9"));
+  // 常规区内部可正常拖拽：已读会话不能拖到发送中的会话 2 上方，但已读会话之间可互拖。
+  expect(rowOf("会话 2").getAttribute("draggable")).toBe("false");
+  fireEvent.dragStart(rowOf("会话 1"));
   fireEvent(
-    rowOf("会话 2"),
+    rowOf("会话 9"),
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
-  fireEvent.drop(rowOf("会话 2"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 9", "会话 2", "会话 1", "会话 3", "会话 4"]);
+  fireEvent.drop(rowOf("会话 9"));
+  expectVisibleSessions([8, 2, 1, 9, 3, 4, 5]);
 
-  // 标为 Done 后立即按底层顺序回到原位（会话 8 回到 More 之后）。
+  // 标为 Done 后立即回到原时间槽（会话 8 回到 More 之后）。
   act(() => useSessionMeta.getState().markDone("s-8"));
-  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 3", "会话 4", "会话 5"]);
+  expectVisibleSessions([2, 1, 9, 3, 4, 5]);
 
-  // 多个 Todo 之间可互相拖拽排序，标为 Done 后按调整后的相对顺序参与常规排序。
+  // 恢复自动排序后，多个 Todo 之间拖拽只记录 todoOrderByCwd，不会把常规会话切为手动排序。
   act(() => {
+    useSessionMeta.getState().resetSessionOrder("/repo/moc");
     useSessionMeta.getState().markTodo("s-8");
     useSessionMeta.getState().markTodo("s-3");
   });
-  expect(visibleTitles()).toEqual(["会话 3", "会话 8", "会话 9", "会话 2", "会话 1", "会话 4"]);
+  expectVisibleSessions([3, 8, 2, 9, 1, 4, 5, 6]);
   fireEvent.dragStart(rowOf("会话 8"));
   fireEvent(
     rowOf("会话 3"),
     new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
   );
   fireEvent.drop(rowOf("会话 3"));
-  expect(visibleTitles()).toEqual(["会话 8", "会话 3", "会话 9", "会话 2", "会话 1", "会话 4"]);
+  expectVisibleSessions([8, 3, 2, 9, 1, 4, 5, 6]);
+  expect(useSessionMeta.getState().orderByCwd).toEqual({});
+  expect(useSessionMeta.getState().todoOrderByCwd).toEqual({ "/repo/moc": ["s-8", "s-3"] });
 
+  // 标为 Done 后清理 Todo 顺序，回归常规时间排序。
   act(() => {
     useSessionMeta.getState().markDone("s-8");
     useSessionMeta.getState().markDone("s-3");
   });
-  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 8", "会话 3", "会话 4"]);
+  expect(useSessionMeta.getState().todoOrderByCwd).toEqual({});
+  expectVisibleSessions([2, 9, 1, 3, 4, 5]);
 });
 
 it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色蓝字状态", () => {

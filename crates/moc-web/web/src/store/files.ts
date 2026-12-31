@@ -1201,14 +1201,19 @@ function isSameOrWithinPath(path: string, root: string): boolean {
   return a === b || a.startsWith(`${b}/`) || a.startsWith(`${b}\\`);
 }
 
-/** 列出指定 Git 仓库内所有已打开会话中尚未保存的编辑器文件（相对仓库路径）。 */
-export function dirtyEditorFilesForRepo(cwd: string, repoRoot?: string | null): string[] {
+/** 指定工作树中尚未保存的编辑器文件。原地切分支检查所有会话，新建工作树只检查当前会话。 */
+export function dirtyEditorFilesForRepo(
+  cwd: string,
+  repoRoot?: string | null,
+  sessionId?: string,
+): string[] {
   const scope = (repoRoot || cwd).replace(/[\\/]+$/, "");
   if (!scope) return [];
   const seen = new Set<string>();
   const dirty: string[] = [];
-  for (const files of Object.values(useFiles.getState().bySession)) {
-    for (const tab of files.tabs) {
+  const { bySession } = useFiles.getState();
+  for (const files of sessionId ? [bySession[sessionId]] : Object.values(bySession)) {
+    for (const tab of files?.tabs ?? []) {
       if (!hasFileEdits(tab)) continue;
       if (!isSameOrWithinPath(tab.target.path, scope)) continue;
       if (seen.has(tab.target.path)) continue;
@@ -1223,6 +1228,37 @@ export function dirtyEditorFilesForRepo(cwd: string, repoRoot?: string | null): 
     }
   }
   return dirty;
+}
+
+/** 只迁移当前会话的文件标签，按新路径重读正文。切换途中产生的草稿保持原路径。 */
+export function switchWorktreeFiles(sessionId: string, from: string, to: string): void {
+  const files = useFiles.getState().bySession[sessionId];
+  const drafts = new Set(files?.tabs.filter(hasFileEdits).map((tab) => tab.target.path));
+  const remap = (path: string) =>
+    !drafts.has(path) && isSameOrWithinPath(path, from) ? to + path.slice(from.length) : path;
+  if (files) {
+    for (const dir of Object.keys(files.loading)) {
+      if (isSameOrWithinPath(dir, from)) dirSeq.delete(`${sessionId}\n${dir}`);
+    }
+    const outside = ([key]: [string, unknown]) => !isSameOrWithinPath(key, from);
+    patch(sessionId, (current) => ({
+      ...current,
+      expanded: remapKeys(remap, current.expanded),
+      nodes: Object.fromEntries(Object.entries(current.nodes).filter(outside)),
+      loading: Object.fromEntries(Object.entries(current.loading).filter(outside)),
+      tabs: current.tabs.filter(
+        (tab) => tab.target.kind !== "fs" || tab.target.path === remap(tab.target.path),
+      ),
+      active: current.active?.startsWith("fs:")
+        ? `fs:${remap(current.active.slice(3))}`
+        : current.active,
+      treeSelection: undefined,
+      naming: undefined,
+      deleting: undefined,
+      uploadConfirm: undefined,
+    }));
+  }
+  usePanel.getState().remapFilePaths(remap, sessionId);
 }
 
 /** 分支切换后刷新同仓库全部已打开会话的目录树并触发打开文件的 mtime 探测。 */

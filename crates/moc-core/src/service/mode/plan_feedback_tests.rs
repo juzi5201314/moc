@@ -40,6 +40,20 @@ fn prompt_quotes_saved_lines_and_keeps_suggestion_fence() {
 }
 
 #[test]
+fn same_line_notes_keep_their_selected_text_beside_the_saved_source() {
+    let mut first = annotation(3, 3, "明确顺序");
+    first.quote = "先看".into();
+    let mut second = annotation(3, 3, "说明范围");
+    second.quote = "代码".into();
+    let mut whole = annotation(4, 4, "保留");
+    whole.quote.clear();
+    let prompt = compose_revision_prompt(&plan(), &[first, second, whole], None);
+    assert!(prompt.contains("> 1. 先看代码\nSelected text:\n> 先看\nNote:\n明确顺序"));
+    assert!(prompt.contains("Selected text:\n> 代码\nNote:\n说明范围"));
+    assert!(prompt.contains("> 2. 再做修改\nNote:\n保留"));
+}
+
+#[test]
 fn long_excerpts_are_truncated() {
     let mut markdown = String::new();
     for index in 0..80 {

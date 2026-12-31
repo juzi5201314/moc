@@ -320,7 +320,7 @@ pub fn append_fields(effective: &Value, output: &mut Vec<ConfigField>) {
         );
         if let Some(models) = provider.get("models").and_then(Value::as_object) {
             for (model, spec) in models {
-                if spec.get("image_gen").and_then(Value::as_bool) == Some(true) {
+                if spec["image_gen"] == true || spec["decision"] == true {
                     continue;
                 }
                 append(
@@ -377,11 +377,7 @@ pub fn get<'a>(body: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
-pub fn validate(
-    api: Protocol,
-    body: &Map<String, Value>,
-    label: &str,
-) -> Result<(), SharedError> {
+pub fn validate(api: Protocol, body: &Map<String, Value>, label: &str) -> Result<(), SharedError> {
     for Parameter(name, kind) in parameters(api) {
         if let Some(value) = get(body, name)
             && !value.is_null()
@@ -443,10 +439,7 @@ pub fn validate(
 }
 
 /// 模型覆盖逐层合并对象、整体替换数组，保留供应商中未覆盖的同级字段。
-pub fn merge_body(
-    provider: &Map<String, Value>,
-    model: &Map<String, Value>,
-) -> Map<String, Value> {
+pub fn merge_body(provider: &Map<String, Value>, model: &Map<String, Value>) -> Map<String, Value> {
     let mut merged = Value::Object(provider.clone());
     crate::json_merge::merge_json(&mut merged, Value::Object(model.clone()));
     match merged {

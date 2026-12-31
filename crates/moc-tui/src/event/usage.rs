@@ -149,8 +149,11 @@ pub(super) fn show_pricing_status(app: &mut App, connection: &EmbeddedConnection
             Ok(_) => {}
             Err(error) => {
                 let _ = events.send(AppEvent::PricingReport {
-                    text: t!("tui.usage.pricing_refresh_failed_fmt", err = error.to_string())
-                        .into_owned(),
+                    text: t!(
+                        "tui.usage.pricing_refresh_failed_fmt",
+                        err = error.to_string()
+                    )
+                    .into_owned(),
                     error: true,
                 });
             }
@@ -183,8 +186,11 @@ pub(super) fn refresh_pricing(
             Ok(_) => {}
             Err(error) => {
                 let _ = events.send(AppEvent::PricingReport {
-                    text: t!("tui.usage.pricing_refresh_failed_fmt", err = error.to_string())
-                        .into_owned(),
+                    text: t!(
+                        "tui.usage.pricing_refresh_failed_fmt",
+                        err = error.to_string()
+                    )
+                    .into_owned(),
                     error: true,
                 });
             }

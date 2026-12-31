@@ -230,12 +230,15 @@ impl SettingsPanel {
             }
             Ok(ConfigReply::Settings(data)) => {
                 self.data = Some(*data);
+                self.providers.unsaved = false;
+                self.providers.decision_test = None;
                 self.message = None;
                 self.rebuild();
             }
             Ok(ConfigReply::Models(_))
             | Ok(ConfigReply::ExecutableChoices(_))
             | Ok(ConfigReply::ProviderTest(_))
+            | Ok(ConfigReply::DecisionTest(_))
             | Ok(ConfigReply::ShellTest(_))
             | Ok(ConfigReply::PricingSuggestions(_)) => {}
             Ok(ConfigReply::Maintenance(report)) => {

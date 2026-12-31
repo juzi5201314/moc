@@ -46,14 +46,15 @@ pub(super) struct SessionGrants {
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
         let scratch = support
-            .modes
-            .iter()
-            .any(|mode| !mode.is_unsandboxed())
+            .workspace_runner
+            .is_some()
             .then(|| crate::sandbox::SandboxScratch::new().ok())
             .flatten()
             .map(Arc::new);
         Self {
             swarm: Default::default(),
+            turbo_boundary: Default::default(),
+            turbo: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
             responses: Default::default(),
@@ -65,6 +66,7 @@ impl SessionRuntime {
             ),
             loaded_skills: Arc::new(RwLock::new(std::collections::HashSet::new())),
             steering: Mutex::new(management::Steering::default()),
+            approval: Default::default(),
             agent_inbox: Mutex::new(crate::agents::AgentInbox::default()),
             agent_finishing: AtomicBool::new(false),
             agent_finish_notify: tokio::sync::Notify::new(),
@@ -121,9 +123,18 @@ impl SessionRuntime {
     }
 }
 
+// 仅用作内存缓存键，NUL 禁止与真实项目路径重合。
+fn resource_key(path: &Path) -> PathBuf {
+    let mut key = path.to_owned();
+    if let Some(env) = moc_shared::environment::current() {
+        key.push(format!("\0{}", env.id));
+    }
+    key
+}
 impl CoreInner {
     pub(crate) fn config(&self) -> Arc<ResolvedConfig> {
-        Arc::clone(&self.config.read())
+        self.scoped_config()
+            .unwrap_or_else(|| Arc::clone(&self.config.read()))
     }
 
     /// 与 `cache_project_config` 采用相同的锁序，避免新全局配置配上旧项目快照。
@@ -269,6 +280,16 @@ impl CoreInner {
         broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
     }
 
+    /// 摘要或技能配置变化时，已打开的技能列表与后续提示共用新索引。
+    pub(crate) fn invalidate_skills(&self) {
+        self.skill_indexes.write().clear();
+        self.broadcast_skills_changed();
+    }
+
+    pub(crate) fn broadcast_skills_changed(&self) {
+        broadcast_skills_changed(&self.global_sinks);
+    }
+
     /// 返回当前内存中所有活跃会话的状态摘要及字段预热标记（供 `session/list` 合并冷扫描兜底字段）。
     pub(crate) fn all_session_statuses_with_hydration(
         &self,
@@ -281,7 +302,7 @@ impl CoreInner {
 
     /// 连接彻底关闭时回收全部连接级资源，不影响正在运行的 Core 操作；
     /// 返回因本连接断开而解除续跑让位（`continuation_holds` 归零）的会话 ID 列表。
-    pub(crate) fn on_connection_closed(&self, connection_id: u64) -> Vec<String> {
+    pub(crate) fn on_connection_closed(self: &Arc<Self>, connection_id: u64) -> Vec<String> {
         self.capabilities.write().remove(&connection_id);
         self.clients.write().remove(&connection_id);
         self.global_sinks.lock().remove(&connection_id);
@@ -294,9 +315,43 @@ impl CoreInner {
         self.context_views.lock().remove_connection(connection_id);
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         for hub in hubs {
+            let was_attached = hub.has_connection(connection_id);
             hub.remove_connection(connection_id);
+            if was_attached && !hub.has_subscribers() {
+                self.schedule_idle_unload(hub.session_id());
+                self.worktree_departures
+                    .lock()
+                    .insert(hub.session_id().to_owned());
+            }
         }
         self.operations.clear_connection_holds(connection_id)
+    }
+
+    pub(super) fn schedule_idle_unload(self: &Arc<Self>, sid: &str) {
+        let Some(record) = self.sessions.get_loaded(sid) else {
+            return;
+        };
+        record.disconnected();
+        let stamp = record.last_accessed_ms();
+        let record = Arc::downgrade(&record);
+        let inner = Arc::downgrade(self);
+        let sid = sid.to_owned();
+        moc_shared::task::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let (Some(inner), Some(record)) = (inner.upgrade(), record.upgrade()) else {
+                return;
+            };
+            if inner.shutdown.is_cancelled()
+                || record.last_accessed_ms() != stamp
+                || inner.sessions.check_record(&sid, &record).is_err()
+            {
+                return;
+            }
+            let protected = inner.live_agent_protected_ids().await;
+            inner
+                .try_evict_idle_session(&sid, &record, &protected)
+                .await;
+        });
     }
 
     pub(crate) fn capability_snapshot_for_connection(
@@ -318,6 +373,7 @@ impl CoreInner {
             .unwrap_or_else(|| frontend_fallback.to_owned());
         let web_widgets = frontend == "webui";
         ClientCapabilitySnapshot {
+            review_origin: matches!(frontend.as_str(), "tui" | "webui"),
             ask_requests: caps.ask_requests,
             permission_requests: caps.permission_requests,
             frontend,
@@ -339,6 +395,7 @@ impl CoreInner {
                 let caps_table = self.capabilities.read();
                 let clients_table = self.clients.read();
                 let mut merged = ClientCapabilitySnapshot {
+                    review_origin: fallback.review_origin,
                     ask_requests: false,
                     permission_requests: false,
                     frontend: fallback.frontend.clone(),
@@ -366,7 +423,10 @@ impl CoreInner {
         if let Some(runtime) = self.runtimes.lock().await.get(&root_id).cloned()
             && let Some(cached) = runtime.last_control_caps.lock().clone()
         {
-            return cached;
+            return ClientCapabilitySnapshot {
+                review_origin: fallback.review_origin,
+                ..cached
+            };
         }
         fallback.clone()
     }
@@ -579,7 +639,9 @@ impl CoreInner {
     pub(crate) fn project_config(&self, cwd: &Path) -> Result<Arc<ResolvedConfig>, CoreError> {
         let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         self.touch_cwd(&key);
-        if let Some(config) = self.project_configs.read().get(&key).cloned() {
+        if moc_shared::environment::current().is_none()
+            && let Some(config) = self.project_configs.read().get(&key).cloned()
+        {
             return Ok(config);
         }
         let base = self.config();
@@ -614,7 +676,10 @@ impl CoreInner {
         key: &Path,
         cache: bool,
     ) -> Result<Arc<ResolvedConfig>, CoreError> {
-        if cache && let Some(config) = self.project_configs.read().get(key).cloned() {
+        if cache
+            && moc_shared::environment::current().is_none()
+            && let Some(config) = self.project_configs.read().get(key).cloned()
+        {
             return Ok(config);
         }
         let base = self.config();
@@ -759,6 +824,7 @@ impl CoreInner {
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Ask { params },
+                super::interactions::Reviewer::Standard,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )
@@ -770,15 +836,22 @@ impl CoreInner {
         &self,
         op: &OperationContext,
         params: moc_protocol::methods::PermissionRequestParams,
+        reviewer: super::interactions::Reviewer,
     ) -> super::interactions::InteractionOutcome {
         let root_id = self.root_session_id(&op.session_id).await;
         let target_hub = self.session_hub(&root_id);
+        if reviewer == super::interactions::Reviewer::Personal
+            && !self.personal_control(&target_hub, None)
+        {
+            return super::interactions::InteractionOutcome::Unavailable(None);
+        }
         self.interactions
             .request(
                 target_hub,
                 op.session_id.clone(),
                 op.operation_id.clone(),
                 moc_protocol::methods::InteractionPayload::Permission { params },
+                reviewer,
                 &op.cancel,
                 op.interaction_observer.as_ref(),
             )
@@ -812,7 +885,8 @@ impl CoreInner {
         paths: Option<&Arc<ProjectPaths>>,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
         self.touch_cwd(key);
-        if let Some(manager) = self.mcp_managers.lock().await.get(key) {
+        let scope = resource_key(key);
+        if let Some(manager) = self.mcp_managers.lock().await.get(&scope) {
             return Ok(Arc::clone(manager));
         }
         let key = key.to_owned();
@@ -828,30 +902,30 @@ impl CoreInner {
             .await
             .map_err(|error| CoreError::Config(error.to_string()))?;
             let managers = self.mcp_managers.lock().await;
-            if let Some(existing) = managers.get(&key) {
+            if let Some(existing) = managers.get(&scope) {
                 return Ok(Arc::clone(existing));
             }
-            if Arc::ptr_eq(&base, &self.config.read()) {
+            if Arc::ptr_eq(&base, &self.config()) {
                 break (parsed, managers, base.network.mcp.clone());
             }
         };
         let (servers, config_ok) = match parsed {
             Ok(servers) => {
-                self.mcp_config_errors.write().remove(&key);
+                self.mcp_config_errors.write().remove(&scope);
                 (servers, true)
             }
             Err(error) => {
                 tracing::error!(%error, cwd = %key.display(), "MCP 配置解析失败，跳过全部 server");
                 self.mcp_config_errors
                     .write()
-                    .insert(key.clone(), error.to_string());
+                    .insert(scope.clone(), error.to_string());
                 (Vec::new(), false)
             }
         };
         let manager = moc_mcp::McpManager::with_proxy(servers, self.shutdown.child_token(), route);
         let watch = !manager.is_empty();
         if config_ok && (cache_empty || watch) {
-            managers.insert(key.clone(), Arc::clone(&manager));
+            managers.insert(scope, Arc::clone(&manager));
         }
         drop(managers);
         if watch {
@@ -865,6 +939,9 @@ impl CoreInner {
         let weak = Arc::downgrade(manager);
         let cancel = manager.shutdown_token();
         let sinks = Arc::clone(&self.mcp_status_sinks);
+        let scope = moc_shared::environment::current()
+            .map(|env| env.id)
+            .unwrap_or_default();
         let cwd = key.to_string_lossy().into_owned();
         let mut watchers = self.mcp_watchers.lock().await;
         while watchers.try_join_next().is_some() {}
@@ -883,7 +960,7 @@ impl CoreInner {
                     break;
                 };
                 let snapshot = mcp_snapshot_from_manager(&cwd, &manager, None);
-                broadcast_mcp_status(&sinks, snapshot).await;
+                broadcast_mcp_status(&sinks, scope, snapshot).await;
             }
         });
     }
@@ -894,15 +971,29 @@ impl CoreInner {
         connection_id: u64,
         sink: moc_protocol::UpdateSink,
     ) {
-        self.mcp_status_sinks
-            .lock()
-            .insert(connection_id, sink.clone());
+        self.mcp_status_sinks.lock().insert(
+            connection_id,
+            (
+                moc_shared::environment::current()
+                    .map(|env| env.id)
+                    .unwrap_or_default(),
+                sink.clone(),
+            ),
+        );
         self.global_sinks.lock().insert(connection_id, sink);
     }
 
     /// 登记接收 `mcp/status_updated` 通知的连接。
     pub(crate) fn register_mcp_sink(&self, connection_id: u64, sink: moc_protocol::UpdateSink) {
-        self.mcp_status_sinks.lock().insert(connection_id, sink);
+        self.mcp_status_sinks.lock().insert(
+            connection_id,
+            (
+                moc_shared::environment::current()
+                    .map(|env| env.id)
+                    .unwrap_or_default(),
+                sink,
+            ),
+        );
     }
 
     /// 惰性启动浏览器事件广播任务（最多启动一次；无 tokio 运行时时静默延后）。
@@ -1044,7 +1135,7 @@ impl CoreInner {
 
     /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，以及处于活跃/布防态的蜂群根会话 ID，
     /// 防止空闲回收误卸运行中的代理树或解除蜂群布防。
-    async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
+    pub(super) async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
         let mut protected = {
             let registry = self.agents.lock().await;
             let mut protected = std::collections::HashSet::new();
@@ -1084,6 +1175,9 @@ impl CoreInner {
         {
             return false;
         }
+        let Ok(_files) = record.files.try_write() else {
+            return false;
+        };
         let Ok(_prompt) = record.try_prompt_lock() else {
             return false;
         };
@@ -1124,6 +1218,7 @@ impl CoreInner {
         }
         let is_subagent = record.state.lock().await.session.is_subagent();
         if !is_subagent {
+            self.browser.end_borrow(session_id).await;
             self.browser.close_session(session_id).await;
         }
         self.sessions.cache_record_listing(record).await;
@@ -1185,7 +1280,7 @@ impl CoreInner {
     pub(crate) async fn run_idle_maintenance(&self) {
         const MAX_IDLE_SESSIONS: usize = 4;
         const MAX_IDLE_BYTES: usize = 64 * 1024 * 1024;
-        const IDLE_SESSION_TTL_MS: u64 = 10 * 60 * 1000;
+        const IDLE_SESSION_TTL_MS: u64 = 30_000;
         const IDLE_SUBAGENT_TTL_MS: u64 = 5 * 60 * 1000;
         const CWD_CACHE_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
@@ -1298,8 +1393,8 @@ impl CoreInner {
             };
             let over_budget =
                 remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
-            let expired = idle_ms >= ttl_ms && (is_subagent || remaining_count > 1);
-            if over_budget || expired {
+            let expired = idle_ms >= ttl_ms;
+            if (over_budget && idle_ms >= IDLE_SESSION_TTL_MS) || expired {
                 if self.try_evict_idle_session(&id, &record, &protected).await {
                     remaining_count = remaining_count.saturating_sub(1);
                     remaining_bytes = remaining_bytes.saturating_sub(size);
@@ -1370,6 +1465,20 @@ impl CoreInner {
                 manager.shutdown().await;
             }
         }
+
+        // 5 分钟兜底巡检，与启动、任务结束和离开会话共用同一判定。
+        const WORKTREE_GC_INTERVAL_MS: u64 = 5 * 60 * 1000;
+        {
+            let last_gc = self.last_worktree_gc_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(last_gc) >= WORKTREE_GC_INTERVAL_MS
+                && self
+                    .last_worktree_gc_ms
+                    .compare_exchange(last_gc, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                crate::worktree::gc::maintain(self).await;
+            }
+        }
     }
 
     /// 沿 `parent_session_id` 向上回溯至顶层根会话，让 `browser` 子代理与主会话共享同一浏览器视图。
@@ -1416,7 +1525,12 @@ impl CoreInner {
             return;
         }
         // 配置错误不会创建非空管理器，因此没有状态监听任务；主动推送一次让前端立即可见。
-        if let Some(config_error) = self.mcp_config_errors.read().get(&key).cloned() {
+        if let Some(config_error) = self
+            .mcp_config_errors
+            .read()
+            .get(&resource_key(&key))
+            .cloned()
+        {
             let snapshot = moc_protocol::methods::McpStatusSnapshot {
                 cwd: key.to_string_lossy().into_owned(),
                 servers: Vec::new(),
@@ -1437,7 +1551,11 @@ impl CoreInner {
         if warm && !manager.is_empty() {
             manager.start().await;
         }
-        let config_error = self.mcp_config_errors.read().get(&key).cloned();
+        let config_error = self
+            .mcp_config_errors
+            .read()
+            .get(&resource_key(&key))
+            .cloned();
         Ok(mcp_snapshot_from_manager(
             &key.to_string_lossy(),
             &manager,
@@ -1455,8 +1573,12 @@ impl CoreInner {
         let key = project_key(cwd).await;
         if server.is_none() {
             let mut managers = self.mcp_managers.lock().await;
-            if managers.get(&key).is_some_and(|manager| manager.is_empty()) {
-                managers.remove(&key);
+            let scope = resource_key(&key);
+            if managers
+                .get(&scope)
+                .is_some_and(|manager| manager.is_empty())
+            {
+                managers.remove(&scope);
             }
         }
         let manager = self.mcp_manager(&key, false, None).await?;
@@ -1464,7 +1586,11 @@ impl CoreInner {
             if let Some(name) = server {
                 return Err(CoreError::Tool(format!("unknown MCP server `{name}`")));
             }
-            let config_error = self.mcp_config_errors.read().get(&key).cloned();
+            let config_error = self
+                .mcp_config_errors
+                .read()
+                .get(&resource_key(&key))
+                .cloned();
             let snapshot = moc_protocol::methods::McpStatusSnapshot {
                 cwd: key.to_string_lossy().into_owned(),
                 servers: Vec::new(),
@@ -1477,7 +1603,11 @@ impl CoreInner {
             .reconnect(server)
             .await
             .map_err(|error| CoreError::Tool(error.to_string()))?;
-        let config_error = self.mcp_config_errors.read().get(&key).cloned();
+        let config_error = self
+            .mcp_config_errors
+            .read()
+            .get(&resource_key(&key))
+            .cloned();
         Ok(mcp_snapshot_from_manager(
             &key.to_string_lossy(),
             &manager,
@@ -1495,7 +1625,14 @@ impl CoreInner {
     fn spawn_broadcast_mcp_status(&self, snapshot: moc_protocol::methods::McpStatusSnapshot) {
         let sinks = Arc::clone(&self.mcp_status_sinks);
         moc_shared::task::spawn(async move {
-            broadcast_mcp_status(&sinks, snapshot).await;
+            broadcast_mcp_status(
+                &sinks,
+                moc_shared::environment::current()
+                    .map(|env| env.id)
+                    .unwrap_or_default(),
+                snapshot,
+            )
+            .await;
         });
     }
 
@@ -1504,14 +1641,23 @@ impl CoreInner {
         &self,
         config: &ResolvedConfig,
     ) -> Option<Arc<moc_plugin::PluginHost>> {
-        let host = self.plugin_hosts.lock().await.get(&config.cwd)?;
+        let scope_key = resource_key(&config.cwd);
+        let host = self.plugin_hosts.lock().await.get(&scope_key)?;
         let stamp = moc_plugin::fingerprint_async(
             config.cwd.clone(),
             config.home.clone(),
             config.plugins.settings(),
         )
         .await;
-        (host.stamp() == stamp).then_some(host)
+        if host.stamp() == stamp {
+            Some(host)
+        } else {
+            self.plugin_hosts
+                .lock()
+                .await
+                .remove_if_same(&scope_key, &host);
+            None
+        }
     }
 
     /// 获取该项目的插件宿主：新鲜度窗口内直接返回缓存，过期后在阻塞线程池校验指纹，
@@ -1544,12 +1690,13 @@ impl CoreInner {
     ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
         const PLUGIN_HOST_FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
+        let raw_scope_key = resource_key(cwd);
         let generation = if mode == PluginRefreshMode::UseFreshnessTtl {
             let now = tokio::time::Instant::now();
             let (fresh, generation) = {
                 let cache = self.plugin_hosts.lock().await;
                 (
-                    cache.get_fresh(cwd, now, PLUGIN_HOST_FRESHNESS_TTL),
+                    cache.get_fresh(&raw_scope_key, now, PLUGIN_HOST_FRESHNESS_TTL),
                     cache.generation(),
                 )
             };
@@ -1564,6 +1711,7 @@ impl CoreInner {
 
         // 以下文件系统与插件激活操作均不得持有 `self.plugin_hosts` 锁，也不能在 Tokio 工作线程上阻塞。
         let key = project_key(cwd).await;
+        let scope_key = resource_key(&key);
         self.touch_cwd(&key);
         let config = self.config_for_key(&key, true).await?;
         let settings = config.plugins.settings();
@@ -1575,8 +1723,8 @@ impl CoreInner {
         if mode != PluginRefreshMode::ForceRebuild {
             let mut cache = self.plugin_hosts.lock().await;
             if let Some(host) = cache.refresh_if_matching(
-                cwd,
-                &key,
+                &raw_scope_key,
+                &scope_key,
                 inventory.stamp(),
                 tokio::time::Instant::now(),
             ) {
@@ -1602,7 +1750,8 @@ impl CoreInner {
         .await;
         // 必须覆盖：命中的旧宿主指纹过期了，`or_insert` 会把它留下、丢掉刚加载的这份。
         self.plugin_hosts.lock().await.insert(
-            cwd,
+            &raw_scope_key,
+            scope_key,
             key,
             Arc::clone(&host),
             tokio::time::Instant::now(),
@@ -1618,7 +1767,7 @@ impl CoreInner {
     ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
         // 键必须与 `project_plugins` 一致：先按 canonicalize 后的 cwd 移除，再绕过新鲜度窗口重建。
         let key = project_key(cwd).await;
-        self.plugin_hosts.lock().await.remove(&key);
+        self.plugin_hosts.lock().await.remove(&resource_key(&key));
         self.project_plugins_inner(&key, PluginRefreshMode::ForceRebuild)
             .await
     }
@@ -1688,7 +1837,7 @@ impl SkillDiscovery {
         project: &ProjectPaths,
         config: &ResolvedConfig,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
-        // 技能压缩也会预填索引；首次读取即使命中，也要注册目录监听。
+        // 先注册监听，再读取索引，覆盖首次扫描期间的目录变更。
         self.watch_skill_dirs(project, config);
         if let Some(index) = self.skill_indexes.read().get(&config.cwd).cloned() {
             return Ok(index);
@@ -1718,12 +1867,13 @@ impl SkillDiscovery {
         use notify::Watcher;
         let mut roots = Vec::new();
         if config.skills.moc_project || config.skills.agents_project {
-            let project_root = project.git_root().unwrap_or(&project.cwd);
-            if config.skills.moc_project {
-                roots.push(project_root.join(".moc/skills"));
-            }
-            if config.skills.agents_project {
-                roots.push(project_root.join(".agents/skills"));
+            for dir in crate::skills::discovery::project_dirs(&project.cwd, project.git_root()) {
+                if config.skills.moc_project {
+                    roots.push(dir.join(".moc/skills"));
+                }
+                if config.skills.agents_project {
+                    roots.push(dir.join(".agents/skills"));
+                }
             }
         }
         roots.extend(
@@ -1970,13 +2120,17 @@ fn mcp_snapshot_from_manager(
 }
 
 async fn broadcast_mcp_status(
-    sinks: &Arc<parking_lot::Mutex<std::collections::HashMap<u64, moc_protocol::UpdateSink>>>,
+    sinks: &Arc<
+        parking_lot::Mutex<std::collections::HashMap<u64, (u64, moc_protocol::UpdateSink)>>,
+    >,
+    scope: u64,
     snapshot: moc_protocol::methods::McpStatusSnapshot,
 ) {
     let targets: Vec<(u64, moc_protocol::UpdateSink)> = sinks
         .lock()
         .iter()
-        .map(|(id, sink)| (*id, sink.clone()))
+        .filter(|(_, (owner, _))| *owner == scope)
+        .map(|(id, (_, sink))| (*id, sink.clone()))
         .collect();
     if targets.is_empty() {
         return;
@@ -2229,11 +2383,7 @@ mod tests {
             let name = format!("bench-{idx}");
             let dir = plugins_root.join(&name);
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("plugin.json"),
-                format!(r#"{{"name":"{name}"}}"#),
-            )
-            .unwrap();
+            std::fs::write(dir.join("plugin.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
             let body = if activate_work_ms > 0 {
                 format!(
                     r#"export default {{

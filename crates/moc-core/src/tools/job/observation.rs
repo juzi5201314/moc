@@ -184,6 +184,17 @@ impl JobManager {
 
     /// 用户把前台任务转入后台；名额满也放行——进程已经在跑，转后台只是不再阻塞模型。
     pub(crate) async fn background_by_user(&self, id: &str) -> Result<JobInfo, ToolError> {
+        if self
+            .jobs
+            .lock()
+            .get(id)
+            .is_some_and(|job| job.foreground_only)
+        {
+            return Err(ToolError::new(
+                "E_MODE",
+                "Boost commands must stay in the foreground",
+            ));
+        }
         let permit = self.slots.try_acquire(0).expect("无上限时总能取得名额");
         match self.detach(id, JobOrigin::UserBackground, permit).await {
             Some(info) => Ok(info),
@@ -211,7 +222,7 @@ impl JobManager {
         let (info, announce) = {
             let mut jobs = self.jobs.lock();
             let job = jobs.get_mut(id)?;
-            if job.status.is_terminal() || job.attached.is_none() {
+            if job.foreground_only || job.status.is_terminal() || job.attached.is_none() {
                 return None;
             }
             // 丢弃发送端：前台等待者的接收端随即返回，工具调用以「已转后台」结束。
