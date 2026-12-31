@@ -1759,7 +1759,7 @@ export const zh = {
   "pr.submit": "Submit",
   "pr.normal": "普通",
   "pr.criteria": "验收清单",
-  "pr.recommended": "推荐",
+  "pr.recommended": "计划编写者推荐",
   "pr.turbo_git": "写入任务可能初始化 Git 并创建工作树。",
   "pr.submit_hint": "请先添加批注再提交。",
   "pr.submit_n": "提交 {n} 条批注",

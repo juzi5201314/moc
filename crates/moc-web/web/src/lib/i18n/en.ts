@@ -1833,7 +1833,7 @@ export const en: Record<MsgKey, string> = {
   "pr.submit": "Submit",
   "pr.normal": "Normal",
   "pr.criteria": "Acceptance criteria",
-  "pr.recommended": "Recommended",
+  "pr.recommended": "Recommended by the planner",
   "pr.turbo_git": "Write tasks may initialize Git and create worktrees.",
   "pr.submit_hint": "Write annotations before submitting.",
   "pr.submit_n": "Submit {n} annotations",

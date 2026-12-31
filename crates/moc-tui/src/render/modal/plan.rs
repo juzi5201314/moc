@@ -73,22 +73,90 @@ pub(super) fn plan_status_note(status: PlanStatus) -> std::borrow::Cow<'static, 
     }
 }
 
+fn strategy_label(strategy: moc_protocol::PlanStrategy) -> std::borrow::Cow<'static, str> {
+    if strategy == moc_protocol::PlanStrategy::Normal {
+        t!("core.config.opt.plan_strategy.normal")
+    } else {
+        strategy.label().into()
+    }
+}
+
+/// ratatui 只保留普通下划线。用终端原生点线覆绘可见标签，不改变字符和命中宽度。
+pub(crate) fn emit_plan_recommendation(
+    app: &App,
+    buffer: &ratatui::buffer::Buffer,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
+    use crossterm::style::{Attribute, Print, SetAttribute, SetStyle};
+    use ratatui::backend::IntoCrossterm;
+
+    let Some(Modal::Plan { state }) = &app.modal else {
+        return Ok(());
+    };
+    let Some(approval) = state.contract.as_ref().and_then(|c| c.approvals.first()) else {
+        return Ok(());
+    };
+    let strategy = approval.contract.recommended_execution_strategy;
+    let Some((_, rect)) = app
+        .plan_control_hits
+        .iter()
+        .find(|(c, _)| *c == PlanControl::Strategy(strategy))
+    else {
+        return Ok(());
+    };
+    let label = strategy_label(strategy);
+    // 被菜单遮挡或被窄窗口裁剪时，不能覆盖上层内容。
+    if usize::from(rect.width) != str_width(&label) + 4 {
+        return Ok(());
+    }
+    let x = rect.x + 3;
+    let Some(cell) = buffer.cell((x, rect.y)) else {
+        return Ok(());
+    };
+    if !cell.modifier.contains(Modifier::UNDERLINED) {
+        return Ok(());
+    }
+    let mut col = x;
+    for ch in label.chars() {
+        let Some(current) = buffer.cell((col, rect.y)) else {
+            return Ok(());
+        };
+        if current.style() != cell.style() || !current.symbol().starts_with(ch) {
+            return Ok(());
+        }
+        col += str_width(current.symbol()) as u16;
+    }
+    crossterm::execute!(
+        out,
+        SavePosition,
+        MoveTo(x, rect.y),
+        SetStyle(cell.style().into_crossterm()),
+        SetAttribute(Attribute::Underdotted),
+        Print(label),
+        SetAttribute(Attribute::Reset),
+        RestorePosition
+    )
+}
+
 /// 动作区按钮（显示顺序即焦点环顺序；`Submit` 仅在有草稿时出现）。
 fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
-    let make = |control: PlanControl, label: String, kind: ButtonKind| {
-        let button_state = if state.submitting || state.review_busy {
+    let button_state = |control| {
+        if state.submitting || state.review_busy {
             ButtonState::Disabled
         } else if state.focus == control {
             ButtonState::Focused
         } else {
             ButtonState::Normal
-        };
+        }
+    };
+    let make = |control: PlanControl, label: String, kind: ButtonKind| {
         (
             control,
             Control::Button(Button {
                 label,
                 kind,
-                state: button_state,
+                state: button_state(control),
             }),
         )
     };
@@ -106,26 +174,15 @@ fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
     }
     if let Some(a) = state.contract.as_ref().and_then(|c| c.approvals.first()) {
         for s in moc_protocol::PlanStrategy::ALL {
-            let mark = if s == a.contract.recommended_execution_strategy {
-                "✦"
-            } else {
-                " "
-            };
-            let selected = if state.execution_strategy == s {
-                "●"
-            } else {
-                "○"
-            };
-            items.push(secondary(
-                PlanControl::Strategy(s),
-                format!(
-                    "{selected} {}{mark}",
-                    if s == moc_protocol::PlanStrategy::Normal {
-                        t!("core.config.opt.plan_strategy.normal").into_owned()
-                    } else {
-                        s.label().into()
-                    }
-                ),
+            let control = PlanControl::Strategy(s);
+            items.push((
+                control,
+                Control::Choice {
+                    label: strategy_label(s).into_owned(),
+                    selected: state.execution_strategy == s,
+                    recommended: a.contract.recommended_execution_strategy == s,
+                    state: button_state(control),
+                },
             ));
         }
     }

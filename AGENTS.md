@@ -29,7 +29,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **Turbo（TUI / WebUI）**：`/turbo <任务>` 在独立工作树并行实现，按同一组验收条件择优回写。`/turbo` 查看候选，`/turbo off` 终止并保留历史；并发和模型池配置见 [Turbo](docs/turbo.md)。
 - **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。WebUI 会话顶栏可让空闲会话在新工作树中继续，按文件确认复制改动，原目录不变。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
-- **计划契约（TUI / WebUI）**：`/plan [--normal|--boost|--swarm|--turbo] [需求]` 选择规划策略，审批另选执行策略。推荐星标不代选。执行者在最终答复中汇总验收结果（见 `docs/plan-review.md`）。
+- **计划契约（TUI / WebUI）**：`/plan [--normal|--boost|--swarm|--turbo] [需求]` 选择规划策略，审批另选执行策略。下划线标记推荐项，不代选。执行者在最终答复中汇总验收结果（见 `docs/plan-review.md`）。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。

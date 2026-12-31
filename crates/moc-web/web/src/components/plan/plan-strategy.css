@@ -1,10 +1,5 @@
-@media (prefers-reduced-motion: no-preference) {
-  .plan-spark {
-    animation: plan-glint 640ms ease-in-out;
-  }
-  @keyframes plan-glint {
-    45% {
-      transform: scale(1.22) rotate(10deg);
-    }
-  }
+.plan-recommendation {
+  text-decoration: underline dotted color-mix(in srgb, var(--muted-foreground) 75%, transparent);
+  text-underline-offset: 0.3em;
+  text-decoration-skip-ink: none;
 }

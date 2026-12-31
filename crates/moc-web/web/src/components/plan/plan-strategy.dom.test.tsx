@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import type { PlanInfo, PlanStrategy, SessionPlanContractResult } from "@/protocol/types";
@@ -42,15 +43,30 @@ it.each(strategies)("推荐 %s 时只标出对应按钮，手动选择与版本�
     ],
   };
   vi.spyOn(rpc, "call").mockResolvedValue(data);
-  const view = render(<PlanStrategyBar sessionId="s" plan={plan} busy={false} onJump={() => {}} />);
-  await waitFor(() => expect(view.container.querySelectorAll(".plan-spark")).toHaveLength(1));
+  const view = render(
+    <TooltipProvider>
+      <PlanStrategyBar sessionId="s" plan={plan} busy={false} onJump={() => {}} />
+    </TooltipProvider>,
+  );
+  await waitFor(() => expect(view.container.querySelectorAll("fieldset button")).toHaveLength(4));
   expect(view.container.querySelector("summary")?.textContent).toBe(`${t("pr.criteria")} (1)`);
-  const buttons = view.container.querySelectorAll("fieldset button");
-  const index = strategies.indexOf(recommended);
-  expect(buttons[index].querySelector(".plan-spark")).not.toBeNull();
-  expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+  const group = view.container.querySelector("fieldset") as HTMLFieldSetElement;
+  const buttons = group.querySelectorAll("button");
+  const suggested = buttons[strategies.indexOf(recommended)];
+  expect(group.classList.contains("bg-muted")).toBe(false);
+  const checkSelection = (index: number) => {
+    expect(group.querySelectorAll(".plan-recommendation")).toHaveLength(1);
+    expect(suggested.querySelector(".plan-recommendation")).not.toBeNull();
+    expect(group.querySelector('[aria-pressed="true"]')).toBe(buttons[index]);
+    expect(group.querySelector(".bg-accent")).toBe(buttons[index]);
+    expect(buttons[index].className).not.toContain("bg-background");
+  };
+  checkSelection(0);
+  fireEvent.focus(suggested);
+  await waitFor(() => expect(view.getByRole("tooltip").textContent).toBe(t("pr.recommended")));
+  checkSelection(0);
   fireEvent.click(buttons[2]);
-  expect(buttons[index].querySelector(".plan-spark")).not.toBeNull();
+  checkSelection(2);
   expect(approvalFields("s", "v1")).toEqual({
     execution_strategy: "swarm",
     approval_snapshot: "frozen",

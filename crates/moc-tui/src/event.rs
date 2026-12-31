@@ -255,7 +255,8 @@ async fn event_loop(
             let draw_result = guard.draw(|frame| render::draw(frame, app, &mut view));
             next_frame = tokio::time::Instant::now() + FRAME_BUDGET;
             dirty = view.has_deferred_render();
-            draw_result?;
+            let frame = draw_result?;
+            render::modal::emit_plan_recommendation(app, frame.buffer, &mut std::io::stdout())?;
             // 位图只能画在帧之后：先让 ratatui 把文本与底色写完，再按格坐标贴图
             crate::render::graphics::emit(app, &mut std::io::stdout())?;
             guard.set_title(&render::terminal_title(app));

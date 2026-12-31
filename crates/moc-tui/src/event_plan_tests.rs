@@ -710,6 +710,62 @@ fn first_index(app: &App, block: (usize, usize)) -> usize {
         .unwrap_or(0)
 }
 
+#[tokio::test]
+async fn plan_strategy_recommendation_stays_on_label_when_selection_changes() {
+    use crate::modal::PlanControl::Strategy;
+    use moc_protocol::PlanStrategy;
+    use ratatui::style::Modifier;
+
+    let mut h = PlanHarness::new().await;
+    h.write_and_review().await;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 32)).unwrap();
+    let mut view = render::ScrollbackView::new();
+    for selected in [
+        PlanStrategy::Normal,
+        PlanStrategy::Turbo,
+        PlanStrategy::Boost,
+    ] {
+        let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+            panic!("缺少计划审阅窗口");
+        };
+        state.execution_strategy = selected;
+        state.focus = Strategy(PlanStrategy::Swarm);
+        let frame = terminal
+            .draw(|frame| render::draw(frame, &mut h.app, &mut view))
+            .unwrap();
+        for strategy in PlanStrategy::ALL {
+            let (_, area) = h
+                .app
+                .plan_control_hits
+                .iter()
+                .find(|(c, _)| *c == Strategy(strategy))
+                .unwrap();
+            let marker = &frame.buffer[(area.x + 1, area.y)];
+            assert_eq!(
+                marker.symbol(),
+                if strategy == selected { "●" } else { "○" }
+            );
+            assert!(!marker.modifier.contains(Modifier::UNDERLINED));
+            let name = &frame.buffer[(area.x + 3, area.y)];
+            assert_eq!(
+                name.modifier.contains(Modifier::UNDERLINED),
+                strategy == PlanStrategy::Turbo
+            );
+            if strategy == PlanStrategy::Turbo {
+                assert_eq!(name.underline_color, h.app.theme.accent_user);
+            }
+            if strategy != PlanStrategy::Swarm {
+                assert_eq!(name.bg == h.app.theme.bg_highlight, strategy == selected);
+            }
+        }
+        let mut bytes = Vec::new();
+        render::modal::emit_plan_recommendation(&h.app, frame.buffer, &mut bytes).unwrap();
+        let output = String::from_utf8(bytes).unwrap();
+        assert!(output.contains("\x1b[4:4m") && output.contains("Turbo"));
+    }
+    h.close().await;
+}
+
 /// 悬停动作区按钮即移动焦点；单击「执行」走审批路径。
 #[tokio::test]
 async fn plan_button_hover_focuses_and_click_approves() {

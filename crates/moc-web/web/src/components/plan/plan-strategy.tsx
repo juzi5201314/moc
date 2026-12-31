@@ -1,10 +1,12 @@
-import { Sparkle } from "lucide-react";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import type { PlanInfo } from "@/protocol/types";
 import { contractKey, useContracts } from "@/store/plan-contract";
 import "./plan-strategy.css";
+
 export function PlanStrategyBar({
   sessionId,
   plan,
@@ -63,29 +65,39 @@ export function PlanStrategyBar({
         </div>
       </details>
       {approval && (
-        <fieldset className="ml-auto flex flex-wrap gap-1 rounded-lg bg-muted p-1" disabled={busy}>
-          {(["normal", "boost", "swarm", "turbo"] as const).map((value) => (
-            <Button
-              key={value}
-              size="sm"
-              type="button"
-              variant={selected === value ? "secondary" : "ghost"}
-              aria-pressed={selected === value}
-              className="h-7 gap-1 px-2 text-ui aria-pressed:bg-background aria-pressed:shadow-sm"
-              disabled={!data.available.includes(value)}
-              onClick={() => useContracts.getState().select(key, value)}
-            >
-              {value === "normal" ? t("pr.normal") : value[0].toUpperCase() + value.slice(1)}
-              <span className="size-3">
-                {contract.recommended_execution_strategy === value && (
-                  <>
-                    <Sparkle aria-hidden className="plan-spark size-3 fill-current text-brand" />
-                    <span className="sr-only">{t("pr.recommended")}</span>
-                  </>
+        <fieldset className="ml-auto flex min-w-0 flex-wrap justify-end gap-0.5" disabled={busy}>
+          {(["normal", "boost", "swarm", "turbo"] as const).map((value) => {
+            const recommended = contract.recommended_execution_strategy === value;
+            const label =
+              value === "normal" ? t("pr.normal") : value[0].toUpperCase() + value.slice(1);
+            const button = (
+              <Button
+                key={value}
+                size="sm"
+                type="button"
+                variant={selected === value ? "secondary" : "ghost"}
+                aria-pressed={selected === value}
+                className={cn(
+                  "h-7 px-2.5 focus-visible:text-brand",
+                  selected !== value &&
+                    "font-normal hover:bg-transparent focus-visible:bg-transparent",
                 )}
-              </span>
-            </Button>
-          ))}
+                disabled={!data.available.includes(value)}
+                onClick={() => useContracts.getState().select(key, value)}
+              >
+                <span className={recommended ? "plan-recommendation" : undefined}>{label}</span>
+                {recommended && <span className="sr-only">{t("pr.recommended")}</span>}
+              </Button>
+            );
+            return recommended ? (
+              <Tooltip key={value}>
+                <TooltipTrigger asChild>{button}</TooltipTrigger>
+                <TooltipContent>{t("pr.recommended")}</TooltipContent>
+              </Tooltip>
+            ) : (
+              button
+            );
+          })}
         </fieldset>
       )}
       {approval && selected === "turbo" && (

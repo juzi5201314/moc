@@ -39,7 +39,7 @@ use ask::scroll_window_max;
 mod plan;
 use plan::draw_plan_editor;
 use plan::plan_lines;
-pub(crate) use plan::plan_source_window;
+pub(crate) use plan::{emit_plan_recommendation, plan_source_window};
 
 /// 通用模态的正文产物：正文行（已按正文宽度折好/截好、不超过可见行数）、
 /// 底部提示条，以及可点击条目所在的正文行号。
