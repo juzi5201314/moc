@@ -961,7 +961,7 @@ const ASK_MODE_TOOLS: &[&str] = &[
     "report",
 ];
 
-/// plan 模式的白名单：ask 的全部只读能力外加 `plan`/`exit_plan`。
+/// Plan 仅可派发调研、收集结果，具体角色由代理目录限制；不能唤醒已有代理。
 const PLAN_MODE_TOOLS: &[&str] = &[
     "read",
     "grep",
@@ -970,6 +970,8 @@ const PLAN_MODE_TOOLS: &[&str] = &[
     "job",
     "bash",
     "ask",
+    "spawn_agent",
+    "wait_agent",
     "skill",
     "clm_context",
     "plan",

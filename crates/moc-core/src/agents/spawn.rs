@@ -61,16 +61,23 @@ async fn resolve_profile(
             {
                 return Err(invalid("this role is not permitted to spawn subagents"));
             }
-            let plugins = inner
-                .project_plugins(Path::new(&parent.session.cwd))
-                .await?;
+            let reviewing = parent.session.agent_preset.as_deref() == Some(preset::PLAN_REVIEWER);
+            let plugins = if parent.plan_active || reviewing {
+                None
+            } else {
+                Some(
+                    inner
+                        .project_plugins(Path::new(&parent.session.cwd))
+                        .await?,
+                )
+            };
             let mut roles = roles::fixed_roles_for(
                 inner,
                 config,
-                &plugins,
+                plugins.as_deref(),
                 parent.session.agent_preset.as_deref(),
             );
-            let role = roles.remove(&name).ok_or_else(|| {
+            let mut role = roles.remove(&name).ok_or_else(|| {
                 invalid(format!(
                     "unknown or disabled role `{name}`; available roles: {}",
                     roles
@@ -80,6 +87,9 @@ async fn resolve_profile(
                         .join(", ")
                 ))
             })?;
+            if reviewing || parent.plan_active {
+                roles::restrict_research(&mut role, reviewing);
+            }
             (
                 role.model,
                 AgentSessionMeta {
@@ -187,7 +197,9 @@ pub(crate) async fn spawn(
     session_id: String,
     spec: SpawnSpec,
 ) -> Result<AgentSpawnResult, CoreError> {
-    spawn_with_awaited(inner, capabilities, session_id, spec, false).await
+    // 审查助手只通过 wait_agent 交付，不向审查会话追加异步消息。
+    let awaited = session_id.starts_with(crate::ids::REVIEW_PREFIX);
+    spawn_with_awaited(inner, capabilities, session_id, spec, awaited).await
 }
 
 pub(super) async fn spawn_with_awaited(
@@ -249,6 +261,9 @@ pub(super) async fn prepare_first(
     task: String,
 ) -> Result<String, CoreError> {
     let session_id = &parent.session.id;
+    if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        return Ok(task);
+    }
     let info = info_from_session(session, AgentStatus::Queued, None);
     let plugin_host =
         crate::service::plugin_events::host_for(inner, Path::new(&parent.session.cwd)).await;

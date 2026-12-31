@@ -110,6 +110,8 @@ impl SessionTable {
             .as_ref()
             .and_then(|meta| meta.preset.as_deref())
             == Some(crate::agents::preset::PLAN_REVIEWER)
+            // 审查者的 Explorer 也属于隔离分支：禁用插件、技能和外部写入式会话控制。
+            || origin.parent_session_id.as_deref().is_some_and(|id| id.starts_with(ids::REVIEW_PREFIX))
         {
             format!(
                 "{}{}",

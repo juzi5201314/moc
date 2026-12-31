@@ -215,7 +215,10 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         _ => mode_reminder(mode),
     };
     match mode_text {
-        Some(text) => {
+        Some(mut text) => {
+            if mode == crate::service::mode::Mode::Plan && surface.has("spawn_agent") {
+                text.push_str(" Delegate only research to listed explorer or browser roles. Collect evidence with wait_agent before exit_plan. Do not change remote data.");
+            }
             candidates.push(Reminder::durable(reminder::key::MODE, text));
         }
         None => candidates.push(Reminder::retract(

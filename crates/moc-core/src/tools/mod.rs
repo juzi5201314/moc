@@ -30,8 +30,8 @@ pub mod report;
 pub(crate) mod terminal;
 pub mod todo;
 pub mod webfetch;
-pub mod write;
 mod widget_check;
+pub mod write;
 pub use job::JobManager;
 pub use output::ToolOutput;
 
@@ -595,14 +595,18 @@ impl ToolScope {
     pub(crate) fn for_metadata(
         state: &crate::session::state::SessionMetadata,
         config: &crate::config::ResolvedConfig,
-        roles: std::collections::BTreeMap<String, String>,
+        mut roles: std::collections::BTreeMap<String, String>,
     ) -> Self {
+        if state.plan_active {
+            roles.retain(|name, _| crate::agents::roles::plan_role(name));
+        }
         let turbo_worker =
             state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE);
         Self {
             swarm: state.swarm,
             plan_reviewer: state.session.agent_preset.as_deref()
-                == Some(crate::agents::preset::PLAN_REVIEWER),
+                == Some(crate::agents::preset::PLAN_REVIEWER)
+                || state.session.id.starts_with(crate::ids::REVIEW_PREFIX),
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
             plan_execution: state.plan_execution,
@@ -715,6 +719,7 @@ impl ToolScope {
         }
         let visible = match name {
             "spawn_agent" => self.control_agents && !self.roles.is_empty(),
+            "wait_agent" if self.plan_reviewer => self.control_agents && !self.roles.is_empty(),
             "sidekick" => self.fusion && self.control_agents,
             "stop_agent" | "retry_agent" | "wait_agent" => self.control_agents,
             "yield" => self.subagent,

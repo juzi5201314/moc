@@ -1,5 +1,6 @@
 //! 用固定上游复现「缺陷清零但仍须补证」，不依赖本机内核或用户会话。
 mod access;
+mod delegation;
 use super::*;
 use moc_protocol::{PlanReviewPhase, SessionPlanReviews, SessionPlanReviewsParams};
 use serde_json::{Value, json};

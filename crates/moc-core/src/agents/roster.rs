@@ -70,6 +70,11 @@ async fn load_peers(
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
     // 受管工作者仅对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
     sessions.retain(|s| {
+        // 独立审查只等待自己派发的调查，不可见主会话及其其他子代理。
+        if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+            return s.info.id == session_id
+                || s.info.parent_session_id.as_deref() == Some(session_id);
+        }
         (!super::managed::managed(s.info.agent_preset.as_deref())
             && s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER))
             || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))

@@ -10,10 +10,12 @@ pub(crate) fn is_sidekick(preset: Option<&str>) -> bool {
     preset == Some(preset::SIDEKICK_PRESET)
 }
 
-/// 调用方允许的委托深度上限：普通会话遵守 `agents.max_depth`；
-/// Fusion sidekick 自身占一层，额外允许再派发一层内置 `browser` 子代理。
+/// 审查者和 Fusion 搭档自身占一层，不挤占用户配置的第一层委托额度。
 pub(crate) fn max_depth_for(caller_preset: Option<&str>, config: &ResolvedConfig) -> u32 {
-    if is_sidekick(caller_preset) {
+    if matches!(
+        caller_preset,
+        Some(preset::SIDEKICK_PRESET | preset::PLAN_REVIEWER)
+    ) {
         config.agents.max_depth.saturating_add(1)
     } else {
         config.agents.max_depth
@@ -29,14 +31,48 @@ pub(crate) fn can_control_agents(
     delegation_depth < max_depth_for(caller_preset, config)
 }
 
+pub(crate) fn plan_role(name: &str) -> bool {
+    matches!(name, preset::EXPLORER_ROLE | preset::BROWSER_ROLE)
+}
+
+/// 调研角色在创建时冻结工具范围，退出 Plan 后也不能唤醒其他角色或调用写工具。
+pub(super) fn restrict_research(role: &mut AgentPreset, reviewing: bool) {
+    role.read_only = true;
+    let tools = if reviewing {
+        role.system_prompt
+            .push_str(" Inspect workspace evidence only. Finish with yield(report).");
+        super::plan_review::EXPLORER_TOOLS
+    } else {
+        role.system_prompt.push_str(
+            " Plan research only. Do not implement changes, submit forms or modify remote data.",
+        );
+        if role.name == preset::BROWSER_ROLE {
+            return;
+        }
+        // 普通 Explorer 还可调用插件、MCP 和向同伴发消息。
+        &[
+            "read",
+            "grep",
+            "find",
+            "bash",
+            "job",
+            "execute",
+            "web_fetch",
+            "yield",
+        ]
+    };
+    role.tools = ToolPolicy::Allow(tools.iter().copied().map(String::from).collect());
+}
+
 pub(crate) fn fixed_roles_for(
     inner: &CoreInner,
     config: &ResolvedConfig,
-    plugins: &moc_plugin::PluginHost,
+    plugins: Option<&moc_plugin::PluginHost>,
     caller_preset: Option<&str>,
 ) -> BTreeMap<String, AgentPreset> {
     let mut roles = BTreeMap::new();
     let sidekick = is_sidekick(caller_preset);
+    let reviewer = caller_preset == Some(preset::PLAN_REVIEWER);
     if !sidekick && config.roles.explore != "none" {
         let mut explorer = inner
             .agent_presets
@@ -46,7 +82,7 @@ pub(crate) fn fixed_roles_for(
         explorer.model.clone_from(&config.roles.explore);
         roles.insert(explorer.name.clone(), explorer);
     }
-    if config.tools.browser.enabled && config.roles.browser != "none" {
+    if !reviewer && config.tools.browser.enabled && config.roles.browser != "none" {
         let mut browser = inner
             .agent_presets
             .get(preset::BROWSER_ROLE)
@@ -55,9 +91,9 @@ pub(crate) fn fixed_roles_for(
         browser.model.clone_from(&config.roles.browser);
         roles.insert(browser.name.clone(), browser);
     }
-    if sidekick {
+    let Some(plugins) = plugins.filter(|_| !sidekick && !reviewer) else {
         return roles;
-    }
+    };
     for declaration in plugins.agent_preset_declarations().into_values() {
         // 内置角色名不能被插件冒用；禁用内置角色也不能由同名插件重新开启。
         if matches!(
@@ -104,6 +140,9 @@ pub(crate) fn descriptions_for(
             .get(preset::EXPLORER_ROLE)
             .expect("内置 Explorer 已注册");
         descriptions.insert(explorer.name.clone(), explorer.description.clone());
+    }
+    if caller_preset == Some(preset::PLAN_REVIEWER) {
+        return descriptions;
     }
     if config.tools.browser.enabled && config.roles.browser != "none" {
         let browser = inner
