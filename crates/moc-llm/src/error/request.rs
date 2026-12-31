@@ -8,9 +8,10 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStage {
     Inference,
+    Decision,
     WebSocket,
     VideoUpload,
-    VideoRead,
+    VideoView,
     AudioUpload,
     StartUpload,
     FinishUpload,
@@ -37,9 +38,10 @@ impl RequestStage {
     pub(super) fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Inference => t!("llm.request.inference"),
+            Self::Decision => t!("llm.decision.stage"),
             Self::WebSocket => t!("llm.request.websocket"),
             Self::VideoUpload => t!("llm.request.video_upload"),
-            Self::VideoRead => t!("llm.request.video_read"),
+            Self::VideoView => t!("llm.request.video_view"),
             Self::AudioUpload => t!("llm.request.audio_upload"),
             Self::StartUpload => t!("llm.request.start_upload"),
             Self::FinishUpload => t!("llm.request.finish_upload"),
@@ -64,11 +66,15 @@ impl RequestStage {
     }
 
     pub(crate) fn context(self, cfg: &LlmConfig, url: &Url) -> RequestContext {
+        self.model_context(&cfg.provider_id, &cfg.model, url)
+    }
+
+    pub(crate) fn model_context(self, provider: &str, model: &str, url: &Url) -> RequestContext {
         RequestContext {
             stage: self,
             endpoint: self.endpoint(url),
-            provider: cfg.provider_id.clone(),
-            model: cfg.model.clone(),
+            provider: provider.to_owned(),
+            model: model.to_owned(),
         }
     }
 
@@ -78,6 +84,17 @@ impl RequestStage {
         if let Some(context) = context {
             error.message.push_str(&context.to_string());
         }
+        error
+    }
+
+    pub(crate) async fn responses_http_error(
+        self,
+        cfg: &LlmConfig,
+        response: Response,
+    ) -> ApiError {
+        let advice = crate::retry::RetryAfter::from_headers(response.headers());
+        let mut error = self.http_error(cfg, response).await;
+        error.set_responses_advice(advice);
         error
     }
 

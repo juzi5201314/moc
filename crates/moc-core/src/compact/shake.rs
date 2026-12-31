@@ -82,7 +82,12 @@ pub(crate) async fn prune_session(
             let visible_start = state.visible_log_start().ok_or_else(no_change)?;
             let anchor_rel_end = state.anchor_log_end().saturating_sub(visible_start);
             let mut entries = state.log_entries();
-            let outcome = prune(&mut entries[visible_start..], &compaction, counter, anchor_rel_end);
+            let outcome = prune(
+                &mut entries[visible_start..],
+                &compaction,
+                counter,
+                anchor_rel_end,
+            );
             if !outcome.changed {
                 return Err(no_change());
             }
@@ -227,7 +232,8 @@ fn prune(
     let mut seen_reads = HashSet::new();
     // 硬清理区额外保留至多 1k 短证据。批量写入成功不能挤掉命令回执或失败信息。
     // 显式设为 0 时仍然硬清空；ask 是用户本人给出的决定，始终不占此预算。
-    let budget = u64::from(config.shake.hard_clear_tool_tokens).min(1024);
+    let hard_clear_tokens = u64::from(config.shake.hard_clear_tool_tokens);
+    let budget = hard_clear_tokens.min(1024);
     let mut errors = budget / 4;
     let mut commands = budget / 4;
     let mut files = budget / 8;
@@ -235,6 +241,8 @@ fn prune(
     // 失败详情和一段工具操作结束时交给对话的结果可能是下轮唯一的输入。
     // 两者各有独立额度，保留完整原文，不让批量读的中间页挤掉它们。
     let mut failure_details = budget;
+    // 连续失败时，短错和详情用完各自额度后共享余量，不挤占其他回执，也不放宽单条上限。
+    let mut error_reserve = hard_clear_tokens.min(1536);
     let mut handoffs = budget;
     let mut before_dialogue = true;
     // 例外行单独计费，已经摘录的行也占用额度。
@@ -268,7 +276,7 @@ fn prune(
         }
         let cost = counter.message_tokens(message);
         let protected = recent_tool_tokens < u64::from(config.protect_recent_tool_tokens);
-        let hard_clear = recent_tool_tokens >= u64::from(config.shake.hard_clear_tool_tokens);
+        let hard_clear = recent_tool_tokens >= hard_clear_tokens;
         recent_tool_tokens = recent_tool_tokens.saturating_add(cost);
         let projected = message.content.with_parts(|parts| {
             super::replay::project_parts(parts, |part| {
@@ -329,6 +337,10 @@ fn prune(
                         && cost <= *left
                     {
                         *left -= cost;
+                        return None;
+                    }
+                    if result.is_error && result.images.is_empty() && cost <= error_reserve {
+                        error_reserve -= cost;
                         return None;
                     }
                 }
@@ -545,6 +557,31 @@ mod tests {
     }
 
     #[test]
+    fn hard_clear_shares_extra_budget_across_failure_sizes() {
+        let mut config = crate::config::CompactionConfig::default();
+        config.protect_recent_tool_tokens = 0;
+        config.shake.hard_clear_tool_tokens = 2300;
+        // 末条把之前的回执推入硬清理区。1400 超出单条上限，追加额度只够一条短错、两条详情。
+        let mut entries = [660, 660, 660, 660, 150, 150, 1400, 2400]
+            .map(|n| entry(Message::tool_result("cmd", " x".repeat(n), true), "root"));
+        let counter = TokenCounter::default();
+        let anchor = entries.len();
+        let outcome = prune(&mut entries, &config, counter, anchor);
+        let pruned = entries.each_ref().map(|entry| {
+            let Entry::Message { message, .. } = entry else {
+                unreachable!();
+            };
+            is_pruned(&message.tool_results().next().unwrap().content)
+        });
+        assert_eq!(
+            pruned,
+            [true, false, false, false, false, false, true, true]
+        );
+        let marker = counter.count("[tool output pruned]");
+        assert_eq!(outcome.freed_before_anchor, 660 + 1400 + 2400 - 3 * marker);
+    }
+
+    #[test]
     fn prune_reclaims_old_tool_outputs_within_single_user_prompt() {
         let config = crate::config::CompactionConfig {
             protect_recent_tool_tokens: 100,
@@ -566,10 +603,7 @@ mod tests {
                 Message::tool_result("mid_small", "keep-mid-small", false),
                 "e3",
             ),
-            entry(
-                Message::tool_result("recent", "r".repeat(600), false),
-                "e4",
-            ),
+            entry(Message::tool_result("recent", "r".repeat(600), false), "e4"),
         ];
         assert!(prune(&mut entries, &config, TokenCounter::default(), 0).changed);
         let output = |idx: usize| -> &str {
@@ -578,8 +612,16 @@ mod tests {
             };
             message.tool_results().next().unwrap().content.as_str()
         };
-        assert_eq!(output(1), "[tool output pruned]", "越过硬清理预算的旧小输出应清空");
-        assert_eq!(output(2), "[tool output pruned]", "保护窗口外超长输出应裁剪");
+        assert_eq!(
+            output(1),
+            "[tool output pruned]",
+            "越过硬清理预算的旧小输出应清空"
+        );
+        assert_eq!(
+            output(2),
+            "[tool output pruned]",
+            "保护窗口外超长输出应裁剪"
+        );
         assert_eq!(output(3), "keep-mid-small", "软裁剪区内的短输出保留");
         assert_eq!(output(4), "r".repeat(600), "保护窗口内的最新输出原样保留");
     }

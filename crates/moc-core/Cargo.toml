@@ -87,5 +87,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+rquickjs.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true

@@ -167,7 +167,7 @@ async fn attach_keeps_sibling_replies_without_loading_their_sessions() {
 
 #[tokio::test]
 async fn retired_actor_history_is_visible_but_not_replayed() {
-    use crate::session::entries::{AgentSessionMeta, SessionOrigin};
+    use crate::session::entries::{AgentSessionMeta, Entry, SessionOrigin};
     use moc_llm::{ContentPart, Message, Role, ToolCall, message_content};
     use moc_protocol::methods::{
         AgentList, AgentListParams, AgentMessage, AgentMessageParams, SessionAttach,
@@ -190,14 +190,7 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
             SessionEngine::Standard,
             SessionPermission::Full,
             Some("已归档角色"),
-            SessionOrigin::spawned(
-                &parent_id,
-                1,
-                Some(AgentSessionMeta {
-                    workflow_run: Some("run_old".into()),
-                    ..Default::default()
-                }),
-            ),
+            SessionOrigin::spawned(&parent_id, 1, None),
             false,
         )
         .await
@@ -220,15 +213,27 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
             .await
             .unwrap();
     }
-    let transcript = sessions
-        .get(&actor_id)
+    // 老版本的角色在归档前已写完历史；当前版本拒绝直接给归档角色追加消息。
+    let paths = sessions.get(&actor_id).await.unwrap().paths.clone();
+    let mut entries = sessions.read_entries(&actor_id).await.unwrap();
+    sessions.unload(&actor_id).await.unwrap();
+    let Entry::Header { agent, .. } = &mut entries[0] else {
+        panic!("首条记录应为会话头");
+    };
+    *agent = Some(AgentSessionMeta {
+        workflow_run: Some("run_old".into()),
+        ..Default::default()
+    });
+    let store = crate::session::store::SessionStore::new(h.root.path().join("sessions"));
+    store
+        .open(&paths)
         .await
         .unwrap()
-        .paths
-        .transcript
-        .clone();
+        .rewrite(&entries)
+        .await
+        .unwrap();
+    let transcript = paths.transcript;
     let original = tokio::fs::read(&transcript).await.unwrap();
-    sessions.unload(&actor_id).await.unwrap();
 
     let listed = h
         .client

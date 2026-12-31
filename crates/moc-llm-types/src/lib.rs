@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod content;
+mod decision;
 mod media;
 mod message;
 mod protocol;
@@ -10,6 +11,10 @@ pub mod traffic;
 mod usage;
 
 pub use content::MessageContent;
+pub use decision::{
+    DecisionAnswer, DecisionDialect, DecisionQuestion, DecisionRequest, DecisionResponse,
+    DecisionUsage,
+};
 pub use media::{Media, mime};
 pub use message::{
     ContentPart, ImageDetail, ImageSource, Message, ReasoningBlock, ReasoningItem, Role,

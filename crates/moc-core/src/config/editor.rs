@@ -186,6 +186,7 @@ fn build_layers(
     let checked_project = if scope == ConfigScope::Project && !overlays.is_empty() {
         let mut checked = base.clone();
         merge_value(&mut checked, document.clone());
+        super::model::pin_project_approval(&mut checked, &base)?;
         Some(checked)
     } else {
         None
@@ -213,6 +214,7 @@ fn build_layers(
         for overlay in &overlays {
             merge_value(&mut merged, overlay.clone());
         }
+        super::model::pin_project_approval(&mut merged, &core_raw)?;
         merged
     };
 

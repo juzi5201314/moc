@@ -428,6 +428,7 @@ pub(super) fn handle_key(
             );
         }
         (KeyCode::Char('v'), KeyModifiers::CONTROL) => spawn_clipboard_paste(app.events.clone()),
+        (KeyCode::Char('y'), KeyModifiers::ALT) => crate::personal::open(app, connection),
         (KeyCode::Char('p'), KeyModifiers::CONTROL) => app.open_model_picker(),
         (KeyCode::Char('r'), KeyModifiers::CONTROL) => open_session_picker(app, connection),
         (KeyCode::Char('s'), KeyModifiers::CONTROL) if app.focused.is_some() => {
@@ -594,7 +595,8 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
             super::swarm::submit(app, connection);
             return;
         }
-        if (name == "/plan" && app.prompt.plan_grill.is_active())
+        if matches!(name, "/boost" | "/turbo")
+            || (name == "/plan" && app.prompt.plan_grill.is_active())
             || (matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
                 && app.prompt.has_attached_images())
         {

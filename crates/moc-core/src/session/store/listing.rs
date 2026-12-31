@@ -227,6 +227,7 @@ struct Pending {
     worktree_update: Option<(String, Option<moc_protocol::SessionWorktreeMeta>)>,
     engine_locked: bool,
     plan_submitted: HashMap<String, bool>,
+    archive_plans: bool,
     /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新轮开始清空了旧终态。
     last_finish_reason: Option<Option<FinishReason>>,
     /// 本帧内 `last_finish_at_ms` 的最后一次变化，与 `last_finish_reason` 同步更新。
@@ -398,6 +399,8 @@ impl LineVisitor for Listing<'_> {
                     self.pending.plan_active = None;
                     if !plan_active {
                         self.pending.grill = Some(GrillIntensity::Off);
+                        self.pending.archive_plans = true;
+                        self.pending.plan_submitted.clear();
                     }
                 }
             }
@@ -411,6 +414,8 @@ impl LineVisitor for Listing<'_> {
                     self.pending.plan_active = Some(active);
                     if !active {
                         self.pending.grill = Some(GrillIntensity::Off);
+                        self.pending.archive_plans = true;
+                        self.pending.plan_submitted.clear();
                     }
                 }
             }
@@ -632,7 +637,10 @@ impl LineVisitor for Listing<'_> {
             info.permission = permission;
         }
         info.engine_locked |= pending.engine_locked;
-        if !pending.plan_submitted.is_empty() {
+        if pending.archive_plans {
+            self.submitted_plans.clear();
+        }
+        if pending.archive_plans || !pending.plan_submitted.is_empty() {
             for (plan_id, submitted) in pending.plan_submitted {
                 if submitted {
                     self.submitted_plans.insert(plan_id);

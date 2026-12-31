@@ -49,7 +49,12 @@ fn usable(path: &Path) -> bool {
 pub(super) struct Connector {
     pub path: PathBuf,
     pub origin_url: String,
-    pub standard: Option<super::storage::Standard>,
+    pub token: Option<String>,
+}
+
+pub(super) enum Registration {
+    Quick { domain: String },
+    Standard { token: String },
 }
 
 impl Connector {
@@ -76,19 +81,19 @@ impl Connector {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(standard) = &self.standard {
-            cmd.arg("run").env("TUNNEL_TOKEN", &standard.token);
+        if let Some(token) = &self.token {
+            cmd.arg("run").env("TUNNEL_TOKEN", token);
         } else {
             cmd.arg("--url").arg(&self.origin_url);
         }
         cmd
     }
 
-    /// 无论回源失败、主动停止还是子进程退出，先关入口再等待进程回收。
+    /// 等待路由、验证和服务都随连接器一起取消，先关入口再回收进程。
     pub async fn run(
         self,
         stop: CancellationToken,
-        serve: impl AsyncFnOnce(String) -> Result<(), Error>,
+        serve: impl AsyncFnOnce(Registration) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut scratch = tempfile::Builder::new();
         #[cfg(unix)]
@@ -121,9 +126,8 @@ impl Connector {
                 Err(if tx.borrow().invalid_token { Error::Token } else { Error::Disconnected })
             },
             result = async {
-                let known = self.standard.map(|s| s.domain);
-                let host = registered(dir.path(), &pid, known, rx).await?;
-                serve(host).await
+                let registration = registered(dir.path(), &pid, self.token, rx).await?;
+                serve(registration).await
             } => result,
         };
         stop.cancel();
@@ -144,24 +148,26 @@ struct Report {
 async fn registered(
     dir: &Path,
     pid: &str,
-    mut domain: Option<String>,
+    token: Option<String>,
     report: watch::Receiver<Report>,
-) -> Result<String, Error> {
+) -> Result<Registration, Error> {
     let file = dir.join("pid");
     tokio::time::timeout(Duration::from_secs(45), async {
         loop {
             if report.borrow().invalid_token {
                 return Err(Error::Token);
             }
-            if domain.is_none() {
-                domain = report.borrow().domain.clone();
-            }
-            if let Some(host) = &domain
-                && tokio::fs::read_to_string(&file)
-                    .await
-                    .is_ok_and(|s| s.trim() == pid)
+            // cloudflared 首次连上边缘节点后写入 PID。只有 Quick 还要等它分配域名。
+            if tokio::fs::read_to_string(&file)
+                .await
+                .is_ok_and(|s| s.trim() == pid)
             {
-                return Ok(host.clone());
+                if let Some(token) = token {
+                    return Ok(Registration::Standard { token });
+                }
+                if let Some(domain) = report.borrow().domain.clone() {
+                    return Ok(Registration::Quick { domain });
+                }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
@@ -211,6 +217,8 @@ async fn monitor(mut pipe: impl AsyncRead + Unpin, tx: &watch::Sender<Report>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::remote::{Phase, Remote, Snapshot, Start};
 
     #[tokio::test]
     async fn quick_address_alone_does_not_signal_registration() {
@@ -224,7 +232,9 @@ mod tests {
                 .is_err()
         );
         std::fs::write(dir.path().join("pid"), "33").unwrap();
-        assert_eq!(ready.await.unwrap(), "demo.trycloudflare.com");
+        assert!(
+            matches!(ready.await.unwrap(), Registration::Quick { domain } if domain == "demo.trycloudflare.com")
+        );
     }
 
     #[cfg(unix)]
@@ -247,9 +257,121 @@ exec sleep 10
     }
 
     #[cfg(unix)]
+    async fn until(remote: &Remote, phase: Phase) -> Snapshot {
+        let mut changes = remote.changes.subscribe();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let snapshot = remote.snapshot().await;
+                if snapshot.phase == phase {
+                    return snapshot;
+                }
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn standard_waits_for_a_route_and_retries_without_restarting_or_granting_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let remote = Remote::new(home.clone(), ([127, 0, 0, 1], 8080).into(), home.clone());
+        let request = Start::Standard {
+            domain: None,
+            token: Some("fixture-secret".into()),
+            auto_start: false,
+        };
+        let (attempts, mut probes) = tokio::sync::mpsc::unbounded_channel();
+        let id = remote
+            .launch(request, Some(fake(&home)), move |gate| {
+                let (respond, result) = tokio::sync::oneshot::channel();
+                attempts.send((gate, respond)).unwrap();
+                async move { result.await.unwrap() }
+            })
+            .await
+            .unwrap();
+        let waiting = until(&remote, Phase::AwaitingRoute).await;
+        assert!(waiting.standard && waiting.route.is_none() && waiting.url.is_none());
+        assert!(
+            !serde_json::to_string(&waiting)
+                .unwrap()
+                .contains("fixture-secret")
+        );
+        assert!(probes.is_empty());
+        assert!(remote.pair(id).await.is_err());
+        assert_eq!(
+            remote.verify_standard(id, "localhost", false).await,
+            Err(Error::Domain)
+        );
+        assert_eq!(
+            remote
+                .verify_standard(id + 1, "wrong.example.org", false)
+                .await,
+            Err(Error::Busy)
+        );
+
+        remote
+            .verify_standard(id, "wrong.example.org", true)
+            .await
+            .unwrap();
+        let (first, finish) = tokio::time::timeout(Duration::from_secs(2), probes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.domain, "wrong.example.org");
+        assert_eq!(
+            remote.verify_standard(id, "moc.example.org", false).await,
+            Err(Error::Busy)
+        );
+        assert_eq!(remote.snapshot().await.phase, Phase::Verifying);
+        assert!(remote.pair(id).await.is_err());
+        finish.send(Err(Error::Origin)).unwrap();
+        let failed = until(&remote, Phase::AwaitingRoute).await;
+        assert_eq!(failed.error, Some(Error::Origin));
+        assert!(failed.route.unwrap().auto_start);
+        assert!(failed.profile.is_none() && failed.ticket.is_none() && failed.url.is_none());
+        assert!(remote.store.load().unwrap().standard.is_none());
+        assert!(
+            remote
+                .inner
+                .lock()
+                .await
+                .current(id)
+                .unwrap()
+                .gateway
+                .is_none()
+        );
+
+        remote
+            .verify_standard(id, "Moc.Example.ORG", true)
+            .await
+            .unwrap();
+        let (second, finish) = tokio::time::timeout(Duration::from_secs(2), probes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.domain, "moc.example.org");
+        assert_ne!(first.challenge, second.challenge);
+        finish.send(Ok(())).unwrap();
+        let ready = until(&remote, Phase::Running).await;
+        assert_eq!(ready.id, Some(id));
+        assert_eq!(ready.url.as_deref(), Some("https://moc.example.org/"));
+        assert!(ready.error.is_none() && ready.route.is_none());
+        assert!(ready.profile.unwrap().auto_start);
+        assert_eq!(remote.store.load().unwrap().auto_start, Some(home));
+        assert!(remote.pair(id).await.is_ok());
+        assert_eq!(
+            remote.verify_standard(id, "other.example.org", false).await,
+            Err(Error::Busy)
+        );
+        remote.stop(id).await.unwrap();
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn concurrent_start_cancel_and_failed_origin_keep_the_workbench_listener() {
-        use super::super::{Remote, Start};
         let dir = tempfile::tempdir().unwrap();
         let path = fake(dir.path());
         let (listener, _) = crate::listen(0, false).await.unwrap();
@@ -257,7 +379,7 @@ exec sleep 10
         let remote = Remote::new(dir.path().to_owned(), addr, dir.path().to_owned());
         assert_eq!(remote.snapshot().await.origin_url, format!("http://{addr}"));
         let request = || Start::Standard {
-            domain: "moc.example.org".into(),
+            domain: Some("moc.example.org".into()),
             token: Some("fixture-secret".into()),
             auto_start: true,
         };
@@ -270,8 +392,7 @@ exec sleep 10
         let id = first.or(second).unwrap();
         assert!(remote.pair(id).await.is_err());
         remote.stop(id).await.unwrap();
-        assert!(remote.store.load().unwrap().standard.is_some());
-        let mut changes = remote.changes.subscribe();
+        assert!(remote.store.load().unwrap().standard.is_none());
         let next = remote
             .launch(request(), Some(path.clone()), |_| async {
                 Err(Error::Origin)
@@ -280,26 +401,24 @@ exec sleep 10
             .unwrap();
         assert_ne!(id, next);
         assert_eq!(remote.stop(id).await, Err(Error::Busy));
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while remote.snapshot().await.id.is_some() {
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(remote.snapshot().await.error, Some(Error::Origin));
+        let failed = until(&remote, Phase::AwaitingRoute).await;
+        assert_eq!(failed.id, Some(next));
+        assert_eq!(failed.error, Some(Error::Origin));
+        assert_eq!(failed.route.unwrap().domain, "moc.example.org");
+        assert!(remote.pair(next).await.is_err());
         assert!(remote.store.load().unwrap().auto_start.is_none());
+        remote.stop(next).await.unwrap();
         let quick = remote
             .launch(Start::Quick, Some(path), |_| async { Ok(()) })
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while remote.snapshot().await.url.is_none() {
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        assert!(until(&remote, Phase::Running).await.url.is_some());
+        assert_eq!(
+            remote
+                .verify_standard(quick, "moc.example.org", false)
+                .await,
+            Err(Error::Busy)
+        );
         assert!(remote.pair(quick).await.is_ok());
         remote.stop(quick).await.unwrap();
         assert!(remote.snapshot().await.url.is_none());
@@ -311,32 +430,24 @@ exec sleep 10
     #[cfg(unix)]
     #[tokio::test]
     async fn auto_connect_follows_the_selected_directory_and_explicit_stop_disables_it() {
-        use super::super::{Remote, Start};
         let dir = tempfile::tempdir().unwrap();
         let path = fake(dir.path());
         let home = dir.path().to_owned();
         let instance =
             |port| Remote::new(home.clone(), ([127, 0, 0, 1], port).into(), home.clone());
         let start = async |remote: &Remote, request| {
-            let mut changes = remote.changes.subscribe();
             let id = remote
                 .launch(request, Some(path.clone()), |_| async { Ok(()) })
                 .await
                 .unwrap();
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while remote.snapshot().await.url.is_none() {
-                    changes.changed().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
+            assert!(until(remote, Phase::Running).await.url.is_some());
             id
         };
         let first = instance(8080);
         start(
             &first,
             Start::Standard {
-                domain: "moc.example.org".into(),
+                domain: Some("moc.example.org".into()),
                 token: Some("fixture-secret".into()),
                 auto_start: true,
             },
@@ -360,6 +471,39 @@ exec sleep 10
         let stopped = instance(8080);
         stopped.resume().await;
         assert!(stopped.snapshot().await.id.is_none());
+
+        // 试用另一个域名时取消验证，原配置仍可一键启动。
+        let previous = stopped.store.load().unwrap();
+        let saved = || Start::Standard {
+            domain: Some("moc.example.org".into()),
+            token: None,
+            auto_start: false,
+        };
+        let id = stopped
+            .launch(saved(), Some(path.clone()), |gate| async move {
+                if gate.domain == "moc.example.org" {
+                    return Err(Error::Origin);
+                }
+                std::future::pending().await
+            })
+            .await
+            .unwrap();
+        let failed = until(&stopped, Phase::AwaitingRoute).await;
+        assert_eq!(failed.error, Some(Error::Origin));
+        assert!(failed.ticket.is_none());
+        stopped
+            .verify_standard(id, "other.example.org", true)
+            .await
+            .unwrap();
+        until(&stopped, Phase::Verifying).await;
+        stopped.stop(id).await.unwrap();
+        assert!(stopped.store.load().unwrap() == previous);
+        let id = start(&stopped, saved()).await;
+        assert_eq!(
+            stopped.snapshot().await.ticket.as_deref(),
+            Some(ticket.as_str())
+        );
+        stopped.stop(id).await.unwrap();
     }
 
     #[cfg(unix)]
@@ -372,10 +516,7 @@ exec sleep 10
             let connector = Connector {
                 path: path.clone(),
                 origin_url: "http://127.0.0.1:38001".into(),
-                standard: token.map(|t| super::super::storage::Standard {
-                    token: t.to_owned(),
-                    domain: "test.example.org".into(),
-                }),
+                token: token.map(str::to_owned),
             };
             let command = connector.command(dir.path());
             let args = command.as_std().get_args().collect::<Vec<_>>();
@@ -389,15 +530,16 @@ exec sleep 10
             );
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
-                connector.run(stop.clone(), async |domain| {
-                    assert_eq!(
-                        domain,
-                        if token.is_none() {
-                            "test.trycloudflare.com"
-                        } else {
-                            "test.example.org"
+                connector.run(stop.clone(), async |registration| {
+                    match registration {
+                        Registration::Quick { domain } => {
+                            assert!(token.is_none());
+                            assert_eq!(domain, "test.trycloudflare.com");
                         }
-                    );
+                        Registration::Standard { token: value } => {
+                            assert_eq!(Some(value.as_str()), token)
+                        }
+                    }
                     stop.cancel();
                     std::future::pending().await
                 }),

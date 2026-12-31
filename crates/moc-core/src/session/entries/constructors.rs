@@ -450,6 +450,7 @@ impl Entry {
                 version,
                 previous_plan_id,
                 review,
+                contract,
             } => Self::Plan {
                 id,
                 parent_id,
@@ -462,12 +463,31 @@ impl Entry {
                 version,
                 previous_plan_id,
                 review,
+                contract,
+            },
+            EntryPayload::PlanActivity { activity } => Self::PlanActivity {
+                id,
+                parent_id,
+                at_ms,
+                activity,
             },
             EntryPayload::PlanReview { checkpoint } => Self::PlanReview {
                 id,
                 parent_id,
                 at_ms,
                 checkpoint,
+            },
+            EntryPayload::Boost { change } => Self::Boost {
+                id,
+                parent_id,
+                at_ms,
+                change,
+            },
+            EntryPayload::Turbo { summary } => Self::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
             },
             EntryPayload::PlanFeedback {
                 plan_id,
@@ -539,6 +559,13 @@ impl Entry {
                 id,
                 parent_id,
                 at_ms,
+                boost: None,
+            },
+            EntryPayload::BoostMedia(marker) => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+                boost: Some(Box::new(marker)),
             },
             EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
                 id,
@@ -649,6 +676,9 @@ impl Entry {
             | Self::Todos { id, .. }
             | Self::Plan { id, .. }
             | Self::PlanReview { id, .. }
+            | Self::PlanActivity { id, .. }
+            | Self::Boost { id, .. }
+            | Self::Turbo { id, .. }
             | Self::PlanFeedback { id, .. }
             | Self::ChildTool { id, .. }
             | Self::PtcState { id, .. }
@@ -698,6 +728,9 @@ impl Entry {
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -739,6 +772,9 @@ impl Entry {
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -778,6 +814,9 @@ impl Entry {
             | Self::Todos { at_ms, .. }
             | Self::Plan { at_ms, .. }
             | Self::PlanReview { at_ms, .. }
+            | Self::PlanActivity { at_ms, .. }
+            | Self::Boost { at_ms, .. }
+            | Self::Turbo { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }
             | Self::ChildTool { at_ms, .. }
             | Self::PtcState { at_ms, .. }
@@ -861,6 +900,7 @@ impl Entry {
                     }),
                     _ => false,
                 },
+                plan_execution_start: false,
                 job_notice: job_notice.clone(),
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
@@ -909,6 +949,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,
@@ -937,6 +978,7 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,

@@ -242,9 +242,14 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
     let mut findings: Vec<DangerFinding> = Vec::new();
 
     let mut suppressed_rm_spans: Vec<(usize, usize)> = Vec::new();
-    if ctx.safety_guard && ctx.os_sandboxed {
-        findings.extend(sandbox::inspect(command, ctx));
-    } else if ctx.safety_guard {
+    if ctx.os_sandboxed {
+        return Ok(if sandbox::inspect(command, ctx).is_some() {
+            GuardVerdict::Reject {code:"E_DENIED",message:"Deleting or clearing the system root or home directory is forbidden. Target specific files instead.".into()}
+        } else {
+            GuardVerdict::Allow
+        });
+    }
+    if ctx.safety_guard {
         let outcome = match ctx.shell_kind {
             Some(ShellKind::PowerShell) => {
                 windows::inspect_powershell(command, ctx.workspace, ctx.cwd, 0)
@@ -266,11 +271,7 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
         }
     }
 
-    let patterns = if ctx.os_sandboxed && !ctx.explicit_deny_patterns {
-        crate::sandbox_deny_patterns()
-    } else {
-        ctx.deny_patterns
-    };
+    let patterns = ctx.deny_patterns;
     let mut pattern_finding: Option<DangerFinding> = None;
     if let Some(matched) = patterns::match_rule_with_suppressed(
         patterns,
@@ -350,6 +351,9 @@ pub fn evaluate_with_protected_caches(
     protected_cache_roots: &[std::path::PathBuf],
 ) -> Result<GuardVerdict, GuardError> {
     let verdict = evaluate(command, ctx)?;
+    if ctx.os_sandboxed {
+        return Ok(verdict);
+    }
     if !matches!(verdict, GuardVerdict::Allow)
         || !ctx.safety_guard
         || protected_cache_roots.is_empty()

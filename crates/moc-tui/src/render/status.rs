@@ -418,6 +418,18 @@ pub(super) fn activity(app: &App) -> Option<Activity> {
             color: app.theme.accent_warning,
         });
     }
+    if let Some(boost) = app.boost() {
+        return Some(Activity {
+            label: crate::event::boost::label(boost).into(),
+            color: app.theme.accent_running,
+        });
+    }
+    if let Some(turbo) = app.turbo().filter(|t| t.phase.active()) {
+        return Some(Activity {
+            label: crate::event::turbo::label(turbo).into(),
+            color: app.theme.accent_running,
+        });
+    }
     if !app.mcp_connecting.is_empty() {
         return Some(Activity {
             label: t!(

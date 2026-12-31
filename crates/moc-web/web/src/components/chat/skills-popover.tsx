@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
 import { Badge } from "@/components/ui/badge";
+import { formatTokenDelta } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import type { FetchState } from "@/lib/use-fetch";
 import type { SkillsListResult } from "@/protocol/types";
@@ -45,8 +46,12 @@ export function SkillsPanel({
   const skills = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
     return allSkills
-      .filter((skill) =>
-        `${skill.name} ${skill.description} ${skill.source}`.toLocaleLowerCase().includes(search),
+      .filter(
+        (skill) =>
+          !search ||
+          `${skill.name} ${skill.description} ${skill.source} ${skill.compression?.summary ?? ""}`
+            .toLocaleLowerCase()
+            .includes(search),
       )
       .sort(
         (left, right) =>
@@ -147,11 +152,20 @@ export function SkillsPanel({
                     <span className="min-w-0 truncate font-mono text-ui font-medium text-foreground">
                       {skill.name}
                     </span>
+                    {skill.compression && (
+                      <Badge variant="secondary" className="tabular-nums">
+                        {formatTokenDelta(
+                          skill.compression.tokens_before,
+                          skill.compression.tokens_after,
+                        )}{" "}
+                        toks
+                      </Badge>
+                    )}
                     {skill.loaded && <Badge variant="brand">{t("pop.skills_loaded")}</Badge>}
                     {!skill.model_invocable && (
                       <Badge variant="secondary">{t("pop.skills_manual")}</Badge>
                     )}
-                    <span className="ml-auto shrink-0 truncate text-2xs text-text-tertiary">
+                    <span className="ml-auto min-w-0 max-w-1/3 truncate text-2xs text-text-tertiary">
                       {compactSkillSource(skill.source)}
                     </span>
                     <ArrowUpRightIcon
@@ -160,7 +174,7 @@ export function SkillsPanel({
                     />
                   </span>
                   <span className="line-clamp-2 text-xs leading-5 text-muted-foreground">
-                    {skill.description}
+                    {skill.compression?.summary ?? skill.description}
                   </span>
                 </button>
               </li>

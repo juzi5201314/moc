@@ -44,6 +44,7 @@
   --moc-font-scale: 1;
   --moc-code-font-size: 13px;
   --moc-chat-max-width: 768px;
+  --moc-viewport-height: 100dvh;
   /* 加粗与标题字距补偿：中文字体在 600/700 字重下字面较满，无补偿或负字距易致相邻汉字粘连；
      低像素密度屏（100%–125% 缩放）在下方媒体查询中抬升，保证约 0.5px 物理呼吸缝。 */
   --moc-strong-tracking: 0.02em;
@@ -344,14 +345,29 @@
 
 /* ---------------- 滚动条：细、半透明，指针进入滚动区才显现 ----------------
    常驻滑块会在每张代码卡、diff 卡底部留一道灰条；改成类似 macOS 浮层滚动条，
-   悬停滚动区（含其子元素）时出现，离开即隐去，占位宽度不变所以不引起重排。
-   放进 base 层：未分层的规则会压过所有 utilities，`[scrollbar-width:none]` 之类的局部覆盖会失效。 */
+   仅在可滚动容器自身悬停时显现，避免通配符 *:hover 在指针移动时反复改动非滚动祖先的
+   scrollbar-color 并触发全屏重绘。放进 base 层以保证局部 [scrollbar-width:none] 生效。 */
 @layer base {
   * {
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
   }
-  *:hover {
+  :where(
+    [class*="overflow-y-auto"],
+    [class*="overflow-x-auto"],
+    [class*="overflow-auto"],
+    [class*="overflow-y-scroll"],
+    [class*="overflow-x-scroll"],
+    [class*="overflow-scroll"],
+    textarea,
+    .cm-scroller,
+    .xterm-viewport,
+    .moc-prose .katex-display,
+    [data-streamdown="table-scroll"],
+    [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]),
+    [cmdk-list],
+    [data-radix-select-viewport]
+  ):hover {
     scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent;
   }
   ::-webkit-scrollbar {
@@ -363,7 +379,22 @@
     border-radius: 9999px;
     background: transparent;
   }
-  :hover::-webkit-scrollbar-thumb {
+  :where(
+    [class*="overflow-y-auto"],
+    [class*="overflow-x-auto"],
+    [class*="overflow-auto"],
+    [class*="overflow-y-scroll"],
+    [class*="overflow-x-scroll"],
+    [class*="overflow-scroll"],
+    textarea,
+    .cm-scroller,
+    .xterm-viewport,
+    .moc-prose .katex-display,
+    [data-streamdown="table-scroll"],
+    [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]),
+    [cmdk-list],
+    [data-radix-select-viewport]
+  ):hover::-webkit-scrollbar-thumb {
     background: color-mix(in srgb, var(--muted-foreground) 22%, transparent) padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
@@ -372,6 +403,21 @@
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {
     background: transparent;
+  }
+}
+
+/* 模态框打开时对静态主工作台做单次模糊并由 GPU 缓存，避免全屏 backdrop-filter 随弹窗内滚动逐帧重算。 */
+html[data-modal-backdrop="true"] body {
+  background-color: var(--chrome);
+}
+html[data-modal-backdrop="true"] [data-moc-app-frame] {
+  filter: blur(2px);
+}
+
+/* iOS 聚焦小字号编辑器时会自动放大页面，改变可视视口的缩放比例。 */
+@supports (-webkit-touch-callout: none) {
+  .moc-composer-input {
+    font-size: max(1rem, var(--moc-font-size));
   }
 }
 
@@ -902,8 +948,8 @@
   user-select: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is([data-md-code], [data-streamdown="table-wrapper"]):not(:hover, :focus-within)
-    div[data-md-actions] {
+  :is([data-md-code], [data-streamdown="table-wrapper"], [data-md-svg]):not(:hover, :focus-within)
+    :is(div, span)[data-md-actions] {
     opacity: 0;
     pointer-events: none;
   }
@@ -945,11 +991,20 @@
   overflow-y: hidden;
 }
 
+.moc-prose [data-md-svg] {
+  position: relative;
+  display: block;
+  margin: 1em 0;
+}
+.moc-prose [data-md-svg]:has(> svg[width]:not([width$="%"])) {
+  width: fit-content;
+  min-width: 4rem;
+  max-width: 100%;
+}
 .moc-prose .moc-svg-figure {
   display: block;
   max-width: 100%;
   height: auto;
-  margin: 1em 0;
   border-radius: var(--radius-xl);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
 }
@@ -1021,8 +1076,7 @@
   }
 }
 
-.moc-plan-block[data-annotated="draft"]::before,
-.moc-plan-block[data-annotated="submitted"]::before {
+.moc-plan-block[data-annotated]::before {
   content: "";
   position: absolute;
   top: 0.15em;
@@ -1030,24 +1084,73 @@
   left: -8px;
   width: 2px;
   border-radius: 9999px;
+  background: color-mix(in oklch, var(--note-color, var(--brand)) 65%, transparent);
   pointer-events: none;
 }
 
 .moc-plan-block[data-streamdown="list-item"]:not(
   :has(> input[type="checkbox"])
-)[data-annotated="draft"]::before,
-.moc-plan-block[data-streamdown="list-item"]:not(
-  :has(> input[type="checkbox"])
-)[data-annotated="submitted"]::before {
+)[data-annotated]::before {
   left: -22px;
 }
 
-.moc-plan-block[data-annotated="draft"]::before {
-  background: color-mix(in oklch, var(--brand) 65%, transparent);
+/* 只给选区和对应编号着色。编号用伪元素，复制、引用与目录标题仍是原文。 */
+.moc-note-sup,
+.moc-note-mark,
+.moc-note-row {
+  --note-ink: color-mix(in oklch, var(--note-color) 68%, var(--foreground));
+  --note-tint: color-mix(in oklch, var(--note-color) 14%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard);
 }
 
-.moc-plan-block[data-annotated="submitted"]::before {
-  background: var(--border-strong);
+.moc-note-mark {
+  cursor: pointer;
+  user-select: text;
+  border-radius: 0.2em;
+  background-color: color-mix(in oklch, var(--note-color) 6%, transparent);
+  box-shadow: inset 0 -1.5px color-mix(in oklch, var(--note-color) 75%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.moc-note-sup {
+  position: relative;
+  top: -0.35em;
+  padding-inline: 0.2em;
+  font: 500 var(--font-size-2xs) / 1 var(--font-sans);
+  color: var(--note-ink);
+}
+
+.moc-note-sup::after {
+  content: attr(data-note-number);
+}
+
+.moc-note-sup:is(:hover, :focus-visible) {
+  background-color: var(--note-tint);
+  border-radius: 0.2em;
+}
+
+.moc-note-mark:is([data-active], :focus-visible) {
+  outline: none;
+  background-color: var(--note-tint);
+  box-shadow: inset 0 -2px var(--note-color);
+}
+
+.moc-note-number {
+  min-width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  border-radius: 0.375rem;
+  color: var(--note-ink);
+  background-color: var(--note-tint);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.moc-note-row[data-active] {
+  background-color: color-mix(in oklch, var(--note-color) 6%, transparent);
+  box-shadow: inset 2px 0 var(--note-color);
 }
 
 /* 上下文简略占用条的自动压缩阈值斜纹保留区（浅/深色自适应 --warn 语义色）。 */

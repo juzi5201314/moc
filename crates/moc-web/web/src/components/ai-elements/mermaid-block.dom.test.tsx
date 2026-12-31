@@ -1,5 +1,6 @@
-import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { PlanReview } from "@/components/plan/plan-review";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MessageResponse } from "./message";
 import { peekMermaid, renderMermaid } from "./mermaid-render";
@@ -59,19 +60,146 @@ it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源�
   expect(String(writeText.mock.calls[0]?.at(0)).trim()).toBe(SOURCE);
 });
 
-it("mermaid 渲染失败与流式输出回退为无行号源码块，不画红框", async () => {
-  // 流式未闭合期间不调用 mermaid，直接显示无行号源码块。
+it("纵向长图按自然尺寸跟随 --moc-font-scale 自适应，不被视口高度压窄且剥离根 svg max-width", async () => {
+  const tallCode = "sequenceDiagram\n  A->>B: long";
+  renderMock.mockResolvedValueOnce({
+    svg: `<svg id="mmd-tall" width="100%" style="max-width: 600px; background: transparent;" viewBox="0 0 600 1200"><g /></svg>`,
+  });
+  const view = render(
+    <TooltipProvider>
+      <MessageResponse>{`\`\`\`mermaid\n${tallCode}\n\`\`\``}</MessageResponse>
+    </TooltipProvider>,
+  );
+
+  const wrapper = await waitFor(() => {
+    const el = view.container.querySelector<HTMLElement>('[data-streamdown="mermaid"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(wrapper.style.width).toBe("calc(600px * var(--moc-font-scale, 1))");
+  expect(wrapper.style.maxWidth).toBe("100%");
+
+  const svg = wrapper.querySelector<SVGSVGElement>("svg");
+  expect(svg?.getAttribute("style")).not.toContain("max-width");
+  expect(svg?.getAttribute("style")).toContain("background: transparent");
+  view.unmount();
+});
+
+it("计划审阅只渲染 Mermaid 围栏，保留块级批注行号和 Source 原文", async () => {
+  const code = "flowchart TD\n  A[检查权限] -->|允许| B[执行]";
+  const plan = {
+    plan_id: "plan-diagram",
+    title: "权限检查",
+    path: "local://plan-diagram.md",
+    markdown: [
+      "# 权限检查",
+      "",
+      "```mermaid",
+      code,
+      "```",
+      "",
+      "```text",
+      "flowchart TD",
+      "```",
+    ].join("\n"),
+    version: 1,
+    status: "submitted" as const,
+  };
+  const view = render(
+    <PlanReview
+      sessionId="diagram"
+      plan={plan}
+      onAction={vi.fn()}
+      busy={false}
+      actionError={null}
+    />,
+    { wrapper: TooltipProvider },
+  );
+
+  const block = view
+    .getByRole("button", { name: "Annotate lines 3-6" })
+    .closest(".moc-plan-block");
+  await waitFor(() => {
+    expect(block?.querySelector('[data-streamdown="mermaid"] svg')).toBeTruthy();
+  });
+  expect(renderMock).toHaveBeenCalledWith(expect.any(String), code);
+  expect(view.container.querySelector("pre")?.textContent).toBe("flowchart TD");
+
+  fireEvent.click(view.getByRole("button", { name: "Source" }));
+  expect(view.container.querySelector('[data-streamdown="mermaid"]')).toBeNull();
+  expect(view.getByText("```mermaid")).toBeTruthy();
+  expect(view.getByText("A[检查权限] -->|允许| B[执行]")).toBeTruthy();
+  view.unmount();
+});
+
+it("Mermaid 流式合并更新，语句不完整时保留上一帧，闭合后立即绘制最终图", async () => {
+  const source = "flowchart LR\n  Start-->One";
+  const message = (code: string) => (
+    <MessageResponse isAnimating>{`\`\`\`mermaid\n${code}`}</MessageResponse>
+  );
+  const view = render(message(source));
+  const figure = () => view.container.querySelector('[data-streamdown="mermaid"] svg');
+  await waitFor(() => expect(figure()).not.toBeNull());
+  const first = figure();
+  expect(view.container.querySelector("pre, button")).toBeNull();
+  const pending = `${source}\n  One-->`;
+  renderMock.mockRejectedValueOnce(new Error("incomplete"));
+  view.rerender(message(`${source}\n  O`));
+  view.rerender(message(pending));
+  await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(2));
+  expect(renderMock.mock.calls[1][1].trim()).toBe(pending);
+  expect(figure()).toBe(first);
+  expect(view.container.querySelector("pre, .moc-mermaid-fallback")).toBeNull();
+
+  const more = `${pending}Two`;
+  renderMock.mockImplementationOnce(async (id) => ({
+    svg: `<svg id="${id}" viewBox="0 0 200 100"><text>Two</text></svg>`,
+  }));
+  view.rerender(message(more));
+  await waitFor(() => expect(figure()?.textContent).toContain("Two"));
+  const final = `${more}\n  Two-->Done`;
+  view.rerender(message(`${final}\n\`\`\``));
+  await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(4));
+  expect(renderMock.mock.calls.at(-1)?.[1].trim()).toBe(final);
+  expect(view.getByRole("button", { name: "Expand" })).toBeTruthy();
+  view.unmount();
+});
+
+it("慢布局只保留最新输入，关闭围栏后不再显示过时的预览结果", async () => {
+  const source = "sequenceDiagram\n  A->>B: first";
+  const message = (suffix: string) => (
+    <MessageResponse isAnimating>{`\`\`\`mermaid\n${source}${suffix}`}</MessageResponse>
+  );
+  const delayed = Promise.withResolvers<{ svg: string }>();
+  renderMock.mockReturnValueOnce(delayed.promise);
+  const view = render(message(""));
+  await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(1));
+  view.rerender(message("\n  B-->>A: second"));
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+  view.rerender(message("\n  B-->>A: second\n  A->>B: last\n```"));
+  delayed.resolve({ svg: '<svg viewBox="0 0 20 20"><text>old</text></svg>' });
+  await waitFor(() => expect(view.container.querySelector(".node")).not.toBeNull());
+  expect(renderMock).toHaveBeenCalledTimes(2);
+  expect(renderMock.mock.calls[1][1]).toContain("last");
+  expect(view.container.textContent).not.toContain("old");
+  view.unmount();
+});
+
+it("mermaid 解析失败只在围栏闭合后回退为无行号源码块，不画红框", async () => {
+  renderMock.mockRejectedValueOnce(new Error("syntax error"));
   const streaming = render(
     <MessageResponse isAnimating>{"```mermaid\nflowchart TD\n  A-->"}</MessageResponse>,
   );
-  await waitFor(() => {
-    expect(streaming.container.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
-  });
+  await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(1));
+  expect(streaming.container.querySelector("pre, .moc-mermaid-fallback")).toBeNull();
   expect(streaming.container.querySelector('[class*="counter(line)"]')).toBeNull();
-  expect(renderMock).not.toHaveBeenCalled();
+  renderMock.mockRejectedValueOnce(new Error("incomplete"));
+  streaming.rerender(
+    <MessageResponse isAnimating>{"```mermaid\nflowchart TD\n  A-->Next\n  Next-->"}</MessageResponse>,
+  );
+  await waitFor(() => expect(streaming.container.querySelector(".node")).not.toBeNull());
+  expect(renderMock.mock.calls.at(-1)?.[1]).toBe("flowchart TD\n  A-->Next");
   streaming.unmount();
-
-  // 解析/渲染报错时回退为带 moc-mermaid-fallback 标记的无行号源码块。
   renderMock.mockRejectedValueOnce(new Error("syntax error"));
   const failed = render(<MessageResponse>{"```mermaid\nbroken diagram\n```"}</MessageResponse>);
   await waitFor(() => {

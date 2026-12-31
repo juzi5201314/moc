@@ -78,6 +78,7 @@ preset_unknown_field = { zh = "preset 声明包含未知字段", en = "preset de
 preset_name = { zh = "preset name 须为小写字母开头的小写字母/数字/连字符，1–64 字节", en = "preset name must be 1-64 bytes of lowercase letters/digits/hyphens starting with a letter" }
 preset_desc = { zh = "固定角色必须提供非空 description", en = "A preset must provide a non-empty description" }
 preset_model = { zh = "角色模型必须是非空字符串", en = "Preset model must be a non-empty string" }
+preset_read_only = { zh = "角色 readOnly 必须是布尔值", en = "Preset readOnly must be a boolean" }
 preset_prompt = { zh = "preset 必须提供 systemPrompt 字符串", en = "preset must provide a systemPrompt string" }
 preset_prompt_empty = { zh = "systemPrompt 不能为空", en = "systemPrompt cannot be empty" }
 preset_prompt_long = { zh = "systemPrompt 超过 4000 字符上限", en = "systemPrompt exceeds the 4000-character limit" }

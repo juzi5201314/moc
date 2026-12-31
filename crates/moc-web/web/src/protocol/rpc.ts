@@ -116,7 +116,7 @@ export class RpcClient {
     return this.ready;
   }
 
-  call<T>(method: string, params: unknown = {}): Promise<T> {
+  call<T>(method: string, params: unknown = {}, directOnly = false): Promise<T> {
     const socket = this.socket;
     if (!socket || socket.readyState !== SOCKET_OPEN) {
       return Promise.reject(new RpcError(ErrorCode.ConnectionClosed, t("rpc.closed")));
@@ -127,8 +127,8 @@ export class RpcClient {
     this.pending.set(id, {
       resolve: resolve as (value: unknown) => void,
       reject,
-      payload,
-      retries: 0,
+      payload: directOnly ? "" : payload,
+      retries: directOnly ? SERVER_BUSY_BACKOFF_MS.length : 0,
     });
     try {
       socket.send(payload);

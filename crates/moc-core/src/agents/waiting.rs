@@ -275,7 +275,17 @@ pub(super) async fn resolve_wait_targets(
     )>,
     CoreError,
 > {
-    let peers = peers(inner, session_id).await?;
+    let mut peers = peers(inner, session_id).await?;
+    if peers.me.plan_active {
+        // 不把规划前尚未收取的 Fusion 交接或插件代理结果当成本轮调研。
+        peers.children.retain(|entry| {
+            entry
+                .session
+                .agent_preset
+                .as_deref()
+                .is_some_and(super::roles::plan_role)
+        });
+    }
     match agent_ids.filter(|ids| !ids.is_empty()) {
         Some(ids) => ids
             .iter()

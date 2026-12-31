@@ -137,6 +137,9 @@ pub enum InputPart {
         /// 精度提示；`None` 交给上游默认。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ImageDetail>,
+        /// 草稿里引用这张图的 `#N`。排队期间其他消息可能先提交，最终编号由会话分配。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<usize>,
     },
     /// 按路径引用文件，正文用 `#<name>` 指代；模型启用对应音视频输入时附带媒体内容。
     File {
@@ -153,7 +156,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
     deny_unknown = false,
     variants = [
         "text" => Text { text: req },
-        "image" => Image { source: req, detail: opt },
+        "image" => Image { source: req, detail: opt, number: opt },
         "file" => File { path: req, name: req },
     ]
 );
@@ -318,6 +321,7 @@ mod tests {
         let image = InputPart::Image {
             source: ImageSource::Url("https://example.com/a.png".into()),
             detail: Some(ImageDetail::High),
+            number: None,
         };
         assert_eq!(
             serde_json::to_value(&image).expect("可序列化"),

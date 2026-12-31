@@ -155,7 +155,7 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
       title={t("nt.quick_open")}
       description={t("nt.quick_open_hint")}
       showCloseButton={false}
-      className="top-[18%] translate-y-0 gap-0 rounded-2xl sm:max-w-[540px]"
+      className="top-[18%] bottom-auto my-0 gap-0 rounded-2xl sm:max-w-[540px]"
       commandProps={{ shouldFilter: false }}
     >
       <CommandInput placeholder={t("panel.quick_open_ph")} value={query} onValueChange={setQuery} />

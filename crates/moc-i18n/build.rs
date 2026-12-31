@@ -164,12 +164,20 @@ fn parse_locale_file(path: &Path, text: &str, catalog: &mut BTreeMap<String, (St
             match key.as_str() {
                 "zh" => {
                     if entry.zh.replace(value).is_some() {
-                        panic!("{}:{line_no}: 键 `{}` 重复声明 `zh`", path.display(), entry.key);
+                        panic!(
+                            "{}:{line_no}: 键 `{}` 重复声明 `zh`",
+                            path.display(),
+                            entry.key
+                        );
                     }
                 }
                 "en" => {
                     if entry.en.replace(value).is_some() {
-                        panic!("{}:{line_no}: 键 `{}` 重复声明 `en`", path.display(), entry.key);
+                        panic!(
+                            "{}:{line_no}: 键 `{}` 重复声明 `en`",
+                            path.display(),
+                            entry.key
+                        );
                     }
                 }
                 other => panic!(
@@ -370,10 +378,7 @@ impl<'a> Cursor<'a> {
                             other => self.fail(&format!("未知转义符 `\\{}`", other as char)),
                         }
                     } else {
-                        let ch = self.src[self.pos..]
-                            .chars()
-                            .next()
-                            .expect("UTF-8 边界有效");
+                        let ch = self.src[self.pos..].chars().next().expect("UTF-8 边界有效");
                         out.push(ch);
                         self.pos += ch.len_utf8();
                     }

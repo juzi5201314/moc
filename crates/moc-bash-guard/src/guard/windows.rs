@@ -374,16 +374,6 @@ pub(super) fn inspect_sandbox(
         }
         let snippet = &source[cmd.start..cmd.end];
         let span = byte_span_to_char_span(source, cmd.start, cmd.end);
-        if (ps && PS_DESTRUCTIVE_CMDLETS.contains(&name.as_str()))
-            || matches!(name.as_str(), "format" | "diskpart" | "shutdown")
-        {
-            return Some(DangerFinding::destructive(
-                snippet.to_owned(),
-                span,
-                name,
-                "safety_guard:win_system",
-            ));
-        }
         let recursive = if ps {
             PS_REMOVE_VERBS.contains(&name.as_str())
                 && args.iter().any(|arg| {
@@ -406,9 +396,6 @@ pub(super) fn inspect_sandbox(
         }
         let mut literal = false;
         for word in args {
-            if word.dynamic {
-                continue;
-            }
             if ps && word.text.starts_with('-') {
                 literal = word.text.eq_ignore_ascii_case("-literalpath");
                 continue;

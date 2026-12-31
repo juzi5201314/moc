@@ -87,7 +87,18 @@ impl DocumentStore {
                 Path::new(name).components().count() == 1 && name.starts_with("web-")
             })
             .ok_or_else(|| WebFetchFailure::message("invalid web document artifact"))?;
-        page.raw_content = match tokio::fs::read_to_string(self.root.join(dir).join(file)).await {
+        let path = crate::session::packed::physical(&self.root.join(dir), file);
+        let content = if crate::session::packed::is_packed(&path) {
+            moc_shared::task::spawn_blocking(move || {
+                String::from_utf8(crate::session::packed::decode(&path)?)
+                    .map_err(std::io::Error::other)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        } else {
+            tokio::fs::read_to_string(path).await
+        };
+        page.raw_content = match content {
             Ok(content) => content,
             // 维护可能已回收无引用的快照，索引失效与尚未抓取等价。
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),

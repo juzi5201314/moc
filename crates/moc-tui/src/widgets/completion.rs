@@ -97,10 +97,7 @@ fn arg_choice_available(app: &App, id: CommandId, choice: &str, has_trailing_bod
             !state.swarm_member && !state.swarm_active && state.goal_active
         }
         (CommandId::Goal, "resume") => {
-            !state.swarm_member
-                && !state.swarm_active
-                && !state.plan_active
-                && state.goal_resumable
+            !state.swarm_member && !state.swarm_active && !state.plan_active && state.goal_resumable
         }
         (CommandId::Goal, "clear") => {
             !state.swarm_member && !state.swarm_active && state.goal_exists
@@ -180,7 +177,9 @@ fn has_body_branch(app: &App, id: CommandId) -> bool {
             let can_edit = state.goal_unfinished;
             can_create || can_edit
         }
-        CommandId::Grill => !app.busy() && !state.swarm_member && !state.swarm_active && !state.goal_active,
+        CommandId::Grill => {
+            !app.busy() && !state.swarm_member && !state.swarm_active && !state.goal_active
+        }
         _ => command_accepts_body(id),
     }
 }
@@ -272,7 +271,10 @@ fn arg_candidates(
         })
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
-    let is_mixed = matches!(spec.id, CommandId::Swarm | CommandId::Goal | CommandId::Grill);
+    let is_mixed = matches!(
+        spec.id,
+        CommandId::Swarm | CommandId::Goal | CommandId::Grill
+    );
     let allow_none = is_mixed || args.is_empty() || args.ends_with(char::is_whitespace);
     Some((
         ranked.into_iter().map(|(_, candidate)| candidate).collect(),
@@ -490,9 +492,9 @@ fn find_slash_trigger(app: &App, cursor: usize) -> Option<(Range<usize>, &str, S
         return None;
     }
     // 反向找当前 token 起点（最近一个空白字符后，或字符串起点）。
-    let token_start = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |idx| idx + before[idx..].chars().next().map_or(1, char::len_utf8));
+    let token_start = before.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + before[idx..].chars().next().map_or(1, char::len_utf8)
+    });
     let token = &before[token_start..];
     let query = token.strip_prefix('/')?;
     if !query.chars().all(is_slash_query_char) {
@@ -905,11 +907,16 @@ mod tests {
     fn optional_and_mixed_arg_completion_starts_unselected_and_handles_multi_word_args() {
         // `/usage `（含多空格）初始无高亮且 allow_none=true；输入子命令前缀 `/usage p` 后自动高亮首项。
         for text in ["/usage ", "/usage  "] {
-            let state = CompletionState::derive(&app_with_session(text)).expect("应弹出 usage 子命令");
+            let state =
+                CompletionState::derive(&app_with_session(text)).expect("应弹出 usage 子命令");
             assert_eq!(state.selected, None);
             assert!(state.allow_none);
             assert_eq!(
-                state.candidates.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+                state
+                    .candidates
+                    .iter()
+                    .map(|c| c.value.as_str())
+                    .collect::<Vec<_>>(),
                 ["pricing", "refresh"]
             );
         }
@@ -924,25 +931,30 @@ mod tests {
         assert!(cleanup.allow_none);
         assert_eq!(cleanup.candidates[0].value, "cleanup all");
         let cleanup_prefix =
-            CompletionState::derive(&app_with_session("/compact-skills cleanup a")).expect("二级前缀");
+            CompletionState::derive(&app_with_session("/compact-skills cleanup a"))
+                .expect("二级前缀");
         assert_eq!(cleanup_prefix.selected, Some(0));
         assert!(!cleanup_prefix.allow_none);
-        assert!(CompletionState::derive(&app_with_session("/compact-skills cleanup all x")).is_none());
+        assert!(
+            CompletionState::derive(&app_with_session("/compact-skills cleanup all x")).is_none()
+        );
 
         // 混合命令（`/swarm`）即便输入前缀也不默认高亮，避免误撞 `off`。
         let mut swarm_app = app_with_session("/swarm of");
-        swarm_app.swarm.set_summary(Some(moc_protocol::SwarmSummary {
-            root_id: "ses_1".into(),
-            swarm_id: "sw_1".into(),
-            phase: moc_protocol::SwarmPhase::Running,
-            title: "t".into(),
-            revision: 1,
-            version: 1,
-            head: 0,
-            paused: false,
-            automatic: false,
-            pulse: Default::default(),
-        }));
+        swarm_app
+            .swarm
+            .set_summary(Some(moc_protocol::SwarmSummary {
+                root_id: "ses_1".into(),
+                swarm_id: "sw_1".into(),
+                phase: moc_protocol::SwarmPhase::Running,
+                title: "t".into(),
+                revision: 1,
+                version: 1,
+                head: 0,
+                paused: false,
+                automatic: false,
+                pulse: Default::default(),
+            }));
         let swarm = CompletionState::derive(&swarm_app).expect("应弹出 off 供手动选择");
         assert_eq!(swarm.candidates[0].value, "off");
         assert_eq!(swarm.selected, None);

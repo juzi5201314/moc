@@ -29,6 +29,16 @@ pub async fn run_git_bytes(
     args: &[&str],
     timeout: Duration,
 ) -> Result<RawGitOutput, CoreError> {
+    run_git_input(cwd, args, timeout, None, None).await
+}
+
+pub(super) async fn run_git_input(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    input: Option<&[u8]>,
+    index: Option<&Path>,
+) -> Result<RawGitOutput, CoreError> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(args)
         .env_remove("GIT_DIR")
@@ -41,16 +51,34 @@ pub async fn run_git_bytes(
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| CoreError::Session(t!("core.git.timeout").into_owned()))?
-        .map_err(|err| {
-            CoreError::Session(t!("core.worktree.err_git_failed", error = err).into_owned())
-        })?;
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    let output = tokio::time::timeout(timeout, async {
+        let mut child = cmd.spawn()?;
+        if let Some(input) = input {
+            use tokio::io::AsyncWriteExt;
+            let mut stdin = child.stdin.take().unwrap();
+            let send = async move { stdin.write_all(input).await };
+            let ((), output) = tokio::try_join!(send, child.wait_with_output())?;
+            Ok(output)
+        } else {
+            child.wait_with_output().await
+        }
+    })
+    .await
+    .map_err(|_| CoreError::Session(t!("core.git.timeout").into_owned()))?
+    .map_err(|err| {
+        CoreError::Session(t!("core.worktree.err_git_failed", error = err).into_owned())
+    })?;
     Ok(RawGitOutput {
         success: output.status.success(),
         code: output.status.code(),
@@ -181,7 +209,7 @@ async fn branch_exists(repo: &Path, branch: &str) -> Result<bool, CoreError> {
     }
 }
 
-async fn baseline(
+pub(super) async fn baseline(
     repo: &Path,
     spec: &SessionNewWorktreeSpec,
 ) -> Result<(String, String, String), CoreError> {
@@ -244,11 +272,22 @@ pub(crate) async fn create_worktree(
     spec: &SessionNewWorktreeSpec,
     restore: Option<&SessionWorktreeMeta>,
 ) -> Result<Registration, CoreError> {
+    let base = baseline(&guard.repo, spec).await?;
+    create_at(guard, config, spec, restore, base).await
+}
+
+/// 使用已经核对过的提交，避免预览后再次解析被其他会话推进的分支。
+pub(super) async fn create_at(
+    guard: &RepoGuard,
+    config: &ResolvedConfig,
+    spec: &SessionNewWorktreeSpec,
+    restore: Option<&SessionWorktreeMeta>,
+    (base_branch, base_ref, start_oid): (String, String, String),
+) -> Result<Registration, CoreError> {
     let repo = &guard.repo;
     if repo.canonicalize()? != *repo || repo.join(".git").canonicalize()? != repo.join(".git") {
         return Err(invalid());
     }
-    let (base_branch, base_ref, start_oid) = baseline(repo, spec).await?;
     let id = restore
         .map(|wt| wt.id.clone())
         .unwrap_or_else(crate::ids::worktree_id);
@@ -308,6 +347,7 @@ pub(crate) async fn create_worktree(
         removing: false,
         error: None,
         caches: Vec::new(),
+        swarm: None,
     };
     row.save(&config.home, guard)?;
     let path_str = row.path.to_str().ok_or_else(invalid)?;
@@ -415,7 +455,7 @@ async fn carry_dirty_changes(repo_root: &Path, wt_path: &Path) -> Result<(), Cor
     Ok(())
 }
 
-/// 不以递归删目录兜底。Git 拒绝（锁、子模块、新改动等）就保留登记等待重试。
+/// Git 因锁、子模块或新改动拒绝移除时，保留目录和登记以便重试。
 pub(super) async fn remove(
     row: &Registration,
     state: &super::inspect::Snapshot,

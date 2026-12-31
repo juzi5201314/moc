@@ -56,24 +56,22 @@ impl SessionRecord {
 }
 
 impl SessionTable {
-    /// 只沿不可变的父链解析；分叉会话有独立根，计划审查角色保留自身的只读边界。
+    /// 只沿不可变的父链解析；分叉会话有独立根。
     /// 祖先缺失或父链损坏时返回错误，不能改用子会话头中可能更宽的旧值。
     pub(crate) async fn permission_source(
         &self,
         id: &str,
     ) -> Result<Arc<SessionRecord>, CoreError> {
         let mut record = self.get(id).await?;
-        if !id.starts_with(crate::ids::REVIEW_PREFIX) {
-            let mut parents = Vec::new();
-            while let Some(parent) = record.parent_id() {
-                if parents.iter().any(|seen| seen == parent) {
-                    return Err(CoreError::Session(
-                        t!("core.err.session_id_mismatch").into_owned(),
-                    ));
-                }
-                parents.push(parent.to_owned());
-                record = self.get(parent).await?;
+        let mut parents = Vec::new();
+        while let Some(parent) = record.parent_id() {
+            if parents.iter().any(|seen| seen == parent) {
+                return Err(CoreError::Session(
+                    t!("core.err.session_id_mismatch").into_owned(),
+                ));
             }
+            parents.push(parent.to_owned());
+            record = self.get(parent).await?;
         }
         Ok(record)
     }
@@ -102,9 +100,7 @@ impl SessionTable {
                 })?;
                 self.store.permission_info(&paths).await?
             };
-            if !id.starts_with(crate::ids::REVIEW_PREFIX)
-                && let Some(parent) = info.parent_session_id.clone()
-            {
+            if let Some(parent) = info.parent_session_id.clone() {
                 initial.get_or_insert(info);
                 next = parent;
                 continue;

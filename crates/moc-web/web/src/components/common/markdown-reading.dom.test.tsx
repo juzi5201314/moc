@@ -191,6 +191,43 @@ it("会话右轨锁定当前正文，窄屏只用顶栏，贴底短回复不借�
   await waitFor(() => expect(icon.isConnected).toBe(false));
 });
 
+it("流式 SVG 只画安全的完整图元，收齐围栏后再开放导出", async () => {
+  const start = '```svg\n<svg viewBox="0 0 80 60" width="100%"';
+  const view = render(<Reader chat md={start} streaming />);
+  const figure = () => view.container.querySelector("svg.moc-svg-figure");
+  expect(view.container.querySelector("pre")).toBeNull();
+  const drawing = [
+    `${start}><g fill="var(--fg)">`,
+    '<script>alert(1)</script><use href="https://example.org/x"/>',
+    '<circle r="4" onload="alert(2)"/>',
+    ...Array(25).fill("<!-- > <rect/> -->"),
+    '<path d="M0 0',
+  ].join("\n");
+  view.rerender(<Reader chat md={drawing} streaming />);
+  await waitFor(() => expect(figure()?.querySelector("circle")).toBeTruthy());
+  expect(figure()?.getAttribute("viewBox")).toBe("0 0 80 60");
+  expect(figure()?.querySelector("g")?.getAttribute("fill")).toBe("#171717");
+  expect(figure()?.querySelector("path, script, [onload], [href], rect")).toBeNull();
+  expect(view.container.querySelector("[data-md-code], [data-md-svg] button")).toBeNull();
+  document.documentElement.classList.add("dark");
+  try {
+    await waitFor(() => expect(figure()?.querySelector("g")?.getAttribute("fill")).toBe("#ededef"));
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
+
+  const more = `${drawing}L4 4"/>`;
+  view.rerender(<Reader chat md={more} streaming />);
+  await waitFor(() => expect(figure()?.querySelector("path")).toBeTruthy());
+  view.rerender(<Reader chat md={`${more}</g></svg>\n\`\`\``} streaming />);
+  expect(await view.findByRole("button", { name: t("sk.copy_svg") })).toBeTruthy();
+  expect(figure()?.querySelector("path")?.getAttribute("d")).toBe("M0 0L4 4");
+
+  view.rerender(<Reader chat md={drawing} />);
+  expect(figure()).toBeNull();
+  expect(view.container.querySelector("[data-md-code]")).not.toBeNull();
+});
+
 it("长代码跨 24 行后可复制全文，手动展开跨流式转静态及虚拟重挂保留", async () => {
   const source = (n: number) => Array.from({ length: n }, (_, i) => `line-${i + 1}`).join("\n");
   const code = (n: number) => `\`\`\`txt\n${source(n)}\n\`\`\``;

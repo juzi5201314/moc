@@ -3,18 +3,20 @@ import type { MermaidConfig } from "mermaid";
 import { readDocumentFontSans } from "@/lib/fonts";
 import type { FigureTokens } from "./svg-figure";
 
-/** 主舞台底色 + 分类色。分类色取 chart 令牌，按区分度排序：蓝、绿、琥珀、紫、两档灰。 */
-export type DiagramColors = { background: string; palette: string[] };
+/** 主舞台底色、卡片底色与分类色。分类色取 chart 令牌，按区分度排序：蓝、绿、琥珀、紫、两档灰。 */
+export type DiagramColors = { background: string; card: string; palette: string[] };
 
 const PALETTE_VARS = ["--chart-1", "--chart-5", "--chart-6", "--chart-7", "--chart-2", "--chart-3"];
 
 // 无样式表的环境（测试）读不到令牌时的取值，与 index.css 保持一致。
 const LIGHT: DiagramColors = {
   background: "#fcfcfc",
+  card: "#ffffff",
   palette: ["#3b6ff5", "#16a34a", "#d97706", "#8b5cf6", "#6b6b70", "#a1a1a8"],
 };
 const DARK: DiagramColors = {
   background: "#141414",
+  card: "#1f1f1f",
   palette: ["#6d97ff", "#3fc56f", "#f0a33a", "#a78bfa", "#a0a0a8", "#6e6e76"],
 };
 
@@ -24,6 +26,7 @@ export function readDiagramColors(dark: boolean): DiagramColors {
   const read = (name: string, value: string) => style.getPropertyValue(name).trim() || value;
   return {
     background: read("--background", fallback.background),
+    card: read("--card", fallback.card),
     palette: PALETTE_VARS.map((name, index) => read(name, fallback.palette[index])),
   };
 }
@@ -75,6 +78,24 @@ function series(
 }
 
 /**
+ * 时序图补充样式：Mermaid 对返回虚线、条件分隔线与文字字号写了内联 style，
+ * 只能通过作用域化 themeCSS 收敛圆角、虚线步长与字号层级（内联与 PNG 导出同步生效）。
+ */
+const SEQUENCE_THEME_CSS = [
+  "rect.actor { rx: 8px; ry: 8px; stroke-width: 1px; }",
+  "line.actor-line { stroke-width: 1px; stroke-dasharray: 4 4; }",
+  ".messageLine0 { stroke-width: 1.35px; }",
+  ".messageLine1 { stroke-width: 1.35px; stroke-dasharray: 5 4 !important; }",
+  "text.messageText { font-size: 13px !important; }",
+  "rect.note { rx: 6px; ry: 6px; stroke-width: 1px; }",
+  "text.noteText { font-size: 13px !important; font-weight: 500 !important; }",
+  "polygon.labelBox { stroke-width: 1px; }",
+  "text.labelText { font-size: 12px !important; font-weight: 600 !important; }",
+  ".loopLine { stroke-width: 1px; stroke-dasharray: 5 4 !important; }",
+  'text.loopText, g[data-et="control-structure"] .sectionTitle { font-size: 12.5px !important; font-weight: 500 !important; }',
+].join("\n");
+
+/**
  * mermaid 的 base 主题，颜色跟当前 prose 令牌走，背景保持透明。
  * base 主题的分类色（饼图、时间线、思维导图、git 分支等）都从 primaryColor 做色相旋转推导，
  * 而 primaryColor 是灰色面，推出来全是灰；甘特图等还写死了白底、红色这类不随深浅色变化的值。
@@ -86,11 +107,13 @@ export function mermaidConfig(
   dark: boolean,
   fontFamily: string = readDocumentFontSans(),
 ): MermaidConfig {
-  const { background, palette } = colors;
+  const { background, card, palette } = colors;
   // 淡色既做分区填充，也被 mindmap/timeline 拿去画连线、被 radar 拿去画曲线，不能太浅。
   const wash = (color: string) => tint(color, background, 0.3);
   // 落在原色上的文字：浅色主题原色偏深用白字，深色主题原色偏亮用底色深字。
   const onColor = dark ? background : "#ffffff";
+  // 时序图发丝描边用不透明中性灰，虚线生命线与 alt 框在浅/深色下都清晰且交叉不叠暗。
+  const sequenceBorder = tint(tokens.fg, background, dark ? 0.22 : 0.18);
   const axis = {
     titleColor: tokens.muted,
     labelColor: tokens.muted,
@@ -103,10 +126,37 @@ export function mermaidConfig(
     securityLevel: "strict",
     suppressErrorRendering: true,
     fontFamily,
+    // 基准字号对齐正文 14px，也防止 sequenceRenderer 的 setConf 把时序图字号覆盖回默认的 16px。
+    fontSize: 14,
+    themeCSS: SEQUENCE_THEME_CSS,
+    sequence: {
+      mirrorActors: true,
+      diagramMarginX: 24,
+      diagramMarginY: 12,
+      actorMargin: 50,
+      width: 150,
+      height: 44,
+      boxMargin: 10,
+      boxTextMargin: 6,
+      noteMargin: 10,
+      messageMargin: 32,
+      labelBoxWidth: 50,
+      labelBoxHeight: 22,
+      actorFontSize: 14,
+      actorFontWeight: 600,
+      actorFontFamily: fontFamily,
+      messageFontSize: 13,
+      messageFontWeight: 400,
+      messageFontFamily: fontFamily,
+      noteFontSize: 13,
+      noteFontWeight: 500,
+      noteFontFamily: fontFamily,
+    },
     themeVariables: {
       darkMode: dark,
       background: "transparent",
       fontFamily,
+      fontSize: "14px",
       primaryColor: tokens.surface,
       primaryTextColor: tokens.fg,
       primaryBorderColor: tokens.border,
@@ -125,15 +175,24 @@ export function mermaidConfig(
       clusterBorder: tokens.border,
       titleColor: tokens.fg,
       edgeLabelBackground: tokens.surface,
-      actorBkg: tokens.surface,
-      actorBorder: tokens.accent,
+      // 时序图走克制灰阶：抬升卡片 + 中性发丝框 + 灰虚线生命线，避免高饱和蓝线贯穿全图。
+      actorBkg: card,
+      actorBorder: sequenceBorder,
       actorTextColor: tokens.fg,
-      signalColor: tokens.fg,
+      actorLineColor: sequenceBorder,
+      signalColor: tokens.muted,
       signalTextColor: tokens.fg,
       sequenceNumberColor: background,
-      noteBkgColor: tokens.surface,
+      // Note 用极淡强调色区分阶段节点，与普通消息拉开层次。
+      noteBkgColor: tint(tokens.accent, background, dark ? 0.16 : 0.08),
       noteTextColor: tokens.fg,
-      noteBorderColor: tokens.border,
+      noteBorderColor: tint(tokens.accent, background, dark ? 0.34 : 0.28),
+      labelBoxBkgColor: tokens.surface,
+      labelBoxBorderColor: sequenceBorder,
+      labelTextColor: tokens.muted,
+      loopTextColor: tokens.muted,
+      activationBkgColor: tokens.surface,
+      activationBorderColor: sequenceBorder,
       labelColor: tokens.fg,
       // ER 图属性行：默认是写死的白 / 浅灰。
       attributeBackgroundColorOdd: tokens.surface,

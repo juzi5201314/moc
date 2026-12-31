@@ -29,10 +29,13 @@ pub enum UiUpdate {
 
 /// UI 事件队列承载的消息。
 pub enum AppEvent {
+    Personal(tokio::sync::mpsc::Sender<serde_json::Value>,serde_json::Value),
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
     Queue(Box<crate::queue::Reply>),
     Swarm(Box<crate::event::swarm::Reply>),
+    Boost(Box<crate::event::boost::Reply>),
+    Turbo(Box<crate::event::turbo::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
     /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
@@ -44,6 +47,8 @@ pub enum AppEvent {
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
+        boost: Option<moc_protocol::BoostSummary>,
+        turbo: Option<moc_protocol::TurboSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
         last_review: Option<Box<moc_protocol::PlanReviewSummary>>,
@@ -96,6 +101,7 @@ pub enum AppEvent {
     PlanRevised(anyhow::Result<moc_protocol::methods::SessionPlanReviseResult>),
     /// 计划版本 diff 回执。
     PlanDiff(anyhow::Result<moc_protocol::methods::SessionPlanDiffResult>),
+    PlanContract(String, u64, moc_protocol::SessionPlanContractResult),
     PlanAudits(
         String,
         u64,
@@ -206,6 +212,11 @@ pub enum AppEvent {
     WorktreeOverview(Box<moc_protocol::WorkspaceWorktreeListResult>),
     WorktreeGcCompleted(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeGcResult>),
     WorktreeRemoved(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeRemoveResult>),
+    SwarmCleanup {
+        session_id: String,
+        action: moc_protocol::SwarmCleanupAction,
+        result: anyhow::Result<moc_protocol::WorkspaceSwarmCleanupResult>,
+    },
     /// 历史展示页；`prepend=true` 时插入当前转写之前。
     HistoryPageLoaded {
         prepend: bool,
@@ -215,6 +226,7 @@ pub enum AppEvent {
     RewindLoaded(anyhow::Result<moc_protocol::methods::SessionLoadPageResult>),
     Loaded(
         moc_protocol::SessionInfo,
+        usize,
         Vec<crate::transcript::Entry>,
         bool,
         Option<String>,

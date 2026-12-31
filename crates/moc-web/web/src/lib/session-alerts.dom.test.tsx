@@ -66,6 +66,7 @@ afterEach(() => {
   usePrefs.setState(initialPrefs, true);
   useSessionMeta.setState({
     orderByCwd: {},
+    todoOrderByCwd: {},
     unread: {},
     todos: {},
     dismissedAlerts: {},

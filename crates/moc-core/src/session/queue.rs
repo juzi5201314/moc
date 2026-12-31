@@ -44,6 +44,8 @@ pub(crate) struct Claim {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Item {
+    #[serde(default)]
+    pub review_origin: bool,
     pub info: QueueItem,
     pub preview: String,
     pub bytes: usize,
@@ -96,6 +98,20 @@ impl LeaseGate {
     }
 }
 
+/// 迟到入队需要原操作的完成证明；独立压缩没有可重试的用户条目。
+pub(crate) enum Completed {
+    Prompt(Task),
+    Compact(String),
+}
+
+impl Completed {
+    pub fn operation_id(&self) -> &str {
+        match self {
+            Self::Prompt(task) => &task.operation_id,
+            Self::Compact(id) => id,
+        }
+    }
+}
 /// 只在本次写租约期间有效。完成证明和主动中断授权绝不从磁盘恢复。
 #[derive(Default)]
 pub(crate) struct QueueState {
@@ -103,7 +119,9 @@ pub(crate) struct QueueState {
     pub current: Option<Task>,
     /// 手动 Bash 没有可用作恢复凭证的用户条目，只在当前租约内允许命令接续。
     pub direct_shell: Option<String>,
-    pub completed: Option<Task>,
+    /// 无前置提示的压缩只接续本次操作期间新建的队列。
+    pub compact: Option<String>,
+    pub completed: Option<Completed>,
     pub interrupt: Option<(String, String)>,
     pub shells: Vec<(String, BashCommand)>,
     pub fault: bool,
@@ -166,6 +184,7 @@ impl Manifest {
             })
             .unwrap_or_default();
         self.items.push(Item {
+            review_origin: false,
             info: QueueItem {
                 item_id: id.clone(),
                 mode: prompt.and_then(|p| p.mode),

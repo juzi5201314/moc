@@ -36,7 +36,6 @@ impl LegendItem for SessionPermission {
             SessionPermission::Yolo => t!("tui.menu.perm_yolo"),
             SessionPermission::Workspace => t!("tui.menu.perm_workspace"),
             SessionPermission::WorkspaceOnly => t!("tui.menu.perm_workspace_only"),
-            SessionPermission::Landlock => t!("tui.menu.perm_landlock"),
         }
     }
 }
@@ -67,13 +66,12 @@ impl LegendMenu<SessionPermission> {
         if self.items.get(index) != Some(&active) {
             return None;
         }
-        match active {
-            SessionPermission::Full => Some(SessionPermission::Yolo),
-            SessionPermission::Yolo => Some(SessionPermission::Full),
-            SessionPermission::Workspace => Some(SessionPermission::WorkspaceOnly),
-            SessionPermission::WorkspaceOnly => Some(SessionPermission::Workspace),
-            _ => None,
-        }
+        Some(match active {
+            SessionPermission::Full => SessionPermission::Yolo,
+            SessionPermission::Yolo => SessionPermission::Full,
+            SessionPermission::Workspace => SessionPermission::WorkspaceOnly,
+            SessionPermission::WorkspaceOnly => SessionPermission::Workspace,
+        })
     }
 }
 

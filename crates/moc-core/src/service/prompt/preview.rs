@@ -132,16 +132,26 @@ impl Previews {
 
     /// 常规按需刷新：仅刷新已到达自适应节流窗口的脏块，跳过未到期块避免无谓构建 diff/body。
     pub(super) fn flush_due(&mut self, op: &OperationContext, prompt: &str) {
-        self.flush_with(Instant::now(), false, |update| {
-            op.emit(update);
-        }, prompt);
+        self.flush_with(
+            Instant::now(),
+            false,
+            |update| {
+                op.emit(update);
+            },
+            prompt,
+        );
     }
 
     /// 强制刷新全部脏块（首包、通道切换与流结束解析前调用，确保不丢尾帧）。
     pub(super) fn flush(&mut self, op: &OperationContext, prompt: &str) {
-        self.flush_with(Instant::now(), true, |update| {
-            op.emit(update);
-        }, prompt);
+        self.flush_with(
+            Instant::now(),
+            true,
+            |update| {
+                op.emit(update);
+            },
+            prompt,
+        );
     }
 
     fn flush_with(

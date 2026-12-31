@@ -132,7 +132,8 @@ fn write_indexed(
     let mut next = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let disk_name = entry.file_name().to_string_lossy().into_owned();
+        let name = crate::session::packed::logical(directory, &disk_name).to_owned();
         if let Some(number) = name
             .strip_prefix("segment-")
             .and_then(|s| s.strip_suffix(".md"))
@@ -141,7 +142,7 @@ fn write_indexed(
             next = next.max(number.saturating_add(1));
             let meta = entry.metadata()?;
             if meta.is_file() {
-                sizes.insert(name, meta.len());
+                sizes.insert(name, crate::session::packed::size(&entry.path(), &meta)?);
             }
         }
     }
@@ -154,10 +155,7 @@ fn write_indexed(
         let mut line = 1;
         let mut flush = |data: &mut Vec<u8>, number: usize| -> io::Result<()> {
             let path = directory.join(format!("segment-{number:04}.md"));
-            let mut tmp = NamedTempFile::new_in(directory)?;
-            tmp.write_all(data)?;
-            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-            created.push(path);
+            created.push(crate::session::packed::create(&path, data)?);
             data.clear();
             Ok(())
         };

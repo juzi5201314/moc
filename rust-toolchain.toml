@@ -1,2 +1,3 @@
 [toolchain]
-channel = "nightly"
+# 按日期钉住 nightly 以保持 CI 缓存跨天命中；后续按需手动升级日期。
+channel = "nightly-2026-12-31"

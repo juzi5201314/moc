@@ -90,7 +90,8 @@ impl Root {
             let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
             // 成功的 fstatfs 会完整初始化结构体。
             if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0
-                || unsafe { info.assume_init().f_type } != libc::OVERLAYFS_SUPER_MAGIC
+                || i128::from(unsafe { info.assume_init().f_type })
+                    != i128::from(libc::OVERLAYFS_SUPER_MAGIC)
             {
                 return Err(io::Error::other("expected HOME overlay"));
             }
@@ -101,7 +102,6 @@ impl Root {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Policy {
-    pub abi: u32,
     pub profile: moc_shared::sandbox::LandlockProfile,
     pub host_pts: Option<Identity>,
     pub roots: Vec<Root>,
@@ -118,8 +118,11 @@ fn restrict(rules: landlock::RulesetCreated) -> anyhow::Result<()> {
 
 impl Policy {
     pub(super) fn apply(&self) -> anyhow::Result<()> {
-        anyhow::ensure!((3..=abi()?).contains(&self.abi), "Landlock ABI unavailable");
         let profile = self.profile;
+        anyhow::ensure!(
+            (3..=abi()?).contains(&profile.abi),
+            "Landlock ABI unavailable"
+        );
         let writes = AccessFs::from_write(ABI::V3);
         let mut rules = Ruleset::default().set_compatibility(CompatLevel::HardRequirement);
         if profile.writes {
@@ -132,7 +135,7 @@ impl Policy {
             rules = rules.scope(Scope::AbstractUnixSocket)?;
         }
         if profile.pathname_socket {
-            // 只要处理任意文件权限，内核就默认禁止跨目录链接和移动。无写过滤时显式返还 REFER。
+            // 只有处理文件权限时才需要显式放行 REFER，信号和抽象套接字限制不能妨碍嵌套挂载。
             rules = rules.handle_access(AccessFs::ResolveUnix | AccessFs::Refer)?;
         }
         let roots = self
@@ -140,9 +143,6 @@ impl Policy {
             .iter()
             .map(Root::open)
             .collect::<io::Result<Vec<_>>>()?;
-        if profile == Default::default() {
-            return Ok(());
-        }
         let mut rules = rules.create()?;
         if !profile.writes {
             if profile.pathname_socket {
@@ -164,10 +164,11 @@ impl Policy {
             use std::os::fd::AsRawFd;
             let pts = open(Path::new("/dev/pts"))?;
             let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
-            // 私有 devpts 由 bwrap --dev 创建，绝不把宿主的终端集合授权给独立 Landlock。
+            // 只授权 bwrap --dev 创建的私有 devpts，不能放开宿主终端。
             anyhow::ensure!(
                 unsafe { libc::fstatfs(pts.as_raw_fd(), info.as_mut_ptr()) } == 0
-                    && unsafe { info.assume_init().f_type } == libc::DEVPTS_SUPER_MAGIC
+                    && i128::from(unsafe { info.assume_init().f_type })
+                        == i128::from(libc::DEVPTS_SUPER_MAGIC)
                     && Identity::of(&pts)? != host,
                 "expected private devpts"
             );

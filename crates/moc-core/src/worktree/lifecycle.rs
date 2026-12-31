@@ -97,6 +97,7 @@ async fn remove(
     policy: RemovePolicy,
 ) -> Result<RemoveWorktreeOutcome, CoreError> {
     let home = &inner.config().home;
+    super::swarm::check_unowned(home, row)?;
     row.removing = true;
     row.error = None;
     row.save(home, guard)?;
@@ -126,12 +127,14 @@ pub(crate) async fn cleaned(
 /// 只有本次为历史回写临时取得的租约需要释放。任何失败或任务取消也必须释放。
 struct TemporaryLeases<'a> {
     inner: &'a CoreInner,
-    acquired: Vec<Arc<SessionRecord>>,
+    acquired: Vec<(String, std::sync::Weak<SessionRecord>)>,
 }
 impl Drop for TemporaryLeases<'_> {
     fn drop(&mut self) {
-        for record in &self.acquired {
-            self.inner.sessions.release_lease(record);
+        for (sid, weak) in &self.acquired {
+            if let Some(record) = weak.upgrade() {
+                self.inner.sessions.finish_temporary(sid, &record);
+            }
         }
     }
 }
@@ -168,14 +171,22 @@ pub(super) async fn release_all(
     shutdown: bool,
 ) -> Result<RemoveWorktreeOutcome, CoreError> {
     let home = &inner.config().home;
-    let mut records = Vec::with_capacity(refs.len());
-    for session in refs {
-        records.push(inner.sessions.get(&session.session_id).await?);
-    }
+    super::swarm::check_unowned(home, row)?;
     let mut leases = TemporaryLeases {
         inner,
         acquired: Vec::new(),
     };
+    let mut records = Vec::with_capacity(refs.len());
+    for session in refs {
+        let fresh = inner.sessions.get_loaded(&session.session_id).is_none();
+        let record = inner.sessions.get(&session.session_id).await?;
+        if fresh {
+            leases
+                .acquired
+                .push((session.session_id.clone(), Arc::downgrade(&record)));
+        }
+        records.push(record);
+    }
     let mut prompts = Vec::new();
     let mut gates = Vec::new();
     let mut updates = Vec::new();
@@ -186,14 +197,10 @@ pub(super) async fn release_all(
         if occupied(inner, session, shutdown) || busy(inner, id).await {
             return Err(CoreError::Session("会话仍在使用工作树".into()));
         }
-        let held = record.write_lease().is_some();
         inner
             .sessions
             .acquire_locked(id, record, "moc-worktree", &mut gate)
             .await?;
-        if !held {
-            leases.acquired.push(record.clone());
-        }
         if gate.fault
             || !gate.disk.items.is_empty()
             || gate.current.is_some()
@@ -243,6 +250,7 @@ pub(crate) async fn manage(
     if row.repo() != repo {
         return Err(to_rpc(invalid()));
     }
+    super::swarm::check_unowned(home, &row).map_err(to_rpc)?;
     if let Some(keep) = params.keep {
         row.keep = keep;
         row.save(home, &guard).map_err(to_rpc)?;

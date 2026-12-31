@@ -1,12 +1,5 @@
-//! 受管工作树的分层缓存与依赖装配，以及全路径环境变量计算。
-//!
-//! 策略分层：
-//! 1. **原生共享环境变量（0ms、跨文件系统）**：Rust `Cargo.toml` 项目默认注入
-//!    `CARGO_TARGET_DIR=<主仓库>/target`（可切 `cow_or_shared` / `shared_pool` / `isolated`）；
-//! 2. **忽略文件与显式链接**：复制 `copy_ignored` 白名单（默认 `.env*`，单文件 ≤ 10 MiB）并建立 `symlink`；
-//! 3. **依赖目录复原**：CoW 文件系统（APFS/Btrfs/XFS）优先 Reflink 克隆 `node_modules`/`.venv`/`vendor`/`.gradle`；
-//!    非 CoW 系统（ext4/NTFS）按锁文件执行全局硬链接 store 离线装配（`pnpm`/`bun`/`uv`）；
-//! 4. **可选自定义 `setup` 命令**：默认留空，配置后按序执行并上报阶段与失败详情。
+//! 准备受管工作树的本地文件、构建缓存和依赖。
+//! 初始化命令、Bash 工具和终端使用同一套工作树环境变量。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,11 +13,11 @@ use super::reflink::{copy_file_prefer_cow, cow_clone_path, create_link, probe_co
 use super::{registry, shared_cargo_pool_dir};
 use crate::config::{CargoTargetStrategy, ResolvedConfig};
 
-/// `copy_ignored` 单文件复制上限（10 MiB），避免误把巨型本地归档整份拷贝。
+/// 限制单个文件的大小，避免 glob 匹配到大型归档。
 const MAX_COPY_IGNORED_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// 扫描 `copy_ignored` 与常见依赖目录时的最大目录深度。
 const MAX_SCAN_DEPTH: usize = 4;
-/// 离线包管理器装配超时。
+/// 每次离线安装的超时。
 const OFFLINE_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// 单条自定义 `setup` 命令超时。
 const SETUP_CMD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -39,7 +32,7 @@ pub struct PrepareProgress {
     pub detail: Option<String>,
 }
 
-/// 依赖复原或 setup 失败的结构化错误（工作树本身保留，等待用户选择忽略/重试/回滚）。
+/// 准备失败时保留工作树，供用户重试、忽略错误或回滚。
 #[derive(Debug, Clone)]
 pub struct HydrateError {
     pub phase: String,
@@ -52,9 +45,7 @@ impl std::fmt::Display for HydrateError {
     }
 }
 
-/// 计算应当注入到工作树会话（Agent Bash、`!cmd`、WebUI 终端）的默认环境变量。
-///
-/// 零子进程、纯本地路径探测，可安全在每次命令或终端启动时调用。
+/// 根据本地登记和配置计算环境变量。每次启动命令或终端时调用，无需运行 Git。
 pub fn resolve_worktree_env(cwd: &Path, config: &ResolvedConfig) -> Vec<(String, String)> {
     let Some((wt_root, repo_root)) = registry::managed_roots(&config.home, cwd) else {
         return Vec::new();
@@ -83,7 +74,7 @@ pub fn resolve_worktree_env(cwd: &Path, config: &ResolvedConfig) -> Vec<(String,
     envs
 }
 
-/// 返回该工作树需要自动放行可写挂载、且须受 Bash 护栏防误清保护的外部共享缓存目录。
+/// 沙盒允许写入的外部共享缓存目录。Bash 清理命令需额外检查这些路径。
 pub fn shared_cache_dirs(cwd: &Path, config: &ResolvedConfig) -> Vec<PathBuf> {
     let Some((wt_root, repo_root)) = registry::managed_roots(&config.home, cwd) else {
         return Vec::new();
@@ -113,7 +104,7 @@ fn resolved_cargo_target_dir(
     let target = match config.worktree.cargo_target {
         CargoTargetStrategy::SharedMain => Some(repo_root.join("target")),
         CargoTargetStrategy::CowOrShared => {
-            // 若 worktree 内部已存在通过 CoW 克隆得到的独立 target/，直接使用它；否则降级共享主仓库 target/。
+            // 本地已有 target/ 时让 Cargo 自行定位，避免指向主仓库。
             if wt_root.join("target").is_dir() {
                 None
             } else {
@@ -133,7 +124,7 @@ fn resolved_cargo_target_dir(
     Some(target)
 }
 
-/// 执行完整的分层依赖复原与可选 `setup` 命令。
+/// 准备工作树，在依赖就绪后按顺序执行 `setup`。
 pub(crate) async fn hydrate_worktree<F>(
     guard: &registry::RepoGuard,
     row: &mut registry::Registration,
@@ -146,7 +137,6 @@ where
     let repo_root = guard.repo.as_path();
     let wt_root = row.path.as_path();
     let mut generated = Vec::new();
-    // 1. 复制本地忽略文件白名单（.env* 等）与显式 symlink。
     if !config.worktree.copy_ignored.is_empty() || !config.worktree.symlink.is_empty() {
         on_progress(PrepareProgress {
             phase: t!("core.worktree.phase_copy_ignored").into_owned(),
@@ -158,14 +148,12 @@ where
         })?;
     }
 
-    // 2. 编译与依赖缓存复原（Cargo target + node_modules/.venv/vendor 等）。
     on_progress(PrepareProgress {
         phase: t!("core.worktree.phase_hydrating_deps").into_owned(),
         detail: None,
     });
     let (cow_ok, _) = probe_cow_support(wt_root);
 
-    // 2a. Cargo `CowOrShared` / `SharedPool` 目录准备。
     if wt_root.join("Cargo.toml").is_file() {
         match config.worktree.cargo_target {
             CargoTargetStrategy::CowOrShared => {
@@ -195,7 +183,7 @@ where
                 })?;
             }
             CargoTargetStrategy::SharedMain => {
-                // 确保主仓库 target/ 存在，方便沙盒绑定挂载与 Cargo 立即命中缓存。
+                // 沙盒挂载要求源目录已存在。
                 let main_target = repo_root.join("target");
                 let _ = std::fs::create_dir_all(&main_target);
             }
@@ -203,7 +191,7 @@ where
         }
     }
 
-    // 2b. 大依赖目录（node_modules / .venv / vendor / .gradle）：CoW 优先，否则按锁文件走离线快速装配。
+    // 同一包可能有多个依赖目录，每个包只执行一次离线安装。
     let dep_dirs = discover_existing_dep_dirs(repo_root, &config.worktree.symlink);
     let mut needs_offline_parents: Vec<PathBuf> = Vec::new();
     let mut seen_parents: HashSet<PathBuf> = HashSet::new();
@@ -285,7 +273,6 @@ where
             message: err.to_string(),
         })?;
     }
-    // 3. 可选高级项：按序执行 `[worktree].setup`。
     for command in &config.worktree.setup {
         let trimmed = command.trim();
         if trimmed.is_empty() {
@@ -352,7 +339,7 @@ fn copy_ignored_and_symlinks(
     wt_root: &Path,
     config: &ResolvedConfig,
 ) -> std::io::Result<()> {
-    // 先处理显式 symlink 规则。
+    // 显式链接优先，复制文件时会跳过已有目标。
     for rel in &config.worktree.symlink {
         let rel = rel.trim();
         if rel.is_empty() {
@@ -417,8 +404,11 @@ fn copy_ignored_and_symlinks(
     Ok(())
 }
 
-/// 发现主仓库中已存在的大依赖目录（根及 monorepo 子包，最深 4 层），排除已被显式 symlink 覆盖的路径。
-fn discover_existing_dep_dirs(repo_root: &Path, explicit_symlinks: &[String]) -> Vec<PathBuf> {
+/// 查找主仓库中可复用的依赖目录，跳过显式链接。
+pub(super) fn discover_existing_dep_dirs(
+    repo_root: &Path,
+    explicit_symlinks: &[String],
+) -> Vec<PathBuf> {
     let symlink_set: HashSet<String> = explicit_symlinks
         .iter()
         .map(|s| s.trim().trim_end_matches('/').replace('\\', "/"))

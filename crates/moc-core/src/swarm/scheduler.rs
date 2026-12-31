@@ -71,6 +71,19 @@ pub(super) async fn dispatch(
         {
             continue;
         }
+        if let Some(name) = &m.workspace {
+            if tx.store.frozen.contains(name)
+                || !tx.state.workspaces.get(name).is_some_and(|t| t.ready())
+            {
+                continue;
+            }
+            if let Err(error) = tx.attach_tree(m, &id).await {
+                let name = name.clone();
+                tx.block_workspace(&name, &error);
+                changed = true;
+                continue;
+            }
+        }
         let record = inner.sessions.get(&id).await?;
         if let Some(release) = inner.operations.main_release(&id) {
             tx.defer(id, record, Some(release));
@@ -375,6 +388,23 @@ pub(crate) async fn begin(
     }
     if actor != COORDINATOR && !tx.store.running.contains(id) {
         return Err(invalid(moc_i18n::t!("core.swarm.member")));
+    }
+    if actor != COORDINATOR {
+        tx.attach_tree(tx.state.member(&actor)?, id).await?;
+        // 工蜂的简报和看板引用的是协调者的 local://，冷恢复时也要补齐本会话副本。
+        let plan = {
+            let parent = tx.record.state.lock().await;
+            parent.executing_plan().and_then(|(plan, at)| {
+                let run = parent.active_plan_run()?;
+                (run.strategy == moc_protocol::PlanStrategy::Swarm
+                    && run.approval.contract.plan_id == plan.plan_id
+                    && parent.transcript[at].message.text() == tx.state.view.goal)
+                    .then(|| plan.clone())
+            })
+        };
+        if let Some(plan) = plan {
+            crate::service::mode::materialize_plan(record, &plan).await?;
+        }
     }
     if actor == COORDINATOR {
         let state = record.state.lock().await;

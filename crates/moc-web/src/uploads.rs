@@ -92,6 +92,11 @@ pub(crate) fn remove_idle_file(path: &Path, verify: impl FnOnce(&mut File) -> bo
 pub async fn lookup(State(state): State<AppState>, Query(query): Query<UploadQuery>) -> Response {
     let result = async {
         let digest = validate_digest(query.sha256.as_deref())?;
+        let _access = state
+            .core
+            .read_access(&query.session_id)
+            .await
+            .map_err(conflict)?;
         let slot = uploads(&state, &query).await?.join(digest);
         existing(&slot)
             .await
@@ -116,9 +121,26 @@ pub async fn store(
             None if direct => None,
             value => Some(validate_digest(value)?),
         };
+        let ticket = state
+            .core
+            .upload_ticket(&query.session_id)
+            .await
+            .map_err(conflict)?;
         let dir = uploads(&state, &query).await?;
         let name = file_name(query.name.as_deref().unwrap_or_default());
-        save(&dir, digest, &name, request.into_body(), UPLOAD_MAX_BYTES).await
+        tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            save_checked(
+                &dir,
+                digest,
+                &name,
+                request.into_body(),
+                UPLOAD_MAX_BYTES,
+                ticket,
+            ),
+        )
+        .await
+        .map_err(|_| (StatusCode::REQUEST_TIMEOUT, String::new()))?
     }
     .await;
     respond(result)
@@ -187,6 +209,11 @@ fn file_name(raw: &str) -> String {
     }
 }
 
+fn conflict(error: String) -> Failure {
+    (StatusCode::CONFLICT, error)
+}
+
+#[cfg(test)]
 async fn save(
     uploads: &Path,
     digest: Option<&str>,
@@ -194,12 +221,32 @@ async fn save(
     body: Body,
     max_bytes: u64,
 ) -> Result<Stored, Failure> {
+    save_checked(
+        uploads,
+        digest,
+        name,
+        body,
+        max_bytes,
+        Box::new(|| Box::pin(async { Ok(Box::new(()) as moc_web_host::FileAccess) })),
+    )
+    .await
+}
+
+async fn save_checked(
+    uploads: &Path,
+    digest: Option<&str>,
+    name: &str,
+    body: Body,
+    max_bytes: u64,
+    ticket: moc_web_host::UploadTicket,
+) -> Result<Stored, Failure> {
     let bad = |key: &str, error: String| -> Failure {
         (StatusCode::BAD_REQUEST, t!(key, error = error).into_owned())
     };
     let root = uploads
-        .parent()
-        .expect("槽位在会话 uploads 目录下")
+        .ancestors()
+        .nth(2)
+        .expect("上传暂存区位于会话目录之外")
         .to_owned();
     let staged = moc_shared::task::spawn_blocking(move || {
         reap_staging(&root);
@@ -244,9 +291,12 @@ async fn save(
         ));
     }
     let slot = uploads.join(actual);
+    let access = std::sync::Arc::new(ticket().await.map_err(conflict)?);
+    let _reading = access.clone();
     let target = slot.join(name);
     // 临时文件写完才拿发布锁。并发上传同一摘要但文件名不同时也只能占一个槽位。
     moc_shared::task::spawn_blocking(move || -> io::Result<()> {
+        let _access = access;
         let _lease = handle;
         let staging = temporary.parent().expect("暂存文件有父目录");
         let lock = File::options()
@@ -298,7 +348,7 @@ mod tests {
             .set_modified(std::time::UNIX_EPOCH)
             .unwrap();
         let digest = sha(b"concurrent");
-        let slot = dir.path().join("uploads").join(&digest);
+        let slot = dir.path().join("session/uploads").join(&digest);
         let (a, b) = tokio::join!(
             save(
                 slot.parent().unwrap(),
@@ -324,7 +374,7 @@ mod tests {
     async fn uploads_dedupe_by_content_and_reject_digest_mismatch() {
         let dir = tempfile::tempdir().unwrap();
         let digest = sha(b"hello");
-        let uploads = dir.path().join("uploads");
+        let uploads = dir.path().join("session/uploads");
 
         let first = save(&uploads, Some(&digest), "a.txt", Body::from("hello"), 1024)
             .await
@@ -351,16 +401,38 @@ mod tests {
         assert_eq!(mismatch.0, StatusCode::BAD_REQUEST);
 
         let wrong = sha(b"other");
-        let wrong_slot = dir.path().join("uploads").join(&wrong);
+        let wrong_slot = uploads.join(&wrong);
         let error = save(&uploads, Some(&wrong), "c.txt", Body::from("hello"), 1024)
             .await
             .unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert!(!wrong_slot.exists());
-        let leftovers = std::fs::read_dir(dir.path().join("uploads"))
-            .unwrap()
-            .count();
+        let leftovers = std::fs::read_dir(&uploads).unwrap().count();
         assert_eq!(leftovers, 1, "暂存文件必须被清理");
+    }
+
+    #[tokio::test]
+    async fn revoked_ticket_cannot_publish_staged_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = dir.path().join("session/uploads");
+        let err = save_checked(
+            &uploads,
+            None,
+            "late",
+            Body::from("lost"),
+            1024,
+            Box::new(|| Box::pin(async { Err("SESSION_LOCKED".into()) })),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert!(!uploads.exists());
+        assert_eq!(
+            fs::read_dir(dir.path().join(".moc-staging"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[test]

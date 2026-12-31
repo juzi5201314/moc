@@ -1,5 +1,6 @@
 //! 本地事务级测试：不启动供应商、不要求本机安装技能，也不等待真实计时器。
 
+mod worktrees;
 use super::journal::{State, Tx};
 use super::roster::Assignment;
 use super::*;
@@ -15,6 +16,69 @@ fn assignment(name: &str, n: Option<usize>, channel: &str) -> Assignment {
     })).unwrap()
 }
 
+#[test]
+fn worktrees_queue_by_task_and_join_without_spending_another_slot() {
+    use super::workspace::{Assignment as Space, Stage};
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    let mut state = State::new("root", "goal".into(), "p/main".into(), 6);
+    let mut draft = assignment("authors", Some(2), "main");
+    draft.workspace = Some(Space::Each {
+        id: "task".into(),
+        base: None,
+    });
+    state.add(COORDINATOR, draft, &cfg).unwrap();
+    let mut reviewer = assignment("reviewer", None, "main");
+    reviewer.kind = SwarmKind::Review;
+    reviewer.workspace = Some(Space::Join {
+        id: "task-1".into(),
+    });
+    state.add(COORDINATOR, reviewer, &cfg).unwrap();
+    state
+        .add("authors-1", assignment("helper", None, "main"), &cfg)
+        .unwrap();
+    assert_eq!(
+        state.member("helper").unwrap().workspace,
+        state.member("reviewer").unwrap().workspace
+    );
+    assert_eq!(state.workspaces.len(), 2);
+    assert!(state.next_workspace(1).is_none());
+    state.view.summary.phase = SwarmPhase::Running;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Active;
+    assert!(state.next_workspace(1).is_none());
+    state.kill_exact(COORDINATOR, "authors-1").unwrap();
+    state.seal_tasks();
+    assert!(state.workspaces["task-1"].ready());
+    state.retire_task("task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Closed;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-2");
+    assert!(state.next_workspace(0).is_none());
+}
+
+#[test]
+fn read_only_recruiters_cannot_delegate_writes_through_the_coordinator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    for kind in [SwarmKind::Explore, SwarmKind::Review] {
+        let mut state = State::new("root", "goal".into(), "p/main".into(), 4);
+        let mut scout = assignment("scout", None, "main");
+        scout.kind = kind;
+        state.add(COORDINATOR, scout, &cfg).unwrap();
+        let mut helper = assignment("helper", None, "main");
+        assert!(
+            state
+                .add("scout", assignment("writer", None, "main"), &cfg)
+                .is_err()
+        );
+        helper.kind = SwarmKind::Review;
+        state.add("scout", helper, &cfg).unwrap();
+    }
+}
 #[tokio::test]
 async fn frozen_recipients_sparse_reads_and_atomic_batch_survive_replay() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1919,6 +1983,7 @@ async fn test_tool_ctx(
         tool_call_id: call_id.into(),
         tool_owner: None,
         resume_wait: None,
+        bash_attempt: Default::default(),
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -1926,6 +1991,7 @@ async fn test_tool_ctx(
         call_grants: crate::sandbox::SandboxGrants::default(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     }
 }
 

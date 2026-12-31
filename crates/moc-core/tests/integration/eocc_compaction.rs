@@ -112,9 +112,17 @@ async fn eocc_recompaction_reloads_original_requests_and_archived_tool_evidence(
     // 从磁盘 entry 重建而非复用运行时缓存，验证 checkpoint 自身足以恢复。
     let store = SessionStore::new(harness.root.path().join("sessions"));
     let paths = store.find(&id).await.unwrap().unwrap();
-    let archive = std::fs::read_to_string(paths.compaction().join("segment-0000.md")).unwrap();
+    let dir = paths.compaction();
+    let segment = dir.join("segment-0000.md");
+    let archive = if segment.exists() {
+        std::fs::read_to_string(segment).unwrap()
+    } else {
+        let file = std::fs::File::open(segment.with_added_extension("zst")).unwrap();
+        String::from_utf8(zstd::decode_all(file).unwrap()).unwrap()
+    };
     assert!(archive.contains("EXACT-EVIDENCE-1847"));
-    assert!(!paths.compaction().join("segment-0001.md").exists());
+    assert!(!dir.join("segment-0001.md").exists());
+    assert!(!dir.join("segment-0001.md.zst").exists());
     let state = store.read_state(&paths).await.unwrap();
     let view = moc_core::compact::replay::model_messages(&state, None, None);
     let view_text: String = view.iter().map(moc_llm::Message::text).collect();

@@ -172,6 +172,7 @@ pub struct App {
     pub events: UnboundedSender<AppEvent>,
     /// 当前会话信息（模型、模式、cwd 都从这里读）。
     pub session: Option<SessionInfo>,
+    pub personal: crate::personal::Personal,
     /// 当前会话是只读打开：另一个 core 进程持有写租约，本前端不能发提示或改状态。
     pub read_only: bool,
     /// 当前平台可用的沙盒模式；`/permission` 与设置页据此过滤。
@@ -213,6 +214,11 @@ pub struct App {
     pub grill_decisions_overlay: Option<usize>,
     /// 当前会话是否存在未收回或未接管的 Fusion 搭档交接。
     pub fusion_pending: bool,
+    pub boosts: HashMap<String, moc_protocol::BoostSummary>,
+    pub turbos: HashMap<String, moc_protocol::TurboSummary>,
+    pub turbo_drafts: HashMap<String, PromptState>,
+    /// 只在提交未确认时保留带附件的输入，不能把失败命令送入普通队列。
+    pub boost_drafts: HashMap<String, PromptState>,
     pub(crate) swarm: crate::event::swarm::Board,
     /// 右上角 todo HUD 的交互与命中状态。
     pub todo_hud: TodoHudState,
@@ -628,6 +634,7 @@ impl App {
             theme,
             events,
             session: None,
+            personal:Default::default(),
             fusion_defaults: None,
             read_only: false,
             sandbox_modes: vec![SessionPermission::Full],
@@ -653,6 +660,10 @@ impl App {
             grill_decisions: Vec::new(),
             grill_decisions_overlay: None,
             fusion_pending: false,
+            boosts: HashMap::new(),
+            turbos: HashMap::new(),
+            turbo_drafts: HashMap::new(),
+            boost_drafts: HashMap::new(),
             swarm: Default::default(),
             todo_hud: TodoHudState::default(),
             thinking_detail: DetailLevel::default(),
@@ -733,8 +744,8 @@ impl App {
             cost_usd: 0.0,
             cost_incomplete: false,
             git_branch: None,
-            worktree_reminder:None,
-            worktree_report_ms:0,
+            worktree_reminder: None,
+            worktree_report_ms: 0,
             statusline_template: None,
             scrollback_area: Rect::default(),
             jump_bottom_area: Rect::default(),
@@ -1127,6 +1138,13 @@ impl App {
     /// 有在飞提示或会话操作：`available_during_task=false` 的命令此时不提示也不执行。
     pub fn busy(&self) -> bool {
         self.prompt_running || !self.inflight_session_ops.is_empty()
+    }
+
+    pub fn boost(&self) -> Option<&moc_protocol::BoostSummary> {
+        self.boosts.get(&self.session.as_ref()?.id)
+    }
+    pub fn turbo(&self) -> Option<&moc_protocol::TurboSummary> {
+        self.turbos.get(&self.session.as_ref()?.id)
     }
 
     // ---------- 输入框编辑（委托给 PromptState） ----------

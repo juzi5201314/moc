@@ -59,23 +59,19 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
 
 /// 只对明确注册的内置命令协商就绪帧，保留自定义 Worker 的原协议。
 pub(crate) fn worker_command() -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
-    let support = super::detect();
-    if let Some(error) = support.failure("worker") {
-        return Err(std::io::Error::other(error.to_owned()));
-    }
-    worker_with_abi(support.worker_abi)
+    worker_with_abi(super::detect().worker_abi)
 }
 
 fn worker_with_abi(abi: u32) -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
     use std::os::fd::AsRawFd;
     let file = launch::executable()?;
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    command.env_clear().arg("--ptc-worker");
-    let ready = (abi > 0).then(|| {
-        command.arg(format!("--landlock-v1={abi}"));
-        worker_ready(abi)
-    });
-    Ok((command, ready))
+    // 0 表示探测后明确不加固。仍校验内置 Worker 的就绪帧，不能让它自行重新探测。
+    command
+        .env_clear()
+        .arg("--ptc-worker")
+        .arg(format!("--landlock-v1={abi}"));
+    Ok((command, Some(worker_ready(abi))))
 }
 fn worker_ready(abi: u32) -> [u8; 6] {
     [b'M', b'O', b'C', b'W', 1, abi as u8]
@@ -93,20 +89,28 @@ pub fn restrict_worker() -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("invalid Worker startup protocol"))
         })
         .transpose()?;
-    // 只保留三条标准流；不让 Worker 继续使用已经打开的宿主文件或 Socket。
-    if required.is_some() || rules::abi().is_ok() {
-        anyhow::ensure!(
-            unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } == 0,
-            "cannot close inherited Worker descriptors"
-        );
+    // 老内核可能没有 close_range，仍应关闭宿主继承的非标准描述符。
+    if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
+        let mut fds = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/fd")? {
+            let fd = entry?.file_name().to_string_lossy().parse::<i32>()?;
+            if fd > 2 {
+                fds.push(fd);
+            }
+        }
+        // 单线程启动阶段；先释放 read_dir 自身的句柄，再关闭其余描述符。
+        for fd in fds {
+            unsafe { libc::close(fd) };
+        }
     }
-    if let Some(abi) = required {
+    let abi = required.unwrap_or_else(|| rules::abi().unwrap_or_default());
+    if abi != 0 {
         rules::worker(abi)?;
+    }
+    if required.is_some() {
         let mut stdout = std::io::stdout().lock();
         stdout.write_all(&worker_ready(abi))?;
         stdout.flush()?;
-    } else if let Ok(abi) = rules::abi() {
-        rules::worker(abi)?;
     }
     Ok(())
 }
@@ -134,7 +138,6 @@ fn unavailable(detail: impl Into<String>) -> ToolError {
 
 pub(super) fn limits_key(mode: SessionPermission) -> &'static str {
     match mode {
-        SessionPermission::Landlock => "landlock-limits",
         SessionPermission::Workspace => "workspace-limits",
         SessionPermission::WorkspaceOnly => "workspace-only-limits",
         _ => unreachable!("只有受限模式需要描述符交接"),
@@ -163,6 +166,7 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
     ResolvedSandboxConfig {
         default_mode: mode,
         network: true,
+        external_network: true,
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
@@ -197,28 +201,6 @@ pub(crate) fn wrap_argv(
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
     policy.prepare_paths()?;
-    if policy.mode == SessionPermission::Landlock {
-        if !policy.network
-            || !policy.deny_read.is_empty()
-            || !policy.deny_write.is_empty()
-            || policy.landlock_abi < 3
-        {
-            return Err(unavailable("incompatible Landlock policy"));
-        }
-        let mut tail = tail.into_iter();
-        let program = tail
-            .next()
-            .ok_or_else(|| unavailable("missing executable"))?;
-        return Ok(WrappedCommand {
-            program,
-            args: tail.collect(),
-            target: Vec::new(),
-            tree: Tree::new(policy),
-            envs: scratch.target_env(policy),
-            scratch: Some(scratch),
-            overlay_work: None,
-        });
-    }
     let mut args: Vec<OsString> = Vec::new();
     push_args(
         &mut args,
@@ -229,12 +211,15 @@ pub(crate) fn wrap_argv(
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
-            "--disable-userns",
             "--cap-drop",
             "ALL",
         ],
     );
-    if !policy.network {
+    // 普通工作区允许开发工具再建沙盒；严格工作区禁止创建子用户命名空间。
+    if policy.mode == SessionPermission::WorkspaceOnly {
+        args.push("--disable-userns".into());
+    }
+    if !policy.network.external() {
         args.push("--unshare-net".into());
     }
 
@@ -304,6 +289,33 @@ mod tests {
     }
 
     #[test]
+    fn read_only_agent_with_sharing_off_mounts_only_private_scratch_for_writes() {
+        let mut policy = policy(SessionPermission::Workspace);
+        policy.read_only = true;
+        policy.overlay_home = true;
+        let project = tempfile::tempdir().unwrap();
+        policy.workspace = project.path().canonicalize().unwrap();
+        let cache = policy.workspace.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        policy.extra_write.push(cache);
+        let wrap = |p: &SandboxPolicy| wrap_argv(vec!["true".into()], &p.workspace, p);
+        let wrapped = wrap(&policy).unwrap();
+        let scratch = policy.scratch().unwrap();
+        assert!(wrapped.overlay_work.is_none());
+        assert!(
+            wrapped
+                .args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && Path::new(&w[2]) == policy.workspace)
+        );
+        for bind in wrapped.args.windows(3).filter(|w| w[0] == "--bind") {
+            assert!(Path::new(&bind[1]).starts_with(scratch.root()));
+        }
+        policy.scratch = None;
+        assert!(wrap(&policy).is_err());
+    }
+
+    #[test]
     fn workspace_profile_is_readonly_root_and_writable_workspace() {
         let wrapped = wrap(
             crate::shell::detect().expect("shell"),
@@ -319,6 +331,9 @@ mod tests {
             .collect();
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         assert!(args.iter().any(|arg| arg == "--die-with-parent"));
+        assert!(args.iter().any(|arg| arg == "--unshare-user"));
+        assert!(!args.iter().any(|arg| arg == "--disable-userns"));
+        assert!(args.windows(2).any(|w| w == ["--cap-drop", "ALL"]));
         assert!(
             wrapped
                 .envs
@@ -344,6 +359,7 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(!args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.iter().any(|arg| arg == "--disable-userns"));
         let scratch = wrapped.scratch.as_ref().unwrap();
         assert!(
             args.windows(3)
@@ -378,6 +394,105 @@ mod tests {
         )
         .expect("wrap");
         assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(!wrapped.args.iter().any(|arg| arg == "--disable-userns"));
+        let mut local = policy;
+        local.network = crate::sandbox::ShellNetwork::Loopback;
+        let wrapped = wrap_argv(vec!["/bin/true".into()], Path::new("/work"), &local).unwrap();
+        assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(
+            wrapped
+                .envs
+                .iter()
+                .any(|(k, v)| k == "NO_PROXY" && v == "*")
+        );
+    }
+
+    #[test]
+    #[ignore = "需要宿主支持独立网络命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_loopback_is_private() {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+        use std::time::Duration;
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if let Ok(port) = std::env::var("MOC_TEST_LOOPBACK_PORT") {
+            let host = (Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap()).into();
+            assert!(TcpStream::connect_timeout(&host, Duration::from_secs(1)).is_err());
+            let local = bind();
+            TcpStream::connect(local.local_addr().unwrap()).unwrap();
+            // UDP connect 只查询路由，不发包。文档保留网段在独立命名空间中不可达。
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            assert!(socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_err());
+            std::fs::write("loopback-ok", "ok").unwrap();
+            return;
+        }
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        let mode = SessionPermission::Workspace;
+        assert!(support.loopback_modes.contains(&mode), "{support:?}");
+        let host = bind();
+        let work = tempfile::tempdir().unwrap();
+        let mut run = policy(mode);
+        run.workspace = work.path().into();
+        run.network = crate::sandbox::ShellNetwork::Loopback;
+        run.landlock = support.profile(mode, run.network);
+        test_output(
+            &run,
+            vec![
+                "/usr/bin/env".into(),
+                format!(
+                    "MOC_TEST_LOOPBACK_PORT={}",
+                    host.local_addr().unwrap().port()
+                )
+                .into(),
+                std::env::current_exe().unwrap().into_os_string(),
+                "--ignored".into(),
+                "kernel_loopback_is_private".into(),
+            ],
+        )
+        .unwrap();
+        assert!(work.path().join("loopback-ok").is_file());
+    }
+
+    #[test]
+    #[ignore = "需要宿主允许嵌套用户命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_launch_nested_workspace() {
+        let mode = SessionPermission::Workspace;
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        assert!(support.supports(mode), "{support:?}");
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_none() {
+            assert_eq!(support.nested_workspace, Some(Ok(())), "{support:?}");
+            assert!(
+                support
+                    .pty_modes
+                    .contains(&(mode, crate::sandbox::ShellNetwork::Open)),
+                "{support:?}"
+            );
+        }
+        let mut run = policy(mode);
+        assert_eq!(support.profile(mode, run.network), Default::default());
+        // 在外层工作区重新探测并启动 moc 沙盒，覆盖内层私有状态目录的创建。
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_some() {
+            run.workspace = std::env::current_dir().unwrap();
+            // ln 不会像 mv 那样在 EXDEV 时退回复制，直接验证跨目录操作。
+            let script = "test -f secret && test ! -s secret && ! ( : >> secret ) && printf ok > marker && mkdir stage && ln marker stage/output";
+            test_output(&run, vec!["/bin/sh".into(), "-c".into(), script.into()]).unwrap();
+            return;
+        }
+
+        let work = tempfile::tempdir().unwrap();
+        let secret = work.path().join("secret");
+        std::fs::write(&secret, "private").unwrap();
+        run.workspace = work.path().to_owned();
+        run.deny_read.push(secret.clone());
+        let argv = vec![
+            "/usr/bin/env".into(),
+            "MOC_TEST_INNER_WORKSPACE=1".into(),
+            std::env::current_exe().unwrap().into_os_string(),
+            "--ignored".into(),
+            "kernel_launch_nested_workspace".into(),
+        ];
+        test_output(&run, argv).unwrap();
+        let marker = work.path().join("marker");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "ok");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private");
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub(crate) async fn swarm_screenshot(
     State(state): State<AppState>,
     Query(query): Query<SwarmScreenshotQuery>,
 ) -> Response {
+    let Ok(access) = state.core.read_access(&query.session_id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Ok(path) = state
         .core
         .swarm_screenshot_path(&query.session_id, &query.swarm_id, query.seq)
@@ -58,7 +61,11 @@ pub(crate) async fn swarm_screenshot(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=86400, immutable"),
     );
-    let stream = tokio_util::io::ReaderStream::new(file);
+    use futures_util::StreamExt;
+    let stream = tokio_util::io::ReaderStream::new(file).map(move |chunk| {
+        let _pin = &access;
+        chunk
+    });
     (headers, Body::from_stream(stream)).into_response()
 }
 

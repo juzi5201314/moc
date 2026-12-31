@@ -531,6 +531,10 @@ pub struct SessionSnapshot {
     pub recoverable: Option<RecoverableWorkSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<super::SwarmSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<super::BoostSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbo: Option<super::TurboSummary>,
     /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fusion_pending: bool,
@@ -750,6 +754,9 @@ pub struct SessionStatusSummary {
     pub active_operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation_kind: Option<OperationKind>,
+    /// 当前主操作的开始时间，运行中的进度更新不改变此值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_started_at_ms: Option<u64>,
     #[serde(default)]
     pub pending_interactions: u32,
     #[serde(default)]

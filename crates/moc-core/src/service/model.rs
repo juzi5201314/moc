@@ -185,3 +185,55 @@ pub(crate) async fn switch(
         compaction_error,
     })
 }
+
+/// 手动压缩和切换模型后的压缩独占主槽；成功后先交接队列，再考虑目标续跑。
+pub(super) async fn run_compact(
+    inner: &std::sync::Arc<CoreInner>,
+    record: &std::sync::Arc<crate::session::SessionRecord>,
+    op: &OperationContext,
+    mut guard: super::operation::OperationGuard,
+    lock: tokio::sync::OwnedMutexGuard<()>,
+    reason: CompactReason,
+    selector: Option<&str>,
+) -> Result<(moc_protocol::CompactResult, bool), moc_protocol::RpcError> {
+    use crate::session::store::now_ms;
+    use moc_protocol::{OperationKind, OperationOutcomeSummary, OperationPhase};
+
+    super::queue::begin_compact(record, op).await;
+    op.emit(SessionUpdate::OperationStarted {
+        operation_id: op.operation_id.clone(),
+        kind: OperationKind::Compact,
+        prompt_id: None,
+        started_at_ms: now_ms(),
+    });
+    let result = Box::pin(compact::compact(
+        inner,
+        op,
+        &op.session_id,
+        reason,
+        None,
+        selector,
+        None,
+    ))
+    .await
+    .map_err(super::to_rpc);
+    let phase = match &result {
+        Ok(_) => OperationPhase::Completed,
+        Err(_) if op.cancel.is_cancelled() => OperationPhase::Cancelled,
+        Err(_) => OperationPhase::Failed,
+    };
+    op.emit(SessionUpdate::OperationFinished {
+        outcome: OperationOutcomeSummary {
+            operation_id: op.operation_id.clone(),
+            kind: OperationKind::Compact,
+            phase,
+            prompt_id: None,
+            finish_reason: None,
+            error: result.as_ref().err().map(|err| err.message.clone()),
+            finished_at_ms: now_ms(),
+        },
+    });
+    let handed_off =
+        super::queue::finish_compact(inner, record, op, &mut guard, lock, result.is_ok()).await?;
+    Ok((result?.result, !handed_off && !op.cancel.is_cancelled()))
+}

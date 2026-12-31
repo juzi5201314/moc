@@ -222,21 +222,17 @@ export function restoreDraftFromStorage(raw: unknown): Draft | null {
 function estimateSketchBytes(sketch: SketchDocument): number {
   let bytes = 256;
   if (sketch.title) bytes += sketch.title.length * 2;
-  if (sketch.backgroundImage) bytes += sketch.backgroundImage.src.length + 128;
-  for (const el of sketch.elements) {
-    bytes += 160;
-    if (el.kind === "stroke") bytes += el.points.length * 24;
-    else if (el.kind === "image") bytes += el.src.length;
-    else if (el.kind === "text") bytes += el.text.length * 2;
-    else if (el.kind === "box") {
-      if (el.boundText) bytes += el.boundText.text.length * 2;
-      if (el.sublabel) bytes += el.sublabel.length * 2;
-    } else if (el.kind === "frame" && el.title) {
-      bytes += el.title.length * 2;
-    } else if (el.kind === "line") {
-      if (el.points) bytes += el.points.length * 16;
-      if (el.label) bytes += el.label.text.length * 2;
+  if (sketch.files) {
+    for (const file of Object.values(sketch.files)) {
+      bytes += 128;
+      if (file.dataURL) bytes += Math.ceil(file.dataURL.length * 1.5);
+      if (file.ref) bytes += file.ref.length * 2;
     }
+  }
+  for (const el of sketch.elements) {
+    bytes += 220;
+    if (typeof el.text === "string") bytes += el.text.length * 2;
+    if (Array.isArray(el.points)) bytes += el.points.length * 20;
   }
   return bytes;
 }

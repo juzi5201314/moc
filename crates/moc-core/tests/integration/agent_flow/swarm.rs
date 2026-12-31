@@ -223,7 +223,8 @@ async fn nested_ptc_and_clm_keep_role_gates_and_stop_on_submission() {
                 _=>text_response("unexpected"),
             }
         }).await;
-        let h = Harness::for_frontend("tui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
+        let h =
+            Harness::for_frontend("tui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
         let id = h.session(engine).await;
         h.client.call::<SwarmStart>(task(&id)).await.unwrap();
         let pending = board(&h, &id).await;
@@ -1118,7 +1119,11 @@ async fn idle_running_swarm_restart_reports_swarm_paused_and_allows_retry_and_pr
         .await
         .unwrap();
     assert_eq!(retried.finish_reason, moc_llm::FinishReason::Stop);
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "仅恢复调度与监控不得额外请求模型");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "仅恢复调度与监控不得额外请求模型"
+    );
     let rearmed = board(&h, &id).await;
     assert!(!rearmed.summary.paused);
     assert_eq!(rearmed.summary.pulse.interrupted, 0);
@@ -1142,7 +1147,7 @@ async fn idle_running_swarm_restart_reports_swarm_paused_and_allows_retry_and_pr
 
 #[tokio::test]
 async fn coordinator_prompt_rearms_paused_swarm_keeping_suspended_workers_isolated_and_resumes_via_tool()
-{
+ {
     let upstream = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -1176,9 +1181,17 @@ async fn coordinator_prompt_rearms_paused_swarm_keeping_suspended_workers_isolat
                 text_response("author 当前处于挂起态，等待你的指令")
             }
             // 用户下达恢复指令：协调者调用 swarm(action="resume", name="author")。
-            5 => call("wake", "swarm", json!({"action": "resume", "name": "author"})),
+            5 => call(
+                "wake",
+                "swarm",
+                json!({"action": "resume", "name": "author"}),
+            ),
             6 => text_response("已恢复 author 继续执行"),
-            7 => call("finish", "post_message", json!({"text": "[done] resumed work finished"})),
+            7 => call(
+                "finish",
+                "post_message",
+                json!({"text": "[done] resumed work finished"}),
+            ),
             _ => text_response("done"),
         }
     })
@@ -1212,17 +1225,31 @@ async fn coordinator_prompt_rearms_paused_swarm_keeping_suspended_workers_isolat
     assert!(reply.message.text().contains("挂起态"));
     let isolated = board(&h, &id).await;
     assert!(!isolated.summary.paused);
-    assert!(isolated.members[1].suspended, "中断工蜂不应被普通对话擅自拉起");
-    assert_eq!(calls.load(Ordering::SeqCst), 5, "不得擅自向中断工蜂发模型请求");
+    assert!(
+        isolated.members[1].suspended,
+        "中断工蜂不应被普通对话擅自拉起"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        5,
+        "不得擅自向中断工蜂发模型请求"
+    );
 
     // 协调者经 swarm(action="resume") 显式恢复挂起成员，工蜂继续跑完原简报并正常发帖。
     let resumed_reply = h.prompt(&id, "把 author 拉起来继续完成任务").await;
     assert!(resumed_reply.message.text().contains("已恢复 author"));
     let finished = wait_for(&h, &id, |b| {
-        !b.members[1].suspended && b.summary.head >= 2 && b.members[1].status == SwarmStatus::Waiting
+        !b.members[1].suspended
+            && b.summary.head >= 2
+            && b.members[1].status == SwarmStatus::Waiting
     })
     .await;
-    assert!(finished.recent.iter().any(|ev| ev.text.contains("resumed work finished")));
+    assert!(
+        finished
+            .recent
+            .iter()
+            .any(|ev| ev.text.contains("resumed work finished"))
+    );
     h.close().await;
 }
 
@@ -1675,13 +1702,20 @@ async fn unauthorized_model_on_add_parks_for_confirmation_until_user_decides() {
 
     let parked = board(&h, &id).await;
     assert_eq!(parked.members.len(), 2);
-    assert_eq!(parked.members[1].session_id, None, "未确认前不得创建并启动子会话");
+    assert_eq!(
+        parked.members[1].session_id, None,
+        "未确认前不得创建并启动子会话"
+    );
     assert_eq!(parked.members[1].model, "test/gpt-test:off");
     assert_eq!(
         parked.members[1].proposed_model.as_deref(),
         Some("other/alt:off")
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "未确认前不得发起工蜂上游请求");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "未确认前不得发起工蜂上游请求"
+    );
 
     // 用户点击拒绝：清除 proposed_model 并按配置默认模型立即启动工蜂。
     h.client
@@ -1886,7 +1920,10 @@ async fn swarm_permanent_failure_notifies_coordinator_once_per_model_and_blocks_
     );
     let wakes = wake_messages.lock().clone();
     assert!(
-        wakes.iter().any(|msg| msg.contains("do NOT call swarm(action=\"resume\") or swarm(action=\"model\")")),
+        wakes
+            .iter()
+            .any(|msg| msg
+                .contains("do NOT call swarm(action=\"resume\") or swarm(action=\"model\")")),
         "故障通知应明确禁止自主重试与换模: {wakes:?}"
     );
     h.close().await;

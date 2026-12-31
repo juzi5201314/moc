@@ -31,34 +31,34 @@ impl PluginHost {
         bridge: Arc<dyn HostBridge>,
     ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send + 'a>> {
         Box::pin(async move {
-        let (index, parameters) = self
-            .tools
-            .get(name)
-            .map(|(index, declaration)| (*index, declaration.parameters.clone()))
-            .ok_or_else(|| {
+            let (index, parameters) = self
+                .tools
+                .get(name)
+                .map(|(index, declaration)| (*index, declaration.parameters.clone()))
+                .ok_or_else(|| {
+                    PluginError::new(
+                        "E_PLUGIN_TOOL",
+                        t!("plugin.err.tool_not_found", name = name).into_owned(),
+                    )
+                })?;
+            // 文档承诺 `run` 收到的是按 schema 校验过的对象：在跨线程之前就把错误回给模型。
+            crate::schema::validate(&parameters, &args).map_err(|error| {
                 PluginError::new(
-                    "E_PLUGIN_TOOL",
-                    t!("plugin.err.tool_not_found", name = name).into_owned(),
+                    "E_PLUGIN_ARGUMENTS",
+                    t!("plugin.err.args_schema", name = name, error = error).into_owned(),
                 )
             })?;
-        // 文档承诺 `run` 收到的是按 schema 校验过的对象：在跨线程之前就把错误回给模型。
-        crate::schema::validate(&parameters, &args).map_err(|error| {
-            PluginError::new(
-                "E_PLUGIN_ARGUMENTS",
-                t!("plugin.err.args_schema", name = name, error = error).into_owned(),
-            )
-        })?;
-        let value = self
-            .invoke(
-                index,
-                CallOp::Tool,
-                serde_json::json!({"name": name, "args": args}),
-                context,
-                true,
-                Some(bridge),
-            )
-            .await?;
-        Ok(interpret_tool_result(value))
+            let value = self
+                .invoke(
+                    index,
+                    CallOp::Tool,
+                    serde_json::json!({"name": name, "args": args}),
+                    context,
+                    true,
+                    Some(bridge),
+                )
+                .await?;
+            Ok(interpret_tool_result(value))
         })
     }
 
@@ -71,31 +71,31 @@ impl PluginHost {
         context: &'a CallContext,
     ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
         Box::pin(async move {
-        let index = self
-            .commands
-            .get(name)
-            .map(|(index, _)| *index)
-            .ok_or_else(|| {
-                PluginError::new(
-                    "E_PLUGIN_COMMAND",
-                    t!("plugin.err.command_not_found", name = name).into_owned(),
+            let index = self
+                .commands
+                .get(name)
+                .map(|(index, _)| *index)
+                .ok_or_else(|| {
+                    PluginError::new(
+                        "E_PLUGIN_COMMAND",
+                        t!("plugin.err.command_not_found", name = name).into_owned(),
+                    )
+                })?;
+            let value = self
+                .invoke(
+                    index,
+                    CallOp::Command,
+                    serde_json::json!({"name": name, "args": args}),
+                    context,
+                    false,
+                    None,
                 )
-            })?;
-        let value = self
-            .invoke(
-                index,
-                CallOp::Command,
-                serde_json::json!({"name": name, "args": args}),
-                context,
-                false,
-                None,
-            )
-            .await?;
-        Ok(match value {
-            Value::String(text) => text,
-            Value::Null => String::new(),
-            other => other.to_string(),
-        })
+                .await?;
+            Ok(match value {
+                Value::String(text) => text,
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
         })
     }
 

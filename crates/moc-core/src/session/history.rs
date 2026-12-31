@@ -38,6 +38,7 @@ const MAX_PAGE_ENTRIES: usize = 128;
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
     pub(crate) session: SessionInfo,
+    user_image_count: usize,
     has_fusion: bool,
     anchors: Arc<Vec<(usize, String)>>,
     /// 仅当本实例未持有写租约时探测磁盘锁文件，避免将自身持锁投影为外部只读锁。
@@ -108,6 +109,7 @@ pub(crate) fn freeze_page_refs(
             .cloned()
     };
     FrozenPageRefs {
+        user_image_count: state.user_images.len(),
         session: state.session_info(),
         has_fusion: state.has_fusion,
         anchors: Arc::clone(&state.fusion_anchors),
@@ -237,7 +239,7 @@ pub(crate) fn build_load_page_result(
             } else if initial && !entries.is_empty() {
                 // 末轮本身超出首屏预算。提问单独投影，不改变正文游标或割裂工具调用与结果。
                 let start = frozen.turns[count - 1].start;
-                if frozen.transcript[start].is_plain_user() {
+                if frozen.transcript[start].is_user_bubble() {
                     let mut user = (*frozen.transcript[start]).clone();
                     let projection = preview::project_entry(&mut user);
                     if !projection.deferred.is_empty() {
@@ -397,6 +399,7 @@ pub(crate) fn build_load_page_result(
     session.lock = frozen.lock_file.and_then(lock::read);
     Ok(SessionLoadPageResult {
         session,
+        user_image_count: frozen.user_image_count,
         entries,
         partial_user,
         has_more,
@@ -491,6 +494,7 @@ impl SessionTable {
         session.lock = self.external_lock(session_id, &record);
         Ok(SessionLoadResult {
             session,
+            user_image_count: state.user_images.len(),
             entries,
             truncated: start > 0,
             todos: if omit_auxiliary {

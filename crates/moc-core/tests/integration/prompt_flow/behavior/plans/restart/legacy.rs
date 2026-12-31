@@ -21,6 +21,7 @@ async fn plan_review_legacy_limitations_are_projected_only_from_proven_deliverie
         let h = Harness::new(&upstream.uri(), "openai_chat", "[plan.review]\nmode='auto'").await;
         let id = h.session_plan(SessionEngine::Standard).await;
         h.prompt(&id, "核对验证条件").await;
+        let root_permission = h.load(&id).await.session.permission;
         let mut parent = support::transcript_entries(&h, &id).await;
         let actor = review(&h, &id).await.summary.agent_id.unwrap();
         let mut child = support::transcript_entries(&h, &actor).await;
@@ -64,6 +65,7 @@ async fn plan_review_legacy_limitations_are_projected_only_from_proven_deliverie
                 unreachable!()
             };
             *permission = moc_protocol::SessionPermission::WorkspaceOnly;
+            meta.read_only = false;
             let schema = meta.output_schema.as_mut().unwrap();
             schema["properties"]
                 .as_object_mut()
@@ -107,6 +109,17 @@ async fn plan_review_legacy_limitations_are_projected_only_from_proven_deliverie
         let h = h.restart().await;
         replace(&h, &id, &parent).await;
         replace(&h, &actor, &child).await;
+        let restored = h
+            .client
+            .call::<moc_protocol::SessionLoad>(moc_protocol::SessionLoadParams {
+                session_id: actor.clone(),
+                read_only: true,
+                max_entries: None,
+                omit_auxiliary: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(restored.session.permission, root_permission);
         let projected = review(&h, &id).await;
         assert_eq!(projected.recovery, Some(expected));
         assert_eq!(projected.summary.tokens, tokens);

@@ -1,140 +1,58 @@
-// 矢量画板主弹窗：编排全量快捷键、剪贴板粘贴（图片/元素/纯文本/.excalidraw）、
-// 本地自动草稿恢复、多格式导出（PNG/SVG/.excalidraw）、属性检查器与右键菜单。
+// 基于 Excalidraw 的矢量画板主弹窗：
+// 复用 Excalidraw 原生画布交互（图形/箭头/正交折线/手绘/文字/贴图无损裁剪/素材库/快捷键），
+// 集成 moc 的底图标注、Image Playground 固定比例画幅、一键 ELK 重排、版本保存与本地草稿恢复。
 
-import { nanoid } from "nanoid";
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Excalidraw, getSceneVersion, MainMenu, restoreElements } from "@excalidraw/excalidraw";
+import type {
+  AppState,
+  BinaryFiles,
+  ExcalidrawImperativeAPI,
+  UIOptions,
+} from "@excalidraw/excalidraw/types";
+import {
+  CheckIcon,
+  DownloadIcon,
+  LayoutGridIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  SaveIcon,
+  XIcon,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FadePresence } from "@/components/common/motion";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { useT } from "@/lib/i18n";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { downloadBlob } from "@/lib/download";
+import { useI18n, useT } from "@/lib/i18n";
+import { slugifySketchName } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { usePrefs } from "@/store/prefs";
 import type { SketchOpenRequest } from "@/store/sketch";
-import { autoLayoutDocument, compileSketchSource } from "./compiler";
+import { clearSketchDraft, loadSketchDraft, saveSketchDraft } from "./codec";
+import { autoLayoutDocument } from "./compiler";
+import { exportDocumentToFullExcalidrawJson, exportDocumentToPng } from "./excalidraw-runtime";
+import { createBackgroundImageDocument, hydrateDocumentFiles } from "./image-files";
+import { fromWebSketchStyle, stylePresetDefaults } from "./theme";
 import {
-  colorLuminance,
-  flipElementInBounds,
-  getElementWorldBounds,
-  loadHtmlImage,
-  rotateElement90CW,
-  translateElement,
-  unionBounds,
-} from "./geometry";
-import {
-  canRedo,
-  canUndo,
-  createHistory,
-  type HistoryState,
-  pushHistory,
-  redoHistory,
-  replacePresent,
-  undoHistory,
-} from "./history";
-import {
-  clearSketchDraft,
-  exportDocumentToPng,
-  exportDocumentToSvg,
-  exportToExcalidrawJson,
-  importSketchFromJson,
-  loadSketchDraft,
-  saveSketchDraft,
-} from "./serialization";
-import { SketchBottomBar } from "./sketch-bottom-bar";
-import {
-  type CanvasStageMetrics,
-  clampZoom,
-  SketchCanvas,
-  type SketchCanvasHandle,
-} from "./sketch-canvas";
-import { SketchContextMenu } from "./sketch-context-menu";
-import { SketchInspector } from "./sketch-inspector";
-import { SketchShortcutsOverlay } from "./sketch-shortcuts-dialog";
-import { SketchTopBar } from "./sketch-topbar";
-import {
-  type AlignDirection,
-  alignElements,
-  type DistributeAxis,
-  distributeElements,
-  syncBoundArrows,
-} from "./snapping";
-import {
-  applyStyleSnapshot,
-  canGroupSelection,
-  canUngroupSelection,
-  expandSelectionWithGroups,
-  extractStyleSnapshot,
-  groupElements,
-  type ReorderDirection,
-  reorderElements,
-  type StyleSnapshot,
-  unbindTextFromBox,
-  ungroupElements,
-  wrapTextInContainer,
-} from "./style-utils";
-import { fromWebSketchStyle, type SketchStylePreset } from "./theme";
-import {
-  type Arrowhead,
-  type ArrowType,
   ASPECT_DIMENSIONS,
   type AspectPreset,
-  type BrushKind,
-  type CanvasBackground,
-  type CanvasMode,
-  type CornerStyle,
+  CANVAS_FRAME_ID,
   cloneDocument,
-  cloneElement,
+  createCanvasFrameElement,
   createEmptyDocument,
-  type EraserMode,
-  type ExportArea,
-  type FillMode,
-  type FontFamily,
-  fitBackgroundCanvasSize,
-  type ImageElement,
-  isInfiniteCanvas,
-  type Point,
-  type RedactMode,
-  type SelectionMode,
-  SKETCH_PALETTE,
+  hasBackgroundImageElement,
+  hasDrawableContent,
+  isDarkHexColor,
   type SketchConfirmMode,
   type SketchDocument,
   type SketchElement,
-  type SketchTool,
-  type StrokeStyle,
-  type TextAlign,
-  type TextElement,
-  type WheelMode,
+  type SketchFileEntry,
 } from "./types";
 
-function readImageDataUrl(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      typeof reader.result === "string" ? resolve(reader.result) : reject(reader.error);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-async function loadBackgroundImage(src: string) {
-  // 文件预览地址可能含临时鉴权参数，画板文档和导出文件只保留图片内容。
-  if (src.startsWith("/fs/raw?")) {
-    const response = await fetch(src);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    src = await readImageDataUrl(await response.blob());
-  }
-  return { src, img: await loadHtmlImage(src) };
-}
-
-function detectAspect(doc: SketchDocument): AspectPreset | null {
-  for (const [preset, dim] of Object.entries(ASPECT_DIMENSIONS) as [
-    AspectPreset,
-    { width: number; height: number },
-  ][]) {
-    if (doc.width === dim.width && doc.height === dim.height) return preset;
-  }
-  return null;
-}
+const ASPECT_OPTIONS: readonly AspectPreset[] = ["1:1", "4:3", "16:9", "3:4", "9:16"];
 
 function buildSketchFilename(defaultName?: string, ext = "png"): string {
   const base = defaultName?.trim();
@@ -146,46 +64,54 @@ function buildSketchFilename(defaultName?: string, ext = "png"): string {
   return `sketch-${stamp}.${ext}`;
 }
 
-function isEditableInputTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
-}
-
-/** 深克隆一组元素并重映射内部箭头绑定与编组 ID，确保复制粘贴不断链且独立成组。 */
-function cloneSelectionElements(
-  source: readonly SketchElement[],
-  dx: number,
-  dy: number,
-): SketchElement[] {
-  const idMap = new Map<string, string>();
-  const groupMap = new Map<string, string>();
-  for (const el of source) {
-    idMap.set(el.id, nanoid());
-    for (const gid of el.groupIds ?? []) {
-      if (!groupMap.has(gid)) groupMap.set(gid, nanoid(10));
+function detectAspectFromDoc(doc: SketchDocument): AspectPreset {
+  const frame = doc.elements.find(
+    (el) => el && el.isDeleted !== true && el.type === "frame" && el.id === CANVAS_FRAME_ID,
+  );
+  const saved = frame?.customData?.aspect;
+  if (typeof saved === "string" && (ASPECT_OPTIONS as readonly string[]).includes(saved)) {
+    return saved as AspectPreset;
+  }
+  if (frame && typeof frame.width === "number" && typeof frame.height === "number") {
+    for (const preset of ASPECT_OPTIONS) {
+      const dim = ASPECT_DIMENSIONS[preset];
+      if (Math.round(frame.width) === dim.width && Math.round(frame.height) === dim.height) {
+        return preset;
+      }
     }
   }
-  return source.map((el) => {
-    const cloned = cloneElement(el);
-    cloned.id = idMap.get(el.id) ?? nanoid();
-    cloned.locked = false;
-    if (cloned.groupIds) {
-      cloned.groupIds = cloned.groupIds.map((gid) => groupMap.get(gid) ?? gid);
-    }
-    if (cloned.kind === "line") {
-      if (cloned.startBinding) {
-        const mapped = idMap.get(cloned.startBinding.elementId);
-        cloned.startBinding = mapped ? { ...cloned.startBinding, elementId: mapped } : null;
-      }
-      if (cloned.endBinding) {
-        const mapped = idMap.get(cloned.endBinding.elementId);
-        cloned.endBinding = mapped ? { ...cloned.endBinding, elementId: mapped } : null;
-      }
-    }
-    return translateElement(cloned, dx, dy);
-  });
+  return "1:1";
 }
+
+function toBinaryFiles(files: Record<string, SketchFileEntry> | undefined): BinaryFiles {
+  const out: BinaryFiles = {};
+  if (!files) return out;
+  for (const [id, entry] of Object.entries(files)) {
+    if (!entry?.dataURL) continue;
+    out[id as keyof BinaryFiles] = {
+      id: (entry.id || id) as never,
+      mimeType: (entry.mimeType || "image/png") as never,
+      dataURL: entry.dataURL as never,
+      created: entry.created ?? Date.now(),
+    };
+  }
+  return out;
+}
+
+const EXCALIDRAW_UI_OPTIONS: Partial<UIOptions> = {
+  canvasActions: {
+    loadScene: true,
+    saveToActiveFile: false,
+    export: { saveFileToDisk: true },
+    saveAsImage: true,
+    clearCanvas: true,
+    changeViewBackgroundColor: true,
+    toggleTheme: true,
+  },
+  tools: {
+    image: true,
+  },
+};
 
 export default function SketchDialog({
   open = true,
@@ -197,1048 +123,368 @@ export default function SketchDialog({
   onClose: () => void;
 }) {
   const t = useT();
+  const { locale } = useI18n();
   const hostDark = useIsDark();
   const globalStyle = fromWebSketchStyle(usePrefs((s) => s.sketchStyle));
-  const canvasRef = useRef<SketchCanvasHandle>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const jsonInputRef = useRef<HTMLInputElement>(null);
-  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
-  const clipboardRef = useRef<SketchElement[]>([]);
-  const copiedStyleRef = useRef<StyleSnapshot | null>(null);
-  const [hasCopiedStyle, setHasCopiedStyle] = useState(false);
-  const [imageRevision, setImageRevision] = useState(0);
 
-  const defaultCanvasMode: CanvasMode =
-    request.initialDocument?.canvasMode ??
-    (request.backgroundImage ? "fixed" : (request.defaultCanvasMode ?? "infinite"));
-  const draftScope = request.draftScope ?? (defaultCanvasMode === "fixed" ? "playground" : "chat");
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const fileRefsMapRef = useRef<Map<string, string>>(new Map());
+  const initialVersionRef = useRef<number | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
 
-  const [history, setHistory] = useState<HistoryState<SketchDocument>>(() => {
-    if (request.initialDocument) {
-      const cloned = cloneDocument(request.initialDocument);
-      if (!cloned.style) cloned.style = globalStyle;
-      return createHistory(cloned);
-    }
-    const empty = createEmptyDocument("1:1", defaultCanvasMode);
-    empty.style = globalStyle;
-    if (!request.backgroundImage) {
-      empty.background = "auto";
-    }
-    return createHistory(empty);
-  });
-  const doc = history.present;
-  const stylePreset: SketchStylePreset = doc.style ?? globalStyle;
+  const isFixedCanvas =
+    request.defaultCanvasMode === "fixed" && !request.backgroundImage && !request.initialDocument;
+  const draftScope = request.draftScope ?? (isFixedCanvas ? "playground" : "chat");
+  const isNewBlankFlow = !request.initialDocument && !request.backgroundImage;
+
+  const [readyDoc, setReadyDoc] = useState<SketchDocument | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [hasBgImage, setHasBgImage] = useState<boolean>(() =>
+    Boolean(
+      request.backgroundImage ||
+        (request.initialDocument && hasBackgroundImageElement(request.initialDocument)),
+    ),
+  );
+  const [themeOverride, setThemeOverride] = useState<"light" | "dark" | null>(null);
+  const [aspect, setAspect] = useState<AspectPreset>(() =>
+    request.initialDocument ? detectAspectFromDoc(request.initialDocument) : "1:1",
+  );
+  const [dirty, setDirty] = useState(false);
+  const [canSubmit, setCanSubmit] = useState<boolean>(() =>
+    Boolean(
+      request.backgroundImage ||
+        (request.initialDocument && hasDrawableContent(request.initialDocument)),
+    ),
+  );
+  const [canAutoLayout, setCanAutoLayout] = useState(false);
   const [autoLayoutRunning, setAutoLayoutRunning] = useState(false);
-
-  // 空白画布检查可恢复草稿
-  const [recoverableDraft, setRecoverableDraft] = useState<{
-    savedAt: number;
-    document: SketchDocument;
-  } | null>(() => {
-    if (request.initialDocument || request.backgroundImage) return null;
-    return loadSketchDraft(draftScope);
-  });
-
-  // 工具与属性状态
-  const [tool, setTool] = useState<SketchTool>(() =>
-    request.backgroundImage ? "arrow" : "select",
-  );
-  const [toolLocked, setToolLocked] = useState(false);
-  const [brushKind, setBrushKind] = useState<BrushKind>("pen");
-  const [color, setColor] = useState<string>(() =>
-    request.backgroundImage ? "#c63a24" : hostDark ? "#e4e4e7" : SKETCH_PALETTE[0],
-  );
-  const [fillColor, setFillColor] = useState<string>("transparent");
-  const [recentColors, setRecentColors] = useState<string[]>([]);
-  const [strokeSize, setStrokeSize] = useState<number>(4);
-  const [fontSize, setFontSize] = useState<number>(24);
-  const [fontFamily, setFontFamily] = useState<FontFamily>("sans");
-  const [textAlign, setTextAlign] = useState<TextAlign>("left");
-  const [fillMode, setFillMode] = useState<FillMode>("none");
-  const [strokeStyle, setStrokeStyle] = useState<StrokeStyle>("solid");
-  const [cornerStyle, setCornerStyle] = useState<CornerStyle>("round");
-  const [arrowType, setArrowType] = useState<ArrowType>("sharp");
-  const [startArrowhead, setStartArrowhead] = useState<Arrowhead>("none");
-  const [endArrowhead, setEndArrowhead] = useState<Arrowhead>("arrow");
-  const [opacity, setOpacity] = useState<number>(1);
-  const [textPill, setTextPill] = useState<boolean>(Boolean(request.backgroundImage));
-  const [eraserMode, setEraserMode] = useState<EraserMode>("object");
-  const [redactMode, setRedactMode] = useState<RedactMode>("pixelate");
-  const [redactIntensity, setRedactIntensity] = useState<number>(12);
-  const [spotlightShape, setSpotlightShape] = useState<"rect" | "ellipse">("rect");
-  const [spotlightDim, setSpotlightDim] = useState<number>(0.58);
-
-  // 画布辅助与视图状态
-  const [showGrid, setShowGrid] = useState<boolean>(() => defaultCanvasMode === "infinite");
-  const [snapObjects, setSnapObjects] = useState<boolean>(true);
-  const [snapGrid, setSnapGrid] = useState<boolean>(false);
-  const [arrowBinding, setArrowBinding] = useState<boolean>(true);
-  const [selectionMode, setSelectionMode] = useState<SelectionMode>("overlap");
-  const [wheelMode, setWheelMode] = useState<WheelMode>("auto");
-  const [eyedropperActive, setEyedropperActive] = useState<boolean>(false);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
-  );
-  const [fullscreen, setFullscreen] = useState<boolean>(false);
-  const [showMinimap, setShowMinimap] = useState<boolean>(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
-  const [exportScale, setExportScale] = useState<1 | 2>(1);
-  const [exportIncludeBg, setExportIncludeBg] = useState<boolean>(true);
-  const [exportArea, setExportArea] = useState<ExportArea>("auto");
-  const [metrics, setMetrics] = useState<CanvasStageMetrics | null>(null);
-
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
-  const [spacePressed, setSpacePressed] = useState(false);
-  const [editingText, setEditingText] = useState(false);
-  const [draggingFile, setDraggingFile] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmMode, setConfirmMode] = useState<SketchConfirmMode>(
     request.allowReplace ? "replace" : "append",
   );
+  const [recoverableDraft, setRecoverableDraft] = useState<{
+    savedAt: number;
+    document: SketchDocument;
+  } | null>(() => (isNewBlankFlow ? loadSketchDraft(draftScope) : null));
 
-  const dirty =
-    history.past.length > 0 ||
-    (!request.initialDocument && !request.backgroundImage && doc.backgroundImage !== null);
+  const explicitDarkDoc = !hasBgImage && isDarkHexColor(readyDoc?.appState?.viewBackgroundColor);
+  const effectiveTheme: "light" | "dark" =
+    themeOverride ??
+    (hasBgImage || isFixedCanvas
+      ? "light"
+      : explicitDarkDoc
+        ? "dark"
+        : hostDark
+          ? "dark"
+          : "light");
 
-  const sliderBaseDocRef = useRef<SketchDocument | null>(null);
-  const sliderLatestDocRef = useRef<SketchDocument | null>(null);
-  const historyRef = useRef(history);
-  historyRef.current = history;
-
-  // 本地自动草稿防抖保存（仅新建草图流保存，不覆盖显式二次编辑附件）
+  // 异步水合初始文档或底图，保证 Excalidraw 首次挂载即拥有完整场景与图片缓存
   useEffect(() => {
-    if (request.initialDocument || request.backgroundImage) return;
-    if (!dirty) return;
-    const timer = window.setTimeout(() => {
-      saveSketchDraft(draftScope, doc);
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [doc, dirty, draftScope, request.initialDocument, request.backgroundImage]);
+    let cancelled = false;
+    fileRefsMapRef.current.clear();
 
-  const recordRecentColor = useCallback((hex: string) => {
-    const low = hex.toLowerCase();
-    if ((SKETCH_PALETTE as readonly string[]).includes(low)) return;
-    setRecentColors((prev) => [low, ...prev.filter((c) => c !== low)].slice(0, 6));
-  }, []);
-
-  // 预加载图片缓存
-  const ensureImageLoaded = useCallback((src: string) => {
-    const existing = imageCacheRef.current.get(src);
-    if (existing?.complete && existing.naturalWidth > 0) return;
-    void loadHtmlImage(src)
-      .then((img) => {
-        imageCacheRef.current.set(src, img);
-        setImageRevision((n) => n + 1);
-      })
-      .catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    const bg = request.backgroundImage;
-    if (!bg || request.initialDocument) return;
-    let alive = true;
-    void loadBackgroundImage(bg.src)
-      .then(({ src, img }) => {
-        if (!alive) return;
-        imageCacheRef.current.set(src, img);
-        const { width, height } = fitBackgroundCanvasSize(img.naturalWidth, img.naturalHeight, 0);
-        setHistory(
-          createHistory({
-            version: 1,
-            style: globalStyle,
-            canvasMode: "fixed",
-            width,
-            height,
-            background: "white",
-            backgroundImage: {
-              src,
-              naturalWidth: img.naturalWidth,
-              naturalHeight: img.naturalHeight,
-              rotate: 0,
-              crop: null,
-            },
-            elements: [],
-          }),
-        );
-        setColor("#c63a24");
-        setTextPill(true);
-        setImageRevision((n) => n + 1);
-      })
-      .catch(() => {
-        if (alive) toast.error(t("sk.load_image_failed"));
-      });
-    return () => {
-      alive = false;
+    const recordRefs = (doc: SketchDocument) => {
+      if (!doc.files) return;
+      for (const [id, entry] of Object.entries(doc.files)) {
+        if (entry?.ref) fileRefsMapRef.current.set(id, entry.ref);
+      }
     };
-  }, [request.backgroundImage, request.initialDocument, globalStyle, t]);
 
-  // 打开已有矢量草图（例如点击对话卡片「Edit in Sketch」）时，自动将全图适配到画布视口中央
-  const didInitialFitRef = useRef(false);
-  useEffect(() => {
-    if (didInitialFitRef.current) return;
-    const initial = request.initialDocument;
-    if (!initial || initial.elements.length === 0) return;
-    didInitialFitRef.current = true;
-    const frame = requestAnimationFrame(() => {
-      const all = unionBounds(initial.elements.map(getElementWorldBounds));
-      if (all) canvasRef.current?.zoomToBounds(all, 72);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [request.initialDocument]);
-
-  useEffect(() => {
-    if (doc.backgroundImage) ensureImageLoaded(doc.backgroundImage.src);
-    for (const el of doc.elements) {
-      if (el.kind === "image") ensureImageLoaded(el.src);
-    }
-  }, [doc.backgroundImage, doc.elements, ensureImageLoaded]);
-
-  const commitDoc = useCallback((next: SketchDocument, explicitPrev?: SketchDocument) => {
-    setConfirmDiscard(false);
-    setConfirmClear(false);
-    setRecoverableDraft(null);
-    setHistory((prev) => {
-      const updated = explicitPrev
-        ? pushHistory(replacePresent(prev, explicitPrev), next)
-        : pushHistory(prev, next);
-      historyRef.current = updated;
-      return updated;
-    });
-  }, []);
-
-  const previewDoc = useCallback((next: SketchDocument) => {
-    setHistory((prev) => {
-      const updated = replacePresent(prev, next);
-      historyRef.current = updated;
-      return updated;
-    });
-  }, []);
-
-  const applyHistoryStep = useCallback(
-    (step: (prev: HistoryState<SketchDocument>) => HistoryState<SketchDocument>) => {
-      const prev = historyRef.current;
-      const next = step(prev);
-      if (next === prev) return;
-      historyRef.current = next;
-      setHistory(next);
-      const validIds = new Set(next.present.elements.map((el) => el.id));
-      setSelectedIds((cur) => {
-        const filtered = cur.filter((id) => validIds.has(id));
-        return filtered.length === cur.length ? cur : filtered;
-      });
-    },
-    [],
-  );
-
-  /** 导入图片文件：空白无底图且处于固定画幅或全新空白时设为底图，否则作为可移动贴图插入。 */
-  const importImageFile = useCallback(
-    async (file: File) => {
-      if (!file.type.startsWith("image/")) return;
+    const prepare = async () => {
       try {
-        const src = await readImageDataUrl(file);
-        const img = await loadHtmlImage(src);
-        imageCacheRef.current.set(src, img);
-        setImageRevision((n) => n + 1);
-
-        const cur = historyRef.current.present;
-        if (!cur.backgroundImage && cur.elements.length === 0) {
-          const { width, height } = fitBackgroundCanvasSize(img.naturalWidth, img.naturalHeight, 0);
-          commitDoc({
-            ...cur,
-            canvasMode: "fixed",
-            width,
-            height,
-            background: "white",
-            backgroundImage: {
-              src,
-              naturalWidth: img.naturalWidth,
-              naturalHeight: img.naturalHeight,
-              rotate: 0,
-              crop: null,
-            },
-          });
-          setView({ zoom: 1, panX: 0, panY: 0 });
-          setTextPill(true);
-          setColor("#c63a24");
+        if (request.initialDocument) {
+          const cloned = cloneDocument(request.initialDocument);
+          recordRefs(cloned);
+          const { document: hydrated, warning } = await hydrateDocumentFiles(
+            cloned,
+            request.sessionId,
+          );
+          if (cancelled) return;
+          recordRefs(hydrated);
+          if (warning) toast.error(warning);
+          setHasBgImage(hasBackgroundImageElement(hydrated));
+          setAspect(detectAspectFromDoc(hydrated));
+          setReadyDoc(hydrated);
           return;
         }
-
-        const viewCenter = metrics
-          ? {
-              x: metrics.visibleBounds.x + metrics.visibleBounds.width / 2,
-              y: metrics.visibleBounds.y + metrics.visibleBounds.height / 2,
-            }
-          : { x: cur.width / 2, y: cur.height / 2 };
-        const maxSide = Math.min(cur.width, cur.height) * 0.6;
-        const scale = Math.min(maxSide / Math.max(1, img.naturalWidth, img.naturalHeight), 1);
-        const w = Math.max(48, Math.round(img.naturalWidth * scale));
-        const h = Math.max(48, Math.round(img.naturalHeight * scale));
-        const el: ImageElement = {
-          id: nanoid(),
-          kind: "image",
-          x: Math.round(viewCenter.x - w / 2),
-          y: Math.round(viewCenter.y - h / 2),
-          width: w,
-          height: h,
-          src,
-          naturalWidth: img.naturalWidth,
-          naturalHeight: img.naturalHeight,
-          rotation: 0,
-          opacity: 1,
-        };
-        commitDoc({ ...cur, elements: [...cur.elements, el] });
-        setTool("select");
-        setSelectedIds([el.id]);
+        if (request.backgroundImage) {
+          const { document: bgDoc } = await createBackgroundImageDocument(
+            request.backgroundImage.src,
+            {
+              sessionId: request.sessionId,
+              title: request.title ?? request.backgroundImage.name,
+              style: globalStyle,
+            },
+          );
+          if (cancelled) return;
+          recordRefs(bgDoc);
+          setHasBgImage(true);
+          setReadyDoc(bgDoc);
+          return;
+        }
+        const empty = createEmptyDocument("1:1", isFixedCanvas ? "fixed" : "infinite", globalStyle);
+        if (!cancelled) {
+          setHasBgImage(false);
+          setReadyDoc(empty);
+        }
       } catch {
-        toast.error(t("sk.load_image_failed"));
+        if (!cancelled) {
+          setLoadError(t("sk.load_image_failed"));
+          toast.error(t("sk.load_image_failed"));
+          setReadyDoc(
+            createEmptyDocument("1:1", isFixedCanvas ? "fixed" : "infinite", globalStyle),
+          );
+        }
       }
-    },
-    [commitDoc, metrics, t],
-  );
+    };
 
-  /** 导入 `.excalidraw`、`.moc-sketch.json` 或 Agent `SketchSpec` JSON 文件。 */
-  const importJsonFile = useCallback(
-    async (file: File) => {
-      try {
-        const text = await file.text();
-        let imported: SketchDocument;
-        try {
-          imported = importSketchFromJson(text);
-        } catch {
-          const compiled = await compileSketchSource(text, {
-            defaultStyle: stylePreset,
-            hostDark,
-          });
-          imported = compiled.document;
-        }
-        commitDoc(imported);
-        setSelectedIds([]);
-        setTool("select");
-        requestAnimationFrame(() => {
-          const all = unionBounds(imported.elements.map(getElementWorldBounds));
-          if (all) canvasRef.current?.zoomToBounds(all);
-        });
-        toast.success(t("sk.import_json_ok"), { position: "bottom-center" });
-      } catch {
-        toast.error(t("sk.import_json_failed"), { position: "bottom-center" });
-      }
-    },
-    [commitDoc, stylePreset, hostDark, t],
-  );
+    void prepare();
+    return () => {
+      cancelled = true;
+    };
+  }, [request, globalStyle, isFixedCanvas, t]);
 
-  // 选中元素与实时属性映射
-  const selectedElements = useMemo(
-    () => doc.elements.filter((el) => selectedIds.includes(el.id)),
-    [doc.elements, selectedIds],
-  );
-  const useSelectionStyle = tool === "select" && !editingText && selectedElements.length > 0;
-  const allLocked = selectedElements.length > 0 && selectedElements.every((el) => el.locked);
-
-  const activeColor = useMemo(() => {
-    if (useSelectionStyle) {
-      const colored = selectedElements.find((el) => "color" in el);
-      if (colored && "color" in colored) return colored.color;
-    }
-    return color;
-  }, [useSelectionStyle, selectedElements, color]);
-
-  const activeFillColor = useMemo(() => {
-    if (useSelectionStyle) {
-      const box = selectedElements.find(
-        (el) => el.kind === "box" || el.kind === "frame" || el.kind === "stroke",
-      );
-      if (box && (box.kind === "box" || box.kind === "frame" || box.kind === "stroke")) {
-        return box.fillColor ?? "transparent";
-      }
-    }
-    return fillColor;
-  }, [useSelectionStyle, selectedElements, fillColor]);
-
-  const activeFillMode = useMemo(() => {
-    if (useSelectionStyle) {
-      const box = selectedElements.find((el) => el.kind === "box" || el.kind === "stroke");
-      if (box?.kind === "box") return box.fillMode;
-      if (box?.kind === "stroke") return box.fillMode ?? "none";
-    }
-    return fillMode;
-  }, [useSelectionStyle, selectedElements, fillMode]);
-
-  const activeStrokeStyle = useMemo(() => {
-    if (useSelectionStyle) {
-      const s = selectedElements.find(
-        (el) => el.kind === "box" || el.kind === "frame" || el.kind === "line",
-      );
-      if (s && (s.kind === "box" || s.kind === "frame" || s.kind === "line")) return s.strokeStyle;
-    }
-    return strokeStyle;
-  }, [useSelectionStyle, selectedElements, strokeStyle]);
-
-  const activeCornerStyle = useMemo(() => {
-    if (useSelectionStyle) {
-      const s = selectedElements.find(
-        (el) => el.kind === "box" || el.kind === "frame" || el.kind === "spotlight",
-      );
-      if (s && (s.kind === "box" || s.kind === "frame" || s.kind === "spotlight")) {
-        return s.cornerStyle ?? "round";
-      }
-    }
-    return cornerStyle;
-  }, [useSelectionStyle, selectedElements, cornerStyle]);
-
-  const activeArrowType = useMemo(() => {
-    if (useSelectionStyle) {
-      const l = selectedElements.find((el) => el.kind === "line");
-      if (l?.kind === "line") return l.arrowType ?? "sharp";
-    }
-    return arrowType;
-  }, [useSelectionStyle, selectedElements, arrowType]);
-
-  const activeStartHead = useMemo(() => {
-    if (useSelectionStyle) {
-      const l = selectedElements.find((el) => el.kind === "line");
-      if (l?.kind === "line") return l.startArrowhead ?? "none";
-    }
-    return startArrowhead;
-  }, [useSelectionStyle, selectedElements, startArrowhead]);
-
-  const activeEndHead = useMemo(() => {
-    if (useSelectionStyle) {
-      const l = selectedElements.find((el) => el.kind === "line");
-      if (l?.kind === "line") return l.endArrowhead ?? (l.shape === "arrow" ? "arrow" : "none");
-    }
-    return endArrowhead;
-  }, [useSelectionStyle, selectedElements, endArrowhead]);
-
-  const activeStrokeSize = useMemo(() => {
-    if (useSelectionStyle) {
-      const first = selectedElements[0];
-      if (first.kind === "stroke") return Math.round(first.size);
-      if (first.kind === "box" || first.kind === "frame" || first.kind === "line") {
-        return Math.round(first.strokeWidth);
-      }
-      if (first.kind === "callout") return Math.round((first.radius - 13) / 1.35);
-    }
-    return strokeSize;
-  }, [useSelectionStyle, selectedElements, strokeSize]);
-
-  const activeFontSize = useMemo(() => {
-    if (useSelectionStyle) {
-      const tEl = selectedElements.find((el) => el.kind === "text");
-      if (tEl?.kind === "text") return tEl.fontSize;
-      const bEl = selectedElements.find((el) => el.kind === "box" && el.boundText);
-      if (bEl?.kind === "box" && bEl.boundText?.fontSize) return bEl.boundText.fontSize;
-    }
-    return fontSize;
-  }, [useSelectionStyle, selectedElements, fontSize]);
-
-  const activeFontFamily = useMemo(() => {
-    if (useSelectionStyle) {
-      const tEl = selectedElements.find((el) => el.kind === "text");
-      if (tEl?.kind === "text") return tEl.fontFamily ?? "sans";
-      const bEl = selectedElements.find((el) => el.kind === "box" && el.boundText);
-      if (bEl?.kind === "box" && bEl.boundText?.fontFamily) return bEl.boundText.fontFamily;
-    }
-    return fontFamily;
-  }, [useSelectionStyle, selectedElements, fontFamily]);
-
-  const activeTextAlign = useMemo(() => {
-    if (useSelectionStyle) {
-      const tEl = selectedElements.find((el) => el.kind === "text");
-      if (tEl?.kind === "text") return tEl.align ?? "left";
-      const bEl = selectedElements.find((el) => el.kind === "box" && el.boundText);
-      if (bEl?.kind === "box" && bEl.boundText?.align) return bEl.boundText.align;
-    }
-    return textAlign;
-  }, [useSelectionStyle, selectedElements, textAlign]);
-
-  const activeTextPill = useMemo(() => {
-    if (useSelectionStyle) {
-      const tEl = selectedElements.find((el) => el.kind === "text");
-      if (tEl?.kind === "text") return tEl.pill;
-    }
-    return textPill;
-  }, [useSelectionStyle, selectedElements, textPill]);
-
-  const activeOpacity = useMemo(() => {
-    if (useSelectionStyle && selectedElements.length > 0) {
-      return selectedElements[0].opacity;
-    }
-    return opacity;
-  }, [useSelectionStyle, selectedElements, opacity]);
-
-  const activeRedactMode = useMemo(() => {
-    if (useSelectionStyle) {
-      const r = selectedElements.find((el) => el.kind === "redact");
-      if (r?.kind === "redact") return r.mode;
-    }
-    return redactMode;
-  }, [useSelectionStyle, selectedElements, redactMode]);
-
-  const activeRedactIntensity = useMemo(() => {
-    if (useSelectionStyle) {
-      const r = selectedElements.find((el) => el.kind === "redact");
-      if (r?.kind === "redact") return r.intensity;
-    }
-    return redactIntensity;
-  }, [useSelectionStyle, selectedElements, redactIntensity]);
-
-  const activeSpotlightDim = useMemo(() => {
-    if (useSelectionStyle) {
-      const s = selectedElements.find((el) => el.kind === "spotlight");
-      if (s?.kind === "spotlight") return s.dimOpacity;
-    }
-    return spotlightDim;
-  }, [useSelectionStyle, selectedElements, spotlightDim]);
-
-  // 通用批量修改选区属性（支持滑块实时预览 + 松手一次入历史栈）
-  const mutateSelection = useCallback(
-    (updater: (el: SketchElement) => SketchElement, commitNow: boolean) => {
-      if (tool !== "select" || editingText || selectedIds.length === 0) return;
-      const cur = commitNow
-        ? historyRef.current.present
-        : (sliderLatestDocRef.current ?? historyRef.current.present);
-      if (!commitNow && !sliderBaseDocRef.current) sliderBaseDocRef.current = cur;
-      const active = new Set(selectedIds);
-      const nextDoc: SketchDocument = {
-        ...cur,
-        elements: cur.elements.map((el) => (active.has(el.id) && !el.locked ? updater(el) : el)),
-      };
-      if (commitNow) {
-        commitDoc(nextDoc);
-      } else {
-        sliderLatestDocRef.current = nextDoc;
-        previewDoc(nextDoc);
-      }
-    },
-    [tool, editingText, selectedIds, commitDoc, previewDoc],
-  );
-
-  const handleSliderCommit = useCallback(() => {
-    if (sliderBaseDocRef.current && sliderLatestDocRef.current) {
-      commitDoc(sliderLatestDocRef.current, sliderBaseDocRef.current);
-    }
-    sliderBaseDocRef.current = null;
-    sliderLatestDocRef.current = null;
-  }, [commitDoc]);
-
-  const handleSelectColor = useCallback(
-    (hex: string) => {
-      setColor(hex);
-      recordRecentColor(hex);
-      mutateSelection((el) => ("color" in el ? { ...el, tone: undefined, color: hex } : el), true);
-    },
-    [mutateSelection, recordRecentColor],
-  );
-
-  const handleSelectFillColor = useCallback(
-    (hex: string) => {
-      setFillColor(hex);
-      const nextMode: FillMode =
-        hex === "transparent" ? "none" : activeFillMode === "none" ? "solid" : activeFillMode;
-      setFillMode(nextMode);
-      mutateSelection((el) => {
-        if (el.kind === "box") {
-          return {
-            ...el,
-            tone: undefined,
-            fillColor: hex === "transparent" ? undefined : hex,
-            fillMode:
-              hex === "transparent" ? "none" : el.fillMode === "none" ? "solid" : el.fillMode,
-          };
-        }
-        if (el.kind === "frame") {
-          return {
-            ...el,
-            tone: undefined,
-            fillColor: hex === "transparent" ? undefined : hex,
-          };
-        }
-        if (el.kind === "stroke") {
-          return {
-            ...el,
-            fillColor: hex === "transparent" ? undefined : hex,
-            fillMode:
-              hex === "transparent"
-                ? "none"
-                : el.fillMode === "none" || !el.fillMode
-                  ? "solid"
-                  : el.fillMode,
-          };
-        }
-        return el;
-      }, true);
-    },
-    [activeFillMode, mutateSelection],
-  );
-
-  const handleSelectFillMode = useCallback(
-    (mode: FillMode) => {
-      setFillMode(mode);
-      mutateSelection((el) => {
-        if (el.kind === "box") return { ...el, fillMode: mode };
-        if (el.kind === "stroke") return { ...el, fillMode: mode };
-        return el;
-      }, true);
-    },
-    [mutateSelection],
-  );
-
-  const handleChangeStrokeSize = useCallback(
-    (val: number, commitNow = false) => {
-      setStrokeSize(val);
-      mutateSelection((el) => {
-        if (el.kind === "stroke") return { ...el, size: val };
-        if (el.kind === "box" || el.kind === "frame" || el.kind === "line") {
-          return { ...el, strokeWidth: val };
-        }
-        if (el.kind === "callout")
-          return { ...el, radius: Math.max(14, Math.min(48, 13 + val * 1.35)) };
-        return el;
-      }, commitNow);
-    },
-    [mutateSelection],
-  );
-
-  const handleChangeFontSize = useCallback(
-    (val: number, commitNow = false) => {
-      setFontSize(val);
-      mutateSelection((el) => {
-        if (el.kind === "text") return { ...el, fontSize: val };
-        if (el.kind === "box" && el.boundText) {
-          return { ...el, boundText: { ...el.boundText, fontSize: val } };
-        }
-        if (el.kind === "line" && el.label) {
-          return { ...el, label: { ...el.label, fontSize: val } };
-        }
-        return el;
-      }, commitNow);
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectFontFamily = useCallback(
-    (family: FontFamily) => {
-      setFontFamily(family);
-      mutateSelection((el) => {
-        if (el.kind === "text") return { ...el, fontFamily: family };
-        if (el.kind === "box" && el.boundText) {
-          return { ...el, boundText: { ...el.boundText, fontFamily: family } };
-        }
-        if (el.kind === "line" && el.label) {
-          return { ...el, label: { ...el.label, fontFamily: family } };
-        }
-        return el;
-      }, true);
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectTextAlign = useCallback(
-    (align: TextAlign) => {
-      setTextAlign(align);
-      mutateSelection((el) => {
-        if (el.kind === "text") return { ...el, align };
-        if (el.kind === "box" && el.boundText) {
-          return { ...el, boundText: { ...el.boundText, align } };
-        }
-        return el;
-      }, true);
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectStrokeStyle = useCallback(
-    (style: StrokeStyle) => {
-      setStrokeStyle(style);
-      mutateSelection(
-        (el) =>
-          el.kind === "box" || el.kind === "frame" || el.kind === "line"
-            ? { ...el, strokeStyle: style }
-            : el,
-        true,
-      );
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectCornerStyle = useCallback(
-    (style: CornerStyle) => {
-      setCornerStyle(style);
-      mutateSelection(
-        (el) =>
-          el.kind === "box" || el.kind === "frame" || el.kind === "spotlight"
-            ? { ...el, cornerStyle: style }
-            : el,
-        true,
-      );
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectArrowType = useCallback(
-    (nextType: ArrowType) => {
-      setArrowType(nextType);
-      mutateSelection((el) => (el.kind === "line" ? { ...el, arrowType: nextType } : el), true);
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectStartHead = useCallback(
-    (head: Arrowhead) => {
-      setStartArrowhead(head);
-      mutateSelection((el) => (el.kind === "line" ? { ...el, startArrowhead: head } : el), true);
-    },
-    [mutateSelection],
-  );
-
-  const handleSelectEndHead = useCallback(
-    (head: Arrowhead) => {
-      setEndArrowhead(head);
-      mutateSelection(
-        (el) =>
-          el.kind === "line"
-            ? {
-                ...el,
-                endArrowhead: head,
-                shape:
-                  head === "none" && (el.startArrowhead ?? "none") === "none" ? "line" : "arrow",
-              }
-            : el,
-        true,
-      );
-    },
-    [mutateSelection],
-  );
-
-  const handleChangeOpacity = useCallback(
-    (val: number, commitNow = false) => {
-      setOpacity(val);
-      mutateSelection((el) => ({ ...el, opacity: val }), commitNow);
-    },
-    [mutateSelection],
-  );
-
-  const handleToggleTextPill = useCallback(() => {
-    const next = !activeTextPill;
-    setTextPill(next);
-    mutateSelection((el) => (el.kind === "text" ? { ...el, pill: next } : el), true);
-  }, [activeTextPill, mutateSelection]);
-
-  const handleSelectRedactMode = useCallback(
-    (mode: RedactMode) => {
-      setRedactMode(mode);
-      mutateSelection((el) => (el.kind === "redact" ? { ...el, mode } : el), true);
-    },
-    [mutateSelection],
-  );
-
-  const handleChangeRedactIntensity = useCallback(
-    (val: number, commitNow = false) => {
-      setRedactIntensity(val);
-      mutateSelection((el) => (el.kind === "redact" ? { ...el, intensity: val } : el), commitNow);
-    },
-    [mutateSelection],
-  );
-
-  const handleChangeSpotlightDim = useCallback(
-    (val: number, commitNow = false) => {
-      setSpotlightDim(val);
-      mutateSelection(
-        (el) => (el.kind === "spotlight" ? { ...el, dimOpacity: val } : el),
-        commitNow,
-      );
-    },
-    [mutateSelection],
-  );
-
-  const handleSyncTextStyle = useCallback(
-    (style: {
-      color: string;
-      fontSize: number;
-      fontFamily: FontFamily;
-      align: TextAlign;
-      pill: boolean;
-    }) => {
-      setColor(style.color);
-      setFontSize(style.fontSize);
-      setFontFamily(style.fontFamily);
-      setTextAlign(style.align);
-      setTextPill(style.pill);
-    },
-    [],
-  );
-
-  // 编辑与排版动作
-  const deleteSelection = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    const active = new Set(selectedIds);
-    const remaining = syncBoundArrows(
-      doc.elements.filter((el) => !(active.has(el.id) && !el.locked)),
-    );
-    if (remaining.length === doc.elements.length) return;
-    commitDoc({ ...doc, elements: remaining });
-    setSelectedIds(doc.elements.filter((el) => active.has(el.id) && el.locked).map((el) => el.id));
-  }, [selectedIds, doc, commitDoc]);
-
-  const copySelection = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    const active = new Set(selectedIds);
-    clipboardRef.current = doc.elements.filter((el) => active.has(el.id)).map(cloneElement);
-  }, [selectedIds, doc.elements]);
-
-  const cutSelection = useCallback(() => {
-    copySelection();
-    deleteSelection();
-  }, [copySelection, deleteSelection]);
-
-  const pasteInternal = useCallback(() => {
-    if (clipboardRef.current.length === 0) return false;
-    const clones = cloneSelectionElements(clipboardRef.current, 24, 24);
-    clipboardRef.current = clones.map(cloneElement);
-    commitDoc({ ...doc, elements: [...doc.elements, ...clones] });
-    setTool("select");
-    setSelectedIds(clones.map((el) => el.id));
-    return true;
-  }, [doc, commitDoc]);
-
-  const duplicateSelection = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    const active = new Set(selectedIds);
-    const picked = doc.elements.filter((el) => active.has(el.id));
-    if (picked.length === 0) return;
-    const clones = cloneSelectionElements(picked, 20, 20);
-    commitDoc({ ...doc, elements: [...doc.elements, ...clones] });
-    setSelectedIds(clones.map((el) => el.id));
-  }, [selectedIds, doc, commitDoc]);
-
-  const reorderSelection = useCallback(
-    (dir: ReorderDirection) => {
-      if (selectedIds.length === 0) return;
-      commitDoc({ ...doc, elements: reorderElements(doc.elements, selectedIds, dir) });
-    },
-    [selectedIds, doc, commitDoc],
-  );
-
-  const alignSelection = useCallback(
-    (dir: AlignDirection) => {
-      if (selectedIds.length < 2) return;
-      commitDoc({ ...doc, elements: alignElements(doc.elements, selectedIds, dir) });
-    },
-    [selectedIds, doc, commitDoc],
-  );
-
-  const distributeSelection = useCallback(
-    (axis: DistributeAxis) => {
-      if (selectedIds.length < 3) return;
-      commitDoc({ ...doc, elements: distributeElements(doc.elements, selectedIds, axis) });
-    },
-    [selectedIds, doc, commitDoc],
-  );
-
-  const handleGroup = useCallback(() => {
-    const next = groupElements(doc.elements, selectedIds);
-    if (next !== doc.elements) commitDoc({ ...doc, elements: next });
-  }, [doc, selectedIds, commitDoc]);
-
-  const handleUngroup = useCallback(() => {
-    const next = ungroupElements(doc.elements, selectedIds);
-    if (next !== doc.elements) commitDoc({ ...doc, elements: next });
-  }, [doc, selectedIds, commitDoc]);
-
-  const handleFlip = useCallback(
-    (axis: "horizontal" | "vertical") => {
-      if (selectedIds.length === 0) return;
-      const active = new Set(selectedIds);
-      const targets = doc.elements.filter((el) => active.has(el.id) && !el.locked);
-      const bounds = unionBounds(targets.map(getElementWorldBounds));
-      if (!bounds) return;
-      const flipped = doc.elements.map((el) =>
-        active.has(el.id) && !el.locked ? flipElementInBounds(el, bounds, axis) : el,
-      );
-      commitDoc({ ...doc, elements: syncBoundArrows(flipped, active) });
-    },
-    [selectedIds, doc, commitDoc],
-  );
-
-  const handleToggleLock = useCallback(() => {
-    if (selectedIds.length === 0) return;
-    const active = new Set(selectedIds);
-    const nextLocked = !allLocked;
-    commitDoc({
-      ...doc,
-      elements: doc.elements.map((el) => (active.has(el.id) ? { ...el, locked: nextLocked } : el)),
-    });
-  }, [selectedIds, allLocked, doc, commitDoc]);
-
-  const handleCopyStyle = useCallback(() => {
-    if (selectedElements.length === 0) return;
-    copiedStyleRef.current = extractStyleSnapshot(selectedElements[0]);
-    setHasCopiedStyle(true);
-    toast.success(t("sk.style_copied"), { position: "bottom-center" });
-  }, [selectedElements, t]);
-
-  const handlePasteStyle = useCallback(() => {
-    const snap = copiedStyleRef.current;
-    if (!snap || selectedIds.length === 0) return;
-    const active = new Set(selectedIds);
-    commitDoc({
-      ...doc,
-      elements: doc.elements.map((el) => (active.has(el.id) ? applyStyleSnapshot(el, snap) : el)),
-    });
-  }, [selectedIds, doc, commitDoc]);
-
-  const handleWrapText = useCallback(() => {
-    if (selectedElements.length !== 1 || selectedElements[0].kind !== "text") return;
-    const res = wrapTextInContainer(doc.elements, selectedElements[0].id, {
-      fillColor: fillColor !== "transparent" ? fillColor : undefined,
-      fillMode,
-      strokeWidth: strokeSize,
-      strokeStyle,
-    });
-    if (!res) return;
-    commitDoc({ ...doc, elements: res.elements });
-    setSelectedIds([res.newBoxId]);
-  }, [selectedElements, doc, fillColor, fillMode, strokeSize, strokeStyle, commitDoc]);
-
-  const handleUnbindText = useCallback(() => {
-    if (selectedElements.length !== 1 || selectedElements[0].kind !== "box") return;
-    const res = unbindTextFromBox(doc.elements, selectedElements[0].id);
-    if (!res) return;
-    commitDoc({ ...doc, elements: res.elements });
-    setSelectedIds([res.newTextId]);
-  }, [selectedElements, doc, commitDoc]);
-
-  // 视口缩放控制
-  const zoomBy = useCallback((factor: number) => {
-    setView((prev) => ({ ...prev, zoom: clampZoom(prev.zoom * factor) }));
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+    };
   }, []);
 
-  const zoomToFit = useCallback(() => {
-    const elUnion = unionBounds(doc.elements.map(getElementWorldBounds));
-    const target = isInfiniteCanvas(doc)
-      ? elUnion
-      : doc.backgroundImage
-        ? unionBounds([
-            { x: 0, y: 0, width: doc.width, height: doc.height },
-            ...(elUnion ? [elUnion] : []),
-          ])
-        : { x: 0, y: 0, width: doc.width, height: doc.height };
-    if (target) canvasRef.current?.zoomToBounds(target);
-    else setView({ zoom: 1, panX: 0, panY: 0 });
-  }, [doc]);
+  /** 从当前 Excalidraw 实例快照构造完整 SketchDocument（保留已记录的图片持久 `ref`）。 */
+  const snapshotDocument = useCallback((): SketchDocument => {
+    const api = apiRef.current;
+    const rawElements = api ? api.getSceneElements() : (readyDoc?.elements ?? []);
+    const activeElements = (rawElements as unknown as SketchElement[]).filter(
+      (el) => el && el.isDeleted !== true,
+    );
+    const appState = api?.getAppState();
+    const rawFiles = api?.getFiles() ?? {};
+    const files: Record<string, SketchFileEntry> = {};
 
-  const zoomToSelection = useCallback(() => {
-    const selUnion = unionBounds(selectedElements.map(getElementWorldBounds));
-    if (selUnion) canvasRef.current?.zoomToBounds(selUnion, 120);
-  }, [selectedElements]);
+    for (const [id, entry] of Object.entries(rawFiles)) {
+      if (!entry) continue;
+      const persistedRef = fileRefsMapRef.current.get(id);
+      files[id] = {
+        id: entry.id || id,
+        mimeType: entry.mimeType || "image/png",
+        dataURL: entry.dataURL,
+        ...(persistedRef ? { ref: persistedRef } : {}),
+        created: entry.created,
+      };
+    }
 
-  // 切换背景时智能翻转黑白描边色，避免深色背景隐形
-  const handleChangeBackground = useCallback(
-    (bg: CanvasBackground, customHex?: string) => {
-      const nextDark =
-        bg === "dark" ||
-        (bg === "auto" && hostDark) ||
-        (customHex ? colorLuminance(customHex) < 0.35 : false);
-      if (nextDark && color.toLowerCase() === "#111111") setColor("#ffffff");
-      if (!nextDark && (color.toLowerCase() === "#ffffff" || color.toLowerCase() === "#e4e4e7")) {
-        setColor("#111111");
-      }
-      if (bg === "grid") setShowGrid(true);
-      commitDoc({
-        ...doc,
-        background: bg,
-        backgroundColor: customHex,
-      });
-    },
-    [color, doc, hostDark, commitDoc],
-  );
+    const hasCanvasFrame = activeElements.some(
+      (el) => el.type === "frame" && el.id === CANVAS_FRAME_ID,
+    );
+    const style = readyDoc?.style ?? globalStyle;
 
-  const handleChangeStylePreset = useCallback(
-    (nextStyle: SketchStylePreset) => {
-      commitDoc({ ...doc, style: nextStyle });
-    },
-    [doc, commitDoc],
-  );
+    return {
+      type: "excalidraw",
+      version: 2,
+      source: "moc-sketch",
+      ...(request.title || readyDoc?.title ? { title: request.title ?? readyDoc?.title } : {}),
+      style,
+      ...(hasCanvasFrame ? { canvasFrameId: CANVAS_FRAME_ID } : {}),
+      elements: activeElements.map((el) => structuredClone(el)),
+      appState: {
+        viewBackgroundColor:
+          appState?.viewBackgroundColor ?? readyDoc?.appState?.viewBackgroundColor ?? "transparent",
+        gridSize: appState?.gridSize ?? null,
+      },
+      files,
+    };
+  }, [readyDoc, request.title, globalStyle]);
 
-  const canAutoLayout = useMemo(
-    () => doc.elements.filter((el) => el.kind === "box").length >= 2,
-    [doc.elements],
-  );
+  const initialData = useMemo(() => {
+    if (!readyDoc) return null;
+    const { roughness, fontFamily } = stylePresetDefaults(readyDoc.style ?? globalStyle);
+    const restored = restoreElements(readyDoc.elements as never, null);
+    const rawBg = readyDoc.appState?.viewBackgroundColor;
+    const bgHex = rawBg && rawBg !== "transparent" && !isDarkHexColor(rawBg) ? rawBg : "#ffffff";
+    return {
+      elements: restored,
+      files: toBinaryFiles(readyDoc.files),
+      appState: {
+        viewBackgroundColor: bgHex,
+        gridSize: readyDoc.appState?.gridSize ?? undefined,
+        currentItemRoughness: roughness,
+        currentItemFontFamily: fontFamily,
+        currentItemStrokeColor: hasBgImage ? "#be123c" : "#1e1e1e",
+      },
+      scrollToContent: restored.length > 0,
+    };
+  }, [readyDoc, globalStyle, hasBgImage]);
 
-  const handleAutoLayout = useCallback(async () => {
-    if (!canAutoLayout || autoLayoutRunning) return;
-    setAutoLayoutRunning(true);
-    try {
-      const laid = await autoLayoutDocument(doc, "LR", hostDark);
-      commitDoc(laid);
+  const handleApiReady = useCallback(
+    (api: ExcalidrawImperativeAPI) => {
+      apiRef.current = api;
+      // 首次挂载后若已有内容则居中适配；带底图标注时默认切到箭头工具方便立即圈画
       requestAnimationFrame(() => {
-        const all = unionBounds(laid.elements.map(getElementWorldBounds));
-        if (all) canvasRef.current?.zoomToBounds(all, 72);
+        const els = api.getSceneElements();
+        if (els.length > 0) {
+          api.scrollToContent(els, { fitToContent: true, animate: false });
+        }
+        if (request.backgroundImage) {
+          api.setActiveTool({ type: "arrow" });
+        }
+        initialVersionRef.current = getSceneVersion(els);
       });
-    } catch (error) {
-      toast.error(t("sk.export_failed", { error: String(error) }));
-    } finally {
-      setAutoLayoutRunning(false);
-    }
-  }, [canAutoLayout, autoLayoutRunning, doc, hostDark, commitDoc, t]);
+    },
+    [request.backgroundImage],
+  );
 
-  // 关闭、提交与多格式导出
+  const handleChange = useCallback(
+    (elements: readonly Record<string, unknown>[], _appState: AppState, _files: BinaryFiles) => {
+      const version = getSceneVersion(elements as never);
+      if (initialVersionRef.current === null) {
+        initialVersionRef.current = version;
+      } else if (version !== initialVersionRef.current) {
+        setDirty(true);
+        setConfirmDiscard(false);
+        setRecoverableDraft(null);
+      }
+
+      const active = (elements as unknown as SketchElement[]).filter(
+        (el) => el && el.isDeleted !== true,
+      );
+      setCanSubmit(hasDrawableContent({ elements: active }));
+      setHasBgImage(hasBackgroundImageElement({ elements: active }));
+
+      const shapeCount = active.filter(
+        (el) =>
+          (el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond") &&
+          el.customData?.mocRole !== "group",
+      ).length;
+      setCanAutoLayout(shapeCount >= 2);
+
+      if (isNewBlankFlow && version !== initialVersionRef.current) {
+        if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = window.setTimeout(() => {
+          saveSketchDraft(draftScope, snapshotDocument());
+        }, 800);
+      }
+    },
+    [isNewBlankFlow, draftScope, snapshotDocument],
+  );
+
   const handleCloseClean = useCallback(() => {
-    if (!request.initialDocument && !request.backgroundImage) {
-      clearSketchDraft(draftScope);
-    }
+    setConfirmDiscard(false);
     onClose();
-  }, [draftScope, onClose, request.backgroundImage, request.initialDocument]);
+  }, [onClose]);
 
   const handleRequestClose = useCallback(() => {
     if (!dirty || confirmDiscard) {
+      if (isNewBlankFlow && confirmDiscard) clearSketchDraft(draftScope);
       handleCloseClean();
       return;
     }
     setConfirmDiscard(true);
-  }, [dirty, confirmDiscard, handleCloseClean]);
+  }, [dirty, confirmDiscard, isNewBlankFlow, draftScope, handleCloseClean]);
 
-  const canSubmit = doc.elements.length > 0 || doc.backgroundImage !== null;
+  const handleRestoreDraft = useCallback(async () => {
+    if (!recoverableDraft || !apiRef.current) return;
+    const { document: hydrated } = await hydrateDocumentFiles(
+      recoverableDraft.document,
+      request.sessionId,
+    );
+    if (hydrated.files) {
+      for (const [id, entry] of Object.entries(hydrated.files)) {
+        if (entry?.ref) fileRefsMapRef.current.set(id, entry.ref);
+      }
+    }
+    const restored = restoreElements(hydrated.elements as never, null);
+    const files = toBinaryFiles(hydrated.files);
+    if (Object.keys(files).length > 0) {
+      apiRef.current.addFiles(Object.values(files));
+    }
+    apiRef.current.updateScene({ elements: restored });
+    apiRef.current.scrollToContent(restored, { fitToContent: true, animate: false });
+    setRecoverableDraft(null);
+    setDirty(true);
+  }, [recoverableDraft, request.sessionId]);
+
+  const handleDismissDraft = useCallback(() => {
+    clearSketchDraft(draftScope);
+    setRecoverableDraft(null);
+  }, [draftScope]);
+
+  const handleChangeAspect = useCallback((nextAspect: AspectPreset) => {
+    setAspect(nextAspect);
+    const api = apiRef.current;
+    if (!api) return;
+    const current = api.getSceneElements() as unknown as SketchElement[];
+    const nextFrame = createCanvasFrameElement(nextAspect);
+    const exists = current.some((el) => el.id === CANVAS_FRAME_ID && el.isDeleted !== true);
+    const nextElements = exists
+      ? current.map((el) =>
+          el.id === CANVAS_FRAME_ID
+            ? {
+                ...el,
+                width: nextFrame.width,
+                height: nextFrame.height,
+                name: nextFrame.name,
+                customData: nextFrame.customData,
+              }
+            : el,
+        )
+      : [nextFrame, ...current];
+    const restored = restoreElements(nextElements as never, null);
+    api.updateScene({ elements: restored });
+    api.scrollToContent(restored, { fitToContent: true, animate: false });
+  }, []);
+
+  const handleAutoLayout = useCallback(async () => {
+    if (!canAutoLayout || autoLayoutRunning || !apiRef.current) return;
+    setAutoLayoutRunning(true);
+    try {
+      const current = snapshotDocument();
+      const laid = await autoLayoutDocument(current, "LR");
+      const restored = restoreElements(laid.elements as never, null);
+      apiRef.current.updateScene({ elements: restored });
+      apiRef.current.scrollToContent(restored, { fitToContent: true, animate: false });
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setAutoLayoutRunning(false);
+    }
+  }, [canAutoLayout, autoLayoutRunning, snapshotDocument]);
+
+  const handleDownloadExcalidraw = useCallback(async () => {
+    try {
+      const doc = snapshotDocument();
+      const json = await exportDocumentToFullExcalidrawJson(doc, {
+        sessionId: request.sessionId,
+      });
+      downloadBlob(
+        new Blob([json], { type: "application/json" }),
+        `${slugifySketchName(request.title ?? request.defaultName)}.excalidraw`,
+      );
+    } catch (error) {
+      toast.error(t("sk.export_failed", { error: String(error) }));
+    }
+  }, [snapshotDocument, request.sessionId, request.title, request.defaultName, t]);
 
   const buildConfirmPayload = useCallback(async () => {
-    const docToExport: SketchDocument = { ...doc, style: stylePreset };
-    const { blob, dataUrl, base64 } = await exportDocumentToPng(
-      docToExport,
-      imageCacheRef.current,
-      {
-        scale: exportScale,
-        includeBackground: exportIncludeBg,
-        area: exportArea === "selection" && selectedIds.length === 0 ? "auto" : exportArea,
-        selectedIds,
-        stylePreset,
-        hostDark,
-      },
-    );
-    const filename = buildSketchFilename(request.defaultName, "png");
+    const doc = snapshotDocument();
+    const { blob, dataUrl, base64 } = await exportDocumentToPng(doc, {
+      sessionId: request.sessionId,
+      hostDark: effectiveTheme === "dark",
+      includeBackground: true,
+      scale: 2,
+    });
+    const filename = buildSketchFilename(request.defaultName ?? request.title, "png");
     const file = new File([blob], filename, { type: "image/png" });
     return {
       file,
       dataUrl,
       base64,
       mediaType: "image/png" as const,
-      document: cloneDocument(docToExport),
+      document: doc,
       mode: request.allowReplace ? confirmMode : ("append" as const),
     };
-  }, [
-    doc,
-    stylePreset,
-    hostDark,
-    exportScale,
-    exportIncludeBg,
-    exportArea,
-    selectedIds,
-    request.defaultName,
-    request.allowReplace,
-    confirmMode,
-  ]);
+  }, [snapshotDocument, request, effectiveTheme, confirmMode]);
 
   const handleConfirm = useCallback(async () => {
     if (!canSubmit || submitting) return;
@@ -1246,13 +492,23 @@ export default function SketchDialog({
     try {
       const payload = await buildConfirmPayload();
       await request.onConfirm(payload);
+      if (isNewBlankFlow) clearSketchDraft(draftScope);
       handleCloseClean();
     } catch (error) {
       toast.error(t("sk.export_failed", { error: String(error) }));
     } finally {
       setSubmitting(false);
     }
-  }, [canSubmit, submitting, buildConfirmPayload, request, handleCloseClean, t]);
+  }, [
+    canSubmit,
+    submitting,
+    buildConfirmPayload,
+    request,
+    isNewBlankFlow,
+    draftScope,
+    handleCloseClean,
+    t,
+  ]);
 
   const handleSaveVersion = useCallback(async () => {
     if (!request.onSaveVersion || !canSubmit || submitting) return;
@@ -1267,573 +523,166 @@ export default function SketchDialog({
     } finally {
       setSubmitting(false);
     }
-  }, [canSubmit, submitting, buildConfirmPayload, request, t]);
+  }, [request, canSubmit, submitting, buildConfirmPayload, t]);
 
-  const handleCopyPng = useCallback(
-    async (selectionOnly = false) => {
-      if (!canSubmit || submitting) return;
-      try {
-        const { blob } = await exportDocumentToPng(doc, imageCacheRef.current, {
-          scale: exportScale,
-          includeBackground: exportIncludeBg,
-          area: selectionOnly ? "selection" : exportArea,
-          selectedIds,
-          stylePreset,
-          hostDark,
-        });
-        if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-          toast.error(t("sk.copy_unsupported"));
-          return;
-        }
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        toast.success(t("common.copied"), { position: "bottom-center" });
-      } catch (error) {
-        toast.error(t("sk.export_failed", { error: String(error) }));
-      }
-    },
+  const renderTopRightUI = useCallback(
+    () => (
+      <div className="flex items-center gap-1.5">
+        {isFixedCanvas && (
+          <div className="hidden items-center gap-0.5 rounded-lg bg-accent/80 p-0.5 sm:flex">
+            {ASPECT_OPTIONS.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => handleChangeAspect(opt)}
+                className={cn(
+                  "rounded-md px-2 py-1 text-2xs font-medium tabular-nums transition-colors",
+                  aspect === opt
+                    ? "bg-background text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {canAutoLayout && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={autoLayoutRunning}
+                onClick={() => void handleAutoLayout()}
+                className="h-8 gap-1 px-2.5 text-xs"
+              >
+                <LayoutGridIcon className="size-3.5" />
+                <span className="hidden sm:inline">{t("sk.auto_layout")}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t("sk.auto_layout")}</TooltipContent>
+          </Tooltip>
+        )}
+
+        {request.allowReplace && (
+          <div className="flex items-center rounded-lg bg-accent/80 p-0.5">
+            {(["replace", "append"] as const).map((mode) => (
+              <Tooltip key={mode}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmMode(mode)}
+                    className={cn(
+                      "rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors",
+                      confirmMode === mode
+                        ? "bg-background text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {mode}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {mode === "replace" ? t("sk.mode_replace_hint") : t("sk.mode_append_hint")}
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+        )}
+
+        {request.onSaveVersion && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={!canSubmit || submitting}
+                onClick={() => void handleSaveVersion()}
+                className="h-8 gap-1 px-2.5 text-xs"
+              >
+                <SaveIcon className="size-3.5" />
+                <span className="hidden md:inline">{t("sk.save_version")}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t("sk.save_version_hint")}</TooltipContent>
+          </Tooltip>
+        )}
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="xs"
+              variant="default"
+              disabled={!canSubmit || submitting}
+              onClick={() => void handleConfirm()}
+              className="h-8 gap-1 px-3 text-xs"
+            >
+              <CheckIcon className="size-3.5" />
+              <span>{request.sourceUri ? "Save & Attach" : "Confirm"}</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>
+            {request.sourceUri ? t("sk.send_new_version_hint") : t("sk.confirm_hint")}
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Toggle fullscreen"
+              onClick={() => setFullscreen((v) => !v)}
+              className="size-8"
+            >
+              {fullscreen ? (
+                <Minimize2Icon className="size-4" />
+              ) : (
+                <Maximize2Icon className="size-4" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Close"
+              onClick={handleRequestClose}
+              className="size-8"
+            >
+              <XIcon className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Close</TooltipContent>
+        </Tooltip>
+      </div>
+    ),
     [
+      isFixedCanvas,
+      aspect,
+      handleChangeAspect,
+      canAutoLayout,
+      autoLayoutRunning,
+      handleAutoLayout,
+      request.allowReplace,
+      request.onSaveVersion,
+      request.sourceUri,
+      confirmMode,
       canSubmit,
       submitting,
-      doc,
-      exportScale,
-      exportIncludeBg,
-      exportArea,
-      selectedIds,
-      stylePreset,
-      hostDark,
+      handleSaveVersion,
+      handleConfirm,
+      fullscreen,
+      handleRequestClose,
       t,
     ],
   );
-
-  const handleDownloadPng = useCallback(async () => {
-    if (!canSubmit || submitting) return;
-    try {
-      const { blob } = await exportDocumentToPng(doc, imageCacheRef.current, {
-        scale: exportScale,
-        includeBackground: exportIncludeBg,
-        area: exportArea,
-        selectedIds,
-        stylePreset,
-        hostDark,
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = buildSketchFilename(request.defaultName, "png");
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      toast.error(t("sk.export_failed", { error: String(error) }));
-    }
-  }, [
-    canSubmit,
-    submitting,
-    doc,
-    exportScale,
-    exportIncludeBg,
-    exportArea,
-    selectedIds,
-    stylePreset,
-    hostDark,
-    request.defaultName,
-    t,
-  ]);
-
-  const handleCopySvg = useCallback(
-    async (selectionOnly = false) => {
-      if (!canSubmit) return;
-      try {
-        const svg = exportDocumentToSvg(doc, {
-          includeBackground: exportIncludeBg,
-          area: selectionOnly ? "selection" : exportArea,
-          selectedIds,
-          stylePreset,
-          hostDark,
-        });
-        await navigator.clipboard.writeText(svg);
-        toast.success(t("common.copied"), { position: "bottom-center" });
-      } catch (error) {
-        toast.error(t("sk.export_failed", { error: String(error) }));
-      }
-    },
-    [canSubmit, doc, exportIncludeBg, exportArea, selectedIds, stylePreset, hostDark, t],
-  );
-
-  const handleDownloadSvg = useCallback(() => {
-    if (!canSubmit) return;
-    const svg = exportDocumentToSvg(doc, {
-      includeBackground: exportIncludeBg,
-      area: exportArea,
-      selectedIds,
-      stylePreset,
-      hostDark,
-    });
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = buildSketchFilename(request.defaultName, "svg");
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [
-    canSubmit,
-    doc,
-    exportIncludeBg,
-    exportArea,
-    selectedIds,
-    stylePreset,
-    hostDark,
-    request.defaultName,
-  ]);
-
-  const handleDownloadExcalidraw = useCallback(() => {
-    if (!canSubmit) return;
-    const json = exportToExcalidrawJson({ ...doc, style: stylePreset }, { stylePreset, hostDark });
-    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = buildSketchFilename(request.defaultName, "excalidraw");
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [canSubmit, doc, stylePreset, hostDark, request.defaultName]);
-
-  // 剪贴板粘贴（图片 / 内部元素 / .excalidraw JSON / 纯文本直接生成文字块）
-  useEffect(() => {
-    if (!open) return;
-    const onPaste = (event: ClipboardEvent) => {
-      if (editingText || isEditableInputTarget(event.target)) return;
-      const files = [...(event.clipboardData?.files ?? [])].filter((f) =>
-        f.type.startsWith("image/"),
-      );
-      if (files.length > 0) {
-        event.preventDefault();
-        for (const file of files) void importImageFile(file);
-        return;
-      }
-
-      if (pasteInternal()) {
-        event.preventDefault();
-        return;
-      }
-
-      const rawText = event.clipboardData?.getData("text/plain")?.trim();
-      if (!rawText) return;
-      event.preventDefault();
-      // 若粘贴内容本身是 Excalidraw JSON，直接导入合并
-      if (rawText.startsWith("{") && rawText.includes('"excalidraw"')) {
-        try {
-          const parsed = importSketchFromJson(rawText);
-          if (parsed.elements.length > 0) {
-            const clones = cloneSelectionElements(parsed.elements, 0, 0);
-            commitDoc({ ...doc, elements: [...doc.elements, ...clones] });
-            setTool("select");
-            setSelectedIds(clones.map((e) => e.id));
-            return;
-          }
-        } catch {
-          // 按普通纯文本回退
-        }
-      }
-      const center = metrics
-        ? {
-            x: metrics.visibleBounds.x + metrics.visibleBounds.width / 2 - 120,
-            y: metrics.visibleBounds.y + metrics.visibleBounds.height / 2 - 20,
-          }
-        : { x: doc.width / 2 - 120, y: doc.height / 2 - 20 };
-      const textEl: TextElement = {
-        id: nanoid(),
-        kind: "text",
-        x: Math.round(center.x),
-        y: Math.round(center.y),
-        text: rawText,
-        color,
-        fontSize,
-        fontFamily,
-        align: textAlign,
-        pill: textPill,
-        width: rawText.length > 48 ? 360 : undefined,
-        rotation: 0,
-        opacity: 1,
-      };
-      commitDoc({ ...doc, elements: [...doc.elements, textEl] });
-      setTool("select");
-      setSelectedIds([textEl.id]);
-    };
-    window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
-  }, [
-    editingText,
-    importImageFile,
-    pasteInternal,
-    commitDoc,
-    doc,
-    metrics,
-    color,
-    fontSize,
-    fontFamily,
-    textAlign,
-    textPill,
-    open,
-  ]);
-
-  // 全量快捷键（自动放行输入态与表单控件）
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
-      if (editingText || isEditableInputTarget(event.target)) return;
-
-      if (event.code === "Space") {
-        event.preventDefault();
-        setSpacePressed(true);
-        return;
-      }
-
-      const mod = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
-
-      if (mod && event.key === "Enter") {
-        event.preventDefault();
-        void handleConfirm();
-        return;
-      }
-
-      // 组合键：撤销/重做/全选/剪贴板/编组/锁定/层级/样式/缩放/网格
-      if (mod && event.altKey && key === "c") {
-        event.preventDefault();
-        handleCopyStyle();
-        return;
-      }
-      if (mod && event.altKey && key === "v") {
-        event.preventDefault();
-        handlePasteStyle();
-        return;
-      }
-      if (mod && key === "z") {
-        event.preventDefault();
-        applyHistoryStep(event.shiftKey ? redoHistory : undoHistory);
-        return;
-      }
-      if (mod && key === "y") {
-        event.preventDefault();
-        applyHistoryStep(redoHistory);
-        return;
-      }
-      if (mod && key === "a") {
-        event.preventDefault();
-        setTool("select");
-        setSelectedIds(doc.elements.map((el) => el.id));
-        return;
-      }
-      if (mod && key === "c" && selectedIds.length > 0) {
-        event.preventDefault();
-        copySelection();
-        return;
-      }
-      if (mod && key === "x" && selectedIds.length > 0) {
-        event.preventDefault();
-        cutSelection();
-        return;
-      }
-      if (mod && key === "d" && selectedIds.length > 0) {
-        event.preventDefault();
-        duplicateSelection();
-        return;
-      }
-      if (mod && key === "g") {
-        event.preventDefault();
-        if (event.shiftKey) handleUngroup();
-        else handleGroup();
-        return;
-      }
-      if (mod && event.shiftKey && key === "l") {
-        event.preventDefault();
-        handleToggleLock();
-        return;
-      }
-      if (mod && (event.key === "=" || event.key === "+")) {
-        event.preventDefault();
-        zoomBy(1.2);
-        return;
-      }
-      if (mod && event.key === "-") {
-        event.preventDefault();
-        zoomBy(1 / 1.2);
-        return;
-      }
-      if (mod && event.key === "0") {
-        event.preventDefault();
-        setView({ zoom: 1, panX: 0, panY: 0 });
-        return;
-      }
-      if (mod && event.key === "'") {
-        event.preventDefault();
-        setShowGrid((v) => !v);
-        return;
-      }
-      if (mod && event.key === "[") {
-        event.preventDefault();
-        reorderSelection(event.shiftKey ? "back" : "backward");
-        return;
-      }
-      if (mod && event.key === "]") {
-        event.preventDefault();
-        reorderSelection(event.shiftKey ? "front" : "forward");
-        return;
-      }
-      if (event.altKey && key === "s") {
-        event.preventDefault();
-        setSnapObjects((v) => !v);
-        return;
-      }
-
-      if (mod || event.altKey) return;
-
-      // Shift 组合单键
-      if (event.shiftKey) {
-        if (event.key === "?" || (event.code === "Slash" && event.shiftKey)) {
-          event.preventDefault();
-          setShortcutsOpen((v) => !v);
-          return;
-        }
-        if (event.code === "Digit1") {
-          event.preventDefault();
-          zoomToFit();
-          return;
-        }
-        if (event.code === "Digit2") {
-          event.preventDefault();
-          zoomToSelection();
-          return;
-        }
-        if (key === "h" && selectedIds.length > 0) {
-          event.preventDefault();
-          handleFlip("horizontal");
-          return;
-        }
-        if (key === "v" && selectedIds.length > 0) {
-          event.preventDefault();
-          handleFlip("vertical");
-          return;
-        }
-        if (key === "x") {
-          event.preventDefault();
-          setTool("draw2shape");
-          setSelectedIds([]);
-          return;
-        }
-      }
-
-      if (event.key === "?") {
-        event.preventDefault();
-        setShortcutsOpen((v) => !v);
-        return;
-      }
-
-      if (event.key === "Enter" && tool === "select" && selectedIds.length === 1) {
-        if (canvasRef.current?.openEditorForSelection()) {
-          event.preventDefault();
-          return;
-        }
-      }
-
-      switch (key) {
-        case "q":
-          setToolLocked((v) => !v);
-          return;
-        case "h":
-          setTool("hand");
-          return;
-        case "v":
-        case "1":
-          setTool("select");
-          return;
-        case "r":
-        case "2":
-          setTool("rect");
-          setSelectedIds([]);
-          return;
-        case "o":
-        case "3":
-          setTool("ellipse");
-          setSelectedIds([]);
-          return;
-        case "d":
-          setTool("diamond");
-          setSelectedIds([]);
-          return;
-        case "c":
-          setTool("cylinder");
-          setSelectedIds([]);
-          return;
-        case "f":
-          setTool("frame");
-          setSelectedIds([]);
-          return;
-        case "a":
-        case "4":
-          setTool("arrow");
-          setSelectedIds([]);
-          return;
-        case "l":
-        case "5":
-          setTool("line");
-          setSelectedIds([]);
-          return;
-        case "p":
-        case "6":
-          setTool("brush");
-          setBrushKind("pen");
-          setSelectedIds([]);
-          return;
-        case "t":
-        case "7":
-          setTool("text");
-          setSelectedIds([]);
-          return;
-        case "n":
-        case "8":
-          setTool("callout");
-          setSelectedIds([]);
-          return;
-        case "9":
-          fileInputRef.current?.click();
-          return;
-        case "e":
-        case "0":
-          setTool("eraser");
-          setSelectedIds([]);
-          return;
-        case "m":
-          setTool("brush");
-          setBrushKind("highlighter");
-          setSelectedIds([]);
-          return;
-        case "x":
-          setTool("redact");
-          setSelectedIds([]);
-          return;
-        case "s":
-          setTool("spotlight");
-          setSelectedIds([]);
-          return;
-        case "b":
-          setTool("fill");
-          setSelectedIds([]);
-          return;
-        case "i":
-          setEyedropperActive((v) => !v);
-          return;
-        case "[":
-          handleChangeStrokeSize(Math.max(1, activeStrokeSize - 2), true);
-          return;
-        case "]":
-          handleChangeStrokeSize(Math.min(40, activeStrokeSize + 2), true);
-          return;
-        case "delete":
-        case "backspace":
-          if (selectedIds.length > 0) {
-            event.preventDefault();
-            deleteSelection();
-          }
-          return;
-        case "arrowup":
-        case "arrowdown":
-        case "arrowleft":
-        case "arrowright": {
-          if (selectedIds.length === 0) return;
-          event.preventDefault();
-          const step = event.shiftKey ? 10 : 1;
-          const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
-          const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-          const active = new Set(selectedIds);
-          const moved = doc.elements.map((el) =>
-            active.has(el.id) && !el.locked ? translateElement(el, dx, dy) : el,
-          );
-          commitDoc({ ...doc, elements: syncBoundArrows(moved, active) });
-          return;
-        }
-      }
-    };
-
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "Space") setSpacePressed(false);
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-    };
-  }, [
-    editingText,
-    doc,
-    tool,
-    selectedIds,
-    activeStrokeSize,
-    handleConfirm,
-    handleCopyStyle,
-    handlePasteStyle,
-    applyHistoryStep,
-    copySelection,
-    cutSelection,
-    duplicateSelection,
-    handleGroup,
-    handleUngroup,
-    handleToggleLock,
-    zoomBy,
-    zoomToFit,
-    zoomToSelection,
-    reorderSelection,
-    handleFlip,
-    handleChangeStrokeSize,
-    deleteSelection,
-    commitDoc,
-    open,
-  ]);
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    setDraggingFile(false);
-    const files = [...event.dataTransfer.files];
-    if (files.length === 0) return;
-    event.preventDefault();
-    for (const file of files) {
-      if (file.type.startsWith("image/")) {
-        void importImageFile(file);
-      } else if (file.name.endsWith(".excalidraw") || file.name.endsWith(".json")) {
-        void importJsonFile(file);
-      }
-    }
-  };
-
-  // 右键点击命中元素时自动同步选区
-  const handleContextTarget = useCallback(
-    (_pt: Point, hitId: string | null) => {
-      if (!hitId) {
-        if (selectedIds.length > 0) setSelectedIds([]);
-        return;
-      }
-      if (!selectedIds.includes(hitId)) {
-        setTool("select");
-        setSelectedIds(expandSelectionWithGroups(doc.elements, [hitId]));
-      }
-    },
-    [selectedIds, doc.elements],
-  );
-
-  const canGroup = canGroupSelection(doc.elements, selectedIds);
-  const canUngroup = canUngroupSelection(doc.elements, selectedIds);
-  const canWrapText = selectedElements.length === 1 && selectedElements[0].kind === "text";
-  const canUnbindText =
-    selectedElements.length === 1 &&
-    selectedElements[0].kind === "box" &&
-    Boolean(selectedElements[0].boundText?.text.trim());
-  const canCropImage =
-    selectedElements.length === 1 &&
-    selectedElements[0].kind === "image" &&
-    !selectedElements[0].locked;
 
   return (
     <Dialog
@@ -1844,429 +693,104 @@ export default function SketchDialog({
     >
       <DialogContent
         showCloseButton={false}
-        aria-describedby={undefined}
-        onEscapeKeyDown={(event) => {
-          event.preventDefault();
-          if (shortcutsOpen) {
-            setShortcutsOpen(false);
-            return;
-          }
-          if (eyedropperActive) {
-            setEyedropperActive(false);
-            return;
-          }
-          if (editingText) return;
-          if (confirmClear) {
-            setConfirmClear(false);
-            return;
-          }
-          if (selectedIds.length > 0) {
-            setSelectedIds([]);
-            return;
-          }
-          if (tool !== "select") {
-            setTool("select");
-            return;
-          }
-          handleRequestClose();
+        onEscapeKeyDown={(e) => {
+          // 交由 Excalidraw 内部优先处理 Esc（退出文字编辑/取消选区/复位工具），避免误关画板
+          e.preventDefault();
         }}
-        onPointerDownOutside={(event) => {
-          if (dirty) {
-            event.preventDefault();
-            setConfirmDiscard(true);
-          }
+        onInteractOutside={(e) => {
+          e.preventDefault();
         }}
         className={cn(
-          "flex max-w-none flex-col gap-0 overflow-hidden rounded-2xl border-0 bg-panel p-0 shadow-[var(--elevation-dialog)] transition-[width,height] duration-150 sm:max-w-none",
-          fullscreen ? "h-[96dvh] w-[98vw]" : "h-[min(92dvh,880px)] w-[min(96vw,1220px)]",
-          draggingFile && "ring-2 ring-brand/50",
+          "flex flex-col overflow-hidden border-0 bg-background p-0 shadow-[var(--elevation-dialog)]",
+          fullscreen
+            ? "h-[100dvh] w-[100dvw] max-w-none rounded-none"
+            : "h-[92dvh] w-[96dvw] max-w-[1600px] rounded-2xl",
         )}
       >
-        <DialogTitle className="sr-only">{t("sk.title")}</DialogTitle>
+        <DialogTitle className="sr-only">{request.title ?? t("sk.title")}</DialogTitle>
 
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: 画板容器处理拖放图片与 .excalidraw 导入 */}
-        <div
-          className="relative size-full flex-1"
-          onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes("Files")) return;
-            event.preventDefault();
-            setDraggingFile(true);
-          }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setDraggingFile(false);
-            }
-          }}
-          onDrop={handleDrop}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importImageFile(file);
-            }}
-          />
-          <input
-            ref={jsonInputRef}
-            type="file"
-            accept=".excalidraw,.json,application/json"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importJsonFile(file);
-            }}
-          />
+        <TooltipProvider delayDuration={250}>
+          <div className="relative h-full w-full flex-1 overflow-hidden">
+            {initialData ? (
+              <Excalidraw
+                excalidrawAPI={handleApiReady}
+                initialData={initialData}
+                onChange={handleChange}
+                theme={effectiveTheme}
+                langCode={locale === "zh" ? "zh-CN" : "en"}
+                UIOptions={EXCALIDRAW_UI_OPTIONS}
+                handleKeyboardGlobally={false}
+                autoFocus
+                name={request.title ?? request.defaultName ?? "moc-sketch"}
+                renderTopRightUI={renderTopRightUI}
+              >
+                <MainMenu>
+                  <MainMenu.DefaultItems.LoadScene />
+                  <MainMenu.DefaultItems.SaveAsImage />
+                  <MainMenu.DefaultItems.Export />
+                  <MainMenu.Item
+                    icon={<DownloadIcon className="size-4" />}
+                    onSelect={() => void handleDownloadExcalidraw()}
+                  >
+                    {t("sk.download_excalidraw")}
+                  </MainMenu.Item>
+                  <MainMenu.Separator />
+                  {canAutoLayout && (
+                    <MainMenu.Item
+                      icon={<LayoutGridIcon className="size-4" />}
+                      onSelect={() => void handleAutoLayout()}
+                    >
+                      {t("sk.auto_layout")}
+                    </MainMenu.Item>
+                  )}
+                  <MainMenu.DefaultItems.SearchMenu />
+                  <MainMenu.DefaultItems.CommandPalette />
+                  <MainMenu.DefaultItems.ClearCanvas />
+                  <MainMenu.Separator />
+                  <MainMenu.DefaultItems.ToggleTheme
+                    onSelect={(nextTheme) => {
+                      if (nextTheme === "light" || nextTheme === "dark") {
+                        setThemeOverride(nextTheme);
+                      }
+                    }}
+                  />
+                  <MainMenu.DefaultItems.ChangeCanvasBackground />
+                  <MainMenu.DefaultItems.Help />
+                </MainMenu>
+              </Excalidraw>
+            ) : (
+              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                {loadError ?? t("sk.loading")}
+              </div>
+            )}
 
-          <SketchContextMenu
-            selectionCount={selectedIds.length}
-            hasClipboard={clipboardRef.current.length > 0}
-            hasCopiedStyle={hasCopiedStyle}
-            canGroup={canGroup}
-            canUngroup={canUngroup}
-            allLocked={allLocked}
-            canWrapText={canWrapText}
-            canUnbindText={canUnbindText}
-            canCropImage={canCropImage}
-            hasBackgroundImage={doc.backgroundImage !== null}
-            hasElements={doc.elements.length > 0}
-            showGrid={showGrid}
-            snapObjects={snapObjects}
-            snapGrid={snapGrid}
-            arrowBinding={arrowBinding}
-            onCut={cutSelection}
-            onCopy={copySelection}
-            onPaste={() => void pasteInternal()}
-            onDuplicate={duplicateSelection}
-            onCopyStyle={handleCopyStyle}
-            onPasteStyle={handlePasteStyle}
-            onGroup={handleGroup}
-            onUngroup={handleUngroup}
-            onReorder={reorderSelection}
-            onAlign={alignSelection}
-            onDistribute={distributeSelection}
-            onFlip={handleFlip}
-            onToggleLock={handleToggleLock}
-            onWrapText={handleWrapText}
-            onUnbindText={handleUnbindText}
-            onCropImage={() => {
-              if (canCropImage) {
-                canvasRef.current?.startCrop({
-                  kind: "image",
-                  elementId: selectedElements[0].id,
-                });
-              }
-            }}
-            onCropBackground={() => canvasRef.current?.startCrop({ kind: "background" })}
-            onSelectAll={() => {
-              setTool("select");
-              setSelectedIds(doc.elements.map((el) => el.id));
-            }}
-            onZoomToFit={zoomToFit}
-            onToggleGrid={() => setShowGrid((v) => !v)}
-            onToggleSnapObjects={() => setSnapObjects((v) => !v)}
-            onToggleSnapGrid={() => setSnapGrid((v) => !v)}
-            onToggleArrowBinding={() => setArrowBinding((v) => !v)}
-            onCopyAsPng={(selOnly) => void handleCopyPng(selOnly)}
-            onCopyAsSvg={(selOnly) => void handleCopySvg(selOnly)}
-            onDelete={deleteSelection}
-            onRequestClear={() => setConfirmClear(true)}
-          >
-            <div className="size-full">
-              <SketchCanvas
-                ref={canvasRef}
-                document={doc}
-                stylePreset={stylePreset}
-                hostDark={hostDark}
-                tool={tool}
-                toolLocked={toolLocked}
-                brushKind={brushKind}
-                color={activeColor}
-                fillColor={activeFillColor}
-                strokeSize={activeStrokeSize}
-                fontSize={activeFontSize}
-                fontFamily={activeFontFamily}
-                textAlign={activeTextAlign}
-                fillMode={activeFillMode}
-                strokeStyle={activeStrokeStyle}
-                cornerStyle={activeCornerStyle}
-                arrowType={activeArrowType}
-                startArrowhead={activeStartHead}
-                endArrowhead={activeEndHead}
-                opacity={activeOpacity}
-                textPill={activeTextPill}
-                eraserMode={eraserMode}
-                redactMode={activeRedactMode}
-                redactIntensity={activeRedactIntensity}
-                spotlightShape={spotlightShape}
-                spotlightDim={activeSpotlightDim}
-                showGrid={showGrid}
-                snapObjects={snapObjects}
-                snapGrid={snapGrid}
-                arrowBinding={arrowBinding}
-                selectionMode={selectionMode}
-                wheelMode={wheelMode}
-                eyedropperActive={eyedropperActive}
-                selectedIds={selectedIds}
-                spacePressed={spacePressed}
-                view={view}
-                imageCache={imageCacheRef.current}
-                imageRevision={imageRevision}
-                onChangeView={setView}
-                onChangeSelection={setSelectedIds}
-                onPreviewDocument={previewDoc}
-                onCommitDocument={commitDoc}
-                onAutoSwitchToSelect={() => setTool("select")}
-                onEditingTextChange={setEditingText}
-                onSyncTextStyle={handleSyncTextStyle}
-                onPickEyedropperColor={(hex) => {
-                  setEyedropperActive(false);
-                  handleSelectColor(hex);
-                  toast.success(hex.toUpperCase(), { position: "bottom-center" });
-                }}
-                onMetricsChange={setMetrics}
-                onContextTarget={handleContextTarget}
-              />
-            </div>
-          </SketchContextMenu>
+            {/* 顶部未提交草稿恢复提示条 */}
+            <FadePresence show={Boolean(recoverableDraft && initialData && !confirmDiscard)}>
+              <div className="pointer-events-auto absolute top-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-popover/95 px-3 py-2 text-xs text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md">
+                <span>{t("sk.draft_found")}</span>
+                <Button size="xs" variant="default" onClick={() => void handleRestoreDraft()}>
+                  Restore
+                </Button>
+                <Button size="xs" variant="ghost" onClick={handleDismissDraft}>
+                  Dismiss
+                </Button>
+              </div>
+            </FadePresence>
 
-          <SketchTopBar
-            tool={tool}
-            toolLocked={toolLocked}
-            brushKind={brushKind}
-            stylePreset={stylePreset}
-            canAutoLayout={canAutoLayout}
-            autoLayoutRunning={autoLayoutRunning}
-            canvasMode={doc.canvasMode ?? "fixed"}
-            docWidth={doc.width}
-            docHeight={doc.height}
-            canUndo={canUndo(history)}
-            canRedo={canRedo(history)}
-            hasElements={doc.elements.length > 0}
-            hasBackgroundImage={doc.backgroundImage !== null}
-            aspect={detectAspect(doc)}
-            background={doc.background}
-            backgroundColor={doc.backgroundColor}
-            showGrid={showGrid}
-            snapObjects={snapObjects}
-            snapGrid={snapGrid}
-            arrowBinding={arrowBinding}
-            selectionMode={selectionMode}
-            wheelMode={wheelMode}
-            fullscreen={fullscreen}
-            confirmDiscard={confirmDiscard}
-            confirmClear={confirmClear}
-            recoverableDraftTime={recoverableDraft?.savedAt ?? null}
-            onRequestClose={handleRequestClose}
-            onCancelDiscard={() => setConfirmDiscard(false)}
-            onConfirmDiscard={handleCloseClean}
-            onCancelClear={() => setConfirmClear(false)}
-            onConfirmClear={() => {
-              commitDoc({ ...doc, elements: [] });
-              setSelectedIds([]);
-              setConfirmClear(false);
-            }}
-            onRestoreDraft={() => {
-              if (!recoverableDraft) return;
-              commitDoc(cloneDocument(recoverableDraft.document));
-              setRecoverableDraft(null);
-            }}
-            onDismissDraft={() => {
-              clearSketchDraft(draftScope);
-              setRecoverableDraft(null);
-            }}
-            onSelectTool={(nextTool) => {
-              setEyedropperActive(false);
-              setTool(nextTool);
-              if (nextTool === "brush") setBrushKind("pen");
-              if (nextTool !== "select") setSelectedIds([]);
-            }}
-            onToggleToolLock={() => setToolLocked((v) => !v)}
-            onSelectHighlighter={() => {
-              setEyedropperActive(false);
-              setTool("brush");
-              setBrushKind("highlighter");
-              setSelectedIds([]);
-            }}
-            onChangeStylePreset={handleChangeStylePreset}
-            onAutoLayout={() => void handleAutoLayout()}
-            onUndo={() => applyHistoryStep(undoHistory)}
-            onRedo={() => applyHistoryStep(redoHistory)}
-            onRequestClearElements={() => {
-              if (doc.elements.length === 0) return;
-              setConfirmClear(true);
-            }}
-            onToggleFullscreen={() => setFullscreen((v) => !v)}
-            onChangeCanvasMode={(mode) => {
-              commitDoc({ ...doc, canvasMode: mode });
-              if (mode === "infinite") setShowGrid(true);
-              setView({ zoom: 1, panX: 0, panY: 0 });
-            }}
-            onChangeAspect={(preset) => {
-              const { width, height } = ASPECT_DIMENSIONS[preset];
-              commitDoc({ ...doc, canvasMode: "fixed", width, height });
-              setView({ zoom: 1, panX: 0, panY: 0 });
-            }}
-            onChangeCustomSize={(width, height) => {
-              commitDoc({ ...doc, canvasMode: "fixed", width, height });
-              setView({ zoom: 1, panX: 0, panY: 0 });
-            }}
-            onChangeBackground={handleChangeBackground}
-            onToggleShowGrid={() => setShowGrid((v) => !v)}
-            onToggleSnapObjects={() => setSnapObjects((v) => !v)}
-            onToggleSnapGrid={() => setSnapGrid((v) => !v)}
-            onToggleArrowBinding={() => setArrowBinding((v) => !v)}
-            onChangeSelectionMode={setSelectionMode}
-            onChangeWheelMode={setWheelMode}
-            onImportImage={() => fileInputRef.current?.click()}
-            onImportJson={() => jsonInputRef.current?.click()}
-            onCropBackground={() => canvasRef.current?.startCrop({ kind: "background" })}
-            onRotateBackground={() => {
-              if (!doc.backgroundImage) return;
-              const nextRotate = ((doc.backgroundImage.rotate + 90) % 360) as 0 | 90 | 180 | 270;
-              const { width, height } = fitBackgroundCanvasSize(
-                doc.backgroundImage.crop?.width ?? doc.backgroundImage.naturalWidth,
-                doc.backgroundImage.crop?.height ?? doc.backgroundImage.naturalHeight,
-                nextRotate,
-              );
-              commitDoc({
-                ...doc,
-                width,
-                height,
-                backgroundImage: { ...doc.backgroundImage, rotate: nextRotate },
-                elements: doc.elements.map((el) => rotateElement90CW(el, doc.height)),
-              });
-              setView({ zoom: 1, panX: 0, panY: 0 });
-            }}
-            onClearBackground={() => {
-              if (!doc.backgroundImage) return;
-              const { width, height } = ASPECT_DIMENSIONS["1:1"];
-              commitDoc({ ...doc, width, height, backgroundImage: null });
-              setView({ zoom: 1, panX: 0, panY: 0 });
-            }}
-          />
-
-          <SketchInspector
-            open={inspectorOpen}
-            onToggleOpen={() => setInspectorOpen((v) => !v)}
-            tool={tool}
-            brushKind={brushKind}
-            selectedElements={selectedElements}
-            color={activeColor}
-            fillColor={activeFillColor}
-            recentColors={recentColors}
-            strokeSize={activeStrokeSize}
-            fontSize={activeFontSize}
-            fontFamily={activeFontFamily}
-            textAlign={activeTextAlign}
-            fillMode={activeFillMode}
-            strokeStyle={activeStrokeStyle}
-            cornerStyle={activeCornerStyle}
-            arrowType={activeArrowType}
-            startArrowhead={activeStartHead}
-            endArrowhead={activeEndHead}
-            opacity={activeOpacity}
-            textPill={activeTextPill}
-            eraserMode={eraserMode}
-            redactMode={activeRedactMode}
-            redactIntensity={activeRedactIntensity}
-            spotlightShape={spotlightShape}
-            spotlightDim={activeSpotlightDim}
-            eyedropperActive={eyedropperActive}
-            hasCopiedStyle={hasCopiedStyle}
-            canGroup={canGroup}
-            canUngroup={canUngroup}
-            onSelectColor={handleSelectColor}
-            onSelectFillColor={handleSelectFillColor}
-            onToggleEyedropper={() => setEyedropperActive((v) => !v)}
-            onSelectBrushKind={setBrushKind}
-            onChangeStrokeSize={handleChangeStrokeSize}
-            onCommitSlider={handleSliderCommit}
-            onChangeFontSize={handleChangeFontSize}
-            onSelectFontFamily={handleSelectFontFamily}
-            onSelectTextAlign={handleSelectTextAlign}
-            onSelectFillMode={handleSelectFillMode}
-            onSelectStrokeStyle={handleSelectStrokeStyle}
-            onSelectCornerStyle={handleSelectCornerStyle}
-            onSelectArrowType={handleSelectArrowType}
-            onSelectStartArrowhead={handleSelectStartHead}
-            onSelectEndArrowhead={handleSelectEndHead}
-            onChangeOpacity={handleChangeOpacity}
-            onToggleTextPill={handleToggleTextPill}
-            onSelectEraserMode={setEraserMode}
-            onSelectRedactMode={handleSelectRedactMode}
-            onChangeRedactIntensity={handleChangeRedactIntensity}
-            onSelectSpotlightShape={setSpotlightShape}
-            onChangeSpotlightDim={handleChangeSpotlightDim}
-            onReorder={reorderSelection}
-            onAlign={alignSelection}
-            onDistribute={distributeSelection}
-            onGroup={handleGroup}
-            onUngroup={handleUngroup}
-            onFlip={handleFlip}
-            onToggleLock={handleToggleLock}
-            onCopyStyle={handleCopyStyle}
-            onPasteStyle={handlePasteStyle}
-            onWrapText={handleWrapText}
-            onUnbindText={handleUnbindText}
-            onCropImage={() => {
-              if (canCropImage) {
-                canvasRef.current?.startCrop({ kind: "image", elementId: selectedElements[0].id });
-              }
-            }}
-            onDuplicate={duplicateSelection}
-            onDelete={deleteSelection}
-          />
-
-          <SketchBottomBar
-            document={doc}
-            metrics={metrics}
-            zoomPercent={Math.round(view.zoom * 100)}
-            hasSelection={selectedIds.length > 0}
-            canSubmit={canSubmit}
-            submitting={submitting}
-            allowReplace={Boolean(request.allowReplace)}
-            confirmMode={confirmMode}
-            canSaveVersion={Boolean(request.onSaveVersion)}
-            hasSourceUri={Boolean(request.sourceUri)}
-            showMinimap={showMinimap}
-            exportScale={exportScale}
-            exportIncludeBg={exportIncludeBg}
-            exportArea={exportArea}
-            onZoomIn={() => zoomBy(1.2)}
-            onZoomOut={() => zoomBy(1 / 1.2)}
-            onResetZoom={() => setView({ zoom: 1, panX: 0, panY: 0 })}
-            onZoomToFit={zoomToFit}
-            onZoomToSelection={zoomToSelection}
-            onToggleMinimap={() => setShowMinimap((v) => !v)}
-            onCenterPoint={(pt) => canvasRef.current?.centerOnPoint(pt)}
-            onChangeExportScale={setExportScale}
-            onToggleExportBg={() => setExportIncludeBg((v) => !v)}
-            onChangeExportArea={setExportArea}
-            onCopyPng={() => void handleCopyPng(false)}
-            onDownloadPng={() => void handleDownloadPng()}
-            onCopySvg={() => void handleCopySvg(false)}
-            onDownloadSvg={handleDownloadSvg}
-            onDownloadExcalidraw={handleDownloadExcalidraw}
-            onOpenShortcuts={() => setShortcutsOpen(true)}
-            onChangeConfirmMode={setConfirmMode}
-            onSaveVersion={request.onSaveVersion ? () => void handleSaveVersion() : undefined}
-            onConfirm={() => void handleConfirm()}
-          />
-
-          <FadePresence
-            show={shortcutsOpen}
-            duration={0.18}
-            exitDuration={0.14}
-            className="absolute inset-0 z-40"
-          >
-            <SketchShortcutsOverlay onClose={() => setShortcutsOpen(false)} />
-          </FadePresence>
-        </div>
+            {/* 顶部防误关确认条 */}
+            <FadePresence show={confirmDiscard}>
+              <div className="pointer-events-auto absolute top-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-popover/95 px-3 py-2 text-xs text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md">
+                <span>{t("sk.discard_prompt")}</span>
+                <Button size="xs" variant="secondary" onClick={() => setConfirmDiscard(false)}>
+                  {t("sk.keep_editing")}
+                </Button>
+                <Button size="xs" variant="destructive" onClick={handleRequestClose}>
+                  {t("sk.discard")}
+                </Button>
+              </div>
+            </FadePresence>
+          </div>
+        </TooltipProvider>
       </DialogContent>
     </Dialog>
   );
