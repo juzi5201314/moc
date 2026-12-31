@@ -86,7 +86,10 @@ async fn fusion_switch_to_single_preserves_progress_without_restarting_partner()
         moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
         _ => panic!("预期内联快照"),
     };
-    assert!(snap.fusion_pending, "切回单模型未接管前 fusion_pending 必须为 true");
+    assert!(
+        snap.fusion_pending,
+        "切回单模型未接管前 fusion_pending 必须为 true"
+    );
     assert_eq!(
         suspension::retry_parent(&h, &parent).await.message.text(),
         "CONTINUED"
@@ -95,7 +98,11 @@ async fn fusion_switch_to_single_preserves_progress_without_restarting_partner()
     let loaded = h.load(&parent).await;
     for entry in &loaded.entries {
         if let Some(tool) = &entry.tool {
-            assert_ne!(tool.status, moc_protocol::methods::ToolStatus::Error, "{entry:?}");
+            assert_ne!(
+                tool.status,
+                moc_protocol::methods::ToolStatus::Error,
+                "{entry:?}"
+            );
             assert!(!entry.message.text().contains("E_AGENT"), "{entry:?}");
         }
     }
@@ -114,7 +121,10 @@ async fn fusion_switch_to_single_preserves_progress_without_restarting_partner()
         moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
         _ => panic!("预期内联快照"),
     };
-    assert!(!after_snap.fusion_pending, "接管后 fusion_pending 必须为 false");
+    assert!(
+        !after_snap.fusion_pending,
+        "接管后 fusion_pending 必须为 false"
+    );
     h.close().await;
 }
 
@@ -263,7 +273,7 @@ async fn fusion_parallel_failure_stops_the_other_request_and_resumes_once() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1025,11 +1035,7 @@ async fn fusion_second_async_handoff_registers_fresh_id_and_waits() {
         }
         let messages = body["messages"].to_string();
         match lead.fetch_add(1, Ordering::SeqCst) {
-            0 => tool(
-                "h1",
-                "sidekick",
-                json!({"message":"FIRST", "block": true}),
-            ),
+            0 => tool("h1", "sidekick", json!({"message":"FIRST", "block": true})),
             1 => {
                 assert!(messages.contains("FIRST_DONE"), "{messages}");
                 text_response("TURN1")
@@ -1196,7 +1202,10 @@ async fn fusion_wait_agent_switch_to_single_retry_takes_over_cleanly() {
         moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
         _ => panic!("预期内联快照"),
     };
-    assert!(mid_snap.fusion_pending, "/ask 不得接管并清掉 fusion_pending");
+    assert!(
+        mid_snap.fusion_pending,
+        "/ask 不得接管并清掉 fusion_pending"
+    );
     // /retry 在单模型下不得死锁重放 wait_agent，应直接接管并停掉搭档。
     assert_eq!(
         suspension::retry_parent(&h, &parent).await.message.text(),
@@ -1205,7 +1214,11 @@ async fn fusion_wait_agent_switch_to_single_retry_takes_over_cleanly() {
     let loaded = h.load(&parent).await;
     for entry in &loaded.entries {
         if let Some(tool) = &entry.tool {
-            assert_ne!(tool.status, moc_protocol::methods::ToolStatus::Error, "{entry:?}");
+            assert_ne!(
+                tool.status,
+                moc_protocol::methods::ToolStatus::Error,
+                "{entry:?}"
+            );
         }
     }
     let agents = h
@@ -1247,7 +1260,10 @@ async fn fusion_rewind_past_turn_one_and_redo_preserves_sidekick_history() {
     .await;
     let h = fusion_harness(&upstream).await;
     let parent = h.session(moc_protocol::SessionEngine::Standard).await;
-    assert_eq!(h.prompt(&parent, "第一轮").await.message.text(), "TURN_ONE_DONE");
+    assert_eq!(
+        h.prompt(&parent, "第一轮").await.message.text(),
+        "TURN_ONE_DONE"
+    );
     let sk_id = h
         .client
         .call::<AgentList>(AgentListParams {
@@ -1294,7 +1310,10 @@ async fn fusion_rewind_past_turn_one_and_redo_preserves_sidekick_history() {
     let sk_after = h.load(&sk_id).await;
     assert_eq!(sk_after.entries.len(), sk_len_before);
     let raw = serde_json::to_string(&sk_after.entries).unwrap();
-    assert!(raw.contains("HANDOFF_ONE") && raw.contains("REPORT_ONE"), "{raw}");
+    assert!(
+        raw.contains("HANDOFF_ONE") && raw.contains("REPORT_ONE"),
+        "{raw}"
+    );
     h.close().await;
 }
 

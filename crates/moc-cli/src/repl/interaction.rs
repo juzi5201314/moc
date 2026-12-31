@@ -148,7 +148,10 @@ pub(super) async fn send_prompt_with_plan(
     enter_plan: bool,
     max_turns: Option<u32>,
 ) -> anyhow::Result<moc_protocol::methods::PromptResult> {
-    send_prompt_with_options(client, session_id, prompt, mode, enter_plan, false, max_turns).await
+    send_prompt_with_options(
+        client, session_id, prompt, mode, enter_plan, false, max_turns,
+    )
+    .await
 }
 
 pub(super) async fn send_prompt_with_goal(

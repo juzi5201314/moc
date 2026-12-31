@@ -24,7 +24,11 @@ pub(super) async fn run(
     if params.command.command.trim().is_empty() {
         return Err(invalid_params(t!("core.err.bash_empty").into_owned()));
     }
-    let record = inner.sessions.get(&params.session_id).await.map_err(to_rpc)?;
+    let record = inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
     let lock = record.try_prompt_lock().map_err(to_rpc)?;
     run_with_lock(inner, op, guard, params, record, lock).await
 }
@@ -253,8 +257,16 @@ pub(super) async fn run_with_lock(
                 finished_at_ms: now_ms(),
             },
         });
-        let handed_off = super::queue::finish_shell(&inner, &record, &op, &mut guard, lock,
-            status == ToolStatus::Completed && !is_error, effective_caps.clone()).await?;
+        let handed_off = super::queue::finish_shell(
+            &inner,
+            &record,
+            &op,
+            &mut guard,
+            lock,
+            status == ToolStatus::Completed && !is_error,
+            effective_caps.clone(),
+        )
+        .await?;
         (result, status, duration_ms, effective_caps, handed_off)
     };
     drop(guard);

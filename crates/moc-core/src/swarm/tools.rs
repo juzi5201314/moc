@@ -601,8 +601,8 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             "title" => {
                 tx.state.view.summary.title = string("title")?.chars().take(128).collect();
                 if let Some(line) = args["summary"].as_str().map(str::trim) {
-                    tx.state.view.goal_summary = (!line.is_empty())
-                        .then(|| line.chars().take(160).collect());
+                    tx.state.view.goal_summary =
+                        (!line.is_empty()).then(|| line.chars().take(160).collect());
                 }
                 if let Some(map) = args["group_summaries"].as_object() {
                     for (group, val) in map {

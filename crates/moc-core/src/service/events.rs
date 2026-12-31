@@ -305,9 +305,14 @@ impl SessionEventHub {
     }
 
     pub(crate) fn is_compacting(&self, operation_id: &str) -> bool {
-        self.state.lock().active_operation.as_ref().is_some_and(|op| {
-            op.operation_id == operation_id && (op.compacting || op.kind == OperationKind::Compact)
-        })
+        self.state
+            .lock()
+            .active_operation
+            .as_ref()
+            .is_some_and(|op| {
+                op.operation_id == operation_id
+                    && (op.compacting || op.kind == OperationKind::Compact)
+            })
     }
 
     pub(crate) fn live_review(&self) -> Option<Box<moc_protocol::PlanReviewSummary>> {
@@ -869,9 +874,7 @@ impl SessionEventHub {
             guard
                 .subscribers
                 .values()
-                .filter(|entry| {
-                    entry.connection_id == connection_id && entry.last_enqueued_seq > 0
-                })
+                .filter(|entry| entry.connection_id == connection_id && entry.last_enqueued_seq > 0)
                 .map(|entry| (Arc::clone(&entry.queue), entry.last_enqueued_seq))
                 .collect()
         };
@@ -2078,7 +2081,9 @@ mod tests {
                 .is_empty()
         );
         emit(text("r:text:2", "静默重连前的片段"));
-        emit(SessionUpdate::GenerationDiscarded { prompt_id: "p".into() });
+        emit(SessionUpdate::GenerationDiscarded {
+            prompt_id: "p".into(),
+        });
         let state = hub.state.lock();
         let op = state.active_operation.as_ref().unwrap();
         assert!(op.retry_notice.is_none());
@@ -2579,7 +2584,13 @@ mod tests {
             })
         );
         // 外部进程持写锁时保留原始运行态，不误报为中断。
-        assert_eq!(cold_swarm_status(Some(running), true).unwrap().pulse.working, 2);
+        assert_eq!(
+            cold_swarm_status(Some(running), true)
+                .unwrap()
+                .pulse
+                .working,
+            2
+        );
 
         // Running 态且仍有活跃非辅助工蜂时，即便全员空闲重启后也须标记 paused=true。
         let idle_running = SessionSwarmStatus {
@@ -2607,7 +2618,11 @@ mod tests {
                 workers: Some(0),
             },
         };
-        assert!(!cold_swarm_status(Some(empty_workers_with_monitor), false).unwrap().paused);
+        assert!(
+            !cold_swarm_status(Some(empty_workers_with_monitor), false)
+                .unwrap()
+                .paused
+        );
         let legacy_coordinator_only = SessionSwarmStatus {
             phase: SwarmPhase::Running,
             paused: false,
@@ -2619,7 +2634,11 @@ mod tests {
                 workers: None,
             },
         };
-        assert!(!cold_swarm_status(Some(legacy_coordinator_only), false).unwrap().paused);
+        assert!(
+            !cold_swarm_status(Some(legacy_coordinator_only), false)
+                .unwrap()
+                .paused
+        );
 
         // Complete 且仍有中断成员时保留告警，静默 Complete 返回 None；在途协调者折算为中断暂停。
         let complete_interrupted = SessionSwarmStatus {
@@ -2687,7 +2706,12 @@ mod tests {
 
         // 未预热的 hub 收到与侧栏状态无关的配置变更时，不得广播空壳摘要冲掉前端已读消隐。
         hub.publish(None, SessionUpdate::FastModeChanged { enabled: true });
-        hub.publish(None, SessionUpdate::ModelChanged { model: "p/m2".into() });
+        hub.publish(
+            None,
+            SessionUpdate::ModelChanged {
+                model: "p/m2".into(),
+            },
+        );
         assert!(emitted.lock().is_empty());
 
         // sync_metadata 可带入精确终态时间戳与冷蜂群兜底，在 sync_swarm 到达前不会丢失 swarm。
@@ -2869,7 +2893,14 @@ mod tests {
         hub.relay_tool("ses_sk", &retry);
         {
             let state = hub.state.lock();
-            assert!(state.active_operation.as_ref().unwrap().guard_notice.is_none());
+            assert!(
+                state
+                    .active_operation
+                    .as_ref()
+                    .unwrap()
+                    .guard_notice
+                    .is_none()
+            );
             assert_eq!(
                 state.relayed_guard_notice.as_ref().unwrap().message,
                 "retrying partner"

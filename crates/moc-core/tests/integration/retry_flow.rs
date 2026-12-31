@@ -178,7 +178,7 @@ async fn retry_drops_the_interrupted_turn_before_asking_again() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -288,7 +288,7 @@ async fn retry_replays_tools_that_never_ran_without_asking_the_model() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -464,7 +464,7 @@ async fn retry_keeps_completed_history_but_not_superseded_unanswered_prompts() {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -557,7 +557,7 @@ async fn cancelled_prompt_without_output_stays_in_context_for_followup_prompt() 
                     }],
                     mode: None,
                     enter_plan: false,
-            enter_goal: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -906,7 +906,7 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
                 ],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -947,28 +947,30 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     let counter = Arc::clone(&calls);
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(move |_: &Request| match counter.fetch_add(1, Ordering::SeqCst) {
-            0 => ResponseTemplate::new(429)
-                .insert_header("retry-after", "383794")
-                .set_body_json(json!({
-                    "error": {
-                        "type": "usage_limit_reached",
-                        "message": "The usage limit has been reached"
-                    }
-                })),
-            1 => ResponseTemplate::new(200)
-                .set_body_raw(text_stream("新会话立即成功"), "text/event-stream"),
-            2 => ResponseTemplate::new(429)
-                .insert_header("retry-after", "383794")
-                .set_body_json(json!({
-                    "error": {
-                        "type": "rate_limit_exceeded",
-                        "message": "Rate limit exceeded"
-                    }
-                })),
-            _ => ResponseTemplate::new(200)
-                .set_body_raw(text_stream("手动重试立即恢复"), "text/event-stream"),
-        })
+        .respond_with(
+            move |_: &Request| match counter.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(429)
+                    .insert_header("retry-after", "383794")
+                    .set_body_json(json!({
+                        "error": {
+                            "type": "usage_limit_reached",
+                            "message": "The usage limit has been reached"
+                        }
+                    })),
+                1 => ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("新会话立即成功"), "text/event-stream"),
+                2 => ResponseTemplate::new(429)
+                    .insert_header("retry-after", "383794")
+                    .set_body_json(json!({
+                        "error": {
+                            "type": "rate_limit_exceeded",
+                            "message": "Rate limit exceeded"
+                        }
+                    })),
+                _ => ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("手动重试立即恢复"), "text/event-stream"),
+            },
+        )
         .mount(&upstream)
         .await;
 

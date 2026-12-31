@@ -464,8 +464,9 @@ impl State {
                         || (!writes.is_empty()
                             && !m.writes.is_empty()
                             && writes.iter().any(|path| {
-                                let prefix =
-                                    Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
+                                let prefix = Path::new(
+                                    path.split(['*', '?', '[']).next().unwrap_or_default(),
+                                );
                                 m.writes.iter().any(|p| {
                                     let p = Path::new(
                                         p.split(['*', '?', '[']).next().unwrap_or_default(),

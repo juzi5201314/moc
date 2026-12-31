@@ -424,7 +424,10 @@ async fn enter_goal_prompt_anchor_supports_fork_and_rewind() {
         Some("/goal 实现功能".into())
     );
     let forked_loaded = h.load(&forked.session.id).await;
-    assert!(forked_loaded.goal.is_none(), "分叉到 /goal 消息前应排除目标");
+    assert!(
+        forked_loaded.goal.is_none(),
+        "分叉到 /goal 消息前应排除目标"
+    );
 
     // 以用户消息为锚点回退：连同 GoalChange 一并撤回。
     let rewound = h

@@ -999,7 +999,8 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                         truncate(
                             t!(
                                 "tui.worktree.warn_disk_fmt",
-                                size = crate::modal::format_worktree_bytes(warnings.total_disk_bytes)
+                                size =
+                                    crate::modal::format_worktree_bytes(warnings.total_disk_bytes)
                             )
                             .into_owned(),
                             width,
@@ -1203,8 +1204,12 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                     if entry.merged {
                         tags.push("merged".to_owned());
                     }
-                    if entry.kept {tags.push(t!("tui.worktree.kept").into_owned());}
-                    if let Some(err)=&entry.cleanup_error {tags.push(err.clone());} else if dirty>0 {
+                    if entry.kept {
+                        tags.push(t!("tui.worktree.kept").into_owned());
+                    }
+                    if let Some(err) = &entry.cleanup_error {
+                        tags.push(err.clone());
+                    } else if dirty > 0 {
                         tags.push(format!("{dirty} changed"));
                     } else {
                         tags.push("clean".to_owned());

@@ -808,7 +808,9 @@ pub enum Modal {
     Monitor,
     Personal,
     /// 受管 Git Worktree 管理面板（`/worktree`）。
-    Worktrees { state: Box<WorktreesModalState> },
+    Worktrees {
+        state: Box<WorktreesModalState>,
+    },
 }
 /// 回复通道的错误类型别名（协议层 RpcError 的重导出位置）。
 type RpcErrorOf = moc_protocol::RpcError;

@@ -686,11 +686,17 @@ fn regex_preview_lines(
     let EditTarget::Field(path) = target else {
         return Vec::new();
     };
-    let (domain, always_regex) = match path.iter().map(String::as_str).collect::<Vec<_>>().as_slice()
+    let (domain, always_regex) = match path
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
     {
         ["sandbox", "allowed_dirs"] => (moc_shared::regex_preview::RuleDomain::Dir, false),
         ["sandbox", "allowed_commands"] => (moc_shared::regex_preview::RuleDomain::Command, false),
-        ["tools", "bash", "deny_patterns"] => (moc_shared::regex_preview::RuleDomain::Command, true),
+        ["tools", "bash", "deny_patterns"] => {
+            (moc_shared::regex_preview::RuleDomain::Command, true)
+        }
         _ => return Vec::new(),
     };
     let Editor::List(list) = editor else {

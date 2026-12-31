@@ -108,7 +108,11 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
                     &record.finish_reason,
                     Some(moc_protocol::FinishReason::Other(kind)) if kind == "error"
                 ) {
-                    if let Some(error) = record.error.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    if let Some(error) = record
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                     {
                         blocks.push(Entry::new(Block::Note {
                             text: moc_i18n::t!(
@@ -724,7 +728,9 @@ mod tests {
     #[test]
     fn swarm_wake_entries_restore_as_swarm_wake_blocks() {
         let mut wake = entry(
-            Message::custom("Board update through #103. Read relevant posts with read_board before responding."),
+            Message::custom(
+                "Board update through #103. Read relevant posts with read_board before responding.",
+            ),
             None,
         );
         wake.id = "e_wake".into();

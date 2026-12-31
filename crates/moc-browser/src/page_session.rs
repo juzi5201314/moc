@@ -335,7 +335,9 @@ impl<'a> AgentBusyGuard<'a> {
         let was_busy = session.agent_busy.fetch_add(1, Ordering::AcqRel);
         session.note_screencast_activity();
         if was_busy == 0 {
-            session.step_started_at_ms.store(now_ms(), Ordering::Release);
+            session
+                .step_started_at_ms
+                .store(now_ms(), Ordering::Release);
             if *session.cursor_state.read() == CursorState::Idle {
                 *session.cursor_state.write() = CursorState::Thinking;
             }
@@ -899,10 +901,7 @@ impl BrowserSession {
                     .map(str::to_owned)
                     .or_else(|| {
                         // 对于子请求或同标签跳转，用当前标签 URL 作为来源上下文
-                        let is_doc = ev
-                            .params
-                            .get("resourceType")
-                            .and_then(Value::as_str)
+                        let is_doc = ev.params.get("resourceType").and_then(Value::as_str)
                             == Some("Document");
                         let redirected = ev.params.get("redirectedRequestId").is_some();
                         if !is_doc || redirected {
@@ -1217,7 +1216,8 @@ impl BrowserSession {
                             let mut changed = false;
                             {
                                 let mut tabs = self.tabs.lock();
-                                if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
+                                if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid)
+                                {
                                     if let Some(t) = title
                                         && tab.title != t
                                     {
@@ -1590,7 +1590,10 @@ impl BrowserSession {
                     .get("hasBrowserHandler")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let dialog_id = format!("dlg_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+                let dialog_id = format!(
+                    "dlg_{}",
+                    self.next_dialog_seq.fetch_add(1, Ordering::Relaxed)
+                );
 
                 // 1) 当有 WebUI 观察者且处于人工可交互态（人工接管、等待人工或 AI 空闲）时，
                 //    交由 WebUI 内置模态对话框响应，避免 Headless 模式下弹窗永久冻结渲染进程。
@@ -1616,7 +1619,9 @@ impl BrowserSession {
                     tokio::spawn(async move {
                         tokio::time::sleep(DIALOG_FAILSAFE_TIMEOUT).await;
                         if let Some(session) = weak.upgrade() {
-                            let _ = session.respond_dialog(Some(&id_for_timeout), false, None).await;
+                            let _ = session
+                                .respond_dialog(Some(&id_for_timeout), false, None)
+                                .await;
                         }
                     });
                 } else {
@@ -1641,7 +1646,10 @@ impl BrowserSession {
                     );
                     let entry = ConsoleEntry {
                         level: "warning".into(),
-                        text: format!("[auto-handled {dtype} dialog] {}", truncate_chars(&msg, 240)),
+                        text: format!(
+                            "[auto-handled {dtype} dialog] {}",
+                            truncate_chars(&msg, 240)
+                        ),
                         at_ms: now_ms(),
                     };
                     {
@@ -1685,7 +1693,10 @@ impl BrowserSession {
                     .find(|t| t.cdp_session_id == sid)
                     .map(|t| t.target_id.clone())
                     .unwrap_or_default();
-                let chooser_id = format!("fc_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+                let chooser_id = format!(
+                    "fc_{}",
+                    self.next_dialog_seq.fetch_add(1, Ordering::Relaxed)
+                );
                 let info = PendingFileChooser {
                     chooser_id: chooser_id.clone(),
                     multiple: mode == "selectMultiple",
@@ -1901,12 +1912,12 @@ impl BrowserSession {
         } else {
             self.record_recent_event(
                 "popup",
-                format!("opened popup tab {target_id} ({})", truncate_chars(&popup_url, 120)),
+                format!(
+                    "opened popup tab {target_id} ({})",
+                    truncate_chars(&popup_url, 120)
+                ),
             );
-            self.push_script_event(
-                "popup",
-                json!({ "targetId": target_id, "url": popup_url }),
-            );
+            self.push_script_event("popup", json!({ "targetId": target_id, "url": popup_url }));
         }
     }
 
@@ -3750,7 +3761,14 @@ impl BrowserSession {
         deadline: tokio::time::Instant,
         screenshots: &'a mut Vec<CapturedScreenshot>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, BrowserError>> {
-        Box::pin(self.dispatch_script_op_inner(op, params, upload_guard, cancel, deadline, screenshots))
+        Box::pin(self.dispatch_script_op_inner(
+            op,
+            params,
+            upload_guard,
+            cancel,
+            deadline,
+            screenshots,
+        ))
     }
 
     async fn dispatch_script_op_inner(
@@ -3773,9 +3791,7 @@ impl BrowserSession {
         let target_id_opt = params.get("targetId").and_then(Value::as_str);
 
         // 只读查询不抢控制权锁，也不触发光标移动
-        if let Some(res) =
-            Box::pin(self.dispatch_readonly_op(op, &params, target_id_opt)).await
-        {
+        if let Some(res) = Box::pin(self.dispatch_readonly_op(op, &params, target_id_opt)).await {
             return res;
         }
 
@@ -3795,10 +3811,24 @@ impl BrowserSession {
                 Box::pin(self.dispatch_nav_wait_op(op, &params, target_id_opt, cancel, deadline))
                     .await
             }
-            "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "pressSequentially"
-            | "selectOption" | "check" | "scrollIntoView" | "setInputFiles"
-            | "handleScriptFileChooser" | "focus" | "blur" | "selectText" | "dragTo"
-            | "dragAndDrop" | "dispatchEvent" => {
+            "click"
+            | "dblclick"
+            | "hover"
+            | "fill"
+            | "type"
+            | "press"
+            | "pressSequentially"
+            | "selectOption"
+            | "check"
+            | "scrollIntoView"
+            | "setInputFiles"
+            | "handleScriptFileChooser"
+            | "focus"
+            | "blur"
+            | "selectText"
+            | "dragTo"
+            | "dragAndDrop"
+            | "dispatchEvent" => {
                 Box::pin(self.dispatch_dom_input_op(
                     op,
                     &params,
@@ -3834,16 +3864,22 @@ impl BrowserSession {
         target_id_opt: Option<&str>,
     ) -> Option<Result<Value, BrowserError>> {
         match op {
-            "url" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
-                Ok(Value::String(url))
-            }.await),
-            "title" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let (_, title) = self.refresh_tab_meta(&tab.target_id).await;
-                Ok(Value::String(title))
-            }.await),
+            "url" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
+                    Ok(Value::String(url))
+                }
+                .await,
+            ),
+            "title" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let (_, title) = self.refresh_tab_meta(&tab.target_id).await;
+                    Ok(Value::String(title))
+                }
+                .await,
+            ),
             "viewportSize" => {
                 let (w, h) = *self.viewport.lock();
                 Some(Ok(json!({"width": w, "height": h})))
@@ -3854,7 +3890,7 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
                 Some(Ok(
-                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([])),
+                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([]))
                 ))
             }
             "networkErrors" => {
@@ -3863,7 +3899,7 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
                 Some(Ok(
-                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([])),
+                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([]))
                 ))
             }
             "listPages" => {
@@ -3875,93 +3911,111 @@ impl BrowserSession {
                     .collect();
                 Some(Ok(json!(ids)))
             }
-            "snapshot" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let opts = params.get("options").cloned().unwrap_or(json!({}));
-                self.snapshot_tab(&tab.target_id, opts).await
-            }.await),
-            "count" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
-                    .await?;
-                Ok(res.get("count").cloned().unwrap_or(json!(0)))
-            }.await),
+            "snapshot" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let opts = params.get("options").cloned().unwrap_or(json!({}));
+                    self.snapshot_tab(&tab.target_id, opts).await
+                }
+                .await,
+            ),
+            "count" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
+                        .await?;
+                    Ok(res.get("count").cloned().unwrap_or(json!(0)))
+                }
+                .await,
+            ),
             "pollEvents" => Some(Ok(self.script_event_queues.lock().drain_all())),
             "isVisible" | "isHidden" | "isEnabled" | "isDisabled" | "isChecked" | "isEditable"
-            | "boundingBox" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
-                    .await?;
-                let first = res.pointer("/matches/0");
-                let visible = first
-                    .and_then(|m| m.get("visible"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let disabled = first
-                    .and_then(|m| m.get("disabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                Ok(match op {
-                    "isVisible" => json!(visible),
-                    "isHidden" => json!(!visible),
-                    "isEnabled" => json!(!disabled),
-                    "isDisabled" => json!(disabled),
-                    "isChecked" => json!(
-                        first
-                            .and_then(|m| m.get("checked"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    ),
-                    "isEditable" => json!(
-                        first
-                            .and_then(|m| m.get("editable"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    ),
-                    "boundingBox" => first
-                        .and_then(|m| m.get("rect"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
-                })
-            }.await),
-            "textContent" | "innerText" | "inputValue" | "innerHTML" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
-                    .await?;
-                check_page_result(res, "value")
-            }.await),
-            "allTextContents" | "allInnerTexts" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let mode = if op == "allInnerTexts" {
-                    "innerText"
-                } else {
-                    "textContent"
-                };
-                let res = self
-                    .call_page_agent(&tab.target_id, "readAllText", json!([chain, mode]), false)
-                    .await?;
-                check_page_result(res, "values")
-            }.await),
-            "getAttribute" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let attr = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let res = self
-                    .call_page_agent(&tab.target_id, "readAttr", json!([chain, attr]), false)
-                    .await?;
-                check_page_result(res, "value")
-            }.await),
+            | "boundingBox" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
+                        .await?;
+                    let first = res.pointer("/matches/0");
+                    let visible = first
+                        .and_then(|m| m.get("visible"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let disabled = first
+                        .and_then(|m| m.get("disabled"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    Ok(match op {
+                        "isVisible" => json!(visible),
+                        "isHidden" => json!(!visible),
+                        "isEnabled" => json!(!disabled),
+                        "isDisabled" => json!(disabled),
+                        "isChecked" => json!(
+                            first
+                                .and_then(|m| m.get("checked"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        ),
+                        "isEditable" => json!(
+                            first
+                                .and_then(|m| m.get("editable"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        ),
+                        "boundingBox" => first
+                            .and_then(|m| m.get("rect"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        _ => Value::Null,
+                    })
+                }
+                .await,
+            ),
+            "textContent" | "innerText" | "inputValue" | "innerHTML" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
+                        .await?;
+                    check_page_result(res, "value")
+                }
+                .await,
+            ),
+            "allTextContents" | "allInnerTexts" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let mode = if op == "allInnerTexts" {
+                        "innerText"
+                    } else {
+                        "textContent"
+                    };
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readAllText", json!([chain, mode]), false)
+                        .await?;
+                    check_page_result(res, "values")
+                }
+                .await,
+            ),
+            "getAttribute" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let attr = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readAttr", json!([chain, attr]), false)
+                        .await?;
+                    check_page_result(res, "value")
+                }
+                .await,
+            ),
             _ => None,
         }
     }
@@ -4690,7 +4744,9 @@ impl BrowserSession {
                             .collect()
                     })
                     .unwrap_or_default();
-                let count = self.respond_file_chooser(id, &raw_files, upload_guard).await?;
+                let count = self
+                    .respond_file_chooser(id, &raw_files, upload_guard)
+                    .await?;
                 Ok(json!({"uploaded": count}))
             }
             "pressSequentially" => {

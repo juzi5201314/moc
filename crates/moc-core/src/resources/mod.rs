@@ -354,7 +354,9 @@ impl ArtifactStore {
     }
 
     /// 面向用户的会话交付物目录（不含 outputs / jobs / browser 等内部运行副产物）。
-    pub(super) fn user_files(paths: &SessionPaths) -> impl Iterator<Item = (&'static str, fs::DirEntry)> {
+    pub(super) fn user_files(
+        paths: &SessionPaths,
+    ) -> impl Iterator<Item = (&'static str, fs::DirEntry)> {
         [
             ("artifacts", paths.artifacts()),
             ("widgets", paths.widgets()),

@@ -31,8 +31,11 @@ pub(super) fn retained_start_with_costs(history: &[Message], costs: &[u64], budg
         for id in message.content.tool_result_ids() {
             pending.remove(id);
         }
-        groups.last_mut().expect("每条消息都有所属组").1 =
-            groups.last().expect("每条消息都有所属组").1.saturating_add(cost);
+        groups.last_mut().expect("每条消息都有所属组").1 = groups
+            .last()
+            .expect("每条消息都有所属组")
+            .1
+            .saturating_add(cost);
     }
     // 纯摘要仍不能吞掉尚待执行的工具调用，否则之后的结果会失去请求所有者。
     if budget == 0 && pending.is_empty() {
@@ -91,9 +94,9 @@ fn collect_writes(state: &SessionState, local: bool) -> Arc<[(usize, Message)]> 
             continue;
         }
         message.content.with_parts(|parts| {
-            after_read = parts.iter().any(|p| {
-                matches!(p, ContentPart::ToolCall(c) if c.name == "read")
-            });
+            after_read = parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::ToolCall(c) if c.name == "read"));
             if local && let Some(entry) = existing.next_if(|(i, _)| *i == index) {
                 projected.push(entry.clone());
                 return;
@@ -120,10 +123,18 @@ fn collect_writes(state: &SessionState, local: bool) -> Arc<[(usize, Message)]> 
                     "write" => input::omit_body(call, archive::INDEX_URI, &entry.id)?,
                     _ => return None,
                 };
-                Some(ContentPart::ToolCall(ToolCall::new(&call.id, &call.name, args)))
+                Some(ContentPart::ToolCall(ToolCall::new(
+                    &call.id, &call.name, args,
+                )))
             });
             if let Some(content) = content {
-                projected.push((index, Message { role: Role::Assistant, content }));
+                projected.push((
+                    index,
+                    Message {
+                        role: Role::Assistant,
+                        content,
+                    },
+                ));
             }
         });
     }

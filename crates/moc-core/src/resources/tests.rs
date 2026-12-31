@@ -952,7 +952,10 @@ fn inspect_accepts_concrete_references_only() {
         ("local", "plain.md")
     );
     let history = ResourceRouter::inspect(&context, "history://transcript").unwrap();
-    assert_eq!((history.kind, history.label.as_str()), ("history", "Transcript index"));
+    assert_eq!(
+        (history.kind, history.label.as_str()),
+        ("history", "Transcript index")
+    );
     for invalid in [
         "@missing.rs",
         "@@src",

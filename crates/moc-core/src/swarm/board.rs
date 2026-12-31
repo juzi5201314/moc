@@ -95,7 +95,19 @@ pub(super) fn truncate_clean(text: &str, max_chars: usize) -> String {
                 Some(byte_idx)
             } else if matches!(
                 ch,
-                '。' | '；' | '，' | '、' | '！' | '？' | '）' | '】' | '》' | '.' | ';' | ',' | ')' | ']'
+                '。' | '；'
+                    | '，'
+                    | '、'
+                    | '！'
+                    | '？'
+                    | '）'
+                    | '】'
+                    | '》'
+                    | '.'
+                    | ';'
+                    | ','
+                    | ')'
+                    | ']'
             ) {
                 Some(byte_idx + ch.len_utf8())
             } else {
@@ -172,7 +184,9 @@ pub(super) fn format_member_post(text: &str) -> String {
     let clipped = strip_brief_meta(text);
     let mut body = strip_leading_mentions(clipped);
     if let Some(tag) = EVIDENCE_TAGS.into_iter().find(|tag| body.starts_with(tag)) {
-        body = strip_leading_mentions(body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']));
+        body = strip_leading_mentions(
+            body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']),
+        );
     }
     let source = if body.is_empty() { clipped } else { body };
     let compact = compact_plain_text(source);
@@ -227,7 +241,10 @@ pub(super) fn wake_summaries(
                 } else {
                     format!("#{} from @{}: {text}", msg.seq, msg.author)
                 };
-                out.insert(name.to_owned(), truncate_clean(&line, MEMBER_POST_MAX_CHARS));
+                out.insert(
+                    name.to_owned(),
+                    truncate_clean(&line, MEMBER_POST_MAX_CHARS),
+                );
                 pending.swap_remove(idx);
             } else {
                 idx += 1;
@@ -635,11 +652,9 @@ impl Tx {
                 if view.decisions.len() > 64 {
                     view.decisions.remove(0);
                 }
-                if let Some(sender) = view
-                    .members
-                    .iter_mut()
-                    .find(|m| m.name == actor && active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
-                {
+                if let Some(sender) = view.members.iter_mut().find(|m| {
+                    m.name == actor && active(m) && m.kind.is_some_and(|k| !k.auxiliary())
+                }) {
                     if tag == "[done]" {
                         sender.done = true;
                     } else if matches!(tag, "[blocked]" | "[risk]") {
@@ -655,7 +670,9 @@ impl Tx {
                         .iter()
                         .any(|m| m.status == SwarmStatus::Killed && matches(&m.name, t))
                 });
-            if actor == COORDINATOR && text.trim_start().starts_with("[done]") && only_killed_mentions
+            if actor == COORDINATOR
+                && text.trim_start().starts_with("[done]")
+                && only_killed_mentions
             {
                 view.summary.phase = SwarmPhase::Complete;
                 self.state.mail.clear();

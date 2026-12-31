@@ -82,7 +82,12 @@ pub(crate) async fn prune_session(
             let visible_start = state.visible_log_start().ok_or_else(no_change)?;
             let anchor_rel_end = state.anchor_log_end().saturating_sub(visible_start);
             let mut entries = state.log_entries();
-            let outcome = prune(&mut entries[visible_start..], &compaction, counter, anchor_rel_end);
+            let outcome = prune(
+                &mut entries[visible_start..],
+                &compaction,
+                counter,
+                anchor_rel_end,
+            );
             if !outcome.changed {
                 return Err(no_change());
             }
@@ -598,10 +603,7 @@ mod tests {
                 Message::tool_result("mid_small", "keep-mid-small", false),
                 "e3",
             ),
-            entry(
-                Message::tool_result("recent", "r".repeat(600), false),
-                "e4",
-            ),
+            entry(Message::tool_result("recent", "r".repeat(600), false), "e4"),
         ];
         assert!(prune(&mut entries, &config, TokenCounter::default(), 0).changed);
         let output = |idx: usize| -> &str {
@@ -610,8 +612,16 @@ mod tests {
             };
             message.tool_results().next().unwrap().content.as_str()
         };
-        assert_eq!(output(1), "[tool output pruned]", "越过硬清理预算的旧小输出应清空");
-        assert_eq!(output(2), "[tool output pruned]", "保护窗口外超长输出应裁剪");
+        assert_eq!(
+            output(1),
+            "[tool output pruned]",
+            "越过硬清理预算的旧小输出应清空"
+        );
+        assert_eq!(
+            output(2),
+            "[tool output pruned]",
+            "保护窗口外超长输出应裁剪"
+        );
         assert_eq!(output(3), "keep-mid-small", "软裁剪区内的短输出保留");
         assert_eq!(output(4), "r".repeat(600), "保护窗口内的最新输出原样保留");
     }

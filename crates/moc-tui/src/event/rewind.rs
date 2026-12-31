@@ -161,9 +161,7 @@ pub(super) fn apply_forked(
     let (loaded, restored_user) = match result {
         Ok(pair) => pair,
         Err(error) => {
-            if from_rewind_modal
-                && let Some(Modal::Rewind { state }) = app.modal.as_mut()
-            {
+            if from_rewind_modal && let Some(Modal::Rewind { state }) = app.modal.as_mut() {
                 state.loading = false;
                 state.error =
                     Some(t!("tui.rewind.fork_failed_fmt", err = error.to_string()).into_owned());

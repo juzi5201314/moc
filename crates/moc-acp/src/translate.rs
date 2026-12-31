@@ -732,14 +732,17 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
     } else if let Some(meta) = &entry.goal_round {
         Some(format!("[goal round {}] ", meta.round))
     } else {
-        entry.swarm_wake.as_ref().map(|meta| match (meta.kind, meta.head) {
-            (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
-                format!("[swarm board #{head}] ")
-            }
-            (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board] ".into(),
-            (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief] ".into(),
-            (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task] ".into(),
-        })
+        entry
+            .swarm_wake
+            .as_ref()
+            .map(|meta| match (meta.kind, meta.head) {
+                (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
+                    format!("[swarm board #{head}] ")
+                }
+                (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board] ".into(),
+                (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief] ".into(),
+                (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task] ".into(),
+            })
     };
     for part in &message.content {
         match part {
@@ -763,20 +766,20 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
                         .raw_output(raw_output(result)),
                 )));
             }
-            ContentPart::Text(text) => match message.role {
-                Role::User => updates.push(user_chunk(format!(
-                    "{}{}",
-                    prefix.as_deref().unwrap_or(""),
-                    text
-                ))),
-                Role::Custom if entry.swarm_wake.is_some() => updates.push(user_chunk(format!(
-                    "{}{}",
-                    prefix.as_deref().unwrap_or(""),
-                    text
-                ))),
-                Role::Assistant => updates.push(agent_chunk(text.clone())),
-                _ => {}
-            },
+            ContentPart::Text(text) => {
+                match message.role {
+                    Role::User => updates.push(user_chunk(format!(
+                        "{}{}",
+                        prefix.as_deref().unwrap_or(""),
+                        text
+                    ))),
+                    Role::Custom if entry.swarm_wake.is_some() => updates.push(user_chunk(
+                        format!("{}{}", prefix.as_deref().unwrap_or(""), text),
+                    )),
+                    Role::Assistant => updates.push(agent_chunk(text.clone())),
+                    _ => {}
+                }
+            }
             ContentPart::Image { source, .. } if message.role == Role::User => {
                 updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
                     image_content(source),

@@ -303,8 +303,7 @@ pub(crate) fn last_user_message(state: &SessionState) -> Option<Message> {
 
 /// 本次压缩提交后会被重注入的最后一条真实用户消息。
 pub(crate) fn pending_last_query(state: &SessionState) -> Option<Message> {
-    super::replay::latest_user_request(state, state.transcript.len())
-        .map(|(_, message)| message)
+    super::replay::latest_user_request(state, state.transcript.len()).map(|(_, message)| message)
 }
 
 #[cfg(test)]

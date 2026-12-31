@@ -89,7 +89,9 @@ impl<'a> SummaryView<'a> {
                 .sample(cancel, &self.messages, &prompt, Some(limit), phase)
                 .await
             {
-                Err(CoreError::Llm(error)) if error.is_image_limit() && self.strip_media(state, sampler.model) => {
+                Err(CoreError::Llm(error))
+                    if error.is_image_limit() && self.strip_media(state, sampler.model) =>
+                {
                     phase = CallPhase::CapacityRetry;
                 }
                 Err(CoreError::Llm(error)) if error.is_capacity_error() => {
@@ -104,8 +106,7 @@ impl<'a> SummaryView<'a> {
                         tracing::info!(session = %state.session.id, output, "摘要超窗，先缩小输出上限并保留当前输入");
                         continue;
                     }
-                    if !self.reduce(state, sampler.model)
-                        && !self.strip_media(state, sampler.model)
+                    if !self.reduce(state, sampler.model) && !self.strip_media(state, sampler.model)
                     {
                         return Err(error.into());
                     }
@@ -347,9 +348,9 @@ fn text_view(messages: &[Message], model: &ResolvedModel) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CoreConfig, ResolvedConfig};
     use crate::session::entries::{Entry, SessionOrigin};
     use crate::session::state::SessionState;
+    use crate::{CoreConfig, ResolvedConfig};
     use moc_protocol::{SessionEngine, SessionPermission};
 
     #[test]

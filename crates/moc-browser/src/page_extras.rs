@@ -882,8 +882,7 @@ impl BrowserSession {
             let mut slot = self.pending_file_chooser.lock();
             match slot.as_ref() {
                 Some(c)
-                    if chooser_id.is_none()
-                        || chooser_id == Some(c.info.chooser_id.as_str()) =>
+                    if chooser_id.is_none() || chooser_id == Some(c.info.chooser_id.as_str()) =>
                 {
                     slot.take()
                 }
@@ -893,11 +892,9 @@ impl BrowserSession {
         let Some(chooser) = active else {
             return Ok(0);
         };
-        let _ = self
-            .screencast_tx
-            .send(ScreencastEvent::FileChooserClosed {
-                chooser_id: chooser.info.chooser_id.clone(),
-            });
+        let _ = self.screencast_tx.send(ScreencastEvent::FileChooserClosed {
+            chooser_id: chooser.info.chooser_id.clone(),
+        });
         if raw_files.is_empty() {
             return Ok(0);
         }
@@ -958,7 +955,10 @@ impl BrowserSession {
                 }),
             )
             .await?;
-        self.record_recent_event("site_data", format!("cleared site data for {normalized_origin}"));
+        self.record_recent_event(
+            "site_data",
+            format!("cleared site data for {normalized_origin}"),
+        );
         self.note_screencast_activity();
         Ok(())
     }
@@ -999,7 +999,9 @@ impl BrowserSession {
 
     /// 清除页内查找高亮。
     #[inline(never)]
-    pub fn human_clear_find(&self) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+    pub fn human_clear_find(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
         Box::pin(self.human_clear_find_inner())
     }
 
@@ -1102,8 +1104,14 @@ impl BrowserSession {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            x: val.pointer("/rect/x").and_then(Value::as_f64).unwrap_or(0.0),
-            y: val.pointer("/rect/y").and_then(Value::as_f64).unwrap_or(0.0),
+            x: val
+                .pointer("/rect/x")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            y: val
+                .pointer("/rect/y")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
             width: val
                 .pointer("/rect/width")
                 .and_then(Value::as_f64)
@@ -1135,8 +1143,14 @@ impl BrowserSession {
             .call_page_agent(&tab.target_id, "inspectAt", json!([x, y]), false)
             .await?;
         let found = val.get("found").and_then(Value::as_bool).unwrap_or(false);
-        let rx = val.pointer("/rect/x").and_then(Value::as_f64).unwrap_or(0.0);
-        let ry = val.pointer("/rect/y").and_then(Value::as_f64).unwrap_or(0.0);
+        let rx = val
+            .pointer("/rect/x")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let ry = val
+            .pointer("/rect/y")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
         let rw = val
             .pointer("/rect/width")
             .and_then(Value::as_f64)

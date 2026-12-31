@@ -303,10 +303,13 @@ mod tests {
             "× / Alt+A 关闭后即使 running 也隐藏"
         );
 
-        app.subagents
-            .get_mut("a2")
-            .expect("存在")
-            .set_status(AgentStatus::Completed, None, None, false, None);
+        app.subagents.get_mut("a2").expect("存在").set_status(
+            AgentStatus::Completed,
+            None,
+            None,
+            false,
+            None,
+        );
         app.sync_subagent_sidebar();
         assert!(
             !app.subagent_sidebar_visible(),

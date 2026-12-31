@@ -78,7 +78,11 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
         .await
         .expect("draft scheme completion")
         .candidates;
-    assert!(draft_models.iter().any(|candidate| candidate.uri == "model://"));
+    assert!(
+        draft_models
+            .iter()
+            .any(|candidate| candidate.uri == "model://")
+    );
 
     let local = harness
         .client
