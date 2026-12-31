@@ -1,43 +1,39 @@
 // Agent 声明式 SketchSpec 编译器与 elkjs 懒加载自动布局引擎：
-// 支持三种输入形态（SketchSpec 声明式 DSL、原生 SketchDocument、标准 .excalidraw v2），
-// 统一编译为完整可编辑的 SketchDocument，覆盖自动分组正交排版、自由线框构图与底图归一化坐标批注。
+// 支持三种输入形态（标准/紧凑 Excalidraw v2、历史 SketchDocument v1、Agent 声明式 SketchSpec），
+// 统一编译为 Excalidraw v2 SketchDocument，覆盖自动分组正交排版、自由构图与底图归一化坐标批注。
 
 import type { ELK, ElkExtendedEdge, ElkNode } from "elkjs/lib/elk-api";
 import { nanoid } from "nanoid";
-import { getBoundsCenter, getElementLocalBounds, layoutTextLines } from "./geometry";
-import { importSketchFromJson } from "./serialization";
 import {
-  getSketchStyleConfig,
+  expandCompactElement,
+  isLegacyV1Document,
+  migrateLegacyV1Document,
+  parseNativeOrLegacySketchJson,
+} from "./codec";
+import {
+  extractPersistentRefFromUrl,
+  hydrateDocumentFiles,
+  type ResolvedImageAsset,
+  resolveImageRefToDataUrl,
+} from "./image-files";
+import {
+  EXCALIDRAW_FONT_FAMILY,
   hashElementSeed,
   normalizeSketchStyle,
   normalizeSketchTone,
   resolveToneColors,
   type SketchStylePreset,
   type SketchTone,
+  stylePresetDefaults,
 } from "./theme";
 import {
-  type Arrowhead,
-  type ArrowType,
-  type BoxShapeElement,
-  type BoxShapeKind,
-  type CalloutElement,
-  type CanvasBackground,
-  type CornerStyle,
-  type FillMode,
-  type FontFamily,
-  type FrameElement,
+  BACKGROUND_IMAGE_ELEMENT_ID,
   fitBackgroundCanvasSize,
-  type LineElement,
+  isSketchDocument,
   type Point,
-  type RedactElement,
-  type SketchBackgroundImage,
   type SketchDocument,
   type SketchElement,
-  type SpotlightElement,
-  type StrokeStyle,
-  type TextAlign,
-  type TextElement,
-  withLinePoints,
+  type SketchFileEntry,
 } from "./types";
 
 export type LayoutDirection = "TB" | "LR" | "RL" | "BT";
@@ -62,12 +58,12 @@ export type SketchSpecNode = {
   tone?: string;
   color?: string;
   fillColor?: string;
-  fillMode?: FillMode;
-  strokeStyle?: StrokeStyle;
-  cornerStyle?: CornerStyle;
+  fillMode?: string;
+  strokeStyle?: string;
+  cornerStyle?: string;
   strokeWidth?: number;
   fontSize?: number;
-  fontFamily?: FontFamily;
+  fontFamily?: string;
   group?: string;
   x?: number;
   y?: number;
@@ -84,23 +80,23 @@ export type SketchSpecEdge = {
   label?: string;
   tone?: string;
   color?: string;
-  arrow?: ArrowType;
-  arrowType?: ArrowType;
-  style?: StrokeStyle;
-  strokeStyle?: StrokeStyle;
+  arrow?: string;
+  arrowType?: string;
+  style?: string;
+  strokeStyle?: string;
   strokeWidth?: number;
-  startArrow?: Arrowhead;
-  endArrow?: Arrowhead;
-  startArrowhead?: Arrowhead;
-  endArrowhead?: Arrowhead;
+  startArrow?: string;
+  endArrow?: string;
+  startArrowhead?: string;
+  endArrowhead?: string;
 };
 
 export type SketchSpec = {
   title?: string;
   style?: string;
-  background?: CanvasBackground;
+  background?: string;
   backgroundColor?: string;
-  backgroundImage?: string | SketchBackgroundImage | null;
+  backgroundImage?: string | Record<string, unknown> | null;
   coords?: "pixel" | "normalized";
   width?: number;
   height?: number;
@@ -112,20 +108,18 @@ export type SketchSpec = {
   elements?: Record<string, unknown>[];
 };
 
-export type BackgroundImageResolver = (
-  ref: string,
-) => Promise<{ src: string; naturalWidth: number; naturalHeight: number } | null>;
+export type ImageAssetResolver = (ref: string) => Promise<ResolvedImageAsset | null>;
 
 export type CompileOptions = {
+  sessionId?: string | null;
   defaultStyle?: SketchStylePreset;
-  hostDark?: boolean;
   overrideStyle?: SketchStylePreset;
-  resolveBackgroundImage?: BackgroundImageResolver;
+  resolveImage?: ImageAssetResolver;
 };
 
 export type CompileResult = {
   document: SketchDocument;
-  /** 若输入包含未解析的外部底图引用且未加载成功，附带非致命提示。 */
+  /** 若输入包含未解析的外部图片引用，附带非致命提示。 */
   warning?: string;
 };
 
@@ -141,71 +135,12 @@ async function getElk(): Promise<ELK> {
   return elkPromise;
 }
 
-const VALID_SHAPES = new Set<BoxShapeKind>(["rect", "ellipse", "diamond", "cylinder", "pill"]);
-const VALID_ARROW_TYPES = new Set<ArrowType>(["sharp", "curved", "elbow"]);
-const VALID_ARROWHEADS = new Set<Arrowhead>([
-  "none",
-  "arrow",
-  "triangle",
-  "triangle-outline",
-  "circle",
-  "circle-outline",
-  "diamond",
-  "bar",
-]);
-const VALID_STROKE_STYLES = new Set<StrokeStyle>(["solid", "dashed", "dotted"]);
-const VALID_FILL_MODES = new Set<FillMode>([
-  "none",
-  "translucent",
-  "solid",
-  "hachure",
-  "cross-hatch",
-]);
-const VALID_FONTS = new Set<FontFamily>(["sans", "hand", "mono"]);
-
-function parseBoxShape(raw: unknown): BoxShapeKind {
-  if (typeof raw !== "string") return "rect";
-  const s = raw.trim().toLowerCase();
-  if (s === "rectangle" || s === "box") return "rect";
-  if (s === "circle" || s === "oval") return "ellipse";
-  if (s === "database" || s === "db" || s === "storage") return "cylinder";
-  if (s === "stadium" || s === "capsule" || s === "rounded") return "pill";
-  return VALID_SHAPES.has(s as BoxShapeKind) ? (s as BoxShapeKind) : "rect";
+function num(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-function parseArrowType(raw: unknown, fallback: ArrowType = "elbow"): ArrowType {
-  if (typeof raw === "string" && VALID_ARROW_TYPES.has(raw as ArrowType)) {
-    return raw as ArrowType;
-  }
-  return fallback;
-}
-
-function parseArrowhead(raw: unknown, fallback: Arrowhead): Arrowhead {
-  if (typeof raw === "string" && VALID_ARROWHEADS.has(raw as Arrowhead)) {
-    return raw as Arrowhead;
-  }
-  return fallback;
-}
-
-function parseStrokeStyle(raw: unknown, fallback: StrokeStyle = "solid"): StrokeStyle {
-  if (typeof raw === "string" && VALID_STROKE_STYLES.has(raw as StrokeStyle)) {
-    return raw as StrokeStyle;
-  }
-  return fallback;
-}
-
-function parseFillMode(raw: unknown, fallback: FillMode): FillMode {
-  if (typeof raw === "string" && VALID_FILL_MODES.has(raw as FillMode)) {
-    return raw as FillMode;
-  }
-  return fallback;
-}
-
-function parseFontFamily(raw: unknown): FontFamily | undefined {
-  if (typeof raw === "string" && VALID_FONTS.has(raw as FontFamily)) {
-    return raw as FontFamily;
-  }
-  return undefined;
+function optNum(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function parseLayoutDirection(raw: unknown): LayoutDirection | undefined {
@@ -231,234 +166,316 @@ function elkDirection(dir: LayoutDirection): string {
   }
 }
 
-function num(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+function parseExcalidrawShape(raw: unknown): "rectangle" | "ellipse" | "diamond" {
+  if (typeof raw !== "string") return "rectangle";
+  const s = raw.trim().toLowerCase();
+  if (s === "ellipse" || s === "circle" || s === "oval") return "ellipse";
+  if (s === "diamond") return "diamond";
+  return "rectangle";
 }
 
-function optNum(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+function parseStrokeStyle(raw: unknown, fallback: "solid" | "dashed" | "dotted" = "solid") {
+  return raw === "dashed" || raw === "dotted" || raw === "solid" ? raw : fallback;
 }
 
-/** 测量文本折行后的真实最大行宽（不受 `layoutTextLines` 固定文本框下限 `maxWidth` 撑宽影响）。 */
-function measureActualTextSize(
+function parseFillStyle(raw: unknown): "solid" | "hachure" | "cross-hatch" {
+  if (raw === "hachure" || raw === "cross-hatch") return raw;
+  return "solid";
+}
+
+function parseArrowhead(raw: unknown, fallback: string | null): string | null {
+  if (raw === undefined) return fallback;
+  if (raw === null || raw === "none") return null;
+  if (typeof raw !== "string") return fallback;
+  switch (raw) {
+    case "arrow":
+    case "triangle":
+    case "triangle_outline":
+    case "dot":
+    case "circle_outline":
+    case "diamond":
+    case "diamond_outline":
+    case "bar":
+      return raw;
+    case "triangle-outline":
+      return "triangle_outline";
+    case "circle":
+      return "dot";
+    case "circle-outline":
+      return "circle_outline";
+    default:
+      return fallback;
+  }
+}
+
+function parseFontFamily(raw: unknown, fallback: number): number {
+  if (typeof raw === "number") return raw;
+  if (raw === "hand") return EXCALIDRAW_FONT_FAMILY.Excalifont;
+  if (raw === "mono") return EXCALIDRAW_FONT_FAMILY.Cascadia;
+  if (raw === "sans") return EXCALIDRAW_FONT_FAMILY.Nunito;
+  return fallback;
+}
+
+/** 确定性字符宽度估算（兼顾 CJK 全角与拉丁半角），无 DOM 依赖且避免文字在容器内溢出。 */
+function estimateCharWidth(ch: string, fontSize: number): number {
+  const code = ch.codePointAt(0) ?? 32;
+  if (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff00 && code <= 0xffef)
+  ) {
+    return fontSize * 1.04;
+  }
+  if (ch === " ") return fontSize * 0.34;
+  if ("ilI1.,:;|!'`".includes(ch)) return fontSize * 0.36;
+  if ("MWmw@#%&".includes(ch)) return fontSize * 0.78;
+  return fontSize * 0.58;
+}
+
+function measureTextBlock(
   text: string,
   fontSize: number,
-  fontFamily: FontFamily,
-  wrapTarget: number,
-  weight = 500,
-): { width: number; lines: number; lineHeight: number } {
-  const unwrapped = layoutTextLines(text || " ", fontSize, fontFamily, undefined, weight);
-  if (unwrapped.maxLineWidth <= wrapTarget) {
-    return {
-      width: unwrapped.maxLineWidth,
-      lines: unwrapped.lines.length,
-      lineHeight: unwrapped.lineHeight,
-    };
+  maxWidth?: number,
+): { lines: string[]; maxLineWidth: number; height: number; lineHeight: number } {
+  const lineHeight = fontSize * 1.25;
+  const paragraphs = (text || " ").split("\n");
+  const lines: string[] = [];
+  let maxLineWidth = 0;
+
+  for (const para of paragraphs) {
+    if (!maxWidth || para.length === 0) {
+      let w = 0;
+      for (const ch of para) w += estimateCharWidth(ch, fontSize);
+      lines.push(para);
+      if (w > maxLineWidth) maxLineWidth = w;
+      continue;
+    }
+    let cur = "";
+    let curW = 0;
+    for (const ch of para) {
+      const cw = estimateCharWidth(ch, fontSize);
+      if (cur && curW + cw > maxWidth) {
+        lines.push(cur.trimEnd());
+        if (curW > maxLineWidth) maxLineWidth = curW;
+        cur = ch === " " ? "" : ch;
+        curW = ch === " " ? 0 : cw;
+      } else {
+        cur += ch;
+        curW += cw;
+      }
+    }
+    lines.push(cur);
+    if (curW > maxLineWidth) maxLineWidth = curW;
   }
-  const wrapped = layoutTextLines(text || " ", fontSize, fontFamily, wrapTarget, weight);
-  let actualMax = fontSize * 0.6;
-  for (const line of wrapped.lines) {
-    const lineW = layoutTextLines(
-      line || " ",
-      fontSize,
-      fontFamily,
-      undefined,
-      weight,
-    ).maxLineWidth;
-    if (lineW > actualMax) actualMax = lineW;
-  }
+
   return {
-    width: actualMax,
-    lines: wrapped.lines.length,
-    lineHeight: wrapped.lineHeight,
+    lines,
+    maxLineWidth: Math.max(fontSize, Math.ceil(maxLineWidth)),
+    height: Math.ceil(lines.length * lineHeight),
+    lineHeight,
   };
 }
 
-/** 测量节点文本与副标题，算出宽裕防溢出的节点逻辑宽高。 */
 function measureNodeBoxSize(
-  label: string,
-  sublabel: string | undefined,
-  shape: BoxShapeKind,
+  text: string,
+  shape: "rectangle" | "ellipse" | "diamond",
   fontSize: number,
-  fontFamily: FontFamily,
   explicitW?: number,
   explicitH?: number,
 ): { width: number; height: number } {
-  let padX = 22;
-  let padY = 14;
+  let padX = 24;
+  let padY = 16;
   let multW = 1;
   let multH = 1;
   if (shape === "diamond") {
-    multW = 1.62;
+    multW = 1.65;
     multH = 1.65;
-    padX = 24;
+    padX = 26;
     padY = 18;
   } else if (shape === "ellipse") {
     multW = 1.32;
     multH = 1.35;
-    padX = 20;
-    padY = 14;
-  } else if (shape === "pill") {
-    padX = 28;
-    padY = 14;
-  } else if (shape === "cylinder") {
-    padX = 24;
-    padY = 22;
+    padX = 22;
+    padY = 16;
   }
 
-  const wrapTarget = explicitW ? Math.max(80, (explicitW - padX * 2) / multW) : 210;
-  const mainLaid = measureActualTextSize(label || " ", fontSize, fontFamily, wrapTarget);
-  const subFs = Math.max(11, Math.round(fontSize * 0.78));
-  const subLaid = sublabel?.trim()
-    ? measureActualTextSize(sublabel.trim(), subFs, fontFamily, wrapTarget, 400)
-    : null;
-
-  const contentW = Math.max(mainLaid.width, subLaid ? subLaid.width : 0, fontSize * 3);
-  const mainH = mainLaid.lines * mainLaid.lineHeight;
-  const subH = subLaid ? subLaid.lines * subLaid.lineHeight + 5 : 0;
-  const contentH = mainH + subH;
-
-  const autoW = Math.max(116, Math.ceil(contentW * multW + padX * 2));
-  const autoH = Math.max(shape === "cylinder" ? 68 : 50, Math.ceil(contentH * multH + padY * 2));
+  const wrapTarget = explicitW ? Math.max(88, (explicitW - padX * 2) / multW) : 220;
+  const laid = measureTextBlock(text || " ", fontSize, wrapTarget);
+  const autoW = Math.max(120, Math.ceil(laid.maxLineWidth * multW + padX * 2));
+  const autoH = Math.max(52, Math.ceil(laid.height * multH + padY * 2));
   return {
     width: explicitW ? Math.max(explicitW, autoW) : autoW,
     height: explicitH ? Math.max(explicitH, autoH) : autoH,
   };
 }
 
-/** 计算线段端点对目标包围盒的归一化绑定锚点（钳制在 [-1, 1]）。 */
-function anchorFromPoint(target: BoxShapeElement, pt: Point): Point {
-  const local = getElementLocalBounds(target);
-  const center = getBoundsCenter(local);
-  const rx = Math.max(1, local.width / 2);
-  const ry = Math.max(1, local.height / 2);
-  return {
-    x: Math.max(-1, Math.min(1, (pt.x - center.x) / rx)),
-    y: Math.max(-1, Math.min(1, (pt.y - center.y) / ry)),
-  };
+function makeBoundTextElement(opts: {
+  id: string;
+  containerId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  color: string;
+  fontSize: number;
+  fontFamily: number;
+  roughness: number;
+  textAlign?: string;
+}): SketchElement {
+  const measured = measureTextBlock(opts.text, opts.fontSize, Math.max(40, opts.width - 16));
+  const th = Math.max(measured.height, opts.fontSize * 1.25);
+  const tw = Math.min(Math.max(40, opts.width - 16), measured.maxLineWidth + 8);
+  return expandCompactElement({
+    id: opts.id,
+    type: "text",
+    x: opts.x + (opts.width - tw) / 2,
+    y: opts.y + (opts.height - th) / 2,
+    width: tw,
+    height: th,
+    strokeColor: opts.color,
+    roughness: opts.roughness,
+    text: opts.text,
+    originalText: opts.text,
+    fontSize: opts.fontSize,
+    fontFamily: opts.fontFamily,
+    textAlign: opts.textAlign ?? "center",
+    verticalAlign: "middle",
+    containerId: opts.containerId,
+    lineHeight: 1.25,
+    autoResize: true,
+  });
 }
 
-/** 判断某个纯对象是否为 SketchSpec（而非原生 SketchDocument 或 Excalidraw v2）。 */
-function isNativeSketchDocument(obj: Record<string, unknown>): boolean {
-  return obj.version === 1 && Array.isArray(obj.elements) && typeof obj.width === "number";
-}
-
-function isExcalidrawDocument(obj: Record<string, unknown>): boolean {
-  return obj.type === "excalidraw" && Array.isArray(obj.elements);
-}
-
-/** 将底图引用（字符串 URI/路径或完整 SketchBackgroundImage）解析为画布可用的底图对象。 */
-async function resolveBackground(
-  rawBg: unknown,
-  resolver?: BackgroundImageResolver,
-): Promise<{ bg: SketchBackgroundImage | null; warning?: string }> {
-  if (!rawBg) return { bg: null };
-  if (typeof rawBg === "object" && rawBg !== null) {
-    const obj = rawBg as Record<string, unknown>;
-    if (typeof obj.src === "string" && obj.src.trim()) {
-      const src = obj.src.trim();
-      const needsResolve =
-        !src.startsWith("data:") &&
-        !src.startsWith("blob:") &&
-        !src.startsWith("/fs/raw") &&
-        !src.startsWith("http://") &&
-        !src.startsWith("https://");
-      if (needsResolve && resolver) {
-        const resolved = await resolver(src);
-        if (resolved) {
-          return {
-            bg: {
-              src: resolved.src,
-              naturalWidth: resolved.naturalWidth,
-              naturalHeight: resolved.naturalHeight,
-              rotate:
-                obj.rotate === 90 || obj.rotate === 180 || obj.rotate === 270 ? obj.rotate : 0,
-              crop: (obj.crop as SketchBackgroundImage["crop"]) ?? null,
-            },
-          };
-        }
-        return { bg: null, warning: `Failed to resolve background image: ${src}` };
-      }
-      const nw = num(obj.naturalWidth, 1200);
-      const nh = num(obj.naturalHeight, 800);
-      return {
-        bg: {
-          src,
-          naturalWidth: nw,
-          naturalHeight: nh,
-          rotate: obj.rotate === 90 || obj.rotate === 180 || obj.rotate === 270 ? obj.rotate : 0,
-          crop: (obj.crop as SketchBackgroundImage["crop"]) ?? null,
-        },
-      };
-    }
-    return { bg: null };
+function makeLinearElement(opts: {
+  id: string;
+  type: "arrow" | "line";
+  points: Point[];
+  color: string;
+  strokeWidth: number;
+  strokeStyle: "solid" | "dashed" | "dotted";
+  roughness: number;
+  arrowType: "sharp" | "curved" | "elbow";
+  startArrowhead: string | null;
+  endArrowhead: string | null;
+  startElementId?: string | null;
+  endElementId?: string | null;
+  label?: string;
+  labelPosition?: Point;
+  fontFamily: number;
+}): { line: SketchElement; labelEl?: SketchElement } {
+  const origin = opts.points[0];
+  const relPts = opts.points.map((p) => [p.x - origin.x, p.y - origin.y]);
+  let minX = 0;
+  let minY = 0;
+  let maxX = 0;
+  let maxY = 0;
+  for (const [px, py] of relPts) {
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
   }
-  if (typeof rawBg === "string" && rawBg.trim()) {
-    const ref = rawBg.trim();
-    if (resolver) {
-      const resolved = await resolver(ref);
-      if (resolved) {
-        return {
-          bg: {
-            src: resolved.src,
-            naturalWidth: resolved.naturalWidth,
-            naturalHeight: resolved.naturalHeight,
-            rotate: 0,
-            crop: null,
-          },
-        };
-      }
-      return { bg: null, warning: `Failed to load background image: ${ref}` };
-    }
-    return { bg: null, warning: `Background image resolver unavailable: ${ref}` };
+
+  const boundElements: { id: string; type: string }[] = [];
+  let labelEl: SketchElement | undefined;
+  const labelText = opts.label?.trim();
+  if (labelText) {
+    const labelId = `${opts.id}-label`;
+    boundElements.push({ id: labelId, type: "text" });
+    const fs = 14;
+    const measured = measureTextBlock(labelText, fs);
+    const mid = opts.labelPosition ?? opts.points[Math.floor(opts.points.length / 2)];
+    labelEl = expandCompactElement({
+      id: labelId,
+      type: "text",
+      x: mid.x - measured.maxLineWidth / 2,
+      y: mid.y - measured.height / 2,
+      width: measured.maxLineWidth + 8,
+      height: measured.height,
+      strokeColor: opts.color,
+      roughness: opts.roughness,
+      text: labelText,
+      originalText: labelText,
+      fontSize: fs,
+      fontFamily: opts.fontFamily,
+      textAlign: "center",
+      verticalAlign: "middle",
+      containerId: opts.id,
+      lineHeight: 1.25,
+      autoResize: true,
+    });
   }
-  return { bg: null };
+
+  const line = expandCompactElement({
+    id: opts.id,
+    type: opts.type,
+    x: origin.x,
+    y: origin.y,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+    strokeColor: opts.color,
+    strokeWidth: opts.strokeWidth,
+    strokeStyle: opts.strokeStyle,
+    roughness: opts.roughness,
+    points: relPts,
+    elbowed: opts.arrowType === "elbow",
+    roundness: opts.arrowType === "curved" ? { type: 2 } : null,
+    startArrowhead: opts.startArrowhead,
+    endArrowhead: opts.endArrowhead,
+    startBinding: opts.startElementId ? { elementId: opts.startElementId, focus: 0, gap: 5 } : null,
+    endBinding: opts.endElementId ? { elementId: opts.endElementId, focus: 0, gap: 5 } : null,
+    boundElements,
+    seed: hashElementSeed(opts.id),
+  });
+  return { line, labelEl };
 }
 
-/** 编译并运行 elkjs 自动布局：输出分组 Frame、节点 Box 与正交避障 Line。 */
+/** 编译并运行 elkjs 分层自动布局：输出分组背景框、节点框（含绑定文本）与正交避障连线。 */
 async function layoutGraphSpec(
   spec: SketchSpec,
   preset: SketchStylePreset,
-  hostDark: boolean,
 ): Promise<SketchElement[]> {
   const nodes = Array.isArray(spec.nodes) ? spec.nodes : [];
   const groups = Array.isArray(spec.groups) ? spec.groups : [];
   const edges = Array.isArray(spec.edges) ? spec.edges : [];
   if (nodes.length === 0 && groups.length === 0) return [];
 
-  const styleCfg = getSketchStyleConfig(preset);
+  const { roughness, fontFamily: defaultFont } = stylePresetDefaults(preset);
   const direction = parseLayoutDirection(spec.layout) ?? "TB";
-  const nodeSpacing = Math.max(16, num(spec.spacing?.node, 40));
-  const layerSpacing = Math.max(32, num(spec.spacing?.layer, 76));
+  const nodeSpacing = Math.max(20, num(spec.spacing?.node, 44));
+  const layerSpacing = Math.max(36, num(spec.spacing?.layer, 80));
 
   const groupMap = new Map<string, SketchSpecGroup>();
   for (const g of groups) {
     if (g?.id) groupMap.set(g.id, g);
   }
   const nodeMap = new Map<string, SketchSpecNode>();
+  const nodeTextMap = new Map<string, string>();
   const nodeSizes = new Map<string, { width: number; height: number }>();
+
   for (const n of nodes) {
     if (!n?.id) continue;
     nodeMap.set(n.id, n);
-    const shape = parseBoxShape(n.shape);
-    const label = (n.label ?? n.text ?? n.id).trim();
+    const shape = parseExcalidrawShape(n.shape);
+    const combined = [(n.label ?? n.text ?? n.id).trim(), n.sublabel?.trim() ?? ""]
+      .filter(Boolean)
+      .join("\n");
+    nodeTextMap.set(n.id, combined);
     const fontSize = Math.max(12, Math.min(36, num(n.fontSize, 16)));
-    const fontFamily = parseFontFamily(n.fontFamily) ?? styleCfg.defaultFont;
     nodeSizes.set(
       n.id,
       measureNodeBoxSize(
-        label,
-        n.sublabel,
+        combined,
         shape,
         fontSize,
-        fontFamily,
         optNum(n.width ?? n.w),
         optNum(n.height ?? n.h),
       ),
     );
   }
 
-  // 防环解析每个分组的有效父级
   const safeParentOf = (gid: string): string | undefined => {
     const visited = new Set<string>([gid]);
     let cur = groupMap.get(gid)?.parent;
@@ -475,9 +492,7 @@ async function layoutGraphSpec(
   for (const g of groups) {
     if (!g?.id) continue;
     const titleText = (g.label ?? g.title ?? "").trim();
-    const minTitleW = titleText
-      ? Math.ceil(layoutTextLines(titleText, 13, styleCfg.defaultFont).maxLineWidth + 44)
-      : 120;
+    const minTitleW = titleText ? measureTextBlock(titleText, 14).maxLineWidth + 48 : 120;
     elkGroupNodes.set(g.id, {
       id: g.id,
       children: [],
@@ -507,15 +522,11 @@ async function layoutGraphSpec(
   for (const n of nodes) {
     if (!n?.id) continue;
     const size = nodeSizes.get(n.id) ?? { width: 140, height: 56 };
-    const elkLeaf: ElkNode = {
-      id: n.id,
-      width: size.width,
-      height: size.height,
-    };
+    const leaf: ElkNode = { id: n.id, width: size.width, height: size.height };
     if (n.group && elkGroupNodes.has(n.group)) {
-      elkGroupNodes.get(n.group)?.children?.push(elkLeaf);
+      elkGroupNodes.get(n.group)?.children?.push(leaf);
     } else {
-      rootChildren.push(elkLeaf);
+      rootChildren.push(leaf);
     }
   }
 
@@ -528,19 +539,13 @@ async function layoutGraphSpec(
     const eid = e.id?.trim() || `edge-${i}-${e.from}-${e.to}`;
     edgeSpecById.set(eid, e);
     const labelText = e.label?.trim();
-    const labelSize = labelText ? layoutTextLines(labelText, 13, styleCfg.defaultFont) : null;
+    const labelSize = labelText ? measureTextBlock(labelText, 14) : null;
     elkEdges.push({
       id: eid,
       sources: [e.from],
       targets: [e.to],
       labels: labelSize
-        ? [
-            {
-              text: labelText,
-              width: Math.ceil(labelSize.maxLineWidth + 16),
-              height: Math.ceil(labelSize.lines.length * labelSize.lineHeight + 8),
-            },
-          ]
+        ? [{ text: labelText, width: labelSize.maxLineWidth + 16, height: labelSize.height + 8 }]
         : undefined,
     });
   }
@@ -569,83 +574,116 @@ async function layoutGraphSpec(
   const elk = await getElk();
   const laid = await elk.layout(graph);
 
-  // 递归展开绝对世界坐标，并记录每个容器（含 root）的绝对原点用于还原 ELK 边坐标
   const containerOrigin = new Map<string, Point>([["root", { x: 0, y: 0 }]]);
-  const frames: FrameElement[] = [];
-  const boxes: BoxShapeElement[] = [];
-  const boxById = new Map<string, BoxShapeElement>();
+  const groupEls: SketchElement[] = [];
+  const nodeEls: SketchElement[] = [];
+  const boxMap = new Map<string, SketchElement>();
   const allElkEdges: { edge: ElkExtendedEdge; parentId: string }[] = [];
 
   const collect = (node: ElkNode, ox: number, oy: number) => {
-    const absX = ox + (node.x ?? 0);
-    const absY = oy + (node.y ?? 0);
+    const absX = Math.round(ox + (node.x ?? 0));
+    const absY = Math.round(oy + (node.y ?? 0));
     containerOrigin.set(node.id, { x: absX, y: absY });
 
     const g = groupMap.get(node.id);
     const n = nodeMap.get(node.id);
     if (g) {
-      const tone: SketchTone | undefined =
-        normalizeSketchTone(g.tone) ?? (g.color ? undefined : "neutral");
-      const fallbackColors = resolveToneColors(tone ?? "neutral", hostDark);
-      frames.push({
-        id: g.id,
-        kind: "frame",
-        x: Math.round(absX),
-        y: Math.round(absY),
-        width: Math.max(80, Math.round(node.width ?? 160)),
-        height: Math.max(60, Math.round(node.height ?? 100)),
-        title: (g.label ?? g.title)?.trim() || undefined,
-        tone,
-        color: g.color ?? fallbackColors.frameStroke,
-        fillColor: g.fillColor ?? fallbackColors.frameFill,
-        strokeWidth: 1.5,
-        strokeStyle: g.dashed === false ? "solid" : "dashed",
-        cornerStyle: "round",
-        rotation: 0,
-        opacity: 1,
-        seed: hashElementSeed(g.id),
-      });
+      const tone: SketchTone = normalizeSketchTone(g.tone) ?? "neutral";
+      const tc = resolveToneColors(tone);
+      const width = Math.max(80, Math.round(node.width ?? 160));
+      const height = Math.max(60, Math.round(node.height ?? 100));
+      const titleText = (g.label ?? g.title)?.trim();
+      groupEls.push(
+        expandCompactElement({
+          id: g.id,
+          type: "rectangle",
+          x: absX,
+          y: absY,
+          width,
+          height,
+          strokeColor: g.color ?? tc.frameStroke,
+          backgroundColor: g.fillColor ?? tc.frameFill,
+          strokeWidth: 1.5,
+          strokeStyle: g.dashed === false ? "solid" : "dashed",
+          roughness,
+          roundness: { type: 3 },
+          seed: hashElementSeed(g.id),
+          customData: { mocRole: "group", ...(titleText ? { title: titleText } : {}) },
+        }),
+      );
+      if (titleText) {
+        const measured = measureTextBlock(titleText, 14);
+        groupEls.push(
+          expandCompactElement({
+            id: `${g.id}-title`,
+            type: "text",
+            x: absX + 12,
+            y: absY + 10,
+            width: measured.maxLineWidth + 8,
+            height: measured.height,
+            strokeColor: g.color ?? tc.text,
+            roughness,
+            text: titleText,
+            originalText: titleText,
+            fontSize: 14,
+            fontFamily: defaultFont,
+            textAlign: "left",
+            verticalAlign: "top",
+          }),
+        );
+      }
     } else if (n) {
-      const shape = parseBoxShape(n.shape);
-      const tone: SketchTone | undefined =
-        normalizeSketchTone(n.tone) ?? (n.color ? undefined : "neutral");
-      const fallbackColors = resolveToneColors(tone ?? "neutral", hostDark);
-      const label = (n.label ?? n.text ?? n.id).trim();
-      const box: BoxShapeElement = {
+      const shape = parseExcalidrawShape(n.shape);
+      const tone: SketchTone = normalizeSketchTone(n.tone) ?? "neutral";
+      const tc = resolveToneColors(tone);
+      const width = Math.max(48, Math.round(node.width ?? 140));
+      const height = Math.max(36, Math.round(node.height ?? 56));
+      const combined = nodeTextMap.get(n.id) ?? "";
+      const fontSize = Math.max(12, Math.min(36, num(n.fontSize, 16)));
+      const fontFamily = parseFontFamily(n.fontFamily, defaultFont);
+      const bound: { id: string; type: string }[] = [];
+      let textEl: SketchElement | null = null;
+      if (combined) {
+        const textId = `${n.id}-text`;
+        bound.push({ id: textId, type: "text" });
+        textEl = makeBoundTextElement({
+          id: textId,
+          containerId: n.id,
+          x: absX,
+          y: absY,
+          width,
+          height,
+          text: combined,
+          color: tc.text,
+          fontSize,
+          fontFamily,
+          roughness,
+        });
+      }
+      const fillMode = n.fillMode;
+      const box = expandCompactElement({
         id: n.id,
-        kind: "box",
-        shape,
-        x: Math.round(absX),
-        y: Math.round(absY),
-        width: Math.max(48, Math.round(node.width ?? 140)),
-        height: Math.max(36, Math.round(node.height ?? 56)),
-        tone,
-        color: n.color ?? fallbackColors.stroke,
-        fillColor: n.fillColor ?? fallbackColors.fill,
-        strokeWidth: Math.max(1, num(n.strokeWidth, 1.8)),
-        fillMode: parseFillMode(n.fillMode, "solid"),
+        type: shape,
+        x: absX,
+        y: absY,
+        width,
+        height,
+        strokeColor: n.color ?? tc.stroke,
+        backgroundColor: fillMode === "none" ? "transparent" : (n.fillColor ?? tc.fill),
+        fillStyle: parseFillStyle(fillMode),
+        strokeWidth: Math.max(1, num(n.strokeWidth, 2)),
         strokeStyle: parseStrokeStyle(n.strokeStyle, "solid"),
-        cornerStyle: n.cornerStyle === "sharp" ? "sharp" : "round",
-        boundText: label
-          ? {
-              text: label,
-              fontSize: Math.max(12, Math.min(36, num(n.fontSize, 16))),
-              fontFamily: parseFontFamily(n.fontFamily),
-              align: "center",
-            }
-          : undefined,
-        sublabel: n.sublabel?.trim() || undefined,
-        rotation: 0,
-        opacity: 1,
+        roughness,
+        roundness: n.cornerStyle === "sharp" ? null : { type: 3 },
+        boundElements: bound,
         seed: hashElementSeed(n.id),
-      };
-      boxes.push(box);
-      boxById.set(box.id, box);
+      });
+      nodeEls.push(box);
+      boxMap.set(box.id, box);
+      if (textEl) nodeEls.push(textEl);
     }
 
-    for (const child of node.children ?? []) {
-      collect(child, absX, absY);
-    }
+    for (const child of node.children ?? []) collect(child, absX, absY);
     for (const edge of node.edges ?? []) {
       allElkEdges.push({ edge, parentId: edge.container ?? node.id });
     }
@@ -653,7 +691,7 @@ async function layoutGraphSpec(
 
   collect(laid, 0, 0);
 
-  const lines: LineElement[] = [];
+  const lineEls: SketchElement[] = [];
   for (const { edge, parentId } of allElkEdges) {
     const specEdge = edgeSpecById.get(edge.id);
     if (!specEdge) continue;
@@ -676,70 +714,69 @@ async function layoutGraphSpec(
         y: Math.round(origin.y + section.endPoint.y),
       });
     }
-    const startBox = boxById.get(specEdge.from);
-    const endBox = boxById.get(specEdge.to);
+    const startBox = boxMap.get(specEdge.from);
+    const endBox = boxMap.get(specEdge.to);
     if (pts.length < 2 && startBox && endBox) {
-      pts.push(getBoundsCenter(getElementLocalBounds(startBox)));
-      pts.push(getBoundsCenter(getElementLocalBounds(endBox)));
+      pts.push({
+        x: Number(startBox.x ?? 0) + Number(startBox.width ?? 0) / 2,
+        y: Number(startBox.y ?? 0) + Number(startBox.height ?? 0) / 2,
+      });
+      pts.push({
+        x: Number(endBox.x ?? 0) + Number(endBox.width ?? 0) / 2,
+        y: Number(endBox.y ?? 0) + Number(endBox.height ?? 0) / 2,
+      });
     }
     if (pts.length < 2) continue;
 
-    const tone: SketchTone | undefined =
-      normalizeSketchTone(specEdge.tone) ?? (specEdge.color ? undefined : "neutral");
-    const fallbackColors = resolveToneColors(tone ?? "neutral", hostDark);
+    const tone: SketchTone = normalizeSketchTone(specEdge.tone) ?? "neutral";
+    const tc = resolveToneColors(tone);
     const endHead = parseArrowhead(specEdge.endArrowhead ?? specEdge.endArrow, "arrow");
-    const startHead = parseArrowhead(specEdge.startArrowhead ?? specEdge.startArrow, "none");
-    const arrowType = parseArrowType(specEdge.arrowType ?? specEdge.arrow, "elbow");
-    const labelText = specEdge.label?.trim();
+    const startHead = parseArrowhead(specEdge.startArrowhead ?? specEdge.startArrow, null);
+    const rawArrowType = specEdge.arrowType ?? specEdge.arrow;
+    const arrowType: "sharp" | "curved" | "elbow" =
+      rawArrowType === "curved" || rawArrowType === "sharp" ? rawArrowType : "elbow";
+
     const elkLabel = edge.labels?.[0];
-    const labelPosition: Point | undefined =
-      labelText && elkLabel && typeof elkLabel.x === "number" && typeof elkLabel.y === "number"
+    const labelPosition =
+      elkLabel && typeof elkLabel.x === "number" && typeof elkLabel.y === "number"
         ? {
             x: Math.round(origin.x + elkLabel.x + (elkLabel.width ?? 0) / 2),
             y: Math.round(origin.y + elkLabel.y + (elkLabel.height ?? 0) / 2),
           }
         : undefined;
 
-    const baseLine: LineElement = {
+    const { line, labelEl } = makeLinearElement({
       id: edge.id,
-      kind: "line",
-      shape: endHead !== "none" || startHead !== "none" ? "arrow" : "line",
-      x1: pts[0].x,
-      y1: pts[0].y,
-      x2: pts[pts.length - 1].x,
-      y2: pts[pts.length - 1].y,
+      type: endHead || startHead ? "arrow" : "line",
+      points: pts,
+      color: specEdge.color ?? tc.edge,
+      strokeWidth: Math.max(1, num(specEdge.strokeWidth, 2)),
+      strokeStyle: parseStrokeStyle(specEdge.strokeStyle ?? specEdge.style, "solid"),
+      roughness,
       arrowType,
       startArrowhead: startHead,
       endArrowhead: endHead,
-      startBinding: startBox
-        ? { elementId: startBox.id, anchor: anchorFromPoint(startBox, pts[0]), gap: 4 }
-        : null,
-      endBinding: endBox
-        ? { elementId: endBox.id, anchor: anchorFromPoint(endBox, pts[pts.length - 1]), gap: 4 }
-        : null,
-      label: labelText
-        ? {
-            text: labelText,
-            fontSize: 13,
-          }
-        : undefined,
+      startElementId: startBox?.id,
+      endElementId: endBox?.id,
+      label: specEdge.label,
       labelPosition,
-      tone,
-      color: specEdge.color ?? fallbackColors.edge,
-      strokeWidth: Math.max(1, num(specEdge.strokeWidth, 1.8)),
-      strokeStyle: parseStrokeStyle(specEdge.strokeStyle ?? specEdge.style, "solid"),
-      rotation: 0,
-      opacity: 1,
-      seed: hashElementSeed(edge.id),
-    };
-    lines.push(withLinePoints(baseLine, pts));
+      fontFamily: defaultFont,
+    });
+
+    if (startBox && Array.isArray(startBox.boundElements)) {
+      startBox.boundElements.push({ id: line.id, type: "arrow" });
+    }
+    if (endBox && Array.isArray(endBox.boundElements)) {
+      endBox.boundElements.push({ id: line.id, type: "arrow" });
+    }
+    lineEls.push(line);
+    if (labelEl) lineEls.push(labelEl);
   }
 
-  // 分层顺序：分组框在底层 → 节点框在中层 → 连线在顶层
-  return [...frames, ...boxes, ...lines];
+  return [...groupEls, ...nodeEls, ...lineEls];
 }
 
-/** 规范化自由构图/截图批注 `elements` 数组（支持简化属性、归一化 0..1 坐标与 from/to 自动绑定）。 */
+/** 规范化自由构图 / 截图批注 `elements` 数组（支持归一化 0..1 坐标与 from/to 自动绑定）。 */
 function compileFreeformElements(
   rawList: Record<string, unknown>[],
   options: {
@@ -748,16 +785,13 @@ function compileFreeformElements(
     canvasH: number;
     hasBackgroundImage: boolean;
     preset: SketchStylePreset;
-    hostDark: boolean;
     existingElements: readonly SketchElement[];
   },
 ): SketchElement[] {
-  const { normalized, canvasW, canvasH, hasBackgroundImage, preset, hostDark } = options;
-  const styleCfg = getSketchStyleConfig(preset);
+  const { normalized, canvasW, canvasH, hasBackgroundImage, preset } = options;
+  const { roughness, fontFamily: defaultFont } = stylePresetDefaults(preset);
   const sx = (v: number) => (normalized ? Math.round(v * canvasW) : v);
   const sy = (v: number) => (normalized ? Math.round(v * canvasH) : v);
-  const sr = (v: number) =>
-    normalized && v > 0 && v <= 1 ? Math.max(12, Math.round(v * Math.min(canvasW, canvasH))) : v;
 
   const created: SketchElement[] = [];
   const pendingLines: { raw: Record<string, unknown>; id: string }[] = [];
@@ -765,12 +799,14 @@ function compileFreeformElements(
 
   for (const raw of rawList) {
     if (!raw || typeof raw !== "object") continue;
-    const kind = typeof raw.kind === "string" ? raw.kind.trim().toLowerCase() : "";
+    const kind =
+      typeof raw.kind === "string"
+        ? raw.kind.trim().toLowerCase()
+        : typeof raw.type === "string"
+          ? raw.type.trim().toLowerCase()
+          : "";
     const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : nanoid(10);
-    const rotation = num(raw.rotation, 0);
-    const opacity = Math.max(0.05, Math.min(1, num(raw.opacity, 1)));
     const tone = normalizeSketchTone(raw.tone);
-    const seed = optNum(raw.seed) ?? hashElementSeed(id);
 
     if (kind === "line" || kind === "arrow") {
       pendingLines.push({ raw, id });
@@ -778,118 +814,181 @@ function compileFreeformElements(
     }
 
     if (kind === "frame" || kind === "group") {
-      const effectiveTone = tone ?? (typeof raw.color === "string" ? undefined : "neutral");
-      const tc = resolveToneColors(effectiveTone ?? "neutral", hostDark);
-      const frame: FrameElement = {
-        id,
-        kind: "frame",
-        x: sx(num(raw.x, 0)),
-        y: sy(num(raw.y, 0)),
-        width: Math.max(40, sx(num(raw.width ?? raw.w, normalized ? 0.3 : 240))),
-        height: Math.max(40, sy(num(raw.height ?? raw.h, normalized ? 0.25 : 160))),
-        title:
-          typeof raw.title === "string"
-            ? raw.title
-            : typeof raw.label === "string"
-              ? raw.label
-              : undefined,
-        tone: effectiveTone,
-        color: typeof raw.color === "string" ? raw.color : tc.frameStroke,
-        fillColor: typeof raw.fillColor === "string" ? raw.fillColor : tc.frameFill,
-        strokeWidth: Math.max(1, num(raw.strokeWidth, 1.5)),
-        strokeStyle: parseStrokeStyle(raw.strokeStyle, raw.dashed === false ? "solid" : "dashed"),
-        cornerStyle: raw.cornerStyle === "sharp" ? "sharp" : "round",
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(frame);
+      const tc = resolveToneColors(tone ?? "neutral");
+      const x = sx(num(raw.x, 0));
+      const y = sy(num(raw.y, 0));
+      const width = Math.max(40, sx(num(raw.width ?? raw.w, normalized ? 0.3 : 240)));
+      const height = Math.max(40, sy(num(raw.height ?? raw.h, normalized ? 0.25 : 160)));
+      const title =
+        typeof raw.title === "string"
+          ? raw.title.trim()
+          : typeof raw.label === "string"
+            ? raw.label.trim()
+            : "";
+      created.push(
+        expandCompactElement({
+          id,
+          type: "rectangle",
+          x,
+          y,
+          width,
+          height,
+          strokeColor: typeof raw.color === "string" ? raw.color : tc.frameStroke,
+          backgroundColor: typeof raw.fillColor === "string" ? raw.fillColor : tc.frameFill,
+          strokeWidth: Math.max(1, num(raw.strokeWidth, 1.5)),
+          strokeStyle: parseStrokeStyle(raw.strokeStyle, raw.dashed === false ? "solid" : "dashed"),
+          roughness,
+          roundness: raw.cornerStyle === "sharp" ? null : { type: 3 },
+          seed: hashElementSeed(id),
+          customData: { mocRole: "group", ...(title ? { title } : {}) },
+        }),
+      );
+      if (title) {
+        const measured = measureTextBlock(title, 14);
+        created.push(
+          expandCompactElement({
+            id: `${id}-title`,
+            type: "text",
+            x: x + 12,
+            y: y + 10,
+            width: measured.maxLineWidth + 8,
+            height: measured.height,
+            strokeColor: typeof raw.color === "string" ? raw.color : tc.text,
+            roughness,
+            text: title,
+            originalText: title,
+            fontSize: 14,
+            fontFamily: defaultFont,
+          }),
+        );
+      }
       continue;
     }
 
     if (
       kind === "box" ||
       kind === "rect" ||
+      kind === "rectangle" ||
       kind === "ellipse" ||
       kind === "diamond" ||
       kind === "cylinder" ||
       kind === "pill"
     ) {
-      const shape = parseBoxShape(raw.shape ?? (kind === "box" ? "rect" : kind));
-      const defaultTone: SketchTone = hasBackgroundImage ? "rose" : "neutral";
-      const effectiveTone = tone ?? (typeof raw.color === "string" ? undefined : defaultTone);
-      const tc = resolveToneColors(effectiveTone ?? defaultTone, hostDark);
-      const textStr =
+      const shape = parseExcalidrawShape(raw.shape ?? (kind === "box" ? "rect" : kind));
+      const tc = resolveToneColors(tone ?? (hasBackgroundImage ? "rose" : "neutral"));
+      const textStr = [
         typeof raw.text === "string"
-          ? raw.text
+          ? raw.text.trim()
           : typeof raw.label === "string"
-            ? raw.label
-            : typeof (raw.boundText as { text?: unknown } | undefined)?.text === "string"
-              ? String((raw.boundText as { text: string }).text)
-              : "";
-      const sublabel =
-        typeof raw.sublabel === "string" ? raw.sublabel.trim() || undefined : undefined;
-      const fontSize = Math.max(11, Math.min(48, num(raw.fontSize, 16)));
-      const fontFamily = parseFontFamily(raw.fontFamily);
-      let w = Math.max(16, sx(num(raw.width ?? raw.w, normalized ? 0.2 : 160)));
-      let h = Math.max(16, sy(num(raw.height ?? raw.h, normalized ? 0.1 : 64)));
-      // 无底图自由构图时自动撑大过小盒体防文字溢出；有底图标注时忠实保留目标框选范围
-      if (!hasBackgroundImage && (textStr.trim() || sublabel)) {
-        const fit = measureNodeBoxSize(
-          textStr.trim(),
-          sublabel,
-          shape,
-          fontSize,
-          fontFamily ?? styleCfg.defaultFont,
-          w,
-          h,
-        );
-        w = fit.width;
-        h = fit.height;
+            ? raw.label.trim()
+            : "",
+        typeof raw.sublabel === "string" ? raw.sublabel.trim() : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const fontSize = Math.max(12, Math.min(48, num(raw.fontSize, 16)));
+      const fontFamily = parseFontFamily(raw.fontFamily, defaultFont);
+      let width = Math.max(20, sx(num(raw.width ?? raw.w, normalized ? 0.2 : 160)));
+      let height = Math.max(20, sy(num(raw.height ?? raw.h, normalized ? 0.1 : 64)));
+      if (!hasBackgroundImage && textStr) {
+        const fit = measureNodeBoxSize(textStr, shape, fontSize, width, height);
+        width = fit.width;
+        height = fit.height;
       }
-      // 有底图框选批注默认空心描边（不遮挡截图），无底图架构节点默认实色柔和淡底
-      const defaultFillMode: FillMode = hasBackgroundImage ? "none" : "solid";
-      const box: BoxShapeElement = {
-        id,
-        kind: "box",
-        shape,
-        x: sx(num(raw.x, 0)),
-        y: sy(num(raw.y, 0)),
-        width: w,
-        height: h,
-        tone: effectiveTone,
-        color: typeof raw.color === "string" ? raw.color : tc.stroke,
-        fillColor: typeof raw.fillColor === "string" ? raw.fillColor : tc.fill,
-        strokeWidth: Math.max(1, num(raw.strokeWidth, hasBackgroundImage ? 3 : 1.8)),
-        fillMode: parseFillMode(raw.fillMode, defaultFillMode),
-        strokeStyle: parseStrokeStyle(raw.strokeStyle, "solid"),
-        cornerStyle: raw.cornerStyle === "sharp" ? "sharp" : "round",
-        boundText: textStr.trim()
-          ? {
-              text: textStr.trim(),
-              fontSize,
-              fontFamily,
-              align:
-                raw.align === "left" || raw.align === "right" ? (raw.align as TextAlign) : "center",
-            }
-          : undefined,
-        sublabel,
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(box);
+      const x = sx(num(raw.x, 0));
+      const y = sy(num(raw.y, 0));
+      const fillMode =
+        typeof raw.fillMode === "string" ? raw.fillMode : hasBackgroundImage ? "none" : "solid";
+      const bound: { id: string; type: string }[] = [];
+      let textEl: SketchElement | null = null;
+      if (textStr) {
+        const textId = `${id}-text`;
+        bound.push({ id: textId, type: "text" });
+        textEl = makeBoundTextElement({
+          id: textId,
+          containerId: id,
+          x,
+          y,
+          width,
+          height,
+          text: textStr,
+          color: typeof raw.color === "string" ? raw.color : tc.text,
+          fontSize,
+          fontFamily,
+          roughness,
+          textAlign: typeof raw.align === "string" ? raw.align : "center",
+        });
+      }
+      created.push(
+        expandCompactElement({
+          id,
+          type: shape,
+          x,
+          y,
+          width,
+          height,
+          strokeColor: typeof raw.color === "string" ? raw.color : tc.stroke,
+          backgroundColor:
+            fillMode === "none"
+              ? "transparent"
+              : typeof raw.fillColor === "string"
+                ? raw.fillColor
+                : tc.fill,
+          fillStyle: parseFillStyle(fillMode),
+          strokeWidth: Math.max(1, num(raw.strokeWidth, hasBackgroundImage ? 3 : 2)),
+          strokeStyle: parseStrokeStyle(raw.strokeStyle, "solid"),
+          roughness,
+          roundness: raw.cornerStyle === "sharp" ? null : { type: 3 },
+          boundElements: bound,
+          seed: hashElementSeed(id),
+        }),
+      );
+      if (textEl) created.push(textEl);
       continue;
     }
 
+    if (kind === "text") {
+      const tc = resolveToneColors(tone ?? (hasBackgroundImage ? "rose" : "neutral"));
+      const text = String(raw.text ?? raw.label ?? "");
+      const fontSize = Math.max(12, Math.min(72, num(raw.fontSize, hasBackgroundImage ? 18 : 18)));
+      const fontFamily = parseFontFamily(raw.fontFamily, defaultFont);
+      const explicitW = optNum(raw.width ?? raw.w) ? sx(num(raw.width ?? raw.w, 0)) : undefined;
+      const measured = measureTextBlock(text, fontSize, explicitW);
+      created.push(
+        expandCompactElement({
+          id,
+          type: "text",
+          x: sx(num(raw.x, 0)),
+          y: sy(num(raw.y, 0)),
+          width: explicitW ?? measured.maxLineWidth + 8,
+          height: measured.height,
+          strokeColor: typeof raw.color === "string" ? raw.color : tc.text,
+          roughness,
+          text,
+          originalText: text,
+          fontSize,
+          fontFamily,
+          textAlign: typeof raw.align === "string" ? raw.align : "left",
+          verticalAlign: "top",
+          seed: hashElementSeed(id),
+        }),
+      );
+      continue;
+    }
+
+    // 向后兼容历史 prompt 里的 callout / spotlight / redact，静默降级为标准 Excalidraw 图形
     if (kind === "callout") {
       calloutSeq += 1;
       const number = Math.max(1, Math.round(num(raw.number, calloutSeq)));
       if (number > calloutSeq) calloutSeq = number;
-      const effectiveTone = tone ?? (typeof raw.color === "string" ? undefined : "rose");
-      const tc = resolveToneColors(effectiveTone ?? "rose", hostDark);
+      const tc = resolveToneColors(tone ?? "rose");
+      const color = typeof raw.color === "string" ? raw.color : tc.stroke;
+      const cx = sx(num(raw.x, 0.5));
+      const cy = sy(num(raw.y, 0.5));
+      const r = 18;
+      const textId = `${id}-num`;
       const rawPtr = raw.pointer;
-      const pointer =
+      const ptr =
         Array.isArray(rawPtr) && rawPtr.length >= 2
           ? { x: sx(num(rawPtr[0], 0)), y: sy(num(rawPtr[1], 0)) }
           : rawPtr && typeof rawPtr === "object"
@@ -898,95 +997,82 @@ function compileFreeformElements(
                 y: sy(num((rawPtr as { y?: unknown }).y, 0)),
               }
             : null;
-      const callout: CalloutElement = {
-        id,
-        kind: "callout",
-        x: sx(num(raw.x, 0.5)),
-        y: sy(num(raw.y, 0.5)),
-        radius: Math.max(12, Math.min(48, sr(num(raw.radius, normalized ? 18 : 18)))),
-        number,
-        tone: effectiveTone,
-        color: typeof raw.color === "string" ? raw.color : tc.stroke,
-        pointer,
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(callout);
+      if (ptr) {
+        created.push(
+          makeLinearElement({
+            id: `${id}-ptr`,
+            type: "arrow",
+            points: [{ x: cx, y: cy }, ptr],
+            color,
+            strokeWidth: 2,
+            strokeStyle: "solid",
+            roughness,
+            arrowType: "sharp",
+            startArrowhead: null,
+            endArrowhead: "triangle",
+            fontFamily: defaultFont,
+          }).line,
+        );
+      }
+      created.push(
+        expandCompactElement({
+          id,
+          type: "ellipse",
+          x: cx - r,
+          y: cy - r,
+          width: r * 2,
+          height: r * 2,
+          strokeColor: color,
+          backgroundColor: color,
+          roughness,
+          boundElements: [{ id: textId, type: "text" }],
+        }),
+      );
+      created.push(
+        makeBoundTextElement({
+          id: textId,
+          containerId: id,
+          x: cx - r,
+          y: cy - r,
+          width: r * 2,
+          height: r * 2,
+          text: String(number),
+          color: "#ffffff",
+          fontSize: 16,
+          fontFamily: EXCALIDRAW_FONT_FAMILY.Nunito,
+          roughness: 0,
+        }),
+      );
       continue;
     }
 
-    if (kind === "spotlight") {
-      const spotlight: SpotlightElement = {
-        id,
-        kind: "spotlight",
-        shape: raw.shape === "ellipse" ? "ellipse" : "rect",
-        x: sx(num(raw.x, 0.1)),
-        y: sy(num(raw.y, 0.1)),
-        width: Math.max(16, sx(num(raw.width ?? raw.w, normalized ? 0.3 : 200))),
-        height: Math.max(16, sy(num(raw.height ?? raw.h, normalized ? 0.2 : 120))),
-        dimOpacity: Math.max(0.15, Math.min(0.85, num(raw.dimOpacity, 0.52))),
-        cornerStyle: raw.cornerStyle === "sharp" ? "sharp" : "round",
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(spotlight);
-      continue;
-    }
-
-    if (kind === "redact") {
-      const redact: RedactElement = {
-        id,
-        kind: "redact",
-        x: sx(num(raw.x, 0)),
-        y: sy(num(raw.y, 0)),
-        width: Math.max(12, sx(num(raw.width ?? raw.w, normalized ? 0.2 : 120))),
-        height: Math.max(12, sy(num(raw.height ?? raw.h, normalized ? 0.06 : 36))),
-        mode: raw.mode === "blur" ? "blur" : "pixelate",
-        intensity: Math.max(4, Math.min(32, Math.round(num(raw.intensity, 12)))),
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(redact);
-      continue;
-    }
-
-    if (kind === "text") {
-      const defaultTone: SketchTone = hasBackgroundImage ? "rose" : "neutral";
-      const effectiveTone = tone ?? (typeof raw.color === "string" ? undefined : defaultTone);
-      const tc = resolveToneColors(effectiveTone ?? defaultTone, hostDark);
-      const textEl: TextElement = {
-        id,
-        kind: "text",
-        x: sx(num(raw.x, 0)),
-        y: sy(num(raw.y, 0)),
-        text: String(raw.text ?? raw.label ?? ""),
-        tone: effectiveTone,
-        color: typeof raw.color === "string" ? raw.color : tc.text,
-        fontSize: Math.max(11, Math.min(72, num(raw.fontSize, hasBackgroundImage ? 16 : 18))),
-        pill: typeof raw.pill === "boolean" ? raw.pill : hasBackgroundImage,
-        fontFamily: parseFontFamily(raw.fontFamily),
-        align: raw.align === "center" || raw.align === "right" ? (raw.align as TextAlign) : "left",
-        width: optNum(raw.width ?? raw.w) ? sx(num(raw.width ?? raw.w, 0)) : undefined,
-        rotation,
-        opacity,
-        seed,
-      };
-      created.push(textEl);
+    if (kind === "spotlight" || kind === "redact") {
+      const tc = resolveToneColors(tone ?? "rose");
+      created.push(
+        expandCompactElement({
+          id,
+          type: kind === "spotlight" && raw.shape === "ellipse" ? "ellipse" : "rectangle",
+          x: sx(num(raw.x, 0)),
+          y: sy(num(raw.y, 0)),
+          width: Math.max(16, sx(num(raw.width ?? raw.w, normalized ? 0.25 : 160))),
+          height: Math.max(16, sy(num(raw.height ?? raw.h, normalized ? 0.12 : 60))),
+          strokeColor: kind === "redact" ? "#27272a" : tc.stroke,
+          backgroundColor: kind === "redact" ? "#27272a" : "transparent",
+          strokeWidth: kind === "spotlight" ? 3 : 2,
+          strokeStyle: kind === "spotlight" ? "dashed" : "solid",
+          roughness: 0,
+          roundness: { type: 3 },
+        }),
+      );
     }
   }
 
-  // 解析连线：支持 from/to 自动绑定到已创建元素（含自动布局节点）或自由点列
   const lookup = new Map<string, SketchElement>();
   for (const el of options.existingElements) lookup.set(el.id, el);
   for (const el of created) lookup.set(el.id, el);
 
   for (const { raw, id } of pendingLines) {
-    const tone =
-      normalizeSketchTone(raw.tone) ?? (typeof raw.color === "string" ? undefined : "neutral");
-    const tc = resolveToneColors(tone ?? "neutral", hostDark);
+    const tc = resolveToneColors(normalizeSketchTone(raw.tone) ?? "neutral");
     const fromId = typeof raw.from === "string" ? raw.from.trim() : "";
     const toId = typeof raw.to === "string" ? raw.to.trim() : "";
     const fromEl = fromId ? lookup.get(fromId) : undefined;
@@ -1008,59 +1094,70 @@ function compileFreeformElements(
         .filter((p): p is Point => p !== null);
     } else {
       const p1 = fromEl
-        ? getBoundsCenter(getElementLocalBounds(fromEl))
+        ? {
+            x: Number(fromEl.x ?? 0) + Number(fromEl.width ?? 0) / 2,
+            y: Number(fromEl.y ?? 0) + Number(fromEl.height ?? 0) / 2,
+          }
         : { x: sx(num(raw.x1, 0)), y: sy(num(raw.y1, 0)) };
       const p2 = toEl
-        ? getBoundsCenter(getElementLocalBounds(toEl))
+        ? {
+            x: Number(toEl.x ?? 0) + Number(toEl.width ?? 0) / 2,
+            y: Number(toEl.y ?? 0) + Number(toEl.height ?? 0) / 2,
+          }
         : { x: sx(num(raw.x2, 120)), y: sy(num(raw.y2, 0)) };
       pts = [p1, p2];
     }
     if (pts.length < 2) continue;
 
-    const isArrow = raw.kind === "arrow" || raw.shape !== "line";
-    const endHead = parseArrowhead(raw.endArrowhead ?? raw.endArrow, isArrow ? "arrow" : "none");
-    const startHead = parseArrowhead(raw.startArrowhead ?? raw.startArrow, "none");
+    const isArrow = raw.kind === "arrow" || raw.type === "arrow" || raw.shape !== "line";
+    const endHead = parseArrowhead(raw.endArrowhead ?? raw.endArrow, isArrow ? "arrow" : null);
+    const startHead = parseArrowhead(raw.startArrowhead ?? raw.startArrow, null);
+    const rawArrowType = raw.arrowType ?? raw.arrow;
+    const arrowType: "sharp" | "curved" | "elbow" =
+      rawArrowType === "curved" || rawArrowType === "elbow" || rawArrowType === "sharp"
+        ? rawArrowType
+        : fromEl || toEl
+          ? "elbow"
+          : "sharp";
     const labelStr =
       typeof raw.label === "string"
         ? raw.label
         : typeof (raw.label as { text?: unknown } | undefined)?.text === "string"
           ? String((raw.label as { text: string }).text)
-          : "";
+          : undefined;
 
-    const line: LineElement = withLinePoints(
-      {
-        id,
-        kind: "line",
-        shape: endHead !== "none" || startHead !== "none" ? "arrow" : "line",
-        x1: pts[0].x,
-        y1: pts[0].y,
-        x2: pts[pts.length - 1].x,
-        y2: pts[pts.length - 1].y,
-        arrowType: parseArrowType(raw.arrowType ?? raw.arrow, fromEl || toEl ? "elbow" : "sharp"),
-        startArrowhead: startHead,
-        endArrowhead: endHead,
-        startBinding: fromEl ? { elementId: fromEl.id, anchor: { x: 0, y: 0 }, gap: 5 } : null,
-        endBinding: toEl ? { elementId: toEl.id, anchor: { x: 0, y: 0 }, gap: 5 } : null,
-        label: labelStr.trim() ? { text: labelStr.trim(), fontSize: 13 } : undefined,
-        tone,
-        color: typeof raw.color === "string" ? raw.color : tc.edge,
-        strokeWidth: Math.max(1, num(raw.strokeWidth, hasBackgroundImage ? 2.5 : 1.8)),
-        strokeStyle: parseStrokeStyle(raw.strokeStyle ?? raw.style, "solid"),
-        rotation: num(raw.rotation, 0),
-        opacity: Math.max(0.05, Math.min(1, num(raw.opacity, 1))),
-        seed: optNum(raw.seed) ?? hashElementSeed(id),
-      },
-      pts,
-    );
+    const { line, labelEl } = makeLinearElement({
+      id,
+      type: endHead || startHead ? "arrow" : "line",
+      points: pts,
+      color: typeof raw.color === "string" ? raw.color : tc.edge,
+      strokeWidth: Math.max(1, num(raw.strokeWidth, hasBackgroundImage ? 3 : 2)),
+      strokeStyle: parseStrokeStyle(raw.strokeStyle ?? raw.style, "solid"),
+      roughness,
+      arrowType,
+      startArrowhead: startHead,
+      endArrowhead: endHead,
+      startElementId: fromEl?.id,
+      endElementId: toEl?.id,
+      label: labelStr,
+      fontFamily: defaultFont,
+    });
+    if (fromEl && Array.isArray(fromEl.boundElements)) {
+      fromEl.boundElements.push({ id: line.id, type: "arrow" });
+    }
+    if (toEl && Array.isArray(toEl.boundElements)) {
+      toEl.boundElements.push({ id: line.id, type: "arrow" });
+    }
     created.push(line);
+    if (labelEl) created.push(labelEl);
   }
 
   return created;
 }
 
 /**
- * 将 JSON 字符串或对象统一编译为可渲染、可编辑的 `SketchDocument`。
- * 支持原生 `SketchDocument`、`.excalidraw` v2 以及 Agent 声明式 `SketchSpec`。
+ * 将 JSON 字符串或对象统一编译为标准 Excalidraw v2 `SketchDocument`：
+ * 支持标准/紧凑 `.excalidraw` v2、历史自研 `SketchDocument v1` 以及 Agent 声明式 `SketchSpec`。
  */
 export async function compileSketchSource(
   rawInput: string | Record<string, unknown>,
@@ -1073,59 +1170,85 @@ export async function compileSketchSource(
   }
 
   const defaultStyle = options?.defaultStyle ?? "hand-drawn";
-  const hostDark = Boolean(options?.hostDark);
+  const resolver: ImageAssetResolver =
+    options?.resolveImage ?? ((ref) => resolveImageRefToDataUrl(ref, options?.sessionId));
 
-  // 1. 原生 SketchDocument（含历史编辑保存版本）
-  if (isNativeSketchDocument(parsed)) {
-    const doc = parsed as unknown as SketchDocument;
-    const { bg, warning } = await resolveBackground(
-      doc.backgroundImage,
-      options?.resolveBackgroundImage,
-    );
-    const effectiveStyle =
-      options?.overrideStyle ?? normalizeSketchStyle(doc.style) ?? defaultStyle;
-    const nextDoc: SketchDocument = {
-      ...doc,
-      style: effectiveStyle,
-      backgroundImage: bg,
-    };
-    if (bg) {
-      const fitted = fitBackgroundCanvasSize(bg.naturalWidth, bg.naturalHeight, bg.rotate);
-      if (!doc.width || !doc.height) {
-        nextDoc.width = fitted.width;
-        nextDoc.height = fitted.height;
-      }
-    }
-    return { document: nextDoc, warning };
-  }
-
-  // 2. 标准 Excalidraw v2 文件
-  if (isExcalidrawDocument(parsed)) {
-    const doc = importSketchFromJson(
+  // 1. 标准 / 紧凑 Excalidraw v2 文档
+  if (isSketchDocument(parsed)) {
+    const doc = parseNativeOrLegacySketchJson(
       typeof rawInput === "string" ? rawInput : JSON.stringify(parsed),
     );
+    const hydrated = await hydrateDocumentFiles(doc, options?.sessionId);
+    const effectiveStyle = options?.overrideStyle ?? doc.style;
     return {
       document: {
-        ...doc,
-        style: options?.overrideStyle ?? defaultStyle,
+        ...hydrated.document,
+        ...(effectiveStyle ? { style: effectiveStyle } : {}),
       },
+      warning: hydrated.warning,
+    };
+  }
+
+  // 2. 历史自研 SketchDocument v1（无缝升级）
+  if (isLegacyV1Document(parsed)) {
+    const migrated = migrateLegacyV1Document(parsed);
+    const hydrated = await hydrateDocumentFiles(migrated, options?.sessionId);
+    const effectiveStyle = options?.overrideStyle ?? migrated.style ?? defaultStyle;
+    return {
+      document: { ...hydrated.document, style: effectiveStyle },
+      warning: hydrated.warning,
     };
   }
 
   // 3. Agent 声明式 SketchSpec
   const spec = parsed as SketchSpec;
   const effectiveStyle = options?.overrideStyle ?? normalizeSketchStyle(spec.style) ?? defaultStyle;
-  const { bg, warning } = await resolveBackground(
-    spec.backgroundImage,
-    options?.resolveBackgroundImage,
-  );
-
+  let warning: string | undefined;
   let canvasW = num(spec.width, 1200);
   let canvasH = num(spec.height, 800);
-  if (bg) {
-    const fitted = fitBackgroundCanvasSize(bg.naturalWidth, bg.naturalHeight, bg.rotate);
-    canvasW = fitted.width;
-    canvasH = fitted.height;
+  const files: Record<string, SketchFileEntry> = {};
+  const bgElements: SketchElement[] = [];
+
+  const rawBg = spec.backgroundImage;
+  const bgRef =
+    typeof rawBg === "string"
+      ? rawBg.trim()
+      : rawBg && typeof rawBg === "object" && typeof rawBg.src === "string"
+        ? rawBg.src.trim()
+        : "";
+  if (bgRef) {
+    const resolved = await resolver(bgRef);
+    if (resolved) {
+      const fitted = fitBackgroundCanvasSize(resolved.naturalWidth, resolved.naturalHeight);
+      canvasW = fitted.width;
+      canvasH = fitted.height;
+      const fileId = `bg-${nanoid(8)}`;
+      const persistentRef = resolved.persistentRef ?? extractPersistentRefFromUrl(bgRef);
+      files[fileId] = {
+        id: fileId,
+        mimeType: resolved.mimeType,
+        dataURL: resolved.dataURL,
+        ...(persistentRef ? { ref: persistentRef } : {}),
+        created: Date.now(),
+      };
+      bgElements.push(
+        expandCompactElement({
+          id: BACKGROUND_IMAGE_ELEMENT_ID,
+          type: "image",
+          x: 0,
+          y: 0,
+          width: canvasW,
+          height: canvasH,
+          strokeColor: "transparent",
+          roughness: 0,
+          locked: true,
+          fileId,
+          customData: { mocRole: "background" },
+        }),
+      );
+    } else {
+      warning = `Failed to load background image: ${bgRef}`;
+    }
   }
 
   const hasGraph =
@@ -1136,25 +1259,26 @@ export async function compileSketchSource(
     (Boolean(parseLayoutDirection(spec.layout)) ||
       (spec.nodes ?? []).some((n) => optNum(n.x) === undefined || optNum(n.y) === undefined));
 
-  let elements: SketchElement[] = [];
+  let elements: SketchElement[] = [...bgElements];
   if (needsAutoLayout) {
-    elements = await layoutGraphSpec(spec, effectiveStyle, hostDark);
+    elements = [...elements, ...(await layoutGraphSpec(spec, effectiveStyle))];
   } else if (hasGraph) {
-    // 显式给了坐标的 nodes/edges 转交自由构图归一化
     const pseudo: Record<string, unknown>[] = [
       ...(spec.groups ?? []).map((g) => ({ kind: "frame", ...g })),
       ...(spec.nodes ?? []).map((n) => ({ kind: "box", ...n })),
       ...(spec.edges ?? []).map((e) => ({ kind: "arrow", ...e })),
     ];
-    elements = compileFreeformElements(pseudo, {
-      normalized: spec.coords === "normalized",
-      canvasW,
-      canvasH,
-      hasBackgroundImage: Boolean(bg),
-      preset: effectiveStyle,
-      hostDark,
-      existingElements: [],
-    });
+    elements = [
+      ...elements,
+      ...compileFreeformElements(pseudo, {
+        normalized: spec.coords === "normalized",
+        canvasW,
+        canvasH,
+        hasBackgroundImage: bgElements.length > 0,
+        preset: effectiveStyle,
+        existingElements: elements,
+      }),
+    ];
   }
 
   if (Array.isArray(spec.elements) && spec.elements.length > 0) {
@@ -1162,80 +1286,106 @@ export async function compileSketchSource(
       normalized: spec.coords === "normalized",
       canvasW,
       canvasH,
-      hasBackgroundImage: Boolean(bg),
+      hasBackgroundImage: bgElements.length > 0,
       preset: effectiveStyle,
-      hostDark,
       existingElements: elements,
     });
     elements = [...elements, ...freeform];
   }
 
-  const background: CanvasBackground =
-    spec.background === "white" ||
-    spec.background === "grid" ||
-    spec.background === "dark" ||
-    spec.background === "transparent" ||
-    spec.background === "auto"
-      ? spec.background
-      : bg
-        ? "white"
-        : "auto";
+  const viewBackgroundColor =
+    typeof spec.backgroundColor === "string"
+      ? spec.backgroundColor
+      : spec.background === "white" || spec.background === "grid" || bgElements.length > 0
+        ? "#ffffff"
+        : spec.background === "dark"
+          ? "#18181b"
+          : "transparent";
 
   return {
     document: {
-      version: 1,
-      title: typeof spec.title === "string" && spec.title.trim() ? spec.title.trim() : undefined,
+      type: "excalidraw",
+      version: 2,
+      source: "moc-sketch",
+      ...(typeof spec.title === "string" && spec.title.trim() ? { title: spec.title.trim() } : {}),
       style: effectiveStyle,
-      canvasMode: bg ? "fixed" : "infinite",
-      width: canvasW,
-      height: canvasH,
-      background,
-      backgroundColor: typeof spec.backgroundColor === "string" ? spec.backgroundColor : undefined,
-      backgroundImage: bg,
       elements,
+      appState: {
+        viewBackgroundColor,
+        gridSize: spec.background === "grid" ? 20 : null,
+      },
+      files,
     },
     warning,
   };
 }
 
 /**
- * 对画板中现有的框/分组/绑定箭头执行一键 ELK 重新排版（供画板编辑器顶栏「Auto layout」使用）。
- * 保留未参与拓扑的手绘涂鸦、独立文本与标注，仅整齐重排拓扑节点、分组与绑定连线。
+ * 对 Excalidraw 场景中现有的图形节点与绑定箭头执行一键 ELK 自动重排（供画板顶栏 `Auto layout` 使用）。
+ * 保留未参与拓扑的图片、手绘涂鸦、画幅 frame 与独立文本。
  */
 export async function autoLayoutDocument(
   doc: SketchDocument,
   direction: LayoutDirection = "LR",
-  hostDark = false,
 ): Promise<SketchDocument> {
-  const boxes = doc.elements.filter((el): el is BoxShapeElement => el.kind === "box");
-  if (boxes.length < 2) return doc;
-  const frames = doc.elements.filter((el): el is FrameElement => el.kind === "frame");
-  const boxIds = new Set(boxes.map((b) => b.id));
-  const boundLines = doc.elements.filter(
-    (el): el is LineElement =>
-      el.kind === "line" &&
-      Boolean(el.startBinding && boxIds.has(el.startBinding.elementId)) &&
-      Boolean(el.endBinding && boxIds.has(el.endBinding.elementId)),
+  const active = doc.elements.filter((el) => el && el.isDeleted !== true);
+  const groupBoxes = active.filter(
+    (el) => el.type === "rectangle" && el.customData?.mocRole === "group",
   );
-  const usedIds = new Set<string>([
-    ...boxes.map((b) => b.id),
-    ...frames.map((f) => f.id),
-    ...boundLines.map((l) => l.id),
-  ]);
-  const others = doc.elements.filter((el) => !usedIds.has(el.id));
+  const groupIds = new Set(groupBoxes.map((g) => g.id));
+  const groupTitleIds = new Set(groupBoxes.map((g) => `${g.id}-title`));
 
-  // 判断每个 box 落在哪个最小包裹 frame 内，还原分组关系
-  const findSmallestParentFrame = (b: BoxShapeElement): string | undefined => {
-    const cx = b.x + b.width / 2;
-    const cy = b.y + b.height / 2;
-    let best: FrameElement | undefined;
+  const nodeShapes = active.filter(
+    (el) =>
+      (el.type === "rectangle" || el.type === "ellipse" || el.type === "diamond") &&
+      !groupIds.has(el.id),
+  );
+  if (nodeShapes.length < 2) return doc;
+
+  const nodeIds = new Set(nodeShapes.map((n) => n.id));
+  const textByContainer = new Map<string, SketchElement>();
+  for (const el of active) {
+    if (el.type === "text" && typeof el.containerId === "string" && el.containerId) {
+      textByContainer.set(el.containerId, el);
+    }
+  }
+
+  const boundArrows = active.filter((el) => {
+    if (el.type !== "arrow" && el.type !== "line") return false;
+    const sb = el.startBinding as { elementId?: string } | null | undefined;
+    const eb = el.endBinding as { elementId?: string } | null | undefined;
+    return Boolean(
+      sb?.elementId && nodeIds.has(sb.elementId) && eb?.elementId && nodeIds.has(eb.elementId),
+    );
+  });
+
+  const consumedIds = new Set<string>([
+    ...groupIds,
+    ...groupTitleIds,
+    ...nodeIds,
+    ...boundArrows.map((a) => a.id),
+  ]);
+  for (const id of [...nodeIds, ...boundArrows.map((a) => a.id)]) {
+    const bt = textByContainer.get(id);
+    if (bt) consumedIds.add(bt.id);
+  }
+  const untouched = active.filter((el) => !consumedIds.has(el.id));
+
+  const findParentGroup = (n: SketchElement): string | undefined => {
+    const cx = Number(n.x ?? 0) + Number(n.width ?? 0) / 2;
+    const cy = Number(n.y ?? 0) + Number(n.height ?? 0) / 2;
+    let best: SketchElement | undefined;
     let bestArea = Number.POSITIVE_INFINITY;
-    for (const f of frames) {
-      if (cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height) {
-        const area = f.width * f.height;
+    for (const g of groupBoxes) {
+      const gx = Number(g.x ?? 0);
+      const gy = Number(g.y ?? 0);
+      const gw = Number(g.width ?? 0);
+      const gh = Number(g.height ?? 0);
+      if (cx >= gx && cx <= gx + gw && cy >= gy && cy <= gy + gh) {
+        const area = gw * gh;
         if (area < bestArea) {
           bestArea = area;
-          best = f;
+          best = g;
         }
       }
     }
@@ -1244,56 +1394,69 @@ export async function autoLayoutDocument(
 
   const spec: SketchSpec = {
     layout: direction,
-    groups: frames.map((f) => ({
-      id: f.id,
-      title: f.title,
-      tone: f.tone,
-      color: f.color,
-      fillColor: f.fillColor,
-      dashed: f.strokeStyle !== "solid",
-    })),
-    nodes: boxes.map((b) => ({
-      id: b.id,
-      label: b.boundText?.text ?? "",
-      sublabel: b.sublabel,
-      shape: b.shape,
-      tone: b.tone,
-      color: b.color,
-      fillColor: b.fillColor,
-      fillMode: b.fillMode,
-      strokeStyle: b.strokeStyle,
-      cornerStyle: b.cornerStyle,
-      strokeWidth: b.strokeWidth,
-      fontSize: b.boundText?.fontSize,
-      fontFamily: b.boundText?.fontFamily,
-      group: findSmallestParentFrame(b),
-      width: b.width,
-      height: b.height,
-    })),
-    edges: boundLines.flatMap((l) =>
-      l.startBinding && l.endBinding
-        ? [
-            {
-              id: l.id,
-              from: l.startBinding.elementId,
-              to: l.endBinding.elementId,
-              label: l.label?.text,
-              tone: l.tone,
-              color: l.color,
-              arrowType: l.arrowType,
-              strokeStyle: l.strokeStyle,
-              strokeWidth: l.strokeWidth,
-              startArrowhead: l.startArrowhead,
-              endArrowhead: l.endArrowhead,
-            },
-          ]
-        : [],
-    ),
+    groups: groupBoxes.map((g) => {
+      const titleEl = active.find((el) => el.id === `${g.id}-title` && el.type === "text");
+      return {
+        id: g.id,
+        title:
+          (typeof titleEl?.text === "string" ? titleEl.text : undefined) ??
+          (typeof g.customData?.title === "string" ? g.customData.title : undefined),
+        color: typeof g.strokeColor === "string" ? g.strokeColor : undefined,
+        fillColor: typeof g.backgroundColor === "string" ? g.backgroundColor : undefined,
+        dashed: g.strokeStyle !== "solid",
+      };
+    }),
+    nodes: nodeShapes.map((n) => {
+      const bt = textByContainer.get(n.id);
+      return {
+        id: n.id,
+        label: typeof bt?.text === "string" ? bt.text : "",
+        shape: n.type,
+        color: typeof n.strokeColor === "string" ? n.strokeColor : undefined,
+        fillColor:
+          typeof n.backgroundColor === "string" && n.backgroundColor !== "transparent"
+            ? n.backgroundColor
+            : undefined,
+        fillMode:
+          n.backgroundColor === "transparent"
+            ? "none"
+            : typeof n.fillStyle === "string"
+              ? n.fillStyle
+              : "solid",
+        strokeStyle: typeof n.strokeStyle === "string" ? n.strokeStyle : "solid",
+        cornerStyle: n.roundness ? "round" : "sharp",
+        strokeWidth: typeof n.strokeWidth === "number" ? n.strokeWidth : 2,
+        fontSize: typeof bt?.fontSize === "number" ? bt.fontSize : 16,
+        group: findParentGroup(n),
+        width: typeof n.width === "number" ? n.width : undefined,
+        height: typeof n.height === "number" ? n.height : undefined,
+      };
+    }),
+    edges: boundArrows.flatMap((a) => {
+      const sb = a.startBinding as { elementId?: string } | null | undefined;
+      const eb = a.endBinding as { elementId?: string } | null | undefined;
+      if (!sb?.elementId || !eb?.elementId) return [];
+      const lbl = textByContainer.get(a.id);
+      return [
+        {
+          id: a.id,
+          from: sb.elementId,
+          to: eb.elementId,
+          label: typeof lbl?.text === "string" ? lbl.text : undefined,
+          color: typeof a.strokeColor === "string" ? a.strokeColor : undefined,
+          arrowType: a.elbowed ? "elbow" : a.roundness ? "curved" : "sharp",
+          strokeStyle: typeof a.strokeStyle === "string" ? a.strokeStyle : "solid",
+          strokeWidth: typeof a.strokeWidth === "number" ? a.strokeWidth : 2,
+          startArrowhead: typeof a.startArrowhead === "string" ? a.startArrowhead : "none",
+          endArrowhead: typeof a.endArrowhead === "string" ? a.endArrowhead : "none",
+        },
+      ];
+    }),
   };
 
-  const laid = await layoutGraphSpec(spec, doc.style ?? "hand-drawn", hostDark);
+  const laid = await layoutGraphSpec(spec, doc.style ?? "hand-drawn");
   return {
     ...doc,
-    elements: [...laid, ...others],
+    elements: [...untouched, ...laid],
   };
 }

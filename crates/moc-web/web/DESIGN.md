@@ -123,7 +123,7 @@
 
 ### 6.4 对话转写与活动流
 
-- **消息与内嵌工件**：用户消息为右对齐 `bg-bubble` 无框气泡；助手正文直接落在主舞台。交互组件（`widget`）默认落在 `rounded-xl bg-widget-stage p-4 ring-1 ring-inset ring-border-subtle` 画布中，上方配极简眉标与悬停显露的操作钮；矢量画板（`sketch`）透明底融入主舞台（带底图时加轻发丝框），支持 `Hand-drawn` / `Clean` / `Blueprint` 三种风格。
+- **消息与内嵌工件**：用户消息为右对齐 `bg-bubble` 无框气泡；助手正文直接落在主舞台。交互组件（`widget`）默认落在 `rounded-xl bg-widget-stage p-4 ring-1 ring-inset ring-border-subtle` 画布中，上方配极简眉标与悬停显露的操作钮；矢量画板（`sketch`）基于 Excalidraw 渲染，透明底融入主舞台（带底图时加轻发丝框），支持 `Hand-drawn` / `Clean` 两种风格。
 - **Widget 设计归属**：用户指定的视觉参考和项目品牌优先。`native` 模拟工作台，`adaptive` 跟随宿主主题，`creative` 自管根样式与字体，只有根标记 `data-moc-tailwind="true"` 才额外载入标准 Tailwind。未标注沿用原机制。
 - **沙盒控件**：选中用 `--accent-bg`（宿主 `--accent`），悬停用 `--hover-bg`，品牌与次要文字分别用 `--brand` 和 `--muted-foreground`；历史短名 `--accent`、`--muted` 分别保留品牌、次要文字语义。分段组透明，推荐标签用点线，不跟随选择移动；终端展示中点线用蓝色。只有稳定的可用性问题才在原操作区提供「修复显示」。
 - **过程折叠（Working / Worked）**：活跃段默认展开，标题带 `Shimmer` 与实时计时。`Settings → General → Collapse Work` 控制工作过程的折叠：`Never` 在回复结束后保持展开；`Previous Turns`（默认）逐段收起最新一轮的工作过程，模型正文常显，发送下一条用户消息后再整体收起前一轮；`All Turns` 在每轮结束时整体收起。收起后显示「Worked X +N −M」（无改动省略 `+N −M`）。

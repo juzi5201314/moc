@@ -1,571 +1,355 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   allocateNextSketchUri,
   isSketchArtifactUri,
   shouldAutoPersistSketch,
 } from "@/lib/sketch-uri";
-import { compileSketchSource } from "./compiler";
 import {
-  computeElbowRoute,
-  constrainLineEnd,
-  flipElementInBounds,
-  getElementLocalBounds,
-  getElementWorldBounds,
-  hitTestElement,
-  recognizeDrawnShape,
-  resizeElementInBounds,
-  rotateElement90CW,
-  rotateElementAround,
-  segmentHitsElement,
-  splitStrokeByEraser,
-  translateElement,
-} from "./geometry";
+  compactSketchDocument,
+  expandCompactElement,
+  migrateLegacyV1Document,
+  parseNativeOrLegacySketchJson,
+} from "./codec";
+import { autoLayoutDocument, compileSketchSource } from "./compiler";
+import { externalizeDocumentFiles, extractPersistentRefFromUrl } from "./image-files";
 import {
-  canRedo,
-  canUndo,
-  createHistory,
-  pushHistory,
-  redoHistory,
-  replacePresent,
-  undoHistory,
-} from "./history";
-import {
-  computeExportBounds,
-  exportDocumentToSvg,
-  exportToExcalidrawJson,
-  importSketchFromJson,
-} from "./serialization";
-import {
-  alignElements,
-  computeMoveSnap,
-  distributeElements,
-  findBindingTarget,
-  syncBoundArrows,
-} from "./snapping";
-import {
-  applyStyleSnapshot,
-  expandSelectionWithGroups,
-  extractStyleSnapshot,
-  groupElements,
-  reorderElements,
-  unbindTextFromBox,
-  ungroupElements,
-  wrapTextInContainer,
-} from "./style-utils";
-import {
-  type BoxShapeElement,
+  BACKGROUND_IMAGE_ELEMENT_ID,
   createEmptyDocument,
-  type FreehandElement,
   fitBackgroundCanvasSize,
-  getLinePoints,
-  type LineElement,
-  nextCalloutNumber,
-  type StrokePoint,
-  type TextElement,
-  withLinePoints,
+  hasBackgroundImageElement,
+  hasDrawableContent,
 } from "./types";
 
-describe("sketch geometry & history", () => {
-  it("历史栈支持 push / undo / redo 与原地替换，且限制上限", () => {
-    let h = createHistory(0);
-    expect(canUndo(h)).toBe(false);
-    expect(canRedo(h)).toBe(false);
-
-    h = pushHistory(h, 1);
-    h = replacePresent(h, 2);
-    expect(h.present).toBe(2);
-    expect(h.past).toEqual([0]);
-
-    h = undoHistory(h);
-    expect(h.present).toBe(0);
-    expect(canRedo(h)).toBe(true);
-
-    h = redoHistory(h);
-    expect(h.present).toBe(2);
-
-    for (let i = 3; i <= 120; i++) h = pushHistory(h, i);
-    expect(h.past.length).toBe(100);
-    expect(h.present).toBe(120);
+describe("sketch codec, compiler & image externalization", () => {
+  it("底图尺寸按边界等比缩放", () => {
+    expect(fitBackgroundCanvasSize(3840, 1920, 0)).toEqual({ width: 1920, height: 960 });
+    expect(fitBackgroundCanvasSize(3840, 1920, 90)).toEqual({ width: 960, height: 1920 });
+    expect(fitBackgroundCanvasSize(320, 160, 0)).toEqual({ width: 640, height: 320 });
   });
 
-  it("底图画布尺寸在旋转与缩放边界内正确适配", () => {
-    expect(fitBackgroundCanvasSize(4000, 2000, 0)).toEqual({ width: 2048, height: 1024 });
-    expect(fitBackgroundCanvasSize(4000, 2000, 90)).toEqual({ width: 1024, height: 2048 });
-    expect(fitBackgroundCanvasSize(400, 200, 0)).toEqual({ width: 800, height: 400 });
-  });
-
-  it("序号圆标自动递增且命中检测支持旋转与空心矩形边界", () => {
-    const rect: BoxShapeElement = {
-      id: "r1",
-      kind: "box",
-      shape: "rect",
-      x: 100,
-      y: 100,
-      width: 200,
-      height: 100,
-      color: "#111111",
-      strokeWidth: 6,
-      fillMode: "none",
-      strokeStyle: "solid",
-      rotation: Math.PI / 2,
-      opacity: 1,
+  it("紧凑序列化剥离墓碑、孤立图片与默认值，且往返还原无损", () => {
+    const doc = createEmptyDocument();
+    doc.title = "System Flow";
+    doc.elements = [
+      expandCompactElement({
+        id: "r1",
+        type: "rectangle",
+        x: 12.3456,
+        y: 20.00001,
+        width: 160,
+        height: 60,
+        strokeColor: "#2563eb",
+        backgroundColor: "#e8f0fe",
+        version: 42,
+        versionNonce: 999,
+        updated: 1735632000000,
+      }),
+      expandCompactElement({
+        id: "deleted-1",
+        type: "ellipse",
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 50,
+        isDeleted: true,
+      }),
+      expandCompactElement({
+        id: "img-1",
+        type: "image",
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+        fileId: "f1",
+      }),
+    ];
+    doc.files = {
+      f1: {
+        id: "f1",
+        mimeType: "image/png",
+        ref: "artifact://browser/page.png",
+        dataURL: "data:image/png;base64,AAA",
+      },
+      orphan: { id: "orphan", mimeType: "image/png", ref: "artifact://browser/unused.png" },
     };
 
-    const world = getElementWorldBounds(rect);
-    expect(Math.round(world.width)).toBe(100);
-    expect(Math.round(world.height)).toBe(200);
+    const compact = compactSketchDocument(doc, { stripInlineDataUrls: true });
+    expect(compact.elements).toHaveLength(2);
+    expect(compact.elements[0]).toMatchObject({
+      id: "r1",
+      type: "rectangle",
+      x: 12.35,
+      y: 20,
+      width: 160,
+      height: 60,
+      strokeColor: "#2563eb",
+      backgroundColor: "#e8f0fe",
+    });
+    expect("version" in compact.elements[0]).toBe(false);
+    expect("updated" in compact.elements[0]).toBe(false);
+    expect("isDeleted" in compact.elements[0]).toBe(false);
+    expect(Object.keys(compact.files ?? {})).toEqual(["f1"]);
+    expect(compact.files?.f1.dataURL).toBeUndefined();
+    expect(compact.files?.f1.ref).toBe("artifact://browser/page.png");
 
-    // 旋转 90° 后中心在 (200, 150)，空心内部默认不命中，允许内部命中时返回 true
-    expect(hitTestElement(rect, { x: 200, y: 150 }, 6)).toBe(false);
-    expect(hitTestElement(rect, { x: 200, y: 150 }, 6, { allowHollowInterior: true })).toBe(true);
-    expect(hitTestElement(rect, { x: 200, y: 50 }, 8)).toBe(true);
+    const reparsed = parseNativeOrLegacySketchJson(JSON.stringify(compact));
+    expect(reparsed.title).toBe("System Flow");
+    expect(reparsed.elements).toHaveLength(2);
+    expect(reparsed.elements[0].opacity).toBe(100);
+    expect(reparsed.elements[0].isDeleted).toBe(false);
+  });
 
-    expect(
-      nextCalloutNumber([
-        rect,
+  it("externalizeDocumentFiles 保留已有持久 ref，并将新粘贴内联图片经 uploader 外置为短 ref", async () => {
+    const doc = createEmptyDocument();
+    doc.elements = [
+      expandCompactElement({
+        id: "i1",
+        type: "image",
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        fileId: "existing",
+      }),
+      expandCompactElement({
+        id: "i2",
+        type: "image",
+        x: 120,
+        y: 0,
+        width: 100,
+        height: 100,
+        fileId: "pasted",
+      }),
+    ];
+    doc.files = {
+      existing: {
+        id: "existing",
+        mimeType: "image/png",
+        ref: "artifact://browser/shot.png",
+        dataURL: "data:image/png;base64,AAAA",
+      },
+      pasted: {
+        id: "pasted",
+        mimeType: "image/png",
+        dataURL: "data:image/png;base64,iVBORw0KGgo=",
+      },
+      unused: {
+        id: "unused",
+        mimeType: "image/png",
+        dataURL: "data:image/png;base64,BBBB",
+      },
+    };
+
+    const uploader = vi.fn(async (_sid: string, _blob: Blob) => ({
+      path: "/tmp/session/uploads/deadbeef/sketch-pasted.png",
+      size: 8,
+    }));
+
+    const out = await externalizeDocumentFiles(doc, "ses-123", uploader);
+    expect(uploader).toHaveBeenCalledTimes(1);
+    expect(Object.keys(out.files ?? {}).sort()).toEqual(["existing", "pasted"]);
+    expect(out.files?.existing).toEqual({
+      id: "existing",
+      mimeType: "image/png",
+      ref: "artifact://browser/shot.png",
+    });
+    expect(out.files?.pasted).toEqual({
+      id: "pasted",
+      mimeType: "image/png",
+      ref: "/tmp/session/uploads/deadbeef/sketch-pasted.png",
+    });
+  });
+
+  it("提取 /fs/raw 带鉴权 URL 中的纯路径作为持久化引用", () => {
+    expect(extractPersistentRefFromUrl("/fs/raw?path=%2Frepo%2Fimg.png&token=secret")).toBe(
+      "/repo/img.png",
+    );
+    expect(extractPersistentRefFromUrl("artifact://browser/shot.png")).toBe(
+      "artifact://browser/shot.png",
+    );
+    expect(extractPersistentRefFromUrl("data:image/png;base64,AA==")).toBeUndefined();
+    expect(extractPersistentRefFromUrl("/image-playground/api/images/1/file")).toBeUndefined();
+  });
+
+  it("兼容迁移旧版自研 SketchDocument v1 为标准 Excalidraw v2", () => {
+    const legacy = {
+      version: 1,
+      title: "Legacy Diagram",
+      style: "blueprint",
+      width: 1200,
+      height: 800,
+      background: "white",
+      backgroundImage: {
+        src: "artifact://browser/old.png",
+        naturalWidth: 1200,
+        naturalHeight: 800,
+        rotate: 0,
+      },
+      elements: [
         {
-          id: "c1",
-          kind: "callout",
-          x: 10,
-          y: 10,
-          radius: 20,
-          number: 3,
-          color: "#000",
+          id: "g1",
+          kind: "frame",
+          x: 20,
+          y: 20,
+          width: 400,
+          height: 200,
+          title: "Backend",
+          color: "#a1a1aa",
+          strokeWidth: 1.5,
+          strokeStyle: "dashed",
           rotation: 0,
           opacity: 1,
         },
-      ]),
-    ).toBe(4);
-  });
-
-  it("橡皮擦对象相交、局部切分笔迹、元素变换与 45° 约束正确", () => {
-    const stroke: FreehandElement = {
-      id: "s1",
-      kind: "stroke",
-      brush: "pen",
-      color: "#111111",
-      size: 6,
-      opacity: 1,
-      rotation: 0,
-      points: Array.from({ length: 21 }, (_, i) => [i * 10, 10, 0.5] as StrokePoint),
-    };
-
-    expect(segmentHitsElement(stroke, { x: 100, y: 0 }, { x: 100, y: 20 }, 6)).toBe(true);
-    expect(segmentHitsElement(stroke, { x: 100, y: 50 }, { x: 100, y: 80 }, 6)).toBe(false);
-
-    // 局部切分橡皮擦：从正中擦断生成两段独立笔迹，未命中返回原引用
-    const untouched = splitStrokeByEraser(stroke, { x: 100, y: 60 }, { x: 100, y: 80 }, 8);
-    expect(untouched).toHaveLength(1);
-    expect(untouched[0]).toBe(stroke);
-
-    const split = splitStrokeByEraser(stroke, { x: 100, y: -5 }, { x: 100, y: 25 }, 12);
-    expect(split).toHaveLength(2);
-    expect(split[0].points[0][0]).toBe(0);
-    expect(split[1].points[split[1].points.length - 1][0]).toBe(200);
-
-    const moved = translateElement(stroke, 20, 30) as FreehandElement;
-    expect(moved.points[0][0]).toBe(20);
-    expect(moved.points[0][1]).toBe(40);
-
-    const from = getElementLocalBounds(stroke);
-    const resized = resizeElementInBounds(stroke, from, {
-      x: 0,
-      y: 0,
-      width: from.width * 2,
-      height: from.height * 2,
-    }) as FreehandElement;
-    expect(resized.size).toBe(12);
-
-    const snapped = constrainLineEnd({ x: 0, y: 0 }, { x: 100, y: 12 });
-    expect(Math.round(snapped.y)).toBe(0);
-  });
-
-  it("底图顺时针旋转 90°、多选旋转与水平翻转正确", () => {
-    const line: LineElement = withLinePoints(
-      {
-        id: "l-rot",
-        kind: "line",
-        shape: "arrow",
-        x1: 300,
-        y1: 50,
-        x2: 360,
-        y2: 80,
-        color: "#c63a24",
-        strokeWidth: 6,
-        strokeStyle: "solid",
-        rotation: 0,
-        opacity: 1,
-      },
-      [
-        { x: 300, y: 50 },
-        { x: 360, y: 80 },
+        {
+          id: "n1",
+          kind: "box",
+          shape: "rect",
+          x: 40,
+          y: 60,
+          width: 140,
+          height: 60,
+          color: "#2563eb",
+          fillColor: "#e8f0fe",
+          strokeWidth: 2,
+          fillMode: "solid",
+          strokeStyle: "solid",
+          boundText: { text: "API" },
+          sublabel: "Rust",
+          rotation: 0,
+          opacity: 1,
+        },
+        {
+          id: "c1",
+          kind: "callout",
+          x: 300,
+          y: 100,
+          radius: 18,
+          number: 1,
+          color: "#be123c",
+          pointer: { x: 200, y: 90 },
+          rotation: 0,
+          opacity: 1,
+        },
       ],
-    );
-    const r4 = rotateElement90CW(
-      rotateElement90CW(rotateElement90CW(rotateElement90CW(line, 260), 400), 260),
-      400,
-    ) as LineElement;
-    expect(r4).toMatchObject({ x1: 300, y1: 50, x2: 360, y2: 80 });
-
-    // 多选绕公共中心旋转 180°
-    const box: BoxShapeElement = {
-      id: "b1",
-      kind: "box",
-      shape: "rect",
-      x: 0,
-      y: 0,
-      width: 40,
-      height: 20,
-      color: "#111111",
-      strokeWidth: 2,
-      fillMode: "none",
-      strokeStyle: "solid",
-      rotation: 0,
-      opacity: 1,
-    };
-    const rot180 = rotateElementAround(box, { x: 100, y: 10 }, Math.PI) as BoxShapeElement;
-    expect(rot180.x).toBeCloseTo(160, 5);
-    expect(rot180.y).toBeCloseTo(0, 5);
-
-    const flipped = flipElementInBounds(
-      box,
-      { x: 0, y: 0, width: 200, height: 20 },
-      "horizontal",
-    ) as BoxShapeElement;
-    expect(Math.round(flipped.x)).toBe(160);
-  });
-
-  it("手绘图形识别（Draw to Shape）能识别直线、矩形与圆", () => {
-    const style = {
-      color: "#111111",
-      strokeWidth: 4,
-      fillMode: "none" as const,
-      strokeStyle: "solid" as const,
-      cornerStyle: "round" as const,
     };
 
-    const linePts: StrokePoint[] = Array.from({ length: 12 }, (_, i) => [
-      i * 20,
-      50 + (i % 2),
-      0.5,
-    ]);
-    const recLine = recognizeDrawnShape(linePts, style);
-    expect(recLine?.kind).toBe("line");
-
-    const circlePts: StrokePoint[] = Array.from({ length: 37 }, (_, i) => {
-      const a = (i / 36) * Math.PI * 2;
-      return [200 + Math.cos(a) * 60, 200 + Math.sin(a) * 60, 0.5];
-    });
-    const recCircle = recognizeDrawnShape(circlePts, style);
-    expect(recCircle?.kind).toBe("box");
-    expect(recCircle?.kind === "box" && recCircle.shape).toBe("ellipse");
-
-    const rectPts: StrokePoint[] = [];
-    for (let i = 0; i <= 10; i++) rectPts.push([100 + i * 16, 100, 0.5]);
-    for (let i = 1; i <= 10; i++) rectPts.push([260, 100 + i * 10, 0.5]);
-    for (let i = 1; i <= 10; i++) rectPts.push([260 - i * 16, 200, 0.5]);
-    for (let i = 1; i <= 10; i++) rectPts.push([100, 200 - i * 10, 0.5]);
-    const recRect = recognizeDrawnShape(rectPts, style);
-    expect(recRect?.kind).toBe("box");
-    expect(recRect?.kind === "box" && recRect.shape).toBe("rect");
-  });
-});
-
-describe("sketch snapping, binding, grouping & serialization", () => {
-  const makeBox = (id: string, x: number, y: number, w = 100, h = 60): BoxShapeElement => ({
-    id,
-    kind: "box",
-    shape: "rect",
-    x,
-    y,
-    width: w,
-    height: h,
-    color: "#111111",
-    fillColor: "#e7f5ff",
-    strokeWidth: 3,
-    fillMode: "solid",
-    strokeStyle: "solid",
-    cornerStyle: "round",
-    rotation: 0,
-    opacity: 1,
+    const migrated = migrateLegacyV1Document(legacy);
+    expect(migrated.type).toBe("excalidraw");
+    expect(migrated.version).toBe(2);
+    expect(migrated.style).toBe("clean");
+    expect(hasBackgroundImageElement(migrated)).toBe(true);
+    const bgEl = migrated.elements.find((e) => e.id === BACKGROUND_IMAGE_ELEMENT_ID);
+    expect(bgEl?.fileId).toBeTruthy();
+    expect(migrated.files?.[String(bgEl?.fileId)]?.ref).toBe("artifact://browser/old.png");
+    const boundText = migrated.elements.find((e) => e.containerId === "n1");
+    expect(boundText?.text).toBe("API\nRust");
   });
 
-  it("箭头吸附绑定、目标移动自动跟随、目标删除解绑及正交路由正确", () => {
-    const a = makeBox("a", 0, 0, 100, 60);
-    const b = makeBox("b", 240, 120, 100, 60);
-
-    const cand = findBindingTarget({ x: 102, y: 30 }, [a, b], null, 18);
-    expect(cand?.element.id).toBe("a");
-    expect(cand?.binding.anchor).toEqual({ x: 1, y: 0 });
-
-    const arrow = withLinePoints(
-      {
-        id: "arr1",
-        kind: "line",
-        shape: "arrow",
-        x1: 106,
-        y1: 30,
-        x2: 234,
-        y2: 150,
-        arrowType: "elbow",
-        startBinding: { elementId: "a", anchor: { x: 1, y: 0 }, gap: 6 },
-        endBinding: { elementId: "b", anchor: { x: -1, y: 0 }, gap: 6 },
-        color: "#111111",
-        strokeWidth: 3,
-        strokeStyle: "solid",
-        rotation: 0,
-        opacity: 1,
-      },
-      [
-        { x: 106, y: 30 },
-        { x: 234, y: 150 },
-      ],
-    );
-
-    // 移动 b 后，绑定箭头终点自动跟随到新边缘
-    const movedB = translateElement(b, 60, 40);
-    const synced = syncBoundArrows([a, movedB, arrow], new Set(["b"]));
-    const syncedArrow = synced[2] as LineElement;
-    expect(Math.round(syncedArrow.x2)).toBe(294);
-    expect(Math.round(syncedArrow.y2)).toBe(190);
-
-    // 正交直角路由生成中间折点
-    const elbow = computeElbowRoute(getLinePoints(syncedArrow), { x: 1, y: 0 }, { x: -1, y: 0 });
-    expect(elbow.length).toBeGreaterThanOrEqual(4);
-
-    // 删除 b 后，箭头自动解除 endBinding
-    const afterDelete = syncBoundArrows([a, syncedArrow]);
-    expect((afterDelete[1] as LineElement).endBinding).toBeNull();
-  });
-
-  it("智能对齐吸附、6 向对齐、等距分布、编组与 4 档图层排序正确", () => {
-    const b1 = makeBox("b1", 0, 0, 80, 40);
-    const b2 = makeBox("b2", 140, 20, 80, 40);
-    const b3 = makeBox("b3", 360, 60, 80, 40);
-
-    // 对象边缘对齐吸附
-    const snap = computeMoveSnap({ x: 3, y: 100, width: 80, height: 40 }, [b1], {
-      snapObjects: true,
-      snapGrid: false,
-      threshold: 8,
-    });
-    expect(snap.dx).toBe(-3);
-    expect(snap.guides.some((g) => g.kind === "line" && g.axis === "x" && g.value === 0)).toBe(
-      true,
-    );
-
-    // 顶对齐 + 水平等距分布
-    const aligned = alignElements([b1, b2, b3], ["b1", "b2", "b3"], "top");
-    expect((aligned[1] as BoxShapeElement).y).toBe(0);
-    expect((aligned[2] as BoxShapeElement).y).toBe(0);
-
-    const distributed = distributeElements(aligned, ["b1", "b2", "b3"], "horizontal");
-    expect(Math.round((distributed[1] as BoxShapeElement).x)).toBe(180);
-
-    // 编组、自动扩展选区与解组
-    const grouped = groupElements([b1, b2, b3], ["b1", "b2"]);
-    expect(expandSelectionWithGroups(grouped, ["b1"]).sort()).toEqual(["b1", "b2"]);
-    const ungrouped = ungroupElements(grouped, ["b1"]);
-    expect(expandSelectionWithGroups(ungrouped, ["b1"])).toEqual(["b1"]);
-
-    // 4 档图层重排
-    const forward = reorderElements([b1, b2, b3], ["b1"], "forward").map((e) => e.id);
-    expect(forward).toEqual(["b2", "b1", "b3"]);
-    const front = reorderElements([b1, b2, b3], ["b1"], "front").map((e) => e.id);
-    expect(front).toEqual(["b2", "b3", "b1"]);
-  });
-
-  it("样式复制粘贴、文字套框解绑与 .excalidraw / SVG 双向导出正确", () => {
-    const styledBox: BoxShapeElement = {
-      ...makeBox("box1", 20, 30, 160, 80),
-      fillMode: "hachure",
-      strokeStyle: "dashed",
-      boundText: { text: "API Gateway", fontSize: 18, fontFamily: "mono", align: "center" },
-    };
-    const plainBox = makeBox("box2", 260, 30, 120, 60);
-    const snap = extractStyleSnapshot(styledBox);
-    const pasted = applyStyleSnapshot(plainBox, snap) as BoxShapeElement;
-    expect(pasted.fillMode).toBe("hachure");
-    expect(pasted.strokeStyle).toBe("dashed");
-
-    // 独立文字套框 -> 再解绑
-    const textEl: TextElement = {
-      id: "t1",
-      kind: "text",
-      x: 40,
-      y: 200,
-      text: "Worker",
-      color: "#111111",
-      fontSize: 20,
-      pill: false,
-      rotation: 0,
-      opacity: 1,
-    };
-    const wrapped = wrapTextInContainer([textEl], "t1", {
-      fillMode: "none",
-      strokeWidth: 2,
-      strokeStyle: "solid",
-    });
-    expect(wrapped).not.toBeNull();
-    if (!wrapped) return;
-    expect(wrapped.elements[0].kind).toBe("box");
-    const unbound = unbindTextFromBox(wrapped.elements, wrapped.newBoxId);
-    expect(unbound?.elements).toHaveLength(2);
-    expect(unbound?.elements[1].kind).toBe("text");
-
-    // 无限画布自动包围盒导出、SVG 生成与 .excalidraw 双向无损往返
-    const doc = createEmptyDocument("1:1", "infinite");
-    doc.elements = [styledBox, plainBox];
-    const exportBounds = computeExportBounds(doc, { area: "auto", padding: 20 });
-    expect(exportBounds.x).toBe(0);
-    expect(exportBounds.width).toBe(400);
-
-    const svgHand = exportDocumentToSvg(doc);
-    expect(svgHand).toContain("<svg");
-    expect(svgHand).toContain("API Gateway");
-    expect(svgHand).toContain("<path");
-
-    const svgClean = exportDocumentToSvg(doc, { stylePreset: "clean" });
-    expect(svgClean).toContain("<pattern");
-
-    const excalidrawJson = exportToExcalidrawJson(doc);
-    const reimported = importSketchFromJson(excalidrawJson);
-    expect(reimported.elements).toHaveLength(2);
-    const reBox = reimported.elements[0] as BoxShapeElement;
-    expect(reBox.boundText?.text).toBe("API Gateway");
-    expect(reBox.fillMode).toBe("hachure");
-    expect(reBox.strokeStyle).toBe("dashed");
-  });
-
-  it("编译声明式 SketchSpec（ELK 分组自动排版、归一化标注、多风格导出与不可变版本递增）", async () => {
-    const graphSpec = JSON.stringify({
+  it("Agent 声明式 SketchSpec 经 ELK 编译为带分组、绑定文字与正交箭头的 Excalidraw v2 文档", async () => {
+    const spec = {
       title: "Auth Architecture",
       layout: "LR",
-      style: "hand-drawn",
-      groups: [{ id: "core", label: "Core Services", tone: "blue" }],
+      groups: [{ id: "svc", label: "Services", tone: "blue", dashed: true }],
       nodes: [
-        { id: "client", label: "Web UI", shape: "pill", tone: "neutral" },
-        {
-          id: "auth",
-          label: "Auth Gate",
-          sublabel: "JWT + OAuth2",
-          group: "core",
-          shape: "diamond",
-          tone: "amber",
-        },
-        { id: "db", label: "Users DB", group: "core", shape: "cylinder", tone: "green" },
+        { id: "web", label: "WebUI", tone: "blue" },
+        { id: "api", label: "Gateway", sublabel: "Axum", group: "svc", tone: "violet" },
+        { id: "db", label: "Postgres", group: "svc", tone: "green" },
       ],
       edges: [
-        { from: "client", to: "auth", label: "POST /login" },
-        { from: "auth", to: "db", label: "query", style: "dashed" },
+        { from: "web", to: "api", label: "JWT" },
+        { from: "api", to: "db", label: "SQL" },
       ],
-    });
+    };
 
-    const compiled = await compileSketchSource(graphSpec, { defaultStyle: "hand-drawn" });
-    const frames = compiled.document.elements.filter((e) => e.kind === "frame");
-    const boxes = compiled.document.elements.filter((e) => e.kind === "box");
-    const lines = compiled.document.elements.filter((e) => e.kind === "line");
-    expect(compiled.document.title).toBe("Auth Architecture");
-    expect(frames).toHaveLength(1);
-    expect(boxes).toHaveLength(3);
-    expect(lines).toHaveLength(2);
-    expect(boxes.map((b) => b.shape).sort()).toEqual(["cylinder", "diamond", "pill"]);
-    // LR 排版：上游节点位于下游节点左侧
-    const clientBox = boxes.find((b) => b.id === "client");
-    const dbBox = boxes.find((b) => b.id === "db");
-    expect(clientBox && dbBox && clientBox.x < dbBox.x).toBe(true);
+    const { document } = await compileSketchSource(spec);
+    expect(document.type).toBe("excalidraw");
+    expect(document.version).toBe(2);
+    expect(document.title).toBe("Auth Architecture");
 
-    // 三种视觉风格与深浅色主题均可稳定导出 SVG
-    const svgHand = exportDocumentToSvg(compiled.document, {
-      stylePreset: "hand-drawn",
-      hostDark: false,
-    });
-    const svgClean = exportDocumentToSvg(compiled.document, {
-      stylePreset: "clean",
-      hostDark: true,
-    });
-    const svgBlueprint = exportDocumentToSvg(compiled.document, {
-      stylePreset: "blueprint",
-      hostDark: false,
-    });
-    expect(svgHand).toContain("Auth Gate");
-    expect(svgHand).toContain("JWT + OAuth2");
-    expect(svgClean).toContain("Core Services");
-    expect(svgBlueprint).toContain("POST /login");
+    const apiNode = document.elements.find((e) => e.id === "api");
+    const dbNode = document.elements.find((e) => e.id === "db");
+    expect(apiNode?.type).toBe("rectangle");
+    expect(dbNode?.type).toBe("rectangle");
+    expect(Number(dbNode?.x)).toBeGreaterThan(Number(apiNode?.x));
 
-    // 自由模式 + 归一化坐标（0..1）映射到逻辑画布像素
-    const normSpec = JSON.stringify({
-      coords: "normalized",
-      width: 1000,
-      height: 500,
-      elements: [
-        { kind: "rect", x: 0.1, y: 0.2, w: 0.3, h: 0.4, label: "Hero", tone: "rose" },
-        { kind: "callout", x: 0.5, y: 0.5, number: 1, pointer: [0.25, 0.4] },
-      ],
-    });
-    const normCompiled = await compileSketchSource(normSpec);
-    const rectEl = normCompiled.document.elements[0] as BoxShapeElement;
-    expect(rectEl.x).toBe(100);
-    expect(rectEl.y).toBe(100);
-    expect(rectEl.width).toBe(300);
-    expect(rectEl.height).toBe(200);
+    const apiText = document.elements.find((e) => e.containerId === "api");
+    expect(apiText?.text).toBe("Gateway\nAxum");
 
-    // 不可变历史版本 URI 递增与合法性校验
-    expect(isSketchArtifactUri("artifact://sketches/arch-v1.json")).toBe(true);
-    expect(isSketchArtifactUri("artifact://sketches/arch.html")).toBe(false);
-    expect(
-      allocateNextSketchUri({ baseUri: "artifact://sketches/arch-v1.json" }, [
-        "artifact://sketches/arch-v1.json",
-        "artifact://sketches/arch-v2.json",
-      ]),
-    ).toBe("artifact://sketches/arch-v3.json");
-    expect(allocateNextSketchUri({ title: "Payment Flow" }, [])).toBe(
-      "artifact://sketches/payment-flow-v1.json",
+    const arrow = document.elements.find(
+      (e) =>
+        e.type === "arrow" &&
+        (e.startBinding as { elementId?: string } | null)?.elementId === "web",
     );
+    expect(arrow).toBeTruthy();
+    expect(arrow?.elbowed).toBe(true);
+
+    // 验证 autoLayoutDocument 保持节点与额外自由元素的完整重排
+    const withFreehand = {
+      ...document,
+      elements: [
+        ...document.elements,
+        expandCompactElement({
+          id: "free-1",
+          type: "freedraw",
+          x: 10,
+          y: 10,
+          points: [
+            [0, 0],
+            [20, 20],
+          ],
+        }),
+      ],
+    };
+    const relaid = await autoLayoutDocument(withFreehand, "TB");
+    expect(relaid.elements.some((e) => e.id === "free-1")).toBe(true);
+    expect(relaid.elements.some((e) => e.id === "api")).toBe(true);
   });
 
-  it("内联 data URL 底图标注不自动保存为脱离底图的画板 artifact", () => {
-    const stroke: FreehandElement = {
-      id: "s1",
-      kind: "stroke",
-      brush: "pen",
-      points: [
-        [0, 0, 0.5],
-        [10, 10, 0.5],
+  it("支持归一化坐标底图批注编译并保留底图 ref 引用", async () => {
+    const spec = {
+      title: "UI Review",
+      backgroundImage: "artifact://browser/shot.png",
+      coords: "normalized",
+      elements: [
+        { kind: "box", id: "target", x: 0.5, y: 0.25, w: 0.25, h: 0.1, tone: "rose" },
+        { kind: "text", id: "note", x: 0.1, y: 0.1, text: "Check alignment", tone: "rose" },
       ],
-      color: "#ef4444",
-      size: 3,
-      opacity: 1,
-      rotation: 0,
     };
+    const { document } = await compileSketchSource(spec, {
+      resolveImage: async (ref) => ({
+        dataURL: "data:image/png;base64,AA==",
+        mimeType: "image/png",
+        naturalWidth: 1000,
+        naturalHeight: 800,
+        persistentRef: ref,
+      }),
+    });
+    expect(hasBackgroundImageElement(document)).toBe(true);
+    const box = document.elements.find((e) => e.id === "target");
+    expect(box?.x).toBe(500);
+    expect(box?.y).toBe(200);
+    expect(box?.width).toBe(250);
+    expect(box?.height).toBe(80);
+  });
 
-    const empty = createEmptyDocument();
-    expect(shouldAutoPersistSketch(empty)).toBe(false);
+  it("URI 白名单、版本分配与可持久化判定准确", () => {
+    expect(isSketchArtifactUri("artifact://sketches/auth-v1.json")).toBe(true);
+    expect(isSketchArtifactUri("artifact://sketches/../evil.json")).toBe(false);
+    expect(
+      allocateNextSketchUri({ baseUri: "artifact://sketches/auth-v1.json" }, [
+        "artifact://sketches/auth-v1.json",
+        "artifact://sketches/auth-v2.json",
+      ]),
+    ).toBe("artifact://sketches/auth-v3.json");
 
-    const pureVector = { ...empty, elements: [stroke] };
-    expect(shouldAutoPersistSketch(pureVector)).toBe(true);
+    const emptyFixed = createEmptyDocument("1:1", "fixed");
+    expect(hasDrawableContent(emptyFixed)).toBe(false);
+    expect(shouldAutoPersistSketch(emptyFixed)).toBe(false);
 
-    const dataBg = {
-      ...pureVector,
-      backgroundImage: {
-        src: "data:image/png;base64,iVBORw0KGgo=",
-        naturalWidth: 100,
-        naturalHeight: 100,
-        rotate: 0 as const,
-      },
-    };
-    expect(shouldAutoPersistSketch(dataBg)).toBe(false);
-    expect(shouldAutoPersistSketch(dataBg, "artifact://sketches/shot-v1.json")).toBe(true);
-
-    const uriBg = {
-      ...pureVector,
-      backgroundImage: {
-        src: "artifact://browser/shot.png",
-        naturalWidth: 100,
-        naturalHeight: 100,
-        rotate: 0 as const,
-      },
-    };
-    expect(shouldAutoPersistSketch(uriBg)).toBe(true);
+    emptyFixed.elements.push(
+      expandCompactElement({ id: "r1", type: "rectangle", x: 10, y: 10, width: 50, height: 50 }),
+    );
+    expect(hasDrawableContent(emptyFixed)).toBe(true);
+    expect(shouldAutoPersistSketch(emptyFixed)).toBe(true);
   });
 });

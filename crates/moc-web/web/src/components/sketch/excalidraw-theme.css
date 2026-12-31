@@ -1,0 +1,80 @@
+/* Excalidraw 视觉适配层：仅作用于 .excalidraw 容器内，将主强调色、浮层与面层级对齐 moc DESIGN.md。 */
+
+.excalidraw {
+  --color-primary: var(--brand);
+  --color-primary-darker: var(--brand);
+  --color-primary-darkest: var(--brand);
+  --color-primary-hover: var(--brand);
+  --color-brand-hover: var(--brand);
+  --color-brand-active: var(--brand);
+  --color-selection: var(--brand);
+  --color-primary-light: color-mix(in srgb, var(--brand) 14%, transparent);
+  --color-primary-light-darker: color-mix(in srgb, var(--brand) 22%, transparent);
+  --color-surface-primary-container: color-mix(in srgb, var(--brand) 14%, transparent);
+  --color-on-primary-container: var(--brand);
+  --color-surface-high: var(--accent);
+  --color-surface-mid: var(--panel);
+  --color-surface-low: var(--accent);
+  --color-surface-lowest: var(--background);
+  --color-on-surface: var(--foreground);
+  --default-bg-color: var(--background);
+  --island-bg-color: var(--popover);
+  --island-bg-color-alt: var(--panel);
+  --popup-bg-color: var(--popover);
+  --popup-text-color: var(--foreground);
+  --shadow-island: var(--elevation-popover);
+  --shadow-island-stronger: var(--elevation-dialog);
+  --button-hover-bg: var(--accent);
+  --button-active-bg: color-mix(in srgb, var(--brand) 14%, transparent);
+  --button-active-border: transparent;
+  --focus-highlight-color: transparent;
+  --ui-font: var(--moc-font-sans);
+}
+
+.excalidraw.theme--dark {
+  --color-primary: var(--brand);
+  --color-primary-darker: var(--brand);
+  --color-primary-darkest: var(--brand);
+  --color-primary-hover: var(--brand);
+  --color-brand-hover: var(--brand);
+  --color-brand-active: var(--brand);
+  --color-selection: var(--brand);
+  --color-primary-light: color-mix(in srgb, var(--brand) 18%, transparent);
+  --color-primary-light-darker: color-mix(in srgb, var(--brand) 26%, transparent);
+  --color-surface-primary-container: color-mix(in srgb, var(--brand) 18%, transparent);
+  --color-on-primary-container: var(--brand);
+  --color-surface-high: var(--accent);
+  --color-surface-mid: var(--panel);
+  --color-surface-low: var(--panel);
+  --color-surface-lowest: var(--background);
+  --color-on-surface: var(--foreground);
+  --default-bg-color: var(--background);
+  --island-bg-color: var(--popover);
+  --island-bg-color-alt: var(--panel);
+  --popup-bg-color: var(--popover);
+  --popup-text-color: var(--foreground);
+  --shadow-island: var(--elevation-popover);
+  --shadow-island-stronger: var(--elevation-dialog);
+  --button-hover-bg: var(--accent);
+  --button-active-bg: color-mix(in srgb, var(--brand) 18%, transparent);
+  --button-active-border: transparent;
+  --focus-highlight-color: transparent;
+}
+
+/* 去除聚焦蓝环，保持 DESIGN.md 静态几何轮廓 */
+.excalidraw.excalidraw button:focus-visible,
+.excalidraw.excalidraw .ToolIcon_type_radio:focus-visible + .ToolIcon__icon,
+.excalidraw.excalidraw .ToolIcon_type_checkbox:focus-visible + .ToolIcon__icon {
+  box-shadow: none;
+  outline: none;
+}
+
+/* 右上角自定义操作区不换行压缩，保持清晰间距 */
+.excalidraw .App-menu_top .Stack.Stack_horizontal {
+  align-items: center;
+}
+
+/* 隐藏 Excalidraw 右下自带帮助外链（快捷键帮助仍在主菜单保留） */
+.excalidraw .help-icon {
+  display: none;
+}

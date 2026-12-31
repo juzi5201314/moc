@@ -65,7 +65,7 @@ import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure"
 import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
 
-// 矢量画板按需懒加载，避免 roughjs / sketch 编译与渲染引擎进入首屏主包。
+// 矢量画板按需懒加载，避免 Excalidraw 与 elkjs 编译渲染引擎进入首屏主包。
 const LazySketchCard = lazy(() =>
   import("./sketch-card").then((module) => ({ default: module.SketchCard })),
 );

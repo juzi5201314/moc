@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -53,6 +55,126 @@ function pruneCodeMirrorLegacyModes(): Plugin {
   };
 }
 
+// Excalidraw 仅保留 en / zh-CN 语言包、移除 1.78 MB WASM 字体子集化与 12 MB Xiaolai 中文字体，
+// 并将剩余拉丁字体托管到同源 `/excalidraw-assets/fonts/`，彻底满足零外链严格 CSP 并控制单二进制体积。
+const EXCALIDRAW_EMPTY_LOCALE_ID = "\0moc-excalidraw-empty-locale";
+const EXCALIDRAW_SUBSET_SHARED_ID = "\0moc-excalidraw-subset-shared";
+const EXCALIDRAW_SUBSET_WORKER_ID = "\0moc-excalidraw-subset-worker";
+const EXCALIDRAW_KEPT_LOCALE_PREFIXES = ["en-", "zh-CN-", "percentages-"];
+// Xiaolai 由 moc 内嵌 Noto Sans SC 替代；Assistant 已通过 Excalidraw index.css 自动打进 assets/。
+const EXCALIDRAW_SKIP_FONT_FAMILIES = new Set(["Xiaolai", "Assistant"]);
+const EXCALIDRAW_FONTS_DIR = fileURLToPath(
+  new URL("./node_modules/@excalidraw/excalidraw/dist/prod/fonts", import.meta.url),
+);
+
+const EXCALIDRAW_SUBSET_SHARED_STUB = `
+export const Commands = { Subset: "SUBSET" };
+export const toBase64 = async (ab) => {
+  const bytes = new Uint8Array(ab);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return "data:font/woff2;base64," + btoa(bin);
+};
+export const subsetToBinary = async (ab) => ab;
+export const subsetToBase64 = async (ab) => toBase64(ab);
+`;
+
+const EXCALIDRAW_SUBSET_WORKER_STUB = `export const WorkerUrl = undefined;\n`;
+
+function collectExcalidrawFonts(root: string): { relPath: string; fullPath: string }[] {
+  if (!existsSync(root)) return [];
+  const results: { relPath: string; fullPath: string }[] = [];
+  for (const family of readdirSync(root)) {
+    if (EXCALIDRAW_SKIP_FONT_FAMILIES.has(family)) continue;
+    const familyDir = join(root, family);
+    if (!statSync(familyDir).isDirectory()) continue;
+    for (const file of readdirSync(familyDir)) {
+      if (!file.endsWith(".woff2")) continue;
+      const fullPath = join(familyDir, file);
+      if (!statSync(fullPath).isFile()) continue;
+      results.push({
+        relPath: relative(root, fullPath).replaceAll("\\", "/"),
+        fullPath,
+      });
+    }
+  }
+  return results;
+}
+
+function pruneExcalidraw(): Plugin {
+  const xiaolaiVarRe = /var [\w$]+\s*=\s*"\.\/fonts\/Xiaolai\/[^"]+\.woff2";\s*/g;
+  const xiaolaiArrayRe = /var ([\w$]+)\s*=\s*\[\s*\{[\s\S]*?U\+f9b8-fa6d[\s\S]*?\}\s*\];/;
+  const esmFallbackPushRe = /[\w$]+\.push\(new URL\([^,]+,\s*[\w$]+\.ASSETS_FALLBACK_URL\)\)/g;
+
+  return {
+    name: "moc-prune-excalidraw",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (!importer?.includes("@excalidraw/excalidraw")) return null;
+      if (/subset-shared\.chunk\.js$/.test(source)) return EXCALIDRAW_SUBSET_SHARED_ID;
+      if (/subset-worker\.chunk\.js$/.test(source)) return EXCALIDRAW_SUBSET_WORKER_ID;
+      const localeMatch = /\/locales\/([^/]+)\.js$/.exec(source);
+      if (localeMatch) {
+        const name = localeMatch[1];
+        if (!EXCALIDRAW_KEPT_LOCALE_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+          return EXCALIDRAW_EMPTY_LOCALE_ID;
+        }
+      }
+      return null;
+    },
+    load(id) {
+      if (id === EXCALIDRAW_EMPTY_LOCALE_ID) return "export default {};";
+      if (id === EXCALIDRAW_SUBSET_SHARED_ID) return EXCALIDRAW_SUBSET_SHARED_STUB;
+      if (id === EXCALIDRAW_SUBSET_WORKER_ID) return EXCALIDRAW_SUBSET_WORKER_STUB;
+      return null;
+    },
+    transform(code, id) {
+      if (!id.includes("@excalidraw/excalidraw/dist/") || !id.endsWith(".js")) return null;
+      let next = code;
+      if (next.includes("Xiaolai-Regular-")) {
+        next = next.replace(xiaolaiVarRe, "").replace(xiaolaiArrayRe, "var $1=[];");
+      }
+      if (next.includes("ASSETS_FALLBACK_URL")) {
+        next = next.replace(esmFallbackPushRe, "void 0");
+      }
+      return next === code ? null : { code: next, map: null };
+    },
+    configureServer(server) {
+      const prefix = "/excalidraw-assets/fonts/";
+      server.middlewares.use((req, res, next) => {
+        const urlPath = req.url?.split("?")[0];
+        if (!urlPath?.startsWith(prefix)) return next();
+        const rel = decodeURIComponent(urlPath.slice(prefix.length));
+        if (!rel || rel.includes("..") || rel.startsWith("Xiaolai/")) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        const full = resolve(EXCALIDRAW_FONTS_DIR, rel);
+        if (!full.startsWith(EXCALIDRAW_FONTS_DIR) || !existsSync(full)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.setHeader("Content-Type", "font/woff2");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        res.end(readFileSync(full));
+      });
+    },
+    generateBundle() {
+      for (const font of collectExcalidrawFonts(EXCALIDRAW_FONTS_DIR)) {
+        this.emitFile({
+          type: "asset",
+          fileName: `excalidraw-assets/fonts/${font.relPath}`,
+          source: readFileSync(font.fullPath),
+        });
+      }
+    },
+  };
+}
+
 const DOM_TESTS = [
   "src/**/*.dom.test.{ts,tsx}",
   "src/store/**/*.test.{ts,tsx}",
@@ -70,7 +192,7 @@ const workbenchWs = { ...workbench, ws: true };
 // 打开 http://localhost:5173/?token=dev；/ws 代理到 moc web。
 export default defineConfig({
   base: "/",
-  plugins: [pruneCodeMirrorLegacyModes(), react(), tailwindcss()],
+  plugins: [pruneCodeMirrorLegacyModes(), pruneExcalidraw(), react(), tailwindcss()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
