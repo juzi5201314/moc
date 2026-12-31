@@ -969,7 +969,8 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
     )
     .await;
     let client = connect_client(&h, "client-status", true, 64 * 1024, None).await;
-    let sid = h.session(SessionEngine::Standard).await;
+    // 只让被测连接订阅，避免 Harness 的额外控制端阻止闲置卸载。
+    let sid = h.session_without_attach(SessionEngine::Standard).await;
     let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
 
     let send_prompt = |text: &str| PromptParams {

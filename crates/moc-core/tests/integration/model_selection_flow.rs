@@ -211,6 +211,11 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     );
     assert_eq!(create(&tui, None, false).await.model, latest.model);
 
+    web.call::<SessionUnload>(SessionUnloadParams {
+        session_id: resumed.session.id.clone(),
+    })
+    .await
+    .unwrap();
     // 子代理继承已落盘父会话的权限；切换它的模型不能污染主会话偏好。
     let table = moc_core::session::SessionTable::new(root.path().join("sessions"), true);
     let child = table
