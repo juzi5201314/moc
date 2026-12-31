@@ -209,6 +209,26 @@ async fn cold_ask_retry_retains_constraints_and_delivers_after_lease_release() {
         .ensure_write_lease(&parent, &record, "test")
         .await
         .unwrap();
+    let is_report = |e: &Entry| matches!(e, Entry::Message { agent_result: Some(_), message, .. } if message.text() == "ASK_REPORT");
+    // 父会话由另一个 Core 独占时，冷启动不能绕过父会话读取权限。
+    let error = h
+        .client
+        .call::<SessionLoad>(SessionLoadParams {
+            session_id: child.clone(),
+            read_only: false,
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(moc_protocol::RpcErrorCode::SessionLocked.code())
+    );
+    assert!(other.holds_write_lease(&parent));
+    assert!(!transcript_entries(&h, &parent).await.iter().any(is_report));
+    other.unload(&parent).await.unwrap();
+    assert!(!other.holds_write_lease(&parent));
     support::attach_control(&h.client, &child).await;
     let result = h
         .client
@@ -233,9 +253,6 @@ async fn cold_ask_retry_retains_constraints_and_delivers_after_lease_release() {
                 .all(|tool| !matches!(*tool, "write" | "edit" | "yield"))
         );
     }
-    let is_report = |e: &Entry| matches!(e, Entry::Message { agent_result: Some(_), message, .. } if message.text() == "ASK_REPORT");
-    assert!(!transcript_entries(&h, &parent).await.iter().any(is_report));
-    assert!(other.release_lease(&record));
     support::attach_control(&h.client, &parent).await;
     assert_eq!(
         transcript_entries(&h, &parent)

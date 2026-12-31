@@ -40,6 +40,24 @@ pub(super) fn is_browser_executable(path: &[String]) -> bool {
     path == ["tools", "browser", "executable"]
 }
 
+fn is_cdp_url(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(scheme, _)| {
+        ["http", "https", "ws", "wss"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
+}
+
+pub(super) fn field_value<'a>(effective: &'a Value, path: &[String]) -> Option<&'a Value> {
+    if is_browser_executable(path)
+        && let Some(url) = effective.pointer("/tools/browser/cdp_url")
+        && url.as_str().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Some(url);
+    }
+    get(effective, path)
+}
+
 impl SettingsPanel {
     /// 在配置里写入一项；`tui` 开头的路径写界面偏好。
     pub(super) fn set_value(&mut self, path: &[String], value: Value) {
@@ -245,7 +263,7 @@ impl SettingsPanel {
         let Control::Select(picks) = &self.controls[index] else {
             return;
         };
-        let value = get(&self.effective, path).unwrap_or(&Value::Null);
+        let value = field_value(&self.effective, path).unwrap_or(&Value::Null);
         let current = controls::current_pick(picks, value);
         // 已主动移过光标时按值保留高亮，不能让新插入的候选接管下一次回车。
         let selected = if Some(select.selected) == select.current {
@@ -284,8 +302,8 @@ impl SettingsPanel {
         if field.path.as_slice() == ["sandbox", "default_mode"] {
             return false;
         }
-        // 尚未发现候选时，空格打开选择器，避免直接跳进自定义输入。
-        if (is_bash_shell(&field.path) || is_browser_executable(&field.path)) && picks.len() == 2 {
+        // 浏览器可能带有个人登录态，必须打开选择器明确选中，不用空格直接轮换。
+        if is_browser_executable(&field.path) || (is_bash_shell(&field.path) && picks.len() == 2) {
             return false;
         }
         let value = self.value(&field.path).unwrap_or(&Value::Null);
@@ -312,21 +330,7 @@ impl SettingsPanel {
                     );
                     return true;
                 }
-                if is_browser_executable(&path)
-                    && let Some(executable) = value.as_str().filter(|text| {
-                        !text.trim().is_empty() && !text.eq_ignore_ascii_case("auto")
-                    })
-                {
-                    self.test_and_apply_browser(
-                        path,
-                        label,
-                        executable.to_owned(),
-                        false,
-                        app,
-                        connection,
-                    );
-                    return true;
-                }
+
                 let value = Some(value.clone());
                 let _ = self.commit(&label, app, connection, |panel| {
                     panel.put(&path, value);
@@ -348,6 +352,28 @@ impl SettingsPanel {
 
     /// 写入一项；`None` 删除该项，回到继承值或默认值。
     pub(super) fn put(&mut self, path: &[String], value: Option<Value>) {
+        if is_browser_executable(path) {
+            let cdp = ["tools".into(), "browser".into(), "cdp_url".into()];
+            if let Some(Value::String(url)) = &value
+                && is_cdp_url(url)
+            {
+                self.set_value(&cdp, json!(url));
+                return;
+            }
+            // 选择本地程序时覆盖继承的 CDP；重置时恢复继承。
+            if value.is_some()
+                && self
+                    .data
+                    .as_ref()
+                    .and_then(|data| get(&data.inherited, &cdp))
+                    .and_then(Value::as_str)
+                    .is_some_and(|url| !url.is_empty())
+            {
+                self.set_value(&cdp, json!(""));
+            } else {
+                self.remove_value(&cdp);
+            }
+        }
         if let [root, _, models, _, kind] = path
             && root == "providers"
             && models == "models"
@@ -444,7 +470,7 @@ impl SettingsPanel {
         );
     }
 
-    /// 当场检测浏览器可执行路径可用性；通过后在回执中写入配置，失败则提示错误并保留自定义输入。
+    /// 选择调试地址时只检查 CDP，不把 URL 当作可执行文件。
     pub(super) fn test_and_apply_browser(
         &mut self,
         path: Vec<String>,
@@ -466,11 +492,19 @@ impl SettingsPanel {
         let panel = self.id;
         let target = executable.clone();
         let task = moc_shared::task::spawn(async move {
-            let result = client
-                .call::<moc_protocol::BrowserTest>(moc_protocol::BrowserTestParams {
+            let params = if is_cdp_url(&target) {
+                moc_protocol::BrowserTestParams {
+                    cdp_url: Some(target),
+                    executable: None,
+                }
+            } else {
+                moc_protocol::BrowserTestParams {
                     executable: Some(target),
                     cdp_url: None,
-                })
+                }
+            };
+            let result = client
+                .call::<moc_protocol::BrowserTest>(params)
                 .await
                 .map_err(anyhow::Error::from);
             let _ = events.send(AppEvent::BrowserTested {

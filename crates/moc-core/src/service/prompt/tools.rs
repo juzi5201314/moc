@@ -337,7 +337,7 @@ async fn commit_outcome_with_scope(
         crate::tools::boost::commit(ctx, call, &result.content).await
     } else if !outcome.is_error
         && status == ToolStatus::Completed
-        && matches!(call.name.as_str(), "plan" | "exit_plan")
+        && crate::tools::plan::review_call(&call.name, &call.arguments)
     {
         crate::tools::plan::review_commit(ctx, call).await?
     } else if call.name == "execute"
@@ -822,9 +822,9 @@ async fn forward_to_builtins(
     })
 }
 
-/// 只读模式（Ask / Plan）下仅放行针对 `artifact://artifacts/...`、`artifact://sketches/...` 与
-/// `artifact://widgets/...` 的 `write` / `edit` 调用；`edit` 禁止附带 `move`（防止经 `target_path` 旁路改写工作区）。
-fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
+/// 只读模式允许会话产物写入；仅主计划代理还可编辑当前计划，具体 URI 由计划工具核验。
+/// 禁止通过 move 的 target_path 旁路改写工作区。
+fn is_session_mutation(ctx: &ToolCtx, name: &str, raw_arguments: &str) -> bool {
     let Ok(args) = serde_json::from_str::<Value>(raw_arguments) else {
         return false;
     };
@@ -835,8 +835,13 @@ fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
     };
     match name {
         "write" => crate::tools::write::parse_args(args).is_ok_and(|parsed| allowed(&parsed.path)),
-        "edit" => crate::tools::edit::parse_requests(args)
-            .is_ok_and(|request| request.move_lines.is_none() && allowed(&request.path)),
+        "edit" => crate::tools::edit::parse_requests(args).is_ok_and(|request| {
+            request.move_lines.is_none()
+                && (allowed(&request.path)
+                    || (ctx.mode == crate::service::mode::Mode::Plan
+                        && !ctx.subagent
+                        && request.path.starts_with("local://")))
+        }),
         _ => false,
     }
 }
@@ -965,13 +970,16 @@ async fn checked_tool(
         ));
     }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {
-        let allow_user_artifact = matches!(
+        let allow_session_mutation = matches!(
             ctx.mode,
             crate::service::mode::Mode::Ask | crate::service::mode::Mode::Plan
         ) && matches!(name, "write" | "edit")
             && tool.permitted_in(ctx.execution_engine(), crate::service::mode::Mode::Default);
-        if !(allow_user_artifact && is_user_artifact_mutation(name, arguments)) {
-            let message = if allow_user_artifact {
+        if !(allow_session_mutation && is_session_mutation(ctx, name, arguments)) {
+            let message = if allow_session_mutation && ctx.mode == crate::service::mode::Mode::Plan
+            {
+                "Use edit without move on the current local:// plan or write/edit on session artifacts. Workspace files are read-only."
+            } else if allow_session_mutation {
                 "In read-only mode, write/edit is only allowed for session user artifacts (artifact://artifacts/<name>); workspace files cannot be modified"
             } else {
                 "This tool is not allowed in the current mode"

@@ -6,6 +6,7 @@ import { useConnection } from "@/store/connection";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { formatWorktreeBytes, useWorktrees } from "@/store/worktrees";
+import { SwarmTreeNotice } from "./swarm-worktrees";
 
 const checkInterval = 5 * 60 * 1000;
 
@@ -47,6 +48,17 @@ export function WorktreeNotice({ sessionId }: { sessionId: string }) {
     );
   }, [warnings, t]);
 
+  if (
+    online &&
+    overview?.worktrees?.some(
+      (e) =>
+        e.swarm?.session_id === sessionId &&
+        !e.swarm.transferred &&
+        ["leftover", "removing"].includes(e.swarm.state),
+    )
+  ) {
+    return <SwarmTreeNotice sessionId={sessionId} />;
+  }
   if (!online || !warnings || (tree && tree.status !== "active" && tree.status !== "detached_main"))
     return null;
   const current =

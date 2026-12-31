@@ -12,10 +12,62 @@ use crate::service::{
 };
 use crate::session::{
     SessionRecord,
-    queue::{Claim, QueueState},
+    queue::{Claim, Completed, QueueState},
 };
 
 type PromptLock = OwnedMutexGuard<()>;
+
+/// 独立压缩没有用户输入锚点，不得接管其它任务留下的队列。
+pub(crate) async fn begin_compact(record: &SessionRecord, op: &OperationContext) {
+    let mut gate = record.lease_gate.lock().await;
+    if !gate.fault
+        && gate.current.is_none()
+        && gate.disk.items.is_empty()
+        && gate.disk.claim.is_none()
+    {
+        gate.completed = None;
+        gate.compact = Some(op.operation_id.clone());
+    }
+}
+
+pub(crate) async fn finish_compact(
+    inner: &Arc<CoreInner>,
+    record: &Arc<SessionRecord>,
+    op: &OperationContext,
+    guard: &mut OperationGuard,
+    lock: PromptLock,
+    success: bool,
+) -> Result<bool, RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    if gate.compact.as_ref() != Some(&op.operation_id) || gate.fault {
+        return Ok(false);
+    }
+    gate.compact = None;
+    let sid = &op.session_id;
+    let stopped =
+        guard.cancel.is_cancelled() || inner.shutdown.is_cancelled() || inner.is_hibernating(sid);
+    if gate.disk.items.is_empty() {
+        if success && !stopped {
+            gate.completed = Some(Completed::Compact(op.operation_id.clone()));
+        }
+        return Ok(false);
+    }
+    if !success || stopped {
+        let mut next = gate.disk.clone();
+        next.pause(if stopped {
+            QueuePause::Interrupted
+        } else {
+            QueuePause::Failed
+        });
+        publish(inner, sid, record, &mut gate, next, None).await?;
+        return Ok(false);
+    }
+    let caps = inner
+        .effective_session_capabilities(sid, &op.capabilities)
+        .await;
+    handoff(inner, sid, record, &mut gate, guard, lock, caps, false).await?;
+    Ok(true)
+}
 
 /// None 表示锁和主操作槽已移交，调用方不再启动其它续跑。
 pub(crate) async fn finish(
@@ -67,7 +119,7 @@ pub(crate) async fn finish(
         && barrier.is_none();
     let linked = task::waiting(&gate, &op.operation_id);
     if gate.disk.items.is_empty() {
-        gate.completed = verified.then_some(current);
+        gate.completed = verified.then_some(Completed::Prompt(current));
         return Ok(Some(lock));
     }
     if !interrupt && (!linked || gate.disk.paused.is_some()) {
@@ -168,6 +220,11 @@ pub(super) async fn start(
             }
         }
     };
+    // 持有当前队首的原始门闩，重登只唤醒原领取者，不能重复提交。
+    if !inner.wait_for_frontend().await {
+        next.pause(QueuePause::Interrupted);
+        return publish(inner, sid, record, gate, next, None).await;
+    }
     next.claim = Some(Claim {
         operation_id: guard.operation_id.clone(),
         item_id,

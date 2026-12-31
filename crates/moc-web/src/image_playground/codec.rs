@@ -718,7 +718,10 @@ fn encode_avif(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
     }
     let rgba = as_rgba8_cow(img);
     let raw = rgba.as_raw();
-    debug_assert_eq!(raw.len(), (rgba.width() as usize) * (rgba.height() as usize) * 4);
+    debug_assert_eq!(
+        raw.len(),
+        (rgba.width() as usize) * (rgba.height() as usize) * 4
+    );
     // `ravif::RGBA8` 在编译期已断言与紧排 `[u8; 4]` 内存布局完全一致，零拷贝视图省去第二份全图像素缓冲。
     let pixels: &[ravif::RGBA8] =
         unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<ravif::RGBA8>(), raw.len() / 4) };

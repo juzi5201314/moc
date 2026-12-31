@@ -87,7 +87,7 @@ pub async fn plan_mode(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(to_rpc)?;
-    let (was_active, old_grill, had_decisions) = {
+    let was_active = {
         let state = record.state.lock().await;
         let snapshot = super::control::SessionControlSnapshot::from_state(&state);
         super::control::check_action(
@@ -97,27 +97,22 @@ pub async fn plan_mode(
             },
         )
         .map_err(super::control::ControlConflict::into_rpc)?;
-        (
-            state.plan_active,
-            state.grill,
-            !state.grill_decisions.is_empty(),
-        )
+        state.plan_active
     };
-    let mut info = inner
-        .sessions
-        .set_plan_active(&params.session_id, params.active)
-        .await
-        .map_err(to_rpc)?;
-    info.lock = None;
-    emit_plan_change(inner, &params.session_id, params.active);
-    if !params.active {
-        if old_grill.is_active() {
-            emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
-        }
-        if had_decisions {
-            emit_grill_decisions(inner, &params.session_id, Vec::new());
-        }
+    let mut info = change_plan_mode(inner, &record, &params.session_id, params.active).await?;
+    if params.active
+        && let Some(s) = params.planning_strategy
+    {
+        inner
+            .sessions
+            .append(
+                &params.session_id,
+                super::contract::activity(crate::session::entries::PlanActivity::Strategy(s)),
+            )
+            .await
+            .map_err(to_rpc)?;
     }
+    info.lock = None;
     let state = record.state.lock().await.metadata();
     super::emit_session_config_changed(
         inner,
@@ -163,6 +158,50 @@ pub fn emit_grill_decisions(inner: &CoreInner, session_id: &str, decisions: Vec<
     );
 }
 
+async fn change_plan_mode(
+    inner: &CoreInner,
+    record: &crate::session::SessionRecord,
+    session_id: &str,
+    active: bool,
+) -> Result<moc_protocol::SessionInfo, RpcError> {
+    let (old_grill, had_decisions, pending) = {
+        let state = record.state.lock().await;
+        let pending = state
+            .plans
+            .iter()
+            .enumerate()
+            .filter_map(|(i, plan)| (!active && plan.status.is_pending()).then_some(i))
+            .collect::<Vec<_>>();
+        (state.grill, !state.grill_decisions.is_empty(), pending)
+    };
+    let info = inner
+        .sessions
+        .set_plan_active(session_id, active)
+        .await
+        .map_err(to_rpc)?;
+    emit_plan_change(inner, session_id, active);
+    if !active {
+        if !pending.is_empty() {
+            let state = record.state.lock().await;
+            for i in pending {
+                inner.publish_session_update(
+                    session_id,
+                    None,
+                    SessionUpdate::PlanUpdated {
+                        plan: state.plans[i].clone(),
+                    },
+                );
+            }
+        }
+        if old_grill.is_active() {
+            emit_grill_change(inner, session_id, GrillIntensity::Off);
+        }
+        if had_decisions {
+            emit_grill_decisions(inner, session_id, Vec::new());
+        }
+    }
+    Ok(info)
+}
 /// 写入计划状态并推送最新投影；前端按 `plan_id` 覆盖本地视图，不再自己推断迁移。
 async fn set_plan_status(
     inner: &CoreInner,
@@ -217,13 +256,30 @@ pub(crate) async fn run_plan_approve_with_lock(
         PlanAction::Execute => "execute",
         PlanAction::ExecuteCompacted => "execute_compacted",
         PlanAction::ExecuteNewSession => "execute_new_session",
-        PlanAction::Reject => "reject",
-        PlanAction::Restore => "restore",
     };
     let plan_id = params.plan_id.clone();
     let auto_execute = params.auto_execute;
     let source_session_id = params.session_id.clone();
+    use moc_protocol::{PlanRun, PlanRunStatus, PlanStrategy};
+    let strategy = params.execution_strategy.unwrap_or_default();
+    let run = match strategy {
+        PlanStrategy::Normal => super::prompt::PromptRun::Normal,
+        PlanStrategy::Boost => super::prompt::PromptRun::Boost,
+        PlanStrategy::Swarm => super::prompt::PromptRun::Swarm,
+        PlanStrategy::Turbo => super::prompt::PromptRun::Turbo,
+    };
+    let approved = {
+        let s = record.state.lock().await;
+        s.plans
+            .iter()
+            .find(|p| p.plan_id == plan_id)
+            .and_then(|p| super::contract::approval(&s, p))
+    };
 
+    let compacted = params.action == PlanAction::ExecuteCompacted;
+    if compacted {
+        super::queue::begin_compact(&record, &op).await;
+    }
     let approve_result = approve_plan_body(&inner, &op, &record, params).await;
     let mut result = match approve_result {
         Ok(res) => res,
@@ -248,6 +304,38 @@ pub(crate) async fn run_plan_approve_with_lock(
         }
     };
 
+    if let Some(approval) = approved.as_ref() {
+        let progress = PlanRun {
+            run_id: op.operation_id.clone(),
+            target_session_id: result.session_id.clone(),
+            strategy,
+            status: PlanRunStatus::Starting,
+            // 保留协议字段供历史记录回放，新执行只记录整体状态。
+            results: Vec::new(),
+            approval: approval.clone(),
+            reason: None,
+        };
+        inner
+            .sessions
+            .append(
+                &result.session_id,
+                super::contract::activity(crate::session::entries::PlanActivity::Run(
+                    progress.clone(),
+                )),
+            )
+            .await
+            .map_err(to_rpc)?;
+        if result.session_id != source_session_id {
+            inner
+                .sessions
+                .append(
+                    &source_session_id,
+                    super::contract::activity(crate::session::entries::PlanActivity::Run(progress)),
+                )
+                .await
+                .map_err(to_rpc)?;
+        }
+    }
     if let Ok(target_record) = inner.sessions.get(&result.session_id).await {
         let state = target_record.state.lock().await.metadata();
         if let Some(host) =
@@ -316,7 +404,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                     },
                     record,
                     prompt_lock,
-                    super::prompt::PromptRun::Normal,
+                    run,
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
@@ -359,17 +447,41 @@ pub(crate) async fn run_plan_approve_with_lock(
                     },
                     fork_record,
                     fork_prompt_lock,
-                    super::prompt::PromptRun::Normal,
+                    run,
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
             }
         }
+    } else if compacted {
+        super::queue::finish_compact(&inner, &record, &op, &mut guard, prompt_lock, true).await?;
     } else {
         super::queue::failed(&inner, &record, &op).await;
     }
+    if approved.is_some() && auto_execute {
+        result.auto_prompt = None;
+    }
 
     Ok(result)
+}
+
+/// `local://` 按会话解析，执行者只拿到本次批准的计划快照。
+pub(crate) async fn materialize_plan(
+    record: &crate::session::SessionRecord,
+    plan: &PlanInfo,
+) -> Result<(), CoreError> {
+    let dir = record.paths.plans();
+    let path = dir.join(format!("{}.md", plan.plan_id));
+    // 工蜂可能反复唤醒，只复用与批准内容一致的副本。
+    if tokio::fs::read(&path)
+        .await
+        .is_ok_and(|bytes| bytes == plan.markdown.as_bytes())
+    {
+        return Ok(());
+    }
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::write(path, &plan.markdown).await?;
+    Ok(())
 }
 
 async fn approve_plan_body(
@@ -394,44 +506,33 @@ async fn approve_plan_body(
         super::prompt::review::authorize(&state, &plan, &params)?;
         (state.metadata(), plan)
     };
-    let restoring = params.action == PlanAction::Restore;
-    let expected_status = if restoring {
-        PlanStatus::Rejected
-    } else {
-        PlanStatus::Submitted
-    };
-    if plan.status != expected_status {
+    if !plan.status.can_approve() {
         return Err(RpcError::new(
             RpcErrorCode::InvalidParams.code(),
-            if restoring {
-                t!("core.mode.plan_not_rejected")
-            } else {
-                t!("core.mode.plan_done")
-            },
+            t!("core.mode.plan_done"),
         ));
     }
-
-    if matches!(params.action, PlanAction::Reject | PlanAction::Restore) {
-        let status = if restoring {
-            PlanStatus::Submitted
-        } else {
-            PlanStatus::Rejected
-        };
-        set_plan_status(inner, op, &params.session_id, &plan, status).await?;
-        let info = record.state.lock().await.session_info();
-        return Ok(SessionPlanApproveResult {
-            session_id: params.session_id,
-            engine: info.engine,
-            plan_active: info.plan_active,
-            auto_prompt: None,
-            plan_markdown: None,
-            started_operation_id: None,
-        });
-    }
-
     let config = inner
         .project_config(std::path::Path::new(&state.session.cwd))
         .map_err(to_rpc)?;
+    let strategy = params.execution_strategy.unwrap_or_default();
+    if strategy != moc_protocol::PlanStrategy::Normal
+        && (!params.auto_execute
+            || !crate::swarm::supported(&op.capabilities.frontend)
+            || config.agents.max_depth == 0)
+    {
+        return Err(RpcError::of(RpcErrorCode::NotSupported));
+    }
+    if strategy == moc_protocol::PlanStrategy::Boost {
+        for role in [&config.roles.boost_worker, &config.roles.boost_improver] {
+            crate::agents::plan_review::resolve_model(
+                &config,
+                params.execution_model.as_ref().unwrap_or(&state.model),
+                role,
+            )
+            .map_err(to_rpc)?;
+        }
+    }
     let execution_model = config.resolve_model(&state.model).map_err(to_rpc)?;
 
     let auto_prompt = Some(plan_execution_prompt(&plan.path));
@@ -468,17 +569,8 @@ async fn approve_plan_body(
             .ensure_write_lease(&fork.id, &fork_record, &op.capabilities.frontend)
             .await
             .map_err(to_rpc)?;
-        let fork_path = fork_record
-            .paths
-            .plans()
-            .join(format!("{}.md", plan.plan_id));
-        tokio::fs::create_dir_all(fork_record.paths.plans())
+        materialize_plan(&fork_record, &plan)
             .await
-            .map_err(CoreError::Io)
-            .map_err(to_rpc)?;
-        tokio::fs::write(&fork_path, &plan.markdown)
-            .await
-            .map_err(CoreError::Io)
             .map_err(to_rpc)?;
         inner
             .sessions
@@ -547,7 +639,8 @@ async fn approve_plan_body(
         });
     }
 
-    // 先通知各端移除待审标记；压缩失败或取消时恢复待审，保留计划模式以便重试。
+    // 压缩失败或取消时还原审批前的状态，不把历史计划重新加入待审。
+    let previous_status = plan.status;
     let plan = set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
     if params.action == PlanAction::ExecuteCompacted
         && let Err(error) = compact::manual(
@@ -563,26 +656,11 @@ async fn approve_plan_body(
         )
         .await
     {
-        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Submitted).await?;
+        set_plan_status(inner, op, &params.session_id, &plan, previous_status).await?;
         return Err(to_rpc(error));
     }
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
-    let (old_grill, had_decisions) = {
-        let state = record.state.lock().await;
-        (state.grill, !state.grill_decisions.is_empty())
-    };
-    inner
-        .sessions
-        .set_plan_active(&params.session_id, false)
-        .await
-        .map_err(to_rpc)?;
-    emit_plan_change(inner, &params.session_id, false);
-    if old_grill.is_active() {
-        emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
-    }
-    if had_decisions {
-        emit_grill_decisions(inner, &params.session_id, Vec::new());
-    }
+    change_plan_mode(inner, record, &params.session_id, false).await?;
     Ok(SessionPlanApproveResult {
         session_id: params.session_id,
         engine: state.engine,
@@ -800,7 +878,7 @@ pub fn compose_revision_prompt(
 ) -> String {
     let mut prompt = String::new();
     prompt.push_str(&format!(
-        "Review notes for plan {} (v{}: {}) at {}. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan file for anchors, update with plan(edits) or plan(markdown), then call exit_plan.\n",
+        "Review notes for plan {} (v{}: {}) at {}. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan for anchors and use edit on its URI. Re-read the returned draft as needed, then call exit_plan.\n",
         plan.plan_id, plan.version, plan.title, plan.path
     ));
     let lines: Vec<&str> = plan.markdown.lines().collect();
@@ -887,7 +965,7 @@ const ASK_MODE_TOOLS: &[&str] = &[
     "report",
 ];
 
-/// plan 模式的白名单：ask 的全部只读能力外加 `plan`/`exit_plan`。
+/// Plan 仅可派发调研、收集结果，具体角色由代理目录限制；不能唤醒已有代理。
 const PLAN_MODE_TOOLS: &[&str] = &[
     "read",
     "grep",
@@ -896,6 +974,8 @@ const PLAN_MODE_TOOLS: &[&str] = &[
     "job",
     "bash",
     "ask",
+    "spawn_agent",
+    "wait_agent",
     "skill",
     "clm_context",
     "plan",
@@ -944,6 +1024,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "boost",
             "turbo",
             "swarm",
+            "swarm_worktree",
             "post_message",
             "read_board",
             "swarm_wait",

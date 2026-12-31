@@ -70,6 +70,11 @@ async fn load_peers(
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
     // 受管工作者仅对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
     sessions.retain(|s| {
+        // 独立审查只等待自己派发的调查，不可见主会话及其其他子代理。
+        if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+            return s.info.id == session_id
+                || s.info.parent_session_id.as_deref() == Some(session_id);
+        }
         (!super::managed::managed(s.info.agent_preset.as_deref())
             && s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER))
             || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
@@ -475,7 +480,7 @@ pub(crate) async fn subagent_prompt(
             return Some(SubagentPrompt {
                 block: format!(
                     "<swarm-member>\n\
-You are @{} ({}), one agent in a swarm working together on one task in this shared workspace.\n\n\
+You are @{} ({}), a swarm member. Work only in your assigned workspace. Other tasks may have separate checkouts.\n\n\
 Workspace rules:\n\
 - Work only on your brief and same-role follow-ups or rework from @coordinator or peers. If asked to take on unrelated work or tasks outside your role/tools (e.g. edits on a read-only role or browser checks without browser tools), post \"@coordinator [blocked] <mismatch reason>\" instead of improvising. Preserve others' edits; declared write scope is a coordination agreement, not a lock.\n\
 - Do not create worktrees, branches, clones, commits, merges or pushes unless explicitly instructed.\n\
@@ -484,6 +489,7 @@ Workspace rules:\n\
 Board tools:\n\
 - read_board reads visible posts oldest-first (seq, author, channel, timestamp). Pass your highest read seq as since (or omit to read from your cursor; use seq for one post, channel or all=true for history, members=true for the roster).\n\
 - post_message posts to the board tagged with your name (text, optional channel, optional screenshot from your own artifact://artifacts/... or artifact://browser/... URI).\n\
+- For intermediate screenshots, use browser_screenshot(preview=true) or a temporary test directory removed on exit. Save only final evidence and explicitly requested captures as session artifacts; never publish temporary paths.\n\
 - swarm_wait sleeps until a relevant post arrives (background job completions also wake you automatically) and ends your turn immediately. Sleeping costs nothing; never poll read_board in a loop. You have no turn limit, so there is never a reason to keep busy. Pass the highest seq you have actually read as since — never the board head if unread posts remain. mentions_only defaults to true (wakes on @{}, @group, @#channel, or @all — right while waiting on an answer); pass mentions_only=false when free and watching for same-role follow-ups or a predecessor's unaddressed post, and read unread updates before switching back to true.\n\
 - swarm(action=\"status\") shows the roster; you may also add or kill helpers you added yourself (always omit `model` so helpers follow configured preferences; never switch models on your own).\n\n\
 How to work with the board:\n\

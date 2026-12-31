@@ -136,6 +136,7 @@ mod delivery;
 mod fusion;
 mod lifecycle;
 mod messaging;
+mod plan;
 mod suspension;
 mod swarm;
 mod turbo;

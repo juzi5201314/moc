@@ -142,6 +142,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "todos",
     "plan",
     "plan_review",
+    "plan_activity",
     "boost",
     "turbo",
     "plan_feedback",
@@ -511,6 +512,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let version = take_default(&mut map, "version")?;
             let previous_plan_id = take_default(&mut map, "previous_plan_id")?;
             let review = take_default(&mut map, "review")?;
+            let contract = take_default(&mut map, "contract")?;
             ensure_empty(
                 &map,
                 &[
@@ -525,6 +527,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "version",
                     "previous_plan_id",
                     "review",
+                    "contract",
                 ],
             )?;
             Ok(Entry::Plan {
@@ -539,6 +542,17 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 version,
                 previous_plan_id,
                 review,
+                contract,
+            })
+        }
+        "plan_activity" => {
+            let activity = take_required(&mut map, "activity")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "activity"])?;
+            Ok(Entry::PlanActivity {
+                id,
+                parent_id,
+                at_ms,
+                activity,
             })
         }
         "plan_review" => {

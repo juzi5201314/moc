@@ -213,7 +213,8 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         // 第一条命令保持运行，直到第二条命令已在 Core 入队。
         loop {
-            let crate::protocol::UiUpdate::Session(update) = connection.updates.recv().await.unwrap();
+            let crate::protocol::UiUpdate::Session(update) =
+                connection.updates.recv().await.unwrap();
             let started = matches!(update.update, SessionUpdate::BashStarted { .. });
             apply_update_and_refresh(&mut app, &connection, id.clone(), update.update);
             if started {

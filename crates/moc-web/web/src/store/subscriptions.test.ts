@@ -157,7 +157,12 @@ afterEach(() => {
     void resyncSession(sessionId).catch(() => undefined);
   });
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
-  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [], unread: {} });
+  useSessionMeta.setState({
+    orderByCwd: {},
+    todoOrderByCwd: {},
+    recentWorkspaces: [],
+    unread: {},
+  });
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
@@ -881,22 +886,24 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(useSessionMeta.getState().unread[working.id]).toBe(true);
     expect(useSessionMeta.getState().orderByCwd).toEqual({});
 
-    // 重复的结束通知不覆盖之后的手动排序。
+    // 后续工作结束标记为未读（在侧栏进入活跃/未读分区），但不改写已读区的手动顺序。
     useSessionMeta
       .getState()
       .reorder(working.cwd, [working.id, recent.id], recent.id, working.id, "before");
+    useSessionMeta.getState().markRead(working.id);
     notify?.(finished);
     expect(groups()).toEqual([["first"], ["recent", "working"]]);
 
     notify?.({ ...running, version: 4, active_operation_id: "op_next" });
     notify?.({ ...finished, version: 5 });
-    expect(groups()).toEqual([["first"], ["working", "recent"]]);
+    expect(useSessionMeta.getState().unread[working.id]).toBe(true);
+    expect(groups()).toEqual([["first"], ["recent", "working"]]);
 
     // 刷新时发现的新工作区追加在末尾，已有工作区保持原位。
     const added = { ...makeSession("added"), cwd: "/new", updated_at_ms: 20 };
     vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [added, working, first, recent] });
     await useSessions.getState().refresh();
-    expect(groups()).toEqual([["first"], ["working", "recent"], ["added"]]);
+    expect(groups()).toEqual([["first"], ["recent", "working"], ["added"]]);
     expect(useSessionMeta.getState().recentWorkspaces).toEqual(["/first", "/tmp", "/new"]);
   });
 

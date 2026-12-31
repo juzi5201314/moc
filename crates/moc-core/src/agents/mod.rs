@@ -192,6 +192,7 @@ async fn parent_snapshot(
 pub(crate) mod boost;
 pub(crate) mod managed;
 pub(crate) mod plan_review;
+pub(crate) mod planning;
 mod spawn;
 pub(crate) mod turbo;
 pub(crate) use spawn::spawn;
@@ -251,6 +252,7 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
+    Planning(String),
     Boost {
         model: String,
         owner: crate::session::entries::BoostOwner,

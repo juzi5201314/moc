@@ -132,7 +132,7 @@ impl Launch {
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
-        let env = environment(proxy, user, wrapped.envs)?;
+        let env = environment(policy, proxy, user, wrapped.envs)?;
         let args = wrapped
             .args
             .into_iter()
@@ -304,6 +304,7 @@ fn text(s: OsString) -> Result<String, ToolError> {
 }
 
 fn environment(
+    policy: &SandboxPolicy,
     proxy: &moc_network::Route,
     user: Option<&BTreeMap<String, String>>,
     forced: Vec<(OsString, OsString)>,
@@ -316,7 +317,7 @@ fn environment(
         }
     };
     let mut env = BTreeMap::new();
-    for (k, v) in std::env::vars_os() {
+    for (k, v) in moc_shared::environment::vars() {
         env.insert(name(text(k)?), text(v)?);
     }
     for (k, v) in proxy.env() {
@@ -333,7 +334,11 @@ fn environment(
         }
     }
     for (k, v) in forced {
-        env.insert(name(text(k)?), text(v)?);
+        let key = name(text(k)?);
+        if env.contains_key(&key) && policy.cache_default(&key) {
+            continue;
+        }
+        env.insert(key, text(v)?);
     }
     for k in ["ENV", "BASH_ENV", "MOC_PTC_WORKER_ABI", "MOC_LANDLOCK_FD"] {
         env.remove(k);

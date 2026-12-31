@@ -1,7 +1,7 @@
 //! Turbo：同组实现彼此隔离，只有根会话能提交通过验收的增量。
 mod boundary;
-mod delivery;
-mod snapshot;
+pub(crate) mod delivery;
+pub(crate) mod snapshot;
 pub(crate) use boundary::Boundary;
 mod groups;
 pub(crate) use lifecycle::tokens;
@@ -12,8 +12,8 @@ mod integrate;
 mod lifecycle;
 mod scheduler;
 mod task;
-mod verify;
-mod workspace;
+pub(crate) mod verify;
+pub(crate) mod workspace;
 pub(crate) use command::{Decision, TurboTool, reminder};
 pub(crate) use lifecycle::{control, resume, settle, start, validate_input, view};
 pub(crate) use task::Runtime;
@@ -54,6 +54,6 @@ fn sync_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path)?).map_err(error)
 }

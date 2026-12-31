@@ -44,7 +44,7 @@ auto_continue = true                    # 压缩后若空间达标自动续写�
 
 [compaction.shake]
 enabled = true                          # 设为 false 可跳过本地裁剪，直接调模型摘要
-target = { mode = "net_percent", value = 17 } # 也可为 percent 或 tokens
+target = { mode = "net_percent", value = 35 } # 也可为 percent 或 tokens
 ```
 
 ### 回读被归档的历史
@@ -60,10 +60,14 @@ target = { mode = "net_percent", value = 17 } # 也可为 percent 或 tokens
 
 ### 本地裁剪（`shake`）何时直接结束
 
-启用 `moc` 且开启 `compaction.shake.enabled` 时，只有同时满足以下两项才以纯本地裁剪结束，否则继续生成 `soft` 摘要：
+自动压缩启用 `moc` 和 `compaction.shake.enabled` 时，只有同时满足以下两项才以纯本地裁剪结束，否则继续生成 `soft` 摘要。手动 `/compact` 仍会生成摘要。
 
-1. 压缩后占用不超过 `compaction.shake.target` 算出的目标值（默认 `net_percent = 17` 按扣除固定开销后的净空间计算），且不超过 `min(触发线, 窗口) / 2`；
+1. 裁剪后占用不超过 `compaction.shake.target`，且不超过 `min(触发线, 窗口) / 2`；
 2. 至少收回了超出保留区（固定开销 + 最近对话/工具保护区）部分的一半。
+
+默认 `net_percent = 35` 按 `固定开销 + (min(触发线, 窗口) − 固定开销) × 35%` 计算。例如窗口 300k、触发线 255k、固定开销 20k 时，目标为 102,250 token。调低目标会更早生成摘要，调高则更常保留原始对话，但留给续写的空间更少。
+
+`shake` 按工具输出的 token 距离裁剪。默认从 60k 起进入硬清理区；短错误和失败详情用完各自额度后，还可共享最多 1,536 token，保留单条不超过 1,024 token 的纯文本失败回执。`ask` 答复始终保留，不占这些额度。
 
 自动续写单独判断：`auto_continue` 开启且压后占用不超过触发线的 80%（或上游已报超窗时回到触发线以内）才允许继续本轮。
 

@@ -38,7 +38,7 @@ pub(crate) async fn run(
     title: &str,
     input: Message,
 ) -> Result<(Report, u64), CoreError> {
-    let (info, _) = super::spawn::create_child(
+    let (info, parent) = super::spawn::create_child(
         inner,
         &op.session_id,
         Some(title),
@@ -63,9 +63,22 @@ pub(crate) async fn run(
     {
         return Err(super::invalid("Missing Turbo directory capability"));
     }
-    let done = managed::run(inner, op, &info, lock, Some(input)).await;
+    let done = async {
+        // 只复制当前 Turbo 任务绑定的计划，不继承历史计划。
+        if let Some(task) = parent.turbo.as_ref().filter(|t| t.phase.active())
+            && let Some((plan, at)) = parent.executing_plan()
+            && parent.transcript[at].id == task.task_id
+        {
+            crate::service::mode::materialize_plan(&record, plan).await?;
+        }
+        drop(parent);
+        managed::run(inner, op, &info, lock, Some(input))
+            .await
+            .map_err(|e| CoreError::Session(e.message))
+    }
+    .await;
     *runtime.turbo_boundary.write() = None;
-    let result = done.map_err(|e| CoreError::Session(e.message))?;
+    let result = done?;
     if op.cancel.is_cancelled() || result.finish_reason != moc_llm::FinishReason::Stop {
         return Err(super::invalid("Helper stopped before delivery"));
     }

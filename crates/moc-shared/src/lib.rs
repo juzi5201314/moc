@@ -12,6 +12,9 @@ pub mod fs_path;
 pub mod host;
 pub mod i18n;
 pub mod ids;
+#[cfg_attr(unix, path = "ipc/unix.rs")]
+#[cfg_attr(windows, path = "ipc/windows.rs")]
+pub mod ipc;
 pub mod json_merge;
 pub mod lock;
 pub mod logging;
@@ -25,6 +28,7 @@ pub mod regex_preview;
 pub mod sandbox;
 pub mod shell;
 pub mod task;
+pub use moc_env_types::environment;
 pub mod update;
 pub mod version;
 

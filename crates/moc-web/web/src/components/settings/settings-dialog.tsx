@@ -805,7 +805,7 @@ export function SettingsDialog() {
             )}
           </label>
         </div>
-        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
+        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto overscroll-contain px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
           {NAV.map((group) => (
             <div key={group.group} className="flex shrink-0 md:block">
               <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
@@ -885,7 +885,7 @@ export function SettingsDialog() {
         </header>
         <div
           ref={scrollRef}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-popover px-4 py-4 [contain:layout_paint] [overflow-wrap:anywhere] will-change-scroll md:px-7 md:py-5"
         >
           {error && (doc || query) && !local && (
             <p className="mb-3 text-xs text-destructive">{t("sd.load_failed", { error })}</p>

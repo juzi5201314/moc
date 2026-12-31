@@ -384,7 +384,7 @@ describe("流式合帧", () => {
         expect.objectContaining({
           session_id: info.id,
           mode: readOnly ? "observe" : "control",
-          fallback_observe: !readOnly,
+          fallback_observe: false,
         }),
       );
       // 未提交的 attach 中途取消只 detach，绝不误发 unload。

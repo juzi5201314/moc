@@ -297,6 +297,31 @@ const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: Some(false),
 }];
 
+const TURBO_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "task",
+    kind: ParamKind::Choice,
+    required: false,
+    accepts_text: true,
+    description: "web.commands.turbo.param.task.desc",
+    placeholder: "web.commands.turbo.param.task.placeholder",
+    default_behavior: "web.commands.turbo.param.task.default",
+    default_conflicts: &[],
+    default_requires: &[SessionRequirementTag::Session],
+    default_available_during_task: Some(true),
+    choices: &[ParamChoiceSpec {
+        value: "off",
+        label: "",
+        description: "web.commands.turbo.choice.off.desc",
+        params: &[],
+        conflicts: &[],
+        requires: &[SessionRequirementTag::Session],
+        available_during_task: Some(true),
+    }],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: Some(false),
+}];
 const AUTONOMY_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "level",
     kind: ParamKind::Choice,
@@ -403,38 +428,6 @@ const BOOST_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_conflicts: &[],
     text_requires: &[],
     text_available_during_task: None,
-}];
-
-const TURBO_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
-    name: "task",
-    kind: ParamKind::Choice,
-    required: false,
-    accepts_text: true,
-    description: "web.commands.turbo.param.task.desc",
-    placeholder: "web.commands.turbo.param.task.placeholder",
-    default_behavior: "web.commands.turbo.param.task.default",
-    default_conflicts: &[],
-    default_requires: &[],
-    default_available_during_task: Some(true),
-    choices: &[ParamChoiceSpec {
-        value: "off",
-        label: "",
-        description: "web.commands.turbo.choice.off.desc",
-        params: &[],
-        conflicts: &[SessionConflictTag::SwarmMember],
-        requires: &[],
-        available_during_task: Some(true),
-    }],
-    dynamic: None,
-    text_conflicts: &[
-        SessionConflictTag::SwarmMember,
-        SessionConflictTag::SwarmActive,
-        SessionConflictTag::PlanActive,
-        SessionConflictTag::GoalActive,
-        SessionConflictTag::FusionPending,
-    ],
-    text_requires: &[],
-    text_available_during_task: Some(false),
 }];
 
 const COMPACT_SKILLS_CLEANUP_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {

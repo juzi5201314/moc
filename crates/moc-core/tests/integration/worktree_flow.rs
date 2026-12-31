@@ -1049,7 +1049,7 @@ async fn peer(h: &Harness) -> Harness {
 }
 
 #[tokio::test]
-async fn foreign_lease_protects_empty_and_read_only_cached_sessions() {
+async fn foreign_lease_protects_empty_and_persisted_sessions() {
     let h = Harness::new("http://127.0.0.1:9", "openai_chat", "").await;
     let repo = h.root.path().join("work");
     init_rust_repo(&repo);
@@ -1080,7 +1080,7 @@ async fn foreign_lease_protects_empty_and_read_only_cached_sessions() {
         })
         .await
         .unwrap();
-    other
+    let error = other
         .client
         .call::<SessionLoad>(SessionLoadParams {
             session_id: info.id.clone(),
@@ -1089,7 +1089,11 @@ async fn foreign_lease_protects_empty_and_read_only_cached_sessions() {
             read_only: true,
         })
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(moc_protocol::RpcErrorCode::SessionLocked.code())
+    );
     let list = other
         .client
         .call::<WorkspaceWorktreeList>(WorkspaceWorktreeListParams {

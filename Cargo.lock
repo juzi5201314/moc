@@ -3096,8 +3096,10 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "wiremock",
 ]
 
@@ -3242,6 +3244,7 @@ dependencies = [
  "globset",
  "http",
  "libc",
+ "moc-env-types",
  "moc-network",
  "moc-workspace-hack",
  "parking_lot",
@@ -3361,6 +3364,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3491,6 +3495,7 @@ dependencies = [
  "tokio-util",
  "wiremock",
  "xxhash-rust",
+ "zstd",
 ]
 
 [[package]]

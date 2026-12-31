@@ -875,6 +875,7 @@ impl AgentService for ScriptedService {
                 }
             }
             Ok(SessionLoadResult {
+                user_image_count: 0,
                 session: record.info.clone(),
                 entries,
                 truncated,

@@ -67,6 +67,7 @@ import {
 } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
 import { draftPermission, permissionOptions, usePermissionOptions } from "@/store/permissions";
+import { contractKey, useContracts } from "@/store/plan-contract";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings } from "@/store/ui";
@@ -472,7 +473,7 @@ export function PendingList({
   items: PendingItem[];
   onRemove: (item: PendingItem) => void;
   onEdit: (item: PendingItem) => void;
-  onSendNow: (item: PendingItem) => void;
+  onSendNow?: (item: PendingItem) => void;
   onMove: (key: string, toIndex: number) => void;
 }) {
   const t = useT();
@@ -580,7 +581,7 @@ export function PendingList({
                       >
                         <PencilIcon className="size-4" />
                       </IconButton>
-                      {!item.local && (
+                      {!item.local && onSendNow && (
                         <IconButton
                           size="xs"
                           side="top"
@@ -930,6 +931,25 @@ export const PlanToggle = memo(function PlanToggle({
   const active = useTranscript((state) =>
     Boolean(state.metaBySession[sessionId]?.info.plan_active),
   );
+  const selected = useContracts(
+    (s) => s.entries[contractKey(sessionId, "")]?.data.planning_strategy,
+  );
+  const draftStrategy = useSessions((s) => s.draftSession?.planningStrategy);
+  const refresh = () => {
+    if (sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  };
+  useEffect(() => {
+    if (active && sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  }, [sessionId, active]);
+  const strategy = sessionId === "draft-session" ? draftStrategy : selected;
   return (
     <FadePresence show={active} scale={0.95} duration={0.14} exitDuration={0.12}>
       <Tooltip>
@@ -950,6 +970,32 @@ export const PlanToggle = memo(function PlanToggle({
         </TooltipTrigger>
         <TooltipContent side="top">{t("cp.plan_exit")} · Alt+J</TooltipContent>
       </Tooltip>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) refresh();
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-6 px-1.5 text-ui" disabled={disabled}>
+            {!strategy || strategy === "normal" ? t("pr.normal") : strategy}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start">
+          {(["normal", "boost", "swarm", "turbo"] as const).map((s) => (
+            <DropdownMenuItem
+              key={s}
+              onSelect={() =>
+                void togglePlanMode(sessionId, true, undefined, s)
+                  .then(refresh)
+                  .catch((error) => toast.error(errorText(error)))
+              }
+            >
+              {s === "normal" ? t("pr.normal") : s[0].toUpperCase() + s.slice(1)}
+              {s === (strategy ?? "normal") && <CheckIcon className="ml-auto size-4" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </FadePresence>
   );
 });

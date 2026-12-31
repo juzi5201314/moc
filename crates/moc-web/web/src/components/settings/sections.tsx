@@ -359,13 +359,12 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
             compactControl
           >
             <SegmentedControl
-              value={prefs.sketchStyle}
+              value={prefs.sketchStyle === "hand_drawn" ? "hand_drawn" : "clean"}
               ariaLabel={t("ss.sketch_style")}
               onChange={(sketchStyle) => prefs.set({ sketchStyle })}
               options={[
                 { value: "hand_drawn", label: t("sk.style_hand") },
                 { value: "clean", label: t("sk.style_clean") },
-                { value: "blueprint", label: t("sk.style_blueprint") },
               ]}
             />
           </SettingRow>

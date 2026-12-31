@@ -285,6 +285,7 @@ pub(super) fn apply_focus_loaded(
             .is_some_and(|p| p.starts_with("swarm-"));
     let session_id = page.session.id.clone();
     app.switch_session(page.session, blocks);
+    app.prompt.image_base = page.user_image_count;
     if let Some(pending) = app.attached_fusion_pending.remove(&session_id) {
         app.fusion_pending = pending;
     }

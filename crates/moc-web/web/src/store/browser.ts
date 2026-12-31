@@ -14,6 +14,7 @@ import { usePanel } from "@/store/panel";
 import { registerSessionCleanup } from "@/store/session-cleanup";
 import { subscribeSessionUpdate } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
+import { useTranscript } from "@/store/transcript";
 
 const MAX_STEPS = 40;
 const HISTORY_STORAGE_KEY = "moc.browser.history.v1";
@@ -471,15 +472,18 @@ export function attachBrowserScreenshotToComposer(
 ): number {
   const composer = useComposer.getState();
   const prev = composer.drafts[sessionId];
-  const nextIndex = (prev?.images.length ?? 0) + 1;
   const label = (payload.title || "browser-screenshot")
     .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "-")
     .slice(0, 32);
-  composer.addImage(sessionId, {
-    id: nanoid(),
-    name: `${label || "browser"}.png`,
-    source: { Base64: { media_type: "image/png", data: payload.data_base64 } },
-  });
+  const nextIndex = composer.addImage(
+    sessionId,
+    {
+      id: nanoid(),
+      name: `${label || "browser"}.png`,
+      source: { Base64: { media_type: "image/png", data: payload.data_base64 } },
+    },
+    useTranscript.getState().bySession[sessionId]?.userImageCount,
+  );
   const ref = `#${nextIndex}`;
   const note = payload.url ? `${ref} (${payload.url})` : ref;
   const currentText = prev?.text ?? "";
@@ -496,12 +500,15 @@ export function attachBrowserElementToComposer(
   const prev = composer.drafts[sessionId];
   let refPrefix = "";
   if (info.screenshot_png_base64) {
-    const nextIndex = (prev?.images.length ?? 0) + 1;
-    composer.addImage(sessionId, {
-      id: nanoid(),
-      name: `element-${info.tag || "node"}.png`,
-      source: { Base64: { media_type: "image/png", data: info.screenshot_png_base64 } },
-    });
+    const nextIndex = composer.addImage(
+      sessionId,
+      {
+        id: nanoid(),
+        name: `element-${info.tag || "node"}.png`,
+        source: { Base64: { media_type: "image/png", data: info.screenshot_png_base64 } },
+      },
+      useTranscript.getState().bySession[sessionId]?.userImageCount,
+    );
     refPrefix = `#${nextIndex} `;
   }
   const descParts = [`<${info.tag}>`];

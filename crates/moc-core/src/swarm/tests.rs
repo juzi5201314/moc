@@ -1,5 +1,6 @@
 //! 本地事务级测试：不启动供应商、不要求本机安装技能，也不等待真实计时器。
 
+mod worktrees;
 use super::journal::{State, Tx};
 use super::roster::Assignment;
 use super::*;
@@ -13,6 +14,48 @@ fn assignment(name: &str, n: Option<usize>, channel: &str) -> Assignment {
         "name": name, "n": n, "task":"Test this shard", "kind":"execute", "writes":["parser/mod.rs"],
         "dependencies":"parse()", "acceptance":"Unit tests pass", "group":"parser", "channels":[channel]
     })).unwrap()
+}
+
+#[test]
+fn worktrees_queue_by_task_and_join_without_spending_another_slot() {
+    use super::workspace::{Assignment as Space, Stage};
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    let mut state = State::new("root", "goal".into(), "p/main".into(), 6);
+    let mut draft = assignment("authors", Some(2), "main");
+    draft.workspace = Some(Space::Each {
+        id: "task".into(),
+        base: None,
+    });
+    state.add(COORDINATOR, draft, &cfg).unwrap();
+    let mut reviewer = assignment("reviewer", None, "main");
+    reviewer.kind = SwarmKind::Review;
+    reviewer.workspace = Some(Space::Join {
+        id: "task-1".into(),
+    });
+    state.add(COORDINATOR, reviewer, &cfg).unwrap();
+    state
+        .add("authors-1", assignment("helper", None, "main"), &cfg)
+        .unwrap();
+    assert_eq!(
+        state.member("helper").unwrap().workspace,
+        state.member("reviewer").unwrap().workspace
+    );
+    assert_eq!(state.workspaces.len(), 2);
+    assert!(state.next_workspace(1).is_none());
+    state.view.summary.phase = SwarmPhase::Running;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Active;
+    assert!(state.next_workspace(1).is_none());
+    state.kill_exact(COORDINATOR, "authors-1").unwrap();
+    state.seal_tasks();
+    assert!(state.workspaces["task-1"].ready());
+    state.retire_task("task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Closed;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-2");
+    assert!(state.next_workspace(0).is_none());
 }
 
 #[test]

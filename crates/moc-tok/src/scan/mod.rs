@@ -110,7 +110,10 @@ pub(crate) fn decode_at(bytes: &[u8], i: usize) -> Option<(char, usize)> {
         }
         cp = (cp << 6) | u32::from(c & 0x3f);
     }
-    Some((char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER), need))
+    Some((
+        char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER),
+        need,
+    ))
 }
 
 /// `(?i:'s|'t|'re|'ve|'m|'ll|'d)`（含简单大小写折叠 `U+017F ſ`）。

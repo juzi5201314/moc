@@ -1,0 +1,9 @@
+creative	<!-- <html data-moc-design=native> --><!DOCTYPE html><HTML class="dark > retro" DATA-MOC-DESIGN="creative"><body></body></HTML>
+adaptive	<title>Title</title><meta charset=utf-8><style>p{content:'<div data-moc-design=native>'}</style><main data-moc-design='adaptive'></main>
+native	<script>const markup = '<html data-moc-design=creative>'</script><section data-moc-design=native></section>
+legacy	<html><body data-moc-design=native></body></html>
+legacy	<div title=" data-moc-design='creative'"><span data-moc-design=native></span></div>
+legacy	Text <main data-moc-design=native></main>
+legacy	<!-- <div data-moc-design=native> --> <article data-moc-design=future></article>
+legacy	<div data-moc-design=native data-moc-design=creative></div>
+legacy	<style>.x{}</style><section data-moc-design="creative>

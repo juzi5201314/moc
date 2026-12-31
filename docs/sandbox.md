@@ -64,7 +64,7 @@ Explorer、[计划审查者和仲裁者](plan-review.md)、蜂群的 `explore` /
 在 `workspace` 和 `workspace-only` 下，只读角色和处于 `/ask` 的子代理可以用 Bash 运行校验。源码、Git 元数据、工具链和额外授权目录仍只读。
 
 - **临时文件**：日志和测试输出请写入 `$TMPDIR`。默认共享宿主临时目录；关闭 `share_host_tmp` 或临时目录与项目重叠时使用会话私有目录。
-- **开发缓存**：`workspace` 默认复用已识别的工具缓存。Cargo 可写入受管工作树的共享构建目录或含 `Cargo.toml` 的工作区根目录下的 `target/`。只复用已存在且路径经核实的目录，缺失、被拒写或指向符号链接时改用私有构建目录。`workspace-only` 或关闭 `share_tool_paths` 时使用私有缓存。
+- **开发缓存**：`workspace` 默认复用通用缓存和已识别的工具缓存。Cargo 可写入受管工作树的共享构建目录或含 `Cargo.toml` 的工作区根目录下的 `target/`。只复用已存在且路径经核实的构建目录，缺失、被拒写或指向符号链接时改用私有构建目录。`workspace-only` 或关闭 `share_tool_paths` 时使用私有缓存。
 - **其他写入**：子代理不能申请扩大沙盒或目录写权限。校验仍需写入其他位置时，向主代理报告命令、路径和原因。审查与仲裁只运行前台命令，遇到需要确认的操作直接拒绝。
 
 Full 和 YOLO 下，模型仍收到禁止修改文件的指令，但 Bash 可写宿主文件。YOLO 对审查和仲裁也跳过危险命令护栏。MCP 在 Bash 沙盒外运行，可能修改本机或远端数据。文件写保护不涵盖网络和宿主服务。
@@ -134,7 +134,7 @@ external_network = true        # 仅关闭这项：保留回环，禁止外网
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
 share_host_tmp = true          # 三种受限模式共享 /tmp 和有效的宿主 TMPDIR
-share_tool_paths = true        # 常用开发数据；严格模式只读工具入口及运行文件
+share_tool_paths = true        # 共享通用缓存与特定工具数据；严格模式只读工具入口及运行文件
 overlay_home = false           # Linux 普通工作区可选写时复制，共享目录仍直接写回
 allowed_read_dirs = []         # 永久只读批准，由审批界面写入目录身份
 allowed_dirs = []              # 视同工作目录默认允许的目录（支持 ~ 与 re: 正则）
@@ -155,8 +155,16 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 
 ## 平台差异、缓存与已知限制
 
+`workspace` 默认开启 `share_tool_paths`。缓存分两类，均可跨会话复用：
+
+- **通用缓存**：沙盒把 `XDG_CACHE_HOME` 指向 moc 管理的可写目录。遵循这个变量的新工具无需内置规则。Unix 在宿主缓存根下使用 `moc/xdg`（缓存根优先取宿主 `XDG_CACHE_HOME`，默认 Linux 为 `~/.cache`、macOS 为 `~/Library/Caches`）；Windows 使用本地用户目录下的 `moc-build-cache/xdg`。不会因此开放整个宿主缓存根。
+- **特殊规则**：对不遵循 XDG 或需要复用宿主依赖的工具，单独处理缓存路径和锁。Unix 可复用 Zig、ccache、sccache、Deno、Go 语言服务、Coursier、Composer、Pipenv、PDM、NuGet、Ruby、CUDA、CuPy、Hugging Face 等已有的缓存子目录。缺少合适目录时，通过工具自身的变量指向通用缓存。Dart Pub、Poetry、Conda、Playwright、Puppeteer、Electron、PyTorch 等直接使用独立子目录。Ivy、sbt、Maven Wrapper、Android、Hex、opam、Cabal、Julia 等只共享已核实的对应数据目录。
+
+上面新增的专用变量（如 `DENO_DIR`、`PLAYWRIGHT_BROWSERS_PATH`）已有显式值时，普通共享模式保留这些值，但不据此扩大权限。无法安全使用通用目录时，`XDG_CACHE_HOME` 改用会话私有缓存。关闭共享或使用 `workspace-only` 时不再授写这些宿主缓存目录。忽略缓存变量且写入未授权路径的工具仍需目录授权。
+
+### 其他平台规则
 - **临时文件和锁**：`TMPDIR`、`TMP`、`TEMP` 使用同一个有效临时目录。合成 HOME、会话运行数据与 overlay 工作层单独保存并按生命周期清理。pnpm 12 共享仓库必须共用全局和单库两把锁：锁位于有效 `XDG_RUNTIME_DIR` 下的 `pnpm-store-operation-locks-<uid>`，否则固定在 `/tmp` 下，和 `$TMPDIR` 无关。关闭临时共享后只为共享仓库开放这个锁目录。不能共用锁时，仓库和锁都改用私有目录。
-- **开发工具**：按宿主配置和已安装工具选取 pnpm、npm、Yarn、Bun、Corepack、Cargo、rustup、pip、uv、Go、Maven 和 Gradle 的缓存、依赖及工具链目录。Cargo 已有缓存复用 registry、git 和锁；冷启动用单独的持久数据目录，不开放整个 `~/.cargo`。不按命令名放行，不授写用户级工具入口或凭据。
+- **原生工具缓存**：按宿主配置和已安装工具选取 pnpm、npm、Yarn、Bun、Corepack、Cargo、rustup、pip、uv、Go、Maven 和 Gradle 的缓存、依赖及工具链目录。Cargo 已有缓存复用 registry、git 和锁；冷启动用单独的持久数据目录，不开放整个 `~/.cargo`。
 - **状态和配置**：工作区命令使用会话私有的 `XDG_STATE_HOME`，Windows 同时使用私有的 `LOCALAPPDATA`。普通工作区 将 Git 全局写入放到会话文件，Git 通过 include 按当前权限读取原配置，不复制凭据。显式设置了 `GIT_CONFIG_GLOBAL` 或已启用 HOME 写时复制时，保留原有方式。需读取包含文件时使用 `git config --global --includes`。
 - **构建缓存**：Windows 开启工具共享后在本地用户目录下单独建立 `moc-build-cache`，供 Cargo、NuGet 和 pnpm 元数据复用。pnpm 的存储和锁随会话隔离。macOS 为 SwiftPM 提供依赖缓存和会话内模块缓存，不改变系统对嵌套 Seatbelt 的限制。
 - **Linux**：工作区隔离挂载与进程。禁网使用独立网络命名空间。普通联网工作区保留 SSH Agent、Docker 等连接。

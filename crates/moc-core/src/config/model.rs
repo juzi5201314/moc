@@ -1261,6 +1261,7 @@ fn shell_command(command: &str, route: &moc_network::Route) -> Result<Command, C
     let shell = crate::shell::detect()
         .ok_or_else(|| CoreError::Config(t!("core.err.no_shell_keys").into_owned()))?;
     let mut process = Command::new(&shell.program);
+    moc_shared::environment::configure(&mut process);
     route.apply(&mut process);
     crate::shell::apply_arguments(&mut process, shell, command);
     Ok(process)
@@ -1277,10 +1278,20 @@ fn resolve_secret(
     if spec.is_empty() {
         return Ok(None);
     }
+    // 后台候选只装载配置结构，登记完成后按启动端重新解析凭据。
+    if (spec.starts_with("env:") || spec.starts_with('!'))
+        && moc_shared::environment::current().is_some_and(|env| env.id == 0)
+    {
+        return Ok(None);
+    }
     let value = if let Some(name) = spec.strip_prefix("env:") {
-        std::env::var(name).map_err(|_| {
-            CoreError::Config(t!("core.err.env_missing", label = label, name = name).into_owned())
-        })?
+        moc_shared::environment::var_os(name)
+            .and_then(|s| s.into_string().ok())
+            .ok_or_else(|| {
+                CoreError::Config(
+                    t!("core.err.env_missing", label = label, name = name).into_owned(),
+                )
+            })?
     } else if let Some(command) = spec.strip_prefix('!') {
         let output = shell_command(command, route)?.output().map_err(|error| {
             CoreError::Config(t!("core.err.cmd_start", label = label, error = error).into_owned())

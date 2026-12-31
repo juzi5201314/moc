@@ -60,7 +60,12 @@ fn pack(key: &[u8]) -> Option<ShortKey> {
         0
     };
     let v = v | ((n as u128) << 120);
-    Some(ShortKey([v as u32, (v >> 32) as u32, (v >> 64) as u32, (v >> 96) as u32]))
+    Some(ShortKey([
+        v as u32,
+        (v >> 32) as u32,
+        (v >> 64) as u32,
+        (v >> 96) as u32,
+    ]))
 }
 
 /// 线程局部直接映射缓存（2048 槽 = 48 KiB/线程，覆盖 2..=15 字节未命中词表的合并片段）。
@@ -378,7 +383,11 @@ impl RankTable {
         }
     }
 
-    fn merge_long(piece: &[u8], rank_of: impl Fn(&[u8]) -> u32, mut emit: impl FnMut(usize, usize)) {
+    fn merge_long(
+        piece: &[u8],
+        rank_of: impl Fn(&[u8]) -> u32,
+        mut emit: impl FnMut(usize, usize),
+    ) {
         const NONE: usize = usize::MAX;
         let len = piece.len();
         let mut next: Vec<usize> = (1..=len).collect();
@@ -466,7 +475,10 @@ fn decode_pool(pool_zst: &[u8]) -> (Vec<u8>, Vec<u32>) {
             .expect("moc-tok: truncated pool suffix");
         let start = bytes.len();
         offsets.push(start as u32);
-        assert!(prefix_len <= prev_len, "moc-tok: invalid front-coding prefix");
+        assert!(
+            prefix_len <= prev_len,
+            "moc-tok: invalid front-coding prefix"
+        );
         bytes.extend_from_within(prev_start..prev_start + prefix_len);
         bytes.extend_from_slice(suffix);
         prev_start = start;

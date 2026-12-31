@@ -179,6 +179,13 @@ impl Chip {
 #[derive(Debug, Clone)]
 pub enum Control {
     Button(Button),
+    /// 单选项：圆圈与底色表示选择，下划线只标记标签。
+    Choice {
+        label: String,
+        selected: bool,
+        recommended: bool,
+        state: ButtonState,
+    },
     Chip(Chip),
 }
 
@@ -187,6 +194,7 @@ impl Control {
     pub fn width(&self) -> usize {
         match self {
             Control::Button(button) => button.width(),
+            Control::Choice { label, .. } => super::wrap::str_width(label) + 4,
             Control::Chip(chip) => chip.width(),
         }
     }
@@ -198,6 +206,37 @@ impl Control {
                 format!(" {} ", button.label),
                 button.style(theme),
             )],
+            Control::Choice {
+                label,
+                selected,
+                recommended,
+                state,
+            } => {
+                let style = match state {
+                    ButtonState::Disabled => Style::new().fg(theme.gray_dim),
+                    ButtonState::Focused => Style::new()
+                        .fg(theme.text_primary)
+                        .bg(theme.bg_selection)
+                        .add_modifier(Modifier::BOLD),
+                    ButtonState::Normal if *selected => Style::new()
+                        .fg(theme.text_primary)
+                        .bg(theme.bg_highlight)
+                        .add_modifier(Modifier::BOLD),
+                    ButtonState::Normal => Style::new().fg(theme.text_secondary),
+                };
+                let text = if *recommended {
+                    style
+                        .add_modifier(Modifier::UNDERLINED)
+                        .underline_color(theme.accent_user)
+                } else {
+                    style
+                };
+                vec![
+                    Span::styled(if *selected { " ● " } else { " ○ " }, style),
+                    Span::styled(label.clone(), text),
+                    Span::styled(" ", style),
+                ]
+            }
             Control::Chip(chip) => {
                 let style = |fg| {
                     let style = Style::new().fg(fg);

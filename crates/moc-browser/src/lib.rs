@@ -14,7 +14,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Isolated World 注入脚本（DOM / ARIA YAML / 稳定 WeakRef 引用 / 静默等待）。
-pub const PAGE_AGENT_JS: &str = include_str!("../assets/page_agent.js");
+pub const PAGE_AGENT_JS: &str = concat!(
+    "(()=>{",
+    include_str!("../assets/inspect.js"),
+    include_str!("../assets/page_agent.js"),
+    "\n})()"
+);
 
 /// QuickJS 沙盒注入脚本（Playwright 兼容 `page` / `context` / `locator` Facade）。
 pub const PAGE_FACADE_JS: &str = include_str!("../assets/page_facade.js");

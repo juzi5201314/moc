@@ -1,5 +1,5 @@
 //! Turbo 的临时检出不属于普通工作树：不建持久分支、不执行钩子或宿主安装器。
-use super::git_ops::{RawGitOutput, resolve_main_repo_root, run_git_bytes};
+use super::git_ops::{RawGitOutput, resolve_main_repo_root, run_git_input};
 use super::registry::{RepoGuard, invalid, linked_roots};
 use crate::CoreError;
 use crate::turbo::persist;
@@ -11,6 +11,23 @@ use std::time::Duration;
 type Result<T> = std::result::Result<T, CoreError>;
 
 pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<RawGitOutput> {
+    git_input(cwd, args, None).await
+}
+
+pub(super) async fn git_input(
+    cwd: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<RawGitOutput> {
+    git_index(cwd, args, input, None).await
+}
+
+pub(super) async fn git_index(
+    cwd: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    index: Option<&Path>,
+) -> Result<RawGitOutput> {
     let hooks = if cfg!(windows) {
         "core.hooksPath=NUL"
     } else {
@@ -25,9 +42,11 @@ pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<RawGitOutput> {
         "submodule.recurse=false",
         "-c",
         "worktree.useRelativePaths=false",
+        "-c",
+        "protocol.allow=never",
     ];
     flags.extend_from_slice(args);
-    run_git_bytes(cwd, &flags, Duration::from_secs(60)).await
+    run_git_input(cwd, &flags, Duration::from_secs(60), input, index).await
 }
 
 fn failure(out: &RawGitOutput) -> CoreError {
@@ -49,6 +68,17 @@ fn text(out: RawGitOutput) -> Result<String> {
     String::from_utf8(out.stdout)
         .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
         .map_err(|_| invalid())
+}
+
+pub(super) async fn detached(root: &Path, path: &Path, oid: &str) -> Result<()> {
+    let name = path.to_str().ok_or_else(invalid)?;
+    checked(
+        root,
+        &["worktree", "add", "--detach", "--no-checkout", name, oid],
+    )
+    .await?;
+    checked(path, &["read-tree", oid]).await?;
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,12 +211,7 @@ impl Repo {
         let _guard = RepoGuard::acquire(home, &self.main).await?;
         persist(&tree.row, &tree)?;
         if let Some(oid) = &self.oid {
-            checked(
-                &self.root,
-                &["worktree", "add", "--detach", "--no-checkout", path, oid],
-            )
-            .await?;
-            checked(&tree.path, &["read-tree", oid]).await?;
+            detached(&self.root, &tree.path, oid).await?;
         } else {
             checked(
                 &self.root,
@@ -265,15 +290,18 @@ impl Tree {
 
 /// 只克隆 Git 忽略的依赖目录。失败时由候选按需在沙盒内安装，不在这里执行项目命令。
 pub(crate) async fn dependencies(source: &Path, dest: &Path, denied: &[PathBuf]) -> Result<()> {
-    copy_dependencies(source, dest, denied, super::reflink::cow_clone_path).await
+    copy_dependencies(source, dest, denied, super::reflink::cow_clone_path)
+        .await
+        .map(|_| ())
 }
 
-async fn copy_dependencies(
+pub(super) async fn copy_dependencies(
     source: &Path,
     dest: &Path,
     denied: &[PathBuf],
     copy: fn(&Path, &Path) -> std::io::Result<bool>,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
+    let mut cloned = Vec::new();
     let root = source.to_owned();
     let dirs =
         tokio::task::spawn_blocking(move || super::hydrate::discover_existing_dep_dirs(&root, &[]))
@@ -300,18 +328,24 @@ async fn copy_dependencies(
         {
             continue;
         }
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        let copied = tokio::task::spawn_blocking(move || -> Result<bool> {
             fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
             let copied = copy(&from, &target).unwrap_or(false);
-            if (!copied || !safe_clone(&target)) && target.is_dir() {
+            if copied && safe_clone(&target) {
+                return Ok(true);
+            }
+            if target.is_dir() {
                 fs::remove_dir_all(target)?;
             }
-            Ok(())
+            Ok(false)
         })
         .await
         .map_err(|_| invalid())??;
+        if copied {
+            cloned.push(rel);
+        }
     }
-    Ok(())
+    Ok(cloned)
 }
 
 #[cfg(test)]
@@ -346,6 +380,10 @@ async fn failed_copy_never_runs_an_installer_or_retains_partial_dependencies() {
 
 /// 依赖中的相对链接只能指向本次复制的内容，不能重新连回主项目。
 pub(crate) fn safe_clone(root: &Path) -> bool {
+    dependency_contents(root, false)
+}
+
+pub(super) fn dependency_contents(root: &Path, exclude_private: bool) -> bool {
     let mut dirs = vec![root.to_owned()];
     while let Some(path) = dirs.pop() {
         let Ok(entries) = fs::read_dir(&path) else {
@@ -355,6 +393,13 @@ pub(crate) fn safe_clone(root: &Path) -> bool {
             let Ok(entry) = entry else {
                 return false;
             };
+            if exclude_private
+                && [".env", ".git"]
+                    .iter()
+                    .any(|n| entry.file_name().eq_ignore_ascii_case(n))
+            {
+                return false;
+            }
             let Ok(kind) = entry.file_type() else {
                 return false;
             };

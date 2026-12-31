@@ -41,7 +41,13 @@ import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { Card, ModelSelectorRow } from "./sections";
 import { SegmentedControl, useTextDraft } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
-import { captureExecutableWrite, useSettings, writeField, writeSettings } from "./settings-store";
+import {
+  captureExecutableWrite,
+  selectBrowser,
+  useSettings,
+  writeField,
+  writeSettings,
+} from "./settings-store";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -82,7 +88,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
 
   const enabled = Boolean(enabledVal.explicit ?? enabledVal.fallback ?? true);
   const executable = String(execVal.explicit ?? execVal.fallback ?? "auto") || "auto";
-  const cdpUrl = String(cdpVal.explicit ?? cdpVal.fallback ?? "");
+  const cdpUrl = String(cdpVal.explicit ?? cdpVal.fallback ?? "").trim();
+  const autoSelected = !cdpUrl && executable === "auto";
   const headless = Boolean(headlessVal.explicit ?? headlessVal.fallback ?? true);
   const profileMode =
     String(profileVal.explicit ?? profileVal.fallback ?? "persistent") === "ephemeral"
@@ -114,11 +121,12 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
     void runProbe();
   }, [runProbe]);
 
-  const handleSelectExecutable = (value: string) => {
+  const handleSelectBrowser = (value?: string) => {
     setExecFeedback(null);
     setCustomPath(null);
-    const reset = value === "auto" && (execVal.fallback ?? "auto") === "auto";
-    void writeField(["tools", "browser", "executable"], reset ? undefined : value);
+    setCdpFeedback(null);
+    setCdpDraft(null);
+    void selectBrowser(value);
   };
 
   const handleTestExecutable = async (target: string, applyAfter: boolean) => {
@@ -178,7 +186,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
     const trimmed = cdpDraft.trim();
     setCdpDraft(null);
     if (trimmed === cdpUrl) return;
-    void writeField(["tools", "browser", "cdp_url"], trimmed ? trimmed : undefined);
+    void writeField(["tools", "browser", "cdp_url"], trimmed || (cdpVal.fallback ? "" : undefined));
   };
 
   const commitViewport = () => {
@@ -231,7 +239,14 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   };
 
   const candidates: BrowserCandidateInfo[] = probe?.candidates ?? [];
-  const resolved = probe?.resolved ?? null;
+  const originLabel = ({ origin }: BrowserCandidateInfo) => {
+    if (origin === "cdp") return "CDP";
+    return origin === "windows_host" ? t("brs.origin_windows") : t("brs.origin_local");
+  };
+  const selectedBrowser = candidates.find((cand) =>
+    cand.origin === "cdp" ? cand.path === cdpUrl : !cdpUrl && cand.path === executable,
+  );
+  const resolved = autoSelected ? probe?.resolved : selectedBrowser;
 
   return (
     <div className="space-y-6">
@@ -269,7 +284,9 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 !probeError && (
                   <SettingsLoading label={t("brs.scanning")} className="justify-start py-0" />
                 )
-              ) : resolved ? (
+              ) : !autoSelected && !resolved ? (
+                <p className="text-ui text-muted-foreground">{t("brs.target_configured")}</p>
+              ) : resolved?.usable ? (
                 <div className="moc-fade-in space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <CheckCircle2Icon className="size-4 shrink-0 text-success" />
@@ -280,11 +297,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                     <span className="rounded-md bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success">
                       {t("brs.detected_ok")}
                     </span>
-                    <Badge variant="secondary">
-                      {resolved.origin === "windows_host"
-                        ? t("brs.origin_windows")
-                        : t("brs.origin_local")}
-                    </Badge>
+                    <Badge variant="secondary">{originLabel(resolved)}</Badge>
                   </div>
                   <p
                     className="truncate font-mono text-xs text-text-tertiary"
@@ -297,7 +310,11 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 <div className="moc-fade-in space-y-2">
                   <div className="flex items-center gap-2">
                     <AlertTriangleIcon className="size-4 shrink-0 text-warn" />
-                    <span className="text-sm font-medium text-warn">{t("brs.detected_none")}</span>
+                    <span className="text-sm font-medium text-warn">
+                      {candidates.some((cand) => cand.origin === "cdp")
+                        ? t("brs.cdp_only")
+                        : t("brs.detected_none")}
+                    </span>
                   </div>
                   {probe?.guidance && (
                     <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-5 whitespace-pre-wrap text-muted-foreground">
@@ -338,12 +355,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           <SettingRow
             label={t("brs.executable_label")}
             description={t("brs.executable_desc")}
-            overridden={execVal.explicit !== undefined}
-            onReset={() => {
-              setExecFeedback(null);
-              setCustomPath(null);
-              void writeField(["tools", "browser", "executable"], undefined);
-            }}
+            overridden={execVal.explicit !== undefined || cdpVal.explicit !== undefined}
+            onReset={() => handleSelectBrowser()}
             wide
           >
             <div className="space-y-2.5">
@@ -352,35 +365,38 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 <div className="divide-y divide-border-subtle">
                   <button
                     type="button"
-                    disabled={testingExec}
-                    onClick={() => handleSelectExecutable("auto")}
+                    disabled={testingExec || testingCdp}
+                    aria-pressed={autoSelected}
+                    onClick={() => handleSelectBrowser("auto")}
                     className={cn(
                       "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors hover:bg-surface-hover",
-                      executable === "auto" && "bg-accent",
+                      autoSelected && "bg-accent",
                     )}
                   >
                     <div className="min-w-0">
                       <div className="font-medium text-foreground">{t("brs.auto_option")}</div>
-                      {resolved && (
+                      {probe?.resolved && (
                         <div className="truncate font-mono text-2xs text-text-tertiary">
-                          {resolved.name}
-                          {resolved.version ? ` ${resolved.version}` : ""} · {resolved.path}
+                          {probe.resolved.name}
+                          {probe.resolved.version ? ` ${probe.resolved.version}` : ""} ·{" "}
+                          {probe.resolved.path}
                         </div>
                       )}
                     </div>
-                    {executable === "auto" && (
+                    {autoSelected && (
                       <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
                   </button>
 
                   {candidates.map((cand) => {
-                    const selected = executable === cand.path;
+                    const selected = selectedBrowser === cand;
                     return (
                       <button
                         key={`${cand.origin}:${cand.path}`}
                         type="button"
-                        disabled={testingExec || !cand.usable}
-                        onClick={() => handleSelectExecutable(cand.path)}
+                        disabled={testingExec || testingCdp || !cand.usable}
+                        aria-pressed={selected}
+                        onClick={() => handleSelectBrowser(cand.path)}
                         className={cn(
                           "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors",
                           cand.usable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-60",
@@ -393,11 +409,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                               {cand.name}
                               {cand.version ? ` ${cand.version}` : ""}
                             </span>
-                            <Badge variant="secondary">
-                              {cand.origin === "windows_host"
-                                ? t("brs.origin_windows")
-                                : t("brs.origin_local")}
-                            </Badge>
+                            <Badge variant="secondary">{originLabel(cand)}</Badge>
                             {!cand.usable && (
                               <span className="rounded-md bg-warn/10 px-1.5 py-0.5 text-2xs text-warn">
                                 {t("brs.unusable_badge")}
@@ -473,6 +485,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
             overridden={cdpVal.explicit !== undefined}
             onReset={() => {
               setCdpFeedback(null);
+              setCdpDraft(null);
               void writeField(["tools", "browser", "cdp_url"], undefined);
             }}
             wide
@@ -524,13 +537,14 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
         <Card>
           <SettingRow
             label={t("brs.headless_label")}
-            description={t("brs.headless_desc")}
+            description={cdpUrl ? t("brs.headless_external") : t("brs.headless_desc")}
             overridden={isFieldOverridden(headlessVal.explicit, headlessVal.fallback, scope)}
             onReset={() => void writeField(["tools", "browser", "headless"], undefined)}
             compactControl
           >
             <Switch
               checked={headless}
+              disabled={Boolean(cdpUrl)}
               onCheckedChange={(checked) =>
                 void writeField(["tools", "browser", "headless"], checked)
               }

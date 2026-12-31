@@ -161,7 +161,10 @@ impl PieceMatcher {
 
     #[inline]
     const fn matches(&self, state: u32) -> Matches<'_> {
-        Matches { vocab: self, at: state }
+        Matches {
+            vocab: self,
+            at: state,
+        }
     }
 }
 
@@ -377,12 +380,18 @@ impl VocabCore {
         for _ in 0..piece_count {
             let shared = cur.varint();
             let suffix_len = cur.varint();
-            assert!(shared <= scratch.len(), "ctok pieces must be front-coded in order");
+            assert!(
+                shared <= scratch.len(),
+                "ctok pieces must be front-coded in order"
+            );
             scratch.truncate(shared);
             let suffix = cur.take(suffix_len);
             scratch.extend_from_slice(suffix);
             builder.push_piece(shared, suffix);
-            assert!(std::str::from_utf8(&scratch).is_ok(), "ctok piece must be UTF-8");
+            assert!(
+                std::str::from_utf8(&scratch).is_ok(),
+                "ctok piece must be UTF-8"
+            );
             if scratch.iter().all(|&b| b == b'\n') {
                 newline_ladder.push(scratch.len() as u32);
             }

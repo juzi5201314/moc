@@ -902,6 +902,9 @@ pub(crate) async fn control(
             for name in dropped {
                 tx.state.overrides.remove(&name);
             }
+            tx.state
+                .workspaces
+                .retain(|_, task| task.stage != super::workspace::Stage::Queued);
             tx.state.view.group_summaries.clear();
             tx.state.view.warnings.clear();
             tx.store.submitted_by = None;

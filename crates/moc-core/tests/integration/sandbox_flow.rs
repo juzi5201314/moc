@@ -237,7 +237,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
         )])],
     )
     .await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = full_session(&h).await;
     let mut events = h.events.subscribe();
     let switch = async {
         loop {
@@ -351,7 +351,7 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
+async fn workspace_guard_checks_escalation_before_payload_and_skips_full_only_rules() {
     use crate::support::{mount_tool_rounds, text_stream, tool_stream};
     use serde_json::json;
 

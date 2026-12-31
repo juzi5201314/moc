@@ -256,6 +256,18 @@ pub struct ServerConnection {
 }
 
 impl ServerConnection {
+    /// 外部传输适配器，共享与内嵌连接相同的关闭和排空语义。
+    pub fn bridge(task: impl Future<Output = ()> + Send + 'static) -> Self {
+        let closed = CancellationToken::new();
+        let finished = CancellationToken::new();
+        let stop = closed.clone();
+        let done = finished.clone().drop_guard();
+        tokio::spawn(async move {
+            let _done = done;
+            tokio::select! { _ = stop.cancelled() => (), _ = task => stop.cancel() }
+        });
+        Self { closed, finished }
+    }
     /// 关闭这条连接。
     pub fn close(&self) {
         self.closed.cancel();
@@ -494,6 +506,10 @@ impl Inbound for ServerDispatch {
             ) {
                 Admission::NotOperation => None,
                 Admission::Admitted(op) => Some(op),
+                Admission::Rejected(error) => {
+                    self.connection.try_respond_error(Some(request.id), error);
+                    return;
+                }
                 Admission::Busy => {
                     self.connection.try_respond_error(
                         Some(request.id),
@@ -506,10 +522,20 @@ impl Inbound for ServerDispatch {
         } else {
             None
         };
-        tasks.spawn(async move {
+        let dispatch = self.clone();
+        // 只在移动 request 之前提取路由信息；不复制可能很大的提示正文。
+        let service = self.server.service.clone();
+        let route = request
+            .params
+            .as_ref()
+            .and_then(|v| v.get("session_id"))
+            .cloned();
+        let method = request.method.clone();
+        let task = Box::pin(async move {
             let _permit = permit;
-            self.dispatch(request, cancel, admitted).await;
+            dispatch.dispatch(request, cancel, admitted).await;
         });
+        tasks.spawn(service.scope_request(method.as_ref(), route.as_ref(), task));
     }
 
     fn on_notification(self: Arc<Self>, notification: Notification) -> BoxFuture<()> {

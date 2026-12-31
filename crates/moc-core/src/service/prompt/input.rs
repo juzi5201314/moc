@@ -131,11 +131,24 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
         }
     }
-    let (mut state_snapshot, title_snapshot, has_plan, plan_execution, hidden_execution) = {
+    if run.is_swarm_wake() || *run == PromptRun::SwarmRetry {
+        crate::service::queue::swarm_wake(inner, record, op).await?;
+    }
+    let (
+        mut state_snapshot,
+        title_snapshot,
+        has_plan,
+        plan_execution,
+        hidden_execution,
+        image_base,
+    ) = {
         let state = record.state.lock().await;
         // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
         let plan_execution = match (run, params.input.as_slice()) {
-            (PromptRun::Normal, [InputPart::Text { text }]) if !state.plan_active => {
+            (
+                PromptRun::Normal | PromptRun::Swarm | PromptRun::Turbo | PromptRun::Boost,
+                [InputPart::Text { text }],
+            ) if !state.plan_active => {
                 execution_path(text).and_then(|path| state.pending_execution_id(path))
             }
             _ => None,
@@ -149,6 +162,7 @@ pub(super) async fn prepare(
             !state.plans.is_empty(),
             plan_execution,
             hidden_execution,
+            state.user_images.len(),
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -204,6 +218,7 @@ pub(super) async fn prepare(
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
+                image_base,
                 std::mem::take(&mut params.input),
                 model.capabilities,
                 std::path::Path::new(&state_snapshot.session.cwd),
@@ -735,7 +750,7 @@ pub(super) async fn prepare(
                             )
                             .await
                             .map_err(to_rpc)?
-                    } else if *run == PromptRun::Normal {
+                    } else if *run == PromptRun::Normal || executing {
                         crate::service::queue::append_input(
                             inner,
                             record,

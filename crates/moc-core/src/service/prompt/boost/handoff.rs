@@ -46,6 +46,7 @@ async fn project(
     id: &str,
 ) -> Result<Message, RpcError> {
     let mut parts = Vec::new();
+    let mut plan = None;
     {
         let state = root.state.lock().await;
         let start = state
@@ -54,11 +55,18 @@ async fn project(
             .position(|e| e.id == cp.summary.task_id)
             .ok_or_else(invalid)?;
         for index in start..state.transcript.len() {
-            if !matches!(
-                state.user_input_source(index),
-                Some(UserInput::Manual | UserInput::BeforeSkill(_))
-            ) {
-                continue;
+            match state.user_input_source(index) {
+                Some(UserInput::Manual | UserInput::BeforeSkill(_)) => {}
+                // 计划只可作为本次任务的起点，不能从历史计划或后续消息借用。
+                Some(UserInput::PlanExecution(_)) if index == start => {
+                    let (approved, _) = state
+                        .executing_plan()
+                        .filter(|(_, at)| *at == start)
+                        .ok_or_else(invalid)?;
+                    plan = Some(approved.clone());
+                }
+                _ if index == start => return Err(invalid()),
+                _ => continue,
             }
             let message = crate::agents::managed::project_input(&state, index);
             if index != start {
@@ -69,6 +77,11 @@ async fn project(
     }
     if parts.is_empty() {
         return Err(invalid());
+    }
+    if let Some(plan) = plan {
+        crate::service::mode::materialize_plan(dest, &plan)
+            .await
+            .map_err(to_rpc)?;
     }
     let task = Message {
         role: Role::User,
@@ -105,6 +118,48 @@ async fn project(
     })
 }
 
+/// 旧版先保存第一棒 ID，再投影计划。投影失败时只建了锁，没有日志或计划副本。
+async fn unstarted_plan_worker(root: &SessionRecord, cp: &BoostCheckpoint, id: &str) -> bool {
+    if cp.summary.phase != BoostPhase::Work
+        || cp.summary.round != 1
+        || cp.summary.improver.is_some()
+        || cp.deliveries != [None, None]
+        || cp.previous.is_some()
+        || !id
+            .strip_prefix(crate::ids::BOOST_PREFIX)
+            .is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    {
+        return false;
+    }
+    {
+        let state = root.state.lock().await;
+        let Some((_, at)) = state.executing_plan() else {
+            return false;
+        };
+        if state.transcript[at].id != cp.summary.task_id
+            || !matches!(
+                state.user_input_source(at),
+                Some(UserInput::PlanExecution(_))
+            )
+            || (at + 1..state.transcript.len()).any(|index| {
+                matches!(
+                    state.user_input_source(index),
+                    Some(UserInput::Manual | UserInput::BeforeSkill(_))
+                )
+            })
+        {
+            return false;
+        }
+    }
+    let dir = &root.paths.sidecar;
+    let lock = tokio::fs::symlink_metadata(dir.join(format!("{id}.lock"))).await;
+    let sidecar = tokio::fs::symlink_metadata(dir.join(id)).await;
+    lock.is_ok_and(|m| m.is_file())
+        && matches!(sidecar, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 async fn run_one(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
@@ -114,25 +169,43 @@ async fn run_one(
     let owner = cp.owner().ok_or_else(invalid)?;
     let improve = owner.phase == BoostPhase::Improve;
     let model = cp.models[usize::from(improve)].clone();
-    let id = if let Some(id) = cp.active_child() {
-        id.to_owned()
+    let existing = if let Some(id) = cp.active_child() {
+        match inner.sessions.get_optional(id).await.map_err(to_rpc)? {
+            Some(record) => Some((id.to_owned(), record)),
+            None if unstarted_plan_worker(root, cp, id).await => None,
+            None => return Err(invalid()),
+        }
+    } else {
+        None
+    };
+    let creating = existing.is_none();
+    let (id, record) = if let Some(existing) = existing {
+        existing
     } else {
         let info = boost::create(inner, &op.session_id, model.clone(), owner.clone()).await?;
-        if improve {
-            cp.summary.improver = Some(info.id.clone());
-        } else {
-            cp.summary.worker = Some(info.id.clone());
-        }
-        save(inner, op, cp).await?;
-        info.id
+        let record = inner.sessions.get(&info.id).await.map_err(to_rpc)?;
+        (info.id, record)
     };
-    let record = inner.sessions.get(&id).await.map_err(to_rpc)?;
     let lock = record.try_prompt_lock().map_err(to_rpc)?;
     inner
         .sessions
         .ensure_write_lease(&id, &record, &op.capabilities.frontend)
         .await
         .map_err(to_rpc)?;
+    // 先持久化带身份的子会话头，再发布父检查点。此后任意断点均可按原 ID 恢复。
+    if creating {
+        inner
+            .sessions
+            .ensure_transcript_header(&record)
+            .await
+            .map_err(to_rpc)?;
+        if improve {
+            cp.summary.improver = Some(id.clone());
+        } else {
+            cp.summary.worker = Some(id.clone());
+        }
+        save(inner, op, cp).await?;
+    }
     media::sync(inner, root, &record, cp).await?;
     crate::agents::delivery::seal(inner, &id, &record)
         .await

@@ -39,6 +39,7 @@ import type {
   PlanReviewAction,
   SessionEngine,
 } from "@/protocol/types";
+import { PlanStrategyBar } from "./plan-strategy";
 
 export type PlanViewTab = "plan" | "diff" | "source" | "review";
 
@@ -271,6 +272,8 @@ export function PlanReviewHeader({
 }
 
 export function PlanReviewFooter({
+  sessionId,
+  onJumpLine,
   plan,
   annotatable,
   risk,
@@ -301,6 +304,8 @@ export function PlanReviewFooter({
   onAction,
   onToggleSubmitted,
 }: {
+  sessionId: string;
+  onJumpLine: (line: number) => void;
   plan: PlanInfo;
   annotatable: boolean;
   risk?: PlanReview;
@@ -459,34 +464,31 @@ export function PlanReviewFooter({
         </FoldPanel>
       )}
 
-      {annotatable && (
-        <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="mr-auto"
-            onClick={() => onAction("reject")}
-            disabled={actionsDisabled}
-            title={lockedReason ?? t("pr.dismiss_hint")}
-          >
-            {t("pr.dismiss")}
-          </Button>
-
-          <Button
-            size="sm"
-            variant="secondary"
-            className="text-ui"
-            onClick={onSubmitRevision}
-            disabled={pendingCount > 0 ? actionsDisabled : busy || submitting}
-            title={
-              pendingCount > 0
-                ? (lockedReason ?? t("pr.submit_n", { n: pendingCount }))
-                : t("pr.request_changes_hint")
-            }
-          >
-            {submitting && <Loader2Icon className="animate-spin" />}
-            {pendingCount > 0 ? `${t("pr.submit")} (${pendingCount})` : t("pr.request_changes")}
-          </Button>
+      <PlanStrategyBar
+        sessionId={sessionId}
+        plan={plan}
+        busy={busy || submitting || !!riskLoading}
+        onJump={onJumpLine}
+      />
+      {(annotatable || plan.status === "archived") && (
+        <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
+          {annotatable && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="text-ui"
+              onClick={onSubmitRevision}
+              disabled={pendingCount > 0 ? actionsDisabled : busy || submitting}
+              title={
+                pendingCount > 0
+                  ? (lockedReason ?? t("pr.submit_n", { n: pendingCount }))
+                  : t("pr.request_changes_hint")
+              }
+            >
+              {submitting && <Loader2Icon className="animate-spin" />}
+              {pendingCount > 0 ? `${t("pr.submit")} (${pendingCount})` : t("pr.request_changes")}
+            </Button>
+          )}
 
           <PlanExecuteMenu
             key={
@@ -502,24 +504,6 @@ export function PlanReviewFooter({
             disabledTitle={lockedReason}
             onExecute={onAction}
           />
-        </div>
-      )}
-
-      {plan.status === "rejected" && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-          <span className="min-w-0 truncate text-xs text-text-tertiary">
-            {t("pr.dismissed_note")}
-          </span>
-          <Button
-            size="sm"
-            variant="success"
-            onClick={() => onAction("restore")}
-            disabled={actionsDisabled}
-            title={lockedReason ?? t("pr.restore_hint")}
-          >
-            {busy && <Loader2Icon className="animate-spin" />}
-            {t("pr.restore")}
-          </Button>
         </div>
       )}
 

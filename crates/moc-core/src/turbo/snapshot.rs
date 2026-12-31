@@ -11,16 +11,16 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Blob {
+pub(crate) struct Blob {
     pub hash: String,
     pub mode: u32,
     pub link: bool,
 }
 
-pub(super) type Image = BTreeMap<String, Blob>;
-pub(super) type Patch = BTreeMap<String, (Option<Blob>, Option<Blob>)>;
+pub(crate) type Image = BTreeMap<String, Blob>;
+pub(crate) type Patch = BTreeMap<String, (Option<Blob>, Option<Blob>)>;
 
-pub(super) fn delta(base: &Image, image: &Image) -> Patch {
+pub(crate) fn delta(base: &Image, image: &Image) -> Patch {
     base.keys()
         .chain(image.keys().filter(|p| !base.contains_key(*p)))
         .filter_map(|p| {
@@ -30,7 +30,7 @@ pub(super) fn delta(base: &Image, image: &Image) -> Patch {
         .collect()
 }
 
-pub(super) fn fingerprint(value: &impl Serialize) -> Result<String> {
+pub(crate) fn fingerprint(value: &impl Serialize) -> Result<String> {
     Ok(hash(&serde_json::to_vec(value).map_err(error)?))
 }
 
@@ -39,13 +39,14 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 #[derive(Clone)]
-pub(super) struct Store {
+pub(crate) struct Store {
     pub dir: PathBuf,
     pub denied: Vec<PathBuf>,
     pub scope: PathBuf,
+    pub exclude_env: bool,
 }
 
-pub(super) fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let mut path = root.to_owned();
     if rel.is_empty() || root.canonicalize()? != root {
         return Err(error("无法核实目录"));
@@ -99,7 +100,7 @@ pub(super) fn set_mode(_: &fs::File, _: u32) -> Result<()> {
     Ok(())
 }
 
-async fn listing(root: &Path, scope: &Path) -> Result<BTreeSet<String>> {
+async fn listing(root: &Path, scope: &Path, include_unignored: bool) -> Result<BTreeSet<String>> {
     let tracked = checked(root, &["ls-files", "-z", "--stage"]).await?;
     let others = checked(root, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
     let mut paths = BTreeSet::new();
@@ -122,12 +123,14 @@ async fn listing(root: &Path, scope: &Path) -> Result<BTreeSet<String>> {
         if path.ends_with('/') {
             return Err(error(format!("不支持嵌套仓库：{path}")));
         }
-        if !path.split('/').any(|s| {
-            matches!(
-                s,
-                "target" | "node_modules" | "__pycache__" | ".venv" | ".pytest_cache"
-            )
-        }) {
+        if include_unignored
+            || !path.split('/').any(|s| {
+                matches!(
+                    s,
+                    "target" | "node_modules" | "__pycache__" | ".venv" | ".pytest_cache"
+                )
+            })
+        {
             paths.insert(path.to_owned());
         }
     }
@@ -147,6 +150,7 @@ impl Store {
         Ok(Self {
             dir,
             denied: Vec::new(),
+            exclude_env: false,
             scope: PathBuf::new(),
         })
     }
@@ -244,8 +248,11 @@ impl Store {
         }))
     }
 
+    fn include(&self, rel: &str) -> bool {
+        !self.exclude_env || !rel.split('/').any(|name| name.eq_ignore_ascii_case(".env"))
+    }
     pub async fn capture(&self, root: &Path, base: Option<&Image>) -> Result<Image> {
-        let list = listing(root, &self.scope).await?;
+        let list = listing(root, &self.scope, self.exclude_env).await?;
         let mut names = list.clone();
         if let Some(base) = base {
             names.extend(base.keys().cloned());
@@ -255,11 +262,17 @@ impl Store {
         let image = tokio::task::spawn_blocking(move || -> Result<Image> {
             let mut files = Image::new();
             for rel in &names {
+                if !store.include(rel) {
+                    continue;
+                }
                 if let Some(blob) = store.read(&path, rel)? {
                     files.insert(rel.clone(), blob);
                 }
             }
             for rel in &names {
+                if !store.include(rel) {
+                    continue;
+                }
                 if store.read(&path, rel)?.as_ref() != files.get(rel) {
                     return Err(error(format!("采集时文件发生变化：{rel}")));
                 }
@@ -269,7 +282,7 @@ impl Store {
         })
         .await
         .map_err(error)??;
-        if listing(root, &self.scope).await? != list {
+        if listing(root, &self.scope, self.exclude_env).await? != list {
             return Err(error("采集时文件清单发生变化"));
         }
         Ok(image)
@@ -284,7 +297,7 @@ impl Store {
             fs::create_dir_all(path.parent().unwrap())?;
             if b.link {
                 let target = PathBuf::from(String::from_utf8(self.bytes(b)?).map_err(error)?);
-                check_link(root, &path, &target)?;
+                check_link(&root.join(&self.scope), &path, &target)?;
                 reflink::create_link(&target, &path)?;
             } else {
                 reflink::copy_file_prefer_cow(&self.object(&b.hash)?, &path)?;
