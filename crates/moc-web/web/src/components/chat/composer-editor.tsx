@@ -47,6 +47,7 @@ export type EditorChip = { from: number; to: number; chip: RefChipData };
 export type ComposerEditorHandle = {
   focus: () => void;
   setCaret: (position: number) => void;
+  dictate: (text: string, interim: string) => void;
   element: () => HTMLElement | null;
   /** 当前编辑器里命令胶囊的真实 DOM 节点（供参数编辑浮层锚定）。 */
   commandChipElement: () => HTMLElement | null;
@@ -294,10 +295,10 @@ function buildChipDecorations(value: string, chips: EditorChip[], host: SlotHost
   );
 }
 
-function buildGhostDecorations(value: string, ghostHint?: string): DecorationSet {
-  return ghostHint && value.length > 0
+function buildGhostDecorations(position: number, ghostHint?: string): DecorationSet {
+  return ghostHint
     ? Decoration.set([
-        Decoration.widget({ widget: new GhostHintWidget(ghostHint), side: 1 }).range(value.length),
+        Decoration.widget({ widget: new GhostHintWidget(ghostHint), side: 1 }).range(position),
       ])
     : Decoration.none;
 }
@@ -326,6 +327,7 @@ export function ComposerEditor({
   const mobile = useMobile();
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [interim, setInterim] = useState("");
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const lastDraftKeyRef = useRef(draftKey);
@@ -448,8 +450,12 @@ export function ComposerEditor({
     const view = viewRef.current;
     if (!view) return;
     const decorations = buildChipDecorations(value, chips, slotHost.current);
-    const ghostDecorations = buildGhostDecorations(value, ghostHint);
     const changedDraft = lastDraftKeyRef.current !== draftKey;
+    const preview = !changedDraft && interim;
+    const ghostDecorations = buildGhostDecorations(
+      preview ? Math.min(view.state.selection.main.head, value.length) : value.length,
+      value ? preview || ghostHint : undefined,
+    );
     const addToHistory = !wasPreview.current && !historyPreview;
     wasPreview.current = historyPreview;
     const state = changedDraft ? createState.current(value) : view.state;
@@ -490,13 +496,15 @@ export function ComposerEditor({
       annotations: [external.of(true), Transaction.addToHistory.of(addToHistory)],
       effects,
     });
-  }, [draftKey, value, chips, ghostHint, historyPreview]);
+  }, [draftKey, value, chips, ghostHint, historyPreview, interim]);
 
-  useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: placeholderConf.reconfigure(placeholderContent(placeholder)),
-    });
-  }, [placeholder]);
+  const placeholderPreview = value ? "" : interim;
+  useLayoutEffect(() => {
+    const content = placeholderPreview
+      ? placeholderText(placeholderPreview)
+      : placeholderContent(placeholder);
+    viewRef.current?.dispatch({ effects: placeholderConf.reconfigure(content) });
+  }, [placeholder, placeholderPreview]);
 
   const attributesKey = JSON.stringify(attributes);
   // biome-ignore lint/correctness/useExhaustiveDependencies: attributesKey 是 attributes 的内容指纹
@@ -510,6 +518,19 @@ export function ComposerEditor({
     ref,
     () => ({
       focus: () => viewRef.current?.focus(),
+      dictate: (text, preview) => {
+        const view = viewRef.current;
+        if (!view) return;
+        // 临时结果只作提示，定稿才进入草稿、撤销栈和发送流程。
+        setInterim(preview);
+        if (text) {
+          view.dispatch({
+            ...view.state.replaceSelection(text),
+            userEvent: "input",
+            scrollIntoView: true,
+          });
+        }
+      },
       setCaret: (position) => {
         const view = viewRef.current;
         if (!view) return;

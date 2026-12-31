@@ -1,0 +1,128 @@
+import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useI18n } from "@/lib/i18n";
+import { useComposer } from "@/store/composer";
+import { ComposerBar } from "./composer-bar";
+
+class Recognition {
+  static latest: Recognition;
+  lang = "";
+  continuous = false;
+  interimResults = false;
+  start = vi.fn(() => {
+    Recognition.latest = this;
+  });
+  stop = vi.fn();
+  abort = vi.fn();
+  onresult?: (event: { results: unknown[]; resultIndex: number }) => void;
+  onerror?: (event: { error: string }) => void;
+  onend?: () => void;
+}
+
+const draft = "draft-session";
+function composer(sessionId = draft) {
+  return (
+    <TooltipProvider>
+      <ComposerBar sessionId={sessionId} inline />
+    </TooltipProvider>
+  );
+}
+
+beforeEach(() => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("SpeechRecognition", Recognition);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  useComposer.setState({ drafts: {}, pending: {} });
+});
+
+it("非安全上下文或缺少识别 API 时不占用工具栏，支持 WebKit 前缀", () => {
+  vi.stubGlobal("isSecureContext", false);
+  const view = render(composer());
+  expect(view.queryByLabelText("Dictate")).toBeNull();
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("SpeechRecognition", undefined);
+  view.rerender(composer());
+  expect(view.queryByLabelText("Dictate")).toBeNull();
+  vi.stubGlobal("webkitSpeechRecognition", Recognition);
+  view.rerender(composer());
+  fireEvent.click(view.getByLabelText("Dictate"));
+  expect(Recognition.latest).toMatchObject({
+    lang: "zh-CN",
+    continuous: true,
+    interimResults: true,
+  });
+  view.unmount();
+  expect(Recognition.latest.abort).toHaveBeenCalledOnce();
+});
+
+it("中间结果只预览；按光标插入定稿，停止时接收末句且可撤销", () => {
+  useComposer.getState().setText(draft, "前后");
+  const view = render(composer());
+  const editor = EditorView.findFromDOM(view.getByRole("textbox"));
+  if (!editor) throw new Error("编辑器未挂载");
+  act(() => editor.dispatch({ selection: { anchor: 1 } }));
+  fireEvent.click(view.getByLabelText("Dictate"));
+  const mic = Recognition.latest;
+  const first = { 0: { transcript: "一句" }, isFinal: true };
+  const interim = { 0: { transcript: "临时" }, isFinal: false };
+  act(() => mic.onresult?.({ results: [first, interim], resultIndex: 0 }));
+  expect(editor.contentDOM.textContent).toBe("前一句临时后");
+  expect(useComposer.getState().drafts[draft].text).toBe("前一句后");
+  fireEvent.click(view.getByLabelText("Stop dictation"));
+  expect(mic.stop).toHaveBeenCalledOnce();
+  act(() => {
+    mic.onresult?.({
+      results: [first, { 0: { transcript: "两句" }, isFinal: true }],
+      resultIndex: 1,
+    });
+    mic.onend?.();
+  });
+  expect(useComposer.getState().drafts[draft].text).toBe("前一句两句后");
+  expect(editor.state.selection.main.head).toBe(5);
+  act(() => {
+    undo(editor);
+  });
+  expect(useComposer.getState().drafts[draft].text).toBe("前一句后");
+});
+
+it("拒绝权限后可重试，切换草稿时中止听写并丢弃迟到的结果", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue(1);
+  const view = render(composer());
+  fireEvent.click(view.getByLabelText("Dictate"));
+  act(() => Recognition.latest.onerror?.({ error: "not-allowed" }));
+  expect(error).toHaveBeenCalledOnce();
+  fireEvent.click(view.getByLabelText("Dictate"));
+  const mic = Recognition.latest;
+  const late = mic.onresult;
+  act(() => late?.({ results: [{ 0: { transcript: "临时" }, isFinal: false }], resultIndex: 0 }));
+  expect(view.getByRole("textbox").textContent).toContain("临时");
+  expect(useComposer.getState().drafts[draft]?.text).toBeFalsy();
+  await act(async () => view.rerender(composer("b")));
+  expect(view.getByRole("textbox").textContent).not.toContain("临时");
+  expect(mic.abort).toHaveBeenCalledOnce();
+  act(() => late?.({ results: [{ 0: { transcript: "迟到" }, isFinal: true }], resultIndex: 0 }));
+  expect(view.getByLabelText("Dictate")).toBeTruthy();
+  expect(useComposer.getState().drafts.b?.text).toBeFalsy();
+});

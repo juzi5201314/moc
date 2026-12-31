@@ -463,17 +463,17 @@ const CSP_BASE: &str = concat!(
     "; connect-src 'self'",
 );
 
-/// 所有响应统一的安全头：HTML、静态资源、JSON 与错误页一视同仁，新路由自动继承。
-const SECURITY_HEADERS: [(header::HeaderName, &str); 4] = [
+const PERMISSIONS_POLICY: header::HeaderName =
+    header::HeaderName::from_static("permissions-policy");
+const NO_DEVICES: &str = "camera=(), microphone=(), geolocation=()";
+
+/// 页面、静态资源、JSON 与错误页共用的安全头。
+const SECURITY_HEADERS: [(header::HeaderName, &str); 3] = [
     // `frame-ancestors` 的旧式兼容头；现代浏览器以 CSP 为准。
     (header::X_FRAME_OPTIONS, "DENY"),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     // 页面会打开图片等外部链接；Referer 只泄本机源，不带任何路径信息。
     (header::REFERRER_POLICY, "same-origin"),
-    (
-        header::HeaderName::from_static("permissions-policy"),
-        "camera=(), microphone=(), geolocation=()",
-    ),
 ];
 
 fn apply_security_headers(headers: &mut HeaderMap) {
@@ -484,6 +484,9 @@ fn apply_security_headers(headers: &mut HeaderMap) {
         .expect("本机安全策略是固定值")
     });
     headers.insert(header::CONTENT_SECURITY_POLICY, LOCAL_CSP.clone());
+    headers
+        .entry(PERMISSIONS_POLICY)
+        .or_insert(HeaderValue::from_static(NO_DEVICES));
     for (name, value) in SECURITY_HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -532,22 +535,32 @@ async fn static_handler(
         }
         None => assets::index(),
     };
-    if asset.path() == "/index.html" && !matches!(entry, Entry::Local(_)) {
-        return (
+    let workbench = asset.path() == "/index.html";
+    let mut response = if workbench && !matches!(entry, Entry::Local(_)) {
+        (
             [(header::CACHE_CONTROL, "no-store")],
             axum::response::Html(remote_page(matches!(entry, Entry::Direct { .. }))),
         )
-            .into_response();
+            .into_response()
+    } else {
+        let if_none_match = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok());
+        render(
+            asset,
+            cache_control(asset.path()),
+            accepts_brotli(&headers),
+            if_none_match,
+        )
+    };
+    // 仅工作台入口可请求同源麦克风权限，浏览器仍需用户授权。
+    if workbench {
+        response.headers_mut().insert(
+            PERMISSIONS_POLICY,
+            HeaderValue::from_static("camera=(), microphone=(self), geolocation=()"),
+        );
     }
-    let if_none_match = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok());
-    render(
-        asset,
-        cache_control(asset.path()),
-        accepts_brotli(&headers),
-        if_none_match,
-    )
+    response
 }
 
 fn cache_control(path: &str) -> &'static str {
@@ -688,6 +701,25 @@ mod tests {
         assert!(!accepts_brotli(&accept_encoding("br;q=0")));
     }
 
+    #[tokio::test]
+    async fn only_workbench_pages_allow_microphone_access() {
+        let allowed = "camera=(), microphone=(self), geolocation=()";
+        for (path, expected) in [
+            ("/", allowed),
+            ("/session/example", allowed),
+            ("/assets/missing.js", NO_DEVICES),
+        ] {
+            let mut response = static_handler(
+                axum::Extension(Entry::Local(Arc::from("test"))),
+                Uri::from_static(path),
+                HeaderMap::new(),
+            )
+            .await;
+            apply_security_headers(response.headers_mut());
+            assert_eq!(response.headers()[PERMISSIONS_POLICY], expected, "{path}");
+        }
+    }
+
     #[test]
     fn security_headers_close_framing_and_sniffing() {
         let mut headers = HeaderMap::new();
@@ -713,6 +745,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(headers[PERMISSIONS_POLICY], NO_DEVICES);
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
         assert_eq!(

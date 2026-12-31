@@ -331,6 +331,14 @@ export const en: Record<MsgKey, string> = {
     "This media input is disabled for the current model. Only the file path and size will be sent.",
   "cb.uploading": "Uploading…",
   "cb.input": "Send message",
+  "cb.dictate": "Dictate",
+  "cb.stop_dictation": "Stop dictation",
+  "cb.dictation_denied":
+    "Allow this site to use the microphone and speech recognition in your browser.",
+  "cb.dictation_network":
+    "Could not reach the browser’s speech recognition service. Check your network connection.",
+  "cb.dictation_silent": "No speech detected. Try again.",
+  "cb.dictation_failed": "Speech recognition failed. Check your microphone or browser settings.",
   "cb.expand_input": "Expand message input",
   "cb.collapse_input": "Collapse message input",
   "cb.stop_gen": "Stop",
