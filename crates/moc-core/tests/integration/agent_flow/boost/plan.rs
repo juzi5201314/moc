@@ -4,6 +4,44 @@ use moc_core::session::{entries::Entry, store::SessionStore};
 
 use super::super::plan::{contract, draft, execute};
 
+#[tokio::test]
+async fn final_answer_ends_boost_but_keeps_blocked_plan_paused() {
+    let upstream = MockServer::start().await;
+    let (h, id, _) = draft(&upstream).await;
+    let step = AtomicUsize::new(0);
+    mount_router(&upstream, move |_| {
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => call("boost", decision("code")),
+            1 => call("yield", report("FIRST_REPORT")),
+            2 => call("yield", report("IMPROVED_REPORT")),
+            3 => call(
+                "plan_check",
+                json!({"item":1,"status":"blocked","observation":"等待用户授权检查接口"}),
+            ),
+            4 => call(
+                "boost",
+                json!({"action":"finish","outcome":"blocked","evidence":"缺少用户授权"}),
+            ),
+            _ => text_response("需要授权后才能验收"),
+        }
+    })
+    .await;
+    execute(&h, &id, PlanStrategy::Boost).await;
+    let snap = snapshot(&h, &id).await;
+    assert!(snap.boost.is_none(), "已答复却仍挂起：{:?}", snap.boost);
+    assert!(snap.recoverable.is_none());
+    assert!(
+        h.updates
+            .lock()
+            .iter()
+            .any(|update| matches!(update, SessionUpdate::BoostChanged { boost: None }))
+    );
+    let run = contract(&h, &id).await.run.unwrap();
+    assert_eq!(run.status, PlanRunStatus::Paused);
+    assert_eq!(run.results[0].status, PlanItemStatus::Blocked);
+    h.close().await;
+}
+
 enum WorkerLog {
     Header,
     NeverStarted,
@@ -17,11 +55,16 @@ async fn approved_plan_reaches_both_workers_and_resumes_after_restart() {
         WorkerLog::NeverStarted,
         WorkerLog::LostAfterStart,
     ] {
-        resume_plan(log).await;
+        resume_plan(log, "passed", PlanRunStatus::Completed).await;
     }
 }
 
-async fn resume_plan(log: WorkerLog) {
+#[tokio::test]
+async fn incomplete_verdict_keeps_plan_paused_even_with_all_checks_passed() {
+    resume_plan(WorkerLog::Header, "incomplete", PlanRunStatus::Paused).await;
+}
+
+async fn resume_plan(log: WorkerLog, verdict: &'static str, expected: PlanRunStatus) {
     let upstream = MockServer::start().await;
     let (h, id, plan) = draft(&upstream).await;
     let uri = plan.path.clone();
@@ -59,7 +102,7 @@ async fn resume_plan(log: WorkerLog) {
             }
             10 => call(
                 "boost",
-                json!({"action":"finish","outcome":"passed","evidence":"核对标记"}),
+                json!({"action":"finish","outcome":verdict,"evidence":"核对标记"}),
             ),
             _ => text_response("DONE"),
         }
@@ -107,10 +150,9 @@ async fn resume_plan(log: WorkerLog) {
     let result = super::super::suspension::retry_parent(&h, &id).await;
     assert_eq!(result.message.text(), "DONE");
     assert!(snapshot(&h, &id).await.boost.is_none());
-    assert_eq!(
-        contract(&h, &id).await.run.unwrap().status,
-        PlanRunStatus::Completed
-    );
+    let run = contract(&h, &id).await.run.unwrap();
+    assert_eq!(run.results[0].status, PlanItemStatus::Passed);
+    assert_eq!(run.status, expected);
     let first = h
         .updates
         .lock()

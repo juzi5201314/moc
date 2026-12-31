@@ -485,9 +485,11 @@ async fn run_owned(
             .await
             .map_err(to_rpc)?;
     }
-    if is_boost && prompt_started {
-        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?;
-    }
+    let boost_allows_completion = if is_boost && prompt_started {
+        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?
+    } else {
+        record.state.lock().await.boost.is_none()
+    };
     let result = result.map_err(|error| {
         if prompt_started {
             error.rpc
@@ -704,10 +706,9 @@ async fn run_owned(
         );
     let queue_success = normal_stop
         && sequence_after != sequence_before
+        && boost_allows_completion
         && !record.state.lock().await.turbo_active();
-    let no_boost = record.state.lock().await.boost.is_none();
-    let queue_success =
-        crate::tools::acceptance::settle(&inner, &record, queue_success && no_boost).await?;
+    let queue_success = crate::tools::acceptance::settle(&inner, &record, queue_success).await?;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended

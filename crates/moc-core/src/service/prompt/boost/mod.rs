@@ -216,22 +216,29 @@ async fn end(
     Ok(())
 }
 
+/// 正常答复即结束接力。返回值表示是否允许计划验收和队列继续结算为成功。
 pub(super) async fn settle(
     inner: &CoreInner,
     op: &OperationContext,
     record: &SessionRecord,
     reason: &FinishReason,
-) -> Result<(), RpcError> {
+) -> Result<bool, RpcError> {
     let runtime = inner.runtime(&op.session_id).await;
     let _lock = runtime.goal_op.lock().await;
-    let Some(cp) = record.state.lock().await.boost.clone() else {
-        return Ok(());
+    let (cp, has_plan) = {
+        let state = record.state.lock().await;
+        let Some(cp) = state.boost.clone() else {
+            return Ok(true);
+        };
+        (cp, crate::tools::acceptance::active(&state).is_some())
     };
-    let pending = crate::tools::acceptance::active(&*record.state.lock().await).is_some()
-        && (cp.summary.phase != BoostPhase::Answer
-            || !cp.gap.starts_with("Passed:")
-            || op.cancel.is_cancelled());
-    if pending || super::is_suspended_reason(Some(reason)) || inner.is_hibernating(&op.session_id) {
+    let answered = cp.summary.phase == BoostPhase::Answer
+        && matches!(reason, FinishReason::Stop | FinishReason::StopSequence)
+        && !op.cancel.is_cancelled();
+    if (has_plan && !answered)
+        || super::is_suspended_reason(Some(reason))
+        || inner.is_hibernating(&op.session_id)
+    {
         let mut cp = Arc::unwrap_or_clone(cp);
         cp.summary.suspended = Some(
             record
@@ -242,10 +249,11 @@ pub(super) async fn settle(
                 .as_ref()
                 .map_or_else(|| "interrupted".into(), |s| format!("{:?}", s.reason)),
         );
-        save(inner, op, &cp).await
-    } else {
-        end(inner, op, cp.summary.task_id.clone(), false).await
+        save(inner, op, &cp).await?;
+        return Ok(false);
     }
+    end(inner, op, cp.summary.task_id.clone(), false).await?;
+    Ok(!has_plan || cp.gap.starts_with("Passed:"))
 }
 
 pub(crate) async fn abandon(
