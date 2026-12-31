@@ -13,18 +13,8 @@ import {
 import type { Turn } from "@/lib/turn";
 import { expandAnnotatedTurn } from "@/lib/turn-timeline";
 import type { HistoryView, HistoryWork } from "@/protocol/types";
-import { readHistoryView, useHistoryView } from "@/store/history-view";
+import { historyWorkTarget, readHistoryView, useHistoryView } from "@/store/history-view";
 import { useTranscript } from "@/store/transcript";
-
-function workTarget(work: HistoryWork, offset: number, end?: number) {
-  return {
-    kind: "work",
-    first_id: work.first_id,
-    last_id: work.last_id,
-    offset,
-    ...(end === undefined ? {} : { end_offset: end }),
-  } as const;
-}
 
 function workBlocks(payload: HistoryView, work: HistoryWork, offset: number) {
   if (payload.kind !== "work") throw new Error(t("hist.type_changed"));
@@ -35,7 +25,10 @@ export async function readWorkTexts(sessionId: string, work: HistoryWork) {
   const texts: Extract<Block, { kind: "text" }>[] = [];
   const offsets = [0, ...(work.page_starts ?? [])];
   for (const [index, offset] of offsets.entries()) {
-    const payload = await readHistoryView(sessionId, workTarget(work, offset, offsets[index + 1]));
+    const payload = await readHistoryView(
+      sessionId,
+      historyWorkTarget(work, offset, offsets[index + 1]),
+    );
     for (const block of workBlocks(payload, work, offset)) {
       if (block.kind === "text") texts.push(block);
     }
@@ -50,7 +43,7 @@ export function HistoryTurnWithNotes({
   sessionId,
   render,
 }: Omit<WorkProps, "render"> & { turn: Turn; render: (turn: Turn) => ReactNode }) {
-  const { payload } = useHistoryView(sessionId, workTarget(work, 0));
+  const { payload } = useHistoryView(sessionId, historyWorkTarget(work, 0));
   const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
   const restored = useMemo(() => {
     if (!payload) return turn;
@@ -63,15 +56,18 @@ export function HistoryTurnWithNotes({
 type WorkProps = {
   sessionId: string;
   work: HistoryWork;
+  /** 最新一轮按段折叠时每页只渲染若干收起的 Worked 标题与少量正文，无需按展开工具块估高 480px。 */
+  collapsed?: boolean;
   render: (blocks: Block[], offset: number) => ReactNode;
 };
 
 const pageKey = (offset: number) => String(offset);
-const estimateWorkPage = () => 480;
+const estimateExpandedWorkPage = () => 480;
+const estimateCollapsedWorkPage = () => 120;
 
 /** 展开工作详情或显示最新一轮的中间正文时按页读取，不改动消息列表和分页游标。 */
 export function HistoryWorkContent(props: WorkProps) {
-  const { work } = props;
+  const { work, collapsed = false } = props;
   const offsets = useMemo(() => [0, ...(work.page_starts ?? [])], [work]);
   if (offsets.length === 1) return <WorkPage {...props} offset={0} />;
   return (
@@ -79,8 +75,8 @@ export function HistoryWorkContent(props: WorkProps) {
       scope={`work-pages:${work.first_id}`}
       items={offsets}
       rowKey={pageKey}
-      estimate={estimateWorkPage}
-      rowsPerItem={24}
+      estimate={collapsed ? estimateCollapsedWorkPage : estimateExpandedWorkPage}
+      rowsPerItem={collapsed ? 4 : 24}
       gap={8}
       render={(offset, index) => <WorkPage {...props} offset={offset} end={offsets[index + 1]} />}
     />
@@ -90,11 +86,12 @@ export function HistoryWorkContent(props: WorkProps) {
 function WorkPage({
   sessionId,
   work,
+  collapsed = false,
   render,
   offset,
   end,
 }: WorkProps & { offset: number; end?: number }) {
-  const result = useHistoryView(sessionId, workTarget(work, offset, end));
+  const result = useHistoryView(sessionId, historyWorkTarget(work, offset, end));
   const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
   const blocks = useMemo(
     () =>
@@ -103,8 +100,13 @@ function WorkPage({
     [result.payload, work, jobs, offset],
   );
   if (blocks) return render(blocks, offset);
+  const minHeight = work.page_starts?.length
+    ? collapsed
+      ? estimateCollapsedWorkPage()
+      : estimateExpandedWorkPage()
+    : undefined;
   return (
-    <div style={{ minHeight: work.page_starts?.length ? estimateWorkPage() : undefined }}>
+    <div style={{ minHeight }}>
       <HistoryReadStatus {...result} />
     </div>
   );

@@ -1,7 +1,12 @@
 // 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权卡片。
 // 进行中只展开活跃工作段；回复结束后按用户消息划分自动折叠的范围。
 
-import { elementScroll, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  useVirtualizer,
+} from "@tanstack/react-virtual";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -720,6 +725,14 @@ function TranscriptRows({
     state: stickState,
     isAtBottom,
   } = stick;
+  const sizeContainerRef = useRef<HTMLDivElement>(null);
+  const syncOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
+  const syncScrollListenersRef = useRef(new Set<() => void>());
+  const syncScrollPosition = useCallback((el: HTMLElement) => {
+    if (el.clientHeight <= 0 || el.scrollHeight <= 0) return;
+    syncOffsetRef.current?.(el.scrollTop, false);
+    for (const listener of syncScrollListenersRef.current) listener();
+  }, []);
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -727,6 +740,12 @@ function TranscriptRows({
       atBottom: () => stickState.isAtBottom && !stickState.escapedFromLock,
       adjust: (top: number) => {
         stickState.scrollTop = top;
+      },
+      subscribeSyncScroll: (listener: () => void) => {
+        syncScrollListenersRef.current.add(listener);
+        return () => {
+          syncScrollListenersRef.current.delete(listener);
+        };
       },
       memory: threadWindowMemory(sessionId, compact),
     }),
@@ -822,11 +841,24 @@ function TranscriptRows({
     paddingStart,
     paddingEnd,
     scrollToFn: (offset, options, instance) => {
+      // useFlushSync 关闭时，ResizeObserver 触发的 scrollTop 补偿先于 React 提交新高度；
+      // 同步更新外层高度避免浏览器按旧 totalSize 夹紧 scrollTop，导致内容短暂掉入 paddingEnd 再弹回。
+      if (options.adjustments && sizeContainerRef.current) {
+        sizeContainerRef.current.style.height = `${instance.getTotalSize()}px`;
+      }
       elementScroll(offset, options, instance);
       const el = instance.scrollElement;
       if (el && options.behavior !== "smooth") {
         stickState.ignoreScrollToTop = el.scrollTop;
       }
+    },
+    observeElementOffset: (instance, cb) => {
+      syncOffsetRef.current = cb;
+      const unobserve = observeElementOffset(instance, cb);
+      return () => {
+        if (syncOffsetRef.current === cb) syncOffsetRef.current = null;
+        unobserve?.();
+      };
     },
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时先给默认视口高度，真实尺寸到达后即被覆盖。
@@ -894,13 +926,18 @@ function TranscriptRows({
     if (Math.abs(el.scrollTop - initialOffset) > 1) {
       stickState.scrollTop = initialOffset;
     }
-  }, [startAtBottom, initialOffset, scrollRef, stickState]);
+    syncScrollPosition(el);
+  }, [startAtBottom, initialOffset, scrollRef, stickState, syncScrollPosition]);
 
-  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，不打断手动阅读。
+  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，并同步虚拟器与嵌套窗口的滚动位置，
+  // 防止 ResizeObserver 先于异步 scroll 事件回调时用过期 scrollOffset 往回拽动视口。
   // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时须在绘制前重新对齐
   useLayoutEffect(() => {
-    if (!settled) alignThreadBottom(stick);
-  }, [settled, totalSize, stick]);
+    if (settled) return;
+    alignThreadBottom(stick);
+    const el = scrollRef.current;
+    if (el) syncScrollPosition(el);
+  }, [settled, totalSize, stick, scrollRef, syncScrollPosition]);
 
   saveScrollRef.current = () => {
     const el = scrollRef.current;
@@ -1261,7 +1298,7 @@ function TranscriptRows({
               atBottom={viewport.atBottom}
               adjust={viewport.adjust}
             >
-              <div style={{ height: totalSize, position: "relative" }}>
+              <div ref={sizeContainerRef} style={{ height: totalSize, position: "relative" }}>
                 {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
                 {topLoader && nearHistory && (
                   <div
@@ -2142,6 +2179,7 @@ function AssistantTurn({
             key={segment.id}
             sessionId={context.sessionId}
             work={segment.block.work}
+            collapsed={body}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
               const parts = historyWorkParts(turn, blocks, offset, paged);

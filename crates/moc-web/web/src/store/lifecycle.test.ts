@@ -10,10 +10,23 @@ const prefsMock = vi.hoisted(() => {
   type State = {
     workspaces: string[];
     permission: SessionPermission;
-    set: (patch: Partial<{ workspaces: string[]; permission: SessionPermission }>) => void;
+    workCollapse: "never" | "previous" | "all";
+    set: (
+      patch: Partial<{
+        workspaces: string[];
+        permission: SessionPermission;
+        workCollapse: "never" | "previous" | "all";
+      }>,
+    ) => void;
   };
   const listeners = new Set<(state: State, prev: State) => void>();
-  const update = (patch: Partial<{ workspaces: string[]; permission: SessionPermission }>) => {
+  const update = (
+    patch: Partial<{
+      workspaces: string[];
+      permission: SessionPermission;
+      workCollapse: "never" | "previous" | "all";
+    }>,
+  ) => {
     const prev = { ...state };
     Object.assign(state, patch);
     for (const listener of listeners) listener(state, prev);
@@ -21,6 +34,7 @@ const prefsMock = vi.hoisted(() => {
   const state: State = {
     workspaces: [],
     permission: "full",
+    workCollapse: "previous",
     set: vi.fn(update),
   };
   return { state, listeners, update };
@@ -1233,4 +1247,95 @@ it("forkSession 会调用 session/fork、自动切入新会话并回填 restored
       path: "/tmp/forked/uploads/spec.md",
     }),
   ]);
+});
+
+it("openSession 在提交快照前并行预热最新轮含中间正文的分页工作段，使渲染首帧同步命中缓存", async () => {
+  prefsMock.state.workCollapse = "previous";
+  const target: SessionInfo = { ...previous, id: "preload-work-session", updated_at_ms: 50 };
+  const work = {
+    first_id: "w-1",
+    last_id: "ans-1",
+    at_ms: 10,
+    has_text: true,
+    page_starts: [24],
+  };
+  const requestedOffsets: number[] = [];
+  let committedBeforePreload = false;
+
+  vi.mocked(rpc.call).mockImplementation((method, params) => {
+    if (method === "session/attach") {
+      return Promise.resolve({
+        subscription_id: "sub_preload",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: target,
+            read_only: false,
+            history: {
+              session: target,
+              entries: [
+                {
+                  id: "u-1",
+                  at_ms: 5,
+                  message: { role: "User", content: [{ Text: "实现并提交" }] },
+                },
+                {
+                  id: "ans-1",
+                  at_ms: 30,
+                  message: { role: "Assistant", content: [{ Text: "已提交" }] },
+                  finish_reason: "Stop",
+                },
+              ],
+              has_more: false,
+              chat: { folded_work: { "ans-1": work } },
+            },
+            mcp_status: { cwd: target.cwd, servers: [] },
+            plugins: [],
+          },
+        },
+      });
+    }
+    if (method === "session/history") {
+      const req = params as { action: string; target?: { kind: string; offset: number } };
+      if (req.action === "view" && req.target?.kind === "work") {
+        // 预热发生在 commitAttach 之前，保证视图切入前缓存已就绪。
+        if (useTranscript.getState().bySession[target.id]) committedBeforePreload = true;
+        requestedOffsets.push(req.target.offset);
+        return Promise.resolve({
+          type: "view",
+          payload: {
+            kind: "work",
+            entries: [
+              {
+                id: `w-${req.target.offset}`,
+                at_ms: 15 + req.target.offset,
+                message: { role: "Assistant", content: [{ Text: `进度 ${req.target.offset}` }] },
+              },
+            ],
+            chat: {},
+          },
+        });
+      }
+    }
+    return Promise.resolve({ jobs: [], plugins: [], agents: [], servers: [] });
+  });
+
+  await openSession(target.id);
+  expect(committedBeforePreload).toBe(false);
+  expect(requestedOffsets.sort((a, b) => a - b)).toEqual([0, 24]);
+  expect(useTranscript.getState().bySession[target.id]).toBeTruthy();
+
+  // 再次读取同一工作页应直接命中前端内存缓存，不再重复发起 RPC。
+  const callsBefore = vi.mocked(rpc.call).mock.calls.length;
+  const cached = await readHistoryView(target.id, {
+    kind: "work",
+    first_id: work.first_id,
+    last_id: work.last_id,
+    offset: 24,
+  });
+  expect(cached.kind).toBe("work");
+  expect(vi.mocked(rpc.call).mock.calls.length).toBe(callsBefore);
 });

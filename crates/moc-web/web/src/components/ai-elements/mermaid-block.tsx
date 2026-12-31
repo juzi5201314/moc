@@ -116,6 +116,8 @@ export function MermaidBlock({
   const streamdown = useContext(StreamdownContext);
   const state = useMermaidDiagram(code, isIncomplete);
   const diagram = state === "error" ? null : state;
+  // 首帧命中同步缓存时直接落位，避免切换会话或滚回时闪一次淡入动画。
+  const [skipFade] = useState(() => !isIncomplete && diagram !== null);
   const [open, setOpen] = useState(false);
   const [instanceId] = useState(uniqueDiagramId);
   const svg = useMemo(() => diagram && svgWithId(diagram, instanceId), [diagram, instanceId]);
@@ -141,7 +143,7 @@ export function MermaidBlock({
     <div
       data-streamdown="mermaid"
       aria-busy={isIncomplete}
-      className="moc-fade-in group/mermaid relative mx-auto my-[1em]"
+      className={cn(!skipFade && "moc-fade-in", "group/mermaid relative mx-auto my-[1em]")}
       // 按自然尺寸跟随界面字号比例缩放，仅受栏宽约束；不按视口高度强压，避免长时序图/纵向流程图字号缩成蚂蚁字。
       style={{
         width: `calc(${diagram.width}px * var(--moc-font-scale, 1))`,

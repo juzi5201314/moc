@@ -4143,3 +4143,94 @@ it("历史终态错误在恢复运行或重连后不再滞留底部，工作流�
     useTranscript.getState().drop(sessionInfo.id);
   }
 });
+
+it("外层同步写入 scrollTop 后，嵌套 ThreadWindow 在首帧绘制前即按真实底部偏移挂载可见页", async () => {
+  useTranscript.getState().ensureView(info);
+  const root = document.createElement("div");
+  let currentScrollTop = 0;
+  Object.defineProperties(root, {
+    clientHeight: { get: () => 600, configurable: true },
+    scrollHeight: { get: () => 4000, configurable: true },
+    scrollTop: {
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = value;
+      },
+      configurable: true,
+    },
+  });
+  // 模拟嵌套列表位于长会话下方（origin = 2400），首帧子组件挂载时父级尚未把 scrollTop 对齐到底部。
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this === root) return new DOMRect(0, 0, 800, 600);
+      return new DOMRect(0, 2400 - currentScrollTop, 800, 960);
+    });
+  const offsetHeightSpy = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(960);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
+  const syncListeners = new Set<() => void>();
+  const offsets: number[] = [];
+  vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const { target } = params as { target: { offset: number } };
+    offsets.push(target.offset);
+    return { type: "view", payload: { kind: "work", entries: [], chat: {} } };
+  });
+
+  const view = render(
+    <ThreadViewport.Provider
+      value={{
+        scroller: () => root,
+        content: () => null,
+        atBottom: () => true,
+        adjust: () => {},
+        subscribeSyncScroll: (listener) => {
+          syncListeners.add(listener);
+          return () => syncListeners.delete(listener);
+        },
+        memory: { sizes: new Map(), values: new Map() },
+      }}
+    >
+      <HistoryWorkContent
+        sessionId={info.id}
+        work={{
+          first_id: "sync-first",
+          last_id: "sync-last",
+          at_ms: 1,
+          has_text: false,
+          page_starts: [24, 48],
+        }}
+        render={(_, offset) => <div>同步页 {offset / 24 + 1}</div>}
+      />
+    </ThreadViewport.Provider>,
+  );
+
+  try {
+    // 初始 scrollTop=0 时列表在视口外（origin=2400），尚未挂载可见页。
+    expect(offsets).toEqual([]);
+    // 模拟外层 TranscriptRows 在 useLayoutEffect 对齐底部后同步广播，不依赖异步 scroll 事件。
+    act(() => {
+      currentScrollTop = 2800;
+      for (const listener of syncListeners) listener();
+    });
+    await view.findByText("同步页 3");
+    expect(offsets).toContain(48);
+  } finally {
+    view.unmount();
+    useTranscript.getState().drop(info.id);
+    rectSpy.mockImplementation(origGetRect);
+    rectSpy.mockRestore();
+    offsetHeightSpy.mockRestore();
+  }
+});

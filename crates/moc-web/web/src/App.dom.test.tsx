@@ -7,6 +7,7 @@ import { rpc } from "@/protocol/client";
 import type { SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { usePanel } from "@/store/panel";
+import { useSubscriptions } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { useWorktrees } from "@/store/worktrees";
@@ -55,7 +56,9 @@ vi.mock("@/components/chat/welcome", () => ({
   WelcomeView: () => null,
 }));
 vi.mock("@/components/chat/chat-thread", () => ({
-  ChatThread: () => null,
+  ChatThread: ({ sessionId }: { sessionId: string }) => (
+    <div data-testid="mock-chat-thread">{sessionId}</div>
+  ),
 }));
 vi.mock("@/components/chat/composer-bar", () => ({
   ComposerBar: () => null,
@@ -106,6 +109,7 @@ describe("App 会话工作区", () => {
     usePanel.setState({ bySession: {} });
     useTabs.setState({ active: null });
     useTranscript.setState({ bySession: {} });
+    useSubscriptions.setState({ syncing: {} });
     useConnection.setState({ status: "offline" });
     useWorktrees.setState({ overview: null });
   });
@@ -227,5 +231,63 @@ describe("App 会话工作区", () => {
       vi.advanceTimersByTime(80);
     });
     expect(screen.queryByTestId("lazy-inspector-panel")).toBeNull();
+  });
+
+  it("切入尚未就绪的新会话时 150ms 内保留上一会话主舞台，就绪即直切、超时再显加载态", () => {
+    const makeSession = (id: string): SessionInfo => ({
+      id,
+      title: id,
+      cwd: "/repo",
+      model: "test",
+      engine: "standard",
+      engine_locked: false,
+      permission: "workspace",
+      autonomy: "default",
+      plan_active: false,
+      grill: "off",
+      created_at_ms: 0,
+      updated_at_ms: 0,
+    });
+    const viewA = createView(makeSession("ses-a"));
+    viewA.blocks = [{ kind: "user", id: "u-a", text: "你好", images: [], atMs: 1 }];
+    const viewB = createView(makeSession("ses-b"));
+    viewB.blocks = [{ kind: "user", id: "u-b", text: "新会话", images: [], atMs: 2 }];
+
+    useConnection.setState({ status: "online" });
+    useTabs.setState({ active: "ses-a" });
+    useTranscript.setState({ bySession: { "ses-a": viewA } });
+
+    const { container } = render(<App />);
+    expect(screen.getByTestId("mock-chat-thread").textContent).toBe("ses-a");
+
+    // 切到尚未加载的 ses-b：150ms 内继续展示 ses-a，不闪白屏也不卸载主舞台。
+    act(() => {
+      useSubscriptions.setState({ syncing: { "ses-b": true } });
+      useTabs.setState({ active: "ses-b" });
+    });
+    expect(screen.getByTestId("mock-chat-thread").textContent).toBe("ses-a");
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelector(".animate-spin")).toBeNull();
+
+    // 100ms 时快照到达：直接一帧切到 ses-b。
+    act(() => {
+      vi.advanceTimersByTime(100);
+      useTranscript.setState({ bySession: { "ses-a": viewA, "ses-b": viewB } });
+      useSubscriptions.setState({ syncing: {} });
+    });
+    expect(screen.getByTestId("mock-chat-thread").textContent).toBe("ses-b");
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+
+    // 切到慢加载的 ses-c：超过 150ms 后切入加载态并立即展示 spinner。
+    act(() => {
+      useSubscriptions.setState({ syncing: { "ses-c": true } });
+      useTabs.setState({ active: "ses-c" });
+    });
+    expect(screen.getByTestId("mock-chat-thread").textContent).toBe("ses-b");
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(screen.queryByTestId("mock-chat-thread")).toBeNull();
+    expect(container.querySelector(".animate-spin")).not.toBeNull();
   });
 });
