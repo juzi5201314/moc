@@ -105,7 +105,7 @@ moc update v0.1.0-rc.1      # 安装精确版本（允许降级）
 4. 各平台独立校验版本号（Linux 额外验证静态链接无动态解释器段）与 SHA-256；首个平台上传成功即将 Release 转为公开。
 5. 四平台齐备后串行校验完整附件集合，仅将四平台齐全且最高稳定版设为 GitHub Latest（预发布自动标记 `prerelease`，补发低版本不覆盖 Latest）。
 
-部分平台失败时，已公开平台仍可正常使用；重跑失败任务或在 **Actions → 发布 → Run workflow**（分支选 `master`）指定原 tag 可补齐缺失平台，请勿删除既有公开 Release 或移动已发布 tag。升级 `rust-toolchain.toml` 或重型依赖后，可先执行 `gh workflow run release.yml --ref master -f warm_cache=true` 仅预热四平台默认分支缓存（不创建或修改任何 Release）。
+部分平台失败时，已公开平台仍可正常使用；重跑失败任务或在 **Actions → 发布 → Run workflow**（分支选 `master`）指定原 tag 可补齐缺失平台，请勿删除既有公开 Release 或移动已发布 tag。
 
 ### 维护发布链路时的可选验证
 
