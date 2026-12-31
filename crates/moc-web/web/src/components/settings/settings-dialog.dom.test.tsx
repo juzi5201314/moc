@@ -1107,6 +1107,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
   const validation = Promise.withResolvers<unknown>();
   const refresh = Promise.withResolvers<unknown>();
   const savedDocs: Record<string, unknown>[] = [];
+  let globalDocument = browserDoc.inherited;
   const callSpy = vi
     .spyOn(rpc, "call")
     .mockImplementation(async (method: string, params?: unknown) => {
@@ -1116,17 +1117,23 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
       if (method === "browser/test") return validation.promise;
       if (method === "config/get") return { language: "zh" };
       if (method === "config/manage") {
-        const action = params as { action: string; document?: Record<string, unknown> };
+        const action = params as {
+          action: string;
+          scope: string;
+          document?: Record<string, unknown>;
+        };
         if (action.action === "read") {
-          const inherited = savedDocs.at(-1) ?? browserDoc.inherited;
+          const inherited = action.scope === "project" ? globalDocument : browserDoc.inherited;
           return { kind: "settings", data: { ...browserDoc, inherited } };
         }
         if (action.action === "save") {
           savedDocs.push(action.document ?? {});
+          if (action.scope === "global") globalDocument = action.document ?? {};
           return {
             kind: "settings",
             data: {
               ...browserDoc,
+              inherited: action.scope === "project" ? globalDocument : browserDoc.inherited,
               revision: String(savedDocs.length + 1),
               document: action.document ?? {},
               effective: {
@@ -1160,7 +1167,11 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     fireEvent.click(view.getByRole("button", { name: "Rescan" }));
     expect(callSpy).toHaveBeenCalledWith("browser/probe", { refresh: true });
     expect(view.getByText("未检测到可用浏览器")).toBeTruthy();
-    refresh.resolve(report);
+    const endpoint = "http://127.0.0.1:9222";
+    refresh.resolve({
+      ...report,
+      candidates: [{ name: "Chrome", path: endpoint, origin: "cdp", usable: true }],
+    });
     fireEvent.click(picker);
     const disableItem = await waitFor(() => within(document.body).getByText("禁用 Browser 子代理"));
     fireEvent.click(disableItem);
@@ -1195,6 +1206,22 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
         scope: "project",
         document: { tools: { browser: { executable: "auto" } } },
       }),
+    );
+    // 刷新只列出候选；选中后保存 cdp_url，切回 Auto 时不能残留地址。
+    fireEvent.click(view.getByRole("button", { name: "Rescan" }));
+    const cdp = await view.findByRole("button", { name: /127\.0\.0\.1:9222/ });
+    expect(cdp.textContent).toContain("CDP");
+    expect(cdp.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => fireEvent.click(cdp));
+    await waitFor(() =>
+      expect(savedDocs.at(-1)).toMatchObject({ tools: { browser: { cdp_url: endpoint } } }),
+    );
+    expect(cdp.getAttribute("aria-pressed")).toBe("true");
+    const auto = view.getByRole("button", { name: /Auto（自动选择）/ });
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => fireEvent.click(auto));
+    await waitFor(() =>
+      expect(savedDocs.at(-1)).toEqual({ tools: { browser: { executable: "auto" } } }),
     );
   } finally {
     callSpy.mockRestore();

@@ -78,7 +78,11 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
         .await
         .expect("draft scheme completion")
         .candidates;
-    assert!(draft_models.iter().any(|candidate| candidate.uri == "model://"));
+    assert!(
+        draft_models
+            .iter()
+            .any(|candidate| candidate.uri == "model://")
+    );
 
     let local = harness
         .client
@@ -384,6 +388,7 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
     harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.clone(),
             active: true,
         })
@@ -605,4 +610,78 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
         assert_eq!(written, "# Research\nrefined\n");
         harness.close().await;
     }
+}
+
+#[tokio::test]
+async fn widget_receipts_follow_committed_source() {
+    use moc_protocol::{InputPart, PromptParams, SessionEngine, SessionPrompt};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    const URI: &str = "artifact://widgets/orbit.html";
+    let reference = include_str!("../../src/skills/builtin/generative-ui/controls.md");
+    let sample = reference
+        .rsplit_once("```html\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    assert!(sample.contains("data-moc-design=\"creative\""));
+    let invalid = sample.replace("0 0 960 80", "0 0 -960 80");
+    let fixed = sample.lines().nth(3).unwrap();
+    let upstream = MockServer::builder().start().await;
+    let harness = support::Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let session = harness.session(SessionEngine::Standard).await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST")).respond_with(move |request: &wiremock::Request| {
+        let n = step.fetch_add(1, Ordering::SeqCst);
+        let body = match n {
+            0 => support::tool_stream(vec![("create", "write",json!({"path":URI,"content":invalid}))]),
+            1 => support::tool_stream(vec![("read", "read",json!({"path":URI}))]),
+            2 | 3 => {
+                let body=String::from_utf8_lossy(&request.body);
+                let tag=&body.rsplit_once("[artifact://widgets/orbit.html#").unwrap().1[..4];
+                let (id,line,text)=if n==2 {("keep",3,"<body><button aria-pressed=\"true\">Revenue</button>")} else {("fix",4,fixed)};
+                support::tool_stream(vec![(id,"edit",json!({"path":URI,"tag":tag,"edits":{"replace":[{"from":line,"to":line,"text":text}]}}))])
+            }
+            _ => support::text_stream("done"),
+        };
+        ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+    }).mount(&upstream).await;
+    harness
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: session.clone(),
+            input: vec![InputPart::Text {
+                text: "生成品牌仪表盘".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            enter_goal: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    let loaded = harness.load(&session).await;
+    for id in ["create", "keep", "fix"] {
+        let result = loaded
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|r| r.tool_call_id == id)
+            .unwrap();
+        assert!(!result.is_error, "{result:?}");
+        assert_eq!(
+            result.content.contains("error W_VIEWBOX"),
+            id != "fix",
+            "{result:?}"
+        );
+        assert!(!result.content.contains("W_WIDTH") && !result.content.contains("W_SELECTED"));
+    }
+    harness.close().await;
 }

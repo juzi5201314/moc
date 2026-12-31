@@ -99,8 +99,9 @@ export function messageImageTarget(
   draftKey: string,
   messageId: string,
   index: number,
+  number = index + 1,
 ): ImageCommentTarget {
-  return { draftKey, origin: `message:${messageId}:${index}`, name: `message image ${index + 1}` };
+  return { draftKey, origin: `message:${messageId}:${index}`, name: `message image ${number}` };
 }
 
 export function imagePoint(image: HTMLImageElement, event: { clientX: number; clientY: number }) {

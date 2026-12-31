@@ -33,6 +33,9 @@ fn apply_snapshot(
             || snapshot.response.as_deref() != args["response"].as_str()
             || json!(snapshot.impossible) != args["impossible"]
             || json!(snapshot.evidence) != evidence
+            || snapshot.contract.as_ref().is_some_and(|c| {
+                json!(c.recommended_execution_strategy) != args["recommended_execution_strategy"]
+            })
             || snapshot
                 .impossible
                 .as_ref()
@@ -42,6 +45,31 @@ fn apply_snapshot(
                     .response
                     .as_deref()
                     .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(conflict());
+        }
+    } else if call.name == "edit" {
+        // 对冻结底版的无变化编辑没有工作副本，不能将其判为丢失快照。
+        let target = match (&turn.draft, &snapshot.draft) {
+            (None, None) => true,
+            (Some(_), None) => false,
+            (prior, Some(draft)) => {
+                let base_id = prior
+                    .as_ref()
+                    .map(|p| &p.plan_id)
+                    .or(draft.previous_plan_id.as_ref());
+                draft.status == PlanStatus::Draft
+                    && draft.version == 0
+                    && prior.as_ref().is_none_or(|p| p.plan_id == draft.plan_id)
+                    && base_id.is_some_and(|id| args["path"] == format!("local://{id}.md"))
+            }
+        };
+        if !target
+            || !crate::tools::plan::is_plan_edit(&call.name, &args)
+            || !args["edits"].is_object()
+            || snapshot.response.is_some()
+            || snapshot.impossible.is_some()
+            || !snapshot.evidence.is_empty()
         {
             return Err(conflict());
         }
@@ -88,7 +116,7 @@ fn replay(
         {
             let Some(child) = review else {
                 if call.status == ToolStatus::Completed
-                    && matches!(call.name.as_str(), "plan" | "exit_plan")
+                    && crate::tools::plan::review_call(&call.name, &call.arguments)
                 {
                     return Err(conflict());
                 }
@@ -204,7 +232,7 @@ fn replay(
             result.exit = Some(entry.id.clone());
             continue;
         }
-        if !matches!(call.name.as_str(), "plan" | "exit_plan") {
+        if !crate::tools::plan::review_call(&call.name, &call.arguments) {
             continue;
         }
         let mut results = entry.message.tool_results();
@@ -251,13 +279,6 @@ fn replay(
                 return Err(conflict());
             }
             result.exit = Some(entry.id.clone());
-        } else if result
-            .turn
-            .draft
-            .as_ref()
-            .is_none_or(|p| p.status != PlanStatus::Draft)
-        {
-            return Err(conflict());
         }
     }
     if result.exit.is_none() && super::super::retry::stored_turn_completed(tail) {
@@ -387,6 +408,17 @@ pub(super) async fn revise(
             return Err(conflict().into());
         }
         restore_file(record, &turn).await?;
+        if let Some(c) = &turn.contract
+            && crate::service::contract::freeze(
+                &state,
+                draft,
+                Some(c.recommended_execution_strategy),
+            )
+            .map_err(invalid)?
+                != *c
+        {
+            return Err(conflict().into());
+        }
     } else if let Some(draft) = &turn.draft {
         validate_path(draft)?;
         let path = record.paths.plans().join(format!("{}.md", draft.plan_id));
@@ -406,6 +438,7 @@ pub(super) async fn revise(
             exit.clone(),
             submitted,
             submitted.is_some(),
+            turn.contract.as_deref(),
         )
         .await?;
     }

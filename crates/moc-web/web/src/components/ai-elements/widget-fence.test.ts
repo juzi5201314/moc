@@ -274,7 +274,7 @@ describe("widget-fence 与文档组装", () => {
       title: "架构草图",
       src: "artifact://sketches/arch-v1.json",
       srcError: undefined,
-      style: "blueprint",
+      style: "clean",
       complete: true,
     });
     expect(parts[1]).toMatchObject({

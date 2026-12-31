@@ -108,13 +108,16 @@ impl SourceIndex {
                 continue;
             }
             let display_id = if !provider.is_empty()
-                && !raw_id.to_ascii_lowercase().starts_with(&format!("{provider}/"))
+                && !raw_id
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("{provider}/"))
             {
                 format!("{provider}/{raw_id}")
             } else {
                 raw_id.to_owned()
             };
-            let authority = entry_authority(&provider, raw_id, entry.canonical_id.as_deref(), is_zero);
+            let authority =
+                entry_authority(&provider, raw_id, entry.canonical_id.as_deref(), is_zero);
             let deprecated = entry.deprecated;
             let raw_lower = raw_id.to_ascii_lowercase();
             let bare_lower = raw_lower
@@ -460,7 +463,9 @@ fn update_best_suggestion(
     cand: PricingCandidate,
 ) {
     match map.get(&key) {
-        Some((cur_score, cur_order, _)) if (*cur_score, std::cmp::Reverse(*cur_order)) >= (score, std::cmp::Reverse(order)) => {}
+        Some((cur_score, cur_order, _))
+            if (*cur_score, std::cmp::Reverse(*cur_order)) >= (score, std::cmp::Reverse(order)) => {
+        }
         _ => {
             map.insert(key, (score, order, cand));
         }
@@ -778,9 +783,11 @@ pub fn canonical_provider_tag(raw: &str) -> String {
         "openai" | "openai_chat" | "openai_responses" => "openai".into(),
         "anthropic" | "claude" => "anthropic".into(),
         "google" | "gemini" | "google-ai-studio" | "google_ai_studio" => "google".into(),
-        "vertex" | "vertex_ai" | "vertex_ai-language-models" | "google-vertex" | "google-vertex-anthropic" => {
-            "google-vertex".into()
-        }
+        "vertex"
+        | "vertex_ai"
+        | "vertex_ai-language-models"
+        | "google-vertex"
+        | "google-vertex-anthropic" => "google-vertex".into(),
         "deepseek" => "deepseek".into(),
         "openrouter" => "openrouter".into(),
         "xai" | "x-ai" => "xai".into(),
@@ -840,7 +847,10 @@ fn infer_provider_hints(provider_id: &str, model_id: &str, base_url: Option<&str
             push("moonshot".into());
         } else if host.contains("bigmodel.cn") || host == "api.z.ai" || host.ends_with(".z.ai") {
             push("zai".into());
-        } else if host.contains("minimax.chat") || host.contains("minimaxi.com") || host.contains("minimax.io") {
+        } else if host.contains("minimax.chat")
+            || host.contains("minimaxi.com")
+            || host.contains("minimax.io")
+        {
             push("minimax".into());
         } else if host.contains("mistral.ai") {
             push("mistral".into());

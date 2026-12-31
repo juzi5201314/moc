@@ -98,6 +98,7 @@ mod observation;
 pub use observation::{CallOutcome, CallPhase, ModelCall};
 mod decision;
 mod errors;
+mod frontend;
 mod runtime;
 pub(crate) use errors::invalid_params;
 pub(crate) use errors::protocol_to_rpc;
@@ -105,6 +106,7 @@ pub(crate) use errors::to_rpc;
 
 /// core 进程内共享状态。
 pub(crate) struct CoreInner {
+    pub(super) frontends: frontend::Frontends,
     pub config: RwLock<Arc<ResolvedConfig>>,
     pub boot: CoreConfig,
     pub injected_settings: Option<toml::Value>,
@@ -145,7 +147,7 @@ pub(crate) struct CoreInner {
     /// 每个项目的 MCP 配置解析错误（例如 `mcp.json` 语法错误）；成功解析后清除。
     pub mcp_config_errors: RwLock<HashMap<PathBuf, String>>,
     /// 接收 `mcp/status_updated` 扇出的连接表；死连接在发送失败时惰性剔除。
-    pub mcp_status_sinks: Arc<parking_lot::Mutex<HashMap<u64, UpdateSink>>>,
+    pub mcp_status_sinks: Arc<parking_lot::Mutex<HashMap<u64, (u64, UpdateSink)>>>,
     /// 监听各项目 MCP 状态版本号并扇出给前端的后台任务。
     pub mcp_watchers: Mutex<tokio::task::JoinSet<()>>,
     pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
@@ -200,6 +202,7 @@ pub(crate) struct CoreInner {
     /// 上次后台检查工作树回收条件的时间（Unix 毫秒）。
     pub last_worktree_gc_ms: AtomicU64,
     pub worktree_report: parking_lot::Mutex<(u64, u32, u64)>,
+    pub swarm_cleanup: parking_lot::Mutex<HashMap<u64, crate::worktree::swarm::cleanup::Ticket>>,
     pub worktree_departures: parking_lot::Mutex<std::collections::HashSet<String>>,
 }
 
@@ -207,6 +210,7 @@ pub(crate) struct CoreInner {
 #[derive(Clone)]
 pub struct Core {
     pub(crate) inner: Arc<CoreInner>,
+    pub(crate) frontend: Option<Arc<frontend::Registration>>,
 }
 
 /// 各前端共用的具体服务端句柄（协议层 `Server` 已按 `dyn AgentService` 类型擦除）。
@@ -339,6 +343,7 @@ mod compression_tests;
 mod bash;
 mod btw;
 mod context;
+pub(crate) mod contract;
 mod executables;
 mod history;
 pub(crate) mod management;

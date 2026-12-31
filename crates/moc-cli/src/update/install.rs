@@ -6,7 +6,7 @@ use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
 /// 防止长期运行的旧进程覆盖其他进程已装好的新版。
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Identity {
     len: u64,
     modified: std::time::SystemTime,
@@ -38,6 +38,54 @@ pub(super) enum Progress {
     },
     Verifying,
     Installing,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Staged {
+    path: PathBuf,
+    original: Identity,
+    checksum: String,
+}
+
+impl std::fmt::Display for Staged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Core 正在使用此程序，更新已暂存，尚未安装：{}",
+            self.path.display()
+        )
+    }
+}
+impl std::error::Error for Staged {}
+
+#[cfg(feature = "web")]
+impl Staged {
+    pub(crate) async fn apply(self, exe: &Path) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let _exclusive = loop {
+            match crate::shared::image::exclusive(exe) {
+                Ok(lock) => break lock,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        anyhow::ensure!(
+            self.path.parent() == exe.parent()
+                && self.path.symlink_metadata()?.is_file()
+                && Identity::read(exe)? == self.original,
+            "程序或暂存路径已变化"
+        );
+        let mut hash = Sha256::new();
+        std::io::copy(&mut File::open(&self.path)?, &mut hash)?;
+        verify_sha256(&format!("{:x}", hash.finalize()), &self.checksum)?;
+        replace_file(&self.path, exe)?;
+        Ok(())
+    }
 }
 
 struct Pending(PathBuf);
@@ -175,6 +223,20 @@ impl Updater {
         }
         file.sync_all().await.with_context(write_error)?;
         drop(file);
+        let _exclusive = match crate::shared::image::exclusive(&self.exe) {
+            Ok(guard) => guard,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let staged = pending.0.with_extension("staged");
+                std::fs::rename(&pending.0, &staged)?;
+                return Err(Staged {
+                    path: staged,
+                    original: self.original.clone().context("程序身份已变化")?,
+                    checksum: expected.to_owned(),
+                }
+                .into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         self.check_original()?;
         report(Progress::Installing);
         replace_file(&pending.0, &self.exe).context(t!("cli.update.replace_failed").to_string())?;

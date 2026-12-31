@@ -38,6 +38,8 @@ pub mod management;
 pub mod mcp;
 pub mod permission;
 pub mod plan;
+pub mod plan_contract;
+pub use plan_contract::*;
 pub mod plan_review;
 pub use plan_review::*;
 pub mod plugin;
@@ -183,7 +185,8 @@ pub use session::{
     SessionContext, SessionContextClose, SessionContextCloseParams, SessionContextContent,
     SessionContextContentParams, SessionContextParams, SessionContextRead,
     SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
-    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine,
+    SessionEnvironment, SessionEnvironmentParams, SessionEnvironmentResult, SessionFork,
     SessionForkParams, SessionForkResult, SessionGoal, SessionGoalParams, SessionGoalResult,
     SessionInfo, SessionList, SessionListParams, SessionListResult, SessionLoad, SessionLoadPage,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
@@ -376,6 +379,10 @@ mod tests {
             (
                 <WorkspaceWorktreeRemove as Method>::NAME,
                 "workspace/worktree_remove",
+            ),
+            (
+                <WorkspaceSwarmCleanup as Method>::NAME,
+                "workspace/swarm_cleanup",
             ),
             (
                 <WorkspaceWorktreeGc as Method>::NAME,

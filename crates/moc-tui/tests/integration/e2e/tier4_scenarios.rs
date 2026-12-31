@@ -27,20 +27,26 @@ fn test_scenario_01_multi_agent_collaborative_workflow() {
     app.subagents.insert("ag-impl".into(), agent_b);
     assert_eq!(app.subagents.len(), 2);
 
-    app.subagents
-        .get_mut("ag-arch")
-        .unwrap()
-        .set_status(AgentStatus::Running, None, None, false, None);
+    app.subagents.get_mut("ag-arch").unwrap().set_status(
+        AgentStatus::Running,
+        None,
+        None,
+        false,
+        None,
+    );
     assert!(app.subagents.get("ag-arch").unwrap().running);
     assert_eq!(
         app.subagents.get("ag-arch").unwrap().status_label(),
         status::RUNNING
     );
 
-    app.subagents
-        .get_mut("ag-impl")
-        .unwrap()
-        .set_status(AgentStatus::Running, None, None, false, None);
+    app.subagents.get_mut("ag-impl").unwrap().set_status(
+        AgentStatus::Running,
+        None,
+        None,
+        false,
+        None,
+    );
     assert!(app.subagents.get("ag-impl").unwrap().running);
 
     app.subagent_selected = Some("ag-arch".into());

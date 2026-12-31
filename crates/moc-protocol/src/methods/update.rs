@@ -499,7 +499,7 @@ pub enum SessionUpdate {
     PlanSubmitted {
         plan: super::plan::PlanInfo,
     },
-    /// 计划投影变化（收到批注、被新版取代、批准或拒绝）。
+    /// 计划投影变化（收到批注、被新版取代、批准或归档）。
     ///
     /// 前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。
     PlanUpdated {

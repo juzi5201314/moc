@@ -1,6 +1,6 @@
 # moc
 
-Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开发、依赖选型、CI 和发布统一跟随最新 Rust nightly，以本机 `nightly` 工具链为准。默认 TUI 前端，另有 Web（`moc web`）、ACP（`moc acp`）与行式降级；核心逻辑在 `moc-core`，每个前端进程内嵌一个 core。
+Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开发、依赖选型、CI 和发布统一跟随最新 Rust nightly，以本机 `nightly` 工具链为准。核心逻辑在 `moc-core`。设置 `MOC_SHARED_CORE=1` 时，交互式 TUI 与 Web（`moc web`）通过 `moc-cli/src/shared/` 接入按需启动的独立 Core；默认路径、ACP（`moc acp`）、行式和 `--print` 内嵌独立 Core。会话由一个 Core 独占，同一 Core 可有多个控制端。
 
 ## 命令
 
@@ -15,6 +15,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
+- **离线压缩会话树**：关闭目标会话及其子会话后运行 `cargo run --locked -p moc-core --example pack_session -- --apply <主会话日志路径>`。迁移后需使用支持压缩分段的新版（见 [存储说明](docs/limits.md)）。
 - **Agent 效果评测**：`cargo test --locked -p moc-core --example agent_lab` 跑离线测试。`cargo run --locked -p moc-core --example agent_lab -- offline --case all --output <仓库外新目录>` 校验四题全链路；`run` 须显式指定 `--model`，会消耗真实用量。复算与对照见 [docs/agent-lab.md](docs/agent-lab.md)。
 
 ## 运行与发布要点
@@ -23,15 +24,16 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **WebUI 远程访问**：本机 `Remote` 面板管理 Direct 与 Cloudflare，共用工作台端口，保留外部 Host。Direct 按启动目录恢复，默认走回环转发，显式选局域网并重启才监听 `0.0.0.0`。手机可在电脑确认或用 Direct Token 登录。Quick / Standard 使用 `cloudflared`（PATH 或 `CLOUDFLARED_PATH`），回源地址不带凭据。Quick 临时配对；Standard 使用私人链接，可按目录自动连接。
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）或工作区（限制外部读取对应 `workspace-only`）。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。Linux 工作区依赖 bwrap，Landlock 仅作可选加固。工作区不可用时不自动切换到 Full（见 `docs/sandbox.md`）。
-- **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
+- **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史。协调者可共享目录或按任务分配工作树，分批验收后写回；用 `/worktree` 管理遗留项（见 `docs/swarm.md`）。
 - **Boost（TUI / WebUI）**：`/boost <任务>` 在同一工作目录依次派两名直接子代理初做和改进，由主代理验收。默认不限轮数；配置、权限和恢复见 `docs/boost.md`。
 - **Turbo（TUI / WebUI）**：`/turbo <任务>` 在独立工作树并行实现，按同一组验收条件择优回写。`/turbo` 查看候选，`/turbo off` 终止并保留历史；并发和模型池配置见 [Turbo](docs/turbo.md)。
 - **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。WebUI 会话顶栏可让空闲会话在新工作树中继续，按文件确认复制改动，原目录不变。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。
 - **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
+- **计划契约（TUI / WebUI）**：`/plan [--normal|--boost|--swarm|--turbo] [需求]` 选择规划策略，审批另选执行策略。下划线标记推荐项，不代选。执行者在最终答复中汇总验收结果（见 `docs/plan-review.md`）。
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
-- **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。
+- **发布**：`/skill:release 发布 moc`（`.agents/skills/release/`）。先检查工作区干净，由用户选择版本；不以本地测试或普通测试 CI 为门槛。同步 `crates/moc-cli/Cargo.toml` 和 `Cargo.lock` 中的 CLI 版本，提交 `docs/releases/<tag>.md` 中文说明后打新 tag 并原子推送。Actions 通过 `MOC_RELEASE_VERSION` 注入版本，单次打包 WebUI，再并行构建四平台。等发布构建成功并核对 Release 正文、附件、Latest 和安装更新入口，详见 `docs/release.md`。
 
 ## 环境要求
 

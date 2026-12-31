@@ -212,7 +212,13 @@ mod tests {
     #[test]
     fn status_update_changes_running_card() {
         let mut view = SubagentView::new(info());
-        view.set_status(AgentStatus::Completed, Some("done".into()), None, false, None);
+        view.set_status(
+            AgentStatus::Completed,
+            Some("done".into()),
+            None,
+            false,
+            None,
+        );
         assert!(!view.running);
         assert_eq!(view.status_label(), crate::render::labels::status::DONE);
         assert_eq!(view.info.last_message.as_deref(), Some("done"));
@@ -221,7 +227,13 @@ mod tests {
     #[test]
     fn status_update_keeps_the_previous_preview_when_absent() {
         let mut view = SubagentView::new(info());
-        view.set_status(AgentStatus::Completed, Some("done".into()), None, false, None);
+        view.set_status(
+            AgentStatus::Completed,
+            Some("done".into()),
+            None,
+            false,
+            None,
+        );
         view.set_status(AgentStatus::Running, None, None, false, None);
         assert!(view.running);
         assert_eq!(view.info.last_message.as_deref(), Some("done"));

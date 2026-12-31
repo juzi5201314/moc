@@ -2,8 +2,10 @@
 
 mod api;
 mod board;
+mod delivery;
 mod journal;
 mod monitor;
+pub(crate) mod reconcile;
 mod recovery;
 mod replay;
 mod roster;
@@ -11,6 +13,7 @@ mod scheduler;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod workspace;
 
 use moc_protocol::methods::{SwarmKind, SwarmPhase};
 use serde::{Deserialize, Serialize};
@@ -61,6 +64,8 @@ fn stale() -> CoreError {
 pub struct MemberRef {
     pub swarm_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// `None` 仅用于反序列化已移除的旧版 `"narrator"` 成员头；活跃成员必为 `Some`。
     #[serde(deserialize_with = "deserialize_member_kind")]
     pub kind: Option<SwarmKind>,

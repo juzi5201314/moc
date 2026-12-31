@@ -73,10 +73,12 @@ export function DeleteSessionDialog() {
   const [cleanWorktree, setCleanWorktree] = useState(true);
   const [dirtyConfirm, setDirtyConfirm] = useState<DirtyConfirmData | null>(null);
   const [deleteBranchToo, setDeleteBranchToo] = useState(false);
+  const [transfer, setTransfer] = useState(0);
 
   useEffect(() => {
     if (target) {
       setCleanWorktree(true);
+      setTransfer(0);
       setDirtyConfirm(null);
       setDeleteBranchToo(false);
     }
@@ -97,6 +99,16 @@ export function DeleteSessionDialog() {
       close();
       toast.success(t("session.deleted"));
     } catch (error) {
+      if (
+        error instanceof RpcError &&
+        error.data &&
+        typeof error.data === "object" &&
+        "kind" in error.data &&
+        error.data.kind === "swarm_worktree_transfer"
+      ) {
+        setTransfer(Number("count" in error.data && error.data.count));
+        return;
+      }
       const confirmData = parseWorktreeConfirmError(error);
       if (confirmData) {
         setDirtyConfirm(confirmData);
@@ -131,6 +143,9 @@ export function DeleteSessionDialog() {
                 })}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {transfer > 0 && (
+          <p className="text-ui text-warn">{t("wt.swarm_transfer", { n: transfer })}</p>
+        )}
 
         {dirtyConfirm ? (
           <div className="space-y-2.5 rounded-xl bg-warn/10 p-3 text-xs">
@@ -174,7 +189,15 @@ export function DeleteSessionDialog() {
 
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t("common.cancel")}</AlertDialogCancel>
-          {dirtyConfirm ? (
+          {transfer > 0 ? (
+            <Button
+              variant="destructive"
+              disabled={busy}
+              onClick={() => void runDelete("transfer_swarm")}
+            >
+              {t("wt.swarm_transfer_action")}
+            </Button>
+          ) : dirtyConfirm ? (
             <>
               <Button variant="secondary" disabled={busy} onClick={() => void runDelete("keep")}>
                 {t("wt.del_keep_orphan")}

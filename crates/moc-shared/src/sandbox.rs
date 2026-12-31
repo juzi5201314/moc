@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use moc_protocol::SessionPermission;
 
 /// 实际执行约束的平台后端。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SandboxRunner {
     Bubblewrap,
     Seatbelt,
@@ -46,7 +46,7 @@ pub const HOST_MODES: &[SessionPermission] = &[
     SessionPermission::WorkspaceOnly,
 ];
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkerIsolation {
     #[default]
     Unchecked,
@@ -83,7 +83,7 @@ impl LandlockProfile {
     }
 }
 /// 当前平台的可用能力；由核心探测一次后缓存。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SandboxSupport {
     /// 工作区后端、附加限制和 Worker 分别探测。
     pub workspace_runner: Option<SandboxRunner>,
@@ -99,6 +99,7 @@ pub struct SandboxSupport {
     pub pty_modes: Vec<(SessionPermission, ShellNetwork)>,
     /// 普通工作区内实际启动另一层隔离。失败仅用于诊断，不影响外层命令。
     pub nested_workspace: Option<Result<(), String>>,
+    #[serde(skip)]
     pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,

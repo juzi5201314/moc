@@ -290,6 +290,16 @@ desc = { zh = "可手动启动或提交后自动审查，按模型用量计费�
 [core.config.opt.plan_review]
 manual = { zh = "手动", en = "Manual" }
 auto = { zh = "自动", en = "Automatic" }
+[core.config.fields.plan_unattended_strategy]
+label = { zh = "无人值守执行策略", en = "Unattended plan strategy" }
+desc = { zh = "仅限全局。多代理会增加模型用量。人工审批时自行选择。", en = "Global only. Multi-agent strategies incur extra usage. Manual approval uses your selection." }
+[core.config.opt.plan_strategy]
+normal = { zh = "普通", en = "Normal" }
+recommended = { zh = "跟随推荐", en = "Follow recommendation" }
+boost = { zh = "Boost", en = "Boost" }
+swarm = { zh = "Swarm", en = "Swarm" }
+turbo = { zh = "Turbo", en = "Turbo" }
+turbo_git = { zh = "写入任务可能初始化 Git 并创建工作树。", en = "Write tasks may initialize Git and create worktrees." }
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
@@ -576,12 +586,12 @@ label = { zh = "Enable Browser", en = "Enable Browser" }
 desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en = "Enable the built-in browser subagent and browser automation tools." }
 
 [core.config.fields.tools_browser_executable]
-label = { zh = "Browser Executable", en = "Browser Executable" }
-desc = { zh = "Chromium 浏览器路径；auto 自动探测，也可手动指定。", en = "Chromium browser executable path; auto detects an installed browser, or specify a path." }
+label = { zh = "Browser", en = "Browser" }
+desc = { zh = "Auto 启动独立浏览器。选中 CDP 后记住地址，可复用已有登录态，请只连接可信的浏览器。", en = "Auto launches a separate browser. Selecting CDP saves its address and can reuse logins. Only connect to a trusted browser." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "可选：连接已有调试浏览器（http://127.0.0.1:9222 或 ws://...），留空自动启动。", en = "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch." }
+desc = { zh = "自动探测本机 127.0.0.1 的 9222–9224 端口。其他端口或远程浏览器可填写 HTTP 或 WebSocket 地址。", en = "Discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }
@@ -2040,7 +2050,6 @@ pending = { zh = "Pending", en = "Pending" }
 [core.mode]
 plan_done = { zh = "该计划已处理完成", en = "This plan has already been resolved" }
 plan_not_submitted = { zh = "该计划不处于待审阅状态", en = "This plan is not awaiting review" }
-plan_not_rejected = { zh = "仅标记为不执行的计划可以恢复待审", en = "Only a dismissed plan can be restored for review" }
 note_and_review_empty = { zh = "批注与整体意见不能同时为空", en = "Annotations and overall feedback cannot both be empty" }
 notes_too_many = { zh = "批注条数超过上限", en = "Too many annotations" }
 review_too_long = { zh = "整体意见超过长度上限", en = "Overall feedback exceeds the length limit" }

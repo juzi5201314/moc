@@ -460,6 +460,14 @@ pub enum Entry {
         previous_plan_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<Box<ReviewOrigin>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        activity: Box<PlanActivity>,
     },
     PlanReview {
         id: String,
@@ -775,6 +783,10 @@ pub enum EntryPayload {
         version: u32,
         previous_plan_id: Option<String>,
         review: Option<Box<ReviewOrigin>>,
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        activity: Box<PlanActivity>,
     },
     PlanReview {
         checkpoint: Box<ReviewCheckpoint>,
@@ -942,10 +954,19 @@ pub enum ReviewInput {
     Revision { reminder: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanActivity {
+    Strategy(moc_protocol::PlanStrategy),
+    Research(moc_protocol::PlanResearch),
+    Run(moc_protocol::PlanRun),
+}
 /// 只信任随成功工具结果写入的快照，不从工作文件或展示文案推断提交。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReviewTurn {
     pub draft: Option<moc_protocol::PlanInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Box<moc_protocol::PlanContract>>,
     pub response: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<moc_protocol::PlanEvidence>,
@@ -990,6 +1011,7 @@ impl EntryPayload {
             version: plan.version,
             previous_plan_id: plan.previous_plan_id.clone(),
             review: None,
+            contract: None,
         }
     }
 }

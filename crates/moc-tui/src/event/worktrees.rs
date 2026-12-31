@@ -318,6 +318,55 @@ pub(super) fn remove_entry(
     });
 }
 
+pub(super) fn sweep(
+    app: &App,
+    connection: &EmbeddedConnection,
+    params: moc_protocol::WorkspaceSwarmCleanupParams,
+) {
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    moc_shared::task::spawn(async move {
+        let session_id = params.session_id.clone();
+        let action = params.action;
+        let result = client
+            .call::<moc_protocol::WorkspaceSwarmCleanup>(params)
+            .await
+            .map_err(Into::into);
+        let _ = events.send(AppEvent::SwarmCleanup {
+            session_id,
+            action,
+            result,
+        });
+    });
+}
+
+pub(super) fn sweep_result(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    root: &str,
+    action: moc_protocol::SwarmCleanupAction,
+    result: anyhow::Result<moc_protocol::WorkspaceSwarmCleanupResult>,
+) {
+    if !app.session.as_ref().is_some_and(|s| s.id == root) {
+        return;
+    }
+    check(app, connection);
+    let Some(Modal::Worktrees { state }) = app.modal.as_mut() else {
+        return;
+    };
+    state.loading = false;
+    match result {
+        Err(error) => state.error = Some(error.to_string()),
+        Ok(res) => {
+            state.apply_sweep(res);
+            if action != moc_protocol::SwarmCleanupAction::Preview {
+                let (cwd, all) = (state.cwd.clone(), state.all_repos);
+                refresh_modal(app, connection, cwd, all);
+            }
+        }
+    }
+}
+
 fn gc_options(flags: &[&str]) -> Option<(bool, bool)> {
     flags
         .iter()
@@ -377,8 +426,25 @@ pub(super) fn overview(app: &mut App, list: moc_protocol::WorkspaceWorktreeListR
         .worktrees
         .iter()
         .find(|row| current.is_some_and(|wt| wt.id == row.id) && !row.kept);
-    let reminder = if let Some(row) = entry.filter(|row| row.merged || row.cleanup_error.is_some())
-    {
+    let own = list
+        .worktrees
+        .iter()
+        .filter(|row| {
+            row.swarm.as_ref().is_some_and(|owner| {
+                !owner.transferred
+                    && matches!(owner.state.as_str(), "leftover" | "removing")
+                    && app
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.id == owner.session_id)
+            })
+        })
+        .fold((0usize, 0u64), |(n, bytes), row| {
+            (n + 1, bytes.saturating_add(row.disk_bytes))
+        });
+    let reminder = if own.0 > 0 {
+        Some(t!("tui.worktree.swarm_left_fmt", n = own.0, size = size(own.1)).into_owned())
+    } else if let Some(row) = entry.filter(|row| row.merged || row.cleanup_error.is_some()) {
         Some(if row.merged && row.can_release && row.auto_gc {
             t!("tui.worktree.merged_fmt", size = size(row.disk_bytes)).into_owned()
         } else {

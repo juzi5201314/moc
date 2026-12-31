@@ -98,6 +98,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             .await;
                             let _ = events.send(AppEvent::Loaded(
                                 session,
+                                0,
                                 Vec::new(),
                                 false,
                                 None,
@@ -124,6 +125,15 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         }
         AppEvent::PlanRevised(result) => crate::event::apply_plan_revised(app, connection, result),
         AppEvent::PlanDiff(result) => crate::event::apply_plan_diff(app, result),
+        AppEvent::PlanContract(id, request, data) => {
+            if let Some(crate::modal::Modal::Plan { state }) = app.modal.as_mut()
+                && state.plan_id == id
+                && state.audit_request == request
+            {
+                state.contract = Some(data);
+                state.risk_confirm = None;
+            }
+        }
         AppEvent::PlanAudits(id, request, result) => {
             if let Some(crate::modal::Modal::Plan { state }) = app.modal.as_mut()
                 && state.plan_id == id
@@ -166,6 +176,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         ),
         AppEvent::Queue(reply) => crate::queue::apply(app, connection, *reply),
         AppEvent::PromptReturned { session, result } => {
+            app.personal.result(&session,result.is_ok());
             app.inflight_prompts.remove(&session);
             if let Some(draft) = app.boost_drafts.remove(&session)
                 && result.is_err()

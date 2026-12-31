@@ -237,7 +237,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
         )])],
     )
     .await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = full_session(&h).await;
     let mut events = h.events.subscribe();
     let switch = async {
         loop {
@@ -351,7 +351,7 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
+async fn workspace_guard_checks_escalation_before_payload_and_skips_full_only_rules() {
     use crate::support::{mount_tool_rounds, text_stream, tool_stream};
     use serde_json::json;
 
@@ -404,10 +404,8 @@ async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
     assert_eq!(results.len(), 5);
     for result in results {
         let prefix = match result.tool_call_id.as_str() {
-            "narrow" | "normal" => "[E_BAD_PAYLOAD]",
-            "read_wider" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
-            "escape" => "[E_BASH_GUARD]",
-            "custom" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: command matched",
+            "narrow" | "normal" | "custom" => "[E_BAD_PAYLOAD]",
+            "read_wider" | "escape" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
             id => panic!("未知的探针：{id}"),
         };
         assert!(

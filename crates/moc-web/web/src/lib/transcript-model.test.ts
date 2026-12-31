@@ -490,6 +490,25 @@ describe("entriesToBlocks", () => {
     expect(user.kind === "user" && user.text).toBe("你好");
   });
 
+  it("已加载的历史图片和新消息使用同一套会话编号", () => {
+    const view = createView(INFO);
+    view.userImageCount = 2;
+    const image = (n: number) => [
+      { Text: `<moc-attachment kind="image" ref="#${n}">\n…\n</moc-attachment>` },
+      { Image: { source: { Url: `image-${n}` } } },
+    ];
+    const entry: TranscriptEntry = {
+      id: "more",
+      at_ms: 3,
+      message: { role: "User", content: [{ Text: "比较 #1 和 #4" }, ...image(3), ...image(4)] },
+    };
+    appendLocalUser(view, "比较 #1 和 #4", [{ Url: "image-3" }, { Url: "image-4" }]);
+    applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([{ kind: "user", entryId: "more", imageNumbers: [3, 4] }]);
+    expect(view.userImageCount).toBe(4);
+    expect(view.userImages?.[3].source).toEqual({ Url: "image-3" });
+    expect(entriesToBlocks([entry], [])).toMatchObject([{ imageNumbers: [3, 4] }]);
+  });
   it("批准计划的内部消息不生成用户气泡或轮次，手动发送同文仍可见", () => {
     const view = createView(INFO);
     const entries: TranscriptEntry[] = [

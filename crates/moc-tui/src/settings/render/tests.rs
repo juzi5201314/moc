@@ -559,6 +559,32 @@ fn wheel_routes_to_provider_sidebar_not_detail() {
     assert_eq!(panel.providers.offset, offset, "普通重绘不得拉回侧栏");
 }
 
+#[test]
+fn browser_choice_respects_project_cdp_override() {
+    let path = ["tools".into(), "browser".into(), "executable".into()];
+    let url = "http://127.0.0.1:9222";
+    let mut panel = loaded(
+        "tools",
+        json!({"tools":{"browser":{"executable":"auto", "cdp_url":url}}}),
+        Vec::new(),
+    );
+    panel.scope = moc_protocol::ConfigScope::Project;
+    panel.put(&path, Some(json!("/opt/chrome")));
+    panel.rebuild();
+    assert_eq!(panel.value(&path), Some(&json!("/opt/chrome")));
+    assert_eq!(
+        panel.data.as_ref().unwrap().document["tools"]["browser"]["cdp_url"],
+        ""
+    );
+    panel.put(&path, Some(json!(url)));
+    panel.rebuild();
+    assert_eq!(panel.value(&path), Some(&json!(url)));
+    assert_eq!(
+        panel.data.as_ref().unwrap().document["tools"]["browser"]["executable"],
+        "/opt/chrome"
+    );
+}
+
 #[tokio::test]
 async fn discovered_executables_survive_settings_rebuild() {
     use moc_protocol::ChoiceOption;

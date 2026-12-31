@@ -15,7 +15,12 @@ import { entriesToBlocks, reconcileJobBlocks, type SessionView } from "@/lib/tra
 import { insertNotes, pageNotes } from "@/lib/transcript-notes";
 import { groupTurns, type Turn } from "@/lib/turn";
 import type { HistoryRail } from "@/lib/turn-rail";
-import { historyLatency, readHistoryView, useHistoryView } from "@/store/history-view";
+import {
+  historyLatency,
+  historyTurnPageTarget,
+  readHistoryView,
+  useHistoryView,
+} from "@/store/history-view";
 import { FALLBACK_VIEWPORT_HEIGHT } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 
@@ -31,12 +36,8 @@ type Props = {
 };
 
 // 每页只挂载少量完整轮次。页号乘固定步长即可直接定位，最后一页允许不足。
-const pageTarget = ({ beforeId, count }: HistoryIndex, page: number) => ({
-  kind: "turns" as const,
-  before_id: beforeId,
-  offset: page * TURNS_PER_PAGE,
-  count: Math.min(TURNS_PER_PAGE, count - page * TURNS_PER_PAGE),
-});
+const pageTarget = ({ beforeId, count }: HistoryIndex, page: number) =>
+  historyTurnPageTarget(beforeId, count, page);
 
 function HistoryPage({
   sessionId,
@@ -206,6 +207,7 @@ export function HistoryWindow({
       });
     };
     refresh.current = update;
+    const unsubSync = viewport.subscribeSyncScroll?.(update);
     const observer = new ResizeObserver(schedule);
     observer.observe(root);
     root.addEventListener("scroll", update, { passive: true });
@@ -213,6 +215,7 @@ export function HistoryWindow({
     return () => {
       refresh.current = undefined;
       if (frame !== null) cancelAnimationFrame(frame);
+      unsubSync?.();
       observer.disconnect();
       root.removeEventListener("scroll", update);
     };

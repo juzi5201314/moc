@@ -344,7 +344,7 @@ async fn singleflight_coalesces_concurrent_list_and_search_into_one_scan() {
 }
 
 #[tokio::test]
-async fn search_lists_candidates_without_lock_probes_and_probes_only_matched_hits() {
+async fn search_skips_externally_owned_sessions_and_probes_only_matched_hits() {
     let dir = tempfile::tempdir().expect("临时目录");
     let store = SessionStore::new(dir.path());
     let cwd = Path::new("/tmp/search-lock-ws");
@@ -352,7 +352,7 @@ async fn search_lists_candidates_without_lock_probes_and_probes_only_matched_hit
 
     for i in 0..12u64 {
         let id = format!("ses_srch_{i:04}");
-        let is_match = i >= 8; // 最新的 4 条包含搜索词
+        let is_match = i >= 6; // 6 条命中，其中 3 条由外部 Core 独占。
         let body = if is_match {
             "这里包含 on_demand_probe_needle 关键字"
         } else {
@@ -415,16 +415,15 @@ async fn search_lists_candidates_without_lock_probes_and_probes_only_matched_hit
         2,
         "搜索只应对最终命中（不超过 limit）探测 .lock"
     );
-    // 最新两条是 i=11（无锁）与 i=10（外部锁）。
-    assert!(hits[0].session.lock.is_none());
-    assert_eq!(
-        hits[1]
-            .session
-            .lock
-            .as_ref()
-            .map(|lock| lock.frontend.as_str()),
-        Some("other-tui")
-    );
+    assert_eq!(hits[0].session.id, "ses_srch_0011");
+    assert_eq!(hits[1].session.id, "ses_srch_0009");
+    assert!(hits.iter().all(|hit| hit.session.lock.is_none()));
+    drop(external_guards);
+    let (hits, _) = table
+        .search("on_demand_probe_needle", None, 2)
+        .await
+        .unwrap();
+    assert_eq!(hits[1].session.id, "ses_srch_0010");
 }
 
 #[tokio::test]

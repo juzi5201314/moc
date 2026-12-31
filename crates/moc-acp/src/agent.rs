@@ -429,6 +429,7 @@ impl<B: Backend> Bridge<B> {
         let info = match req.mode_id.0.as_ref() {
             MODE_PLAN => self
                 .moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                    planning_strategy: None,
                     session_id: session_id.clone(),
                     active: true,
                 })
@@ -450,6 +451,7 @@ impl<B: Backend> Bridge<B> {
                 // ACP 模式互斥：离开 plan 需要显式退出。
                 if info.plan_active {
                     self.moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                        planning_strategy: None,
                         session_id: session_id.clone(),
                         active: false,
                     })
@@ -860,6 +862,7 @@ mod tests {
         let (bridge, backend) = bridge();
         backend.push::<ClientUpdateCapabilities>(Empty {});
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![
                 transcript_entry(Message::user_text("问")),
@@ -954,6 +957,7 @@ mod tests {
     async fn load_session_replays_user_and_agent_chunks() {
         let (bridge, backend) = bridge();
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![
                 transcript_entry(Message::user_text("问")),
@@ -993,6 +997,7 @@ mod tests {
         ]
         .into();
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![transcript_entry(message)],
             truncated: false,

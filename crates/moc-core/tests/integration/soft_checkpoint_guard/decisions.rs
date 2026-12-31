@@ -265,7 +265,7 @@ async fn ptc_ask_answers_survive_interruption_without_repeating_interaction() {
     )]);
     let upstream = server(first, "已记录。", super::DEGENERATE.to_owned()).await;
     let config = format!(
-        "{CONFIG}[tools.bash]\nshell='sh'\nprefer_builtin=false\ndeny_patterns=['guard_probe']\n[tools.job]\nenabled=false"
+        "{CONFIG}[sandbox]\ndefault_mode='full'\n[tools.bash]\nshell='sh'\nprefer_builtin=false\ndeny_patterns=['guard_probe']\n[tools.job]\nenabled=false"
     );
     let h = Harness::with_ask_support(&upstream.uri(), "openai_chat", &config).await;
     let sid = h.session(SessionEngine::Standard).await;

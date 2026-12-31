@@ -581,7 +581,7 @@ fn plan_status_label(status: moc_protocol::methods::PlanStatus) -> std::borrow::
         moc_protocol::methods::PlanStatus::Revised => t!("cli.render.plan.revised"),
         moc_protocol::methods::PlanStatus::Superseded => t!("cli.render.plan.superseded"),
         moc_protocol::methods::PlanStatus::Approved => t!("cli.render.plan.approved"),
-        moc_protocol::methods::PlanStatus::Rejected => t!("cli.render.plan.rejected"),
+        moc_protocol::methods::PlanStatus::Archived => t!("cli.render.plan.archived"),
     }
 }
 

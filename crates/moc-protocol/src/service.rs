@@ -66,12 +66,12 @@ use crate::methods::{
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
     WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
-    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
-    WorkspaceWorktreeListResult, WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceGitSwitchResult, WorkspaceSwarmCleanupParams, WorkspaceSwarmCleanupResult,
+    WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
+    WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -82,6 +82,7 @@ pub enum Admission {
     Admitted(AdmittedOperation),
     /// 目标会话或全局操作位已被占用，读循环直接回 `-32011`。
     Busy,
+    Rejected(RpcError),
 }
 
 /// 读循环同步准入凭据：未移交给 Core 执行体前若因参数错误或断线提前 drop，自动释放占位。
@@ -157,6 +158,15 @@ pub trait AgentService: Send + Sync + 'static {
 
     /// 连接彻底关闭时回调；Core 据此同步清理连接能力、订阅和临时传输句柄。
     fn on_connection_closed(&self, _connection_id: u64) {}
+    /// 由宿主给已准入请求绑定执行上下文，不采信协议报文中的宿主标识。
+    fn scope_request(
+        &self,
+        _method: &str,
+        _params: Option<&serde_json::Value>,
+        task: ServiceFuture<'static, ()>,
+    ) -> ServiceFuture<'static, ()> {
+        task
+    }
 
     /// 读循环同步准入入口：在 `Handshake::Ready` 之后调用，不可阻塞读循环。
     /// Core 在此处同步登记操作身份与取消令牌，保证紧随其后的取消报文不落空。
@@ -815,6 +825,14 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    fn workspace_swarm_cleanup(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceSwarmCleanupParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceSwarmCleanupResult, RpcError>> {
+        not_supported()
+    }
+
     /// 预览或清理符合回收条件的工作树。
     fn workspace_worktree_gc(
         &self,
@@ -949,6 +967,13 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionUnlockParams,
     ) -> ServiceFuture<'_, Result<Empty, RpcError>>;
+    fn session_environment(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionEnvironmentParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionEnvironmentResult, RpcError>> {
+        Box::pin(async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) })
+    }
 
     /// 切换会话引擎；只在空白会话期允许，已有提示历史时回 `InvalidParams`；
     /// 被他人持锁时回 `SessionLocked`。
@@ -1029,7 +1054,7 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionGoalParams,
     ) -> ServiceFuture<'_, Result<SessionGoalResult, RpcError>>;
 
-    /// 批准或拒绝已提交计划。
+    /// 批准待审或已归档的计划。
     fn session_plan_approve(
         &self,
         ctx: RequestContext,
@@ -1049,6 +1074,14 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
+
+    fn session_plan_contract(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanContractParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionPlanContractResult, RpcError>> {
+        not_supported()
+    }
 
     fn session_plan_review(
         &self,

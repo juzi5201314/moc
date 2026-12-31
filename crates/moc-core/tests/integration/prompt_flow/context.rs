@@ -543,9 +543,9 @@ async fn plan_approval_keeps_current_model_for_compaction_and_execution() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"执行方案", "markdown":"# 方案\n保留接口"}),
+                            json!({"title":"执行方案", "markdown":"# 方案\n保留接口\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -592,6 +592,22 @@ async fn plan_approval_keeps_current_model_for_compaction_and_execution() {
         let approved = h
             .client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: Some(
+                    h.client
+                        .call::<moc_protocol::SessionPlanContract>(
+                            moc_protocol::SessionPlanContractParams {
+                                session_id: id.clone(),
+                                plan_ids: vec![],
+                            },
+                        )
+                        .await
+                        .unwrap()
+                        .approvals
+                        .pop()
+                        .unwrap()
+                        .snapshot,
+                ),
                 session_id: id.clone(),
                 plan_id: plan.plan_id,
                 action,
@@ -876,6 +892,36 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             .as_deref()
             .unwrap_or_default()
             .contains("SketchSpec")
+    );
+    let sketch_patterns = web_client
+        .call::<ResourceRead>(ResourceReadParams {
+            session_id: web_session.id.clone(),
+            uri: "skill://vector-sketch/references/patterns.md".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("read vector-sketch patterns reference in webui");
+    assert!(
+        sketch_patterns
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Settings Page Wireframe")
+    );
+    let sketch_v2 = web_client
+        .call::<ResourceRead>(ResourceReadParams {
+            session_id: web_session.id.clone(),
+            uri: "skill://vector-sketch/references/excalidraw-v2.md".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("read vector-sketch excalidraw-v2 reference in webui");
+    assert!(
+        sketch_v2
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("containerId")
     );
     web_client
         .call::<SessionPrompt>(PromptParams {

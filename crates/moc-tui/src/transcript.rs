@@ -595,9 +595,7 @@ pub(crate) enum ToolBody {
 /// 工具名 → 正文策略。未知工具默认走预览，只有明确无正文或只报数量的才单列。
 pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
     match name {
-        "execute"
-        | "browser_run"
-            => ToolBody::FullOnly,
+        "execute" | "browser_run" => ToolBody::FullOnly,
         "read" | "grep" | "find" | "web_fetch" | "image_gen" => ToolBody::Summary,
         "spawn_agent" | "yield" => ToolBody::AgentPreview,
         "todo" => ToolBody::Todo,

@@ -441,6 +441,7 @@ async fn session_load_and_focus_receipts_clean_up_request_modals() {
                     &connection,
                     AppEvent::Loaded(
                         page.session,
+                        page.user_image_count,
                         Vec::new(),
                         page.has_more,
                         None,

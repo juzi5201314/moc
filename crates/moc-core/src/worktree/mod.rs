@@ -16,6 +16,7 @@ pub mod gc;
 pub mod git_ops;
 pub mod hydrate;
 pub mod reflink;
+pub(crate) mod swarm;
 pub(crate) mod turbo;
 
 /// 登记簿中的创建信息，不从检出目录恢复授权。

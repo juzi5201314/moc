@@ -5,7 +5,10 @@
 // 断线时仅标记待重同步，保持当前运行状态等待重连恢复。
 
 import { toast } from "sonner";
-import { t } from "@/lib/i18n";
+import { peekMermaid, renderMermaid } from "@/components/ai-elements/mermaid-render";
+import { resolveUiFontStack } from "@/lib/fonts";
+import { TURNS_PER_PAGE } from "@/lib/history-window";
+import { t, useI18n } from "@/lib/i18n";
 import { randomId } from "@/lib/random-id";
 import { dropSessionRefInspect } from "@/lib/ref-inspect";
 import { routeOf } from "@/lib/route";
@@ -16,10 +19,13 @@ import {
   historyDiffs,
   hydrateLastOutcome,
   hydrateLiveOperation,
+  indexUserImages,
   invalidateActiveToolIndex,
   isCompacting,
   joinHistoryPages,
+  messageImageNumbers,
   messageImages,
+  messageText,
   reusedBlockIds,
   type SkillsCompactNoteData,
   setRecoverableWork,
@@ -28,6 +34,7 @@ import {
   type ToolBlock,
 } from "@/lib/transcript-model";
 import { archiveNotes, findNote, restoreNotes } from "@/lib/transcript-notes";
+import { isDocumentDark } from "@/lib/use-dark";
 import { clientListeners, rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import {
@@ -63,10 +70,12 @@ import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { askCloseSessionFiles, dropSessionFiles, saveSessionFiles } from "./files";
-import { readHistoryView } from "./history-view";
+import { useUploadedFonts } from "./fonts";
+import { historyTurnPageTarget, historyWorkTarget, readHistoryView } from "./history-view";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
 import { invalidatePermissions, permissionOptions, requireAvailable } from "./permissions";
+import { discardPersonal } from "./personal-browser";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { attachQueue } from "./queue";
@@ -108,10 +117,17 @@ const PAGE_SIZE = 80;
 // 首屏保持轻量；上翻使用 Core 允许的最大条数，仍受预览页 512 KiB 预算约束。
 const OLDER_PAGE_SIZE = 128;
 const MAX_MESSAGE_BYTES = 65536;
-const CLOSE_WAIT_MS = 5000;
 const ATTACH_BUSY_BACKOFF_MS = [200, 400, 800, 1600];
 /** 前端内存保留的已加载非活跃会话转写上限，切回时按需重新 attach 恢复。 */
 const MAX_CACHED_TRANSCRIPTS = 6;
+/** 切入新会话前并行预取的工作段页上限（贴底首屏优先末尾页，避免超长轮次阻塞）。 */
+const MAX_PRELOAD_WORK_PAGES = 4;
+/** 切入新会话前预渲染末尾 Mermaid 图的数量与等待上限（超时不阻塞切换，后台继续写缓存）。 */
+const MAX_PRELOAD_MERMAID = 3;
+const MERMAID_PRELOAD_TIMEOUT_MS = 180;
+const SHORT_TAIL_MAX_ENTRIES = 8;
+const SHORT_TAIL_MAX_CHARS = 1600;
+const MERMAID_FENCE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*mermaid[ \t]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm;
 const sessionTouchOrder = new Map<string, number>();
 let sessionTouchSeq = 0;
 
@@ -123,6 +139,7 @@ function touchCachedSession(sessionId: string): void {
 
 /** 释放指定会话在前端各 store 中的全部附属状态（用于主动关闭或删除会话）。 */
 function dropAuxiliarySessionStores(sessionId: string): void {
+  discardPersonal(sessionId);
   sessionTouchOrder.delete(sessionId);
   dropSessionPlanDrafts(sessionId);
   useBtw.getState().dropSession(sessionId);
@@ -132,7 +149,7 @@ function dropAuxiliarySessionStores(sessionId: string): void {
 }
 
 /** 淘汰超出上限的最久未访问非活跃会话转写与读取控制器（保留草稿与面板布局，切回可无损重载）。 */
-function evictStaleTranscripts(keepSessionId: string): void {
+function evictStaleTranscripts(keepSessionId: string, previousSessionId?: string | null): void {
   const transcript = useTranscript.getState();
   const active = useTabs.getState().active;
   const focused = new Set<string>();
@@ -141,7 +158,13 @@ function evictStaleTranscripts(keepSessionId: string): void {
   }
   const candidates: string[] = [];
   for (const id of Object.keys(transcript.bySession)) {
-    if (id === "draft-session" || id === keepSessionId || id === active || focused.has(id)) {
+    if (
+      id === "draft-session" ||
+      id === keepSessionId ||
+      id === previousSessionId ||
+      id === active ||
+      focused.has(id)
+    ) {
       continue;
     }
     const view = transcript.bySession[id];
@@ -203,6 +226,7 @@ export function detachInactiveSession(sessionId: string): void {
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
   reviewObservers.delete(sessionId);
   if (sessionId !== "draft-session") {
+    discardPersonal("draft-session");
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop("draft-session");
     useTabs.getState().close("draft-session");
@@ -223,7 +247,7 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
   }
   touchCachedSession(sessionId);
   if (activate && sessionId !== "draft-session") {
-    evictStaleTranscripts(sessionId);
+    evictStaleTranscripts(sessionId, previousActive);
   }
   const pendingClose = closing.get(sessionId);
   if (pendingClose) {
@@ -415,6 +439,9 @@ function applySnapshotToStores(
           "p0-",
           page.chat ?? undefined,
         );
+        view.userImageCount = page.user_image_count ?? 0;
+        view.userImages = undefined;
+        indexUserImages(view, view.blocks);
         view.diffs = historyDiffs(view.blocks, page.chat?.earlier_changes);
         view.olderFailed = false;
         view.historyWindow = historyWindow(page);
@@ -548,6 +575,154 @@ async function backfillOlderPlans(
   });
 }
 
+function isSessionForeground(sessionId: string): boolean {
+  const active = useTabs.getState().active;
+  if (active === sessionId) return true;
+  if (!active) return false;
+  return useUi.getState().focusedAgents[active]?.at(-1) === sessionId;
+}
+
+/** 提取静态文本中的闭合 Mermaid 围栏源码（与 Streamdown 传给 MermaidBlock 的 code 精确一致）。 */
+function extractMermaidBlocks(text: string): string[] {
+  if (!text.includes("mermaid")) return [];
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const blocks: string[] = [];
+  MERMAID_FENCE_RE.lastIndex = 0;
+  for (
+    let match = MERMAID_FENCE_RE.exec(normalized);
+    match;
+    match = MERMAID_FENCE_RE.exec(normalized)
+  ) {
+    const code = match[2];
+    if (code.trim()) blocks.push(code);
+  }
+  return blocks;
+}
+
+/**
+ * 在提交新会话快照前并行预热首屏必显的历史详情与末尾 Mermaid 图：
+ * 1. 默认 `previous` 模式下最新一轮含中间正文的工作段（或 `never` 模式末两轮工作段）；
+ * 2. 短尾会话在视口顶部立即可见的 `HistoryWindow` 末页；
+ * 3. 末两轮助手正文里的 Mermaid 流程图（限时等待，超时不阻塞切屏）。
+ * 单项预热失败绝不中断会话打开，组件挂载后仍保留原有按需读取与重试路径。
+ */
+async function preloadInitialSessionViews(
+  sessionId: string,
+  snapshot: SessionSnapshot,
+  signal: AbortSignal,
+): Promise<void> {
+  const page = snapshot.history;
+  if (!page || signal.aborted || !isSessionForeground(sessionId)) return;
+
+  const entries = page.entries;
+  const turnStarts: number[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    if (startsHistoryTurn(entries[i])) turnStarts.push(i);
+  }
+  const lastTurnStart = turnStarts.at(-1) ?? 0;
+  const tailTwoStart = turnStarts.length >= 2 ? turnStarts[turnStarts.length - 2] : 0;
+
+  const viewTasks: Promise<unknown>[] = [];
+  const folded = page.chat?.folded_work;
+  const workCollapse = usePrefs.getState().workCollapse ?? "previous";
+  let hasExpandedLatestWork = false;
+  if (folded && workCollapse !== "all") {
+    const scanFrom = workCollapse === "never" ? tailTwoStart : lastTurnStart;
+    for (let i = scanFrom; i < entries.length; i += 1) {
+      const work = folded[entries[i].id];
+      if (!work) continue;
+      if (workCollapse === "previous" && !work.has_text) continue;
+      hasExpandedLatestWork = true;
+      const offsets = [0, ...(work.page_starts ?? [])];
+      const begin = Math.max(0, offsets.length - MAX_PRELOAD_WORK_PAGES);
+      for (let idx = begin; idx < offsets.length; idx += 1) {
+        viewTasks.push(
+          readHistoryView(
+            sessionId,
+            historyWorkTarget(work, offsets[idx], offsets[idx + 1]),
+            signal,
+          ),
+        );
+      }
+    }
+  }
+
+  const earlierTurns = page.chat?.earlier_turns ?? 0;
+  if (
+    earlierTurns > 0 &&
+    !page.partial_user &&
+    !hasExpandedLatestWork &&
+    entries.length <= SHORT_TAIL_MAX_ENTRIES
+  ) {
+    let chars = 0;
+    for (const entry of entries) {
+      chars += messageText(entry.message).length;
+      if (chars >= SHORT_TAIL_MAX_CHARS) break;
+    }
+    const beforeId = historyCursor(page);
+    if (chars < SHORT_TAIL_MAX_CHARS && beforeId) {
+      const lastPage = Math.ceil(earlierTurns / TURNS_PER_PAGE) - 1;
+      viewTasks.push(
+        readHistoryView(sessionId, historyTurnPageTarget(beforeId, earlierTurns, lastPage), signal),
+      );
+    }
+  }
+
+  let mermaidTask: Promise<void> | undefined;
+  if (typeof document !== "undefined") {
+    const rawCodes: string[] = [];
+    for (let i = tailTwoStart; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry.message.role !== "Assistant") continue;
+      const text = messageText(entry.message);
+      if (text) rawCodes.push(...extractMermaidBlocks(text));
+    }
+    if (rawCodes.length > 0) {
+      const prefs = usePrefs.getState();
+      const dark = isDocumentDark();
+      const uiFont = resolveUiFontStack(
+        prefs.fontFamily,
+        prefs.codeFontFamily,
+        useUploadedFonts.getState().fonts,
+        useI18n.getState().locale,
+      );
+      const pending = [...new Set(rawCodes)]
+        .slice(-MAX_PRELOAD_MERMAID)
+        .filter((code) => !peekMermaid(code, dark, uiFont));
+      if (pending.length > 0) {
+        const allRendered = Promise.allSettled(
+          pending.map((code) => renderMermaid(code, dark, uiFont)),
+        ).then(() => undefined);
+        let timer: number | undefined;
+        const timedOut = new Promise<void>((resolve) => {
+          const onAbort = () => {
+            if (timer !== undefined) window.clearTimeout(timer);
+            resolve();
+          };
+          if (signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          timer = window.setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, MERMAID_PRELOAD_TIMEOUT_MS);
+        });
+        mermaidTask = Promise.race([allRendered, timedOut]).finally(() => {
+          if (timer !== undefined) window.clearTimeout(timer);
+        });
+      }
+    }
+  }
+
+  if (viewTasks.length === 0 && !mermaidTask) return;
+  await Promise.all([
+    viewTasks.length > 0 ? Promise.allSettled(viewTasks) : Promise.resolve(),
+    mermaidTask ?? Promise.resolve(),
+  ]);
+}
+
 async function loadSession(
   sessionId: string,
   requestedReadOnly: boolean,
@@ -571,7 +746,7 @@ async function loadSession(
       {
         session_id: sessionId,
         mode: requestedMode,
-        fallback_observe: !forceReadOnly,
+        fallback_observe: false,
         include_history: true,
         include_side_data: true,
         max_entries: PAGE_SIZE,
@@ -587,6 +762,11 @@ async function loadSession(
 
     const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
     signal.throwIfAborted();
+
+    if (!isResync) {
+      await preloadInitialSessionViews(sessionId, snapshot, signal);
+      signal.throwIfAborted();
+    }
 
     const status = commitAttach(sessionId, attachResult, requestedMode, () => {
       applySnapshotToStores(sessionId, snapshot, [], attachResult);
@@ -754,6 +934,7 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
     draft.loadingOlder = false;
     draft.olderFailed = failed;
     if (!oldest) return;
+    indexUserImages(draft, older);
     // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
     const { blocks, diffs, jobs, partialUserId } = useTranscript.getState().bySession[sessionId];
     const cursor = historyCursor(oldest);
@@ -854,33 +1035,9 @@ export async function reacquire(sessionId: string): Promise<void> {
   await openSession(sessionId, { notify: false });
 }
 
-function waitForIdle(sessionId: string): Promise<void> {
-  const isBusy = () => {
-    const view = useTranscript.getState().bySession[sessionId];
-    const btwBusy = useBtw.getState().threads[sessionId]?.inflight != null;
-    return Boolean(view?.running) || btwBusy;
-  };
-  if (!isBusy()) return Promise.resolve();
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const timer = window.setTimeout(done, CLOSE_WAIT_MS);
-  const check = () => {
-    if (!isBusy()) done();
-  };
-  const unsubT = useTranscript.subscribe(check);
-  const unsubB = useBtw.subscribe(check);
-  function done() {
-    window.clearTimeout(timer);
-    unsubT();
-    unsubB();
-    resolve();
-  }
-  return promise;
-}
-
 /**
  * 主动关闭会话（`/close` 等显式用户命令）。
- * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw → 等收尾 → `session/unload`。
- * 只读观察者仅 `session/detach` 释放本地订阅。
+ * 草稿直接丢弃；已打开的会话只解除本视图订阅，其他端的操作不受影响。
  */
 export function closeSession(sessionId: string, edits?: "save" | "discard"): Promise<void> {
   if (edits === "save") {
@@ -903,30 +1060,13 @@ async function finishClose(sessionId: string): Promise<void> {
   const loading = opening.get(sessionId);
   if (loading) await loading.task.catch(() => undefined);
   if (sessionId === "draft-session") {
+    discardPersonal(sessionId);
     dropSessionFiles(sessionId);
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop(sessionId);
     return;
   }
-  const view = useTranscript.getState().bySession[sessionId];
-  if (view?.readOnly === false) {
-    if (view.running) {
-      await rpc
-        .call("session/cancel", {
-          session_id: sessionId,
-          ...(view.activeOperationId ? { operation_id: view.activeOperationId } : {}),
-        })
-        .catch(() => undefined);
-    }
-    if (useBtw.getState().threads[sessionId]?.inflight != null) {
-      useBtw.getState().cancel(sessionId);
-    }
-    await waitForIdle(sessionId);
-    await rpc.call("session/unload", { session_id: sessionId }).catch(() => undefined);
-    dropSubscription(sessionId);
-  } else {
-    detachSession(sessionId);
-  }
+  detachSession(sessionId);
   dropAuxiliarySessionStores(sessionId);
   useTranscript.getState().drop(sessionId);
 }
@@ -1062,6 +1202,7 @@ export function createQuickSession(
     updated_at_ms: now,
   };
 
+  discardPersonal("draft-session");
   useSessions.getState().setDraftSession({
     cwd,
     engine: "standard",
@@ -1134,17 +1275,30 @@ export async function togglePlanMode(
   sessionId: string,
   active: boolean,
   selectedGrill?: GrillIntensity,
+  planningStrategy?: import("@/protocol/types").PlanStrategy,
 ): Promise<void> {
   const grill = active
     ? (selectedGrill ?? useComposer.getState().drafts[sessionId]?.planGrill ?? "off")
     : "off";
   if (sessionId === "draft-session") {
-    patchDraft({ plan: active, grill }, { plan_active: active, grill });
+    patchDraft(
+      { plan: active, grill, planningStrategy: active ? planningStrategy : undefined },
+      { plan_active: active, grill },
+    );
     return;
   }
   if (active) setEnteringPlan(sessionId, grill);
   try {
-    if (active && grill !== "off") {
+    if (planningStrategy) {
+      applyInfo(
+        await rpc.call<SessionInfo>("session/plan_mode", {
+          session_id: sessionId,
+          active,
+          planning_strategy: planningStrategy,
+        }),
+      );
+      if (grill !== "off") await setSessionGrill(sessionId, grill);
+    } else if (active && grill !== "off") {
       await setSessionGrill(sessionId, grill, true);
     } else {
       applyInfo(
@@ -1632,7 +1786,8 @@ export async function forkSession(
         text: restored.text,
         images: restored.images.map((source, index) => ({
           id: `${restored.id}:image:${index}`,
-          name: `Image ${index + 1}`,
+          number: restored.imageNumbers?.[index],
+          name: `Image ${restored.imageNumbers?.[index] ?? index + 1}`,
           source,
         })),
         files: (restored.attachments ?? []).flatMap((attachment, index) =>
@@ -1686,6 +1841,12 @@ export async function rewind(
   });
   await reopenWith(sessionId);
   if (restoreText !== undefined) {
+    const numbers =
+      full?.kind === "entry"
+        ? messageImageNumbers(full.entry.message)
+        : original?.kind === "user"
+          ? original.imageNumbers
+          : undefined;
     useComposer.getState().restore(sessionId, {
       text: restoreText,
       images:
@@ -1693,7 +1854,8 @@ export async function rewind(
           ? (full?.kind === "entry" ? messageImages(full.entry.message) : original.images).map(
               (source, index) => ({
                 id: `${original.id}:image:${index}`,
-                name: `Image ${index + 1}`,
+                number: numbers?.[index],
+                name: `Image ${numbers?.[index] ?? index + 1}`,
                 source,
               }),
             )

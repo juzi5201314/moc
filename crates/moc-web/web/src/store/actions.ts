@@ -33,6 +33,7 @@ import {
 } from "./lifecycle";
 import { usePanel } from "./panel";
 import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
+import { approvalFields } from "./plan-contract";
 import { usePlanReview } from "./plan-review";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
@@ -43,9 +44,12 @@ import { useUi } from "./ui";
 import { useWorktrees } from "./worktrees";
 
 export type SendOptions = {
+  /** 含本机临时项的发送结果只通知发起者，不走草稿恢复或重试。 */
+  personal?: { target: (id: string) => boolean; sent: () => void };
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
+  planningStrategy?: import("@/protocol/types").PlanStrategy;
   /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
   enterGoal?: boolean;
   /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
@@ -184,6 +188,12 @@ async function materialize(sessionId: string): Promise<string> {
     if (worktreeSpec) useWorktrees.getState().setCreatingDraft(false);
   }
   const tasks: Promise<void>[] = [];
+  if (draft.plan && draft.planningStrategy)
+    await rpc.call("session/plan_mode", {
+      session_id: info.id,
+      active: true,
+      planning_strategy: draft.planningStrategy,
+    });
   if (draft.autonomy !== info.autonomy) {
     tasks.push(setSessionAutonomy(info.id, draft.autonomy));
   }
@@ -248,7 +258,9 @@ export async function sendPrompt(
   }
   if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
-  const submittedDraft = takeSubmittedDraft(sessionId) ?? options.uploads?.draft;
+  const submittedDraft = options.personal
+    ? undefined
+    : (takeSubmittedDraft(sessionId) ?? options.uploads?.draft);
   const entering =
     options.enterPlan && !useTranscript.getState().bySession[sessionId]?.info.plan_active;
   if (entering) setEnteringPlan(sessionId, options.grill ?? "off");
@@ -256,6 +268,7 @@ export async function sendPrompt(
   let target: string;
   try {
     target = await materialize(sessionId);
+    if (options.personal && !options.personal.target(target)) return;
   } catch (error) {
     if (entering) setEnteringPlan(sessionId);
     if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
@@ -268,6 +281,7 @@ export async function sendPrompt(
   }
   // 工作树依赖复原或 setup 失败时，保留新建会话并恢复用户输入草稿，等待用户在横幅中选择忽略/重试/回滚。
   if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    if (options.personal) return;
     const fallbackText = input
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
@@ -328,18 +342,34 @@ export async function sendPrompt(
           },
         );
       } else {
-        await rpc.call<PromptResult>("session/prompt", {
-          session_id: target,
-          input,
-          ...(options.mode ? { mode: options.mode } : {}),
-          ...(options.enterPlan ? { enter_plan: true } : {}),
-          ...(options.enterGoal ? { enter_goal: true } : {}),
-          ...(options.grill ? { grill: options.grill } : {}),
-        });
+        if (options.planningStrategy)
+          await rpc.call("session/plan_mode", {
+            session_id: target,
+            active: true,
+            planning_strategy: options.planningStrategy,
+          });
+        await rpc.call<PromptResult>(
+          "session/prompt",
+          {
+            session_id: target,
+            input,
+            ...(options.mode ? { mode: options.mode } : {}),
+            ...(options.enterPlan ? { enter_plan: true } : {}),
+            ...(options.enterGoal ? { enter_goal: true } : {}),
+            ...(options.grill ? { grill: options.grill } : {}),
+          },
+          Boolean(options.personal),
+        );
       }
       settleSend?.("completed");
+      options.personal?.sent();
     } catch (error) {
       settleSend?.("failed");
+      if (options.personal) {
+        if (localUserId) useTranscript.getState().rollbackLocalUser(target, localUserId);
+        useTranscript.getState().failPrompt(target);
+        return;
+      }
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
       const rejectedBeforeStart = Boolean(
@@ -510,24 +540,21 @@ export async function approvePlan(
   executionModel?: string,
   acceptRisk?: PlanReviewAction,
 ): Promise<void> {
-  const execute = action !== "reject" && action !== "restore";
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
     action,
+    ...approvalFields(sessionId, planId),
     ...(acceptRisk ? { accept_risk: acceptRisk } : {}),
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
-    auto_execute: execute,
+    auto_execute: true,
   });
-  if (execute) usePlanReview.getState().rememberExecution(action);
+  usePlanReview.getState().rememberExecution(action);
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
-    if (!current) return;
-    if (action === "restore") current.status = "submitted";
-    else if (action === "reject") current.status = "rejected";
-    else current.status = "approved";
+    if (current) current.status = "approved";
   });
   const view = useTranscript.getState().bySession[sessionId];
   if (view) {
@@ -544,18 +571,6 @@ export async function approvePlan(
       automatic: true,
       echo: false,
     });
-  }
-}
-
-/** 清除会话中全部待审计划，包括未打开或未分页加载的计划。 */
-export async function dismissPendingPlans(sessionId: string): Promise<void> {
-  const { plans } = await rpc.call<SessionLoadResult>("session/load", {
-    session_id: sessionId,
-    max_entries: 0,
-    read_only: true,
-  });
-  for (const plan of plans ?? []) {
-    if (plan.status === "submitted") await approvePlan(sessionId, plan.plan_id, "reject");
   }
 }
 

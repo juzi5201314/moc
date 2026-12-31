@@ -1367,7 +1367,10 @@ mod tests {
         p.feed(r#"{"path":"crates/moc-core/src/"#);
         let mid_read = p.content("read");
         assert_eq!(mid_read.target, "", "未闭合路径不应闪出半截目录名");
-        assert_eq!(mid_read.body, "", "元数据工具未闭合期间不应回退吐出 raw JSON");
+        assert_eq!(
+            mid_read.body, "",
+            "元数据工具未闭合期间不应回退吐出 raw JSON"
+        );
         p.feed(r#"lib.rs"}"#);
         let done_read = p.content("read");
         assert_eq!(done_read.target, "crates/moc-core/src/lib.rs");
@@ -1481,17 +1484,37 @@ mod tests {
                 "kill parser",
             ),
             ("swarm", r#"{"action":"status"}"#, "status"),
-            ("post_message", r#"{"channel":"design","text":"hello\nmore"}"#, "design"),
+            (
+                "post_message",
+                r#"{"channel":"design","text":"hello\nmore"}"#,
+                "design",
+            ),
             ("read_board", r#"{"channel":"main"}"#, "main"),
             (
                 "image_gen",
                 r#"{"prompt":"cute cat","output_path":"assets/cat.png"}"#,
                 "assets/cat.png",
             ),
-            ("image_gen", r#"{"prompt":"cute cat\nwith hat"}"#, "cute cat"),
-            ("report", r#"{"tool":"edit","summary":"bad anchor"}"#, "edit"),
-            ("create_goal", r#"{"objective":"Finish migration\nDetails"}"#, "Finish migration"),
-            ("update_goal", r#"{"action":"complete","goal_id":"g1"}"#, "complete"),
+            (
+                "image_gen",
+                r#"{"prompt":"cute cat\nwith hat"}"#,
+                "cute cat",
+            ),
+            (
+                "report",
+                r#"{"tool":"edit","summary":"bad anchor"}"#,
+                "edit",
+            ),
+            (
+                "create_goal",
+                r#"{"objective":"Finish migration\nDetails"}"#,
+                "Finish migration",
+            ),
+            (
+                "update_goal",
+                r#"{"action":"complete","goal_id":"g1"}"#,
+                "complete",
+            ),
             ("wait_agent", r#"{"agent_ids":["a1","a2"]}"#, "a1 a2"),
         ];
         for (name, input, expected) in cases {
