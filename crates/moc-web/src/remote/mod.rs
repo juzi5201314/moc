@@ -163,7 +163,6 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    #[cfg(test)]
     pub fn new(home: PathBuf, addr: SocketAddr, cwd: PathBuf) -> Self {
         let direct = Direct::prepare(&home, &cwd);
         Self::bound(home, addr, cwd, direct)

@@ -661,9 +661,13 @@ fn run_pty(
                 "cannot obtain the Windows PTY child-process handle",
             ));
         };
-        if let Err(error) = group.assign_running_process(handle) {
+        if let Err(error) = group
+            .assign_running_process(handle)
+            .map_err(std::io::Error::other)
+            .and_then(|_| crate::sandbox::windows::initialize_terminal(&mut writer))
+        {
             let _ = child.kill();
-            return Err(std::io::Error::other(error.to_string()));
+            return Err(error);
         }
     }
     #[cfg(unix)]
@@ -709,6 +713,10 @@ fn run_pty(
     } else {
         args.stdin.unwrap_or_default().into_bytes()
     };
+    // ConPTY 关闭输入端会向仍在运行的进程发送关闭事件。保留写端直到子进程退出。
+    #[cfg(windows)]
+    let writer_thread = std::thread::spawn(move || writer.write_all(&input).map(|_| writer));
+    #[cfg(unix)]
     let writer_thread = std::thread::spawn(move || writer.write_all(&input));
     let began = std::time::Instant::now();
     let _ = started.send((pid, group.clone()));

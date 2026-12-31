@@ -166,7 +166,7 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
         let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
         (cmd, Some(launch))
     };
-    execute(cmd, launch, &policy, pty, worker)?;
+    execute(cmd, launch, &policy, kind)?;
     let cwd = if worker { &scratch.tmp } else { &work };
     anyhow::ensure!(
         cwd.join("probe-ok").is_file(),
@@ -179,9 +179,10 @@ fn execute(
     mut cmd: Command,
     mut launch: Option<Launch>,
     policy: &SandboxPolicy,
-    pty: bool,
-    worker: bool,
+    kind: Check,
 ) -> anyhow::Result<()> {
+    let pty = kind == Check::Pty;
+    let worker = kind == Check::Worker;
     let pair = pty
         .then(|| native_pty_system().openpty(PtySize::default()))
         .transpose()?;
@@ -237,6 +238,14 @@ fn execute(
         if launch.is_some() {
             group.track_descendants()?;
         }
+        #[cfg(windows)]
+        let _input = if let Some(pair) = &pair {
+            let mut input = pair.master.take_writer()?;
+            platform::initialize_terminal(&mut input)?;
+            Some(input)
+        } else {
+            None
+        };
         if let Some(setup) = &mut launch {
             setup.confirm(policy, &Default::default(), pid)?;
         }
@@ -251,10 +260,13 @@ fn execute(
                 &policy.workspace
             };
             while !cwd.join("probe-ready").is_file() {
-                anyhow::ensure!(
-                    child.try_wait()?.is_none() && Instant::now() < end,
-                    "file test did not start"
-                );
+                if let Some(status) = child.try_wait()? {
+                    anyhow::bail!(
+                        "file test exited before ready (0x{:08X})",
+                        status.exit_code()
+                    );
+                }
+                anyhow::ensure!(Instant::now() < end, "file test did not start");
                 std::thread::sleep(Duration::from_millis(10));
             }
             platform::boundary::fixture(parent, "new")?;
@@ -262,6 +274,13 @@ fn execute(
         }
         loop {
             if let Some(status) = child.try_wait()? {
+                #[cfg(windows)]
+                if kind == Check::Nested
+                    && let Some(reason) =
+                        platform::boundary::nested_failure(status.exit_code() as i32)
+                {
+                    anyhow::bail!(reason);
+                }
                 anyhow::ensure!(
                     status.success(),
                     "isolation test failed ({})",
@@ -364,6 +383,16 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     if nested {
         // 只启动一次固定的普通工作区探针，不调用全局探测，也不继承嵌套标记。
         super::register_launcher()?;
+        #[cfg(windows)]
+        {
+            if let Err(code) = platform::boundary::verify_nested() {
+                return Ok(code);
+            }
+            if check(Mode::Workspace, ShellNetwork::Open, Check::Pipe).is_err() {
+                return Ok(platform::boundary::NESTED_LAUNCH);
+            }
+        }
+        #[cfg(target_os = "macos")]
         check(Mode::Workspace, ShellNetwork::Open, Check::Pipe)?;
     }
     File::create_new("probe-ok")?;
@@ -402,6 +431,19 @@ mod tests {
                 );
                 println!("MOC_NATIVE_UNSUPPORTED");
                 return;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(result) = &support.nested_workspace {
+            println!("嵌套自检：{result:?}");
+            if let Err(reason) = result {
+                assert!(
+                    support
+                        .diagnostics()
+                        .iter()
+                        .any(|line| line.contains(reason))
+                );
+                assert!(!reason.contains("isolation test failed (1)"), "{reason}");
             }
         }
         for mode in [Mode::Workspace, Mode::WorkspaceOnly] {

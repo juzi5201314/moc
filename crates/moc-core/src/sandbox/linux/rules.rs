@@ -90,7 +90,8 @@ impl Root {
             let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
             // 成功的 fstatfs 会完整初始化结构体。
             if unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) } != 0
-                || unsafe { info.assume_init().f_type } != libc::OVERLAYFS_SUPER_MAGIC
+                || i128::from(unsafe { info.assume_init().f_type })
+                    != i128::from(libc::OVERLAYFS_SUPER_MAGIC)
             {
                 return Err(io::Error::other("expected HOME overlay"));
             }
@@ -166,7 +167,8 @@ impl Policy {
             // 只授权 bwrap --dev 创建的私有 devpts，不能放开宿主终端。
             anyhow::ensure!(
                 unsafe { libc::fstatfs(pts.as_raw_fd(), info.as_mut_ptr()) } == 0
-                    && unsafe { info.assume_init().f_type } == libc::DEVPTS_SUPER_MAGIC
+                    && i128::from(unsafe { info.assume_init().f_type })
+                        == i128::from(libc::DEVPTS_SUPER_MAGIC)
                     && Identity::of(&pts)? != host,
                 "expected private devpts"
             );

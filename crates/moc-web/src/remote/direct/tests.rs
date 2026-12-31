@@ -12,6 +12,37 @@ fn phone(direct: &Direct, port: u16) -> Route {
         .unwrap()
 }
 
+#[tokio::test]
+async fn standalone_web_keeps_the_direct_lease_acquired_before_bind() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let start = async || {
+        let mut options = crate::WebOptions {
+            port: 0,
+            fallback: false,
+            token: crate::generate_token(),
+            cwd: home.to_owned(),
+            open_browser: false,
+            log_path: None,
+        };
+        crate::bind_standalone(home.to_owned(), &mut options)
+            .await
+            .unwrap()
+    };
+    let (listener, first) = start().await;
+    {
+        let mut direct = first.direct.lock().await;
+        assert_eq!(direct.status().error, None);
+        assert_eq!(direct.port, listener.local_addr().unwrap().port());
+        direct.enable(true).unwrap();
+    }
+    let (_listener, second) = start().await;
+    assert_eq!(
+        second.direct.lock().await.status().error,
+        Some(Error::Locked)
+    );
+}
+
 #[test]
 fn directory_lease_and_port_changes_preserve_only_the_right_workbench() {
     let dir = tempfile::tempdir().unwrap();

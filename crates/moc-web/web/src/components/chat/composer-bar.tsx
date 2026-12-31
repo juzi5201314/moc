@@ -15,6 +15,8 @@ import {
   ListPlusIcon,
   Loader2Icon,
   LockIcon,
+  MicIcon,
+  MicOffIcon,
   PauseIcon,
   PenToolIcon,
   PlayIcon,
@@ -44,6 +46,7 @@ import {
 } from "@/components/ai-elements/attachments";
 import { ImageCommentChip } from "@/components/chat/image-comments";
 import { ImagePreview } from "@/components/chat/image-preview-dialog";
+import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel, useFrozenValue } from "@/components/common/motion";
 import type { SketchResult } from "@/components/sketch/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -198,6 +201,7 @@ import { MediaPreview } from "./media-preview";
 import { ModelPicker, PickerPanel } from "./model-select-popover";
 
 import { PastePreviews } from "./paste-previews";
+import { useDictation } from "./use-dictation";
 
 const EMPTY_PASTES: TextPaste[] = [];
 const EMPTY_PENDING: PendingItem[] = [];
@@ -567,6 +571,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     askExpanded && activeAsk && askQuestion
       ? askDraftKey(activeAsk.request_id, askQuestion.id)
       : sessionId;
+  const dictation = useDictation(readOnly ? null : draftKey, editorRef);
   const allDrafts = useComposer((state) => state.drafts);
   const draft = allDrafts[draftKey];
   const pending = useComposer((state) => state.pending[sessionId] ?? EMPTY_PENDING);
@@ -1774,6 +1779,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
     if (!canSend) return;
+    dictation.cancel();
     if (!askExpanded && local.items.length) {
       void sendPersonal(sessionId, draft, base, acceptsImages);
       return;
@@ -2005,6 +2011,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       useAsk.getState().setIndex(activeAsk.request_id, missing);
       return;
     }
+    dictation.cancel();
     const result = buildAskResult(activeAsk, currentState.selected, drafts);
     if (await resolveAsk(sessionId, activeAsk.request_id, result)) {
       retainDraftImages(sessionId, retained);
@@ -2424,6 +2431,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const askIsLast = activeAsk ? askIndex >= activeAsk.questions.length - 1 : true;
   const askShowSubmit = askAllAnswered || askIsLast;
   const askCanSubmit = askAllAnswered && !askUploading && !reading && !askState.submitting;
+  const dictationButton = dictation.supported && (
+    <IconButton
+      label={t(dictation.active ? "cb.stop_dictation" : "cb.dictate")}
+      size="md"
+      side="top"
+      active={dictation.active}
+      disabled={dictation.stopping}
+      className={cn(dictation.active && "bg-brand/10 text-brand hover:text-brand")}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={dictation.toggle}
+    >
+      {dictation.active ? <MicOffIcon /> : <MicIcon />}
+    </IconButton>
+  );
 
   return (
     <ComposerDock inline={inline}>
@@ -2792,6 +2813,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   <div className={COMPOSER_ACTIONS}>
                     {askExpanded && activeAsk ? (
                       <>
+                        {dictationButton}
                         {activeAsk.questions.length > 1 && (
                           <div className="mr-1 flex items-center gap-0.5">
                             <Tooltip>
@@ -2887,6 +2909,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     ) : (
                       <>
                         <ModelControls sessionId={sessionId} />
+                        {dictationButton}
                         {running && !canSend ? null : running && !bashMode && !compacting ? (
                           // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">

@@ -256,6 +256,10 @@ async fn submit(
                 source = "model";
                 Reply::Interaction(PermissionAnswer::Selected("allow_once".into()))
             }
+            Some(Verdict::AllowSession) => {
+                source = "model";
+                Reply::Interaction(PermissionAnswer::Selected("allow_session".into()))
+            }
             Some(Verdict::Deny | Verdict::Limit) => {
                 source = "model";
                 Reply::ModelDenied
@@ -314,6 +318,13 @@ async fn submit(
         selected,
     )
     .await;
+    // 插件回调期间目标或权限可能变化，失效的模型裁决不能留下会话授权。
+    if source == "model"
+        && selected == Some("allow_session")
+        && review.as_ref().is_none_or(|r| !r.valid(ctx))
+    {
+        return Ok(Reply::Interaction(PermissionAnswer::Interrupted));
+    }
     Ok(reply)
 }
 

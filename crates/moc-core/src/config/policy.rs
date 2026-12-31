@@ -175,6 +175,20 @@ pub(crate) struct PolicySnapshot {
 }
 
 impl PolicySnapshot {
+    /// 启动诊断只能执行全局或命令行选择的 Shell，不能因打开项目就运行项目提供的程序。
+    #[cfg(windows)]
+    pub(crate) fn trusted_shell(&self) -> Option<&str> {
+        fn shell(layer: &Fields) -> Option<&str> {
+            layer.bash.as_ref()?.get("shell")?.as_str()
+        }
+        let layers = &self.layers;
+        if let Some(configured) = layers.overlays.iter().rev().find_map(shell) {
+            return Some(configured);
+        }
+        let global = layers.global.as_ref().and_then(shell).unwrap_or("auto");
+        let selected = layers.project.as_ref().and_then(shell).unwrap_or(global);
+        (selected == global).then_some(global)
+    }
     /// 缓存只固定配置和显式绑定；自动目录及可失效批准在每次签发启动凭据时重新解析。
     pub(crate) fn same_settings(&self, other: &Self) -> bool {
         #[cfg(windows)]

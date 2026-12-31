@@ -26,6 +26,33 @@ use std::io::Write;
 const KEYBOARD_FLAGS: KeyboardEnhancementFlags =
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
 
+fn enter_screen(out: &mut impl Write, enhanced: bool) -> std::io::Result<()> {
+    crossterm::queue!(
+        out,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
+    // 原生 Windows 不能执行键盘增强命令，连未配对的 Pop 也会中断恢复。
+    if enhanced {
+        crossterm::queue!(out, PushKeyboardEnhancementFlags(KEYBOARD_FLAGS))?;
+    }
+    out.flush()
+}
+
+fn leave_screen(out: &mut impl Write, enhanced: bool) {
+    if enhanced {
+        let _ = crossterm::queue!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = crossterm::execute!(
+        out,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+}
 /// 已进入交互模式的终端句柄；drop 时自动恢复。
 pub struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<std::io::Stdout>>,
@@ -50,29 +77,15 @@ impl TerminalGuard {
         let enhanced = matches!(supports_keyboard_enhancement(), Ok(true));
         tracing::info!(enhanced, "键盘协议协商完成");
         let mut stdout = std::io::stdout();
-        if let Err(error) = crossterm::execute!(
-            stdout,
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste,
-            EnableFocusChange,
-            PushKeyboardEnhancementFlags(KEYBOARD_FLAGS)
-        ) {
+        if let Err(error) = enter_screen(&mut stdout, enhanced) {
+            leave_screen(&mut stdout, false);
             let _ = disable_raw_mode();
             return Err(error).context(t!("tui.err.alt_screen"));
         }
         let terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
             Ok(terminal) => terminal,
             Err(error) => {
-                let mut stdout = std::io::stdout();
-                let _ = crossterm::execute!(
-                    stdout,
-                    PopKeyboardEnhancementFlags,
-                    DisableFocusChange,
-                    DisableBracketedPaste,
-                    DisableMouseCapture,
-                    LeaveAlternateScreen
-                );
+                leave_screen(&mut std::io::stdout(), enhanced);
                 let _ = disable_raw_mode();
                 return Err(error).context(t!("tui.err.term_buf"));
             }
@@ -201,14 +214,7 @@ impl TerminalGuard {
             let _ = self.terminal.backend_mut().write_all(b"\x1b[?9001l");
         }
         let _ = self.terminal.backend_mut().flush();
-        let _ = crossterm::execute!(
-            self.terminal.backend_mut(),
-            PopKeyboardEnhancementFlags,
-            DisableFocusChange,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        );
+        leave_screen(self.terminal.backend_mut(), self.keyboard_enhanced);
         let _ = disable_raw_mode();
     }
 }
@@ -216,5 +222,23 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         self.restore();
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_protocol_is_paired_only_when_negotiated() {
+        for enhanced in [false, true] {
+            let mut out = Vec::new();
+            enter_screen(&mut out, enhanced).unwrap();
+            leave_screen(&mut out, enhanced);
+            let output = String::from_utf8(out).unwrap();
+            assert_eq!(output.contains("\x1b[>1u"), enhanced);
+            assert_eq!(output.contains("\x1b[<1u"), enhanced);
+            assert!(output.starts_with("\x1b[?1049h") && output.ends_with("\x1b[?1049l"));
+        }
     }
 }

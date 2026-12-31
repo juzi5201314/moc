@@ -91,7 +91,8 @@ pub use btw::{
 pub use chart::{ChartAnalyze, ChartAnalyzeParams, ChartAnalyzeResult};
 pub use config::{
     AgentProfile, ConfigGet, ConfigGetParams, ConfigGetResult, FusionPair, ModelInfo, ModelInput,
-    ModelPricing, PricingOrigin,
+    ModelPricing, PricingOrigin, ShellCheck, ShellCheckParams, ShellCheckResult, ShellCheckStatus,
+    ShellReport,
 };
 pub use diff::{
     DiffHunk, DiffLine, DiffLineKind, LineChange, ToolDiff, ToolFileDiff, build_hunks,

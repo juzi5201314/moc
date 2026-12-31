@@ -944,6 +944,34 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 ),
             )
         }
+        Modal::ShellWarning => {
+            let mut lines = wrapped_lines(
+                &t!("tui.shell_check.message"),
+                width,
+                Style::new().fg(theme.text_primary),
+            );
+            if let Some(report) = &app.shell_report {
+                lines.push(Line::default());
+                lines.extend(wrapped_lines(
+                    &crate::doctor::shell_label(report),
+                    width,
+                    dim,
+                ));
+                lines.extend(wrapped_lines(&report.path, width, dim));
+            }
+            (
+                lines,
+                overlay::footer(
+                    &[
+                        ("v", t!("tui.shell_check.version")),
+                        ("s", t!("tui.shell_check.switch")),
+                        ("esc", t!("tui.shell_check.later")),
+                    ],
+                    width,
+                    theme,
+                ),
+            )
+        }
         Modal::Help { scroll } => {
             let rows = help_lines(app, width).0;
             scroll_max = scroll_window_max(rows.len(), max_lines);

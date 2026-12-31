@@ -97,6 +97,7 @@ fn register_all(
     client::<ChartAnalyze>(generator, client_map);
     // config.rs
     client::<ConfigGet>(generator, client_map);
+    client::<ShellCheck>(generator, client_map);
     // fs.rs
     client::<FsListDir>(generator, client_map);
     client::<FsListDirs>(generator, client_map);

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e51f1c38ee736e0a
+// schema sha256: 7961765c0ac2b0f3
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2126,6 +2126,11 @@ export type SessionWorktreeStatus =
   | "prepare_failed"
   | "cleaned"
   | "detached_main";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckStatus".
+ */
+export type ShellCheckStatus = "ready" | "incompatible_msys" | "failed";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmAction".
@@ -10192,6 +10197,37 @@ export interface ModelUsageSummary1 {
    * 无法判定成败的旧日志请求数。
    */
   unknown_calls?: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckParams".
+ */
+export interface ShellCheckParams {
+  cwd?: string | null;
+  mode?: SessionPermission | null;
+  /**
+   * 只有准备展示提示的交互前端才领取一次提醒。
+   */
+  notify?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckResult".
+ */
+export interface ShellCheckResult {
+  report?: ShellReport | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellReport".
+ */
+export interface ShellReport {
+  detail?: string | null;
+  path: string;
+  runtime_version?: string | null;
+  shell: string;
+  show_prompt: boolean;
+  status: ShellCheckStatus;
 }
 /**
  * 当前目录采用的触发摘要。按单条目录描述估算，未计入全局预算裁剪。
