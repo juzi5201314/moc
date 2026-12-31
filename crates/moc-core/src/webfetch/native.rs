@@ -20,6 +20,7 @@ const FETCH_CONCURRENCY: usize = 4;
 const MAX_URLS: usize = 20;
 
 pub(super) struct NativeFetcher {
+    client: reqwest::Client,
     timeout: Duration,
     max_bytes: usize,
     endpoints: SiteEndpoints,
@@ -27,8 +28,13 @@ pub(super) struct NativeFetcher {
 }
 
 impl NativeFetcher {
-    pub(super) fn new(config: &ResolvedWebFetch, cache_dir: &std::path::Path) -> Self {
+    pub(super) fn new(
+        config: &ResolvedWebFetch,
+        cache_dir: &std::path::Path,
+        client: reqwest::Client,
+    ) -> Self {
         Self {
+            client,
             timeout: Duration::from_secs(config.timeout_secs),
             max_bytes: config.max_bytes,
             endpoints: SiteEndpoints::from_env(),
@@ -43,6 +49,7 @@ impl NativeFetcher {
         cache_dir: &std::path::Path,
     ) -> Self {
         Self {
+            client: super::client(&moc_network::Route::direct()),
             timeout: Duration::from_secs(config.timeout_secs),
             max_bytes: config.max_bytes,
             endpoints,
@@ -63,6 +70,7 @@ impl NativeFetcher {
             let endpoints = self.endpoints.clone();
             tasks.push(async move {
                 let fetcher = HttpFetcher {
+                    client: self.client.clone(),
                     timeout: self.timeout,
                     max_bytes: self.max_bytes,
                     batch: &batch,

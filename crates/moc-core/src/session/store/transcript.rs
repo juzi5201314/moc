@@ -112,6 +112,15 @@ impl SessionFile {
     /// 会让下一次追加粘到残尾，产生无法解析的中间行。压缩会话的每条记录是一个独立帧，
     /// 帧边界就是回滚边界。
     pub async fn append(&self, entry: &Entry, header: Option<&Entry>) -> Result<(), CoreError> {
+        self.append_with_sync(entry, header, false).await
+    }
+
+    pub(in crate::session) async fn append_with_sync(
+        &self,
+        entry: &Entry,
+        header: Option<&Entry>,
+        durable: bool,
+    ) -> Result<(), CoreError> {
         let mut line = entry.to_json_vec().map_err(|error| {
             CoreError::Session(t!("core.err.transcript_serialize", error = error).into_owned())
         })?;
@@ -119,9 +128,11 @@ impl SessionFile {
         let payload = match self.format {
             log::Format::Plain => line,
             log::Format::Zstd if line.len() <= INLINE_COMPRESS_LIMIT => log::compress_frame(&line)?,
-            log::Format::Zstd => moc_shared::task::spawn_blocking(move || log::compress_frame(&line))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))??,
+            log::Format::Zstd => {
+                moc_shared::task::spawn_blocking(move || log::compress_frame(&line))
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))??
+            }
         };
         let mut file = self.file.lock().await;
         if file.is_none() {
@@ -158,6 +169,9 @@ impl SessionFile {
         if let Err(error) = async {
             handle.write_all(&payload).await?;
             handle.flush().await?;
+            if durable {
+                handle.sync_data().await?;
+            }
             Ok::<(), std::io::Error>(())
         }
         .await
@@ -188,9 +202,10 @@ impl SessionFile {
         }
         if self.format == log::Format::Zstd {
             let path = self.path.clone();
-            let truncated = moc_shared::task::spawn_blocking(move || log::truncate_torn_tail(&path))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))??;
+            let truncated =
+                moc_shared::task::spawn_blocking(move || log::truncate_torn_tail(&path))
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))??;
             if truncated {
                 let revision =
                     crate::hashline::SnapshotId::from_metadata(&handle.metadata().await?);
@@ -383,15 +398,15 @@ impl super::SessionStore {
         };
 
         let outcomes = moc_shared::task::spawn_blocking(move || {
-            let process_one =
-                |(id, path, cached): &(
-                    String,
-                    PathBuf,
-                    Option<(crate::hashline::SnapshotId, Option<log::LinePosition>)>,
-                )| {
-                    read_agent_message_sync(id, path, *cached)
-                        .map(|(revision, position, text)| (id.clone(), path.clone(), *cached, revision, position, text))
-                };
+            let process_one = |(id, path, cached): &(
+                String,
+                PathBuf,
+                Option<(crate::hashline::SnapshotId, Option<log::LinePosition>)>,
+            )| {
+                read_agent_message_sync(id, path, *cached).map(|(revision, position, text)| {
+                    (id.clone(), path.clone(), *cached, revision, position, text)
+                })
+            };
 
             if work.len() <= 1 {
                 return work.iter().filter_map(process_one).collect::<Vec<_>>();
@@ -578,7 +593,10 @@ fn scan_agent_message(
                 .into_owned(),
             )
         })?;
-        if meta.kind == "header" || meta.id.is_empty() || meta.parent_id.as_deref() != Some(previous_id.as_str()) {
+        if meta.kind == "header"
+            || meta.id.is_empty()
+            || meta.parent_id.as_deref() != Some(previous_id.as_str())
+        {
             return Err(CoreError::Session(
                 t!(
                     "core.err.transcript_broken_chain",

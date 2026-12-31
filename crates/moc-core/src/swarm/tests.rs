@@ -1,5 +1,6 @@
 //! 本地事务级测试：不启动供应商、不要求本机安装技能，也不等待真实计时器。
 
+mod worktrees;
 use super::journal::{State, Tx};
 use super::roster::Assignment;
 use super::*;
@@ -15,6 +16,69 @@ fn assignment(name: &str, n: Option<usize>, channel: &str) -> Assignment {
     })).unwrap()
 }
 
+#[test]
+fn worktrees_queue_by_task_and_join_without_spending_another_slot() {
+    use super::workspace::{Assignment as Space, Stage};
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    let mut state = State::new("root", "goal".into(), "p/main".into(), 6);
+    let mut draft = assignment("authors", Some(2), "main");
+    draft.workspace = Some(Space::Each {
+        id: "task".into(),
+        base: None,
+    });
+    state.add(COORDINATOR, draft, &cfg).unwrap();
+    let mut reviewer = assignment("reviewer", None, "main");
+    reviewer.kind = SwarmKind::Review;
+    reviewer.workspace = Some(Space::Join {
+        id: "task-1".into(),
+    });
+    state.add(COORDINATOR, reviewer, &cfg).unwrap();
+    state
+        .add("authors-1", assignment("helper", None, "main"), &cfg)
+        .unwrap();
+    assert_eq!(
+        state.member("helper").unwrap().workspace,
+        state.member("reviewer").unwrap().workspace
+    );
+    assert_eq!(state.workspaces.len(), 2);
+    assert!(state.next_workspace(1).is_none());
+    state.view.summary.phase = SwarmPhase::Running;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Active;
+    assert!(state.next_workspace(1).is_none());
+    state.kill_exact(COORDINATOR, "authors-1").unwrap();
+    state.seal_tasks();
+    assert!(state.workspaces["task-1"].ready());
+    state.retire_task("task-1");
+    state.workspaces.get_mut("task-1").unwrap().stage = Stage::Closed;
+    assert_eq!(state.next_workspace(1).unwrap().task, "task-2");
+    assert!(state.next_workspace(0).is_none());
+}
+
+#[test]
+fn read_only_recruiters_cannot_delegate_writes_through_the_coordinator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&crate::CoreConfig {
+        home: tmp.path().into(), cwd: tmp.path().into(), ..Default::default()
+    }, Some(toml::from_str("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.main]").unwrap())).unwrap();
+    for kind in [SwarmKind::Explore, SwarmKind::Review] {
+        let mut state = State::new("root", "goal".into(), "p/main".into(), 4);
+        let mut scout = assignment("scout", None, "main");
+        scout.kind = kind;
+        state.add(COORDINATOR, scout, &cfg).unwrap();
+        let mut helper = assignment("helper", None, "main");
+        assert!(
+            state
+                .add("scout", assignment("writer", None, "main"), &cfg)
+                .is_err()
+        );
+        helper.kind = SwarmKind::Review;
+        state.add("scout", helper, &cfg).unwrap();
+    }
+}
 #[tokio::test]
 async fn frozen_recipients_sparse_reads_and_atomic_batch_survive_replay() {
     let tmp = tempfile::tempdir().unwrap();
@@ -335,7 +399,10 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     assert!(cut.ends_with('…'));
     assert!(!cut.contains("alphaBeta"));
 
-    let recent = format_recent("renderer", "@verifier-front @coordinator [done] 渲染器已交付");
+    let recent = format_recent(
+        "renderer",
+        "@verifier-front @coordinator [done] 渲染器已交付",
+    );
     assert_eq!(recent, "@renderer · [done] 渲染器已交付");
 
     let tmp = tempfile::tempdir().unwrap();
@@ -358,7 +425,9 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     .unwrap();
     let cfg = core.inner.project_config(tmp.path()).unwrap();
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
-    state.add(COORDINATOR, assignment("ui-hud", None, "main"), &cfg).unwrap();
+    state
+        .add(COORDINATOR, assignment("ui-hud", None, "main"), &cfg)
+        .unwrap();
     state
         .add(COORDINATOR, assignment("ui-hud-fix", None, "main"), &cfg)
         .unwrap();
@@ -379,7 +448,10 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     state.refresh_pulse();
     let hud = state.member("ui-hud").unwrap();
     assert_eq!(hud.status, SwarmStatus::Stopped);
-    assert!(hud.suspended, "未完工的停机/失败成员在 Complete 下不得静默洗白");
+    assert!(
+        hud.suspended,
+        "未完工的停机/失败成员在 Complete 下不得静默洗白"
+    );
     assert_eq!(hud.reason.as_deref(), Some("HTTP 400 turn limit"));
     assert_eq!(state.view.summary.pulse.interrupted, 1);
     state.recompute_warnings();
@@ -500,14 +572,27 @@ async fn wait_refuses_switching_to_mentions_only_before_reading_visible_update()
     let start = tx.state.view.summary.head;
     assert_eq!(tx.wait("merge121", Some(start), false).unwrap(), None);
     let seq = tx
-        .post("pr122", None, "@coordinator [review] PR #122 ready".into(), None, false)
+        .post(
+            "pr122",
+            None,
+            "@coordinator [review] PR #122 ready".into(),
+            None,
+            false,
+        )
         .unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = Tx::open(inner, &root).await.unwrap();
     // 未读该帖前直接切回 mentions_only=true，必须先返回该未读 seq 而不是静默跳过。
     assert_eq!(tx.wait("merge121", Some(start), true).unwrap(), Some(seq));
-    let page = tx.messages(&SwarmMessagesParams { seq: Some(seq), ..Default::default() }, Some("merge121"), 4096);
+    let page = tx.messages(
+        &SwarmMessagesParams {
+            seq: Some(seq),
+            ..Default::default()
+        },
+        Some("merge121"),
+        4096,
+    );
     tx.mark_read("merge121", &page.messages).unwrap();
     assert_eq!(tx.wait("merge121", Some(seq), true).unwrap(), None);
     assert!(tx.state.member("merge121").unwrap().mentions_only);
@@ -639,11 +724,21 @@ async fn group_mentions_and_switch_idle_lock_contention() {
         a.group = group.into();
         a
     };
-    tx.state.add(COORDINATOR, with_group("parser", "前端组"), &cfg).unwrap();
-    tx.state.add(COORDINATOR, with_group("ui-1", "前端组"), &cfg).unwrap();
-    tx.state.add(COORDINATOR, with_group("ui-2", "Parser"), &cfg).unwrap();
-    tx.state.add(COORDINATOR, with_group("reserved", "coordinator"), &cfg).unwrap();
-    tx.state.add(COORDINATOR, with_group("guard", "monitor"), &cfg).unwrap();
+    tx.state
+        .add(COORDINATOR, with_group("parser", "前端组"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, with_group("ui-1", "前端组"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, with_group("ui-2", "Parser"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, with_group("reserved", "coordinator"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, with_group("guard", "monitor"), &cfg)
+        .unwrap();
     let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
     tx.state.member_mut(&monitor_name).unwrap().group = "前端组".into();
     tx.state.view.summary.phase = SwarmPhase::Pending;
@@ -656,8 +751,14 @@ async fn group_mentions_and_switch_idle_lock_contention() {
     tx.state.mail.clear();
 
     // brief 模式只按成员名点名，即使 parser 同名于 ui-2 的 group 也不误伤。
-    tx.post(COORDINATOR, None, "@parser [前端组] brief".into(), None, true)
-        .unwrap();
+    tx.post(
+        COORDINATOR,
+        None,
+        "@parser [前端组] brief".into(),
+        None,
+        true,
+    )
+    .unwrap();
     assert_eq!(tx.posts.last().unwrap().message.recipients, vec!["parser"]);
 
     // 大小写不敏感、Unicode 分组名、排除发送者自己与辅助成员 monitor，且不重复计未读。
@@ -674,22 +775,25 @@ async fn group_mentions_and_switch_idle_lock_contention() {
     // 保留词 @coordinator、@monitor 不会误匹配同名 group 的普通成员。
     tx.post("parser", None, "@coordinator ping".into(), None, false)
         .unwrap();
-    assert_eq!(tx.posts.last().unwrap().message.recipients, vec![COORDINATOR]);
+    assert_eq!(
+        tx.posts.last().unwrap().message.recipients,
+        vec![COORDINATOR]
+    );
     tx.post("parser", None, "@monitor ping".into(), None, false)
         .unwrap();
-    assert_eq!(tx.posts.last().unwrap().message.recipients, vec![monitor_name.clone()]);
-    assert!(tx.post("parser", None, "@#main".into(), None, false).is_err());
+    assert_eq!(
+        tx.posts.last().unwrap().message.recipients,
+        vec![monitor_name.clone()]
+    );
+    assert!(
+        tx.post("parser", None, "@#main".into(), None, false)
+            .is_err()
+    );
 
     // 锁竞争时 switch_idle 安全返回 Ok(())，保留并持久化 next_model；释放锁后完成切换。
     assert!(tx.state.mail.contains_key("ui-1"));
     tx.state.mail.clear();
-    let child_id = tx
-        .state
-        .member("ui-1")
-        .unwrap()
-        .session_id
-        .clone()
-        .unwrap();
+    let child_id = tx.state.member("ui-1").unwrap().session_id.clone().unwrap();
     let child = inner.sessions.get(&child_id).await.unwrap();
     let guard = child.try_prompt_lock().unwrap();
     tx.arm(ClientCapabilitySnapshot {
@@ -724,7 +828,9 @@ async fn group_mentions_and_switch_idle_lock_contention() {
 #[test]
 fn member_post_projection_and_task_summaries_stay_clean() {
     assert_eq!(
-        super::board::format_member_post("@coordinator [done] Fixed all 5 UI issues in swarm-panel.tsx."),
+        super::board::format_member_post(
+            "@coordinator [done] Fixed all 5 UI issues in swarm-panel.tsx."
+        ),
         "Fixed all 5 UI issues in swarm-panel.tsx."
     );
     assert_eq!(
@@ -750,8 +856,10 @@ fn member_post_projection_and_task_summaries_stay_clean() {
         Some("Run check-all and web build")
     );
     assert_eq!(
-        super::api::format_swarm_activity("read crates/moc-web/web/src/components/swarm/roster.tsx")
-            .as_deref(),
+        super::api::format_swarm_activity(
+            "read crates/moc-web/web/src/components/swarm/roster.tsx"
+        )
+        .as_deref(),
         Some("Read roster.tsx")
     );
     assert_eq!(
@@ -1037,8 +1145,11 @@ async fn wake_summaries_track_latest_waking_post_without_flashing_stale_post() {
     let reopened = Tx::open(inner, &root).await.unwrap();
     let mut last_by_author = std::collections::HashMap::new();
     last_by_author.insert("verifier", (done_seq, "已完成阶段 6 复验".to_owned()));
-    let wakes =
-        super::board::wake_summaries(&reopened.store.posts, &reopened.state.view.members, &last_by_author);
+    let wakes = super::board::wake_summaries(
+        &reopened.store.posts,
+        &reopened.state.view.members,
+        &last_by_author,
+    );
     assert_eq!(
         wakes.get("verifier").map(String::as_str),
         Some(format!("#{wake_seq} from @coordinator: 请复验阶段 7 recipes-runtime").as_str())
@@ -1061,7 +1172,10 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
     .err()
     .expect("误传单数 channel 应显式拒绝")
     .to_string();
-    assert!(err.contains("channels"), "错误信息应引导改用 channels: {err}");
+    assert!(
+        err.contains("channels"),
+        "错误信息应引导改用 channels: {err}"
+    );
 
     let parsed = super::tools::parse_assignment(&json!({
         "action": "add",
@@ -1095,10 +1209,13 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
     .unwrap();
     let cfg = core.inner.project_config(tmp.path()).unwrap();
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 2);
-    state.view.channels.push(moc_protocol::methods::SwarmChannel {
-        name: "core".into(),
-        archived: false,
-    });
+    state
+        .view
+        .channels
+        .push(moc_protocol::methods::SwarmChannel {
+            name: "core".into(),
+            archived: false,
+        });
 
     // 超长简报报错需返回实际字节数，边界 16384 字节（允许首尾空白）可通过。
     let too_long = "a".repeat(super::roster::MAX_BRIEF_BYTES + 1);
@@ -1109,7 +1226,10 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
         "task": too_long
     }))
     .unwrap();
-    let len_err = state.add(COORDINATOR, oversized, &cfg).unwrap_err().to_string();
+    let len_err = state
+        .add(COORDINATOR, oversized, &cfg)
+        .unwrap_err()
+        .to_string();
     assert!(
         len_err.contains("16385 bytes") && len_err.contains("16384"),
         "超长简报报错应指明上限与实际字节数: {len_err}"
@@ -1158,7 +1278,10 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
     }))
     .unwrap();
     state.add(COORDINATOR, replacement, &cfg).unwrap();
-    assert_eq!(state.member("data-defs").unwrap().brief, "Updated full brief");
+    assert_eq!(
+        state.member("data-defs").unwrap().brief,
+        "Updated full brief"
+    );
     assert_eq!(state.view.members.len(), 3);
 }
 
@@ -1289,16 +1412,52 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     add(&mut state, "cfg-verify", "verify", None).unwrap();
     assert_eq!(state.member("cfg-verify").unwrap().model, "other/test:off");
     assert_eq!(state.member("cfg-verify").unwrap().source, "settings");
+    assert_eq!(state.member("cfg-verify").unwrap().proposed_model, None);
 
-    // 显式传 inherit 锁定协调者模型并覆盖 [swarm.models] 配置。
+    // 显式传 inherit / 偏离配置推导值但未在用户原话 model://... 中出现时，一律挂入 proposed_model 待确认。
     add(&mut state, "lead-verify", "verify", Some("inherit")).unwrap();
-    assert_eq!(state.member("lead-verify").unwrap().model, "demo/main:off");
-    assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
+    assert_eq!(state.member("lead-verify").unwrap().model, "other/test:off");
+    assert_eq!(
+        state
+            .member("lead-verify")
+            .unwrap()
+            .proposed_model
+            .as_deref(),
+        Some("demo/main:off")
+    );
 
-    // 严格匹配合法选择器（不含 model:// 前缀）；未显式指定思考等级时取模型默认等级。
     add(&mut state, "alt-exec", "execute", Some("other/test")).unwrap();
-    assert_eq!(state.member("alt-exec").unwrap().model, "other/test:low");
-    assert_eq!(state.member("alt-exec").unwrap().source, "member");
+    assert_eq!(state.member("alt-exec").unwrap().model, "demo/main:off");
+    assert_eq!(
+        state.member("alt-exec").unwrap().proposed_model.as_deref(),
+        Some("other/test:low")
+    );
+
+    // 当用户最新原话通过 model://... 显式给出该选择器时，直接放行覆写。
+    let explicit = super::tools::extract_explicit_user_models(
+        "请用 model://other/test 和 `model://demo/main:off`。",
+        &cfg,
+    );
+    assert!(explicit.contains("other/test:low"));
+    assert!(explicit.contains("demo/main:off"));
+    let explicit_assign: Assignment = serde_json::from_value(json!({
+        "name": "explicit-exec",
+        "kind": "execute",
+        "group": "g",
+        "task": "work",
+        "model": "other/test",
+    }))
+    .unwrap();
+    let pending = state
+        .add_with_user_models(COORDINATOR, explicit_assign, &cfg, &explicit)
+        .unwrap();
+    assert!(pending.is_empty());
+    assert_eq!(
+        state.member("explicit-exec").unwrap().model,
+        "other/test:low"
+    );
+    assert_eq!(state.member("explicit-exec").unwrap().source, "member");
+    assert_eq!(state.member("explicit-exec").unwrap().proposed_model, None);
 
     // 严格拒绝带 model:// 前缀、未知模型和空字符串，不留部分草稿。
     let before = state.view.members.len();
@@ -1307,11 +1466,21 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     assert!(add(&mut state, "bad-empty", "execute", Some("   ")).is_err());
     assert_eq!(state.view.members.len(), before);
 
-    // 运行态跨供应商切换：require_approval=true 传 false 进 proposed_model；关闭时传 true 直接生效。
+    // 模型侧切模（user=false）：无论跨供应商还是同供应商，未获用户原话 model:// 授权一律进 proposed_model。
     state.member_mut("lead-verify").unwrap().session_id = Some("s-lead".into());
-    state
-        .select(&cfg, "lead-verify", "other/test", false)
-        .unwrap();
+    state.member_mut("lead-verify").unwrap().model = "demo/main:off".into();
+    state.member_mut("lead-verify").unwrap().proposed_model = None;
+    assert!(
+        state
+            .select_with_auth(
+                &cfg,
+                "lead-verify",
+                "other/test",
+                false,
+                &std::collections::HashSet::new()
+            )
+            .unwrap()
+    );
     assert_eq!(
         state
             .member("lead-verify")
@@ -1320,16 +1489,21 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
             .as_deref(),
         Some("other/test:low")
     );
-    state
-        .select(&cfg, "lead-verify", "other/test", true)
-        .unwrap();
+    assert_eq!(state.member("lead-verify").unwrap().next_model, None);
+
+    // 带用户原话 model:// 授权或用户直接操作（user=true）时才直接生效。
+    assert!(
+        !state
+            .select_with_auth(&cfg, "lead-verify", "other/test", false, &explicit)
+            .unwrap()
+    );
     assert_eq!(state.member("lead-verify").unwrap().proposed_model, None);
     assert_eq!(
         state.member("lead-verify").unwrap().next_model.as_deref(),
         Some("other/test:low")
     );
 
-    // action="model" 传 "coordinator" 锁定协调者模型（覆盖 settings）。
+    // 用户直接操作传 "coordinator" 锁定协调者模型（覆盖 settings）。
     state.member_mut("lead-verify").unwrap().model = "other/test:off".into();
     state
         .select(&cfg, "lead-verify", "coordinator", true)
@@ -1411,8 +1585,14 @@ async fn coordinator_mention_resets_done_and_status_reports_slots() {
     let status = tx.status(0, 32);
     assert_eq!(status["slots"], json!({"used": 2, "max": 4}));
 
-    tx.post("deploy", None, "@coordinator [done] deployed".into(), None, false)
-        .unwrap();
+    tx.post(
+        "deploy",
+        None,
+        "@coordinator [done] deployed".into(),
+        None,
+        false,
+    )
+    .unwrap();
     tx.post(
         "frontend",
         None,
@@ -1427,8 +1607,14 @@ async fn coordinator_mention_resets_done_and_status_reports_slots() {
     assert!(tx.state.view.warnings.is_empty());
 
     // @all 广播不误重置已完成成员的 done；定向 @ 点名会重置 done 并恢复写入冲突检测。
-    tx.post(COORDINATOR, None, "@all interface frozen".into(), None, false)
-        .unwrap();
+    tx.post(
+        COORDINATOR,
+        None,
+        "@all interface frozen".into(),
+        None,
+        false,
+    )
+    .unwrap();
     assert!(tx.state.member("deploy").unwrap().done);
     assert!(tx.state.member("frontend").unwrap().done);
 
@@ -1564,6 +1750,7 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
     inner.agents.lock().await.items.insert(
         child_id.clone(),
         crate::agents::AgentRuntime {
+            operation_id: String::new(),
             info: moc_protocol::methods::AgentInfo {
                 id: child_id.clone(),
                 parent_id: root.clone(),
@@ -1614,7 +1801,10 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
     let deploy = reopened.state.member("deploy").unwrap();
     assert_eq!(deploy.status, SwarmStatus::Stopped);
     assert!(deploy.suspended);
-    assert_eq!(deploy.reason.as_deref(), Some("HTTP 400 turn limit reached"));
+    assert_eq!(
+        deploy.reason.as_deref(),
+        Some("HTTP 400 turn limit reached")
+    );
     assert!(!reopened.state.mail.contains_key("deploy"));
     let Some(super::journal::Delivery::Task(note)) = reopened.state.mail.get(COORDINATOR) else {
         panic!("工蜂失败后应向协调者投递 Task 唤醒通知");
@@ -1624,7 +1814,9 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
     assert!(reopened.store.posts.iter().any(|p| {
         p.message.control
             && p.message.author == "deploy"
-            && p.message.text.contains("failed: HTTP 400 turn limit reached")
+            && p.message
+                .text
+                .contains("failed: HTTP 400 turn limit reached")
     }));
 
     // 模拟历史快照被洗白（Complete 或旧版缺陷导致 suspended=false, reason=None, status=Waiting）。
@@ -1662,6 +1854,7 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
             frontend: "webui".into(),
             ..Default::default()
         },
+        &crate::service::operation::Recovery::manual(),
     )
     .await
     .unwrap();
@@ -1755,6 +1948,7 @@ async fn test_tool_ctx(
         core.inner.session_hub(session_id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(session_id).await.unwrap();
     crate::tools::ToolCtx {
         session_id: session_id.into(),
         prompt_id: "p_test".into(),
@@ -1775,20 +1969,29 @@ async fn test_tool_ctx(
         user_initiated: true,
         goal_round: None,
         nested,
+        delivery: None,
         cancel: cancel.clone(),
         guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
         jobs: std::sync::Arc::clone(&runtime.jobs),
+        execution_started: std::sync::Arc::default(),
+        replay_dispatch: None,
         mcp,
         skills: std::sync::Arc::new(crate::skills::SkillIndex::default()),
         plugins,
         model: "demo/main:off".into(),
         accepts_image: false,
         tool_call_id: call_id.into(),
+        tool_owner: None,
+        resume_wait: None,
+        bash_attempt: Default::default(),
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
+        approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
+        turbo: None,
     }
 }
 
@@ -1830,8 +2033,8 @@ async fn usage_and_view_read_cold_members_without_loading_their_sessions() {
     tx.state.mail.clear();
     // 名册尚未收到失败通知，看板需从磁盘终态补齐。
     tx.state.member_mut("busy").unwrap().status = SwarmStatus::Working;
-    let [busy, failed] = ["busy", "failed"]
-        .map(|name| tx.state.member(name).unwrap().session_id.clone().unwrap());
+    let [busy, failed] =
+        ["busy", "failed"].map(|name| tx.state.member(name).unwrap().session_id.clone().unwrap());
     tx.commit().await.unwrap();
 
     for (id, input, outcome) in [
@@ -1932,7 +2135,9 @@ async fn exact_kill_batch_kill_and_orphaned_helpers() {
     )
     .await
     .unwrap();
-    for name in ["worker", "worker-1", "deploy", "deploy-2", "viewer", "shard-1", "shard-2"] {
+    for name in [
+        "worker", "worker-1", "deploy", "deploy-2", "viewer", "shard-1", "shard-2",
+    ] {
         tx.state
             .add(COORDINATOR, assignment(name, None, "main"), &cfg)
             .unwrap();
@@ -1949,7 +2154,12 @@ async fn exact_kill_batch_kill_and_orphaned_helpers() {
     tx.state.mail.clear();
 
     let status_of = |s: &State, name: &str| {
-        s.view.members.iter().find(|m| m.name == name).unwrap().status
+        s.view
+            .members
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .status
     };
 
     // kill_exact 严格匹配同名成员，不误杀 worker-1。
@@ -1964,10 +2174,20 @@ async fn exact_kill_batch_kill_and_orphaned_helpers() {
     assert_eq!(status_of(&tx.state, "deploy-2"), SwarmStatus::Waiting);
 
     // batch_kill 同样按精确名匹配；不存在同名成员时 kill_with_orphans 仍允许展开分片前缀。
-    assert!(tx.batch_kill(&["worker-1".into(), "deploy-2".into()]).is_ok());
+    assert!(
+        tx.batch_kill(&["worker-1".into(), "deploy-2".into()])
+            .is_ok()
+    );
     assert_eq!(status_of(&tx.state, "worker-1"), SwarmStatus::Killed);
     assert_eq!(status_of(&tx.state, "deploy-2"), SwarmStatus::Killed);
-    assert_eq!(tx.state.kill_with_orphans(COORDINATOR, "shard").unwrap().0.len(), 2);
+    assert_eq!(
+        tx.state
+            .kill_with_orphans(COORDINATOR, "shard")
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
     assert_eq!(status_of(&tx.state, "shard-1"), SwarmStatus::Killed);
     assert_eq!(status_of(&tx.state, "shard-2"), SwarmStatus::Killed);
     tx.commit().await.unwrap();
@@ -2025,7 +2245,8 @@ async fn addresses_skip_code_spans_and_done_allows_killed_mentions() {
         "retired `@alpha`",
         "keep ``foo `@alpha` bar`` literal",
     ] {
-        tx.post(COORDINATOR, None, skipped.into(), None, false).unwrap();
+        tx.post(COORDINATOR, None, skipped.into(), None, false)
+            .unwrap();
         assert!(
             tx.posts.last().unwrap().message.recipients.is_empty(),
             "代码块/行内反引号内不应唤醒: {skipped}"
@@ -2038,7 +2259,8 @@ async fn addresses_skip_code_spans_and_done_allows_killed_mentions() {
         "`oops\n\n@alpha `",
         "```info` @alpha",
     ] {
-        tx.post(COORDINATOR, None, matched.into(), None, false).unwrap();
+        tx.post(COORDINATOR, None, matched.into(), None, false)
+            .unwrap();
         assert_eq!(
             tx.posts.last().unwrap().message.recipients,
             vec!["alpha"],
@@ -2047,12 +2269,20 @@ async fn addresses_skip_code_spans_and_done_allows_killed_mentions() {
     }
 
     // 提及已退役 dead 且仍有存活分片 deploy-2：@deploy 会命中 deploy-2，不能结束；@ghost 未知也不能结束。
-    tx.post(COORDINATOR, None, "[done] @alpha".into(), None, false).unwrap();
-    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
-    tx.post(COORDINATOR, None, "[done] @ghost".into(), None, false).unwrap();
-    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
-    tx.post(COORDINATOR, None, "[done] retired @deploy".into(), None, false)
+    tx.post(COORDINATOR, None, "[done] @alpha".into(), None, false)
         .unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
+    tx.post(COORDINATOR, None, "[done] @ghost".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
+    tx.post(
+        COORDINATOR,
+        None,
+        "[done] retired @deploy".into(),
+        None,
+        false,
+    )
+    .unwrap();
     assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
 
     // 仅引用行内反引号与已 Killed 成员时，协调者 [done] 正常收官。
@@ -2099,14 +2329,21 @@ async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_appr
     tx.launch(Some(false)).await.unwrap();
     tx.state.mail.clear();
 
-    tx.post("done-w", None, "@coordinator [done] finished".into(), None, false)
-        .unwrap();
+    tx.post(
+        "done-w",
+        None,
+        "@coordinator [done] finished".into(),
+        None,
+        false,
+    )
+    .unwrap();
     assert!(tx.state.member("done-w").unwrap().done);
     let unread_before = tx.state.member("done-w").unwrap().unread;
 
     // @all 跳过默认 mentions_only=true 的空闲已完成工蜂，但仍计未读且唤醒未完工工蜂；
     // 若已完成工蜂显式以 mentions_only=false 找活等待，则 @all 照常唤醒。
-    tx.post(COORDINATOR, None, "@all sync".into(), None, false).unwrap();
+    tx.post(COORDINATOR, None, "@all sync".into(), None, false)
+        .unwrap();
     assert_eq!(tx.state.member("done-w").unwrap().unread, unread_before + 1);
     assert!(!tx.state.mail.contains_key("done-w"));
     assert!(tx.state.mail.contains_key("open-w"));
@@ -2121,16 +2358,28 @@ async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_appr
 
     // 显式 @all @done-w 仍可唤醒（按 3f7e8007 规则，含 @all 广播时不重置 done）；
     // 随后单独定向 @done-w 会重置 done=false。
-    tx.post(COORDINATOR, None, "@all @done-w follow up".into(), None, false)
-        .unwrap();
+    tx.post(
+        COORDINATOR,
+        None,
+        "@all @done-w follow up".into(),
+        None,
+        false,
+    )
+    .unwrap();
     assert!(tx.state.mail.contains_key("done-w"));
     assert!(tx.state.member("done-w").unwrap().done);
     tx.post(COORDINATOR, None, "@done-w follow up".into(), None, false)
         .unwrap();
     assert!(!tx.state.member("done-w").unwrap().done);
 
-    tx.post("done-w", None, "@coordinator [done] re-done".into(), None, false)
-        .unwrap();
+    tx.post(
+        "done-w",
+        None,
+        "@coordinator [done] re-done".into(),
+        None,
+        false,
+    )
+    .unwrap();
     tx.post(COORDINATOR, None, "[done] all complete".into(), None, false)
         .unwrap();
     assert_eq!(tx.state.view.summary.phase, SwarmPhase::Complete);
@@ -2147,7 +2396,9 @@ async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_appr
         },
         inner.session_hub(&root),
     );
-    super::api::start(inner, &op, "Round 2".into(), &cfg).await.unwrap();
+    super::api::start(inner, &op, "Round 2".into(), &cfg)
+        .await
+        .unwrap();
     let mut reopened = Tx::open(inner, &root).await.unwrap();
     assert_eq!(reopened.state.view.summary.phase, SwarmPhase::Planning);
     assert!(reopened.state.member("done-w").unwrap().done);
@@ -2156,7 +2407,9 @@ async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_appr
     reopened.state.view.summary.phase = SwarmPhase::Running;
     reopened.state.mail.clear();
     reopened.commit().await.unwrap();
-    super::api::start(inner, &op, "Round 2b".into(), &cfg).await.unwrap();
+    super::api::start(inner, &op, "Round 2b".into(), &cfg)
+        .await
+        .unwrap();
     let mut running = Tx::open(inner, &root).await.unwrap();
     assert_eq!(running.state.view.summary.phase, SwarmPhase::Running);
     assert!(running.state.member("done-w").unwrap().done);
@@ -2208,7 +2461,7 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     tx.store.disarm();
     tx.state.mail.clear();
 
-    // launch 自动简报帖置 brief=true；无 Write scope 兜底特征也能被 is_brief_post 识别。
+    // launch 自动简报帖置 brief=true；无 Write scope 回退特征也能被 is_brief_post 识别。
     let brief_msg = &tx.posts.iter().find(|p| p.message.brief).unwrap().message;
     assert!(super::board::is_brief_post(brief_msg));
     let mut legacy = brief_msg.clone();
@@ -2217,8 +2470,14 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     assert!(super::board::is_brief_post(&legacy));
 
     // early 在早期发 [done]，随后追加 70 条证据帖顶掉 view.decisions 前 64 条上限。
-    tx.post("early", None, "@coordinator [done] early win".into(), None, false)
-        .unwrap();
+    tx.post(
+        "early",
+        None,
+        "@coordinator [done] early win".into(),
+        None,
+        false,
+    )
+    .unwrap();
     // 协调者带 brief=true 的简报即使含 @early 也不应重置其 done。
     tx.post(COORDINATOR, None, "@early new brief".into(), None, true)
         .unwrap();
@@ -2238,7 +2497,10 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     assert!(reopened.state.member("early").unwrap().done);
 
     // 准备 Pending + 未启动草稿 + 协调者挂起原因 + group_summaries，验证 Revise 清理逻辑。
-    reopened.state.add(COORDINATOR, assignment("draft-w", None, "main"), &cfg).unwrap();
+    reopened
+        .state
+        .add(COORDINATOR, assignment("draft-w", None, "main"), &cfg)
+        .unwrap();
     reopened
         .state
         .overrides
@@ -2280,7 +2542,13 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
         })
         .await
         .unwrap();
-    let cur = Tx::open(inner, &root).await.unwrap().state.view.summary.clone();
+    let cur = Tx::open(inner, &root)
+        .await
+        .unwrap()
+        .state
+        .view
+        .summary
+        .clone();
     let board = client
         .call::<moc_protocol::methods::SwarmControl>(moc_protocol::methods::SwarmControlParams {
             session_id: root.clone(),
@@ -2300,7 +2568,11 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
         ["role:explore", "role:browser", "role:title"]
     );
     assert!(board.group_summaries.is_empty());
-    let lead = board.members.iter().find(|m| m.name == COORDINATOR).unwrap();
+    let lead = board
+        .members
+        .iter()
+        .find(|m| m.name == COORDINATOR)
+        .unwrap();
     assert_eq!(lead.status, SwarmStatus::Waiting);
     assert!(!lead.suspended);
     assert_eq!(lead.reason, None);
@@ -2343,10 +2615,20 @@ async fn oversized_post_read_board_truncates_and_advances_cursor() {
     tx.launch(Some(false)).await.unwrap();
     tx.state.mail.clear();
 
-    let reader_id = tx.state.member("reader").unwrap().session_id.clone().unwrap();
+    let reader_id = tx
+        .state
+        .member("reader")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
     let big_text = "中".repeat(400);
-    let big_seq = tx.post("writer", None, big_text.clone(), None, false).unwrap();
-    let next_seq = tx.post("writer", None, "after big".into(), None, false).unwrap();
+    let big_seq = tx
+        .post("writer", None, big_text.clone(), None, false)
+        .unwrap();
+    let next_seq = tx
+        .post("writer", None, "after big".into(), None, false)
+        .unwrap();
     tx.commit().await.unwrap();
 
     // nested PTC 预算 (2400 - 256) / 3 = 714，msg_budget = 202，足以触发单帖截断与 UTF-8 二分边界。
@@ -2418,13 +2700,27 @@ async fn mutating_swarm_actions_bump_version_and_post_message_reports_still_acti
     });
     tx.commit().await.unwrap();
 
-    let version_of = async || Tx::open(inner, &root).await.unwrap().state.view.summary.version;
+    let version_of = async || {
+        Tx::open(inner, &root)
+            .await
+            .unwrap()
+            .state
+            .view
+            .summary
+            .version
+    };
     let mut v = version_of().await;
 
     // Planning 期：status/models/channel(list) 不递增；title/add/channel(create)/kill/submit 均递增。
     let ctx_ro = test_tool_ctx(&core, &root, &cfg, "webui", "ro1", false).await;
-    BoardTool("swarm").run(&ctx_ro, json!({"action": "status"})).await.unwrap();
-    BoardTool("swarm").run(&ctx_ro, json!({"action": "models"})).await.unwrap();
+    BoardTool("swarm")
+        .run(&ctx_ro, json!({"action": "status"}))
+        .await
+        .unwrap();
+    BoardTool("swarm")
+        .run(&ctx_ro, json!({"action": "models"}))
+        .await
+        .unwrap();
     BoardTool("swarm")
         .run(&ctx_ro, json!({"action": "channel", "op": "list"}))
         .await
@@ -2437,7 +2733,10 @@ async fn mutating_swarm_actions_bump_version_and_post_message_reports_still_acti
             "a1",
             json!({"action": "add", "name": "draft", "kind": "execute", "group": "g", "task": "tmp"}),
         ),
-        ("c1", json!({"action": "channel", "op": "create", "channel": "ops"})),
+        (
+            "c1",
+            json!({"action": "channel", "op": "create", "channel": "ops"}),
+        ),
         ("k1", json!({"action": "kill", "name": "draft"})),
         (
             "a2",
@@ -2478,7 +2777,10 @@ async fn mutating_swarm_actions_bump_version_and_post_message_reports_still_acti
     v = version_of().await;
 
     for (cid, args) in [
-        ("c2", json!({"action": "channel", "op": "archive", "channel": "ops"})),
+        (
+            "c2",
+            json!({"action": "channel", "op": "archive", "channel": "ops"}),
+        ),
         ("r1", json!({"action": "resume", "name": "stopped"})),
         ("k2", json!({"action": "kill", "name": "stopped"})),
     ] {
@@ -2505,7 +2807,13 @@ async fn mutating_swarm_actions_bump_version_and_post_message_reports_still_acti
     let val = out.structured_content.unwrap();
     assert_eq!(val["still_active"], json!(["busy", "queued"]));
     assert_eq!(
-        Tx::open(inner, &root).await.unwrap().state.view.summary.phase,
+        Tx::open(inner, &root)
+            .await
+            .unwrap()
+            .state
+            .view
+            .summary
+            .phase,
         SwarmPhase::Complete
     );
     core.shutdown().await;
@@ -2596,16 +2904,15 @@ fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
 
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
     state.view.summary.phase = SwarmPhase::Running;
+    let mut worker = state.view.members[0].clone();
+    worker.name = "worker-1".into();
+    worker.kind = Some(SwarmKind::Execute);
+    state.view.members.push(worker);
     assert!(state.monitor_enabled());
     super::monitor::disable_on_launch_error(&mut state, &invalid("monitor config missing"));
-    assert!(
-        state
-            .view
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("Stall monitor launch failed:")
-                && e.contains("monitor config missing"))
-    );
+    assert!(state.view.error.as_deref().is_some_and(
+        |e| e.contains("Stall monitor launch failed:") && e.contains("monitor config missing")
+    ));
     assert!(!state.monitor_enabled());
 }
 
@@ -2613,7 +2920,9 @@ fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
 async fn refresh_draft_ignores_stale_browser_draft_while_add_submit_launch_enforce() {
     use crate::tools::Tool;
     let (_tmp, core, cfg, root) = test_harness(
-        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=true\n[tools.browser]\nenabled=true\n"),
+        &swarm_test_config(
+            "[swarm]\nmax_members=4\nrequire_approval=true\n[tools.browser]\nenabled=true\n",
+        ),
         "webui",
     )
     .await;
@@ -2681,7 +2990,12 @@ async fn activity_changed_emits_lightweight_delta_and_deduplicates_unchanged_act
     let mut tx = Tx::lock(
         inner,
         &root,
-        Some(State::new(&root, "Activity test".into(), "demo/main:off".into(), 4)),
+        Some(State::new(
+            &root,
+            "Activity test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
     )
     .await
     .unwrap();
@@ -2744,6 +3058,7 @@ async fn activity_changed_emits_lightweight_delta_and_deduplicates_unchanged_act
     inner.agents.lock().await.items.insert(
         child_id.clone(),
         crate::agents::AgentRuntime {
+            operation_id: String::new(),
             info: moc_protocol::methods::AgentInfo {
                 id: child_id.clone(),
                 parent_id: root.clone(),
@@ -2818,7 +3133,12 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     let mut tx = Tx::lock(
         inner,
         &root,
-        Some(State::new(&root, "Archive test".into(), "demo/main:off".into(), 4)),
+        Some(State::new(
+            &root,
+            "Archive test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
     )
     .await
     .unwrap();
@@ -2843,8 +3163,20 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     tx.state.mail.clear();
 
     let swarm_id = tx.state.view.summary.swarm_id.clone();
-    let old_id = tx.state.member("old-worker").unwrap().session_id.clone().unwrap();
-    let other_id = tx.state.member("paused-other").unwrap().session_id.clone().unwrap();
+    let old_id = tx
+        .state
+        .member("old-worker")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    let other_id = tx
+        .state
+        .member("paused-other")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
     let still_failed_id = tx
         .state
         .member("still-failed")
@@ -2852,7 +3184,13 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
         .session_id
         .clone()
         .unwrap();
-    let done_id = tx.state.member("done-worker").unwrap().session_id.clone().unwrap();
+    let done_id = tx
+        .state
+        .member("done-worker")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
 
     // 模拟 old-worker 与 still-failed 失败（Stopped + suspended），paused-other 被用户手动暂停（Waiting + suspended），
     // done-worker 正常完工（Waiting + done）。
@@ -2887,15 +3225,13 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
 
     // 未 kill 时，协调者新增无关组与写范围的工蜂会命中失败态成员，但不会误报无关组的手动暂停成员；
     // 若写范围与 paused-other 重叠，则会一并提示；无权 kill 协调者招募成员的工蜂不会被误提示。
-    let warn_disjoint = tx.state.resumable_stopped_for_add(
-        COORDINATOR,
-        "core",
-        &["src/parser.rs".into()],
-    );
+    let warn_disjoint =
+        tx.state
+            .resumable_stopped_for_add(COORDINATOR, "core", &["src/parser.rs".into()]);
     assert_eq!(warn_disjoint, vec!["old-worker", "still-failed"]);
-    let warn_overlap = tx
-        .state
-        .resumable_stopped_for_add(COORDINATOR, "misc", &["docs/readme.md".into()]);
+    let warn_overlap =
+        tx.state
+            .resumable_stopped_for_add(COORDINATOR, "misc", &["docs/readme.md".into()]);
     assert!(warn_overlap.contains(&"paused-other".to_owned()));
     assert!(
         tx.state
@@ -2931,6 +3267,7 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
 
     let insert_rt = |id: &str, title: &str, status: moc_protocol::methods::AgentStatus| {
         crate::agents::AgentRuntime {
+            operation_id: String::new(),
             info: moc_protocol::methods::AgentInfo {
                 id: id.into(),
                 parent_id: root.clone(),
@@ -2965,7 +3302,11 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
         let mut agents = inner.agents.lock().await;
         agents.items.insert(
             old_id.clone(),
-            insert_rt(&old_id, "old-worker", moc_protocol::methods::AgentStatus::Failed),
+            insert_rt(
+                &old_id,
+                "old-worker",
+                moc_protocol::methods::AgentStatus::Failed,
+            ),
         );
         agents.items.insert(
             still_failed_id.clone(),
@@ -2977,7 +3318,11 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
         );
         agents.items.insert(
             done_id.clone(),
-            insert_rt(&done_id, "done-worker", moc_protocol::methods::AgentStatus::Completed),
+            insert_rt(
+                &done_id,
+                "done-worker",
+                moc_protocol::methods::AgentStatus::Completed,
+            ),
         );
     }
 
@@ -3056,7 +3401,15 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
         } if agent_id == &old_id
     )));
     assert_eq!(
-        inner.agents.lock().await.items.get(&old_id).unwrap().info.status,
+        inner
+            .agents
+            .lock()
+            .await
+            .items
+            .get(&old_id)
+            .unwrap()
+            .info
+            .status,
         moc_protocol::methods::AgentStatus::Archived
     );
 
@@ -3065,7 +3418,11 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     inner.agents.lock().await.items.clear();
     let after_restart = crate::agents::list_agents_only(inner, &root).await.unwrap();
     assert_eq!(
-        after_restart.iter().find(|a| a.id == old_id).unwrap().status,
+        after_restart
+            .iter()
+            .find(|a| a.id == old_id)
+            .unwrap()
+            .status,
         moc_protocol::methods::AgentStatus::Archived
     );
     assert_eq!(
@@ -3077,7 +3434,11 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
         moc_protocol::methods::AgentStatus::Failed
     );
     assert_eq!(
-        after_restart.iter().find(|a| a.id == other_id).unwrap().status,
+        after_restart
+            .iter()
+            .find(|a| a.id == other_id)
+            .unwrap()
+            .status,
         moc_protocol::methods::AgentStatus::Idle
     );
 
@@ -3111,3 +3472,237 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn empty_running_swarm_skips_pause_on_shutdown_and_restart() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(
+            &root,
+            "Empty running test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("worker", None, "main"), &cfg)
+        .unwrap();
+    let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    // 移除全部非辅助工蜂，仅保留协调者与监控员；主会话与监控员均处于空闲等待态。
+    tx.state.kill_exact(COORDINATOR, "worker").unwrap();
+    tx.state.member_mut(COORDINATOR).unwrap().status = SwarmStatus::Waiting;
+    tx.state.member_mut(&monitor_name).unwrap().status = SwarmStatus::Waiting;
+    tx.commit().await.unwrap();
+
+    // 停机 pause() 不应将空壳 Running 群置为 paused，而应直接解除布防。
+    super::scheduler::pause(inner, &root).await.unwrap();
+    {
+        let mut reopened = Tx::open(inner, &root).await.unwrap();
+        assert!(!reopened.state.view.summary.paused);
+        assert!(reopened.store.live.is_none());
+        assert!(!reopened.state.monitor_enabled());
+
+        // 模拟冷重启（live = None）执行 project_recovery() 与冷列表投影均不应置为 paused。
+        reopened.project_recovery();
+        assert!(!reopened.state.view.summary.paused);
+        assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+        assert_eq!(reopened.state.view.summary.pulse.workers, Some(0));
+        let cold = crate::service::events::cold_swarm_status(
+            crate::service::events::swarm_status_of(Some(&reopened.state.view.summary)),
+            false,
+        )
+        .expect("空壳 Running 蜂群摘要应存在");
+        assert!(!cold.paused);
+        assert_eq!(cold.pulse.interrupted, 0);
+    }
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn swarm_model_gate_blocks_unauthorized_switches_and_autonomous_resume() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) = test_harness(
+        "[models.roles]\ndefault='demo/main:off'\n\
+         [providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.demo.models.main]\n\
+         [providers.demo.models.alt]\n\
+         [providers.other]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.other.models.fast]\n\
+         [swarm]\nmax_members=6\nrequire_approval=false\n",
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut initial = State::new(&root, "Gate test".into(), "demo/main:off".into(), 6);
+    initial.view.summary.phase = SwarmPhase::Running;
+    let mut tx = Tx::lock(inner, &root, Some(initial)).await.unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.commit().await.unwrap();
+
+    // 1. 用户原话未含 model:// 时，即便是同供应商的 demo/alt:off 也必须挂进 proposed_model 且不得启动子会话。
+    inner
+        .sessions
+        .append_message(
+            &root,
+            moc_llm::Message::user_text("普通任务，不要切换模型"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "add_unauth", false).await;
+    let out = BoardTool("swarm")
+        .run(
+            &ctx,
+            json!({
+                "action": "add",
+                "name": "sneaky",
+                "kind": "execute",
+                "group": "g",
+                "model": "demo/alt:off",
+                "task": "work"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured_content.unwrap()["pending_model_confirmation"],
+        json!(["sneaky"])
+    );
+    {
+        let tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member("sneaky").unwrap();
+        assert_eq!(m.session_id, None, "未获确认的模型不得提前启动子会话");
+        assert_eq!(m.model, "demo/main:off");
+        assert_eq!(m.proposed_model.as_deref(), Some("demo/alt:off"));
+    }
+
+    // 2. 用户原话明确给出 model://demo/alt:off 时直接放行启动；但后续一旦进入 SwarmWake 轮次，
+    // 即便上一条用户消息里写过 model://，模型也绝不能再借机切模。
+    inner
+        .sessions
+        .append_message(
+            &root,
+            moc_llm::Message::user_text("请用 model://demo/alt:off 开一个 worker"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "add_auth", false).await;
+    BoardTool("swarm")
+        .run(
+            &ctx,
+            json!({
+                "action": "add",
+                "name": "approved",
+                "kind": "execute",
+                "group": "g",
+                "model": "demo/alt:off",
+                "task": "work"
+            }),
+        )
+        .await
+        .unwrap();
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member("approved").unwrap();
+        assert!(m.session_id.is_some());
+        assert_eq!(m.model, "demo/alt:off");
+        assert_eq!(m.proposed_model, None);
+        tx.state.mail.clear();
+        tx.commit().await.unwrap();
+    }
+
+    // 模拟 SwarmWake 轮次（user_initiated = false）：尝试将 approved 切回 demo/main:off 或 other/fast:off 均须拦截进 proposed_model。
+    let mut wake_ctx = test_tool_ctx(&core, &root, &cfg, "webui", "wake_switch", false).await;
+    wake_ctx.user_initiated = false;
+    let out = BoardTool("swarm")
+        .run(
+            &wake_ctx,
+            json!({"action": "model", "name": "approved", "model": "other/fast:off"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.structured_content.unwrap()["pending_model_confirmation"],
+        json!(true)
+    );
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let m = tx.state.member_mut("approved").unwrap();
+        assert_eq!(m.next_model, None);
+        assert_eq!(m.proposed_model.as_deref(), Some("other/fast:off"));
+        // 标记为故障失败态，验证自主 SwarmWake 轮次调用 resume 会被内核直接拒绝。
+        m.status = SwarmStatus::Stopped;
+        m.suspended = true;
+        m.reason = Some("HTTP 404 model_not_found".into());
+        tx.commit().await.unwrap();
+    }
+    let mut wake_resume = test_tool_ctx(&core, &root, &cfg, "webui", "wake_resume", false).await;
+    wake_resume.user_initiated = false;
+    let err = BoardTool("swarm")
+        .run(
+            &wake_resume,
+            json!({"action": "resume", "name": "approved"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("Do not resume failed workers autonomously"),
+        "自主轮次不应允许循环 resume 故障工蜂: {}",
+        err.message
+    );
+
+    // 处于自动恢复中的成员，即便用户轮次调用 resume 也要明确拒绝。
+    {
+        let mut tx = Tx::open(inner, &root).await.unwrap();
+        let id = tx
+            .state
+            .member("approved")
+            .unwrap()
+            .session_id
+            .clone()
+            .unwrap();
+        let m = tx.state.member_mut("approved").unwrap();
+        m.status = SwarmStatus::Working;
+        m.suspended = false;
+        m.reason = None;
+        tx.store.recovering.insert(id);
+        tx.commit().await.unwrap();
+    }
+    let user_resume = test_tool_ctx(&core, &root, &cfg, "webui", "recover_resume", false).await;
+    let err = BoardTool("swarm")
+        .run(
+            &user_resume,
+            json!({"action": "resume", "name": "approved"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("automatically recovering"));
+
+    core.shutdown().await;
+}

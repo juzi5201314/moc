@@ -1,7 +1,7 @@
 //! 模型选择器与思考等级的轻量公共定义。
 
 use moc_i18n::t;
-use moc_llm::Effort;
+use moc_llm_types::Effort;
 use moc_protocol::methods::{
     ModelInfo, ModelPricing, ModelUsageSummary, SessionUsageResult, UsageSource,
 };
@@ -9,6 +9,58 @@ use serde::Deserialize;
 
 /// Fusion 组合选择器的规范前缀。
 pub const FUSION_PREFIX: &str = "fusion:";
+
+/// 可互相引用的对话角色。生图、Fusion 配对和布尔开关不属于这个集合。
+pub const CHAT_ROLES: [(&str, &str); 7] = [
+    ("explore", "role:explore"),
+    ("browser", "role:browser"),
+    ("title", "role:title"),
+    ("plan_reviewer", "role:plan_reviewer"),
+    ("boost_worker", "role:boost_worker"),
+    ("boost_improver", "role:boost_improver"),
+    ("approval", "role:approval"),
+];
+
+/// 只沿候选引用往下走，不读取来源角色的旧值。配置校验和选择器使用同一条规则。
+pub fn resolve_role_reference<'a>(
+    source: &str,
+    reference: &'a str,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+) -> Result<&'a str, String> {
+    // 每个角色至多进入一次，另留一个位置给蜂群等集合外的来源。
+    let mut path = [source; CHAT_ROLES.len() + 1];
+    let mut len = 1;
+    let mut selector = reference;
+    let invalid = || {
+        t!(
+            "core.config.invalid_role_reference",
+            source = source,
+            role = reference
+        )
+        .into_owned()
+    };
+    while selector.starts_with("role:") && !selector.contains('/') {
+        let (key, _) = CHAT_ROLES
+            .iter()
+            .find(|(_, value)| *value == selector)
+            .ok_or_else(invalid)?;
+        if path[..len].contains(key) {
+            let chain = format!("{} -> {key}", path[..len].join(" -> "));
+            return Err(t!("core.config.role_cycle", chain = chain).into_owned());
+        }
+        debug_assert!(len < path.len());
+        path[len] = key;
+        len += 1;
+        selector = lookup(key).ok_or_else(invalid)?;
+    }
+    if matches!(selector, "none" | "local" | "fusion")
+        || selector.starts_with(FUSION_PREFIX)
+        || (source == "approval" && selector == "inherit")
+    {
+        return Err(invalid());
+    }
+    Ok(selector)
+}
 
 /// 日常对话只显示组合名；配置和用量明细继续使用完整选择器。
 pub fn conversation_label(selector: &str) -> &str {
@@ -158,6 +210,16 @@ pub enum ThinkingLevel {
 }
 
 impl ThinkingLevel {
+    /// 未配置思考等级时的候选，首项为默认等级。
+    pub const DEFAULTS: &[Self] = &[
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+        Self::Off,
+    ];
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Off => "off",
@@ -186,7 +248,7 @@ impl ThinkingLevel {
 }
 
 impl std::str::FromStr for ThinkingLevel {
-    type Err = crate::error::CoreError;
+    type Err = crate::error::SharedError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
@@ -207,7 +269,7 @@ impl std::str::FromStr for ThinkingLevel {
             {
                 Ok(Self::Custom(value.to_owned()))
             }
-            _ => Err(crate::error::CoreError::Config(
+            _ => Err(crate::error::SharedError::Config(
                 t!("core.err.thinking_level_invalid", value = value).into_owned(),
             )),
         }
@@ -215,7 +277,7 @@ impl std::str::FromStr for ThinkingLevel {
 }
 
 impl TryFrom<String> for ThinkingLevel {
-    type Error = crate::error::CoreError;
+    type Error = crate::error::SharedError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse()

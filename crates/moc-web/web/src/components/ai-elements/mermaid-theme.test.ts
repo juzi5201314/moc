@@ -14,26 +14,46 @@ const tokens: FigureTokens = {
   error: "#888888",
 };
 
-const colors: DiagramColors = { background: "#000000", palette: ["#ff0000", "#00ff00"] };
+const colors: DiagramColors = {
+  background: "#000000",
+  card: "#1f1f1f",
+  palette: ["#ff0000", "#00ff00"],
+};
 
 describe("mermaid 主题", () => {
-  it("用 base 主题，颜色读图元令牌", () => {
+  it("用 base 主题，颜色读图元令牌，时序图走克制灰阶并保持字号层级", () => {
     const config = mermaidConfig(tokens, colors, true);
     expect(config.theme).toBe("base");
     expect(config.securityLevel).toBe("strict");
     expect(config.suppressErrorRendering).toBe(true);
     expect(config.fontFamily).toBe(DEFAULT_FONT_SANS);
+    expect(config.fontSize).toBe(14);
     expect(mermaidConfig(tokens, colors, true, '"Inter", sans-serif').fontFamily).toBe(
       '"Inter", sans-serif',
     );
+    expect(config.sequence?.mirrorActors).toBe(true);
+    expect(config.sequence?.actorFontWeight).toBe(600);
+    expect(config.sequence?.height).toBe(44);
+    expect(config.themeCSS).toContain("line.actor-line");
+    expect(config.themeCSS).toContain(".loopLine");
     const theme = config.themeVariables;
+    const sequenceBorder = tint(tokens.fg, colors.background, 0.22);
     expect(theme?.background).toBe("transparent");
     expect(theme?.darkMode).toBe(true);
+    expect(theme?.fontSize).toBe("14px");
     expect(theme?.primaryTextColor).toBe(tokens.fg);
     expect(theme?.primaryBorderColor).toBe(tokens.border);
     expect(theme?.lineColor).toBe(tokens.muted);
     expect(theme?.arrowheadColor).toBe(tokens.muted);
-    expect(theme?.actorBorder).toBe(tokens.accent);
+    expect(theme?.actorBkg).toBe(colors.card);
+    expect(theme?.actorBorder).toBe(sequenceBorder);
+    expect(theme?.actorLineColor).toBe(sequenceBorder);
+    expect(theme?.labelBoxBorderColor).toBe(sequenceBorder);
+    expect(theme?.labelBoxBkgColor).toBe(tokens.surface);
+    expect(theme?.signalColor).toBe(tokens.muted);
+    expect(theme?.signalTextColor).toBe(tokens.fg);
+    expect(theme?.noteBkgColor).toBe(tint(tokens.accent, colors.background, 0.16));
+    expect(theme?.noteBorderColor).toBe(tint(tokens.accent, colors.background, 0.34));
     expect(theme?.sequenceNumberColor).toBe(colors.background);
     // 嵌套对象颜色字段显式给全，防止 mermaid Theme.calculate 二次覆盖后由浅色默认主题补缺。
     expect(theme?.radar?.axisColor).toBe(tokens.muted);

@@ -88,8 +88,13 @@ impl ModelEntry {
     }
 }
 
-/// 模型未声明可选等级时前端使用的集合，与 core 的默认 `thinking_levels` 一致。
-pub const DEFAULT_LEVELS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+/// 目录未提供等级时，使用与内核相同的默认集合。
+pub fn default_levels() -> Vec<String> {
+    moc_shared::ThinkingLevel::DEFAULTS
+        .iter()
+        .map(|level| level.as_str().to_owned())
+        .collect()
+}
 
 mod models;
 pub use models::default_level;
@@ -106,13 +111,17 @@ mod sessions;
 pub use sessions::filtered_sessions;
 pub use sessions::fork_source_label;
 pub use sessions::short_session_id;
+mod worktrees;
+pub use worktrees::WorktreesModalState;
+pub use worktrees::dirty_file_count;
+pub use worktrees::format_worktree_bytes;
 
 /// 思考等级条的键盘状态；本次打开期间按 selector 保留手动选择。
 #[derive(Debug, Clone, Default)]
 pub struct LevelState {
     pub manual: Option<String>,
     pub remembered: std::collections::HashMap<String, String>,
-    /// 为真时未显式选择思考等级默认落到 `off`（如标题生成角色），不自动附带最高等级。
+    /// 标题角色未显式指定等级时优先关闭思考。
     pub prefer_off: bool,
 }
 
@@ -128,32 +137,34 @@ impl LevelState {
         self.manual = after.and_then(|entry| self.remembered.get(&entry.selector).cloned());
     }
 
-    /// 当前生效的等级：手动值仍在候选内就用它；否则 `prefer_off` 取 `off`，其余取最高等级。
+    /// 手动等级优先；标题角色可选 off 时使用 off，否则使用模型默认等级。
     pub fn resolve(&self, levels: &[String]) -> Option<String> {
         if let Some(manual) = self.manual.as_ref()
             && levels.contains(manual)
         {
             return Some(manual.clone());
         }
-        if self.prefer_off {
-            return levels.iter().find(|level| level.as_str() == "off").cloned();
+        if self.prefer_off
+            && let Some(off) = levels.iter().find(|level| level.as_str() == "off")
+        {
+            return Some(off.clone());
         }
         default_level(levels)
     }
 
-    /// 选中 `entry` 时最终写回的 selector；`prefer_off` 且落到 `off` 时写裸 ID（省略 `:off`）。
+    /// 标题角色未手动选等级时写裸 ID，由内核按模型能力选择。
     pub fn resolved_selector(&self, entry: &ModelEntry) -> String {
-        let level = self.resolve(&entry.levels);
-        if self.prefer_off && level.as_deref() == Some("off") {
+        if self.prefer_off && self.manual.is_none() {
             return entry.selector.clone();
         }
-        entry.selector_with(level.as_deref())
+        entry.selector_with(self.resolve(&entry.levels).as_deref())
     }
 }
 
-/// 计划审阅窗口的标签页：改动 / 计划 / 源码。
+/// 计划审阅窗口的标签页：改动 / 计划 / 源码 / 审查。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlanTab {
+    Review,
     /// 与上一版的差异（无上一版时不可用）。
     Diff,
     /// 渲染后的计划正文；块级段落可直接点选批注。
@@ -166,6 +177,7 @@ pub enum PlanTab {
 /// 动作区焦点环上的控件：左侧芯片在前，右侧按钮按显示顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanControl {
+    Strategy(moc_protocol::PlanStrategy),
     /// 「模型 <当前模型> ▾」芯片：打开模型选择器（计划停放待还原）。
     Model,
     /// 「新会话模型 <selector> ▾」芯片：为新会话执行单独选模型（计划停放待还原）。
@@ -242,6 +254,8 @@ pub struct PlanAnnotationEditor {
 
 /// 计划审阅窗口的完整状态。
 pub struct PlanReviewState {
+    pub contract: Option<moc_protocol::SessionPlanContractResult>,
+    pub execution_strategy: moc_protocol::PlanStrategy,
     pub plan_id: String,
     pub title: String,
     pub path: String,
@@ -259,6 +273,16 @@ pub struct PlanReviewState {
     pub next_annotation_id: u64,
     /// 当前标签页。
     pub tab: PlanTab,
+    pub audits: Vec<moc_protocol::PlanReview>,
+    pub review_focus: Option<String>,
+    pub supplement: Option<moc_protocol::PlanReviewSupplement>,
+    pub risk_confirm: Option<(PlanControl, moc_protocol::PlanReviewAction)>,
+    pub review_model: Option<String>,
+    pub review_history: bool,
+    pub review_index: usize,
+    pub review_busy: bool,
+    pub audit_request: u64,
+    pub diff_pair: Option<(String, String)>,
     /// 源码视图光标（0-based 行下标）；计划标签的块选择也落在它上面。
     pub cursor: usize,
     /// 选区锚点；`Some` 时选区为 `anchor..=cursor`。
@@ -294,6 +318,7 @@ pub struct PlanReviewState {
 }
 
 mod plan;
+pub(crate) use plan::review_label;
 
 impl PlanReviewState {}
 
@@ -311,11 +336,17 @@ pub enum ModelTarget {
     /// 仅写入本群名单，不改变主会话或最近模型。
     Swarm,
     /// `model://` 输入补全：只读继承记忆与排序，选中后把 `model://<selector> ` 插回输入框。
-    ModelUri { replace_range: Range<usize> },
+    ModelUri {
+        replace_range: Range<usize>,
+    },
     /// `/compact` 压缩模型选择：只读继承记忆与排序，选中后把 `<selector>` 填入参数槽，不改会话模型与记忆。
-    CompactModel { replace_range: Range<usize> },
+    CompactModel {
+        replace_range: Range<usize>,
+    },
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
+    /// 仅覆盖即将启动的一次独立审查。
+    PlanReview,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。
     Config {
         path: Vec<String>,
@@ -714,7 +745,9 @@ pub enum Modal {
         target: ModelTarget,
     },
     /// 消息回退选择器。
-    Rewind { state: RewindState },
+    Rewind {
+        state: RewindState,
+    },
     /// 会话恢复（`session/list` + `session/load`）。
     Sessions {
         sessions: Vec<SessionInfo>,
@@ -724,9 +757,13 @@ pub enum Modal {
         picker: PickerState,
     },
     /// 计划审批（`session/plan_approve`）。装箱收窄 Modal：PlanReviewState 近 600 字节。
-    Plan { state: Box<PlanReviewState> },
+    Plan {
+        state: Box<PlanReviewState>,
+    },
     /// 快捷键帮助；`scroll` 是正文滚动偏移（渲染时按可见行数收紧）。
-    Help { scroll: usize },
+    Help {
+        scroll: usize,
+    },
     /// 当前会话实际发送的工具定义；请求序号用于丢弃关闭后的迟到结果。
     Tools {
         request: u64,
@@ -735,7 +772,9 @@ pub enum Modal {
         scroll: usize,
     },
     /// 上下文总览与逐层来源阅读。装箱收窄 Modal：ContextContentState 逾 700 字节。
-    ContextContent { state: Box<ContextContentState> },
+    ContextContent {
+        state: Box<ContextContentState>,
+    },
     /// 切换模型需要压缩上下文时的确认卡片。
     SwitchModel {
         /// 发起切换的会话；卡片期间该会话视为忙，队列不派发。
@@ -767,6 +806,11 @@ pub enum Modal {
     /// 进程资源监控（`/monitor`）：数据在渲染时从 `procstats` 环形缓冲现取，
     /// 模态本身无状态。
     Monitor,
+    Personal,
+    /// 受管 Git Worktree 管理面板（`/worktree`）。
+    Worktrees {
+        state: Box<WorktreesModalState>,
+    },
 }
 /// 回复通道的错误类型别名（协议层 RpcError 的重导出位置）。
 type RpcErrorOf = moc_protocol::RpcError;
@@ -842,6 +886,14 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
             Modal::Monitor => t!("tui.title.monitor").into_owned(),
+            Modal::Personal => "Browser".into(),
+            Modal::Worktrees { state } => {
+                if state.all_repos {
+                    t!("tui.worktree.title_all").into_owned()
+                } else {
+                    t!("tui.worktree.title_repo").into_owned()
+                }
+            }
         }
     }
 
@@ -874,6 +926,8 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => 2,
             Modal::Swarm | Modal::Monitor => 0,
+            Modal::Personal => 0,
+            Modal::Worktrees { state } => state.entries.len(),
         }
     }
 
@@ -912,12 +966,20 @@ impl Modal {
                     .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
                     .min(count.saturating_sub(1));
             }
+            Modal::Worktrees { state } => {
+                state.selected = state
+                    .selected
+                    .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
+                    .min(count.saturating_sub(1));
+                state.scroll.reveal_selection = true;
+            }
             Modal::Ask { .. }
             | Modal::Rewind { .. }
             | Modal::Help { .. }
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Swarm
+            | Modal::Personal
             | Modal::Monitor => {}
             Modal::SwitchModel { option, .. } => {
                 *option = (*option as i32 + delta).clamp(0, count as i32 - 1) as usize;
@@ -930,8 +992,7 @@ impl Modal {
                 detail.list_scroll.reveal_selection = true;
                 detail.pointer = None;
             }
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. } => {
+            Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. } => {
                 picker.move_selection(delta, count, 8);
             }
         }
@@ -979,6 +1040,11 @@ impl Modal {
             }
             Modal::ContextContent { state } => {
                 state.set_error(message.to_owned());
+                true
+            }
+            Modal::Worktrees { state } => {
+                state.loading = false;
+                state.error = Some(message.to_owned());
                 true
             }
             _ => {

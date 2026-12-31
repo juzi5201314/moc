@@ -1,6 +1,5 @@
 //! 模态键盘分派。
 
-
 use super::model::request_session_model;
 use super::model::set_fast_mode;
 use super::plan::plan_modal_key;
@@ -15,6 +14,7 @@ mod model;
 mod permission;
 mod rewind;
 mod sessions;
+mod worktrees;
 
 #[derive(Default)]
 struct Actions {
@@ -26,6 +26,7 @@ struct Actions {
     session_apply: Option<(Option<String>, String)>,
     /// 计划审阅「新会话模型」芯片的选中结果：写回停放的审阅状态，不走会话通道。
     plan_model_pick: Option<String>,
+    review_model_pick: Option<String>,
     fast_mode_apply: Option<bool>,
     subagent_focus: Option<String>,
     subagent_stop: Option<String>,
@@ -38,6 +39,10 @@ pub(super) fn handle_modal_key(
     modifiers: KeyModifiers,
     code: KeyCode,
 ) {
+    if matches!(app.modal, Some(Modal::Personal)) {
+        crate::personal::key(app, code);
+        return;
+    }
     if let Some(Modal::Plan { state }) = app.modal.as_ref() {
         if state.submitting {
             return;
@@ -47,14 +52,13 @@ pub(super) fn handle_modal_key(
         return;
     }
     let mut actions = Actions::default();
-    let plan_review_open = matches!(app.modal, Some(Modal::Plan { .. }));
     // 键盘接管：丢掉悬停坐标，不与选中高亮抢视觉（模型选择器在其分支内自处理）。
     match app.modal.as_mut() {
-        Some(
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. },
-        ) => picker.pointer = None,
+        Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
+            picker.pointer = None
+        }
         Some(Modal::Jobs { pointer, .. }) => *pointer = None,
+        Some(Modal::Worktrees { state }) => state.pointer = None,
         Some(Modal::Rewind { state }) => state.pointer = None,
         _ => {}
     }
@@ -74,9 +78,13 @@ pub(super) fn handle_modal_key(
         Some(Modal::Sessions { .. }) | Some(Modal::SwitchModel { .. }) => {
             sessions::handle(app, connection, modifiers, code, &mut actions)
         }
+        Some(Modal::Worktrees { .. }) => {
+            worktrees::handle(app, connection, modifiers, code, &mut actions)
+        }
         Some(Modal::Help { .. })
         | Some(Modal::Tools { .. })
         | Some(Modal::Monitor)
+        | Some(Modal::Personal)
         | Some(Modal::ContextContent { .. })
         | Some(Modal::Jobs { .. })
         | Some(Modal::Subagents { .. }) => {
@@ -95,6 +103,7 @@ pub(super) fn handle_modal_key(
         compact_model_pick,
         session_apply,
         plan_model_pick,
+        review_model_pick,
         fast_mode_apply,
         subagent_focus,
         subagent_stop,
@@ -136,6 +145,11 @@ pub(super) fn handle_modal_key(
     {
         state.execution_model = Some(selector);
     }
+    if let Some(selector) = review_model_pick
+        && let Some(state) = app.parked_plan.as_mut()
+    {
+        state.review_model = (!selector.is_empty()).then_some(selector);
+    }
     if let Some(enabled) = fast_mode_apply {
         set_fast_mode(app, connection, enabled);
     }
@@ -156,8 +170,5 @@ pub(super) fn handle_modal_key(
     if close {
         app.set_modal(None);
         app.show_next_pending_modal();
-        if !plan_review_open {
-            crate::queue::dispatch(app, connection);
-        }
     }
 }

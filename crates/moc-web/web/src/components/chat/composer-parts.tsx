@@ -12,7 +12,6 @@ import {
   GripVerticalIcon,
   ListChecksIcon,
   Loader2Icon,
-  LockIcon,
   PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -23,6 +22,7 @@ import {
 import {
   type CSSProperties,
   type DragEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -58,7 +58,7 @@ import { type MsgKey, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SessionEngine, SessionPermission, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
-import { useConnection } from "@/store/connection";
+import { dismissStartupTip, useConnection } from "@/store/connection";
 import {
   setSessionAutonomy,
   setSessionEngine,
@@ -66,8 +66,12 @@ import {
   togglePlanMode,
 } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
+import { draftPermission, permissionOptions, usePermissionOptions } from "@/store/permissions";
+import { contractKey, useContracts } from "@/store/plan-contract";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { openSettings } from "@/store/ui";
+import { OPTION_CHIP } from "./composer-layout";
 import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
@@ -92,9 +96,6 @@ export function ShellModeNotice({
     </FoldPanel>
   );
 }
-
-export const CHIP =
-  "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors outline-none focus-visible:outline-none hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -238,12 +239,19 @@ function useTip(sessionId: string, running: boolean) {
  * 没有任务但有改动时左侧显示改动汇总；都没有时显示随机提示。
  * 右侧保留 `xx tps` 会话状态入口，用量及 MCP / Skills 收入单浮层。
  */
-export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos: TodoItem[] }) {
+export const ComposerStatus = memo(function ComposerStatus({
+  sessionId,
+  todos,
+}: {
+  sessionId: string;
+  todos: TodoItem[];
+}) {
   const t = useT();
   const meta = useTranscript((state) => state.metaBySession[sessionId]);
   const running = Boolean(meta?.running);
   const [open, setOpen] = useState(false);
   const { tip, canRefresh, refresh: refreshTip } = useTip(sessionId, running);
+  const startupTip = useConnection((state) => state.server?.startup_tip);
   const displayTodos = useFrozenValue(todos.length > 0 ? todos : null) ?? todos;
 
   const changes = useMemo(() => {
@@ -270,14 +278,14 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   // 托盘顶部有 6px 内边距，而状态条下方紧贴白卡；行内容用 6px 底部 padding 上移 3px，
   // 在 42px 可视灰条中垂直居中，同时保持 36px 行高、卡片位置与托盘总高度不变。
   return (
-    <div className="text-ui">
-      <div className="flex h-9 items-center gap-2 px-2.5 pb-1.5 text-muted-foreground">
-        <div className="flex min-w-0 flex-1 items-center">
+    <div className="@container/status text-ui">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 pb-1.5 text-muted-foreground sm:h-9 sm:flex-nowrap">
+        <div className="flex min-w-0 flex-1 items-center overflow-hidden">
           {todos.length > 0 ? (
             <button
               type="button"
               onClick={() => setOpen((value) => !value)}
-              className="flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:text-foreground"
+              className="flex h-6 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md px-1.5 text-muted-foreground transition-colors hover:text-foreground"
               aria-expanded={open}
             >
               {inProgress ? (
@@ -289,14 +297,24 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               ) : (
                 <ListChecksIcon className="size-3.5 shrink-0" />
               )}
-              <span className="shrink-0 font-medium text-foreground">{t("cp.tasks")}</span>
+              <span
+                className={cn(
+                  "truncate font-medium text-foreground",
+                  changes.files > 0 && "@max-[21em]/status:sr-only",
+                )}
+              >
+                {t("cp.tasks")}
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {done}/{todos.length}
               </span>
               {!open && current && (
                 <ScrollLine
                   title={current.task}
-                  className={inProgress ? "text-foreground" : undefined}
+                  className={cn(
+                    "hidden @min-[28rem]/status:block",
+                    inProgress && "text-foreground",
+                  )}
                 >
                   {current.task}
                 </ScrollLine>
@@ -320,6 +338,37 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
                 className="font-sans text-sm"
               />
             </div>
+          ) : startupTip ? (
+            <>
+              <TipLine tip={startupTip.message} />
+              {startupTip.action === "install_git_bash" ? (
+                <Button asChild variant="link" size="xs">
+                  <a
+                    href="https://gitforwindows.org/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={dismissStartupTip}
+                  >
+                    Git for Windows
+                  </a>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  onClick={() => {
+                    dismissStartupTip();
+                    openSettings("tools");
+                  }}
+                >
+                  {t("sb.settings")}
+                </Button>
+              )}
+              <IconButton size="xs" label={t("common.close")} onClick={dismissStartupTip}>
+                <XIcon />
+              </IconButton>
+            </>
           ) : (
             tip && (
               <>
@@ -345,17 +394,24 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
             )
           )}
         </div>
-        {todos.length > 0 && changes.files > 0 && (
-          <button type="button" onClick={() => inspect()} className={STAT} title={t("cp.changes")}>
-            <span>{t("cp.files_n", { n: changes.files })}</span>
-            <DiffStat
-              added={changes.added}
-              removed={changes.removed}
-              className="font-sans text-ui"
-            />
-          </button>
-        )}
-        <SessionStatusPopover sessionId={sessionId} />
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {todos.length > 0 && changes.files > 0 && (
+            <button
+              type="button"
+              onClick={() => inspect()}
+              className={STAT}
+              title={t("cp.changes")}
+            >
+              <span>{t("cp.files_n", { n: changes.files })}</span>
+              <DiffStat
+                added={changes.added}
+                removed={changes.removed}
+                className="font-sans text-ui @max-[26em]/status:sr-only"
+              />
+            </button>
+          )}
+          <SessionStatusPopover sessionId={sessionId} />
+        </div>
       </div>
       <FoldPanel open={open && todos.length > 0}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto px-5 pt-0.5 pb-2 text-ui">
@@ -392,7 +448,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
       </FoldPanel>
     </div>
   );
-}
+});
 
 // ---------- 待发队列 ----------
 
@@ -417,7 +473,7 @@ export function PendingList({
   items: PendingItem[];
   onRemove: (item: PendingItem) => void;
   onEdit: (item: PendingItem) => void;
-  onSendNow: (item: PendingItem) => void;
+  onSendNow?: (item: PendingItem) => void;
   onMove: (key: string, toIndex: number) => void;
 }) {
   const t = useT();
@@ -458,9 +514,9 @@ export function PendingList({
       <FoldPanel open={!collapsed}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto">
           {items.map((item) => {
-            const locked = item.kind === "steer" && item.steerId === undefined;
+            const locked = item.locked || (item.kind === "steer" && item.steerId === undefined);
             const queued = item.kind === "queue";
-            const canDrag = queued && queueCount > 1;
+            const canDrag = queued && !item.local && !locked && queueCount > 1;
             const kind =
               PENDING_KIND[item.kind === "steer" ? "steer" : item.mode === "ask" ? "ask" : "queue"];
             return (
@@ -504,6 +560,7 @@ export function PendingList({
                   </TooltipContent>
                 </Tooltip>
                 <span className="min-w-0 flex-1 truncate">
+                  {item.local && (item.local === "unknown" ? t("q.unconfirmed") : t("q.draft"))}
                   {item.text ||
                     item.images.find((image) => image.comment)?.comment?.text ||
                     t("q.image")}
@@ -514,7 +571,7 @@ export function PendingList({
                   )}
                 </span>
                 <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                  {queued && (
+                  {queued && !locked && !item.shell && (
                     <>
                       <IconButton
                         size="xs"
@@ -524,14 +581,16 @@ export function PendingList({
                       >
                         <PencilIcon className="size-4" />
                       </IconButton>
-                      <IconButton
-                        size="xs"
-                        side="top"
-                        label={t("q.send_now")}
-                        onClick={() => onSendNow(item)}
-                      >
-                        <CornerDownLeftIcon className="size-4" />
-                      </IconButton>
+                      {!item.local && onSendNow && (
+                        <IconButton
+                          size="xs"
+                          side="top"
+                          label={t("q.send_now")}
+                          onClick={() => onSendNow(item)}
+                        >
+                          <CornerDownLeftIcon className="size-4" />
+                        </IconButton>
+                      )}
                     </>
                   )}
                   {/* 移除固定在最右：补充项没有前两个按钮时，同一列不会换成「立即发送」 */}
@@ -574,31 +633,34 @@ const PERMISSIONS: {
     description: "perm.workspace_desc",
     icon: ShieldCheckIcon,
   },
-  {
-    id: "workspace_only",
-    label: "perm.workspace_only",
-    description: "perm.workspace_only_desc",
-    icon: LockIcon,
-  },
 ];
 
-function FullAccessRow({
-  yolo,
+function AccessRow({
+  item,
+  checked,
+  disabledReason,
   onChange,
 }: {
-  yolo: boolean;
+  item: (typeof PERMISSIONS)[number];
+  checked: boolean;
+  disabledReason?: string;
   onChange: (enabled: boolean) => void;
 }) {
   const t = useT();
   const switchId = useId();
+  const full = item.id === "full";
+  const yolo = full && checked;
+  const description =
+    disabledReason ??
+    t(checked ? (full ? "perm.yolo_desc" : "perm.workspace_only_desc") : item.description);
   return (
     <div className="flex items-start gap-2.5 rounded-lg px-2 py-1.5 focus-within:bg-accent hover:bg-accent">
-      <ShieldAlertIcon
+      <item.icon
         className={cn("mt-0.5 size-4 shrink-0", yolo ? "text-warn" : "text-muted-foreground")}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-ui">
-          {t("perm.full")}
+          {t(item.label)}
           <label
             htmlFor={switchId}
             className={cn(
@@ -606,7 +668,7 @@ function FullAccessRow({
               yolo ? "text-warn" : "text-muted-foreground",
             )}
           >
-            {t("perm.yolo")}
+            {t(full ? "perm.yolo" : "perm.strict")}
             <DropdownMenuItem
               asChild
               className="cursor-pointer rounded-full p-0.5"
@@ -616,16 +678,15 @@ function FullAccessRow({
                 id={switchId}
                 role="switch"
                 size="sm"
-                checked={yolo}
+                checked={checked}
+                disabled={Boolean(disabledReason)}
                 onCheckedChange={onChange}
-                aria-description={t("perm.yolo_desc")}
+                aria-description={description}
               />
             </DropdownMenuItem>
           </label>
         </div>
-        <div className="text-xs leading-4 text-text-tertiary">
-          {t(yolo ? "perm.yolo_desc" : "perm.full_desc")}
-        </div>
+        <div className="text-xs leading-4 text-text-tertiary">{description}</div>
       </div>
       <CheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
     </div>
@@ -638,69 +699,128 @@ const ENGINES: { id: SessionEngine; label: MsgKey; description: MsgKey }[] = [
   { id: "clm_experimental", label: "engine.clm", description: "engine.clm_desc" },
 ];
 
-export function SessionOptions({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+export const SessionOptions = memo(function SessionOptions({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
   const info = useTranscript((state) => state.metaBySession[sessionId]?.info);
   const draft = useSessions((state) => state.draftSession);
   const isDraft = sessionId === "draft-session";
-  const permission = (isDraft ? draft?.permission : info?.permission) ?? "full";
+  const cwd = isDraft ? draft?.cwd : info?.cwd;
+  const entry = usePermissionOptions(sessionId, cwd);
+  const options = entry?.options;
+  const permission = isDraft
+    ? draftPermission(draft, options)
+    : (info?.permission ?? options?.current);
+  const mode = (id: SessionPermission) => options?.modes.find((option) => option.mode === id);
+  const strict = permission === "workspace_only";
+  const active = permission && mode(permission);
+  const unavailable =
+    entry?.error ??
+    (options && !active?.available ? (active?.reason ?? t("perm.unavailable")) : undefined);
+  const normal = mode("workspace");
+  const restricted = mode("workspace_only");
   const yolo = permission === "yolo";
-  const current =
-    PERMISSIONS.find((item) => item.id === (yolo ? "full" : permission)) ?? PERMISSIONS[0];
+  const current = active?.available
+    ? PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission))
+    : undefined;
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
-  const Icon = current.icon;
+  const Icon = current?.icon ?? ShieldAlertIcon;
+  const permissionLabel = current
+    ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
+    : t("cp.perm_title");
 
   const run = (action: Promise<void>) =>
     void action.catch((error) => toast.error(t("sc.switch_failed", { error: errorText(error) })));
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open && !options) void permissionOptions(sessionId, cwd).catch(() => undefined);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           disabled={disabled}
-          className={cn(CHIP, "group/opts")}
+          className={cn(OPTION_CHIP, "group/opts max-w-1/3")}
+          title={permissionLabel}
           aria-label={yolo ? `${t("cp.options")} · ${t("perm.yolo")}` : t("cp.options")}
         >
-          <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
-          <span className={cn("truncate", yolo && "text-warn")}>
-            {t(yolo ? "perm.yolo" : current.label)}
+          <Icon className={cn("size-3.5 shrink-0", (yolo || unavailable) && "text-warn")} />
+          <span className={cn("truncate", (yolo || unavailable) && "text-warn")}>
+            {permissionLabel}
+            {autonomy.id !== "default" && (
+              <span className="text-text-tertiary"> · {t(autonomy.label)}</span>
+            )}
+            {engine.id !== "standard" && (
+              <span className="text-text-tertiary"> · {t(engine.label)}</span>
+            )}
           </span>
-          {autonomy.id !== "default" && (
-            <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
-          )}
-          {engine.id !== "standard" && (
-            <span className="text-text-tertiary">· {t(engine.label)}</span>
-          )}
-          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180" />
+          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180 @max-lg/composer:hidden" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-72 p-1">
         <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
           {t("cp.perm_title")}
         </DropdownMenuLabel>
+        {unavailable && <p className="px-2 py-1 text-xs text-warn">{unavailable}</p>}
         <DropdownMenuGroup>
-          {PERMISSIONS.map((item) =>
-            item.id === "full" && current.id === "full" ? (
-              <FullAccessRow
-                key={item.id}
-                yolo={yolo}
-                onChange={(enabled) =>
-                  run(setSessionPermission(sessionId, enabled ? "yolo" : "full"))
-                }
-              />
-            ) : (
+          {PERMISSIONS.map((item) => {
+            const workspace = item.id === "workspace";
+            const selected = item.id === current?.id;
+            const target =
+              workspace && !normal?.available && restricted?.available ? "workspace_only" : item.id;
+            const option = mode(target);
+            if (!option?.available && !selected) return null;
+            if (selected && (workspace || item.id === "full")) {
+              const next = workspace
+                ? strict
+                  ? normal
+                  : restricted
+                : mode(yolo ? "full" : "yolo");
+              return (
+                <AccessRow
+                  key={item.id}
+                  item={item}
+                  checked={workspace ? strict : yolo}
+                  disabledReason={next?.available ? undefined : (next?.reason ?? t("perm.refresh"))}
+                  onChange={(enabled) =>
+                    run(
+                      setSessionPermission(
+                        sessionId,
+                        workspace
+                          ? enabled
+                            ? "workspace_only"
+                            : "workspace"
+                          : enabled
+                            ? "yolo"
+                            : "full",
+                      ),
+                    )
+                  }
+                />
+              );
+            }
+            return (
               <OptionItem
                 key={item.id}
                 icon={<item.icon className="size-4" />}
                 label={t(item.label)}
-                description={t(item.description)}
-                selected={item.id === current.id}
-                onSelect={() => run(setSessionPermission(sessionId, item.id))}
+                description={t(
+                  target === "workspace_only" ? "perm.workspace_only_desc" : item.description,
+                )}
+                selected={selected}
+                disabled={!option?.available}
+                onSelect={() => run(setSessionPermission(sessionId, target))}
               />
-            ),
-          )}
+            );
+          })}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <OptionGroup title={t("cp.autonomy")} value={t(autonomy.label)}>
@@ -741,7 +861,7 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /** 次级选项：一行显示当前值，悬停展开子菜单，避免主菜单过长。 */
 function OptionGroup({
@@ -800,11 +920,36 @@ function OptionItem({
 // ---------- 计划开关 ----------
 
 /** 只在 plan 模式下出现，点击退出；进入走 `/plan` 或 Alt+J。 */
-export function PlanToggle({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+export const PlanToggle = memo(function PlanToggle({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
   const active = useTranscript((state) =>
     Boolean(state.metaBySession[sessionId]?.info.plan_active),
   );
+  const selected = useContracts(
+    (s) => s.entries[contractKey(sessionId, "")]?.data.planning_strategy,
+  );
+  const draftStrategy = useSessions((s) => s.draftSession?.planningStrategy);
+  const refresh = () => {
+    if (sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  };
+  useEffect(() => {
+    if (active && sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  }, [sessionId, active]);
+  const strategy = sessionId === "draft-session" ? draftStrategy : selected;
   return (
     <FadePresence show={active} scale={0.95} duration={0.14} exitDuration={0.12}>
       <Tooltip>
@@ -817,7 +962,7 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
                 toast.error(t("slash.plan_failed", { error: errorText(error) })),
               )
             }
-            className={cn(CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
+            className={cn(OPTION_CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
           >
             <ListChecksIcon className="size-3.5" />
             <span>{t("cp.plan")}</span>
@@ -825,9 +970,35 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
         </TooltipTrigger>
         <TooltipContent side="top">{t("cp.plan_exit")} · Alt+J</TooltipContent>
       </Tooltip>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) refresh();
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-6 px-1.5 text-ui" disabled={disabled}>
+            {!strategy || strategy === "normal" ? t("pr.normal") : strategy}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start">
+          {(["normal", "boost", "swarm", "turbo"] as const).map((s) => (
+            <DropdownMenuItem
+              key={s}
+              onSelect={() =>
+                void togglePlanMode(sessionId, true, undefined, s)
+                  .then(refresh)
+                  .catch((error) => toast.error(errorText(error)))
+              }
+            >
+              {s === "normal" ? t("pr.normal") : s[0].toUpperCase() + s.slice(1)}
+              {s === (strategy ?? "normal") && <CheckIcon className="ml-auto size-4" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </FadePresence>
   );
-}
+});
 
 // ---------- 上下文圆环 ----------
 

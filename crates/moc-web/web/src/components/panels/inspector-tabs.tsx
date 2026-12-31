@@ -38,14 +38,15 @@ import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
 import {
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
 import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -284,9 +285,9 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
       ) : (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
-            const swarm = isSwarmSubagent(agent);
-            const canStop = !swarm && isSubagentStoppable(agent.status);
-            const canRetry = !swarm && isSubagentRetryable(agent.status);
+            const managed = isManagedSubagent(agent);
+            const canStop = !managed && isSubagentStoppable(agent.status);
+            const canRetry = !managed && isSubagentRetryable(agent.status);
             return (
               <li key={agent.id} className="group/agent relative">
                 <button
@@ -862,9 +863,11 @@ export function UsageTab({
 
 export function BtwTab({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const touch = useTouchInput();
   const thread = useBtw((state) => state.threads[sessionId]);
-  const focus = useUi((state) => state.focusBtw);
-  const [question, setQuestion] = useState("");
+  const focus = useUi((state) => state.focusBtw === sessionId);
+  const question = useBtw((state) => state.drafts[sessionId] ?? "");
+  const setQuestion = (value: string) => useBtw.getState().setDraft(sessionId, value);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const isDraft = sessionId === "draft-session";
@@ -873,7 +876,11 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
   const lastAnswer = turns.at(-1)?.answer;
 
   useEffect(() => {
-    if (focus > 0) inputRef.current?.focus();
+    const input = inputRef.current;
+    if (!focus || !input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    useUi.getState().set({ focusBtw: null });
   }, [focus]);
 
   useEffect(() => {
@@ -942,9 +949,11 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
             ref={inputRef}
             value={question}
             rows={1}
+            enterKeyHint={touch ? "enter" : undefined}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (touch || event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 ask();
               }

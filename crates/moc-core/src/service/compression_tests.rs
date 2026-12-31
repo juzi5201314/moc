@@ -50,6 +50,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
         .unwrap();
         let new = |cwd: &Path| SessionNewParams {
             cwd: Some(cwd.to_string_lossy().into_owned()),
+            permission: Some(moc_protocol::SessionPermission::Full),
             ..Default::default()
         };
         let (plain_info, compressed_info) = tokio::join!(
@@ -99,6 +100,7 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
                 .append(
                     &info.id,
                     crate::session::entries::EntryPayload::Plan {
+                        contract: None,
                         plan_id: "plan_test".into(),
                         title: "执行计划".into(),
                         path: "local://plan_test.md".into(),
@@ -106,18 +108,22 @@ async fn project_compression_is_selected_per_creation_and_after_config_save() {
                         status: moc_protocol::PlanStatus::Submitted,
                         version: 1,
                         previous_plan_id: None,
+                        review: None,
                     },
                 )
                 .await
                 .unwrap();
             let plan = client
                 .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                    execution_strategy: None,
+                    approval_snapshot: None,
                     session_id: info.id.clone(),
                     plan_id: "plan_test".into(),
                     action: PlanAction::ExecuteNewSession,
                     execution_engine: None,
                     execution_model: None,
                     auto_execute: false,
+                    accept_risk: None,
                 })
                 .await
                 .unwrap();

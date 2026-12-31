@@ -11,7 +11,10 @@ use moc_i18n::t;
 use moc_protocol::RequestContext;
 use moc_protocol::RpcError;
 use moc_protocol::features::flag_for_engine;
+use moc_protocol::methods::SessionDismissDegradationParams;
+use moc_protocol::methods::SessionDismissDegradationResult;
 use moc_protocol::methods::SessionInfo;
+use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
 use moc_protocol::methods::SessionSetFastModeParams;
@@ -26,22 +29,9 @@ pub(super) async fn session_set_permission(
     ctx: RequestContext,
     params: SessionSetPermissionParams,
 ) -> Result<SessionInfo, RpcError> {
-    if !core.inner.sandbox_support.supports(params.permission) {
-        let available = core
-            .inner
-            .sandbox_support
-            .modes
-            .iter()
-            .map(|mode| mode.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if ctx.client().frontend == "webui" && params.policy_version.is_none() {
         return Err(invalid_params(
-            t!(
-                "core.err.permission_unsupported",
-                mode = params.permission.as_str(),
-                available = available
-            )
-            .into_owned(),
+            t!("core.err.sandbox_refresh_web").into_owned(),
         ));
     }
     let record = core
@@ -50,37 +40,46 @@ pub(super) async fn session_set_permission(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let old_permission = record.state.lock().await.permission;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    if record.state.lock().await.session.is_subagent() {
+        return Err(invalid_params(
+            t!("core.err.permission_inherited").into_owned(),
+        ));
+    }
+    let change = record.permission_change.lock().await;
+    if !core
+        .inner
+        .sessions
+        .get_loaded(&params.session_id)
+        .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &record))
+    {
+        return Err(to_rpc(crate::CoreError::Session(
+            t!("core.err.session_unloaded").into_owned(),
+        )));
+    }
     core.inner
         .sessions
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let cwd = record.state.lock().await.session.cwd.clone();
+    core.inner.select_permission(
+        std::path::Path::new(&cwd),
+        Some(params.permission),
+        params.policy_version.as_deref(),
+    )?;
+    let old_permission = record.state.lock().await.permission;
+    if !params.clear_grants && old_permission == params.permission {
+        return Ok(record.state.lock().await.session_info());
+    }
     let mut info = core
         .inner
         .sessions
         .set_permission(&params.session_id, params.permission)
         .await
         .map_err(to_rpc)?;
-    if params.clear_grants || old_permission != params.permission {
-        core.inner
-            .runtime(&params.session_id)
-            .await
-            .sandbox_grants
-            .write()
-            .clear();
-    }
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
-    core.inner.publish_session_update(
-        &params.session_id,
-        None,
-        SessionUpdate::PermissionChanged {
-            permission: info.permission,
-        },
-    );
     let state = record.state.lock().await.metadata();
+    drop(change);
     emit_session_config_changed(
         &core.inner,
         &state,
@@ -139,7 +138,11 @@ pub(super) async fn session_set_engine(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_engine_change(&core.inner, &params.session_id, info.engine);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -182,8 +185,20 @@ pub(super) async fn session_set_autonomy(
         .set_autonomy(&params.session_id, params.autonomy)
         .await
         .map_err(to_rpc)?;
+    if from != params.autonomy {
+        core.inner
+            .runtime(&params.session_id)
+            .await
+            .approval
+            .lock()
+            .invalidate();
+    }
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_autonomy_change(&core.inner, &params.session_id, info.autonomy);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -226,7 +241,11 @@ pub(super) async fn session_set_fast_mode(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     core.inner.publish_session_update(
         &params.session_id,
         None,
@@ -235,6 +254,44 @@ pub(super) async fn session_set_fast_mode(
         },
     );
     Ok(info)
+}
+
+pub(super) async fn session_dismiss_degradation(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionDismissDegradationParams,
+) -> Result<SessionDismissDegradationResult, RpcError> {
+    let wave_id = params.wave_id.trim();
+    if wave_id.is_empty() {
+        return Err(invalid_params("wave_id must not be empty"));
+    }
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let dismissed = core
+        .inner
+        .sessions
+        .dismiss_degradation(&params.session_id, wave_id)
+        .await
+        .map_err(to_rpc)?;
+    if dismissed {
+        core.inner.publish_session_update(
+            &params.session_id,
+            None,
+            SessionUpdate::DegradationDismissed {
+                wave_id: wave_id.to_owned(),
+            },
+        );
+    }
+    Ok(SessionDismissDegradationResult { dismissed })
 }
 
 pub(super) async fn session_set_grill(
@@ -325,7 +382,11 @@ pub(super) async fn session_set_grill(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     mode::emit_grill_change(&core.inner, &params.session_id, info.grill);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(
@@ -350,7 +411,7 @@ pub(super) async fn session_set_model(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
     let (cwd, model_before, is_subagent) = {
         let state = record.state.lock().await;
         (
@@ -375,23 +436,59 @@ pub(super) async fn session_set_model(
         .inner
         .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
     let cancel = ctx.cancel();
-    let outcome = model::switch(
+    // 主会话先完成切换；确有容量缺口时用真实主操作压缩，供各端定向入队。
+    let compact_after_switch =
+        !is_subagent && params.overflow == SessionModelOverflowAction::Compact;
+    let mut outcome = model::switch(
         &core.inner,
         &caps,
         &cancel,
         &params.session_id,
         &model,
-        params.overflow,
+        if compact_after_switch {
+            SessionModelOverflowAction::Switch
+        } else {
+            params.overflow
+        },
         remember,
     )
     .await
     .map_err(to_rpc)?;
     let mut session = outcome.session;
     session.lock = None;
-    session.permission = core.inner.effective_permission(session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut session)
+        .await
+        .map_err(to_rpc)?;
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(&core.inner, &state, "model", &model_before, &session.model).await;
-    drop(_prompt);
+    if compact_after_switch && outcome.overflow.is_some() {
+        let inner = core.inner.clone();
+        outcome.compaction_error = core
+            .run_admitted_operation(
+                &ctx,
+                &params.session_id,
+                super::operation::OperationAdmission::Main,
+                |op, guard| async move {
+                    model::run_compact(
+                        &inner,
+                        &record,
+                        &op,
+                        guard,
+                        prompt_lock,
+                        crate::compact::CompactReason::Switch,
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+            .err()
+            .map(|error| error.message);
+    } else {
+        drop(prompt_lock);
+    }
     core.inner
         .flush_session_updates_for_connection(&params.session_id, ctx.connection_id())
         .await;

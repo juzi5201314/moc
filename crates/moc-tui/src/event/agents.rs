@@ -85,6 +85,9 @@ pub(super) fn cycle_focused_agent(
 
 /// 停止一个子代理：聚焦时的 `Ctrl+S` 用它。
 pub(super) fn stop_agent_operation(app: &App, connection: &EmbeddedConnection, agent_id: String) {
+    if read_only_subagent(app, &agent_id) {
+        return;
+    }
     // 停止请求的父会话永远是代理面挂靠的那个：聚焦子代理时 `app.session` 是子代理自己。
     let Some(parent_session_id) = app.agents_root_id() else {
         return;
@@ -116,6 +119,9 @@ pub(super) fn stop_agent_operation(app: &App, connection: &EmbeddedConnection, a
 /// 重试一个非运行中的直接子代理：聚焦子代理时 `/retry` 走 `agent/retry`，
 /// 保证状态回写注册表且收尾报告仍能通知父会话。
 pub(super) fn retry_agent_operation(app: &App, connection: &EmbeddedConnection, agent_id: String) {
+    if read_only_subagent(app, &agent_id) {
+        return;
+    }
     let Some(parent_session_id) = app.agents_root_id() else {
         return;
     };
@@ -137,10 +143,14 @@ pub(super) fn retry_agent_operation(app: &App, connection: &EmbeddedConnection, 
     });
 }
 
-fn archived_subagent(app: &App, session_id: &str) -> bool {
-    app.subagents
-        .get(session_id)
-        .is_some_and(|view| view.info.status == AgentStatus::Archived)
+fn read_only_subagent(app: &App, session_id: &str) -> bool {
+    app.subagents.get(session_id).is_some_and(|view| {
+        view.info.status == AgentStatus::Archived
+            || matches!(
+                view.info.preset.as_deref(),
+                Some("plan-reviewer" | "boost-worker" | "boost-improver" | "turbo-helper")
+            )
+    })
 }
 
 /// 聚焦进入或返回：按 `/resume` 同路加载目标会话。
@@ -153,7 +163,7 @@ pub(super) fn load_focus(
     session_id: String,
     returning: bool,
 ) {
-    let read_only = archived_subagent(app, &session_id);
+    let read_only = read_only_subagent(app, &session_id);
     let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
@@ -267,7 +277,7 @@ pub(super) fn apply_focus_loaded(
     let before_entry_id = page.entries.first().map(|entry| entry.id.clone());
     let cwd = page.session.cwd.clone();
     let todos = page.todos;
-    let read_only = archived_subagent(app, &page.session.id)
+    let read_only = read_only_subagent(app, &page.session.id)
         || page
             .session
             .agent_preset
@@ -275,6 +285,7 @@ pub(super) fn apply_focus_loaded(
             .is_some_and(|p| p.starts_with("swarm-"));
     let session_id = page.session.id.clone();
     app.switch_session(page.session, blocks);
+    app.prompt.image_base = page.user_image_count;
     if let Some(pending) = app.attached_fusion_pending.remove(&session_id) {
         app.fusion_pending = pending;
     }

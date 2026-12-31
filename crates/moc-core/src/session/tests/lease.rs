@@ -1,6 +1,94 @@
 use super::*;
 
 #[tokio::test]
+async fn queue_claim_reconciles_by_reserved_entry_across_lease_changes() {
+    use crate::session::queue::Claim;
+    use moc_protocol::{InputPart, PromptMode, QueuePause, QueuePrompt};
+    let directory = tempfile::tempdir().unwrap();
+    let first = SessionTable::new(directory.path(), true);
+    let second = SessionTable::new(directory.path(), true);
+    let info = first
+        .create(
+            "/tmp/project",
+            "p/model",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap();
+    let sid = &info.id;
+    first
+        .append_message(sid, Message::user_text("相同正文"), None, None)
+        .await
+        .unwrap();
+    let a = first.get(sid).await.unwrap();
+    first.ensure_write_lease(sid, &a, "webui").await.unwrap();
+    assert!(second.get(sid).await.is_err());
+    let prompt = QueuePrompt {
+        input: vec![InputPart::Text {
+            text: "相同正文".into(),
+        }],
+        mode: Some(PromptMode::Ask),
+    };
+    let mut gate = a.lease_gate.lock().await;
+    let mut disk = gate.disk.clone();
+    let (id, bytes) = disk.add(Some(&prompt)).unwrap();
+    let claim = Claim {
+        item_id: id.clone(),
+        entry_id: Some(crate::ids::entry_id()),
+        operation_id: "op_b".into(),
+    };
+    disk.claim = Some(claim.clone());
+    assert!(!first.release_lease(&a), "发布过程中不能释放租约");
+    assert!(second.get(sid).await.is_err());
+    gate.publish(&a, disk, Some((id.clone(), bytes.unwrap())))
+        .await
+        .unwrap();
+    drop(gate);
+    assert!(first.release_lease(&a));
+    // 仅清单变化，不能靠转写时间判断是否需要重读。预留 ID 不存在不能认领同文条目。
+    let b = second.get(sid).await.unwrap();
+    second.ensure_write_lease(sid, &b, "tui").await.unwrap();
+    let mut gate = b.lease_gate.lock().await;
+    assert_eq!(gate.disk.paused, Some(QueuePause::Interrupted));
+    assert!(gate.disk.claim.is_none());
+    assert_eq!(gate.disk.prompt(&b, &id).await.unwrap(), prompt);
+    let mut disk = gate.disk.clone();
+    disk.paused = None;
+    disk.claim = Some(claim.clone());
+    gate.publish(&b, disk, None).await.unwrap();
+    drop(gate);
+    let reserved = claim.entry_id.unwrap();
+    second
+        .append_queued_input(
+            sid,
+            Message::user_text("相同正文"),
+            entries::UserInput::Manual,
+            reserved.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(second.release_lease(&b));
+    // 用户消息已同步到磁盘，但消费清单还未来得及写入。
+    first.ensure_write_lease(sid, &a, "webui").await.unwrap();
+    let gate = a.lease_gate.lock().await;
+    assert!(gate.disk.items.is_empty());
+    assert!(gate.disk.claim.is_none());
+    let waiting = gate.disk.waiting.as_ref().unwrap();
+    assert_eq!(waiting.entry_id, reserved);
+    assert_eq!(waiting.mode, Some(PromptMode::Ask));
+    assert!(gate.completed.is_none());
+    drop(gate);
+    first.delete(sid).await.unwrap();
+    assert!(first.ensure_write_lease(sid, &a, "webui").await.is_err());
+    assert!(second.ensure_write_lease(sid, &b, "tui").await.is_err());
+    assert!(!a.paths.transcript.exists() && !a.paths.sidecar.join("queue").exists());
+}
+
+#[tokio::test]
 async fn write_lease_replays_external_history_before_repairing_torn_tail() {
     use tokio::io::AsyncWriteExt;
 
@@ -306,39 +394,45 @@ async fn a_second_table_cannot_take_the_write_lease_while_the_first_holds_it() {
             .is_none(),
         "自身持锁时 load_pages 不应报告只读锁"
     );
-    // 只读加载不取租约，因此在别人持锁时仍然成功。
+    // 元数据仍可列出，但持有者之外不能读取正文。
     let second = SessionTable::new(directory.path(), true);
-    let loaded = second.load(&info.id, None).await.expect("只读加载");
-    assert_eq!(loaded.entries[0].message.text(), "写者");
-    assert_eq!(
-        loaded
-            .session
-            .lock
-            .as_ref()
-            .map(|lock| lock.frontend.as_str()),
-        Some("tui"),
-        "只读加载能看到持有者投影"
+    assert!(second.load(&info.id, None).await.is_err());
+    assert!(
+        second
+            .load_pages(&info.id, None, 32, None, None, None, false)
+            .await
+            .is_err()
     );
+    assert!(second.search("写者", None, 10).await.unwrap().0.is_empty());
     assert_eq!(
         second.list().await.expect("外部列表")[0]
             .lock
             .as_ref()
             .map(|lock| lock.frontend.as_str()),
-        Some("tui"),
+        Some("moc-core"),
         "外部进程列表仍应看到持有者投影"
     );
 
-    let second_record = second.get(&info.id).await.expect("取第二份会话");
     let error = second
-        .ensure_write_lease(&info.id, &second_record, "webui")
+        .get(&info.id)
         .await
-        .expect_err("第二份会话不能取得写租约");
+        .err()
+        .expect("不能取得第二份会话");
     assert!(
         error.to_string().contains("SESSION_LOCKED"),
-        "错误码要能让前端降到只读：{error}"
+        "冲突必须返回占用错误：{error}"
     );
 
     assert!(first.release_lease(&first_record));
+    let second_record = second.get(&info.id).await.expect("释放后允许读取");
+    assert_eq!(
+        second.load(&info.id, None).await.unwrap().entries[0]
+            .message
+            .text(),
+        "写者"
+    );
+    let third = SessionTable::new(directory.path(), true);
+    assert!(third.load(&info.id, None).await.is_err());
     second
         .ensure_write_lease(&info.id, &second_record, "webui")
         .await
@@ -366,7 +460,7 @@ async fn lock_refreshes_external_appends_and_replaced_transcript_handles() {
         .await
         .unwrap();
     let second = SessionTable::new(directory.path(), true);
-    second.load(&info.id, None).await.unwrap();
+    assert!(second.load(&info.id, None).await.is_err());
     let first_record = first.get(&info.id).await.unwrap();
     first
         .ensure_write_lease(&info.id, &first_record, "first")
@@ -473,6 +567,13 @@ async fn write_lease_repairs_torn_tail_after_transcript_rewrite() {
         .append_message(&info.id, Message::assistant_text("接管续写"), None, None)
         .await
         .unwrap();
+    assert!(
+        SessionTable::new(directory.path(), true)
+            .load(&info.id, None)
+            .await
+            .is_err()
+    );
+    assert!(first.release_lease(&first_record));
     let restored = SessionTable::new(directory.path(), true)
         .load(&info.id, None)
         .await

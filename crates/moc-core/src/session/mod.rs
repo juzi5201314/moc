@@ -1,11 +1,14 @@
 //! 会话表、追加式 transcript，以及每个会话的提示互斥。
 
 mod archive;
+pub(crate) mod delivery;
 pub mod entries;
 mod history_cache;
+pub(crate) mod images;
 pub use moc_shared::lock;
 pub(crate) mod log;
 pub mod maintenance;
+pub(crate) mod packed;
 pub(crate) mod search;
 pub mod state;
 pub mod store;
@@ -51,6 +54,7 @@ pub(super) struct RewindTail {
 pub(crate) enum SessionCommitEvent {
     Appended(Entry),
     Rewritten(Option<moc_protocol::methods::HistoryResetReason>),
+    QueueChanged(moc_protocol::QueueSnapshot),
 }
 
 /// 同步提交钩子：绝不可阻塞或回锁 `SessionRecord.state`。
@@ -91,10 +95,21 @@ impl RewindTail {
 
 /// 一份加载中的会话。
 pub struct SessionRecord {
+    pub(crate) environment: parking_lot::RwLock<Option<Arc<moc_shared::environment::Environment>>>,
+    pub(crate) binding: parking_lot::Mutex<(u64, Option<u64>)>,
+    pub(crate) files: Arc<tokio::sync::RwLock<()>>,
     pub state: Arc<Mutex<SessionState>>,
     pub prompt_lock: Arc<Mutex<()>>,
+    /// 仅根会话和权限独立的审查角色提供执行策略，子代理不使用自己的历史权限。
+    permission: RwLock<Arc<PermissionEpoch>>,
+    /// 权限切换与截断历史、卸载互斥，不占用整轮提示锁。
+    pub(crate) permission_change: Mutex<()>,
     pub(crate) skills_compacting: AtomicBool,
     append_lock: Mutex<()>,
+    /// 父报告收件与分支改写共用，永远不在此锁内等待提示锁。
+    pub(crate) delivery_lock: Mutex<()>,
+    /// 冷加载或子交付中断后才需要扫描直属子摘要；每次模型请求不遍历目录。
+    pub(crate) delivery_pending: AtomicBool,
     title_generation: std::sync::atomic::AtomicU64,
     active: AtomicBool,
     /// 曾打开写模式的会话拥有运行态，不能作为只读缓存自动回收。
@@ -105,13 +120,15 @@ pub struct SessionRecord {
     /// 磁盘上还没有 transcript 文件时为 `None`；第一次 append 时才写入磁盘。
     file: Mutex<Option<SessionFile>>,
     header: Entry,
+    /// 冷读先取得存储所有权，升级成功前不具备写入、修复或派发资格。
+    ownership: parking_lot::Mutex<Option<Arc<lock::SessionLockGuard>>>,
     /// 跨进程写租约；`None` 表示本进程只读打开或尚未打开写模式。
     ///
     /// 用同步锁包装：只在取/放租约的短临界区里访问，不跨 `await`。
     /// 结果事务共享租约句柄，卸载不能在在途写入完成前释放内核锁。
     lease: parking_lot::Mutex<Option<Arc<lock::SessionLockGuard>>>,
-    /// 串行化「检查 → 取租约 → 对齐磁盘」的整个流程，避免两个并发请求同时去抢内核锁。
-    lease_gate: Mutex<()>,
+    /// 生命周期门闩；只在持有写租约期间缓存清单和前置任务的运行态证明。
+    pub(crate) lease_gate: queue::LeaseGate,
     /// 回退截掉的尾部，栈式存放供 `redo` 前滚；每次回退压一层，栈顶是当前可接回的
     /// 那段。栈顶首条的 `parent_id` 接不上当前 tip 时整条废弃时间线作废（清空）。
     ///
@@ -130,7 +147,7 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    fn parent_id(&self) -> Option<&str> {
+    pub(crate) fn parent_id(&self) -> Option<&str> {
         let Entry::Header {
             parent_session_id, ..
         } = &self.header
@@ -149,6 +166,10 @@ impl SessionRecord {
         self.accessed.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn disconnected(&self) {
+        self.accessed.store(store::now_ms(), Ordering::Release);
+    }
+
     pub(crate) fn cache_bytes(&self) -> usize {
         self.cache_bytes
     }
@@ -161,9 +182,13 @@ impl SessionRecord {
         self.file.lock().await.is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()
+    }
+
+    pub(crate) fn pin(&self) {
+        self.pinned
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn try_prompt_lock(&self) -> Result<OwnedMutexGuard<()>, CoreError> {
@@ -186,19 +211,26 @@ pub struct SessionTable {
     records: RwLock<HashMap<String, Arc<SessionRecord>>>,
     /// 只合并同一个 ID 的冷加载；弱引用让完成或取消的加载不留下永久锁表。
     loading: parking_lot::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    // 正文搜索与并发冷打开共享同一把内核锁；弱引用不延长短查询持有期。
+    owners: parking_lot::Mutex<HashMap<PathBuf, std::sync::Weak<lock::SessionLockGuard>>>,
     /// 状态提交同步钩子；由 `Core` 在构造完成后注册，锁序恒为 `record.state -> 运行投影`。
     commit_hook: RwLock<Option<CommitHook>>,
 }
 
 mod configuration;
+mod fork;
 mod history;
 mod lease;
 mod lifecycle;
+mod permission;
+pub(crate) use permission::PermissionEpoch;
 pub(crate) mod persistence;
 mod plugin_state;
+pub(crate) mod queue;
 mod rewind;
 
 pub(crate) use history::{LoadPageOptions, build_load_page_result};
+pub(crate) use lifecycle::{root_swarm_status, root_swarm_status_for_sidecar};
 
 impl SessionTable {
     pub fn new(root: impl Into<PathBuf>, locking: bool) -> Self {
@@ -207,6 +239,7 @@ impl SessionTable {
             locking,
             records: RwLock::new(HashMap::new()),
             loading: parking_lot::Mutex::new(HashMap::new()),
+            owners: Default::default(),
             commit_hook: RwLock::new(None),
         }
     }

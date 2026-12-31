@@ -21,6 +21,148 @@ fn provider_config(api_key: &str) -> String {
 }
 
 #[test]
+fn network_is_global_and_overrides_are_resolved_before_inheritance() {
+    use moc_network::Route;
+    use moc_protocol::ConfigScope;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".moc");
+    let project = root.path().join("project");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(project.join(".moc")).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[network]\ndefault='direct'\nbash='system'\nupdate='socks5h://localhost:1080'\n",
+    )
+    .unwrap();
+    let overlay = root.path().join("override.toml");
+    fs::write(
+        &overlay,
+        "[network]\ndefault='http://localhost:8888'\nmcp='direct'\n",
+    )
+    .unwrap();
+    let boot = core_config(&home, &project, vec![overlay]);
+    let global = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(
+        global.network.models,
+        Route::parse("http://localhost:8888", "").unwrap()
+    );
+    assert_eq!(global.network.web_fetch, global.network.default);
+    assert_eq!(global.network.bash, Route::default());
+    assert_eq!(global.network.mcp, Route::direct());
+    assert_eq!(network::update_route(&home).unwrap(), global.network.update);
+    assert_eq!(
+        global.for_project(root.path()).unwrap().network,
+        global.network
+    );
+    let view = editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
+    assert!(
+        view.fields
+            .iter()
+            .any(|field| field.path == ["network", "default"])
+    );
+    let project_view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert!(
+        !project_view
+            .fields
+            .iter()
+            .any(|field| field.path[0] == "network")
+    );
+    assert!(
+        editor::save(
+            &boot,
+            ConfigScope::Project,
+            &project,
+            serde_json::json!({"network":{"default":"direct"}}),
+            &project_view.revision
+        )
+        .is_err()
+    );
+    fs::write(
+        project.join(".moc/config.toml"),
+        "[network]\nmcp='system'\n",
+    )
+    .unwrap();
+    assert!(global.for_project(&project).is_err());
+}
+
+#[test]
+fn network_rejects_invalid_settings_without_printing_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = core_config(dir.path(), dir.path(), vec![]);
+    for setting in [
+        "default='inherit'",
+        "bash='http://user:private@host:80'",
+        "mcp='http://proxy/path'",
+        "no_proxy=['10.0.0.0/33']",
+        "no_proxy=['https://example.org']",
+    ] {
+        fs::write(
+            dir.path().join("config.toml"),
+            format!("[network]\n{setting}\n"),
+        )
+        .unwrap();
+        let error = ResolvedConfig::load(&config)
+            .err()
+            .expect("必须拒绝非法代理配置");
+        assert!(!error.to_string().contains("private"));
+    }
+}
+
+#[test]
+fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
+    use moc_protocol::ConfigScope;
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(project.join(".moc")).unwrap();
+    let boot = core_config(root.path(), &project, vec![]);
+    let global = ResolvedConfig::load(&boot).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Global, &project).unwrap();
+    assert_eq!(view.defaults["sandbox"]["default_mode"], "workspace");
+    assert_eq!(view.defaults["sandbox"]["external_network"], true);
+    let fields = moc_shared::catalog::fields(&view.defaults);
+    assert!(fields.windows(2).any(|pair| {
+        pair[0].path == ["sandbox", "network"] && pair[1].path == ["sandbox", "external_network"]
+    }));
+    assert_eq!(
+        global.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Open
+    );
+    assert_eq!(
+        SandboxConfig::default().default_mode,
+        SessionPermission::Workspace
+    );
+    assert_eq!(global.sandbox.default_mode, SessionPermission::Workspace);
+
+    fs::write(
+        root.path().join("config.toml"),
+        "[sandbox]\ndefault_mode='full'\n",
+    )
+    .unwrap();
+    let global = ResolvedConfig::load(&boot).unwrap();
+    let inherited = global.for_project(&project).unwrap();
+    assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
+    // 项目旧配置要迁移成显式工作区，而不是删除后继承全局 Full。
+    let config = project.join(".moc/config.toml");
+    let legacy = "[sandbox]\ndefault_mode='landlock'\n";
+    fs::write(&config, legacy).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert_eq!(view.document["sandbox"]["default_mode"], "workspace");
+    assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
+    fs::write(
+        project.join(".moc/config.toml"),
+        "[sandbox]\ndefault_mode='workspace_only'\nexternal_network=false\n",
+    )
+    .unwrap();
+    let local = global.for_project(&project).unwrap();
+    assert_eq!(local.sandbox.default_mode, SessionPermission::WorkspaceOnly);
+    assert_eq!(
+        local.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Loopback
+    );
+}
+
+#[test]
 fn yolo_is_a_user_preference_not_a_project_sandbox_mode() {
     let config = SandboxConfig {
         default_mode: SessionPermission::Yolo,
@@ -78,6 +220,10 @@ fn sandbox_paths_are_expanded_and_allow_paths_must_exist() {
         SessionPermission::WorkspaceOnly
     );
     assert!(!config.sandbox.network);
+    assert_eq!(
+        config.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Off
+    );
     assert_eq!(config.sandbox.on_denied, OnDenied::Deny);
     assert_eq!(
         config.sandbox.extra_read_paths,
@@ -488,16 +634,8 @@ async fn model_concurrency_shares_total_but_isolates_backoff_and_recovery() {
     assert_ne!(slow.rate_key(), fast.rate_key());
     let gate = Arc::new(ProviderGate::default());
     let cancel = CancellationToken::new();
-    let acquire = |model| {
-        gate.acquire_model(
-            model,
-            RequestPriority::Subagent,
-            0,
-            Duration::ZERO,
-            &cancel,
-            |_| {},
-        )
-    };
+    let acquire =
+        |model| gate.acquire_model(model, RequestPriority::Subagent, 0, &cancel, None, |_| {});
     let mut a = acquire(&slow).await.unwrap();
     let mut queued_a = Box::pin(acquire(&low));
     assert!(futures_util::poll!(&mut queued_a).is_pending());
@@ -618,8 +756,39 @@ fn reasoning_defaults_to_standard_effort_levels() {
             ThinkingLevel::High,
             ThinkingLevel::Xhigh,
             ThinkingLevel::Max,
+            ThinkingLevel::Off,
         ]
     );
+    assert_eq!(config.resolve_model("p/m").unwrap().selector, "p/m:low");
+    assert!(config.resolve_model("p/m:off").is_ok());
+}
+
+#[test]
+fn thinking_levels_control_off_for_selectors_and_api_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), Vec::new());
+    let load = |settings: &str| {
+        fs::write(
+            dir.path().join("config.toml"),
+            format!("[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n[providers.p.models.m]\n{settings}\n"),
+        )
+        .unwrap();
+        ResolvedConfig::load(&boot)
+    };
+    let cfg = load("thinking_levels=['off','high']").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
+    assert!(cfg.resolve_model("p/m:high").is_ok());
+    let cfg = load("thinking_levels=['off']").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
+    assert!(cfg.resolve_model("p/m:high").is_err());
+    let cfg = load("thinking_levels=['high']").unwrap();
+    assert!(cfg.resolve_model("p/m:off").is_err());
+    assert!(cfg.resolve_model("fusion:p/m+p/m:off").is_err());
+    assert!(load("thinking_levels=[]").is_err());
+    assert!(load("thinking_levels=['high']\ncompat.extra_body.reasoning_effort='none'").is_err());
+    let cfg =
+        load("thinking_levels=['high','off']\ncompat.extra_body.reasoning_effort='none'").unwrap();
+    assert_eq!(cfg.resolve_model("p/m").unwrap().selector, "p/m:off");
 }
 
 #[test]
@@ -851,7 +1020,7 @@ fn model_levels_survive_recent_eviction_prune_deleted_and_preserve_disabled() {
 [providers.p.models.a]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n{extra_a}\
 [providers.p.models.b]\nreasoning=true\nthinking_levels=['low','high','xhigh']\n\
 {model_c}\
-[providers.p.models.\"qwen3:8b\"]\nreasoning=true\nthinking_levels=['low','high']\n"
+[providers.p.models.\"qwen3:8b\"]\nreasoning=true\nthinking_levels=['low','high','off']\n"
         )
     };
     fs::write(home.join("config.toml"), cfg_text("", true)).unwrap();
@@ -1173,31 +1342,91 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
 }
 
 #[test]
+fn model_role_references_follow_project_overrides_and_reject_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), Vec::new());
+    let load = |roles: &str| {
+        let settings = toml::from_str(&format!(
+            "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+             [providers.p.models.m]\n[models.roles]\n{roles}"
+        ))
+        .unwrap();
+        ResolvedConfig::load_with_settings(&boot, Some(settings))
+    };
+    let cfg = load(
+        "explore='role:browser'\nbrowser='role:boost_worker'\nboost_worker='p/m:low'\n\
+         title='role:explore'\nplan_reviewer='role:explore'\nboost_improver='role:plan_reviewer'\n\
+         approval='role:boost_worker'",
+    )
+    .unwrap();
+    assert_eq!(cfg.roles.boost_improver, "p/m:low");
+    assert_eq!(
+        cfg.resolve_title_model("p/m:high")
+            .unwrap()
+            .unwrap()
+            .selector,
+        "p/m:low"
+    );
+    fs::create_dir(dir.path().join(".moc")).unwrap();
+    let project = dir.path().join(".moc/config.toml");
+    fs::write(&project, "[models.roles]\nboost_worker='inherit'").unwrap();
+    let local = cfg.for_project(dir.path()).unwrap();
+    assert_eq!(local.roles.explore, "inherit");
+    assert_eq!(local.roles.plan_reviewer, "inherit");
+    assert_eq!(local.roles.approval, "p/m:low");
+    fs::write(&project, "[models.roles]\nboost_worker='role:explore'").unwrap();
+    let error = cfg
+        .for_project(dir.path())
+        .err()
+        .unwrap()
+        .detail()
+        .to_owned();
+    assert!(
+        error.contains("explore -> browser -> boost_worker -> explore"),
+        "{error}"
+    );
+
+    for roles in [
+        "title='role:title'",
+        "explore='role:browser'\nbrowser='role:explore'",
+        "explore='role:image_gen'",
+        "image_gen='role:explore'",
+        "browser='role:missing'",
+        "browser='role:title'\ntitle='local'",
+        "title='role:explore'\nexplore='none'",
+        "approval='role:browser'",
+    ] {
+        assert!(load(roles).is_err(), "{roles}");
+    }
+}
+
+#[test]
 fn title_role_and_language_resolution() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let provider = "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
         [providers.p.models.main]\nreasoning=true\nthinking_levels=['low','high']\n\
-        [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high']\n";
+        [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high','off']\n";
 
-    // 默认 title = inherit：继承主会话模型（含 Fusion 取 lead）但强制关闭思考。
+    // 主模型不支持 off，标题使用模型默认等级，不继承会话的 high。
     fs::write(home.join("config.toml"), provider).unwrap();
     let boot = core_config(&home, dir.path(), Vec::new());
     let cfg = ResolvedConfig::load(&boot).unwrap();
     assert_eq!(cfg.roles.title, "inherit");
+    assert!(!cfg.roles.title_fallback_to_main);
     assert_eq!(cfg.session.title_language, "auto");
     let inherited = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(inherited.id, "p/main");
-    assert_eq!(inherited.thinking_level, ThinkingLevel::Off);
+    assert_eq!(inherited.thinking_level, ThinkingLevel::Low);
     let from_fusion = cfg
         .resolve_title_model("fusion:p/main:high+p/fast:low")
         .unwrap()
         .unwrap();
     assert_eq!(from_fusion.id, "p/main");
-    assert_eq!(from_fusion.thinking_level, ThinkingLevel::Off);
+    assert_eq!(from_fusion.thinking_level, ThinkingLevel::Low);
 
-    // 显式指定模型但不带等级：关闭思考；显式带等级：尊重指定等级。
+    // 支持 off 的标题模型优先关闭思考，显式指定的等级优先。
     fs::write(
         home.join("config.toml"),
         format!("[models.roles]\ntitle='p/fast'\n[session]\ntitle_language='粤语'\n{provider}"),
@@ -1208,16 +1437,32 @@ fn title_role_and_language_resolution() {
     let explicit_bare = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(explicit_bare.id, "p/fast");
     assert_eq!(explicit_bare.thinking_level, ThinkingLevel::Off);
+    assert!(
+        cfg.resolve_title_fallback("p/main:high", &explicit_bare)
+            .unwrap()
+            .is_none()
+    );
 
     fs::write(
         home.join("config.toml"),
-        format!("[models.roles]\ntitle='p/fast:low'\n{provider}"),
+        format!("[models.roles]\ntitle='p/fast:low'\ntitle_fallback_to_main=true\n{provider}"),
     )
     .unwrap();
     let cfg = ResolvedConfig::load(&boot).unwrap();
     let explicit_level = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(explicit_level.id, "p/fast");
     assert_eq!(explicit_level.thinking_level, ThinkingLevel::Low);
+    let fallback = cfg
+        .resolve_title_fallback("fusion:p/main:high+p/fast:low", &explicit_level)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fallback.id, "p/main");
+    assert_eq!(fallback.thinking_level, ThinkingLevel::Low);
+    assert!(
+        cfg.resolve_title_fallback("p/fast:high", &explicit_level)
+            .unwrap()
+            .is_none()
+    );
 
     // local 模式返回 None；非法控制字符语言被拒绝。
     fs::write(

@@ -287,7 +287,13 @@ pub(super) fn handle_key(
             return;
         }
         Some("queue") => {
-            crate::queue::submit(app, connection, true);
+            if !app.prompt.independent
+                && app.prompt_text().split_whitespace().next() == Some("/ask")
+            {
+                commit_prompt(app, connection);
+            } else {
+                crate::queue::submit(app, connection, true);
+            }
             return;
         }
         Some("queue_edit") => {
@@ -320,7 +326,7 @@ pub(super) fn handle_key(
     } else {
         (modifiers, code)
     };
-    // 原生终端语义：有选区时 Ctrl+C 先复制，没有选区才走取消/清空输入。
+    // 有选区时 Ctrl+C 优先复制，不触发清空或退出。
     if app.selection.is_some()
         && matches!(code, KeyCode::Char('c' | 'C'))
         && (modifiers == KeyModifiers::CONTROL
@@ -380,16 +386,7 @@ pub(super) fn handle_key(
     }
     match (code, modifiers) {
         (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-            if app.prompt_running {
-                if app.take_ctrl_c_pending(CtrlCPending::Quit) {
-                    app.should_quit = true;
-                } else {
-                    app.ctrl_c_pending = Some((CtrlCPending::Quit, std::time::Instant::now()));
-                    app.cancel_requested = true;
-                    app.set_notice(t!("tui.event.stopping_quit").into_owned());
-                    cancel_prompt(&connection.client, app);
-                }
-            } else if !app.prompt_text().is_empty() {
+            if !app.prompt_running && !app.prompt_text().is_empty() {
                 if app.take_ctrl_c_pending(CtrlCPending::ClearPrompt) {
                     app.prompt.clear();
                     app.prompt_changed();
@@ -431,6 +428,7 @@ pub(super) fn handle_key(
             );
         }
         (KeyCode::Char('v'), KeyModifiers::CONTROL) => spawn_clipboard_paste(app.events.clone()),
+        (KeyCode::Char('y'), KeyModifiers::ALT) => crate::personal::open(app, connection),
         (KeyCode::Char('p'), KeyModifiers::CONTROL) => app.open_model_picker(),
         (KeyCode::Char('r'), KeyModifiers::CONTROL) => open_session_picker(app, connection),
         (KeyCode::Char('s'), KeyModifiers::CONTROL) if app.focused.is_some() => {
@@ -447,7 +445,7 @@ pub(super) fn handle_key(
             cycle_focused_agent(app, connection, 1);
         }
         (KeyCode::Char('g' | 'G'), KeyModifiers::ALT)
-            if app.session.as_ref().is_some_and(|session| session.plan_active) =>
+            if app.entering_plan.is_none() && app.grill_level().is_some() =>
         {
             super::commands::cycle_grill_live(app, connection);
         }
@@ -474,8 +472,7 @@ pub(super) fn handle_key(
         }
         (KeyCode::Esc, _) => {
             if app.focused.is_some() && app.focus == Focus::Prompt && app.prompt_text().is_empty() {
-                // 聚焦子代理时的 `Esc` 只返回主会话，不打断子代理（omp Hub 的语义）；
-                // 取消仍在运行的那个提示交给 `Ctrl+C`。
+                // 聚焦子代理时，空输入框上的 Esc 只返回主会话。
                 leave_focus(app, connection);
             } else if app.prompt_running {
                 request_stop(app, connection);
@@ -583,10 +580,11 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
         app.set_notice(t!("tui.event.skills_compacting").into_owned());
         return;
     }
-    if accept_completion(app, Some(connection), true) {
+    if app.prompt.independent {
+        crate::queue::submit(app, connection, false);
         return;
     }
-    if crate::btw::submit(app, connection) {
+    if accept_completion(app, Some(connection), true) || crate::btw::submit(app, connection) {
         return;
     }
     let trimmed_text = app.prompt_text().trim_start();
@@ -597,11 +595,13 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
             super::swarm::submit(app, connection);
             return;
         }
-        if matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
-            && app.prompt.has_attached_images()
+        if matches!(name, "/boost" | "/turbo")
+            || (name == "/plan" && app.prompt.plan_grill.is_active())
+            || (matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
+                && app.prompt.has_attached_images())
         {
             let cmd = name.to_owned();
-            super::commands::submit_prompt_command_with_images(app, connection, &cmd);
+            super::commands::submit_prompt_command(app, connection, &cmd);
             return;
         }
         if app.prompt.has_attached_images() {
@@ -630,8 +630,8 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
     crate::queue::submit(app, connection, false);
 }
 
-/// 请求停止当前提示（`Esc` 与图例「停止」共用）；已在停止中时不重复发送。
-pub(super) fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
+/// Esc 请求停止当前提示；已在停止中时不重复发送。
+fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
     if !app.cancel_requested {
         app.cancel_requested = true;
         if app.skills_compacting {

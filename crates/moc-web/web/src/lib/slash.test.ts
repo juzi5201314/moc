@@ -31,6 +31,16 @@ function meta(partial: Partial<CommandMeta> & { name: string }): CommandMeta {
 }
 
 describe("slash 注册表语义", () => {
+  it("/shake media 只对当前会话发起裁剪，缺失或错误参数不执行", async () => {
+    const commands = [fromMeta(meta({ name: "shake", needsSession: true }))];
+    const call = vi.spyOn(rpc, "call").mockResolvedValue({ removed: 0 });
+    runSlash("session", "/shake", commands);
+    runSlash("session", "/shake media all", commands);
+    expect(call).not.toHaveBeenCalled();
+    runSlash("session", "/shake media", commands);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+    expect(call).toHaveBeenCalledWith("session/shake_media", { session_id: "session" });
+  });
   it("空历史与草稿显示友好提示，正常压缩和真正失败保持原反馈", async () => {
     const originalLocale = useI18n.getState().locale;
     const call = vi.spyOn(rpc, "call");
@@ -271,6 +281,7 @@ describe("slash 注册表语义", () => {
               acceptsText: true,
               description: "goal",
               textConflicts: ["swarm_member", "swarm_active", "plan_active"],
+              textAvailableDuringTask: false,
               choices: [
                 {
                   value: "resume",
@@ -329,6 +340,7 @@ describe("slash 注册表语义", () => {
             session_id: sid,
             enter_plan: true,
           }),
+          false,
         ),
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
@@ -362,6 +374,35 @@ describe("slash 注册表语义", () => {
           active: false,
         }),
       );
+
+      // 4. 非 Plan 模式下 `/goal 新目标` 走原子 `session/prompt(enter_goal=true)` 并保留 `/goal ` 前缀；运行中拦截新建。
+      useTranscript.getState().mutate(sid, (view) => {
+        view.info.plan_active = false;
+        view.goal = null;
+      });
+      call.mockClear();
+      expect(runSlash(sid, "/goal 新目标", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          {
+            session_id: sid,
+            input: [{ type: "text", text: "/goal 新目标" }],
+            enter_goal: true,
+          },
+          false,
+        ),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/goal")).toBe(false);
+
+      useTranscript.getState().mutate(sid, (view) => {
+        view.running = true;
+      });
+      useComposer.getState().setText(sid, "/goal 运行中新建");
+      call.mockClear();
+      expect(runSlash(sid, "/goal 运行中新建", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/goal 运行中新建");
     } finally {
       useTranscript.getState().drop(sid);
       useComposer.getState().clearDraft(sid);
@@ -382,7 +423,6 @@ describe("slash 注册表语义", () => {
     };
     const commands = [
       fromMeta(meta({ name: "debuginfo", needsSession: true })),
-      fromMeta(meta({ name: "pause", needsSession: true })),
       fromMeta(
         meta({
           name: "swarm",
@@ -425,6 +465,23 @@ describe("slash 注册表语义", () => {
           params: [{ name: "question", kind: "text", required: true, description: "q" }],
         }),
       ),
+      fromMeta(
+        meta({
+          name: "boost",
+          usage: "<task>",
+          rejectNestedCommand: true,
+          availableDuringTask: false,
+          params: [{ name: "task", kind: "text", required: true, description: "task" }],
+        }),
+      ),
+      fromMeta(
+        meta({
+          name: "turbo",
+          usage: "[task | off]",
+          rejectNestedCommand: true,
+          availableDuringTask: true,
+        }),
+      ),
     ];
 
     const call = vi.spyOn(rpc, "call").mockResolvedValue({});
@@ -432,7 +489,15 @@ describe("slash 注册表语义", () => {
       useTranscript.getState().ensureView(baseInfo);
 
       // 1. 多余参数与缺失前提在清空草稿前拒绝，零 RPC 且保留草稿。
-      for (const bad of ["/debuginfo extra", "/swarm off", "/swarm off extra"]) {
+      for (const bad of [
+        "/debuginfo extra",
+        "/swarm off",
+        "/swarm off extra",
+        "/boost",
+        "/boost /ask test",
+        "/turbo /ask test",
+        "/turbo off extra",
+      ]) {
         useComposer.getState().setText(sid, bad);
         vi.mocked(toast).mockClear();
         call.mockClear();
@@ -448,17 +513,17 @@ describe("slash 注册表语义", () => {
         files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
         keepDraft: { text: "", images: [], files: [], pastes: [] },
         sentDraft: {
-          text: "/pause",
+          text: "/debuginfo",
           images: [],
           files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
           pastes: [],
         },
       };
-      useComposer.getState().setText(sid, "/pause");
+      useComposer.getState().setText(sid, "/debuginfo");
       call.mockClear();
-      expect(runSlash(sid, "/pause", commands, undefined, fakeAttachments)).toBe(true);
+      expect(runSlash(sid, "/debuginfo", commands, undefined, fakeAttachments)).toBe(true);
       expect(call).not.toHaveBeenCalled();
-      expect(useComposer.getState().drafts[sid]?.text).toBe("/pause");
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/debuginfo");
 
       // 3. `/grill deep` 在非 Plan 模式下通过单次 `session/set_grill`（enter_plan: true）原子切换，不再先调 `session/plan_mode`。
       call.mockClear();
@@ -473,6 +538,45 @@ describe("slash 注册表语义", () => {
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
 
+      // Boost 保留附件并走独立主操作，不能走普通提示或忙碌队列。
+      call.mockClear();
+      expect(runSlash(sid, "/boost", commands, undefined, fakeAttachments)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/boost 查证 #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/boost 查证 #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("boost/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("查证") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/prompt")).toBe(false);
+
+      call.mockClear();
+      expect(runSlash(sid, "/turbo", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/turbo fix #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/turbo fix #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("turbo/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("fix") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
       // 4. `/ask` 与 `/swarm <task>` 透传附件至 `session/prompt`。
       call.mockClear();
       expect(
@@ -491,6 +595,7 @@ describe("slash 注册表语义", () => {
               expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
             ]),
           }),
+          false,
         ),
       );
     } finally {

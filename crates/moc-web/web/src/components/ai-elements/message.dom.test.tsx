@@ -140,8 +140,46 @@ describe("MessageResponse GitHub 风格渲染", () => {
       expect(bad.container.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
     });
     expect(bad.container.querySelector("svg.moc-svg-figure")).toBeNull();
+    expect(bad.container.querySelector("[data-md-svg]")).toBeNull();
   });
 
+  it("复制和下载的 SVG 保留图内引用与主题色，不包含脚本或操作栏", async () => {
+    const source = [
+      "```svg",
+      '<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">',
+      '<defs><circle id="wheel" r="4" fill="var(--accent)"/></defs>',
+      '<use href="#wheel" x="10" y="10"/><script>alert(1)</script></svg>',
+      "```",
+    ].join("\n");
+    const { findByRole } = render(<MessageResponse>{source}</MessageResponse>);
+    const copy = await findByRole("button", { name: "Copy SVG" });
+    const download = await findByRole("button", { name: "Download SVG" });
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:figure");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      fireEvent.click(copy);
+      const xml = writeText.mock.calls[0][0];
+      const doc = new DOMParser().parseFromString(xml, "image/svg+xml");
+      expect(doc.documentElement.namespaceURI, xml).toBe("http://www.w3.org/2000/svg");
+      expect(doc.documentElement.getAttribute("viewBox")).toBe("0 0 20 20");
+      expect(doc.querySelector("circle")?.getAttribute("fill")).toBe("#3b6ff5");
+      expect(doc.querySelector("use")?.getAttribute("href"), xml).toBe(`#${doc.querySelector("circle")?.id}`);
+      expect(xml).not.toMatch(/script|button|moc-svg-figure|lucide/);
+
+      fireEvent.click(download);
+      const blob = create.mock.calls[0][0] as Blob;
+      expect(blob.type).toMatch(/^image\/svg\+xml/);
+      expect(await blob.text()).toBe(xml);
+      expect(click.mock.contexts[0]).toMatchObject({ href: "blob:figure", download: "figure.svg" });
+      expect(revoke).toHaveBeenCalledWith("blob:figure");
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
   it("正文图片和图片链接解析本地路径与会话资源，并可打开灯箱", async () => {
     clearRefInspectCache();
     openFile.mockClear();
@@ -483,6 +521,22 @@ describe("MessageResponse GitHub 风格渲染", () => {
       fireEvent.click(dirBtn);
       expect(revealDir).toHaveBeenLastCalledWith("s-ref", "/repo/src/chat");
       userView.unmount();
+
+      // 用户消息开头的 /goal 渲染为命令胶囊并保留原始 token，普通路径 /goal/file.txt 不误认。
+      const goalView = render(
+        <RefText sessionId="s-ref" text="/goal 修复单测" images={[]} attachments={[]} />,
+      );
+      const goalChip = goalView.container.querySelector('[data-slot="ref-chip"]');
+      expect(goalChip?.textContent).toBe("/goal");
+      expect(goalView.container.textContent).toContain("/goal");
+      expect(goalView.container.textContent).toContain("修复单测");
+      goalView.unmount();
+
+      const pathView = render(
+        <RefText sessionId="s-ref" text="/goal/file.txt" images={[]} attachments={[]} />,
+      );
+      expect(pathView.container.querySelector('[data-slot="ref-chip"]')).toBeNull();
+      pathView.unmount();
     } finally {
       callSpy.mockRestore();
       clearRefInspectCache();

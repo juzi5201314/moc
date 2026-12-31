@@ -1,13 +1,17 @@
 //! execute 工具：在 Core 级长期 QuickJS Host 中执行独立 Runtime；工具调用和会话权限仍由宿主负责。
 
+mod access;
 mod process;
 mod replay;
 mod result;
+pub(crate) mod review;
 mod scheduler;
 mod state;
 
 pub(crate) use process::PtcHost;
-pub(crate) use replay::{clear_journal, has_suspended_sidekick, journal_dir};
+pub(crate) use replay::{
+    Dispatch, clear_journal, has_suspended_sidekick, journal_dir, tool_needs_marker,
+};
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use futures_util::future::BoxFuture;
@@ -112,8 +116,14 @@ impl Tool for ExecuteTool {
                 timeout_ms: timeout_secs.saturating_mul(1000),
             };
             let guest = host.start(request, &ctx.config.tools.ptc)?;
-            Ok(scheduler::run(ctx, guest, deadline).await)
+            Ok(scheduler::run(ctx, guest, deadline, &args).await)
         })
+    }
+}
+
+pub(crate) async fn clear_tool_journal(ctx: &ToolCtx) {
+    if let Some(dir) = replay::tool_journal_dir(ctx) {
+        replay::clear_journal(&dir).await;
     }
 }
 

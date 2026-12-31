@@ -1,3 +1,6 @@
+import { usePersonal } from "@/store/personal-browser";
+import { sendPersonal } from "@/store/personal-send";
+import { BrowserSource, PersonalAttachments, PersonalDialog } from "./personal-browser";
 // 输入区：多行输入 + 斜杠命令 / 资源 URI 补全 + `!` 手动命令 + 图片与文件（选择 / 粘贴 / 拖放 /
 // 服务端选取）+ 权限、引擎、计划、模型与上下文占用；运行中回车按偏好插队或中断，Ctrl+Enter 排队。
 // 有效引用（命令、`@` 路径、资源 URI、`#N` 图片、`#name` 文件）在输入框里渲染成整体控件。
@@ -21,7 +24,16 @@ import {
   XIcon,
 } from "lucide-react";
 import { nanoid } from "nanoid";
-import { type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   Attachment,
@@ -68,7 +80,7 @@ import {
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { imageSrc, readImage } from "@/lib/image-attachments";
+import { imageDataUrl, imageSrc, readImage } from "@/lib/image-attachments";
 import {
   COMPACT_CURRENT_MODEL,
   formatModelLabel,
@@ -86,12 +98,13 @@ import {
 } from "@/lib/pastes";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { useRefInfo } from "@/lib/ref-inspect";
-import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
+import { insertToken, remapFileRefs, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
-import { recoverableSwarm } from "@/lib/transcript-model";
+import { isCompacting, recoverableSwarm } from "@/lib/transcript-model";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -104,7 +117,7 @@ import type {
   ResourceCandidate,
   SteerResult,
 } from "@/protocol/types";
-import { dispatchNext, retrySession, runBash, sendPrompt } from "@/store/actions";
+import { retrySession, runBash, sendPrompt } from "@/store/actions";
 import {
   buildAskResult,
   defaultAskHighlight,
@@ -120,7 +133,9 @@ import {
   askDraftKey,
   type Attachment as ComposerAttachment,
   type ComposerFile,
+  imageBase,
   type PendingItem,
+  rebaseDraftImages,
   retainDraftImages,
   splitDraftImages,
   stashSubmittedDraft,
@@ -129,19 +144,45 @@ import {
 } from "@/store/composer";
 import { selectCommands, selectFeatures, selectModels, useConnection } from "@/store/connection";
 import { useFiles } from "@/store/files";
+import {
+  browseInputHistory,
+  cancelInputHistory,
+  draftBeforePreview,
+  recordInputHistory,
+} from "@/store/input-history";
 import { reacquire } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
+import { draftPermission as effectivePermission, usePermissionOptions } from "@/store/permissions";
 import { usePrefs } from "@/store/prefs";
+import {
+  draftFromPrompt,
+  enqueue,
+  manage,
+  move,
+  promptParts,
+  steeringAccepted,
+  supported,
+  useQueue,
+} from "@/store/queue";
 import { useSessions } from "@/store/sessions";
 import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
+import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
 import { AskTray } from "./ask-panel";
+import { BoostAbandon, boostLabel } from "./boost-controls";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
-import { ComposerEditor, type ComposerEditorHandle, type EditorChip } from "./composer-editor";
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type EditorChip,
+  handleInputHistory,
+} from "./composer-editor";
+import { COMPOSER_ACTIONS, COMPOSER_TOOLBAR, ComposerDock } from "./composer-layout";
 import {
   ComposerStatus,
   ContextRing,
@@ -251,7 +292,7 @@ function DraftImage({
               </button>
               {/* 正文用 `#N` 指代这张图 */}
               <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                #{index + 1}
+                #{image.number ?? index + 1}
               </span>
               {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
               <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
@@ -405,6 +446,19 @@ function pluginSlashCommands(plugins: PluginInfo[] | null | undefined): SlashCom
   );
 }
 
+const ModelControls = memo(function ModelControls({ sessionId }: { sessionId: string }) {
+  const context = useTranscript((state) => state.bySession[sessionId]?.context);
+  return (
+    // 以操作按钮占位后的剩余宽度决定模型信息的详略。
+    <div className="@container/model flex min-w-0 flex-1 items-center justify-end gap-1">
+      {context && context.context_window > 0 && (
+        <ContextRing sessionId={sessionId} context={context} />
+      )}
+      <ModelPicker sessionId={sessionId} />
+    </div>
+  );
+});
+
 type ComposerBarProps = {
   sessionId: string;
   /** 欢迎页：卡片内嵌在居中列里，不套底部 dock。 */
@@ -413,6 +467,7 @@ type ComposerBarProps = {
 
 export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const t = useT();
+  const touch = useTouchInput();
   const editorRef = useRef<ComposerEditorHandle>(null);
   const composerCardRef = useRef<HTMLDivElement>(null);
   const editorBoxRef = useRef<HTMLDivElement>(null);
@@ -455,23 +510,46 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const info = useTranscript((state) => state.bySession[sessionId]?.info);
   const draftSession = useSessions((state) => state.draftSession);
-  const draftPermission = draftSession?.permission;
+  const permissionOptions = usePermissionOptions(
+    sessionId,
+    sessionId === "draft-session" ? draftSession?.cwd : info?.cwd,
+  )?.options;
+  const draftPermission = effectivePermission(draftSession, permissionOptions);
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
+  const compacting = useTranscript((state) => isCompacting(state.bySession[sessionId]));
   const activeOperationId = useTranscript(
-    (state) => state.bySession[sessionId]?.activeOperationId ?? null,
+    (state) =>
+      state.bySession[sessionId]?.mainOperationId ??
+      state.bySession[sessionId]?.activeOperationId ??
+      null,
   );
   const connStatus = useConnection((state) => state.status);
   const everOnline = useConnection((state) => state.everOnline);
   const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const blockedBySync = syncing || (everOnline && connStatus !== "online");
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
-  const running = promptRunning || skillsWorking;
+  const creatingWorktree = useWorktrees(
+    (state) => sessionId === "draft-session" && state.creatingDraft,
+  );
+  const worktreeStatus = sessionId === "draft-session" ? undefined : info?.worktree?.status;
+  const blockedByWorktree =
+    creatingWorktree ||
+    worktreeStatus === "preparing" ||
+    worktreeStatus === "prepare_failed" ||
+    worktreeStatus === "cleaned";
+  const running = promptRunning || Boolean(activeOperationId) || compacting || skillsWorking;
+  const queueState = useQueue((state) => state[sessionId]);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
-  const canResume = Boolean(recoverable || swarmRecovery);
+  const suspendedBoost = useTranscript((state) => {
+    const boost = state.bySession[sessionId]?.boost;
+    return boost?.suspended ? boost : null;
+  });
+  const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
+  const pausedBoost = boostDismissed ? null : suspendedBoost;
+  const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
-  const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
   const focusCount = useUi((state) => state.focusComposer);
   const asks = useTranscript((state) => state.asks[sessionId]) ?? EMPTY_ASKS;
@@ -494,12 +572,24 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const pending = useComposer((state) => state.pending[sessionId] ?? EMPTY_PENDING);
   const runningEnter = usePrefs((state) => state.runningEnter);
   const queueOnEnter = usePrefs((state) => state.queueOnEnter);
+  // 首次收到 web.toml 之前不能假定用户已开启历史。
+  const historyScope = usePrefs((state) => (state.loaded ? state.historyScope : "off"));
   const models = useConnection(selectModels);
   const builtinMetas = useConnection(selectCommands);
   const features = useConnection(selectFeatures);
 
   const text = draft?.text ?? "";
   const images = draft?.images ?? EMPTY_IMAGES;
+  const committedImages = useTranscript((state) => state.bySession[draftKey]?.userImageCount);
+  const historyImages = useTranscript((state) => state.bySession[draftKey]?.userImages);
+  const base = images.length ? imageBase(images) : (committedImages ?? 0);
+  const imageCount = base + images.length;
+  useLayoutEffect(() => {
+    if (committedImages === undefined || committedImages === base) return;
+    const composer = useComposer.getState();
+    const draft = composer.drafts[draftKey];
+    if (draft) composer.restore(draftKey, rebaseDraftImages(draft, committedImages));
+  }, [draftKey, base, committedImages]);
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const hasAttachments = images.length > 0 || files.length > 0;
@@ -509,7 +599,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     [textPastes],
   );
   const isDraft = sessionId === "draft-session";
-  const bashMode = !askExpanded && text.startsWith("!");
+  const bashMode = !askExpanded && !draft?.prompt && text.startsWith("!");
   const model = parseSelector(leadSelector(info?.model ?? ""), models).model;
   // 目录尚未加载时交给 core 校验；已知模型未声明图片能力时按纯文本处理。
   const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
@@ -543,6 +633,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const defaultCwd = useConnection((state) => state.config?.cwd);
   const effectiveCwd = (isDraft ? draftCwd : cwd) ?? defaultCwd;
   const mcpSnapshot = useMcp((state) => (effectiveCwd ? state.byCwd[effectiveCwd] : undefined));
+  // 真实会话的目录尚未到达时，不能把启动目录的历史当成当前工作区。
+  const historyCwd = isDraft ? draftCwd || defaultCwd : cwd;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 工作区和范围也限定本轮翻阅的生命周期
+  useLayoutEffect(() => {
+    return () => {
+      cancelInputHistory(draftKey);
+    };
+  }, [draftKey, historyCwd, historyScope]);
+
+  const remember = (value: string) => recordInputHistory(historyScope, historyCwd, value);
 
   // 外部（非编辑器 onChange）直接改写草稿（如测试 setText、切回历史草稿）时，
   // 保持 cursor 不越界；若之前在旧文本末尾且新文本更长，则随之推进到新末尾。
@@ -583,6 +684,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const planActive = Boolean(
     isDraft ? (draftSession?.plan ?? info?.plan_active) : info?.plan_active,
   );
+  const enteringPlan = useTranscript((state) => state.bySession[sessionId]?.enteringPlan);
+  const planSubmitted = useTranscript((state) => state.bySession[sessionId]?.planSubmitted);
   const grill = (isDraft ? (draftSession?.grill ?? info?.grill) : info?.grill) ?? "off";
   const grillActive = planActive && grill !== "off";
   const goalView = useTranscript((state) => state.bySession[sessionId]?.goal);
@@ -627,6 +730,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       activeWork: promptRunning || activeAgents,
       autonomy: isDraft ? (draftSession?.autonomy ?? info?.autonomy) : info?.autonomy,
       permission: isDraft ? draftPermission : info?.permission,
+      permissionModes:
+        permissionOptions?.modes
+          .filter((option) => option.available)
+          .map((option) => option.mode) ?? [],
       mcpServers: mcpSnapshot?.servers,
     }),
     [
@@ -653,17 +760,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       info?.autonomy,
       info?.permission,
       draftPermission,
+      permissionOptions,
       mcpSnapshot?.servers,
     ],
   );
   const slashTrigger = useMemo(() => {
-    if (askExpanded) return null;
+    if (askExpanded || draft?.prompt) return null;
     // 外部直接改 store（测试、粘贴恢复）时 cursor 可能还没收到选区回调，
     // 若整串仍是纯头部 `/token` 则按 text.length 对齐，否则严格以实际光标位置为准。
     const effectiveCursor =
       /^\/[\p{L}\p{N}_-]*$/u.test(text) && cursor === 0 ? text.length : cursor;
     return findSlashTrigger(text, effectiveCursor, commands);
-  }, [askExpanded, text, cursor, commands]);
+  }, [askExpanded, draft?.prompt, text, cursor, commands]);
   const commandMenuCtx = useMemo<CommandContext>(
     () => (slashTrigger?.hasBody ? { ...commandCtx, hasDraftBody: true } : commandCtx),
     [commandCtx, slashTrigger?.hasBody],
@@ -677,10 +785,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const parsedCommand = useMemo(
     () =>
-      askExpanded || bashMode
+      askExpanded || bashMode || draft?.prompt
         ? null
         : parseCommandChip(text, commands, commandCtx, typingAt, features, hasAttachments),
-    [askExpanded, bashMode, text, commands, commandCtx, typingAt, features, hasAttachments],
+    [
+      askExpanded,
+      bashMode,
+      draft?.prompt,
+      text,
+      commands,
+      commandCtx,
+      typingAt,
+      features,
+      hasAttachments,
+    ],
   );
   const command = parsedCommand ? { start: parsedCommand.start, end: parsedCommand.end } : null;
   const fileNames = useMemo(() => files.map((file) => file.name), [files]);
@@ -688,10 +806,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     () =>
       bashMode
         ? []
-        : scanRefs(text, { command, imageCount: images.length, fileNames }).filter(
+        : scanRefs(text, { command, imageCount, fileNames }).filter(
             (span) => typingAt === null || typingAt < span.from || typingAt > span.to,
           ),
-    [bashMode, text, command, images.length, fileNames, typingAt],
+    [bashMode, text, command, imageCount, fileNames, typingAt],
   );
   const resourceTokens = useMemo(
     () => [...new Set(spans.filter((span) => span.kind === "resource").map((span) => span.token))],
@@ -736,16 +854,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         ];
       }
       if (span.kind === "image") {
-        const image = images[Number(span.token.slice(1)) - 1];
-        return image
+        const n = Number(span.token.slice(1));
+        const image = images[n - base - 1];
+        const source = image?.source ?? historyImages?.[n]?.source;
+        return source || n <= base
           ? [
               {
                 ...at,
                 chip: {
                   kind: "image",
                   label: span.token,
-                  detail: image.name,
-                  thumb: imageSrc(image.source),
+                  detail: image?.name,
+                  thumb: source && imageSrc(source),
                 },
               },
             ]
@@ -801,7 +921,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       to,
       chip: {
         kind: "paste",
-        label: `#${images.length + visiblePastes.indexOf(paste) + 1}`,
+        label: `#${imageCount + visiblePastes.indexOf(paste) + 1}`,
         detail: `${t("cb.pasted_text")} · ${t("cb.paste_stats", paste)}`,
       },
     });
@@ -816,6 +936,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     .join("\n")}|${images.map((image) => image.id).join(",")}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: chipsKey 是 chips 的内容指纹，避免每次渲染都重建装饰
   const stableChips = useMemo(() => chips, [chipsKey]);
+  const planChip =
+    parsedCommand?.command.name === "plan" &&
+    !parsedCommand.command.plugin &&
+    stableChips.some(({ chip }) => chip.kind === "command");
+  const showGrill = planChip || enteringPlan !== undefined || (planActive && !planSubmitted);
 
   const canEditCommandChip = Boolean(parsedCommand?.editable && !bashMode);
   useEffect(() => {
@@ -890,6 +1015,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const stage2 = useMemo(() => {
     if (
       askExpanded ||
+      draft?.prompt ||
       chipEditorOpen ||
       commandEntries.length > 0 ||
       activeResourceSuggestions.length > 0 ||
@@ -918,6 +1044,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return resolved;
   }, [
     askExpanded,
+    draft?.prompt,
     chipEditorOpen,
     text,
     commandEntries.length,
@@ -935,6 +1062,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const compactModelTarget = useMemo(() => {
     if (
       askExpanded ||
+      draft?.prompt ||
       chipEditorOpen ||
       commandEntries.length > 0 ||
       dismissedAt === text ||
@@ -946,6 +1074,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return matchCompactModelOverlay(text, cursor, models);
   }, [
     askExpanded,
+    draft?.prompt,
     chipEditorOpen,
     commandEntries.length,
     dismissedAt,
@@ -1097,24 +1226,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (focusCount > 0) editorRef.current?.focus();
   }, [focusCount]);
 
-  // 插队被 core 吸收后从待发区移除。
-  useEffect(
-    () =>
-      rpc.on("session/update", ({ session_id: updated, update }) => {
-        if (updated !== sessionId || update.type !== "steering_applied") return;
-        const item = useComposer
-          .getState()
-          .pending[sessionId]?.find(
-            (entry) =>
-              entry.kind === "steer" &&
-              (entry.steerId === update.id ||
-                (entry.steerId === undefined && entry.text === update.text)),
-          );
-        if (item) useComposer.getState().removePending(sessionId, item.key);
-      }),
-    [sessionId],
-  );
-
   const setText = (value: string, caret?: number, targetKey = draftKey) => {
     if (value !== text) {
       setDismissedAt(null);
@@ -1159,7 +1270,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setCursor(stripped.caret);
     setTypingAt(null);
     requestAnimationFrame(() => editorRef.current?.setCaret(stripped.caret));
-    runSlash(sessionId, commandText, commands, features, undefined, { preserveDraft: true });
+    runSlash(sessionId, commandText, commands, features, undefined, {
+      preserveDraft: true,
+      onSubmit: remember,
+    });
   };
 
   const pickCommand = (index: number, submitExact = false) => {
@@ -1193,7 +1307,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
     }
 
-    // 输入框已有正文时的方案 A 分流：
+    // 输入框已有正文时的命令分流：
     // 1. 只读/弹窗/无参配置类（如 `/model`、`/context`、`/tools`）：剥离 `/xxx` 并直接执行，原草稿不动；
     // 2. 可包裹正文的命令（如 `/swarm`、`/plan`、`/goal`、`/grill`、`/ask`）：剥离当前位置的 `/xxx`
     //    并把命令前置到草稿开头，完整保留已有正文与附件；
@@ -1235,7 +1349,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       fillCommandText(`/${command.name} `, false);
       return;
     }
-    if (runSlash(sessionId, `/${command.name}`, commands, features)) setCursor(0);
+    if (
+      runSlash(sessionId, `/${command.name}`, commands, features, undefined, { onSubmit: remember })
+    ) {
+      setCursor(0);
+    }
   };
 
   const pickSubAction = (action: SubmenuAction) => {
@@ -1390,8 +1508,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const results = await Promise.allSettled(pictures.map(readImage));
       for (const result of results) {
         if (result.status !== "fulfilled") continue;
-        useComposer.getState().addImage(targetKey, result.value);
-        insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+        const number = useComposer
+          .getState()
+          .addImage(
+            targetKey,
+            result.value,
+            useTranscript.getState().bySession[targetKey]?.userImageCount,
+          );
+        insertRef(`#${number}`, targetKey);
       }
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed > 0) toast.error(t("cb.read_failed", { n: failed }));
@@ -1461,14 +1585,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
       }
     } else {
-      composer.addImage(targetKey, {
-        id: nanoid(),
-        name: result.file.name,
-        source,
-        sketch: result.document,
-        sketchUri: savedUri ?? undefined,
-      });
-      insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+      const number = composer.addImage(
+        targetKey,
+        {
+          id: nanoid(),
+          name: result.file.name,
+          source,
+          sketch: result.document,
+          sketchUri: savedUri ?? undefined,
+        },
+        useTranscript.getState().bySession[targetKey]?.userImageCount,
+      );
+      insertRef(`#${number}`, targetKey);
       if (savedUri) insertRef(savedUri, targetKey);
     }
     requestAnimationFrame(() => editorRef.current?.focus());
@@ -1505,7 +1633,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       sessionId: realSession,
       sourceUri: image.sketchUri,
       initialDocument: image.sketch,
-      backgroundImage: image.sketch ? undefined : { src: imageSrc(image.source), name: image.name },
+      backgroundImage: image.sketch
+        ? undefined
+        : { src: imageDataUrl(image.source), name: image.name },
       defaultCanvasMode: "infinite",
       draftScope: "chat",
       defaultName: image.name,
@@ -1539,7 +1669,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const payload = JSON.parse(raw) as RefsPayload;
       const composer = useComposer.getState();
       const current = composer.drafts[draftKey] ?? { text: "", images: [], files: [] };
-      const absorbed = absorbRefs(current, payload);
+      const absorbed = absorbRefs(current, payload, base);
       composer.restore(draftKey, {
         ...current,
         images: absorbed.images,
@@ -1578,7 +1708,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const onCopy = (event: ClipboardEvent, view: EditorView, cut: boolean): boolean => {
     const { from, to } = view.state.selection.main;
     const slice = view.state.sliceDoc(from, to);
-    const refs = scanRefs(slice, { imageCount: images.length, fileNames }).filter(
+    const refs = scanRefs(slice, { imageCount, fileNames }).filter(
       (span) => span.kind === "image" || span.kind === "file-ref",
     );
     const selectedPastes = [
@@ -1589,15 +1719,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const order = new Map<number, number>();
     for (const span of refs) {
       const n = Number(span.token.slice(1));
-      if (span.kind !== "image" || order.has(n)) continue;
-      picked.push(images[n - 1]);
-      order.set(n, picked.length);
+      if (span.kind !== "image" || n <= base || order.has(n)) continue;
+      const number = base + picked.length + 1;
+      picked.push({ ...images[n - base - 1], number });
+      order.set(n, number);
     }
     const names = new Set(
       refs.filter((span) => span.kind === "file-ref").map((span) => span.token.slice(1)),
     );
     const payload: RefsPayload = {
-      text: remapImageRefs(slice, images.length, (n) => order.get(n) ?? n),
+      text: remapImageRefs(slice, imageCount, (n) => order.get(n) ?? n),
       images: picked,
       pastes: selectedPastes,
       // 还没上传的浏览器文件无法跨输入框传递，只带有路径的文件。
@@ -1623,14 +1754,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   // ---------- 发送 ----------
 
-  const attached = images.length > 0 || files.length > 0;
+  const local = usePersonal(sessionId);
+  const attached =
+    images.length > 0 || files.length > 0 || (!askExpanded && local.items.length > 0);
   // 运行中投递的插队/排队项必须是完整输入：还在上传或尚未上传的文件先挡住。
   const canSend =
     (text.trim().length > 0 || attached) &&
     !readOnly &&
     !reading &&
     !blockedBySync &&
+    !blockedByWorktree &&
     !skillsWorking &&
+    !queueState?.saving &&
     !files.some((file) => file.uploading || (running && !file.path));
 
   /** 运行中的投递方式：`queue` 排队，`active` 按「运行中回车」补充或中断；`alternate` 即 Ctrl+Enter。 */
@@ -1639,11 +1774,35 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
     if (!canSend) return;
+    if (!askExpanded && local.items.length) {
+      void sendPersonal(sessionId, draft, base, acceptsImages);
+      return;
+    }
+    if ((running || draft?.prompt) && !acceptsImages && images.length) {
+      toast.warning(t("cb.images_retained"));
+      return;
+    }
     const outgoing = splitDraftImages({ text, images, files, pastes }, acceptsImages);
     if (outgoing.keep.images.length > 0) toast.warning(t("cb.images_retained"));
-    const trimmed = expandPastes(outgoing.send.text.trim(), pastes);
+    const trimmed = expandPastes(
+      draft?.prompt ? outgoing.send.text : outgoing.send.text.trim(),
+      pastes,
+    );
     const sendingImages = outgoing.send.images;
     if (!trimmed && sendingImages.length === 0 && files.length === 0) return;
+    const rememberSubmitted = () => {
+      if (historyScope === "off") return;
+      // 先去掉本条附件的引用，再展开粘贴，避免误删粘贴里的同名文本。
+      let reusable = trimmed;
+      if (attached) {
+        let body = outgoing.send.text;
+        if (sendingImages.length) body = remapImageRefs(body, sendingImages.length, () => null);
+        if (files.length) body = remapFileRefs(body, fileNames, () => null);
+        reusable = expandPastes(body.trim(), pastes);
+      }
+      // 普通消息去掉前导空白或附件后，不应在召回时变成可执行的 ! 命令。
+      remember(reusable.startsWith("!") ? ` ${reusable}` : reusable);
+    };
 
     if (bashMode && !attached) {
       const exclude = trimmed.startsWith("!!");
@@ -1653,19 +1812,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         toast(t("cb.bash_busy"));
         return;
       }
+      remember(trimmed);
       useComposer.getState().clearDraft(sessionId);
       void runBash(sessionId, command, exclude);
       return;
     }
     // `.` 独占整条输入时是 /retry 的快捷写法：转写成命令，走同一套门控。
     const dispatch = trimmed === "." ? "/retry" : trimmed;
-    const invocation = resolveCommandInvocation(dispatch, commands, commandCtx, features, {
-      hasAttachments: attached,
-    });
+    const invocation =
+      !draft?.prompt &&
+      resolveCommandInvocation(dispatch, commands, commandCtx, features, {
+        hasAttachments: attached,
+      });
     if (invocation) {
       // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
       if (
         !attached &&
+        !(invocation.command.name === "boost" && suspendedBoost) &&
         invocation.missingRequiredParam &&
         !invocation.gateFailure &&
         !invocation.invalidArgsMessage
@@ -1688,71 +1851,93 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 images: sendingImages,
                 files,
                 keepDraft: outgoing.keep,
-                sentDraft: { text, images, files, pastes },
+                sentDraft: draft ?? { text, images, files, pastes },
               }
             : undefined,
+          { onSubmit: rememberSubmitted },
         )
       ) {
         return;
       }
     }
 
-    const input = toInput(trimmed, sendingImages, files);
-    useComposer.getState().restore(sessionId, outgoing.keep);
+    rememberSubmitted();
+    const input = draft?.prompt
+      ? promptParts(draft, trimmed)
+      : toInput(trimmed, sendingImages, files);
     if (!running) {
+      useComposer.getState().restore(sessionId, outgoing.keep);
       const uploads = files.filter((file) => !file.path);
-      const sentDraft = { text, images, files, pastes };
+      const sentDraft = draft ?? { text, images, files, pastes };
       stashSubmittedDraft(sessionId, sentDraft);
       void sendPrompt(sessionId, input, {
+        mode: draft?.prompt?.mode,
         ...(uploads.length > 0 ? { uploads: { files: uploads, draft: sentDraft } } : {}),
       });
       return;
     }
 
-    const queue = mode === "queue" || runningEnter === "interrupt";
+    if (!activeOperationId) {
+      toast(t("q.unsynced"));
+      return;
+    }
+    const queueOnly = compacting || mode === "queue";
+    if (queueOnly || runningEnter === "interrupt" || draft?.prompt) {
+      void enqueue(
+        sessionId,
+        activeOperationId,
+        { input, mode: draft?.prompt?.mode },
+        draft,
+        !queueOnly && runningEnter === "interrupt",
+      );
+      return;
+    }
+    if (!supported(sessionId)) return;
+    useComposer.getState().restore(sessionId, outgoing.keep);
     const item: PendingItem = {
       key: nanoid(),
-      kind: queue ? "queue" : "steer",
+      kind: "steer",
+      targetOperationId: activeOperationId,
       text: trimmed,
       images: sendingImages,
       files,
     };
     useComposer.getState().pushPending(sessionId, item);
-    if (queue) {
-      dispatchNext(sessionId);
-      if (mode === "active") {
-        void rpc
-          .call("session/cancel", {
-            session_id: sessionId,
-            ...(activeOperationId ? { operation_id: activeOperationId } : {}),
-          })
-          .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
-      }
-      return;
-    }
+    requestThreadFollow(sessionId);
     void rpc
-      .call<SteerResult>("session/steer", { session_id: sessionId, input })
+      .call<SteerResult>("session/steer", {
+        session_id: sessionId,
+        input,
+        target_operation_id: activeOperationId,
+      })
       .then((result) => {
         const composer = useComposer.getState();
         if (!result.accepted) {
-          composer.updatePending(sessionId, item.key, { kind: "queue" });
-          dispatchNext(sessionId);
-          toast(t("cb.steer_queued"));
+          void enqueue(sessionId, activeOperationId, { input }).then((saved) => {
+            if (saved) {
+              composer.removePending(sessionId, item.key);
+              if (saved === true) toast(t("cb.steer_queued"));
+            } else
+              composer.updatePending(sessionId, item.key, {
+                kind: "queue",
+                local: "draft",
+                recovered: draftFromPrompt({ input }),
+              });
+          });
         } else {
-          useSessions.getState().bumpSession(sessionId);
+          useSessions.getState().bumpSession(sessionId)?.("completed");
           if (result.id != null) {
-            composer.updatePending(sessionId, item.key, { steerId: result.id });
+            steeringAccepted(sessionId, item, result.id);
           }
         }
       })
       .catch((error) => {
         const composer = useComposer.getState();
-        if (composer.pending[sessionId]?.some((entry) => entry.key === item.key)) {
-          composer.removePending(sessionId, item.key);
-          const current = composer.drafts[sessionId];
-          if (current === outgoing.keep)
-            composer.restore(sessionId, { text, images, files, pastes });
-        }
+        composer.updatePending(sessionId, item.key, {
+          kind: "queue",
+          local: "unknown",
+          recovered: draftFromPrompt({ input }),
+        });
         toast.error(t("cb.steer_failed", { error: errorText(error) }));
       });
   };
@@ -1772,56 +1957,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       .catch((error) => toast.error(t("cb.stop_failed", { error: errorText(error) })));
   };
 
-  /** 队列项取回草稿编辑：`/ask` 项保留前缀（重发仍走只读模式）；
-   * 草稿非空时把待发内容追加进草稿一起编辑，不把未确认的草稿换进队列自动发出。 */
   const editPending = (item: PendingItem) => {
-    const composer = useComposer.getState();
-    const current = composer.drafts[sessionId] ?? { text: "", images: [], files: [] };
-    // 斜杠 / ! 命令草稿不是普通消息：合并后回车会执行命令并吞掉待发正文，直接阻止取回
-    if (current.text.startsWith("/") || current.text.startsWith("!")) {
-      toast(t("q.edit_command_draft"));
-      return;
-    }
-    composer.removePending(sessionId, item.key);
-    const absorbed = absorbRefs(current, {
-      text: item.mode === "ask" ? `/ask ${item.text}` : item.text,
-      images: item.images,
-      files: item.files,
-    });
-    composer.restore(sessionId, {
-      ...absorbed,
-      text: current.text.trim() ? `${current.text}\n${absorbed.text}` : absorbed.text,
-    });
-    editorRef.current?.focus();
+    void manage(sessionId, item, "edit").then(() => editorRef.current?.focus());
   };
-
-  /** 立即发送：空闲时直接发；运行中移到队首并中断当前轮，轮到后由 dispatchNext 发出。 */
   const sendPendingNow = (item: PendingItem) => {
-    const composer = useComposer.getState();
-    const outgoing = splitDraftImages(item, acceptsImages);
-    if (outgoing.keep.images.length > 0) {
-      retainDraftImages(sessionId, outgoing.keep.images);
-      toast.warning(t("cb.images_retained"));
-    }
-    composer.removePending(sessionId, item.key);
-    if (!outgoing.send.text && outgoing.send.images.length === 0 && item.files.length === 0) return;
-    composer.pushPending(sessionId, { ...item, ...outgoing.send, kind: "queue" }, true);
-    if (!running) {
-      dispatchNext(sessionId);
-      return;
-    }
-    if (blockedBySync) return;
-    void rpc
-      .call("session/cancel", {
-        session_id: sessionId,
-        ...(activeOperationId ? { operation_id: activeOperationId } : {}),
-      })
-      .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
+    void manage(sessionId, item, "send_now");
   };
 
   const removePending = async (item: PendingItem) => {
     if (item.kind === "queue") {
-      useComposer.getState().removePending(sessionId, item.key);
+      await manage(sessionId, item, "remove");
       return;
     }
     if (item.steerId === undefined) return;
@@ -1829,6 +1974,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const result = await rpc.call<{ removed: boolean }>("session/unsteer", {
         session_id: sessionId,
         id: item.steerId,
+        target_operation_id: item.targetOperationId,
       });
       if (result.removed) useComposer.getState().removePending(sessionId, item.key);
       else toast(t("cb.unsteer_late"));
@@ -2033,6 +2179,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       event.preventDefault();
       return true;
     };
+    // 先处理换行，避免触屏回车选中补全、执行命令或提交 Ask 回答。
+    if (event.key === "Enter" && (touch || event.shiftKey || event.altKey)) {
+      view.dispatch(view.state.replaceSelection("\n"), {
+        userEvent: "input",
+        scrollIntoView: true,
+      });
+      return handled();
+    }
     if (activeOverlay === "commands" && commandEntries.length > 0) {
       const subCount = activeSubmenu.flat.length;
       if (focusPane === "sub" && subCount > 0) {
@@ -2046,7 +2200,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           setSubActiveIndex(-1);
           return handled();
         }
-        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+        if (event.key === "Tab" || event.key === "Enter") {
           const chosen = subActiveIndex >= 0 ? activeSubmenu.flat[subActiveIndex] : undefined;
           if (chosen) pickSubAction(chosen);
           return handled();
@@ -2070,7 +2224,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             return handled();
           }
         }
-        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+        if (event.key === "Tab" || event.key === "Enter") {
           pickCommand(activeIndex, event.key === "Enter");
           return handled();
         }
@@ -2098,7 +2252,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
         return handled();
       }
-      if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+      if (event.key === "Enter") {
         if (activeIndex >= 0 && !stage2.items[activeIndex]?.disabledReason) {
           pickArgChoice(activeIndex);
           return handled();
@@ -2116,7 +2270,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         setActiveIndex((index) => (index + step + count) % count);
         return handled();
       }
-      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
+      if (event.key === "Tab" || event.key === "Enter") {
         pickResource(activeIndex);
         return handled();
       }
@@ -2133,31 +2287,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         useAsk.getState().setParked(activeAsk.request_id, true);
         return handled();
       }
-      // Shift+Enter / Alt+Enter 换行
-      if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
-        view.dispatch(view.state.replaceSelection("\n"), {
-          userEvent: "input",
-          scrollIntoView: true,
-        });
-        return handled();
-      }
       if (event.key === "Enter") {
         advanceOrSubmitAsk();
         return handled();
       }
       return false;
     }
-    if (event.key === "Escape" && running && !text) {
-      stop();
-      return handled();
-    }
-    // Shift+Enter / Alt+Enter 换行（与 TUI 的 newline 键位一致）
-    if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
-      view.dispatch(view.state.replaceSelection("\n"), {
-        userEvent: "input",
-        scrollIntoView: true,
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      if (historyScope === "off" || activeOverlay || chipEditorOpen || reading) return false;
+      if (files.some((file) => file.uploading)) return false;
+      return handleInputHistory(event, view, (direction, caret) => {
+        const next = browseInputHistory(draftKey, historyScope, historyCwd, direction, caret);
+        if (next) {
+          setDismissedAt(next.text);
+          setMissingParamError(false);
+        }
+        return next;
       });
-      return handled();
     }
     if (event.key === "Enter") {
       send(event.ctrlKey || event.metaKey);
@@ -2256,31 +2402,25 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const altKey = "Ctrl+Enter";
   const queueKey = queueOnEnter ? "Enter" : altKey;
   const activeKey = queueOnEnter ? altKey : "Enter";
-  const askHasSelection =
-    askQuestion !== null && (askState.selected[askQuestion.id]?.length ?? 0) > 0;
-  const placeholder = askExpanded
-    ? askQuestion && askQuestion.options.length > 0
-      ? askHasSelection
-        ? t("req.other_composer")
-        : t("req.custom_composer")
-      : t("req.placeholder_composer")
-    : skillsWorking
-      ? t("cb.skills_busy")
-      : running
-        ? t(
-            queueOnEnter
-              ? runningEnter === "interrupt"
-                ? "cb.ph_queue_interrupt"
-                : "cb.ph_queue_steer"
-              : runningEnter === "interrupt"
-                ? "cb.ph_interrupt"
-                : "cb.ph_steer",
-            // 前半句是 Enter 的动作，键帽给另一个动作（Ctrl+Enter）的快捷键
-            { key: altKey },
-          )
-        : inline
-          ? t("cb.ph_draft")
-          : "";
+  const activeLabel = t(`cb.${runningEnter}_send`);
+  let placeholder = "";
+  if (askExpanded) {
+    const hasSelection = askQuestion && (askState.selected[askQuestion.id]?.length ?? 0) > 0;
+    if (!askQuestion?.options.length) placeholder = t("req.placeholder_composer");
+    else placeholder = t(hasSelection ? "req.other_composer" : "req.custom_composer");
+  } else if (skillsWorking) {
+    placeholder = t("cb.skills_busy");
+  } else if (compacting) {
+    placeholder = t("cb.ph_compacting");
+  } else if (running && touch) {
+    placeholder = t(`cb.ph_touch_${runningEnter}`);
+  } else if (running) {
+    placeholder = t(queueOnEnter ? `cb.ph_queue_${runningEnter}` : `cb.ph_${runningEnter}`, {
+      key: altKey,
+    });
+  } else if (inline) {
+    placeholder = t("cb.ph_draft");
+  }
   const askIsLast = activeAsk ? askIndex >= activeAsk.questions.length - 1 : true;
   const askShowSubmit = askAllAnswered || askIsLast;
   const askCanSubmit = askAllAnswered && !askUploading && !reading && !askState.submitting;
@@ -2308,30 +2448,47 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           )}
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
-          {!inline && <GrillBar sessionId={sessionId} disabled={readOnly || blockedBySync} />}
+          {showGrill && (
+            <GrillBar
+              key={sessionId}
+              sessionId={sessionId}
+              grill={enteringPlan ?? (planActive ? grill : (draft?.planGrill ?? "off"))}
+              onDraftChange={
+                !planActive && draft
+                  ? (planGrill) =>
+                      useComposer.getState().restore(sessionId, { ...draft, planGrill })
+                  : undefined
+              }
+              disabled={readOnly || blockedBySync || enteringPlan !== undefined}
+            />
+          )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">
                 <div className="flex items-center gap-2.5 rounded-xl bg-code px-3 py-2 text-xs ring-1 ring-inset ring-border-subtle">
                   <PauseIcon className="size-3.5 shrink-0 text-warn" />
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                    <span className="font-medium text-foreground">{t("cb.recoverable_title")}</span>
-                    {(() => {
-                      const parts: string[] = [];
-                      const suspendedAgents = recoverable?.suspended_agents ?? 0;
-                      if (recoverable?.prompt_suspended) parts.push(t("cb.recoverable_turn"));
-                      if (suspendedAgents > 0) {
-                        parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
-                      }
-                      if (recoverable?.active_goal) parts.push(t("cb.recoverable_goal"));
-                      const interrupted = swarmRecovery?.pulse?.interrupted ?? 0;
-                      if (interrupted > 0) {
-                        parts.push(t("sb.status_swarm_interrupted", { n: interrupted }));
-                      } else if (swarmRecovery?.paused || recoverable?.swarm_paused) {
-                        parts.push(t("cb.recoverable_swarm"));
-                      }
-                      return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
-                    })()}
+                    <span className="font-medium text-foreground">
+                      {pausedBoost ? boostLabel(pausedBoost) : t("cb.recoverable_title")}
+                    </span>
+                    {pausedBoost
+                      ? null
+                      : (() => {
+                          const parts: string[] = [];
+                          const suspendedAgents = recoverable?.suspended_agents ?? 0;
+                          if (recoverable?.prompt_suspended) parts.push(t("cb.recoverable_turn"));
+                          if (suspendedAgents > 0) {
+                            parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
+                          }
+                          if (recoverable?.active_goal) parts.push(t("cb.recoverable_goal"));
+                          const interrupted = swarmRecovery?.pulse?.interrupted ?? 0;
+                          if (interrupted > 0) {
+                            parts.push(t("sb.status_swarm_interrupted", { n: interrupted }));
+                          } else if (swarmRecovery?.paused || recoverable?.swarm_paused) {
+                            parts.push(t("cb.recoverable_swarm"));
+                          }
+                          return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+                        })()}
                   </span>
                   <Button
                     size="xs"
@@ -2342,6 +2499,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     <PlayIcon className="size-3 fill-current" />
                     {t("cb.resume_work")}
                   </Button>
+                  {pausedBoost && (
+                    <BoostAbandon
+                      key={pausedBoost.task_id}
+                      sessionId={sessionId}
+                      taskId={pausedBoost.task_id}
+                      disabled={blockedBySync}
+                    />
+                  )}
                   <Button
                     size="icon-xs"
                     variant="ghost"
@@ -2350,6 +2515,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       useTranscript.getState().mutate(sessionId, (view) => {
                         view.recoverable = null;
                         view.swarmRecoveryDismissed = true;
+                        view.boostDismissed = true;
                       })
                     }
                     className="text-text-tertiary hover:text-foreground"
@@ -2360,6 +2526,26 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               </div>
             )}
           </FoldPanel>
+          {!inline &&
+            !askExpanded &&
+            (draft?.prompt?.mode ||
+              queueState?.saving ||
+              queueState?.unknown ||
+              queueState?.queue?.paused ||
+              queueState?.queue?.submitting) && (
+              <div className="px-4 py-1 text-ui text-muted-foreground" role="status">
+                {draft?.prompt?.mode === "ask" && "Ask · "}
+                {queueState?.saving
+                  ? t("q.saving")
+                  : queueState?.unknown
+                    ? t("q.unknown")
+                    : queueState?.queue?.paused
+                      ? t(`q.${queueState.queue.paused}`)
+                      : queueState?.queue?.submitting
+                        ? t("q.submitting")
+                        : t("q.readonly")}
+              </div>
+            )}
           <FoldPanel open={!inline && !askExpanded && pending.length > 0}>
             {displayPending && (
               <div className="pb-1.5">
@@ -2367,10 +2553,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   items={displayPending}
                   onRemove={(item) => void removePending(item)}
                   onEdit={editPending}
-                  onSendNow={sendPendingNow}
-                  onMove={(key, toIndex) =>
-                    useComposer.getState().movePending(sessionId, key, toIndex)
-                  }
+                  onSendNow={compacting ? undefined : sendPendingNow}
+                  onMove={(key, toIndex) => move(sessionId, key, toIndex)}
                 />
               </div>
             )}
@@ -2414,7 +2598,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   if (event.target === event.currentTarget) editorRef.current?.focus();
                 }}
                 className={cn(
-                  "relative rounded-[16px] bg-card transition-shadow",
+                  "@container/composer relative rounded-[16px] bg-card transition-shadow",
                   bashMode && "ring-1 ring-inset ring-warn/50",
                 )}
               >
@@ -2426,13 +2610,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
                 <PastePreviews
                   pastes={visiblePastes}
-                  imageCount={images.length}
+                  imageCount={imageCount}
                   onChange={(id, content) =>
                     useComposer.getState().updatePaste(draftKey, id, content)
                   }
                   onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
                 />
 
+                {!askExpanded && (
+                  <PersonalAttachments sessionId={sessionId} base={base + images.length} />
+                )}
+                <PersonalDialog sessionId={sessionId} />
                 <FoldPanel open={images.length > 0 && !acceptsImages}>
                   <div className="px-3 pt-3">
                     <Tooltip>
@@ -2499,11 +2687,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
 
                 <div ref={editorBoxRef}>
-                  {/* 草稿切换时重建 CodeMirror，撤销和重做不能跨会话或题目。 */}
+                  {/* 切换草稿时复用 CodeMirror 视图并重建 EditorState，隔离撤销栈且避免整实例销毁重建。 */}
                   <ComposerEditor
-                    key={draftKey}
+                    draftKey={draftKey}
                     ref={editorRef}
                     value={text}
+                    historyPreview={draftBeforePreview(draft) !== draft}
                     chips={stableChips}
                     placeholder={placeholder}
                     ghostHint={ghostHint}
@@ -2515,6 +2704,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         ? t("req.notes", { n: askIndex + 1 })
                         : t("cb.input"),
                       "aria-autocomplete": "list",
+                      ...(touch && { enterkeyhint: "enter" }),
                       ...(activeOverlay === "commands" ||
                       activeOverlay === "args" ||
                       activeOverlay === "resources"
@@ -2562,7 +2752,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
                 <div
                   className={cn(
-                    "flex flex-wrap items-center gap-1 px-2.5 sm:px-3",
+                    COMPOSER_TOOLBAR,
                     askExpanded ? "min-h-11 pb-1.5" : "min-h-12 pb-2",
                   )}
                 >
@@ -2591,6 +2781,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     onInsertRef={(uri) => insertRef(uri)}
                     onClose={() => editorRef.current?.focus()}
                   />
+                  <BrowserSource sessionId={sessionId} />
                   {!askExpanded && (
                     <>
                       <SessionOptions sessionId={sessionId} />
@@ -2598,7 +2789,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     </>
                   )}
 
-                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                  <div className={COMPOSER_ACTIONS}>
                     {askExpanded && activeAsk ? (
                       <>
                         {activeAsk.questions.length > 1 && (
@@ -2656,7 +2847,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 disabled={!askCanSubmit}
                                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
                               >
-                                <span>{t("req.submit")}</span>
+                                <span className="@max-[17em]/composer:sr-only">
+                                  {t("req.submit")}
+                                </span>
                                 <ArrowUpIcon className="size-3.5" strokeWidth={2.2} />
                               </button>
                             </TooltipTrigger>
@@ -2664,7 +2857,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                               {askUploading
                                 ? t("cb.uploading")
                                 : askAllAnswered
-                                  ? t("req.submit_hint")
+                                  ? t(touch ? "req.submit" : "req.submit_hint")
                                   : t("req.complete_all")}
                             </TooltipContent>
                           </Tooltip>
@@ -2686,49 +2879,31 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 : "bg-secondary text-foreground hover:bg-accent",
                             )}
                           >
-                            <span>{t("req.next")}</span>
+                            <span className="@max-[17em]/composer:sr-only">{t("req.next")}</span>
                             <ArrowRightIcon className="size-3.5" strokeWidth={2} />
                           </button>
                         )}
                       </>
                     ) : (
                       <>
-                        {context && context.context_window > 0 && (
-                          <ContextRing sessionId={sessionId} context={context} />
-                        )}
-                        <ModelPicker sessionId={sessionId} />
-                        {running && !canSend ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                key="btn-stop"
-                                type="button"
-                                onClick={stop}
-                                className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
-                                aria-label={t("cb.stop_gen")}
-                              >
-                                <SquareIcon className="size-3 fill-current" />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">{t("cb.stop_esc")}</TooltipContent>
-                          </Tooltip>
-                        ) : running && !bashMode ? (
-                          // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
-                          <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
+                        <ModelControls sessionId={sessionId} />
+                        {running && !canSend ? null : running && !bashMode && !compacting ? (
+                          // 运行中有草稿：左半排队，右半按偏好补充或中断。
+                          <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <Button
                                   variant="secondary"
                                   size="icon-sm"
                                   onClick={() => send(false, "queue")}
-                                  className="w-9 rounded-full pl-1 motion-safe:active:scale-95"
+                                  className="rounded-full pl-1 motion-safe:active:scale-95 @min-xs/composer:w-9"
                                   aria-label={t("cb.queue_send")}
                                 >
                                   <ListPlusIcon className="size-4" />
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent side="top">
-                                {t("cb.queue_hint", { key: queueKey })}
+                                {touch ? t("cb.queue_send") : t("cb.queue_hint", { key: queueKey })}
                               </TooltipContent>
                             </Tooltip>
                             <Tooltip>
@@ -2736,25 +2911,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 <Button
                                   size="icon-sm"
                                   onClick={() => send(false, "active")}
-                                  className="w-9 rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95"
-                                  aria-label={
-                                    runningEnter === "interrupt"
-                                      ? t("cb.interrupt_send")
-                                      : t("cb.steer_send")
-                                  }
+                                  className="rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95 @min-xs/composer:w-9"
+                                  aria-label={activeLabel}
                                 >
                                   <ArrowUpIcon className="size-4" strokeWidth={2.4} />
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent side="top">
-                                {t(
-                                  runningEnter === "interrupt"
-                                    ? "cb.interrupt_hint"
-                                    : "cb.steer_hint",
-                                  {
-                                    key: activeKey,
-                                  },
-                                )}
+                                {touch
+                                  ? activeLabel
+                                  : t(`cb.${runningEnter}_hint`, { key: activeKey })}
                               </TooltipContent>
                             </Tooltip>
                           </ButtonGroup>
@@ -2767,15 +2933,38 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 onClick={() => send()}
                                 disabled={!canSend}
                                 className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
-                                aria-label={t("cb.send")}
+                                aria-label={t(compacting ? "cb.queue_send" : "cb.send")}
                               >
-                                <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                {compacting ? (
+                                  <ListPlusIcon className="size-4" />
+                                ) : (
+                                  <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                )}
                               </button>
                             </TooltipTrigger>
-                            <TooltipContent side="top">{t("cb.send_hint")}</TooltipContent>
+                            <TooltipContent side="top">
+                              {t(compacting ? "cb.queue_send" : touch ? "cb.send" : "cb.send_hint")}
+                            </TooltipContent>
                           </Tooltip>
                         )}
                       </>
+                    )}
+                    {running && !readOnly && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="destructive"
+                            onClick={stop}
+                            className="moc-fade-in ml-1 shrink-0 rounded-full motion-safe:active:scale-95"
+                            aria-label={t("cb.stop_gen")}
+                          >
+                            <SquareIcon className="size-3 fill-current" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("cb.stop_gen")}</TooltipContent>
+                      </Tooltip>
                     )}
                   </div>
                 </div>
@@ -2866,16 +3055,5 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         </div>
       </div>
     </ComposerDock>
-  );
-}
-
-function ComposerDock({ inline, children }: { inline: boolean; children: React.ReactNode }) {
-  if (inline) return <div className="w-full">{children}</div>;
-  return (
-    <div className="moc-chat-pane relative shrink-0 bg-background">
-      {/* 渐隐遮罩：转写滚到输入框下方时不硬切 */}
-      <div className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent" />
-      <div className="moc-chat-column pt-1 pb-5">{children}</div>
-    </div>
   );
 }

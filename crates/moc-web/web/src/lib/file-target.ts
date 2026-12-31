@@ -18,6 +18,8 @@ export type ParsedLink = {
   line?: number;
   /** 1 起始的结束行号（仅区间大于起始行时存在）。 */
   endLine?: number;
+  /** Markdown 标题片段，不含开头的 #。 */
+  heading?: string;
   /** 原始链接以 `/` 结尾时判定为目录引用，点击改为在文件树里展开定位。 */
   isDir?: boolean;
 };
@@ -36,9 +38,11 @@ export function resourceKindFromUri(uri: string): ResourceScheme | null {
     : null;
 }
 
+const HASH_LINE_REF = /#L?(\d+)(?:-L?(\d+))?$/;
+
 /** 去掉末尾的行号或行范围后缀：`:12` / `:12-20` / `#L12` / `#L12-L20` / `#L12-20` / `#12-20`。 */
 export function splitLineRef(href: string): { path: string; line?: number; endLine?: number } {
-  const hash = /#L?(\d+)(?:-L?(\d+))?$/.exec(href);
+  const hash = HASH_LINE_REF.exec(href);
   if (hash) {
     const line = Number(hash[1]);
     const end = hash[2] !== undefined ? Number(hash[2]) : undefined;
@@ -135,33 +139,33 @@ export const FS_SENTINEL = "#moc-fs:";
 /** 裸正文自动扫描到的候选内部 URI：渲染前须经 `resource/inspect` 确认真实存在才转胶囊。 */
 export const AUTO_RESOURCE_SENTINEL = "#moc-auto-res:";
 
-/**
- * MarkdownAnchor 的目标判定：href + cwd → { target, line, endLine, isDir } | null。
- * 集中一处纯函数，组件渲染时只算一次。
- */
-export function resolveAnchorTarget(href: string | undefined, cwd: string): ParsedLink | null {
+/** Markdown 链接才解释标题片段，工具参数里的 # 仍是路径字符。 */
+export function resolveAnchorTarget(
+  href: string | undefined,
+  cwd: string,
+  currentFile?: FileTarget | null,
+): ParsedLink | null {
   if (!href) return null;
-  if (href.startsWith(RESOURCE_SENTINEL)) {
-    const { path, line, endLine } = splitLineRef(decodeHref(href.slice(RESOURCE_SENTINEL.length)));
-    const result: ParsedLink = { target: { kind: "resource", uri: path } };
-    if (line !== undefined) result.line = line;
-    if (endLine !== undefined) result.endLine = endLine;
-    return result;
+  let url = href;
+  if (url.startsWith(RESOURCE_SENTINEL)) url = url.slice(RESOURCE_SENTINEL.length);
+  else if (url.startsWith(FS_SENTINEL)) url = url.slice(FS_SENTINEL.length);
+  else if (url.startsWith("#")) {
+    return currentFile && url.length > 1
+      ? { target: currentFile, heading: decodeHref(url.slice(1)) }
+      : null;
   }
-  if (href.startsWith(FS_SENTINEL)) {
-    return parseLinkTarget(localFileRefPath(href.slice(FS_SENTINEL.length)), cwd);
+  if (!isResourceUri(url) && !isLocalFileRef(url)) return null;
+
+  // 在解码前分离片段，文件名里的 %23 不是分隔符。#L17 等仍走行号解析。
+  const hash = url.indexOf("#");
+  const path = hash < 0 ? url : url.slice(0, hash);
+  if (hash < 0 || !/\.md$/i.test(path) || HASH_LINE_REF.exec(url)?.index === hash) {
+    return parseLinkTarget(localFileRefPath(url), cwd);
   }
-  if (isResourceUri(href)) {
-    const { path, line, endLine } = splitLineRef(decodeHref(href));
-    const result: ParsedLink = { target: { kind: "resource", uri: path } };
-    if (line !== undefined) result.line = line;
-    if (endLine !== undefined) result.endLine = endLine;
-    return result;
-  }
-  if (isLocalFileRef(href)) {
-    return parseLinkTarget(localFileRefPath(href), cwd);
-  }
-  return null;
+  const parsed = parseLinkTarget(localFileRefPath(path), cwd);
+  const heading = decodeHref(url.slice(hash + 1));
+  if (parsed && heading) parsed.heading = heading;
+  return parsed;
 }
 
 /** 判断 href 是否是外链（http/https/mailto）；过滤 Streamdown 的流式占位链接。 */
@@ -192,12 +196,13 @@ export function labelMentionsLine(text: string, line: number, endLine?: number):
 
 /** 供 Tooltip 展示的干净目标路径（剥掉内部哨兵，工作区路径优先相对 cwd）。 */
 export function formatTargetDetail(parsed: ParsedLink, cwd: string): string {
-  const suffix =
-    parsed.line !== undefined
-      ? parsed.endLine !== undefined && parsed.endLine > parsed.line
-        ? `:${parsed.line}-${parsed.endLine}`
-        : `:${parsed.line}`
-      : "";
+  let suffix = parsed.heading ? `#${parsed.heading}` : "";
+  if (parsed.line !== undefined) {
+    suffix = `:${parsed.line}`;
+    if (parsed.endLine !== undefined && parsed.endLine > parsed.line) {
+      suffix += `-${parsed.endLine}`;
+    }
+  }
   if (parsed.target.kind === "resource") return `${parsed.target.uri}${suffix}`;
   const full = parsed.target.path;
   const base = cwd.replace(/\/+$/, "");

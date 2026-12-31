@@ -134,8 +134,54 @@ async fn fresh_session_shows_assembled_context_only() {
     crate::plugin_flow::install_plugin(
         &harness,
         "context",
-        "export default { prompt: () => '独立插件提示' };",
+        "let calls = 0; export default { prompt: () => ['FIRST_CALL', '独立插件提示'][calls++] ?? 'EXTRA_CALL' };",
     );
+    // 新装插件尚无真实请求快照。连续查看不能加载模块、执行钩子或改写会话。
+    let stored = stored_files(&harness.root.path().join("sessions"));
+    for _ in 0..2 {
+        let cold = content(&harness, &id).await;
+        assert_eq!(cold.total_tokens, usage.total_tokens);
+        assert!(!cold.sections.iter().any(|node| node.name == "plugins"));
+    }
+    assert_eq!(stored, stored_files(&harness.root.path().join("sessions")));
+    assert!(
+        upstream.received_requests().await.unwrap().is_empty(),
+        "打开窗口不调用模型"
+    );
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(support::text_stream("ok"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    harness.prompt(&id, "首次").await;
+    let stored = stored_files(&harness.root.path().join("sessions"));
+    for _ in 0..2 {
+        let warm = content(&harness, &id).await;
+        assert!(warm.sections.iter().any(|node| node.name == "plugins"));
+        let estimate = harness
+            .client
+            .call::<SessionContext>(SessionContextParams {
+                session_id: id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(warm.total_tokens, estimate.total_tokens);
+    }
+    assert_eq!(stored, stored_files(&harness.root.path().join("sessions")));
+    harness.prompt(&id, "再次").await;
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, expected) in requests.iter().zip(["FIRST_CALL", "独立插件提示"]) {
+        let body: Value = request.body_json().unwrap();
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(expected)
+        );
+    }
     let with_plugin = harness
         .client
         .call::<SessionContext>(SessionContextParams {
@@ -143,6 +189,20 @@ async fn fresh_session_shows_assembled_context_only() {
         })
         .await
         .unwrap();
+    // 失效后同一会话只应少掉插件片段，其他分项和历史保持一致。
+    crate::plugin_flow::install_plugin(
+        &harness,
+        "context",
+        "export default { prompt: () => 'CHANGED' };",
+    );
+    let usage = harness
+        .client
+        .call::<SessionContext>(SessionContextParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!usage.sections.iter().any(|s| s.name == "plugins"));
     let plugin_tokens = moc_core::compact::estimate_tokens("<plugins>\n独立插件提示\n</plugins>");
     assert_eq!(
         with_plugin
@@ -172,10 +232,7 @@ async fn fresh_session_shows_assembled_context_only() {
             .map(|section| section.tokens)
             .sum::<u64>()
     );
-    assert!(
-        upstream.received_requests().await.unwrap().is_empty(),
-        "打开窗口不调用模型"
-    );
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
     harness.close().await;
 }
 
@@ -420,7 +477,10 @@ async fn anchored_context_usage_survives_reload_and_matches_sections_sum() {
         })
         .await
         .unwrap();
-    assert_eq!(live.total_tokens, 12_801, "session/context 应直接采用上游实测锚点");
+    assert_eq!(
+        live.total_tokens, 12_801,
+        "session/context 应直接采用上游实测锚点"
+    );
     assert_eq!(
         live.sections.iter().map(|s| s.tokens).sum::<u64>(),
         live.total_tokens,
@@ -442,7 +502,10 @@ async fn anchored_context_usage_survives_reload_and_matches_sections_sum() {
         })
         .await
         .unwrap();
-    assert_eq!(reloaded.total_tokens, 12_801, "冷重载后必须恢复上游实测锚点");
+    assert_eq!(
+        reloaded.total_tokens, 12_801,
+        "冷重载后必须恢复上游实测锚点"
+    );
     assert_eq!(
         reloaded.sections.iter().map(|s| s.tokens).sum::<u64>(),
         reloaded.total_tokens

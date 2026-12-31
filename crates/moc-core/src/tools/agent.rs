@@ -491,8 +491,22 @@ impl Tool for WaitAgentTool {
             .await
             .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?
             {
-                crate::agents::WaitOutcome::AllSuspended(_) => {
+                // 审查和自动修订按计划检查点恢复，不会单独重启挂起的助手。
+                // 返回挂起状态让调用者自行核实，避免恢复时反复等待同一助手。
+                crate::agents::WaitOutcome::AllSuspended(result)
+                    if ctx.op.review.is_some() && !ctx.cancel.is_cancelled() =>
+                {
+                    result
+                }
+                crate::agents::WaitOutcome::Cancelled(result)
+                | crate::agents::WaitOutcome::AllSuspended(result) => {
+                    use crate::session::entries::{FusionWait, ToolWait};
+                    let agent_ids: Vec<_> =
+                        result.agents.into_iter().map(|agent| agent.id).collect();
+                    let fusion = FusionWait::current(&*ctx.state.lock().await)
+                        .filter(|wait| agent_ids.contains(&wait.agent_id));
                     return Ok(ToolOutcome::suspend_wait(
+                        Some(ToolWait::Agents { agent_ids, fusion }),
                         crate::service::prompt::tools::SUSPENDED_WAIT,
                     ));
                 }
@@ -627,8 +641,16 @@ impl Tool for SidekickTool {
                     Ok(ToolOutcome::success(json.to_string()))
                 }
                 Ok(crate::agents::sidekick::Handoff::Suspended { agent_id }) => {
-                    Ok(ToolOutcome::suspend_sidekick(
-                        agent_id.clone(),
+                    use crate::session::entries::{FusionWait, ToolWait};
+                    let Some(wait) = FusionWait::current(&*ctx.state.lock().await)
+                        .filter(|wait| wait.agent_id == agent_id)
+                    else {
+                        return Ok(crate::service::prompt::tools::unknown_outcome(
+                            &ctx.tool_call_id,
+                        ));
+                    };
+                    Ok(ToolOutcome::suspend_wait(
+                        Some(ToolWait::Sidekick(wait)),
                         format!(
                             "{}{agent_id}",
                             crate::service::prompt::tools::SUSPENDED_SIDEKICK_PREFIX
@@ -646,6 +668,8 @@ impl Tool for SidekickTool {
                 Err(error @ crate::CoreError::Llm(_)) => {
                     ctx.guard.fail_partner_compaction(error, &sidekick.selector);
                     Ok(ToolOutcome::suspend_wait(
+                        // 预切换压缩失败时尚未向搭档投递任务。
+                        None,
                         crate::service::prompt::tools::SUSPENDED_WAIT,
                     ))
                 }

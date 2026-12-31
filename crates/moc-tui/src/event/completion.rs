@@ -241,7 +241,11 @@ pub(super) fn accept_completion(
     };
     let Some(chosen) = completion
         .chosen()
-        .or_else(|| (!submit_exact).then(|| completion.candidates.first()).flatten())
+        .or_else(|| {
+            (!submit_exact)
+                .then(|| completion.candidates.first())
+                .flatten()
+        })
         .cloned()
     else {
         return false;
@@ -257,7 +261,7 @@ pub(super) fn accept_completion(
             at_start,
             preceded_by_newline,
         );
-        // 方案 A：无参只读/弹窗/配置类命令就地执行并保留原草稿与光标。
+        // 无参只读/弹窗/配置类命令就地执行并保留原草稿与光标。
         let is_instant = app
             .commands
             .builtin(&chosen.value)
@@ -312,8 +316,11 @@ pub(super) fn accept_completion(
         app.open_compact_model_picker(completion.replace_range, String::new());
         return true;
     }
-    app.prompt
-        .replace_range(completion.replace_range.clone(), &chosen.value, chosen.append_space);
+    app.prompt.replace_range(
+        completion.replace_range.clone(),
+        &chosen.value,
+        chosen.append_space,
+    );
     app.prompt_changed();
     if chosen.value == "model://" {
         let end = completion.replace_range.start + chosen.value.len();

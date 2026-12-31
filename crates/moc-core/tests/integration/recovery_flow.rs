@@ -1,6 +1,7 @@
 //! 真实协议连接与固定本地上游下的中断、压缩和计划状态转移。
 use crate::support;
 
+use crate::support::recovery::{self, Stage, assert_finished, single_turn};
 use crate::support::{Harness, complete, text_stream, tool_stream};
 use moc_protocol::{FinishReason, Role, methods::*};
 use serde_json::{Value, json};
@@ -117,6 +118,7 @@ async fn cancel_persists_partial_output_and_repairs_unexecuted_calls() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -167,6 +169,381 @@ async fn cancel_persists_partial_output_and_repairs_unexecuted_calls() {
     let _ = release.send(());
     upstream.await.unwrap();
     h.close().await;
+}
+
+#[tokio::test]
+async fn single_turn_overflow_is_independent_of_failure_stage() {
+    use moc_core::service::{CallOutcome, CallPhase};
+    for auto_continue in [true, false] {
+        for stage in Stage::ALL {
+            let upstream = MockServer::builder().start().await;
+            let config = format!(
+                "[compaction]\nmethod='moc'\nauto_continue={auto_continue}\nkeep_recent_tokens=100\nthreshold={{mode='tokens',value=900000}}"
+            );
+            let h = Harness::new(&upstream.uri(), "openai_responses", &config).await;
+            let id = recovery::seed(&h, &upstream).await;
+            let step = AtomicUsize::new(0);
+            Mock::given(method("POST"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    if body["stream"] != true {
+                        return recovery::summary("保留用户纠正。");
+                    }
+                    if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return stage.overflow();
+                    }
+                    ResponseTemplate::new(200)
+                        .set_body_raw(responses_stream("恢复成功"), "text/event-stream")
+                })
+                .mount(&upstream)
+                .await;
+            let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let observed = calls.clone();
+            assert!(h.core.observe_model_calls(move |_, call| {
+                observed.lock().push((call.phase, call.outcome));
+            }));
+            let result = h
+                .client
+                .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+                .await
+                .unwrap();
+            recovery::assert_recovered(&h, stage, &result).await;
+            let requests = upstream.received_requests().await.unwrap();
+            let mut expected = vec![
+                (CallPhase::Prompt, CallOutcome::CapacityRejected),
+                (
+                    CallPhase::Summary,
+                    CallOutcome::Finished(FinishReason::Stop),
+                ),
+            ];
+            if auto_continue {
+                assert_eq!(result.finish_reason, FinishReason::Stop);
+                assert_eq!(result.message.text(), "恢复成功");
+                expected.push((CallPhase::Prompt, CallOutcome::Finished(FinishReason::Stop)));
+                let body = String::from_utf8_lossy(&requests[2].body);
+                assert!(body.contains("compaction-summary"));
+                assert!(!body.contains("失败草稿"));
+                assert_eq!(body.matches("继续实现").count(), 1);
+            } else {
+                assert_eq!(
+                    result.finish_reason,
+                    FinishReason::Other("compacted".into())
+                );
+                assert!(result.message.content.is_empty());
+            }
+            assert_eq!(requests.len(), expected.len());
+            assert_eq!(*calls.lock(), expected);
+            h.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn capacity_rejection_keeps_the_failure_phase_instead_of_returning_length() {
+    for stage in Stage::ALL {
+        for (config, reject_summary, diagnostic) in [
+            ("enabled=false", false, None),
+            (
+                "threshold={mode='tokens',value=1}",
+                false,
+                Some("did not create enough context space"),
+            ),
+            (
+                "threshold={mode='tokens',value=900000}",
+                true,
+                Some("摘要服务拒绝请求"),
+            ),
+        ] {
+            let upstream = MockServer::builder().start().await;
+            let config =
+                format!("[compaction]\nmethod='moc'\nauto=false\nkeep_recent_tokens=100\n{config}");
+            let h = Harness::new(&upstream.uri(), "openai_responses", &config).await;
+            let id = recovery::seed(&h, &upstream).await;
+            Mock::given(method("POST"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    if body["stream"] == true {
+                        stage.overflow()
+                    } else if reject_summary {
+                        ResponseTemplate::new(400)
+                            .set_body_json(json!({"error":{"message":"摘要服务拒绝请求"}}))
+                    } else {
+                        recovery::summary("保留用户纠正。")
+                    }
+                })
+                .mount(&upstream)
+                .await;
+            let error = h
+                .client
+                .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("maximum context length exceeded"), "{error}");
+            let failure = recovery::failure(&h, &id).await;
+            if let Some(detail) = diagnostic {
+                assert!(error.contains(detail), "{error}");
+                assert_eq!(failure.phase, FailurePhase::Compaction);
+            } else {
+                assert!(!error.contains("overflow recovery"));
+                let phase = if stage == Stage::Http {
+                    FailurePhase::Request
+                } else {
+                    FailurePhase::Stream
+                };
+                assert_eq!(failure.phase, phase);
+            }
+            assert_eq!(
+                upstream.received_requests().await.unwrap().len(),
+                1 + usize::from(diagnostic.is_some())
+            );
+            h.close().await;
+        }
+    }
+}
+
+async fn limited_provider(upstream: &MockServer, backoff: f64) -> Harness {
+    let config = format!(
+        "[providers.limited]\napi='openai_responses'\nbase_url='{}/v1'\napi_key=''\nmax_concurrency=1\n\
+         retry={{max_attempts=2,initial_backoff_secs={backoff:?},max_backoff_secs={backoff:?},jitter=false}}\n\
+         [providers.limited.models.gpt-test]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+         [compaction]\nmethod='moc'\nauto=false\nkeep_recent_tokens=100",
+        upstream.uri()
+    );
+    Harness::with_roles(
+        &upstream.uri(),
+        "openai_responses",
+        "limited/gpt-test:off",
+        "none",
+        &config,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn mixed_rejections_share_turn_limits_and_each_request_has_paired_hooks() {
+    use moc_core::service::CallOutcome::{CapacityRejected, Failed, Finished};
+    use moc_core::session::entries::Entry;
+    let upstream = MockServer::builder().start().await;
+    let h = limited_provider(&upstream, 0.001).await;
+    crate::plugin_flow::install_plugin(
+        &h,
+        "attempts",
+        r#"
+        export default {
+          hooks: {
+            beforePrompt(_, ctx) { ctx.state.calls = ''; },
+            beforeModelCall({attempt}, ctx) { ctx.state.calls += 'b' + attempt; },
+            afterModelCall({attempt, error}, ctx) { ctx.state.calls += (error ? 'e' : 's') + attempt; }
+          },
+          commands: { attempts: { description: '读取请求记录', run(_, ctx) { return ctx.state.calls; } } }
+        };
+    "#,
+    );
+    let id = recovery::seed(&h, &upstream).await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(
+            move |_: &wiremock::Request| match step.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(503)
+                    .set_body_json(json!({"error":{"message":"暂时不可用"}})),
+                1 => Stage::Stream.invalid_signature(),
+                2 => Stage::Stream.reject("server_error", "暂时不可用"),
+                3 => Stage::Terminal.overflow(),
+                4 => recovery::summary("首次压缩"),
+                5 => Stage::Http.overflow(),
+                6 => recovery::summary("再次压缩"),
+                _ => Stage::Stream.overflow(),
+            },
+        )
+        .mount(&upstream)
+        .await;
+    let error = h
+        .client
+        .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("maximum context length exceeded"),
+        "{error}"
+    );
+    let failure = recovery::failure(&h, &id).await;
+    assert_eq!(
+        (failure.phase, failure.attempts),
+        (FailurePhase::Stream, Some(1))
+    );
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 8, "六次主请求，两次摘要");
+    for (index, request) in requests.iter().enumerate() {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["stream"] == true, !matches!(index, 4 | 6));
+        let input = body["input"].to_string();
+        assert_eq!(input.contains("old-signature"), index < 2);
+        assert!(!input.contains("失败草稿"));
+    }
+    let retries: Vec<_> = h
+        .updates
+        .lock()
+        .iter()
+        .filter_map(|event| match event {
+            SessionUpdate::GenerationRetry { attempt, .. } => *attempt,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries, [2, 2]);
+    let outcomes: Vec<_> = support::transcript_entries(&h, &id)
+        .await
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Usage { outcome, .. } => outcome,
+            _ => None,
+        })
+        .skip(1)
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            Failed,
+            Failed,
+            Failed,
+            CapacityRejected,
+            Finished(FinishReason::Stop),
+            CapacityRejected,
+            Finished(FinishReason::Stop),
+            CapacityRejected
+        ]
+    );
+    let hooks = h
+        .client
+        .call::<PluginRunCommand>(PluginRunCommandParams {
+            session_id: id,
+            name: "attempts".into(),
+            args: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hooks.text, "b1e1b2e2b3e3b4e4b5e5b6e6");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn cancellation_during_backoff_or_compaction_frees_the_only_provider_slot() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    for compacting in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let h = limited_provider(&upstream, 30.0).await;
+        let id = recovery::seed(&h, &upstream).await;
+        let peer_id = h.session(SessionEngine::Standard).await;
+        let gate = support::Gate::new();
+        let blocked = gate.clone();
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let signal = arrived.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                if body["stream"] != true {
+                    signal.notify_one();
+                    blocked.wait();
+                    return recovery::summary("不应被采纳");
+                }
+                if body["input"].to_string().contains("并发探针") {
+                    if !compacting {
+                        signal.notify_one();
+                        blocked.wait();
+                    }
+                    return ResponseTemplate::new(200)
+                        .set_body_raw(responses_stream("探针完成"), "text/event-stream");
+                }
+                if compacting {
+                    Stage::Terminal.overflow()
+                } else {
+                    Stage::Stream.reject("server_error", "暂时不可用")
+                }
+            })
+            .mount(&upstream)
+            .await;
+        let mut events = h.events.subscribe();
+        let start = |params| {
+            let client = h.client.clone();
+            tokio::spawn(async move { client.call::<SessionPrompt>(params).await })
+        };
+        let prompt = start(single_turn(&id, "继续实现"));
+        let done = timeout(Duration::from_secs(5), async {
+            if compacting {
+                arrived.notified().await;
+            } else {
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::GenerationRetry {
+                        retry_in_ms: 30000,
+                        ..
+                    }
+                ) {}
+            }
+            let peer = start(single_turn(&peer_id, "并发探针"));
+            if compacting {
+                // 摘要正在使用唯一名额，待它被取消后，排队中的请求必须获准发送。
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::ProviderWaiting { wait: Some(_), .. }
+                ) {}
+            } else {
+                // 退避尚未取消时，另一个会话的请求就应抵达上游。
+                arrived.notified().await;
+            }
+            let cancelled = h
+                .client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: id.clone(),
+                    operation_id: None,
+                })
+                .await
+                .unwrap();
+            assert!(cancelled.cancelled);
+            let result = prompt.await.unwrap().unwrap();
+            if compacting {
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::ProviderWaiting { wait: None, .. }
+                ) {}
+            }
+            (result, peer)
+        })
+        .await;
+        gate.open();
+        let (result, peer) = done.expect("取消不能等待门控的上游响应");
+        let peer = timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.message.text(), "探针完成");
+        assert_ne!(result.prompt_id, peer.prompt_id);
+        assert_eq!(result.finish_reason, FinishReason::Cancelled);
+        assert!(result.message.content.is_empty());
+        assert_finished(&h.updates.lock(), &result);
+        assert_finished(&h.updates.lock(), &peer);
+        let loaded = h.load(&id).await;
+        assert_eq!(
+            loaded.entries.last().unwrap().finish_reason,
+            Some(FinishReason::Cancelled)
+        );
+        assert!(
+            !loaded
+                .entries
+                .iter()
+                .any(|entry| entry.message.text().contains("失败草稿"))
+        );
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            2 + usize::from(compacting)
+        );
+        h.close().await;
+    }
 }
 
 #[tokio::test]
@@ -273,6 +650,7 @@ async fn fatal_upstream_error_emits_error_and_releases_session_lock() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -289,6 +667,7 @@ async fn fatal_upstream_error_emits_error_and_releases_session_lock() {
     );
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id,
             active: true,
         })
@@ -392,9 +771,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                     (
                         "plan",
                         "plan",
-                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现"}),
+                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     ),
-                    ("exit", "exit_plan", json!({})),
+                    ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ]),
                 "text/event-stream",
             )
@@ -402,42 +781,69 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         .mount(&upstream)
         .await;
     let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'").await;
-    for action in [
-        PlanAction::Execute,
-        PlanAction::ExecuteCompacted,
-        PlanAction::Reject,
-    ] {
+    let approval_events = || {
+        h.updates
+            .lock()
+            .iter()
+            .filter_map(|update| match update {
+                SessionUpdate::PlanUpdated { plan } if plan.status == PlanStatus::Approved => {
+                    Some("已批准")
+                }
+                SessionUpdate::PlanUpdated { plan } if plan.status == PlanStatus::Submitted => {
+                    Some("待审")
+                }
+                SessionUpdate::ContextCompactionStarted => Some("开始压缩"),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for action in [PlanAction::Execute, PlanAction::ExecuteCompacted] {
         let id = h.session_plan(SessionEngine::Standard).await;
         h.prompt(&id, "提交计划").await;
         let plan = h.load(&id).await.plans.pop().unwrap();
+        h.updates.lock().clear();
         let result = h
             .client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: Some(
+                    h.client
+                        .call::<moc_protocol::SessionPlanContract>(
+                            moc_protocol::SessionPlanContractParams {
+                                session_id: id.clone(),
+                                plan_ids: vec![],
+                            },
+                        )
+                        .await
+                        .unwrap()
+                        .approvals
+                        .pop()
+                        .unwrap()
+                        .snapshot,
+                ),
                 session_id: id.clone(),
                 plan_id: plan.plan_id,
                 action,
                 execution_engine: None,
                 execution_model: None,
                 auto_execute: false,
+                accept_risk: None,
             })
             .await
             .unwrap();
         let loaded = h.load(&id).await;
-        if action == PlanAction::Reject {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Rejected);
-            assert!(result.plan_active);
-            assert!(result.auto_prompt.is_none());
-        } else {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
-            assert_eq!(loaded.session.engine, SessionEngine::Standard);
-            assert_eq!(
-                result.auto_prompt,
-                Some(format!(
-                    "Read the approved plan at {} in full, then implement it.",
-                    plan.path
-                ))
-            );
+        if action == PlanAction::ExecuteCompacted {
+            assert_eq!(approval_events(), ["已批准", "开始压缩"]);
         }
+        assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
+        assert_eq!(loaded.session.engine, SessionEngine::Standard);
+        assert_eq!(
+            result.auto_prompt,
+            Some(format!(
+                "Read the approved plan at {} in full, then implement it.",
+                plan.path
+            ))
+        );
     }
     upstream.reset().await;
     Mock::given(method("POST"))
@@ -452,9 +858,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"失败后重试", "markdown":"# 保留计划"}),
+                            json!({"title":"失败后重试", "markdown":"# 保留计划\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -465,20 +871,41 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "保存计划").await;
     let before = h.load(&id).await;
+    h.updates.lock().clear();
     let error = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: before.plans[0].plan_id.clone(),
             action: PlanAction::ExecuteCompacted,
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await;
     assert!(error.is_err(), "空摘要不能批准计划");
+    assert_eq!(approval_events(), ["已批准", "开始压缩", "待审"]);
     let after = h.load(&id).await;
     assert_eq!(after.plans[0].status, PlanStatus::Submitted);
+    assert!(after.session.plan_active);
+    assert_eq!(after.session.pending_plans, 1);
     assert_eq!(after.session.engine, before.session.engine);
     assert_eq!(after.session.model, before.session.model);
     h.close().await;
@@ -525,6 +952,7 @@ async fn disconnected_frontend_persists_partial_text_before_connection_finishes(
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -713,6 +1141,172 @@ fn responses_stream(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn responses_websocket_switch_applies_to_tool_continuation_without_restarting_prompt() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .and(wiremock::matchers::header("upgrade", "websocket"))
+        .respond_with(ResponseTemplate::new(426))
+        .mount(&upstream)
+        .await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            let stream = if step.fetch_add(1, Ordering::Relaxed) == 0 {
+                let args = json!({"questions":[{"id":"q","question":"选哪项？",
+                    "options":[{"label":"甲"},{"label":"乙"}]}]});
+                let done = json!({"type":"response.completed","response":{
+                    "status":"completed","output":[{"type":"function_call","name":"ask",
+                    "call_id":"call_1","arguments":args.to_string()}]}});
+                format!("data: {done}\n\n")
+            } else {
+                responses_stream("完成")
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::with_ask_support(&upstream.uri(), "openai_responses", "").await;
+    let id = h.session(SessionEngine::Standard).await;
+    let cwd = h.load(&id).await.session.cwd;
+    let toggle = async |enabled: bool| {
+        let ConfigReply::Settings(view) = h
+            .client
+            .call::<ConfigManage>(ConfigAction::Read {
+                scope: ConfigScope::Global,
+                cwd: cwd.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("未返回模型配置")
+        };
+        let mut document = view.document;
+        document["providers"]["test"]["models"]["gpt-test"]["websocket"] = json!(enabled);
+        h.client
+            .call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: cwd.clone(),
+                document,
+                revision: view.revision,
+            })
+            .await
+            .unwrap();
+    };
+    let mut events = h.events.subscribe();
+    let switch = async {
+        let interaction = loop {
+            if let SessionUpdate::InteractionRequested { interaction } =
+                events.recv().await.unwrap()
+            {
+                break interaction;
+            }
+        };
+        toggle(true).await;
+        h.client
+            .call::<SessionInteractionReply>(SessionInteractionReplyParams {
+                session_id: id.clone(),
+                operation_id: Some(interaction.operation_id),
+                interaction_id: interaction.interaction_id,
+                resolution: InteractionResolution::Dismissed,
+            })
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(h.prompt(&id, "提问"), switch)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.message.text(), "完成");
+    assert_eq!(
+        h.prompt(&id, "仍启用 WebSocket").await.message.text(),
+        "完成"
+    );
+    toggle(false).await;
+    assert_eq!(h.prompt(&id, "继续").await.message.text(), "完成");
+    let requests = upstream.received_requests().await.unwrap();
+    // 默认 SSE → 工具续跑升级 → 426 后整场会话走 HTTP，关闭开关也不再升级。
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "POST", "POST", "POST"]
+    );
+    for request in &requests[2..4] {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["store"], false);
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("previous_response_id").is_none());
+    }
+    let regular: Value = serde_json::from_slice(&requests[4].body).unwrap();
+    assert_eq!(regular["max_output_tokens"], 4096);
+    assert_finished(&h.updates.lock(), &result);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn responses_websocket_exhaustion_resets_http_retries_and_keeps_next_prompt_on_http() {
+    let upstream = MockServer::builder().start().await;
+    let busy = ResponseTemplate::new(503)
+        .insert_header("retry-after", "0")
+        .set_body_json(json!({"error":{"message":"busy"}}));
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(busy.clone())
+        .mount(&upstream)
+        .await;
+    let posts = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            if posts.fetch_add(1, Ordering::Relaxed) == 0 {
+                busy.clone()
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_raw(responses_stream("完成"), "text/event-stream")
+            }
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_responses",
+        "[defaults.models.gpt-test]\nwebsocket=true\nretry.max_attempts=2",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    for text in ["开始", "继续"] {
+        assert_eq!(h.prompt(&id, text).await.message.text(), "完成");
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    // 启动预热不扣正式预算；WS 和 HTTP 分别有一次重试。
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["GET", "GET", "GET", "POST", "POST", "POST"]
+    );
+    {
+        let updates = h.updates.lock();
+        let fallbacks = updates.iter().filter(|event| {
+            matches!(event, SessionUpdate::GuardNotice { transient: false, terminal: false, message, .. }
+                if message.contains("WebSocket") && message.contains("HTTP"))
+        });
+        assert_eq!(fallbacks.count(), 1);
+        assert!(
+            !updates
+                .iter()
+                .any(|event| matches!(event, SessionUpdate::GenerationRetry { .. }))
+        );
+    }
+    h.close().await;
+}
+
+#[tokio::test]
 async fn persistent_codex_uses_local_clock_and_keeps_turn_deadline() {
     let upstream = MockServer::builder().start().await;
     let step = AtomicUsize::new(0);
@@ -845,9 +1439,12 @@ async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
         .client
         .call::<SessionPrompt>(PromptParams {
             session_id: id,
-            input: vec![InputPart::Text { text: "第二轮".into() }],
+            input: vec![InputPart::Text {
+                text: "第二轮".into(),
+            }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -925,6 +1522,33 @@ async fn disabled_auto_threshold_keeps_manual_compaction_available() {
     h.close().await;
 }
 
+// 工具输出会按自动压缩阈值预分预算。先完整写入待裁剪的历史，再用真实配置切换触发阈值。
+async fn set_auto_compaction(h: &Harness, enabled: bool) {
+    let cwd = h.root.path().join("work").to_string_lossy().into_owned();
+    let ConfigReply::Settings(view) = h
+        .client
+        .call::<ConfigManage>(ConfigAction::Read {
+            scope: ConfigScope::Global,
+            cwd: cwd.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("应返回配置文档");
+    };
+    let mut document = view.document;
+    document["compaction"]["auto"] = json!(enabled);
+    h.client
+        .call::<ConfigManage>(ConfigAction::Save {
+            scope: ConfigScope::Global,
+            cwd,
+            document,
+            revision: view.revision,
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let upstream = MockServer::builder().start().await;
@@ -946,7 +1570,14 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n[compaction.shake]\nsoft_trim_chars=64").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         [compaction.shake]\nsoft_trim_chars=64",
+    )
+    .await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
         // 固定系统提示词约 5k token；单行控制在 read 的 4 KB 限额内，14 行加标题行共 15 行（< 16），
@@ -957,6 +1588,7 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let id = h.session(SessionEngine::Standard).await;
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
+    set_auto_compaction(&h, true).await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
     h.prompt(&id, "验证回放").await;
     let updates = h.updates.lock().clone();
@@ -1266,6 +1898,7 @@ async fn cancellation_during_compaction_finishes_without_waiting_for_the_upstrea
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1392,7 +2025,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), format!("{}\n", "长输出".repeat(400)).repeat(40)).unwrap();
+    std::fs::write(file.path(), dense_shake_input()).unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1426,7 +2059,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=18000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -1448,23 +2081,31 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             assert_eq!(result.method, "soft");
         } else {
             // 后续两轮通过阈值自动压缩触发纯 shake。
+            set_auto_compaction(&h, true).await;
             trigger_only.store(true, Ordering::SeqCst);
             h.prompt(&id, "触发裁剪").await;
             trigger_only.store(false, Ordering::SeqCst);
+            if index == 1 {
+                set_auto_compaction(&h, false).await;
+            }
         }
         let paths = store.find(&id).await.unwrap().unwrap();
         let entries = store.read_entries(&paths).await.unwrap();
-        let (entry_id, method, full) = entries
+        let (entry_id, method, full, stages) = entries
             .iter()
             .rev()
             .find_map(|entry| match entry {
                 moc_core::session::entries::Entry::Compaction {
-                    id, method, full, ..
-                } => Some((id.as_str(), method.as_str(), *full)),
+                    id,
+                    method,
+                    full,
+                    stages,
+                    ..
+                } => Some((id.as_str(), method.as_str(), *full, stages)),
                 _ => None,
             })
             .expect("压缩检查点已落盘");
-        assert_eq!(full, Some(index == 0));
+        assert_eq!(full, Some(index == 0), "第 {index} 轮压缩阶段：{stages:?}");
         assert_eq!(method, "soft");
         let adoption = moc_core::compact::diagnostics::Adoption::load(&paths, entry_id).unwrap();
         assert_eq!(adoption.is_some(), index == 0, "纯裁剪不能继承采纳记录");
@@ -1495,21 +2136,24 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     h.close().await;
 }
 
-#[tokio::test]
-async fn shake_archives_the_full_pre_compaction_history() {
-    let workspace = tempfile::tempdir().expect("临时目录");
-    let long_file = workspace.path().join("long.txt");
-    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行短词约 3.1 KB（< 4 KB 限额），
-    // 总计超过 20k token，确保稳定触发阈值 14k 且裁剪后低于半数 7k。
+// 14 行正文避开稀疏摘录，单行低于 read 的 4 KB 限额，整份输出能越过自动压缩阈值。
+fn dense_shake_input() -> String {
     let dense_line = (0..650)
         .map(|i| format!("w{i}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let content = format!(
+    format!(
         "{}\n{}",
         support::PRUNE_MARKER,
         format!("{dense_line}\n").repeat(13)
-    );
+    )
+}
+
+#[tokio::test]
+async fn shake_archives_the_full_pre_compaction_history() {
+    let workspace = tempfile::tempdir().expect("临时目录");
+    let long_file = workspace.path().join("long.txt");
+    let content = dense_shake_input();
     std::fs::write(&long_file, &content).expect("写长文件");
     let upstream = MockServer::builder().start().await;
     support::mount_read_round(&upstream, &long_file, "压缩摘要").await;
@@ -1517,7 +2161,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -1553,6 +2197,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
+    set_auto_compaction(&h, true).await;
     h.prompt(&id, "触发裁剪").await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
@@ -1597,13 +2242,22 @@ async fn shake_archives_the_full_pre_compaction_history() {
         .expect("归档目录")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"segment-"))
+        })
         .collect();
     assert!(!segments.is_empty(), "压缩必须写出历史归档");
     segments.sort();
     let mut archive = String::new();
     for segment in segments {
-        archive.push_str(&std::fs::read_to_string(segment).expect("读取归档段"));
+        let data = std::fs::read(&segment).expect("读取归档段");
+        let data = if segment.extension().is_some_and(|ext| ext == "zst") {
+            zstd::decode_all(&data[..]).expect("解压归档段")
+        } else {
+            data
+        };
+        archive.push_str(std::str::from_utf8(&data).expect("归档段应为 UTF-8"));
     }
     assert!(
         archive.contains(support::PRUNE_MARKER),
@@ -1619,7 +2273,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
 /// 手动压缩即使 shake 已腾出足够空间，仍继续走完 soft 摘要并上报两段阶段链。
 #[tokio::test]
 async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
-    let (h, id, upstream) = prunable_session(PRUNABLE_MOC, &support::soft_checkpoint("手动全流程")).await;
+    let (h, id, upstream) =
+        prunable_session(PRUNABLE_MOC, &support::soft_checkpoint("手动全流程")).await;
     let requests = upstream.received_requests().await.unwrap().len();
     let compacted = h
         .client
@@ -1640,12 +2295,23 @@ async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
     assert_eq!(compacted.stages[0].method, "shake");
     assert_eq!(compacted.stages[0].tokens_before, compacted.tokens_before);
     assert_eq!(compacted.stages[1].method, "soft");
-    assert_eq!(compacted.stages[1].tokens_before, compacted.stages[0].tokens_after);
+    assert_eq!(
+        compacted.stages[1].tokens_before,
+        compacted.stages[0].tokens_after
+    );
     assert_eq!(compacted.stages[1].tokens_after, compacted.tokens_after);
 
     let texts = support::tool_result_texts(&h.load(&id).await);
-    assert!(texts.iter().all(|text| !text.contains(support::PRUNE_MARKER)));
-    assert!(texts.iter().any(|text| text.contains("[tool output pruned]")));
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains(support::PRUNE_MARKER))
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("[tool output pruned]"))
+    );
 
     let updates = h.updates.lock().clone();
     assert_eq!(
@@ -1683,16 +2349,25 @@ async fn shake_disabled_skips_pruning_and_runs_soft_directly() {
         .expect("关闭 shake 后应直接走完 soft 摘要");
     assert_eq!(compacted.method, "soft");
     assert!(compacted.full);
-    assert_eq!(upstream.received_requests().await.unwrap().len(), requests + 1);
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        requests + 1
+    );
     assert_eq!(compacted.stages.len(), 1, "关闭 shake 后阶段链应只有 soft");
     assert_eq!(compacted.stages[0].method, "soft");
 
     let texts = support::tool_result_texts(&h.load(&id).await);
     assert!(
-        texts.iter().any(|text| text.contains(support::PRUNE_MARKER)),
+        texts
+            .iter()
+            .any(|text| text.contains(support::PRUNE_MARKER)),
         "关闭 shake 后不得改写原始工具输出"
     );
-    assert!(texts.iter().all(|text| !text.contains("[tool output pruned]")));
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains("[tool output pruned]"))
+    );
     h.close().await;
 }
 
@@ -2060,6 +2735,7 @@ async fn automatic_retry_discards_failed_calls_and_shares_http_budget() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -2140,6 +2816,7 @@ async fn automatic_retry_wait_is_cancellable() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -2304,12 +2981,14 @@ CROSS-MODEL-SUMMARY-MARKER\n",
                     text: "请检查 src/app.rs 与这张截图".into(),
                 },
                 InputPart::Image {
+                    number: None,
                     source: tiny_png,
                     detail: None,
                 },
             ],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -2369,11 +3048,19 @@ CROSS-MODEL-SUMMARY-MARKER\n",
     let continued = h.prompt(&id, "继续处理 src/app.rs").await;
     assert!(continued.message.text().contains("无缝承接外部摘要"));
     let main_reqs = main_upstream.received_requests().await.unwrap();
-    assert_eq!(main_reqs.len(), 2, "主模型首轮与续跑各 1 次请求，不承担压缩请求");
+    assert_eq!(
+        main_reqs.len(),
+        2,
+        "主模型首轮与续跑各 1 次请求，不承担压缩请求"
+    );
     let second_body: Value = serde_json::from_slice(&main_reqs[1].body).unwrap();
     assert_eq!(second_body["model"], "main-vision");
     assert_eq!(second_body["reasoning"]["effort"], "high");
-    assert!(second_body.to_string().contains("CROSS-MODEL-SUMMARY-MARKER"));
+    assert!(
+        second_body
+            .to_string()
+            .contains("CROSS-MODEL-SUMMARY-MARKER")
+    );
 
     // 校验用量按各自真实模型记账，且未污染最近模型记忆。
     let usage = h

@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod cdp;
+pub(crate) use cdp::http_version;
+pub use cdp::{CdpEndpoint, probe_local_cdp};
 /// 识别到的 Chromium 内核浏览器渠道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -430,86 +433,22 @@ async fn test_target_inner(executable: Option<&str>, cdp_url: Option<&str>) -> B
 async fn test_cdp_url(raw_url: &str) -> BrowserTestReport {
     let lower = raw_url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let endpoint = format!("{}/json/version", raw_url.trim_end_matches('/'));
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(4))
-            .no_proxy()
-            .build()
-        {
-            Ok(c) => c,
-            Err(err) => {
-                return BrowserTestReport {
-                    ok: false,
-                    kind: "cdp_url".into(),
-                    target: raw_url.to_owned(),
-                    name: None,
-                    version: None,
-                    message: format!("failed to build HTTP client: {err}"),
-                };
+        let result = http_version(raw_url, Duration::from_secs(4)).await;
+        let (ok, name, message) = match result {
+            Ok(info) => {
+                let name = info.browser.unwrap_or_else(|| "Chromium CDP".into());
+                let message = format!("Connected to {name}");
+                (true, Some(name), message)
             }
+            Err(error) => (false, None, error),
         };
-        match client.get(&endpoint).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                match resp.json::<serde_json::Value>().await {
-                    Ok(json) => {
-                        let browser = json
-                            .get("Browser")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned);
-                        let ws_ok = json
-                            .get("webSocketDebuggerUrl")
-                            .and_then(|v| v.as_str())
-                            .is_some();
-                        if ws_ok {
-                            let version = browser.as_deref().and_then(parse_version_from_output);
-                            let label = browser.clone().unwrap_or_else(|| "Chromium CDP".into());
-                            BrowserTestReport {
-                                ok: true,
-                                kind: "cdp_url".into(),
-                                target: raw_url.to_owned(),
-                                name: Some(label.clone()),
-                                version,
-                                message: format!("Connected to {label}"),
-                            }
-                        } else {
-                            BrowserTestReport {
-                                ok: false,
-                                kind: "cdp_url".into(),
-                                target: raw_url.to_owned(),
-                                name: browser,
-                                version: None,
-                                message: "CDP /json/version response missing webSocketDebuggerUrl"
-                                    .into(),
-                            }
-                        }
-                    }
-                    Err(err) => BrowserTestReport {
-                        ok: false,
-                        kind: "cdp_url".into(),
-                        target: raw_url.to_owned(),
-                        name: None,
-                        version: None,
-                        message: format!("invalid JSON from {endpoint}: {err}"),
-                    },
-                }
-            }
-            Ok(resp) => BrowserTestReport {
-                ok: false,
-                kind: "cdp_url".into(),
-                target: raw_url.to_owned(),
-                name: None,
-                version: None,
-                message: format!("HTTP {} from {endpoint}", resp.status()),
-            },
-            Err(err) => BrowserTestReport {
-                ok: false,
-                kind: "cdp_url".into(),
-                target: raw_url.to_owned(),
-                name: None,
-                version: None,
-                message: format!("cannot connect to {endpoint}: {err}"),
-            },
+        BrowserTestReport {
+            ok,
+            kind: "cdp_url".into(),
+            target: raw_url.to_owned(),
+            version: name.as_deref().and_then(parse_version_from_output),
+            name,
+            message,
         }
     } else if lower.starts_with("ws://") || lower.starts_with("wss://") {
         match tokio::time::timeout(
@@ -956,7 +895,8 @@ fn probe_version_sync(path: &Path, origin: BrowserOrigin) -> Option<String> {
         }
         return None;
     }
-    let mut child = std::process::Command::new(path)
+    let mut child = moc_env_types::ChildKind::Browser
+        .command(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

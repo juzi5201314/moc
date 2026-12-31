@@ -226,7 +226,7 @@ impl App {
         }
     }
 
-    /// 先按 `note_index` 快路径命中，前置块发生增删时按唯一 `layout_epoch` 兜底定位。
+    /// 先按 `note_index` 快路径命中，前置块发生增删时按唯一 `layout_epoch` 回退定位。
     fn transient_notice_index(&self, notice: &super::TransientNotice) -> Option<usize> {
         let matches = |entry: &Entry| {
             entry.layout_epoch == notice.layout_epoch
@@ -320,12 +320,12 @@ fn retry_note_parts(message: &str) -> Option<(String, String)> {
         "core.err.provider_cooldown_wait",
     ]
     .into_iter()
-        .find_map(|key| {
-            let template = moc_protocol::commands::try_translate(key)?;
-            let (before, after) = template.split_once("%{secs}")?;
-            let rest = message.strip_prefix(before)?;
-            let marker = after.split("%{").next()?;
-            let pos = rest.find(marker)?;
-            Some((before.to_owned(), rest[pos..].to_owned()))
-        })
+    .find_map(|key| {
+        let template = moc_protocol::commands::try_translate(key)?;
+        let (before, after) = template.split_once("%{secs}")?;
+        let rest = message.strip_prefix(before)?;
+        let marker = after.split("%{").next()?;
+        let pos = rest.find(marker)?;
+        Some((before.to_owned(), rest[pos..].to_owned()))
+    })
 }

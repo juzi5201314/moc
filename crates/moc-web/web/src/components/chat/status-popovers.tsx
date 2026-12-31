@@ -22,7 +22,7 @@ import { selectFeatures, selectModels, useConnection } from "@/store/connection"
 import { triggerSessionCompact } from "@/store/lifecycle";
 import { mcpReconnectPending, useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
-import { refreshContext, useTranscript } from "@/store/transcript";
+import { refreshContext, useSessionCompacting, useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
 import { ContextIndicatorGlyph, percentTone } from "./context-indicator";
 import { PickerPanel } from "./model-select-popover";
@@ -48,12 +48,8 @@ export function ContextRing({
   const sessionModel = useTranscript((state) => state.bySession[sessionId]?.info.model);
   const running = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
-  const transcriptCompacting = useTranscript(
-    (state) => state.bySession[sessionId]?.compactingId != null,
-  );
+  const compacting = useSessionCompacting(sessionId);
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
-  const compactPending = useUi((state) => Boolean(state.compactingSessions[sessionId]));
-  const compacting = transcriptCompacting || compactPending;
 
   const compactBlockedReason = compacting
     ? t("pop.ctx_compacting")
@@ -167,8 +163,8 @@ export function ContextRing({
             <button
               type="button"
               className={cn(
-                "flex h-7 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent",
-                indicator === "percent" ? "gap-1 px-1.5" : "w-7",
+                "flex h-7 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent",
+                indicator === "percent" ? "gap-1 px-1.5 @max-[10rem]/model:px-1" : "w-7",
               )}
               aria-label={t("pop.context", { n: percent })}
               disabled={sessionId === "draft-session"}
@@ -182,7 +178,7 @@ export function ContextRing({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "text-xs font-medium tabular-nums transition-colors duration-300",
+                    "text-xs font-medium tabular-nums transition-colors duration-300 @max-[10rem]/model:hidden",
                     percentTone(percent, thresholdPosition),
                   )}
                 >

@@ -226,6 +226,7 @@ mod tests {
     fn entry(message: Message, tool: Option<ToolExecution>) -> Arc<TranscriptEntry> {
         Arc::new(TranscriptEntry {
             compaction: None,
+            degradation: None,
             id: String::new(),
             at_ms: 0,
             message,
@@ -236,6 +237,7 @@ mod tests {
             goal_round: None,
             reminder: None,
             plan_execution: false,
+            plan_execution_start: false,
             job_notice: None,
             swarm_wake: None,
             response: None,
@@ -268,6 +270,7 @@ mod tests {
             transcript.push(entry(
                 Message::tool_result(*id, "", true),
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: (*id).into(),
                     status,
                     duration_ms: None,

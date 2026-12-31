@@ -136,9 +136,11 @@ pub struct SessionPlanModeParams {
     pub session_id: String,
     /// `true` 进入 plan，`false` 退出。
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_strategy: Option<super::PlanStrategy>,
 }
 
-/// `session/plan_approve`：批准、拒绝或恢复计划待审。
+/// `session/plan_approve`：批准待审或已归档的计划。
 ///
 /// 批准后原地执行退出 plan 模式并保持当前模型；新会话执行缺省继承当前模型，
 /// 也可由 `execution_model` 单独指定。
@@ -170,6 +172,10 @@ pub struct SessionPlanApproveParams {
     pub session_id: String,
     pub plan_id: String,
     pub action: PlanAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_strategy: Option<super::PlanStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_snapshot: Option<String>,
     /// `execute_new_session` 的目标会话引擎；缺省继承源会话引擎。
     /// 其他动作下忽略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,6 +187,9 @@ pub struct SessionPlanApproveParams {
     /// 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_execute: bool,
+    /// 用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_risk: Option<super::plan_review::PlanReviewAction>,
 }
 
 /// 用户对计划的处理动作。
@@ -191,9 +200,6 @@ pub enum PlanAction {
     Execute,
     ExecuteCompacted,
     ExecuteNewSession,
-    Reject,
-    /// 将不执行的计划恢复为待审；不启动执行，也不切换会话模式。
-    Restore,
 }
 
 /// 计划批准后的结果。
@@ -283,6 +289,8 @@ impl ClientRequest for SessionPlanDiff {}
 pub struct SessionPlanDiffParams {
     pub session_id: String,
     pub plan_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_plan_id: Option<String>,
 }
 
 /// 计划版本 diff 结果。
@@ -323,7 +331,7 @@ pub struct PlanInfo {
 ///
 /// 一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`
 /// 提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版
-/// （`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。
+/// （`superseded`）。退出计划模式后未执行的计划归档，仍可手动批准。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -337,14 +345,25 @@ pub enum PlanStatus {
     /// 已有更新版本；保留用于回看与 diff。
     Superseded,
     Approved,
-    Rejected,
+    /// 仅供回看和手动执行。旧日志中的已忽略计划也按归档处理。
+    #[serde(alias = "rejected")]
+    Archived,
+}
+
+impl PlanStatus {
+    pub fn is_pending(self) -> bool {
+        matches!(self, Self::Submitted | Self::Revised)
+    }
+    pub fn can_approve(self) -> bool {
+        matches!(self, Self::Submitted | Self::Archived)
+    }
 }
 
 /// 一条计划批注。
 ///
-/// 批注锚定在某个计划版本的行区间上：`body` 是用户写的整段正文，允许在其中
-/// 使用 ```` ```suggestion ```` 围栏直接给出「把这几行替换成……」，语义与
-/// GitHub PR suggestion 一致；`quote` 只是用户实际选中的文本，供界面回显。
+/// 行区间定位计划源码，`quote` 标明用户在渲染后的正文中选中了哪段文字，
+/// 供界面标记和模型修订时区分同一行的多条批注。`body` 保留用户意见原文，
+/// 其中的 `suggestion` 围栏表示对所引源码行的替换建议。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -372,6 +391,12 @@ mod tests {
             serde_json::to_value(PlanAction::ExecuteNewSession).expect("动作可序列化"),
             serde_json::json!("execute_new_session")
         );
+        for removed in ["reject", "restore"] {
+            assert!(serde_json::from_value::<PlanAction>(serde_json::json!(removed)).is_err());
+        }
+        let legacy: PlanStatus = serde_json::from_value(serde_json::json!("rejected")).unwrap();
+        assert_eq!(legacy, PlanStatus::Archived);
+        assert_eq!(serde_json::to_value(legacy).unwrap(), "archived");
         assert_eq!(
             serde_json::to_value(PlanStatus::Submitted).expect("状态可序列化"),
             serde_json::json!("submitted")
@@ -397,12 +422,15 @@ mod tests {
             started_operation_id: None,
         };
         let params = SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: None,
             session_id: "ses_1".into(),
             plan_id: "plan_1".into(),
             action: PlanAction::Execute,
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
+            accept_risk: None,
         };
         assert_eq!(
             serde_json::to_value(params).expect("缺省执行模型可序列化"),
@@ -416,12 +444,15 @@ mod tests {
         assert!(parsed.auto_execute);
         assert_eq!(
             serde_json::to_value(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: None,
                 session_id: "ses_1".into(),
                 plan_id: "plan_1".into(),
                 action: PlanAction::ExecuteNewSession,
                 execution_engine: Some(SessionEngine::Ptc),
                 execution_model: Some("vendor/model:high".into()),
                 auto_execute: true,
+                accept_risk: None,
             })
             .expect("执行模型与引擎可序列化"),
             serde_json::json!({"session_id": "ses_1", "plan_id": "plan_1", "action": "execute_new_session", "execution_engine": "ptc", "execution_model": "vendor/model:high"})

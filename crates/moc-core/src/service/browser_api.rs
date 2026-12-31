@@ -12,7 +12,7 @@ use moc_protocol::{RpcError, RpcErrorCode};
 
 use super::CoreInner;
 
-pub use moc_shared::browser_dto::{map_action_hint, map_state_snapshot, probe_report};
+pub use moc_web_host::browser_dto::{map_action_hint, map_state_snapshot, probe_report};
 
 pub(super) async fn probe(params: BrowserProbeParams) -> Result<BrowserProbeResult, RpcError> {
     super::executables::browsers(params.refresh)
@@ -143,38 +143,27 @@ pub(crate) async fn stop_browser_agent(
     session_id: &str,
 ) -> Result<usize, crate::CoreError> {
     let root_id = inner.root_session_id(session_id).await;
-    let candidate_ids: Vec<String> = {
+    let candidate_ids: Vec<_> = {
         let registry = inner.agents.lock().await;
         registry
             .items
             .iter()
             .filter(|(_, rt)| {
                 rt.info.preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE)
-                    && matches!(
-                        rt.info.status,
-                        moc_protocol::methods::AgentStatus::Queued
-                            | moc_protocol::methods::AgentStatus::Running
-                    )
+                    && (crate::agents::live(rt.info.status) || rt.info.auto_recovering)
             })
-            .map(|(id, _)| id.clone())
+            .map(|(id, rt)| (id.clone(), rt.info.parent_id.clone()))
             .collect()
     };
     let mut stopped = 0usize;
-    for agent_id in candidate_ids {
+    for (agent_id, parent_id) in candidate_ids {
         if inner.root_session_id(&agent_id).await != root_id {
             continue;
         }
-        inner.supervisor.remove(&agent_id);
-        let mut registry = inner.agents.lock().await;
-        if let Some(rt) = registry.items.get_mut(&agent_id)
-            && matches!(
-                rt.info.status,
-                moc_protocol::methods::AgentStatus::Queued
-                    | moc_protocol::methods::AgentStatus::Running
-            )
+        if crate::agents::stop(inner, parent_id, agent_id, None)
+            .await?
+            .stopped
         {
-            rt.user_cancelled = true;
-            rt.cancel.cancel();
             stopped += 1;
         }
     }

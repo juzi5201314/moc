@@ -78,11 +78,23 @@ pub struct PromptState {
     pub cursor: usize,
     pastes: Vec<PasteChip>,
     pub images: Vec<ImageChip>,
+    /// 本会话已提交的图片数；内部 chip id 只用于还原载荷，粘贴文本不占图片编号。
+    pub(crate) image_base: usize,
+    /// 取回的独立提示不能再次解释为命令、Shell 或 Steer。
+    pub independent: bool,
+    pub mode: Option<moc_protocol::PromptMode>,
+    /// `/plan` 胶囊的预选强度；发送前不修改会话配置。
+    pub plan_grill: moc_protocol::GrillIntensity,
+    /// 已从队列取回的独立草稿，直到明确提交或清空才删除磁盘副本。
+    pub(crate) recovery: Option<std::path::PathBuf>,
+    // 远端附件的文件路径、精度及图片源不一定能由本地剪贴板芯片表示。
+    references: Vec<(String, InputPart)>,
     /// 已提交消息引用过的图片 chip：历史里的 `[image#N]` 召回时靠它还原。
     /// 以历史正文指纹为键，跨进程载入的同号占位不会错绑到别的图片；
     /// 进程级内存数据，不持久化；重启后载入的旧条目占位仅显示为 `[图片]`。
     archived_images: Vec<(u128, ImageChip)>,
     histories: Vec<crate::history::HistoryText>,
+    history_disabled: bool,
     /// 当前浏览的历史位置；`None` = 编辑最新输入。
     history_cursor: Option<usize>,
     /// 浏览历史时暂存的编辑中草稿。
@@ -105,8 +117,83 @@ impl PromptState {
         }
     }
 
+    pub fn from_queue(prompt: &moc_protocol::QueuePrompt) -> Option<Self> {
+        let mut draft = Self {
+            independent: true,
+            mode: prompt.mode,
+            image_base: prompt
+                .input
+                .iter()
+                .find_map(|part| match part {
+                    InputPart::Image { number, .. } => *number,
+                    _ => None,
+                })
+                .unwrap_or(1)
+                .saturating_sub(1),
+            ..Self::default()
+        };
+        for part in &prompt.input {
+            let label = match part {
+                InputPart::Text { text } => {
+                    draft.text.push_str(text);
+                    continue;
+                }
+                InputPart::File { name, .. } => format!("file:{name}"),
+                InputPart::Image { .. } => "image".to_owned(),
+            };
+            let marker = format!("[{label}#{}]", draft.chip_id());
+            draft.text.push_str(&marker);
+            draft.references.push((marker, part.clone()));
+        }
+        draft.cursor = draft.text.len();
+        (draft.preview_parts() == prompt.input).then_some(draft)
+    }
+
+    /// 排队或编辑草稿时如果另有图片先提交，只平移当前草稿中的图片引用。
+    pub(crate) fn set_image_base(&mut self, base: usize) {
+        let old = std::mem::replace(&mut self.image_base, base);
+        if old == base || !self.text.contains("[image#") {
+            return;
+        }
+        let count = crate::refs::placeholders(&self.text)
+            .into_iter()
+            .filter(|(_, kind, id)| {
+                *kind == crate::refs::RefKind::Image && self.has_image_marker(*id)
+            })
+            .count();
+        let moved = |n: usize| (n > old && n - old <= count).then(|| base + (n - old));
+        let before = moc_shared::attach::remap_image_refs(&self.text[..self.cursor], moved);
+        self.text = moc_shared::attach::remap_image_refs(&self.text, moved);
+        self.cursor = self.text.floor_char_boundary(before.len());
+        for (_, part) in &mut self.references {
+            if let InputPart::Image {
+                number: Some(n), ..
+            } = part
+                && let Some(next) = moved(*n)
+            {
+                *n = next;
+            }
+        }
+        self.break_history_browse();
+    }
+
+    /// 与引用控件一致：只认行首完整命令，仍在键入的命令名不算胶囊。
+    pub fn has_plan_chip(&self) -> bool {
+        let head = self.text.trim_start();
+        let Some(rest) = head.strip_prefix("/plan") else {
+            return false;
+        };
+        let range = self.text.len() - head.len()..=self.text.len() - rest.len();
+        !self.independent
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            && !(self.typed_at == Some(self.cursor) && range.contains(&self.cursor))
+    }
+
     /// 检查展开后的首字符，不复制长粘贴正文，避免 `!!` 被送入 steering。
     pub fn is_bash_command(&self) -> bool {
+        if self.independent {
+            return false;
+        }
         if self.text.starts_with('!') {
             return true;
         }
@@ -120,9 +207,28 @@ impl PromptState {
 
     /// 只读展开文本粘贴；命令分流必须早于任何输入历史写入。
     ///
-    /// 图片占位保留 `[image#N]` 原样：历史、转写展示与发送拆分的共用形态。
+    /// 转写展示使用会话图片序号，不暴露输入框内部的占位 ID。
     pub fn expanded_text(&self) -> String {
-        self.expand_all_chips(&self.text)
+        let mut text = self.text.clone();
+        let mut number = self.image_base;
+        let mut replacements = Vec::new();
+        for (range, kind, id) in crate::refs::placeholders(&text) {
+            if kind == crate::refs::RefKind::Image && self.has_image_marker(id) {
+                number += 1;
+                replacements.push((range, number));
+            }
+        }
+        for (range, number) in replacements.into_iter().rev() {
+            text.replace_range(range, &format!("[image#{number}]"));
+        }
+        self.expand_all_chips(&text)
+    }
+
+    pub(crate) fn has_image_marker(&self, id: u32) -> bool {
+        self.images.iter().any(|chip| chip.id == id)
+            || self.references.iter().any(|(marker, part)| {
+                matches!(part, InputPart::Image { .. }) && *marker == format!("[image#{id}]")
+            })
     }
 
     /// 移出当前草稿而不复制图片，也不带走输入历史。
@@ -133,7 +239,14 @@ impl PromptState {
             cursor: std::mem::take(&mut self.cursor),
             pastes: std::mem::take(&mut self.pastes),
             images: std::mem::take(&mut self.images),
+            independent: std::mem::take(&mut self.independent),
+            mode: self.mode.take(),
+            plan_grill: std::mem::take(&mut self.plan_grill),
+            recovery: self.recovery.take(),
+            references: std::mem::take(&mut self.references),
             next_chip_id: self.next_chip_id,
+            image_base: self.image_base,
+            history_disabled: self.history_disabled,
             ..Default::default()
         }
     }
@@ -144,19 +257,18 @@ impl PromptState {
     /// 在草稿上记历史等于没记。返回的文本是写入历史的那条，供调用方持久化；
     /// 连续重复或空输入返回 `None`。
     pub fn take_submitted_draft(&mut self) -> (Self, Option<String>) {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
-        let draft = self.take_draft();
-        let recorded = self.record_history(&history).then_some(history);
-        (draft, recorded)
+        let recorded = self.record_history();
+        (self.take_draft(), recorded)
     }
 
     pub fn restore_draft(&mut self, mut draft: Self) {
+        draft.history_disabled = self.history_disabled;
         std::mem::swap(&mut self.histories, &mut draft.histories);
         std::mem::swap(&mut self.archived_images, &mut draft.archived_images);
         // 草稿挂出期间本框可能又发过新 chip：计数器取大者，保证 chip id 全局不回放，
         // 否则历史占位会还原到同号的另一张图上。
         draft.next_chip_id = draft.next_chip_id.max(self.next_chip_id);
+        draft.set_image_base(self.image_base);
         *self = draft;
     }
 
@@ -167,7 +279,12 @@ impl PromptState {
             cursor: self.cursor,
             pastes: self.pastes.clone(),
             images: self.images.clone(),
+            independent: self.independent,
+            mode: self.mode,
+            references: self.references.clone(),
             next_chip_id: self.next_chip_id,
+            image_base: self.image_base,
+            history_disabled: true,
             ..Default::default()
         }
         .build_input_parts()
@@ -608,6 +725,7 @@ impl PromptState {
             }
         };
         self.history_cursor = Some(next);
+        self.plan_grill = Default::default();
         self.text = self.adopt_history(text, entry.fingerprint());
         self.cursor = self.text.len();
         self.atomic.clear();
@@ -688,6 +806,9 @@ impl PromptState {
     fn break_history_browse(&mut self) {
         self.atomic.clear();
         self.typed_at = None;
+        if self.plan_grill.is_active() && !self.has_plan_chip() {
+            self.plan_grill = Default::default();
+        }
         if self.history_cursor.is_some() {
             self.history_cursor = None;
             self.stash.clear();
@@ -716,26 +837,29 @@ impl PromptState {
         }
     }
 
-    /// 记入历史：最新在前，连续重复只留一条，超出上限裁掉最旧的。
-    ///
-    /// 返回是否真的新增了一条（空输入与连续重复返回 `false`）。
-    fn record_history(&mut self, text: &str) -> bool {
+    /// 记入历史，返回本次需要持久化的正文。关闭时不展开粘贴，也不存档图片。
+    fn record_history(&mut self) -> Option<String> {
+        if self.history_disabled || self.independent {
+            return None;
+        }
+        let text = self.expand_all_chips(&self.text);
+        self.archive_images_for(&text);
         if text.trim().is_empty()
             || self
                 .histories
                 .first()
-                .is_some_and(|entry| entry.matches(text))
+                .is_some_and(|entry| entry.matches(&text))
         {
-            return false;
+            return None;
         }
-        self.histories.insert(0, text.to_owned().into());
+        self.histories.insert(0, text.clone().into());
         self.histories.truncate(HISTORY_MAX);
-        true
+        Some(text)
     }
 
     /// 用持久化历史重建内存历史（最新在前）；切换展示范围或会话后调用。
     pub fn seed_history(&mut self, entries: Vec<String>) {
-        self.seed_history_handles(entries.into_iter().map(Into::into).collect());
+        self.seed_history_handles(entries.into_iter().map(Into::into).collect(), false);
     }
 
     pub(crate) fn bind_history(&mut self, text: &str, entry: crate::history::HistoryText) {
@@ -746,7 +870,19 @@ impl PromptState {
         }
     }
 
-    pub(crate) fn seed_history_handles(&mut self, entries: Vec<crate::history::HistoryText>) {
+    pub(crate) fn seed_history_handles(
+        &mut self,
+        entries: Vec<crate::history::HistoryText>,
+        disabled: bool,
+    ) {
+        if self.history_cursor.is_some() {
+            self.text = std::mem::take(&mut self.stash);
+            self.cursor = self.text.len();
+        }
+        self.history_disabled = disabled;
+        if disabled {
+            self.archived_images.clear();
+        }
         self.histories = entries;
         self.histories.truncate(HISTORY_MAX);
         self.break_history_browse();
@@ -754,12 +890,10 @@ impl PromptState {
 
     /// 发送：把当前输入压入历史并清空，返回展开后的文本与本次新增的历史条目。
     pub fn take_committed_text(&mut self) -> (String, Option<String>) {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
+        let recorded = self.record_history();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.break_history_browse();
-        let recorded = self.record_history(&history).then_some(history);
         (self.expand_all_chips(&text), recorded)
     }
 
@@ -786,13 +920,13 @@ impl PromptState {
 
     /// 构造发送的 `InputPart` 序列：文本按图片占位切分。
     pub fn build_input_parts(&mut self) -> Vec<InputPart> {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
-        self.record_history(&history);
+        self.record_history();
+        let references = std::mem::take(&mut self.references);
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.break_history_browse();
         let mut parts = Vec::new();
+        let mut image_number = self.image_base;
         let mut plain = String::new();
         let mut rest = text.as_str();
         while let Some(index) = rest.find("[image#") {
@@ -814,7 +948,9 @@ impl PromptState {
                         text: self.expand_all_chips(&std::mem::take(&mut plain)),
                     });
                 }
+                image_number += 1;
                 parts.push(InputPart::Image {
+                    number: Some(image_number),
                     source: ImageSource::Base64 {
                         media_type: chip.media_type.clone(),
                         data: chip.data.clone(),
@@ -836,7 +972,37 @@ impl PromptState {
         }
         self.images.clear();
         self.pastes.clear();
-        parts
+        if references.is_empty() {
+            return parts;
+        }
+        // 先沿用原有粘贴和新图片拆分，再按出现顺序恢复远端附件。
+        let mut result = Vec::new();
+        for part in parts {
+            let InputPart::Text { text } = part else {
+                result.push(part);
+                continue;
+            };
+            let mut rest = text.as_str();
+            while let Some((pos, marker, part)) = references
+                .iter()
+                .filter_map(|(m, p)| rest.find(m).map(|pos| (pos, m, p)))
+                .min_by_key(|(pos, ..)| *pos)
+            {
+                if pos > 0 {
+                    result.push(InputPart::Text {
+                        text: rest[..pos].to_owned(),
+                    });
+                }
+                result.push(part.clone());
+                rest = &rest[pos + marker.len()..];
+            }
+            if !rest.is_empty() {
+                result.push(InputPart::Text {
+                    text: rest.to_owned(),
+                });
+            }
+        }
+        result
     }
 
     /// 清空全部输入（双 Esc）。
@@ -845,6 +1011,12 @@ impl PromptState {
         self.cursor = 0;
         self.pastes.clear();
         self.images.clear();
+        self.references.clear();
+        self.independent = false;
+        self.mode = None;
+        if let Some(path) = self.recovery.take() {
+            let _ = std::fs::remove_file(path);
+        }
         self.break_history_browse();
     }
 
@@ -920,6 +1092,67 @@ pub(crate) fn edit_input(
 mod tests {
     use super::PromptState;
 
+    #[test]
+    fn queue_retrieval_preserves_web_attachments_and_ask_even_for_shell_text() {
+        use moc_protocol::{ImageDetail, ImageSource, InputPart, PromptMode, QueuePrompt};
+        let prompt = QueuePrompt {
+            mode: Some(PromptMode::Ask),
+            input: vec![
+                InputPart::Text {
+                    text: "!!echo #示例 ".into(),
+                },
+                InputPart::File {
+                    path: "/tmp/uploads/abc.txt".into(),
+                    name: "示例".into(),
+                },
+                InputPart::Text {
+                    text: "\n图：".into(),
+                },
+                InputPart::Image {
+                    number: None,
+                    source: ImageSource::Url("https://example.com/image.png".into()),
+                    detail: Some(ImageDetail::High),
+                },
+            ],
+        };
+        let mut draft = PromptState::from_queue(&prompt).unwrap();
+        assert!(!draft.is_bash_command());
+        assert_eq!(draft.mode, prompt.mode);
+        assert_eq!(draft.build_input_parts(), prompt.input);
+    }
+    #[test]
+    fn image_numbers_follow_the_session_not_paste_chips() {
+        let mut prompt = PromptState {
+            image_base: 2,
+            ..Default::default()
+        };
+        prompt.insert_text("甲\n乙\n丙\n丁");
+        prompt.insert_image("image/png".into(), "AAAA".into());
+        prompt.insert_image("image/png".into(), "BBBB".into());
+        assert!(prompt.expanded_text().ends_with("[image#3][image#4]"));
+        prompt.insert_str_raw("比较 #1 和 #4");
+        prompt.set_image_base(9);
+        assert!(
+            prompt
+                .expanded_text()
+                .ends_with("[image#10][image#11]比较 #1 和 #11")
+        );
+        assert!(matches!(
+            prompt.preview_parts().as_slice(),
+            [
+                _,
+                moc_protocol::InputPart::Image {
+                    number: Some(10),
+                    ..
+                },
+                moc_protocol::InputPart::Image {
+                    number: Some(11),
+                    ..
+                },
+                moc_protocol::InputPart::Text { .. }
+            ]
+        ));
+    }
     #[test]
     fn large_pastes_preserve_original_text_and_do_not_expand_nested_markers() {
         let mut prompt = PromptState::default();

@@ -110,7 +110,8 @@ impl Renderer {
             }
             SessionUpdate::ProviderWaiting { wait: None, .. } => {}
             SessionUpdate::PromptStarted { .. } => state.calls.clear(),
-            SessionUpdate::GenerationStarted { .. } => {}
+            SessionUpdate::GenerationStarted { .. } | SessionUpdate::GenerationDiscarded { .. } => {
+            }
             SessionUpdate::GenerationRetry { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.retry", message = message));
             }
@@ -254,6 +255,25 @@ impl Renderer {
                     plan.markdown
                 );
             }
+            SessionUpdate::PlanReviewUpdated { review } => {
+                if !review.phase.running() && review.impossible.is_none() {
+                    let _ = writeln!(out, "[Plan · {:?}] {}", review.phase, review.detail);
+                    if review.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                        let _ = writeln!(out, "{}", t!("core.err.review_risk"));
+                    }
+                }
+            }
+            SessionUpdate::PlanImpossible { conclusion } => {
+                let _ = writeln!(
+                    out,
+                    "[Plan · Impossible] {}\n{}\n{}\n{}\n{}",
+                    conclusion.planner.goal,
+                    conclusion.planner.proof,
+                    conclusion.reviewer.proof,
+                    conclusion.planner.alternatives,
+                    conclusion.reviewer.alternatives
+                );
+            }
             SessionUpdate::PlanUpdated { plan } => {
                 let _ = writeln!(
                     out,
@@ -302,7 +322,9 @@ impl Renderer {
             SessionUpdate::JobFinished { job } => {
                 let _ = writeln!(out, "{}", format_job_finished(&job));
             }
-            SessionUpdate::PersistentDeadline { deadline, local, .. } => {
+            SessionUpdate::PersistentDeadline {
+                deadline, local, ..
+            } => {
                 let source = if local { " · Local" } else { "" };
                 let _ = writeln!(out, "Persistent until {deadline}{source}");
             }
@@ -330,6 +352,18 @@ impl Renderer {
                     t!("cli.render.upstream_mismatch", detail = detail)
                 );
             }
+            SessionUpdate::DegradationNotice { notice, .. } if !notice.dismissed => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "cli.render.degradation_notice",
+                        summary = notice.summary.as_str()
+                    )
+                );
+            }
+            SessionUpdate::DegradationNotice { .. }
+            | SessionUpdate::DegradationDismissed { .. } => {}
             SessionUpdate::Error { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.error", message = message));
             }
@@ -361,8 +395,7 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
-            SessionUpdate::GrillChanged { .. }
-            | SessionUpdate::GrillDecisionsUpdated { .. } => {}
+            SessionUpdate::GrillChanged { .. } | SessionUpdate::GrillDecisionsUpdated { .. } => {}
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(
                     out,
@@ -433,11 +466,27 @@ impl Renderer {
                     let _ = writeln!(out, "[browser] waiting for user: {reason}");
                 }
             }
+            SessionUpdate::WorktreePrepareProgress {
+                phase,
+                detail,
+                done: _,
+                error,
+            } => {
+                let msg = error.or(detail).unwrap_or_default();
+                let _ = writeln!(out, "[worktree:{phase}] {msg}");
+            }
+            SessionUpdate::WorktreeChanged { worktree, cwd: _ } => {
+                if let Some(wt) = worktree {
+                    let _ = writeln!(out, "[worktree] {} ({:?})", wt.branch, wt.status);
+                }
+            }
             SessionUpdate::PermissionResolved { .. }
             | SessionUpdate::SteeringApplied { .. }
             | SessionUpdate::PromptRewound { .. }
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
+            | SessionUpdate::BoostChanged { .. }
+            | SessionUpdate::TurboChanged { .. }
             | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }
@@ -449,6 +498,8 @@ impl Renderer {
             | SessionUpdate::BrowserActionHint { .. }
             | SessionUpdate::OperationStarted { .. }
             | SessionUpdate::OperationFinished { .. }
+            | SessionUpdate::MainSlotChanged { .. }
+            | SessionUpdate::QueueChanged { .. }
             | SessionUpdate::UserMessageCommitted { .. }
             | SessionUpdate::AssistantResponseCommitted { .. }
             | SessionUpdate::HistoryReset { .. }
@@ -530,7 +581,7 @@ fn plan_status_label(status: moc_protocol::methods::PlanStatus) -> std::borrow::
         moc_protocol::methods::PlanStatus::Revised => t!("cli.render.plan.revised"),
         moc_protocol::methods::PlanStatus::Superseded => t!("cli.render.plan.superseded"),
         moc_protocol::methods::PlanStatus::Approved => t!("cli.render.plan.approved"),
-        moc_protocol::methods::PlanStatus::Rejected => t!("cli.render.plan.rejected"),
+        moc_protocol::methods::PlanStatus::Archived => t!("cli.render.plan.archived"),
     }
 }
 

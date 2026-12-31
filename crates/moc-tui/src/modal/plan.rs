@@ -4,6 +4,23 @@ use super::PlanReviewState;
 use super::truncate_chars;
 use moc_i18n::t;
 
+pub(crate) fn review_label(phase: moc_protocol::PlanReviewPhase) -> std::borrow::Cow<'static, str> {
+    use moc_protocol::PlanReviewPhase::*;
+    match phase {
+        Reviewing => t!("tui.plan.review_reviewing"),
+        Revising => t!("tui.plan.review_revising"),
+        Verifying => t!("tui.plan.review_verifying"),
+        CheckingImpossibility => t!("tui.plan.review_checkingimpossibility"),
+        NeedsInput => t!("tui.plan.review_input"),
+        Passed => t!("tui.plan.review_passed"),
+        Cancelled => t!("tui.plan.review_cancelled"),
+        Failed => t!("tui.plan.review_failed"),
+        Suspended => t!("tui.plan.review_suspended"),
+        Arbitrating => t!("tui.plan.arbitration"),
+        Impossible => t!("tui.plan.impossible"),
+    }
+}
+
 impl PlanReviewState {
     pub fn new(
         plan: moc_protocol::methods::PlanInfo,
@@ -27,6 +44,18 @@ impl PlanReviewState {
             drafts: Vec::new(),
             next_annotation_id: 1,
             tab,
+            audits: Vec::new(),
+            review_focus: None,
+            supplement: None,
+            risk_confirm: None,
+            contract: None,
+            execution_strategy: Default::default(),
+            review_model: None,
+            review_history: false,
+            review_index: 0,
+            review_busy: false,
+            audit_request: 0,
+            diff_pair: None,
             cursor: 0,
             anchor: None,
             editor: None,
@@ -58,6 +87,13 @@ impl PlanReviewState {
         ];
         if !self.drafts.is_empty() {
             ring.push(PlanControl::Submit);
+        }
+        if self
+            .contract
+            .as_ref()
+            .is_some_and(|c| !c.approvals.is_empty())
+        {
+            ring.extend(moc_protocol::PlanStrategy::ALL.map(PlanControl::Strategy));
         }
         ring.extend([
             PlanControl::RunNew,
@@ -107,7 +143,286 @@ impl PlanReviewState {
 
     /// 当前版本是否还能批注（只有待审阅的计划可以）。
     pub fn can_annotate(&self) -> bool {
-        self.status == moc_protocol::methods::PlanStatus::Submitted
+        self.status == moc_protocol::methods::PlanStatus::Submitted && !self.review_busy
+    }
+
+    pub(crate) fn needs_input(&self) -> bool {
+        self.audits.last().is_some_and(|r| {
+            r.summary.phase == moc_protocol::PlanReviewPhase::NeedsInput
+                && r.summary.plan_id.as_ref() == Some(&self.plan_id)
+        })
+    }
+
+    pub(crate) fn risk(&self) -> Option<&moc_protocol::PlanReviewAction> {
+        if let Some(risk) = self
+            .contract
+            .as_ref()
+            .and_then(|c| c.approvals.first())
+            .and_then(|x| x.risk.as_ref())
+        {
+            return Some(risk);
+        }
+        self.audits
+            .iter()
+            .rev()
+            .find_map(|r| r.action.as_ref())
+            .filter(|token| token.plan_id == self.plan_id && token.version == self.version)
+    }
+
+    pub(crate) fn invalidate_review_actions(&mut self) {
+        self.risk_confirm = None;
+        self.supplement = None;
+        for review in &mut self.audits {
+            review.action = None;
+        }
+    }
+    pub fn review_base(&self) -> Option<&str> {
+        self.audits
+            .iter()
+            .rev()
+            .find(|r| {
+                r.summary.plan_id.as_ref() == Some(&self.plan_id)
+                    && r.summary
+                        .base_plan_id
+                        .as_ref()
+                        .is_some_and(|id| id != &self.plan_id)
+            })
+            .and_then(|r| r.summary.base_plan_id.as_deref())
+    }
+
+    pub fn review_text(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        if self.risk_confirm.is_some() {
+            let _ = writeln!(text, "**{}**\n", t!("tui.plan.review_confirm"));
+        } else if let Some(input) = &self.supplement {
+            let _ = writeln!(
+                text,
+                "**{}** {}▏\n",
+                t!("tui.plan.review_supply"),
+                input.text
+            );
+        } else if self.needs_input() {
+            let _ = writeln!(text, "{}\n", t!("tui.plan.review_next"));
+        }
+        if !self.review_busy && self.can_annotate() {
+            let _ = writeln!(text, "{}\n", t!("tui.plan.review_access"));
+        }
+        if let Some(focus) = &self.review_focus {
+            let _ = writeln!(text, "**{}** {focus}▏\n", t!("tui.plan.review_focus"));
+        }
+        if self.audits.is_empty() {
+            text.push_str(&t!("tui.plan.review_empty"));
+        }
+        for (index, review) in self.audits.iter().rev().enumerate() {
+            let s = &review.summary;
+            let usage = if s.tokens > 0 {
+                let cost = s
+                    .cost_microusd
+                    .map(|n| format!(" · ${:.4}", n as f64 / 1e6))
+                    .unwrap_or_default();
+                format!("{} tokens{cost}", s.tokens)
+            } else if s.phase.running() {
+                t!("tui.plan.review_usage_pending").into_owned()
+            } else {
+                t!("tui.plan.review_usage_unknown").into_owned()
+            };
+            let _ = writeln!(
+                text,
+                "### {} · {} · #{} · {}s · {usage}\n",
+                review_label(s.phase),
+                s.model,
+                s.round,
+                s.elapsed_ms / 1000,
+            );
+            if index == 0 && self.can_annotate() && !self.review_history {
+                if review.can_resume {
+                    let _ = writeln!(text, "{}\n", t!("tui.plan.review_resume"));
+                } else if s.phase == moc_protocol::PlanReviewPhase::Failed {
+                    let _ = writeln!(text, "{}\n", t!("tui.plan.review_restart"));
+                }
+            }
+            if let Some(activity) = &s.activity {
+                let _ = writeln!(text, "{activity}\n");
+            }
+            let _ = writeln!(
+                text,
+                "{} {} · {} {} · {} {}\n\n{}\n",
+                t!("tui.plan.review_open"),
+                s.open,
+                t!("tui.plan.review_resolved"),
+                s.resolved,
+                t!("tui.plan.review_optional"),
+                s.suggestions,
+                s.detail
+            );
+            if let Some(counts) = &s.checks {
+                let _ = writeln!(
+                    text,
+                    "{} {} · {} {} · {} {} · {} {} · {} {}\n",
+                    t!("tui.plan.check_pending"),
+                    counts.pending,
+                    t!("tui.plan.check_verified"),
+                    counts.verified,
+                    t!("tui.plan.review_dismissed"),
+                    counts.dismissed,
+                    t!("tui.plan.check_acceptance"),
+                    counts.acceptance,
+                    t!("tui.plan.review_input"),
+                    counts.needs_input
+                );
+            }
+            if let Some(recovery) = review.recovery {
+                use moc_protocol::PlanReviewRecovery::*;
+                let _ = writeln!(
+                    text,
+                    "{}\n",
+                    match recovery {
+                        LegacyLimitations => t!("tui.plan.review_legacy"),
+                        FromChild => t!("tui.plan.review_child"),
+                        Unavailable => t!("tui.plan.review_unavailable"),
+                    }
+                );
+            }
+            if review.action.is_some() {
+                let mut seen = std::collections::HashSet::new();
+                for c in review.rounds.iter().rev().flat_map(|r| &r.checks) {
+                    if !seen.insert(&c.id)
+                        || !matches!(
+                            c.status,
+                            moc_protocol::PlanCheckStatus::NeedsInput
+                                | moc_protocol::PlanCheckStatus::Pending
+                        )
+                    {
+                        continue;
+                    }
+                    let _ = writeln!(
+                        text,
+                        "**{}** {} · {}\n\n{} · {}\n",
+                        c.id,
+                        c.claim,
+                        c.question.as_deref().unwrap_or_default(),
+                        c.basis,
+                        c.impact
+                    );
+                    if let Some(a) = review
+                        .rounds
+                        .iter()
+                        .rev()
+                        .flat_map(|r| &r.evidence)
+                        .find(|a| a.id == c.id)
+                    {
+                        let _ = writeln!(
+                            text,
+                            "{} · {} · {} {}\n",
+                            t!("tui.plan.review_attempts"),
+                            a.method,
+                            a.result,
+                            a.alternative.as_deref().unwrap_or_default()
+                        );
+                    }
+                }
+            }
+            if let Some(focus) = &review.focus {
+                let _ = writeln!(text, "**{}** {focus}\n", t!("tui.plan.review_focus"));
+            }
+            for (offset, r) in review.rounds.iter().rev().enumerate() {
+                if !self.review_history && (index != 0 || offset != self.review_index) {
+                    continue;
+                }
+                let kind = if r.arbitration {
+                    t!("tui.plan.arbitration")
+                } else {
+                    t!("tui.plan.tab_review")
+                };
+                let _ = writeln!(
+                    text,
+                    "#### {kind} #{} · {}\n\n{}\n",
+                    r.round,
+                    r.plan_id.as_deref().unwrap_or_default(),
+                    r.summary
+                );
+                for item in &r.findings {
+                    let _ = writeln!(
+                        text,
+                        "**{:?} {} · {} · {}**",
+                        item.severity,
+                        item.id,
+                        match item.disposition {
+                            moc_protocol::PlanDisposition::Open => t!("tui.plan.review_open"),
+                            moc_protocol::PlanDisposition::Suggested =>
+                                t!("tui.plan.review_optional"),
+                            moc_protocol::PlanDisposition::Resolved =>
+                                t!("tui.plan.review_resolved"),
+                            moc_protocol::PlanDisposition::Dismissed =>
+                                t!("tui.plan.review_dismissed"),
+                        },
+                        item.title
+                    );
+                    if let Some(start) = item.start_line {
+                        let _ = writeln!(text, "Plan L{start}–{}", item.end_line.unwrap_or(start));
+                    }
+                    if let Some(source) = &item.source {
+                        let _ = writeln!(text, "`{source}` L{}", item.source_line.unwrap_or(1));
+                    }
+                    let _ = writeln!(
+                        text,
+                        "\n{}\n\n{}\n\n{}\n\n{}\n",
+                        item.problem, item.evidence, item.impact, item.recommendation
+                    );
+                }
+                for limitation in &r.limitations {
+                    let _ = writeln!(text, "> {limitation}\n");
+                }
+                for c in &r.checks {
+                    use moc_protocol::PlanCheckStatus::*;
+                    let label = match c.status {
+                        Pending => t!("tui.plan.check_pending"),
+                        Verified => t!("tui.plan.check_verified"),
+                        Dismissed => t!("tui.plan.review_dismissed"),
+                        Acceptance => t!("tui.plan.check_acceptance"),
+                        NeedsInput => t!("tui.plan.review_input"),
+                    };
+                    let _ = writeln!(
+                        text,
+                        "**{} · {}** {} · {}\n\n{} {} {}\n",
+                        c.id,
+                        label,
+                        c.claim,
+                        c.impact,
+                        c.basis,
+                        c.source.as_deref().unwrap_or_default(),
+                        c.question.as_deref().unwrap_or_default()
+                    );
+                    if let Some(a) = &c.acceptance {
+                        let _ = writeln!(text, "L{} · {} → {}\n", a.line, a.step, a.expected);
+                    }
+                }
+                if let Some(input) = &r.supplement {
+                    let _ = writeln!(
+                        text,
+                        "**{}** {} · {}\n",
+                        t!("tui.plan.review_supply"),
+                        input.ids.join(", "),
+                        input.text
+                    );
+                }
+                for a in &r.evidence {
+                    let _ = writeln!(
+                        text,
+                        "**{}** {} · {} {}\n",
+                        a.id,
+                        a.method,
+                        a.result,
+                        a.alternative.as_deref().unwrap_or_default()
+                    );
+                }
+                if let Some(response) = &r.response {
+                    let _ = writeln!(text, "**{}** {response}\n", t!("tui.plan.response"));
+                }
+            }
+        }
+        text
     }
 
     /// 与选区重叠的第一条草稿。

@@ -26,7 +26,11 @@ pub(crate) fn kick(inner: &Arc<CoreInner>, root: &str, group: &str) {
     });
 }
 
-pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(), CoreError> {
+pub(super) async fn dispatch(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    group: &str,
+) -> Result<(), CoreError> {
     if inner.shutdown.is_cancelled() || inner.is_hibernating(root) {
         return Ok(());
     }
@@ -61,10 +65,24 @@ pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) ->
         if m.suspended
             || m.status == SwarmStatus::Stopped
             || tx.store.running.contains(&id)
+            || tx.store.recovering.contains(&id)
             || tx.store.blocked.contains(&id)
             || inner.is_hibernating(root)
         {
             continue;
+        }
+        if let Some(name) = &m.workspace {
+            if tx.store.frozen.contains(name)
+                || !tx.state.workspaces.get(name).is_some_and(|t| t.ready())
+            {
+                continue;
+            }
+            if let Err(error) = tx.attach_tree(m, &id).await {
+                let name = name.clone();
+                tx.block_workspace(&name, &error);
+                changed = true;
+                continue;
+            }
         }
         let record = inner.sessions.get(&id).await?;
         if let Some(release) = inner.operations.main_release(&id) {
@@ -77,7 +95,10 @@ pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) ->
         };
         // 已写入的在途输入先续跑；并发到达的新投递仍留在邮箱，不能追加为重试输入。
         let retry = matches!(delivery, Delivery::Retry) || tx.state.delivering.contains_key(&name);
-        if !retry && matches!(delivery, Delivery::Job) && !inner.runtime(&id).await.jobs.wants_wake() {
+        if !retry
+            && matches!(delivery, Delivery::Job)
+            && !inner.runtime(&id).await.jobs.wants_wake()
+        {
             // 重启或并发轮已消化后台通知时，直接清理过期 Job 投递，不再无故唤醒模型。
             tx.state.mail.remove(&name);
             changed = true;
@@ -158,6 +179,7 @@ pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) ->
                     },
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -174,15 +196,29 @@ pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) ->
             .await;
         } else {
             let info = record.state.lock().await.session_info();
+            if inner
+                .runtime(&id)
+                .await
+                .agent_finishing
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                tx.defer(id, record, None);
+                continue;
+            }
             tx.store.running.insert(id.clone());
             if let Err(e) = crate::agents::activate_swarm(
                 inner.clone(),
                 caps.clone(),
                 &info,
-                text,
-                wake_meta,
-                retry,
                 lock,
+                if retry {
+                    crate::agents::SwarmTurn::Retry(crate::service::operation::Recovery::Internal)
+                } else {
+                    crate::agents::SwarmTurn::Wake {
+                        text,
+                        meta: wake_meta,
+                    }
+                },
             )
             .await
             {
@@ -222,6 +258,9 @@ impl Tx {
                 let _ = release.changed().await;
             }
             drop(record.prompt_lock.lock().await);
+            if let Some(inner) = inner.upgrade() {
+                inner.runtime(&id).await.wait_agent_finish().await;
+            }
             let (Some(inner), Some(store)) = (inner.upgrade(), store.upgrade()) else {
                 return;
             };
@@ -350,6 +389,23 @@ pub(crate) async fn begin(
     if actor != COORDINATOR && !tx.store.running.contains(id) {
         return Err(invalid(moc_i18n::t!("core.swarm.member")));
     }
+    if actor != COORDINATOR {
+        tx.attach_tree(tx.state.member(&actor)?, id).await?;
+        // 工蜂的简报和看板引用的是协调者的 local://，冷恢复时也要补齐本会话副本。
+        let plan = {
+            let parent = tx.record.state.lock().await;
+            parent.executing_plan().and_then(|(plan, at)| {
+                let run = parent.active_plan_run()?;
+                (run.strategy == moc_protocol::PlanStrategy::Swarm
+                    && run.approval.contract.plan_id == plan.plan_id
+                    && parent.transcript[at].message.text() == tx.state.view.goal)
+                    .then(|| plan.clone())
+            })
+        };
+        if let Some(plan) = plan {
+            crate::service::mode::materialize_plan(record, &plan).await?;
+        }
+    }
     if actor == COORDINATOR {
         let state = record.state.lock().await;
         tx.state.member_mut(COORDINATOR)?.model = inner
@@ -370,6 +426,7 @@ pub(crate) async fn begin(
     {
         tx.state.mail.remove(&actor);
     }
+    tx.store.recovering.remove(id);
     tx.store.running.insert(id.clone());
     let m = tx.state.member_mut(&actor)?;
     m.status = SwarmStatus::Working;
@@ -518,17 +575,34 @@ pub(crate) async fn after_child(
         }
         m.kind.is_some_and(|k| !k.auxiliary())
     };
-    let (status, reason) = {
+    let (status, reason, auto_recovering) = {
         let agents = inner.agents.lock().await;
         let runtime = agents.items.get(id).ok_or_else(stale)?;
-        (runtime.info.status, runtime.info.last_message.clone())
+        (
+            runtime.info.status,
+            runtime.info.last_message.clone(),
+            runtime.info.auto_recovering,
+        )
     };
-    let (keep_paused, next_reason, suspend_kind) = {
+    let keep_paused = tx.state.member(actor)?.suspended;
+    // 瞬态故障已交由 AgentSupervisor 后台静默自动恢复：保持工蜂为 Working（不标中断、不清空 delivering、不打扰协调者）。
+    if status == AgentStatus::Suspended && auto_recovering && !keep_paused {
+        tx.store.recovering.insert(id.to_owned());
+        let state = record.state.lock().await;
+        let m = tx.state.member_mut(actor)?;
+        stats(m, &state);
+        m.status = SwarmStatus::Working;
+        m.suspended = false;
+        m.activity = None;
+        m.reason = None;
+        return tx.commit().await;
+    }
+    tx.store.recovering.remove(id);
+    let (next_reason, suspend_kind, worker_model, worker_cwd) = {
         let state = record.state.lock().await;
         let m = tx.state.member_mut(actor)?;
         stats(m, &state);
         m.activity = None;
-        let keep_paused = m.suspended;
         m.suspended = keep_paused || matches!(status, AgentStatus::Suspended | AgentStatus::Failed);
         m.status = if matches!(status, AgentStatus::Stopped | AgentStatus::Failed) {
             SwarmStatus::Stopped
@@ -547,12 +621,18 @@ pub(crate) async fn after_child(
             None
         };
         (
-            keep_paused,
             m.reason.clone(),
             state.last_suspend.as_ref().map(|s| s.reason),
+            m.model.clone(),
+            state.session.cwd.clone(),
         )
     };
-    let stopped_unpaused = matches!(status, AgentStatus::Stopped | AgentStatus::Failed) && !keep_paused;
+    if status == AgentStatus::Completed {
+        tx.state.notified_failed_members.remove(actor);
+        tx.state.notified_failed_models.remove(&worker_model);
+    }
+    let stopped_unpaused =
+        matches!(status, AgentStatus::Stopped | AgentStatus::Failed) && !keep_paused;
     if stopped_unpaused {
         tx.state.mail.remove(actor);
         if status == AgentStatus::Stopped {
@@ -572,12 +652,14 @@ pub(crate) async fn after_child(
         // 批量暂停与本轮正常收尾竞态时保留挂起态，同时清掉已完成的投递标记避免恢复时重复续跑。
         tx.state.delivering.remove(actor);
     }
-    // 配额/鉴权等 Escalated 挂起保留现场等待人工换模与显式恢复，避免自动唤醒协调者撞上同一限制或抢占会话锁。
-    let manual_escalation = status == AgentStatus::Suspended
-        && suspend_kind == Some(moc_protocol::methods::SuspendReasonKind::Escalated);
+    // 同属协调者自身限流域/模型的 Escalated 挂起（如配额/鉴权耗尽）保持静默等人工介入，
+    // 避免自动唤醒协调者撞上同一限制或抢占会话锁。
+    let same_scope_escalation = status == AgentStatus::Suspended
+        && suspend_kind == Some(moc_protocol::methods::SuspendReasonKind::Escalated)
+        && shares_coordinator_rate_scope(inner, &tx.state, &worker_cwd, &worker_model);
     let notify_coordinator = is_worker
         && !keep_paused
-        && !manual_escalation
+        && !same_scope_escalation
         && matches!(
             status,
             AgentStatus::Failed | AgentStatus::Stopped | AgentStatus::Suspended
@@ -586,18 +668,186 @@ pub(crate) async fn after_child(
         && !tx.state.view.summary.paused
         && !inner.is_hibernating(root)
         && !inner.shutdown.is_cancelled()
-        && tx.state.member(COORDINATOR).is_ok_and(|lead| {
-            !lead.suspended && lead.status != SwarmStatus::Stopped
-        });
+        && tx
+            .state
+            .member(COORDINATOR)
+            .is_ok_and(|lead| !lead.suspended && lead.status != SwarmStatus::Stopped);
     if notify_coordinator {
-        notify_coordinator_worker_ended(&mut tx, actor, status, next_reason.as_deref());
+        notify_coordinator_worker_ended(
+            &mut tx,
+            actor,
+            &worker_model,
+            status,
+            next_reason.as_deref(),
+        );
     }
     tx.commit().await
+}
+
+/// 供 `AgentSupervisor` 在探针放行或健康信号触发时受控重入蜂群工蜂。
+pub(crate) async fn supervisor_wake(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    id: &str,
+    recovery: crate::service::operation::Recovery,
+) -> Result<crate::agents::supervisor::WakeOutcome, CoreError> {
+    use crate::agents::supervisor::WakeOutcome::*;
+    if inner.shutdown.is_cancelled() {
+        return Ok(Stale);
+    }
+    if inner.is_hibernating(root) || inner.is_hibernating(id) {
+        return Ok(Busy);
+    }
+    let record = inner.sessions.get(id).await?;
+    let Some(identity) = record.state.lock().await.swarm_member().cloned() else {
+        return Ok(Stale);
+    };
+    let mut tx = Tx::open(inner, root).await?;
+    if !tx.store.recovering.contains(id)
+        || tx.state.view.summary.swarm_id != identity.swarm_id
+        || tx.state.view.summary.phase != SwarmPhase::Running
+    {
+        return Ok(Stale);
+    }
+    let Some(caps) = tx.store.live.clone() else {
+        return Ok(Stale);
+    };
+    let Ok(m) = tx.state.member(&identity.name) else {
+        return Ok(Stale);
+    };
+    if tx.state.view.summary.paused
+        || m.session_id.as_deref() != Some(id)
+        || m.suspended
+        || m.status == SwarmStatus::Stopped
+        || tx.store.running.contains(id)
+    {
+        return Ok(Stale);
+    }
+    let Ok(lock) = record.try_prompt_lock() else {
+        return Ok(Busy);
+    };
+    let switched = m.next_model.is_some();
+    tx.switch_locked(&identity.name, &record).await?;
+    let info = record.state.lock().await.session_info();
+    crate::agents::activate_swarm(
+        inner.clone(),
+        caps,
+        &info,
+        lock,
+        crate::agents::SwarmTurn::Retry(recovery),
+    )
+    .await?;
+    tx.store.recovering.remove(id);
+    tx.store.running.insert(id.to_owned());
+    if switched {
+        tx.commit().await?;
+    }
+    Ok(Started)
+}
+
+/// 供 `AgentSupervisor` 在恢复窗口耗尽或配额熔断时同步蜂群成员为挂起中断态，并按去重规则通知协调者。
+pub(crate) async fn supervisor_escalate(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    id: &str,
+    detail: Option<&str>,
+) -> Result<(), CoreError> {
+    let record = inner.sessions.get(id).await?;
+    let Some(identity) = record.state.lock().await.swarm_member().cloned() else {
+        return Ok(());
+    };
+    let mut tx = Tx::open(inner, root).await?;
+    tx.store.recovering.remove(id);
+    if tx.state.view.summary.swarm_id != identity.swarm_id
+        || tx.state.view.summary.phase == SwarmPhase::Off
+    {
+        return Ok(());
+    }
+    let actor = &identity.name;
+    let (is_worker, already_suspended, worker_model) = {
+        let Ok(m) = tx.state.member(actor) else {
+            return Ok(());
+        };
+        if m.session_id.as_deref() != Some(id) {
+            return Ok(());
+        }
+        (
+            m.kind.is_some_and(|k| !k.auxiliary()),
+            m.suspended,
+            m.model.clone(),
+        )
+    };
+    let worker_cwd = {
+        let state = record.state.lock().await;
+        let m = tx.state.member_mut(actor)?;
+        stats(m, &state);
+        m.activity = None;
+        m.status = SwarmStatus::Waiting;
+        m.suspended = true;
+        m.reason = detail.map(crate::service::export::redact);
+        state.session.cwd.clone()
+    };
+    let next_reason = tx.state.member(actor)?.reason.clone();
+    let same_scope_escalation =
+        shares_coordinator_rate_scope(inner, &tx.state, &worker_cwd, &worker_model);
+    let notify_coordinator = is_worker
+        && !already_suspended
+        && !same_scope_escalation
+        && tx.state.view.summary.phase == SwarmPhase::Running
+        && !tx.state.view.summary.paused
+        && !inner.is_hibernating(root)
+        && !inner.shutdown.is_cancelled()
+        && tx
+            .state
+            .member(COORDINATOR)
+            .is_ok_and(|lead| !lead.suspended && lead.status != SwarmStatus::Stopped);
+    if notify_coordinator {
+        notify_coordinator_worker_ended(
+            &mut tx,
+            actor,
+            &worker_model,
+            AgentStatus::Suspended,
+            next_reason.as_deref(),
+        );
+    } else if is_worker && !already_suspended {
+        let control_text = match next_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(text) => format!("suspended: {}", super::board::truncate_clean(text, 360)),
+            None => "suspended".to_owned(),
+        };
+        tx.control_post(actor, control_text);
+    }
+    tx.commit().await
+}
+
+fn shares_coordinator_rate_scope(
+    inner: &CoreInner,
+    state: &super::journal::State,
+    cwd: &str,
+    worker_model: &str,
+) -> bool {
+    let Ok(lead) = state.member(COORDINATOR) else {
+        return false;
+    };
+    if lead.model == worker_model {
+        return true;
+    }
+    match (
+        inner.recovery_key(cwd, &lead.model),
+        inner.recovery_key(cwd, worker_model),
+    ) {
+        (Some(lead_key), Some(worker_key)) => lead_key == worker_key,
+        _ => false,
+    }
 }
 
 fn notify_coordinator_worker_ended(
     tx: &mut Tx,
     actor: &str,
+    model: &str,
     status: AgentStatus,
     reason: Option<&str>,
 ) {
@@ -617,11 +867,28 @@ fn notify_coordinator_worker_ended(
     };
     tx.control_post(actor, control_text);
     let line = match &detail {
-        Some(text) => format!("Worker @{actor} ended with {label}: {text}"),
-        None => format!("Worker @{actor} ended with {label}."),
+        Some(text) => format!("Worker @{actor} (model `{model}`) ended with {label}: {text}"),
+        None => format!("Worker @{actor} (model `{model}`) ended with {label}."),
     };
+    let already_notified = tx.state.notified_failed_members.contains(actor)
+        || (!model.is_empty() && tx.state.notified_failed_models.contains(model));
+    if already_notified {
+        // 协调者尚未消费上一条待投递的故障通知时可顺手合并行，已通知过则绝不重复唤醒。
+        if let Some(Delivery::Task(existing)) = tx.state.mail.get_mut(COORDINATOR)
+            && !existing.contains(&format!("@{actor} "))
+            && existing.len() < 1200
+        {
+            existing.push('\n');
+            existing.push_str(&line);
+        }
+        return;
+    }
+    tx.state.notified_failed_members.insert(actor.to_owned());
+    if !model.is_empty() {
+        tx.state.notified_failed_models.insert(model.to_owned());
+    }
     let note = format!(
-        "{line} It will not post again unless resumed or replaced. Inspect swarm(action=\"status\") and read_board (if unread), then resume/switch model, kill before replacing (so it cannot be accidentally resumed), or finish."
+        "{line} Kernel automatic retries have already stopped for this failure. Treat model `{model}` as unhealthy until user intervention: do NOT call swarm(action=\"resume\") or swarm(action=\"model\") on your own, and do NOT spawn a replacement worker on a different model. Inspect swarm(action=\"status\") once if needed, stop dispatching work dependent on this failing model, report the exact failure to the user, and end your turn to wait for user recovery."
     );
     match tx.state.mail.get_mut(COORDINATOR) {
         Some(Delivery::Task(existing)) => {
@@ -635,7 +902,9 @@ fn notify_coordinator_worker_ended(
             *slot = Delivery::Task(note);
         }
         None => {
-            tx.state.mail.insert(COORDINATOR.into(), Delivery::Task(note));
+            tx.state
+                .mail
+                .insert(COORDINATOR.into(), Delivery::Task(note));
         }
     }
 }
@@ -664,14 +933,35 @@ pub(crate) async fn job_done(inner: &Arc<CoreInner>, id: &str) -> Result<(), Cor
     Ok(())
 }
 
-pub(super) async fn pause_sessions(inner: &Arc<CoreInner>, root: &str, ids: &[String]) {
+pub(super) async fn pause_sessions(
+    inner: &Arc<CoreInner>,
+    root: &str,
+    ids: &[String],
+) -> Result<(), CoreError> {
+    let mut settled_auto_recovering = Vec::new();
     for id in ids {
-        inner.supervisor.remove(id);
         inner.operations.cancel_main(id, None);
-        if let Some(agent) = inner.agents.lock().await.items.get(id) {
-            agent.cancel.cancel();
+        {
+            let mut agents = inner.agents.lock().await;
+            if let Some(agent) = agents.items.get_mut(id) {
+                if agent.info.status == AgentStatus::Suspended && agent.info.auto_recovering {
+                    settled_auto_recovering.push((id.clone(), agent.operation_id.clone()));
+                } else {
+                    agent.cancel.cancel();
+                }
+            }
         }
         inner.interactions.cancel_all_for_session(id);
+    }
+    for (id, owner) in settled_auto_recovering {
+        crate::service::pause::pause_queued(
+            inner,
+            id,
+            owner,
+            moc_protocol::SuspendReasonKind::UserPaused,
+            Vec::new(),
+        )
+        .await?;
     }
     let store = inner
         .runtimes
@@ -684,19 +974,22 @@ pub(super) async fn pause_sessions(inner: &Arc<CoreInner>, root: &str, ids: &[St
         let mut done = true;
         {
             let agents = inner.agents.lock().await;
-            if ids
-                .iter()
-                .any(|id| agents.items.get(id).is_some_and(|rt| crate::agents::live(rt.info.status)))
-            {
+            if ids.iter().any(|id| {
+                agents
+                    .items
+                    .get(id)
+                    .is_some_and(|rt| crate::agents::live(rt.info.status))
+            }) {
                 done = false;
             }
         }
         if done {
             let runtimes = inner.runtimes.lock().await;
             if ids.iter().any(|id| {
-                runtimes
-                    .get(id)
-                    .is_some_and(|rt| rt.agent_finishing.load(std::sync::atomic::Ordering::Acquire))
+                runtimes.get(id).is_some_and(|rt| {
+                    rt.agent_finishing
+                        .load(std::sync::atomic::Ordering::Acquire)
+                })
             }) {
                 done = false;
             }
@@ -716,6 +1009,7 @@ pub(super) async fn pause_sessions(inner: &Arc<CoreInner>, root: &str, ids: &[St
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+    Ok(())
 }
 
 pub(super) async fn cancel_sessions(inner: &CoreInner, ids: &[String]) {
@@ -789,6 +1083,7 @@ pub(crate) async fn stop_runtime(inner: &Arc<CoreInner>, root: &str) {
         .cloned()
         .collect();
     store.running.clear();
+    store.recovering.clear();
     drop(store);
     cancel_sessions(inner, &ids).await;
 }
@@ -815,13 +1110,15 @@ pub(crate) async fn pause(inner: &Arc<CoreInner>, root: &str) -> Result<(), Core
     if tx.store.live.is_none() {
         return Ok(());
     }
-    // Running 态即便全员停在 swarm_wait 也持有进程内调度与监控定时器，停机时须落盘暂停以便重启后提示恢复。
-    let should_pause = tx.state.view.summary.phase == SwarmPhase::Running
-        || !tx.store.running.is_empty()
-        || !tx.state.mail.is_empty()
-        || tx.state.view.members.iter().any(|m| {
-            super::board::active(m) && (m.status == SwarmStatus::Working || m.suspended)
-        });
+    // Running 态且仍有活跃非辅助工蜂时（即便全员停在 swarm_wait）仍持有进程内调度与监控定时器，停机时须持久化暂停态以便重启后提示恢复。
+    let should_pause =
+        (tx.state.view.summary.phase == SwarmPhase::Running && tx.state.has_active_workers())
+            || !tx.store.running.is_empty()
+            || !tx.store.recovering.is_empty()
+            || !tx.state.mail.is_empty()
+            || tx.state.view.members.iter().any(|m| {
+                super::board::active(m) && (m.status == SwarmStatus::Working || m.suspended)
+            });
     if should_pause {
         tx.store.submitted_by = None;
         tx.state.view.summary.paused = tx.state.view.summary.phase != SwarmPhase::Pending;

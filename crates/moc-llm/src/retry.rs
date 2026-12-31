@@ -4,6 +4,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod responses;
+pub(crate) use responses::RetryAfter;
+
 /// 退避下限：抖动可能把时长压到接近 0，最低保留 1ms，避免紧凑重试风暴。
 const MIN_DELAY_SECS: f64 = 0.001;
 /// 上游 `Retry-After` 自动等待的最低容忍上限（覆盖常规 1 分钟 RPM/TPM 窗口）。
@@ -77,10 +80,33 @@ impl RetryPolicy {
     }
 }
 
-/// 一次逻辑生成的重试预算；连接、错误响应体和流中恢复共享，不随重新建流重置。
+/// 一次逻辑生成的总尝试数。Responses 切换传输时只重置流重试计数。
 #[derive(Debug, Default)]
 pub struct RetryBudget {
     attempts: u32,
+    responses: Option<ResponsesRetry>,
+}
+
+#[derive(Debug)]
+struct ResponsesRetry {
+    turn: crate::ResponsesTurn,
+    retries: u32,
+    max_retries: u32,
+}
+
+/// 重试计时与通知分开：静默重连同样需要撤销已经交付的预览。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryNotice {
+    Countdown { attempt: u32, max: u32 },
+    Silent,
+    Reconnect { retry: u32, max: u32 },
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RetryWait {
+    pub delay: Duration,
+    pub notice: RetryNotice,
 }
 
 impl RetryBudget {
@@ -94,17 +120,60 @@ impl RetryBudget {
         self.attempts
     }
 
-    /// 失败后的下一次等待；不可恢复或预算耗尽时保留最终错误。
+    /// 主请求和独立流客户端共用这一份路由与预算，流中撤销后继续使用。
+    pub fn configure_stream(&mut self, cfg: &crate::LlmConfig, turn: &crate::ResponsesTurn) {
+        if !cfg.uses_websocket() {
+            self.responses = None;
+            return;
+        }
+        self.responses.get_or_insert_with(|| {
+            turn.start_request();
+            ResponsesRetry {
+                turn: turn.clone(),
+                retries: 0,
+                max_retries: cfg.stream_max_retries.unwrap_or(5).min(100),
+            }
+        });
+    }
+
+    pub(crate) fn turn(&self) -> crate::ResponsesTurn {
+        self.responses
+            .as_ref()
+            .map(|state| state.turn.clone())
+            .unwrap_or_default()
+    }
+
     pub fn next_delay(
-        &self,
+        &mut self,
         policy: &RetryPolicy,
         error: crate::LlmError,
     ) -> Result<Duration, crate::LlmError> {
+        self.next_retry(policy, error).map(|wait| wait.delay)
+    }
+
+    /// 只有可重试的流错误才可能切换协议；本地编码、权限和预算拒绝直接返回。
+    pub fn next_retry(
+        &mut self,
+        policy: &RetryPolicy,
+        error: crate::LlmError,
+    ) -> Result<RetryWait, crate::LlmError> {
         if !error.is_retryable() {
             return Err(error);
         }
-        let retry_after = error.api_error().and_then(|api| api.retry_after);
-        policy.delay(self.attempts, retry_after).ok_or_else(|| {
+        let wait = if let Some(state) = &mut self.responses {
+            state.next(&error)
+        } else {
+            policy
+                .delay(self.attempts, error.retry_after())
+                .map(|delay| RetryWait {
+                    delay,
+                    notice: RetryNotice::Countdown {
+                        attempt: self.attempts + 1,
+                        max: policy.max_attempts,
+                    },
+                })
+        };
+        wait.ok_or_else(|| {
             if self.attempts > 1 {
                 crate::LlmError::RetriesExhausted {
                     attempts: self.attempts,
@@ -115,6 +184,74 @@ impl RetryBudget {
             }
         })
     }
+}
+
+impl ResponsesRetry {
+    fn next(&mut self, error: &crate::LlmError) -> Option<RetryWait> {
+        let api = error.api_error();
+        let advice = api.and_then(|api| {
+            api.retry_at
+                .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+                .or(api.retry_after)
+        });
+        // 没有上游给出的等待期限时，429 和明确要求服务端调度的过载不能自行重发。
+        if advice.is_none() && api.is_some_and(crate::ApiError::server_directed) {
+            return None;
+        }
+        let over_limit = matches!(error, crate::LlmError::WebsocketMessageTooLarge);
+        if over_limit || self.retries >= self.max_retries {
+            let delay = advice.unwrap_or_default();
+            let switched = self.turn.fallback(delay);
+            if !switched && !over_limit {
+                return None;
+            }
+            self.retries = 0;
+            // 并发请求可能已切换传输；超限请求仍须重发，但只通知一次。
+            if switched {
+                tracing::warn!(status = error.status(), "Responses WebSocket 改用 HTTP 流");
+                return Some(RetryWait {
+                    delay,
+                    notice: RetryNotice::Fallback,
+                });
+            }
+            return Some(RetryWait {
+                delay: Duration::ZERO,
+                notice: RetryNotice::Silent,
+            });
+        }
+        self.retries += 1;
+        let delay = advice.unwrap_or_else(|| {
+            let base_ms = (200.0 * 2f64.powi(self.retries as i32 - 1)) as u64;
+            Duration::from_millis((base_ms as f64 * (0.9 + 0.2 * jitter_fraction())) as u64)
+        });
+        let first_ws_retry = self.retries == 1 && self.turn.websocket_active();
+        let notice =
+            if first_ws_retry && !report_first_ws_retry(error, advice, cfg!(debug_assertions)) {
+                RetryNotice::Silent
+            } else {
+                RetryNotice::Reconnect {
+                    retry: self.retries,
+                    max: self.max_retries,
+                }
+            };
+        tracing::warn!(
+            retry = self.retries,
+            max = self.max_retries,
+            ?delay,
+            status = error.status(),
+            error = %error.retry_summary(),
+            "重连 Responses 流"
+        );
+        Some(RetryWait { delay, notice })
+    }
+}
+
+fn report_first_ws_retry(error: &crate::LlmError, advice: Option<Duration>, debug: bool) -> bool {
+    debug
+        || (advice.is_some_and(|wait| wait >= Duration::from_secs(10))
+            && error.api_error().is_some_and(|api| {
+                api.status == Some(429) || api.code.as_deref() == Some("server_is_overloaded")
+            }))
 }
 
 /// 全抖动比例，取自系统时钟的亚秒部分：这里只需把重试风暴打散，
@@ -137,7 +274,12 @@ pub(crate) fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
 /// 从限流响应头提取回退等待时长，覆盖 `retry-after-ms`、小数 `retry-after`、
 /// OpenAI 风格 `x-ratelimit-reset-*` 时长与 Anthropic RFC3339 时间戳。
 pub(crate) fn parse_ratelimit_reset(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
     if let Some(ms) = header("retry-after-ms").and_then(|v| v.parse::<u64>().ok()) {
         return Some(Duration::from_millis(ms));
     }
@@ -253,6 +395,33 @@ fn parse_rfc3339_remaining(raw: &str) -> Option<Duration> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn first_ws_retry_only_reports_debug_or_long_server_directed_overload() {
+        use crate::{ApiError, ApiErrorKind, LlmError};
+        let disconnect = LlmError::Stream("断流".into());
+        assert!(!report_first_ws_retry(&disconnect, None, false));
+        assert!(report_first_ws_retry(&disconnect, None, true));
+        for (status, code, visible) in [
+            (Some(429), None, true),
+            (None, Some("server_is_overloaded"), true),
+            (None, Some("rate_limit_exceeded"), false),
+            (Some(500), None, false),
+        ] {
+            for secs in [9, 10] {
+                let mut api = ApiError::new(status, ApiErrorKind::Unknown, "繁忙", "");
+                api.code = code.map(str::to_owned);
+                assert_eq!(
+                    report_first_ws_retry(
+                        &LlmError::Api(Box::new(api)),
+                        Some(Duration::from_secs(secs)),
+                        false
+                    ),
+                    secs == 10 && visible
+                );
+            }
+        }
+    }
+
     fn policy(initial: f64, max: f64, attempts: u32) -> RetryPolicy {
         RetryPolicy {
             max_attempts: attempts,
@@ -324,7 +493,7 @@ mod tests {
             None,
             "超过退避上限的周级 Retry-After 应立即停止重试"
         );
-        // 常规分钟级 RPM 限流在最小 60s 兜底上限内仍受尊重，超过上限则快速失败。
+        // 常规分钟级 RPM 限流在最小 60s 保底上限内仍受尊重，超过上限则快速失败。
         assert_eq!(
             policy(0.5, 10.0, 3).delay(1, Some(Duration::from_secs(45))),
             Some(Duration::from_secs(45))

@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { usePrefs } from "@/store/prefs";
+import * as queue from "@/store/queue";
 import { useSketchModal } from "@/store/sketch";
 import * as transcript from "@/store/transcript";
 import { useTranscript } from "@/store/transcript";
@@ -110,6 +112,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useAsk.setState({ byRequest: {} });
   useComposer.setState({ drafts: {}, pending: {} });
   useConnection.setState({ config: null });
@@ -122,10 +125,79 @@ afterEach(() => {
   });
 });
 
+function mockTouchInput() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(pointer: coarse)",
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
+it("触屏回车在光标处换行，点击发送才提交完整的多行消息", () => {
+  mockTouchInput();
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  useComposer.getState().setText(SESSION_ID, "第一行第二行");
+  const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
+  const input = view.container.querySelector(".cm-content") as HTMLElement;
+  const editor = EditorView.findFromDOM(input) as EditorView;
+  act(() => editor.dispatch({ selection: { anchor: 3 } }));
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(send).not.toHaveBeenCalled();
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("第一行\n第二行");
+  expect(editor.state.selection.main.head).toBe(4);
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    [{ type: "text", text: "第一行\n第二行" }],
+    {},
+  );
+});
+
+it("触屏回车不切换 Ask 题目，也不提交回答", () => {
+  mockTouchInput();
+  const request = multiAsk();
+  useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
+  const key = askDraftKey(request.request_id, "mode");
+  useComposer.getState().setText(key, "补充说明");
+  const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
+  const input = view.container.querySelector(".cm-content") as HTMLElement;
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(useComposer.getState().drafts[key].text).toContain("\n");
+  expect(view.container.querySelector(".cm-content")).toBe(input);
+});
+
+it("Esc 不终止生成，有草稿时仍可用 Stop 定向停止当前操作", () => {
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.running = true;
+    view.activeOperationId = "op-1";
+  });
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ cancelled: true });
+  const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Escape" });
+  expect(call.mock.calls.some(([method]) => method === "session/cancel")).toBe(false);
+  act(() => useComposer.getState().setText(SESSION_ID, "保留草稿"));
+  fireEvent.click(view.getByRole("button", { name: "Stop" }));
+  expect(call).toHaveBeenCalledWith("session/cancel", {
+    session_id: SESSION_ID,
+    operation_id: "op-1",
+  });
+  expect(useComposer.getState().drafts[SESSION_ID].text).toBe("保留草稿");
+});
+
 it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发队列", async () => {
   const request = multiAsk();
   useTranscript.getState().mutate(SESSION_ID, (view) => {
     view.running = true;
+  });
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.mainOperationId = "op-1";
+  });
+  const submit = vi.spyOn(queue, "enqueue").mockImplementation(async (sid, _, prompt) => {
+    useComposer.getState().restore(sid, { text: "", images: [], files: [] });
+    useComposer
+      .getState()
+      .pushPending(sid, { key: "item-1", kind: "queue", ...queue.draftFromPrompt(prompt) });
+    return true;
   });
   useComposer.getState().setText(SESSION_ID, "稍后发送");
   const view = render(
@@ -135,6 +207,13 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   );
   const editor = () => view.container.querySelector(".cm-content") as HTMLElement;
   fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: !usePrefs.getState().queueOnEnter });
+  expect(submit).toHaveBeenCalledWith(
+    SESSION_ID,
+    "op-1",
+    expect.objectContaining({ input: [{ type: "text", text: "稍后发送" }] }),
+    expect.anything(),
+    false,
+  );
   expect(view.getByText("稍后发送")).toBeTruthy();
   act(() => useTranscript.setState({ asks: { [SESSION_ID]: [request] } }));
   await waitFor(() => expect(view.queryByText("稍后发送")).toBeNull());
@@ -155,6 +234,58 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   });
   expect(view.getByText("稍后发送")).toBeTruthy();
   expect(useComposer.getState().pending[SESSION_ID]).toMatchObject([{ text: "稍后发送" }]);
+});
+
+it.each(["普通排队", "/ask !echo example"])("主操作收尾时提交 %s 仍绑定原任务", (text) => {
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.mainOperationId = "op-closing";
+    view.running = false;
+    view.activeOperationId = null;
+  });
+  useConnection.setState((state) => ({
+    commands: [
+      ...state.commands,
+      {
+        ...state.commands[0],
+        name: "ask",
+        usage: "<question>",
+        params: [{ name: "question", required: true, kind: "text", description: "问题" }],
+      },
+    ],
+  }));
+  const submit = vi.spyOn(queue, "enqueue").mockResolvedValue(true);
+  const direct = vi.spyOn(actions, "sendPrompt");
+  useComposer.getState().setText(SESSION_ID, text);
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, {
+    key: "Enter",
+    ctrlKey: !usePrefs.getState().queueOnEnter,
+  });
+  expect(direct).not.toHaveBeenCalled();
+  expect(submit.mock.calls[0]?.[1]).toBe("op-closing");
+  expect(submit.mock.calls[0]?.[2]).toMatchObject({
+    input: [{ type: "text", text: text.replace("/ask ", "") }],
+    ...(text.startsWith("/") ? { mode: "ask" } : {}),
+  });
+});
+
+it("取回的只读提示即使有 Shell 前缀也不改走命令", () => {
+  const direct = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  const bash = vi.spyOn(actions, "runBash");
+  const input = [{ type: "text" as const, text: "!echo example" }];
+  useComposer.getState().restore(SESSION_ID, queue.draftFromPrompt({ input, mode: "ask" }));
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Enter" });
+  expect(direct).toHaveBeenCalledWith(SESSION_ID, input, { mode: "ask" });
+  expect(bash).not.toHaveBeenCalled();
 });
 
 it("Ask 等待回执时禁止重复提交，失败保留回答，收起后跳过不会重新展开", async () => {
@@ -398,11 +529,37 @@ it.each([
     SESSION_ID,
     [
       ...(sent ? [{ type: "text", text: sent }] : []),
-      { type: "image", source: { Url: "data:image/png;base64,AAAA" } },
+      { type: "image", number: 1, source: { Url: "data:image/png;base64,AAAA" } },
     ],
     {},
   );
   expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("");
+});
+
+it("已有两张历史图片时，下一条消息从 #3 开始，历史引用不变", () => {
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.userImageCount = 2;
+  });
+  const composer = useComposer.getState();
+  const source = { Url: "data:image/png;base64,AAAA" };
+  composer.addImage(SESSION_ID, { id: "next", name: "next.png", source }, 2);
+  composer.setText(SESSION_ID, "比较 #1 和 #3");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  expect(view.getAllByText("#3").length).toBeGreaterThan(1);
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  expect(send).toHaveBeenCalledWith(
+    SESSION_ID,
+    [
+      { type: "text", text: "比较 #1 和 #3" },
+      { type: "image", number: 3, source },
+    ],
+    {},
+  );
 });
 
 it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
@@ -503,7 +660,7 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
     SESSION_ID,
     [
       { type: "text", text: "#1" },
-      { type: "image", source: image.source },
+      { type: "image", number: 1, source: image.source },
     ],
     {},
   );
@@ -598,4 +755,46 @@ it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留
   expect(useComposer.getState().drafts[SESSION_ID].images).toMatchObject([
     { source: image.source },
   ]);
+});
+
+it("Ask 预览同格叠放稳住高度且不重挂，键盘与指针高亮互斥同步", () => {
+  const request = multiAsk();
+  useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+
+  const stack = view.container.querySelector('[data-slot="ask-preview-stack"]') as HTMLElement;
+  expect(stack).toBeTruthy();
+  const cards = Array.from(stack.children) as HTMLElement[];
+  expect(cards).toHaveLength(2);
+  expect(cards.every((card) => card.className.includes("col-start-1 row-start-1"))).toBe(true);
+  expect(cards[0].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[0].getAttribute("aria-hidden")).toBeNull();
+  expect(cards[0].hasAttribute("inert")).toBe(false);
+  expect(cards[1].getAttribute("data-slot")).toBeNull();
+  expect(cards[1].getAttribute("aria-hidden")).toBe("true");
+  expect(cards[1].hasAttribute("inert")).toBe(true);
+
+  const firstOption = view.getByRole("button", { name: /按任务自动录制/ });
+  const secondOption = view.getByRole("button", { name: /每次脚本独立视频/ });
+  // 悬停高亮只由受控状态驱动，避免与 CSS :hover 叠出双高亮。
+  expect(firstOption.className).not.toContain("hover:bg-surface-hover");
+  expect(secondOption.className).not.toContain("hover:bg-surface-hover");
+
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+  expect(Array.from(stack.children)).toEqual(cards);
+  expect(cards[0].getAttribute("data-slot")).toBeNull();
+  expect(cards[0].getAttribute("aria-hidden")).toBe("true");
+  expect(cards[0].hasAttribute("inert")).toBe(true);
+  expect(cards[1].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[1].getAttribute("aria-hidden")).toBeNull();
+  expect(cards[1].hasAttribute("inert")).toBe(false);
+
+  // 键盘切走后，在原选项内移动指针立即同步回该选项，不要求先移出再移入。
+  fireEvent.mouseMove(firstOption);
+  expect(cards[0].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[1].getAttribute("data-slot")).toBeNull();
 });

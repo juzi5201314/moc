@@ -228,6 +228,77 @@ async fn mid_body_slash_completion_hoists_wrapper_and_runs_instant_command_prese
 }
 
 #[tokio::test]
+async fn plan_chip_grill_applies_to_first_prompt_and_clears_with_chip() {
+    use moc_protocol::GrillIntensity;
+
+    let (core, connection, mut app, _events, _root) = app_with_core().await;
+    let session_id = app.session.as_ref().unwrap().id.clone();
+    let cycle = |app: &mut App| handle_key(app, &connection, KeyModifiers::ALT, KeyCode::Char('g'));
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    draw_frame(&mut app, 100, 24);
+    let hit = app
+        .key_hits
+        .iter()
+        .find(|hit| hit.modifiers == KeyModifiers::ALT && hit.code == KeyCode::Char('g'))
+        .expect("Grill 档位应能点击")
+        .area;
+    handle_mouse_with_connection(&mut app, &connection, left_click(hit.x, hit.y));
+    assert!(app.status_label().contains("grill:quick"));
+    assert!(!app.session.as_ref().unwrap().plan_active);
+    app.prompt.clear();
+    app.prompt_changed();
+    assert!(!app.status_label().contains("grill:"));
+
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    cycle(&mut app);
+    cycle(&mut app);
+    app.prompt.insert_str_raw("设计接口");
+    app.prompt_changed();
+    assert_eq!(app.prompt_text(), "/plan 设计接口");
+    commit_prompt(&mut app, &connection);
+    assert!(app.status_label().contains("grill:balanced"));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let loaded = connection
+                .client
+                .call::<SessionLoad>(SessionLoadParams {
+                    session_id: session_id.clone(),
+                    read_only: true,
+                    max_entries: None,
+                    omit_auxiliary: true,
+                })
+                .await
+                .unwrap();
+            if loaded.session.grill == GrillIntensity::Balanced {
+                assert!(loaded.session.plan_active);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("首条提示应同时切入 Plan 并设置 Grill 强度");
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: true });
+    assert!(app.status_label().contains("grill:balanced"));
+    apply_update(
+        &mut app,
+        SessionUpdate::GrillChanged {
+            intensity: GrillIntensity::Off,
+        },
+    );
+    assert!(app.status_label().contains("grill:off"));
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: false });
+    assert!(!app.status_label().contains("grill:"));
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn terminal_event_arrows_preserve_completion_selection() {
     let (core, connection, mut app) = setup_test_app().await;
     app.prompt.insert_str_raw("/co");
@@ -280,6 +351,24 @@ async fn terminal_event_arrows_preserve_completion_selection() {
         "上方向键应切换回上一项"
     );
 
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn running_prompt_stops_only_on_escape() {
+    let (core, connection, mut app) = setup_test_app().await;
+    app.prompt_running = true;
+    handle_key(
+        &mut app,
+        &connection,
+        KeyModifiers::CONTROL,
+        KeyCode::Char('c'),
+    );
+    assert!(!app.cancel_requested && !app.should_quit);
+    assert!(app.has_ctrl_c_pending(CtrlCPending::Quit));
+    handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.cancel_requested && !app.should_quit);
     connection.shutdown().await;
     core.shutdown().await;
 }
@@ -699,15 +788,14 @@ async fn right_click_copies_selection() {
 /// 普通提示（非 `/` 命令）发送后必须能按 ↑ 召回，不能只有斜杠命令进历史。
 #[tokio::test]
 async fn submitted_prompt_enters_input_history() {
-    let (core, connection, mut app) = setup_test_app().await;
-    app.prompt_running = true;
-    app.prompt.insert_str_raw("继续");
-    crate::queue::submit(&mut app, &connection, false);
-    assert!(app.prompt.is_empty(), "提交后输入框清空");
-    assert!(app.prompt.history_up(), "刚发送的提示应在历史里");
-    assert_eq!(app.prompt.text, "继续");
-    connection.shutdown().await;
-    core.shutdown().await;
+    let mut h = super::queue::running().await;
+    h.app.prompt.insert_str_raw("继续");
+    crate::queue::submit(&mut h.app, &h.connection, false);
+    assert!(h.app.prompt.is_empty(), "提交后输入框清空");
+    assert!(h.app.prompt.history_up(), "刚发送的提示应在历史里");
+    assert_eq!(h.app.prompt.text, "继续");
+    h.gate.open();
+    h.shutdown().await;
 }
 
 /// 提交历史会写入磁盘；重新挂载（等价重启）后仍能召回。
@@ -729,6 +817,33 @@ async fn submitted_history_survives_restart() {
     core.shutdown().await;
 }
 
+/// 关闭时不召回旧输入，也不在内存或文件中留下新的提示、命令。
+#[tokio::test]
+async fn disabled_input_history_preserves_draft_and_skips_recording() {
+    use crate::history::{HistoryScope, InputHistory};
+
+    let (core, connection, mut app) = setup_test_app().await;
+    let home = core.config_home();
+    app.load_input_history(&home);
+    app.record_input_history("之前的输入");
+    app.refresh_input_history();
+    app.prompt.insert_str_raw("正在编辑");
+    assert!(app.prompt.history_up());
+    app.preferences.history_scope = HistoryScope::Off;
+    app.refresh_input_history();
+    assert_eq!(app.prompt.text, "正在编辑");
+    assert!(!app.prompt.history_up());
+    crate::queue::submit(&mut app, &connection, true);
+    app.prompt.insert_str_raw("/help");
+    assert_eq!(app.prompt.take_committed_text(), ("/help".into(), None));
+    assert!(!app.prompt.history_up());
+    assert_eq!(
+        InputHistory::load(&home).visible(HistoryScope::Global, ""),
+        ["之前的输入"]
+    );
+    connection.shutdown().await;
+    core.shutdown().await;
+}
 /// 「按项目」范围只召回当前会话目录的提示。
 #[tokio::test]
 async fn project_history_scope_filters_by_session_cwd() {
@@ -768,9 +883,8 @@ async fn submitting_without_session_keeps_the_draft() {
 
 #[tokio::test]
 async fn slash_paths_submit_as_normal_messages() {
-    let (core, connection, mut app) = setup_test_app().await;
-    app.prompt_running = true;
-    let session = app.session.as_ref().unwrap().id.clone();
+    let mut h = super::queue::running().await;
+    let app = &mut h.app;
     for text in [
         "/tmp/a.txt",
         "/tmp",
@@ -786,8 +900,8 @@ async fn slash_paths_submit_as_normal_messages() {
                     app.prompt.insert_char(ch);
                 }
             }
-            commit_prompt(&mut app, &connection);
-            assert_eq!(app.steers[&session].back().unwrap().draft.text, text);
+            commit_prompt(app, &h.connection);
+            assert_eq!(app.steers[&h.session].back().unwrap().draft.text, text);
             assert!(app.prompt.is_empty(), "提交后清空输入框");
             assert!(
                 app.notice
@@ -796,8 +910,8 @@ async fn slash_paths_submit_as_normal_messages() {
             );
         }
     }
-    connection.shutdown().await;
-    core.shutdown().await;
+    h.gate.open();
+    h.shutdown().await;
 }
 
 /// 斜杠命令不吃附件：带图片时拒绝执行并原样保留输入，删掉占位后同一条命令可执行。

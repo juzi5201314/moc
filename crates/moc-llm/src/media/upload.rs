@@ -10,7 +10,7 @@ use reqwest::{RequestBuilder, Response, multipart};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
-async fn checked(
+pub(super) async fn checked(
     cfg: &LlmConfig,
     stage: RequestStage,
     request: RequestBuilder,
@@ -48,6 +48,17 @@ fn field<'a>(obj: &'a Value, key: &str) -> Result<&'a str, LlmError> {
         .ok_or_else(|| LlmError::Encode(format!("文件服务未返回 {key}")))
 }
 
+pub(super) fn authorize(
+    mut request: RequestBuilder,
+    headers: &[(String, String)],
+) -> RequestBuilder {
+    for (name, value) in headers {
+        if !matches!(name.as_str(), "content-type" | "content-length" | "accept") {
+            request = request.header(name, value);
+        }
+    }
+    request
+}
 pub(super) async fn send(
     client: &Client,
     cfg: &LlmConfig,
@@ -56,14 +67,7 @@ pub(super) async fn send(
     media: &Media,
 ) -> Result<String, LlmError> {
     let http = client.http_for(cfg)?;
-    let authorize = |mut request: RequestBuilder| {
-        for (name, value) in headers {
-            if !matches!(name.as_str(), "content-type" | "content-length" | "accept") {
-                request = request.header(name, value);
-            }
-        }
-        request
-    };
+    let authorize = |request| authorize(request, headers);
     let bytes = super::bytes(media).await?;
     let extension = Path::new(&media.path)
         .extension()
@@ -78,8 +82,6 @@ pub(super) async fn send(
                 .mime_str(mime)?;
             let form = multipart::Form::new()
                 .text("purpose", "user_data")
-                .text("expires_after[anchor]", "created_at")
-                .text("expires_after[seconds]", "86400")
                 .part("file", file);
             crate::record_tx(media.size);
             let stage = if media.is_video() {

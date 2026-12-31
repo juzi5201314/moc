@@ -7,10 +7,12 @@ import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
-import { AGENT_STATUS_STYLE, isSubagentActive } from "@/lib/subagents";
+import { AGENT_STATUS_STYLE, isManagedSubagent, isSubagentActive } from "@/lib/subagents";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type { AgentMessageResult } from "@/protocol/types";
+import { requestThreadFollow } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 
 function errorText(error: unknown): string {
@@ -31,6 +33,7 @@ export function SubagentComposer({
   onEscapeEmpty?: () => void;
 }) {
   const t = useT();
+  const touch = useTouchInput();
   const parentReadOnly = useTranscript((state) =>
     Boolean(state.bySession[parentSessionId]?.readOnly),
   );
@@ -48,6 +51,10 @@ export function SubagentComposer({
   let blockedReason: string | null = null;
   if (swarm || agentInfo?.preset?.startsWith("swarm-")) {
     blockedReason = t("sw.via_coordinator");
+  } else if (agentInfo?.preset === "plan-reviewer") {
+    blockedReason = t("pr.managed");
+  } else if (isManagedSubagent(agentInfo)) {
+    blockedReason = t("boost.managed");
   } else if (agentInfo?.status === "archived") {
     blockedReason = t("ag.msg_archived");
   } else if (parentReadOnly) {
@@ -73,6 +80,7 @@ export function SubagentComposer({
     if (!trimmed || sending || blockedReason) return;
     setSending(true);
     setText("");
+    requestThreadFollow(agentId, variant === "panel");
     try {
       const result = await rpc.call<AgentMessageResult>("agent/message", {
         session_id: parentSessionId,
@@ -132,6 +140,7 @@ export function SubagentComposer({
         ref={textareaRef}
         value={text}
         rows={1}
+        enterKeyHint={touch ? "enter" : undefined}
         disabled={sending}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
@@ -141,7 +150,7 @@ export function SubagentComposer({
             onEscapeEmpty();
             return;
           }
-          if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+          if (!touch && event.key === "Enter" && !event.shiftKey && !event.altKey) {
             event.preventDefault();
             void send();
           }

@@ -1,56 +1,177 @@
-//! Linux bubblewrap 后端：profile 生成、能力探测与命令包装。
+//! Linux 命名空间与文件写保护。
+mod handshake;
+mod launch;
+mod mounts;
+mod probe;
+mod rules;
+
+pub(crate) use launch::Launch;
+pub use launch::register_launcher;
+pub(super) use mounts::Tree;
+pub(crate) use probe::support;
+
+/// 系统包装器只从宿主绝对搜索路径中解析；不使用项目目录或工具提交的环境。
+pub(crate) fn host_program(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let search =
+        std::env::join_paths(std::env::split_paths(&path).filter(|p| p.is_absolute())).ok()?;
+    if search.is_empty() {
+        return None;
+    }
+    crate::shell::find_in_path(name, Some(&search))?
+        .canonicalize()
+        .ok()
+}
+
+pub(crate) fn probe_program(command: std::process::Command) -> Result<Vec<u8>, String> {
+    probe::output(command, None)
+}
+
+#[cfg(test)]
+pub(in crate::sandbox) fn test_output(
+    policy: &SandboxPolicy,
+    argv: Vec<OsString>,
+) -> Result<Vec<u8>, String> {
+    let cwd = &policy.workspace;
+    let wrapped = wrap_argv(argv, cwd, policy).map_err(|e| e.to_string())?;
+    let (cmd, launch) = Launch::prepare(wrapped, cwd, policy, None, &Default::default(), None)
+        .map_err(|e| e.to_string())?;
+    probe::output(cmd, Some((launch, policy)))
+}
+
+#[cfg(test)]
+pub(crate) fn kernel_test_support() -> Option<SandboxSupport> {
+    std::env::var_os("MOC_TEST_BIN")?;
+    Some(super::detect())
+}
+
+pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(handshake::ENTRY)) {
+        return Ok(None);
+    }
+    let fd = args
+        .next()
+        .and_then(|v| v.to_str()?.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("缺少启动控制描述符"))?;
+    handshake::run(fd).map(Some)
+}
+
+/// 只对明确注册的内置命令协商就绪帧，保留自定义 Worker 的原协议。
+pub(crate) fn worker_command() -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
+    worker_with_abi(super::detect().worker_abi)
+}
+
+fn worker_with_abi(abi: u32) -> std::io::Result<(std::process::Command, Option<[u8; 6]>)> {
+    use std::os::fd::AsRawFd;
+    let file = launch::executable()?;
+    let mut command = std::process::Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    // 0 表示探测后明确不加固。仍校验内置 Worker 的就绪帧，不能让它自行重新探测。
+    command
+        .env_clear()
+        .arg("--ptc-worker")
+        .arg(format!("--landlock-v1={abi}"));
+    Ok((command, Some(worker_ready(abi))))
+}
+fn worker_ready(abi: u32) -> [u8; 6] {
+    [b'M', b'O', b'C', b'W', 1, abi as u8]
+}
+
+pub fn restrict_worker() -> anyhow::Result<()> {
+    use std::io::Write;
+    let required = std::env::args_os()
+        .nth(2)
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|s| s.strip_prefix("--landlock-v1="))
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| anyhow::anyhow!("invalid Worker startup protocol"))
+        })
+        .transpose()?;
+    // 老内核可能没有 close_range，仍应关闭宿主继承的非标准描述符。
+    if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
+        let mut fds = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/fd")? {
+            let fd = entry?.file_name().to_string_lossy().parse::<i32>()?;
+            if fd > 2 {
+                fds.push(fd);
+            }
+        }
+        // 单线程启动阶段；先释放 read_dir 自身的句柄，再关闭其余描述符。
+        for fd in fds {
+            unsafe { libc::close(fd) };
+        }
+    }
+    let abi = required.unwrap_or_else(|| rules::abi().unwrap_or_default());
+    if abi != 0 {
+        rules::worker(abi)?;
+    }
+    if required.is_some() {
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&worker_ready(abi))?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::Arc;
 
 use moc_protocol::SessionPermission;
 
 use super::{
-    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, WrappedCommand, is_within,
-    resolve_access_path, runtime_read_roots,
+    SandboxPolicy, SandboxRunner, SandboxScratch, SandboxSupport, WrappedCommand,
+    runtime_read_roots,
 };
 use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
-pub(crate) fn support() -> SandboxSupport {
-    if std::process::Command::new("bwrap")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_err()
-    {
-        return SandboxSupport::full_only();
+fn unavailable(detail: impl Into<String>) -> ToolError {
+    ToolError::new("E_SANDBOX_UNAVAILABLE", detail.into())
+}
+
+pub(super) fn limits_key(mode: SessionPermission) -> &'static str {
+    match mode {
+        SessionPermission::Workspace => "workspace-limits",
+        SessionPermission::WorkspaceOnly => "workspace-only-limits",
+        _ => unreachable!("只有受限模式需要描述符交接"),
     }
-    let workspace = probe_mode(SessionPermission::Workspace);
-    let workspace_only = probe_mode(SessionPermission::WorkspaceOnly);
-    if !workspace && !workspace_only {
-        return SandboxSupport::full_only();
-    }
-    let mut modes = vec![SessionPermission::Full];
-    if workspace {
-        modes.push(SessionPermission::Workspace);
-    }
-    if workspace_only {
-        modes.push(SessionPermission::WorkspaceOnly);
-    }
-    SandboxSupport {
-        runner: Some(SandboxRunner::Bubblewrap),
-        modes,
-        home_overlay: workspace && probe_overlay(),
-    }
+}
+pub(super) fn validate_mounts(
+    mode: SessionPermission,
+    workspace: &Path,
+    config: &ResolvedSandboxConfig,
+    overlay: bool,
+) -> Result<(), String> {
+    let mut policy = SandboxPolicy::new(
+        mode,
+        workspace.to_owned(),
+        config,
+        &Default::default(),
+        &Default::default(),
+        None,
+    );
+    policy.overlay_home = overlay;
+    mounts::Tree::new(&policy).masks(&policy)?;
+    Ok(())
 }
 
 fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
     ResolvedSandboxConfig {
         default_mode: mode,
         network: true,
+        external_network: true,
         on_denied: OnDenied::Ask,
         allow_unsandboxed: true,
         overlay_home: false,
+        host: Default::default(),
+        allowed_read_dirs: Vec::new(),
         allowed_dirs: Vec::new(),
         allowed_commands: Vec::new(),
         extra_read_paths: Vec::new(),
@@ -58,77 +179,6 @@ fn probe_config(mode: SessionPermission) -> ResolvedSandboxConfig {
         deny_read_paths: Vec::new(),
         deny_write_paths: Vec::new(),
     }
-}
-
-fn probe_mode(mode: SessionPermission) -> bool {
-    let Ok(scratch) = SandboxScratch::new() else {
-        return false;
-    };
-    let Ok(workspace) = tempfile::tempdir() else {
-        return false;
-    };
-    let Some(shell) = crate::shell::detect() else {
-        return false;
-    };
-    let config = probe_config(mode);
-    let policy = SandboxPolicy::new(
-        mode,
-        workspace.path().to_path_buf(),
-        &config,
-        &Default::default(),
-        &Default::default(),
-        Some(Arc::new(scratch)),
-    );
-    let Ok(wrapped) = wrap(shell, "true", workspace.path(), &policy) else {
-        return false;
-    };
-    std::process::Command::new(&wrapped.program)
-        .args(&wrapped.args)
-        .envs(wrapped.envs.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn probe_overlay() -> bool {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return false;
-    };
-    if !home.is_dir() {
-        return false;
-    }
-    let Ok(scratch) = SandboxScratch::new() else {
-        return false;
-    };
-    let Ok(workspace) = tempfile::tempdir() else {
-        return false;
-    };
-    let Some(shell) = crate::shell::detect() else {
-        return false;
-    };
-    let mut config = probe_config(SessionPermission::Workspace);
-    config.overlay_home = true;
-    let policy = SandboxPolicy::new(
-        SessionPermission::Workspace,
-        workspace.path().to_path_buf(),
-        &config,
-        &Default::default(),
-        &Default::default(),
-        Some(Arc::new(scratch)),
-    );
-    let Ok(wrapped) = wrap(shell, "true", workspace.path(), &policy) else {
-        return false;
-    };
-    std::process::Command::new(&wrapped.program)
-        .args(&wrapped.args)
-        .envs(wrapped.envs.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 pub(crate) fn wrap(
@@ -150,6 +200,7 @@ pub(crate) fn wrap_argv(
     policy: &SandboxPolicy,
 ) -> Result<WrappedCommand, ToolError> {
     let scratch = policy.scratch()?;
+    policy.prepare_paths()?;
     let mut args: Vec<OsString> = Vec::new();
     push_args(
         &mut args,
@@ -160,104 +211,30 @@ pub(crate) fn wrap_argv(
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
-            "--disable-userns",
             "--cap-drop",
             "ALL",
         ],
     );
-    if !policy.network {
+    // 普通工作区允许开发工具再建沙盒；严格工作区禁止创建子用户命名空间。
+    if policy.mode == SessionPermission::WorkspaceOnly {
+        args.push("--disable-userns".into());
+    }
+    if !policy.network.external() {
         args.push("--unshare-net".into());
     }
 
-    let mut envs = vec![
-        (OsString::from("TMPDIR"), OsString::from("/tmp")),
-        (OsString::from("TMP"), OsString::from("/tmp")),
-        (OsString::from("TEMP"), OsString::from("/tmp")),
-        (
-            OsString::from("XDG_CACHE_HOME"),
-            OsString::from("/tmp/cache"),
-        ),
-    ];
-    let mut overlay_work = None;
-
-    match policy.mode {
-        SessionPermission::Workspace => {
-            push_bind(&mut args, "--ro-bind", Path::new("/"), Path::new("/"));
-            push_bind(&mut args, "--bind", &scratch.tmp, Path::new("/tmp"));
-            push_bind(&mut args, "--bind", &scratch.var_tmp, Path::new("/var/tmp"));
-            if policy.overlay_home
-                && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
-                && home.is_dir()
-            {
-                let home = std::fs::canonicalize(&home).unwrap_or(home);
-                if home != Path::new("/") {
-                    match scratch.new_overlay_work() {
-                        Ok(work) => {
-                            args.push("--overlay-src".into());
-                            args.push(home.clone().into_os_string());
-                            args.push("--overlay".into());
-                            args.push(scratch.overlay_upper.clone().into_os_string());
-                            args.push(work.path().as_os_str().to_owned());
-                            args.push(home.into_os_string());
-                            overlay_work = Some(work);
-                        }
-                        Err(error) => {
-                            return Err(ToolError::new(
-                                "E_SANDBOX_UNAVAILABLE",
-                                format!("cannot create sandbox overlay workdir: {error}"),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        SessionPermission::WorkspaceOnly => {
-            for root in runtime_read_roots() {
-                let path = Path::new(root);
-                if path.exists() {
-                    let source = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-                    push_bind(&mut args, "--ro-bind", &source, path);
-                }
-            }
-            push_bind(&mut args, "--bind", &scratch.tmp, Path::new("/tmp"));
-            push_bind(&mut args, "--bind", &scratch.var_tmp, Path::new("/var/tmp"));
-            push_bind(&mut args, "--bind", &scratch.home, Path::new("/tmp/home"));
-            envs.push((OsString::from("HOME"), OsString::from("/tmp/home")));
-        }
-        SessionPermission::Full | SessionPermission::Yolo => {
-            unreachable!("无沙盒命令由 wrap_command 直接处理")
-        }
-    }
-
-    for path in &policy.extra_read {
-        if !is_within(path, &policy.workspace) {
-            push_bind(&mut args, "--ro-bind", path, path);
-        }
-    }
-    for path in &policy.extra_write {
-        if !is_within(path, &policy.workspace) {
-            push_bind(&mut args, "--bind", path, path);
-        }
-    }
-    for rule in &policy.allowed_dirs {
-        if let Some(path) = rule.existing_mount_path()
-            && !is_within(path, &policy.workspace)
-        {
-            push_bind(&mut args, "--bind", path, path);
-        }
-    }
-    // workspace 最后绑定，保证它不会被祖先目录的 extra 规则降级为只读。
-    push_bind(&mut args, "--bind", &policy.workspace, &policy.workspace);
-    push_args(&mut args, &["--dev", "/dev", "--proc", "/proc"]);
-    push_deny_masks(&mut args, policy);
+    let envs = scratch.target_env(policy);
+    let tree = mounts::Tree::new(policy);
+    let overlay_work = tree.append_args(policy, &mut args)?;
+    push_deny_masks(&mut args, policy, &tree)?;
     args.push("--chdir".into());
     args.push(cwd.as_os_str().to_owned());
-    args.push("--".into());
-    args.extend(tail);
 
     Ok(WrappedCommand {
         program: OsString::from("bwrap"),
         args,
+        target: tail,
+        tree,
         envs,
         scratch: Some(scratch),
         overlay_work,
@@ -274,50 +251,25 @@ fn push_bind(args: &mut Vec<OsString>, flag: &str, source: &Path, destination: &
     args.push(destination.as_os_str().to_owned());
 }
 
-fn push_deny_masks(args: &mut Vec<OsString>, policy: &SandboxPolicy) {
-    let Ok(scratch) = policy.scratch() else {
-        return;
-    };
-    let mut seen = Vec::new();
-    for path in &policy.deny_read {
-        if skip_deny_mask(path, &policy.workspace, &seen) {
-            continue;
-        }
-        seen.push(path.clone());
-        let Some(resolved) = resolve_access_path(path) else {
-            continue;
-        };
-        match std::fs::metadata(&resolved) {
-            Ok(metadata) if metadata.is_dir() => {
-                args.push("--tmpfs".into());
-                args.push(path.as_os_str().to_owned());
-                args.push("--remount-ro".into());
-                args.push(path.as_os_str().to_owned());
-            }
-            Ok(_) => push_bind(args, "--ro-bind", &scratch.deny_file, path),
-            Err(_) => {}
+fn push_deny_masks(
+    args: &mut Vec<OsString>,
+    policy: &SandboxPolicy,
+    tree: &mounts::Tree,
+) -> Result<(), ToolError> {
+    let scratch = policy.scratch()?;
+    for mask in tree.masks(policy).map_err(unavailable)? {
+        match mask {
+            mounts::Mask::Directory(path) => args.extend([
+                "--tmpfs".into(),
+                path.into(),
+                "--remount-ro".into(),
+                path.into(),
+            ]),
+            mounts::Mask::File(path) => push_bind(args, "--ro-bind", &scratch.deny_file, path),
+            mounts::Mask::ReadOnly(path) => push_bind(args, "--ro-bind", path, path),
         }
     }
-    // 只拒绝写入时保留原内容：把同一路径以只读方式重新挂载。
-    for path in &policy.deny_write {
-        if skip_deny_mask(path, &policy.workspace, &seen) {
-            continue;
-        }
-        seen.push(path.clone());
-        let Some(resolved) = resolve_access_path(path) else {
-            continue;
-        };
-        if std::fs::metadata(&resolved).is_ok() {
-            push_bind(args, "--ro-bind", &resolved, path);
-        }
-    }
-}
-
-fn skip_deny_mask(path: &Path, workspace: &Path, seen: &[PathBuf]) -> bool {
-    seen.iter().any(|seen| seen.as_path() == path)
-        || path == Path::new("/")
-        || path == workspace
-        || is_within(workspace, path)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -337,6 +289,33 @@ mod tests {
     }
 
     #[test]
+    fn read_only_agent_with_sharing_off_mounts_only_private_scratch_for_writes() {
+        let mut policy = policy(SessionPermission::Workspace);
+        policy.read_only = true;
+        policy.overlay_home = true;
+        let project = tempfile::tempdir().unwrap();
+        policy.workspace = project.path().canonicalize().unwrap();
+        let cache = policy.workspace.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        policy.extra_write.push(cache);
+        let wrap = |p: &SandboxPolicy| wrap_argv(vec!["true".into()], &p.workspace, p);
+        let wrapped = wrap(&policy).unwrap();
+        let scratch = policy.scratch().unwrap();
+        assert!(wrapped.overlay_work.is_none());
+        assert!(
+            wrapped
+                .args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && Path::new(&w[2]) == policy.workspace)
+        );
+        for bind in wrapped.args.windows(3).filter(|w| w[0] == "--bind") {
+            assert!(Path::new(&bind[1]).starts_with(scratch.root()));
+        }
+        policy.scratch = None;
+        assert!(wrap(&policy).is_err());
+    }
+
+    #[test]
     fn workspace_profile_is_readonly_root_and_writable_workspace() {
         let wrapped = wrap(
             crate::shell::detect().expect("shell"),
@@ -351,6 +330,16 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.iter().any(|arg| arg == "--die-with-parent"));
+        assert!(args.iter().any(|arg| arg == "--unshare-user"));
+        assert!(!args.iter().any(|arg| arg == "--disable-userns"));
+        assert!(args.windows(2).any(|w| w == ["--cap-drop", "ALL"]));
+        assert!(
+            wrapped
+                .envs
+                .iter()
+                .any(|(key, value)| key == "XDG_RUNTIME_DIR" && value == "/tmp/runtime")
+        );
         assert!(args.windows(3).any(|w| w == ["--bind", "/work", "/work"]));
         assert!(!args.iter().any(|arg| arg == "--unshare-net"));
     }
@@ -370,16 +359,19 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(!args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.iter().any(|arg| arg == "--disable-userns"));
+        let scratch = wrapped.scratch.as_ref().unwrap();
         assert!(
             args.windows(3)
-                .any(|w| w[0] == "--bind" && w[2] == "/tmp/home")
+                .any(|w| w[0] == "--bind" && Path::new(&w[2]) == scratch.home)
         );
         assert!(
             wrapped
                 .envs
                 .iter()
-                .any(|(key, value)| key == "HOME" && value == "/tmp/home")
+                .any(|(key, value)| key == "HOME" && Path::new(value) == scratch.home)
         );
+        assert!(!args.iter().any(|arg| arg == "/tmp/home"));
     }
 
     #[test]
@@ -402,6 +394,105 @@ mod tests {
         )
         .expect("wrap");
         assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(!wrapped.args.iter().any(|arg| arg == "--disable-userns"));
+        let mut local = policy;
+        local.network = crate::sandbox::ShellNetwork::Loopback;
+        let wrapped = wrap_argv(vec!["/bin/true".into()], Path::new("/work"), &local).unwrap();
+        assert!(wrapped.args.iter().any(|arg| arg == "--unshare-net"));
+        assert!(
+            wrapped
+                .envs
+                .iter()
+                .any(|(k, v)| k == "NO_PROXY" && v == "*")
+        );
+    }
+
+    #[test]
+    #[ignore = "需要宿主支持独立网络命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_loopback_is_private() {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+        use std::time::Duration;
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if let Ok(port) = std::env::var("MOC_TEST_LOOPBACK_PORT") {
+            let host = (Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap()).into();
+            assert!(TcpStream::connect_timeout(&host, Duration::from_secs(1)).is_err());
+            let local = bind();
+            TcpStream::connect(local.local_addr().unwrap()).unwrap();
+            // UDP connect 只查询路由，不发包。文档保留网段在独立命名空间中不可达。
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            assert!(socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_err());
+            std::fs::write("loopback-ok", "ok").unwrap();
+            return;
+        }
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        let mode = SessionPermission::Workspace;
+        assert!(support.loopback_modes.contains(&mode), "{support:?}");
+        let host = bind();
+        let work = tempfile::tempdir().unwrap();
+        let mut run = policy(mode);
+        run.workspace = work.path().into();
+        run.network = crate::sandbox::ShellNetwork::Loopback;
+        run.landlock = support.profile(mode, run.network);
+        test_output(
+            &run,
+            vec![
+                "/usr/bin/env".into(),
+                format!(
+                    "MOC_TEST_LOOPBACK_PORT={}",
+                    host.local_addr().unwrap().port()
+                )
+                .into(),
+                std::env::current_exe().unwrap().into_os_string(),
+                "--ignored".into(),
+                "kernel_loopback_is_private".into(),
+            ],
+        )
+        .unwrap();
+        assert!(work.path().join("loopback-ok").is_file());
+    }
+
+    #[test]
+    #[ignore = "需要宿主允许嵌套用户命名空间和同工作区的 MOC_TEST_BIN"]
+    fn kernel_launch_nested_workspace() {
+        let mode = SessionPermission::Workspace;
+        let support = kernel_test_support().expect("需设置 MOC_TEST_BIN");
+        assert!(support.supports(mode), "{support:?}");
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_none() {
+            assert_eq!(support.nested_workspace, Some(Ok(())), "{support:?}");
+            assert!(
+                support
+                    .pty_modes
+                    .contains(&(mode, crate::sandbox::ShellNetwork::Open)),
+                "{support:?}"
+            );
+        }
+        let mut run = policy(mode);
+        assert_eq!(support.profile(mode, run.network), Default::default());
+        // 在外层工作区重新探测并启动 moc 沙盒，覆盖内层私有状态目录的创建。
+        if std::env::var_os("MOC_TEST_INNER_WORKSPACE").is_some() {
+            run.workspace = std::env::current_dir().unwrap();
+            // ln 不会像 mv 那样在 EXDEV 时退回复制，直接验证跨目录操作。
+            let script = "test -f secret && test ! -s secret && ! ( : >> secret ) && printf ok > marker && mkdir stage && ln marker stage/output";
+            test_output(&run, vec!["/bin/sh".into(), "-c".into(), script.into()]).unwrap();
+            return;
+        }
+
+        let work = tempfile::tempdir().unwrap();
+        let secret = work.path().join("secret");
+        std::fs::write(&secret, "private").unwrap();
+        run.workspace = work.path().to_owned();
+        run.deny_read.push(secret.clone());
+        let argv = vec![
+            "/usr/bin/env".into(),
+            "MOC_TEST_INNER_WORKSPACE=1".into(),
+            std::env::current_exe().unwrap().into_os_string(),
+            "--ignored".into(),
+            "kernel_launch_nested_workspace".into(),
+        ];
+        test_output(&run, argv).unwrap();
+        let marker = work.path().join("marker");
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "ok");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private");
     }
 
     #[test]

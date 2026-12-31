@@ -7,6 +7,14 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod boost;
+mod evidence;
+pub use boost::*;
+pub use evidence::{AskRecord, AskSource, ToolEvidence};
+mod recovery;
+pub use recovery::{FusionWait, ToolRecovery, ToolWait};
+pub(crate) use recovery::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX, SUSPENDED_WAIT};
+
 /// transcript 里持久化的引擎值。
 ///
 /// 与 [`SessionEngine`] 不完全同构：旧版本曾把 `ask` / `plan` 当成会话模式
@@ -77,6 +85,66 @@ pub enum UserInput {
     BeforeSkill(String),
 }
 
+/// 仅写入日志，不出现在协议与模型消息中。输入条目自身的 ID 即本轮锚点。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TurnCommit {
+    Input {
+        ask: bool,
+        max_turns: Option<u32>,
+    },
+    Boost {
+        checkpoint: Box<BoostCheckpoint>,
+    },
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
+    },
+    /// 候选和继续执行的决定与同一条工具结果或正文提交。
+    Candidate {
+        input: String,
+        yielded: Option<crate::agents::Yielded>,
+        // 无最终路由的结果仍需续答，不能仅凭 Stop 把它提升为终态。
+        route: Option<DeliveryRoute>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pending: Vec<PendingInput>,
+    },
+    Receipt {
+        key: String,
+        notice: Option<String>,
+    },
+    Notifications {
+        keys: Vec<String>,
+    },
+    ReviewReminder {
+        handoff: String,
+    },
+    ReviewTool {
+        handoff: String,
+        assistant: String,
+        call: String,
+        snapshot: Box<ReviewTurn>,
+    },
+    ReviewExit {
+        handoff: String,
+        assistant: String,
+        call: String,
+        child: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryRoute {
+    Local,
+    Parent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingInput {
+    pub id: String,
+    pub message: Message,
+    pub agent: Option<moc_protocol::AgentMessageMeta>,
+}
 const PLAN_PREFIX: &str = "Read the approved plan at ";
 const PLAN_SUFFIX: &str = " in full, then implement it.";
 
@@ -180,6 +248,9 @@ pub enum Entry {
         /// spawn 时解析的 agent preset 快照；普通子代理为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentSessionMeta>,
+        /// 受管工作树元信息；普通目录会话与旧日志为 `None`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
         title: String,
         created_at_ms: u64,
     },
@@ -191,6 +262,10 @@ pub enum Entry {
         message: Message,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool: Option<ToolExecution>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<ToolRecovery>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ToolEvidence>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finish_reason: Option<FinishReason>,
         /// 仅供历史诊断，不投影进模型消息；旧会话没有该字段。
@@ -222,6 +297,8 @@ pub enum Entry {
         response: Option<moc_protocol::ResponseMeta>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_input: Option<UserInput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<Box<TurnCommit>>,
         /// 主对话成功响应时的上游上下文实测锚点；非主对话消息与旧日志为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_anchor: Option<Box<PersistedContextAnchor>>,
@@ -351,6 +428,12 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
         title: String,
+        /// 首条输入尚无主题，后续明确请求可替换这个临时标题。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        provisional: bool,
+        /// 只有明确由系统生成的标题才可随主题更新，旧记录按手动命名保护。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     /// Todo 清单快照。
     Todos {
@@ -375,6 +458,34 @@ pub enum Entry {
         /// 本次修订基于的上一版；旧记录没有这个字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_plan_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<Box<ReviewOrigin>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        activity: Box<PlanActivity>,
+    },
+    PlanReview {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        checkpoint: Box<ReviewCheckpoint>,
+    },
+    Boost {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        change: BoostChange,
+    },
+    Turbo {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        summary: Box<moc_protocol::TurboSummary>,
     },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
@@ -392,6 +503,10 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
         call: moc_protocol::methods::session::TranscriptChildCall,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<Box<ReviewChild>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ToolEvidence>>,
     },
     PtcState {
         id: String,
@@ -435,6 +550,14 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
     },
+    /// 此前的媒体只保留在原始日志和前端，后续模型请求仅回放文本。
+    MediaBoundary {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boost: Option<Box<BoostMedia>>,
+    },
     /// 子代理 `yield` 交付结果持久化快照；跨重启仍可为父会话提供完整报告、结构化输出与文件变更。
     AgentYield {
         id: String,
@@ -445,6 +568,16 @@ pub enum Entry {
         result: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        candidate: Option<String>,
+    },
+    /// 正文交付或父日志已收件的确认，不代表一次 yield 调用。
+    AgentDelivery {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        candidate: String,
+        acknowledged: bool,
     },
     /// 搭档本轮操作所属的主会话消息。回退后只展示仍在当前分支上的交接。
     FusionAnchor {
@@ -484,6 +617,29 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminated_jobs: Vec<String>,
     },
+    /// 受管工作树状态或目录变更（准备完成/失败、回收、重建、切回主仓库）。
+    WorktreeChange {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    },
+    /// 疑似上游路由异常或模型降智的实验性检测提醒（同 `wave_id` 的后续条目原地更新证据，不重复展示）。
+    DegradationNotice {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 用户手动静音某一波疑似降智提醒的持久化记录。
+    DegradationDismiss {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        wave_id: String,
+    },
 }
 
 /// 非 header entry 的载荷；公共 ID 和 parent 链由 store 分配。
@@ -504,6 +660,13 @@ pub enum EntryPayload {
         agent: Option<moc_protocol::methods::AgentMessageMeta>,
         /// goal 续跑轮的来源信息；普通输入为 `None`。
         goal: Option<moc_protocol::methods::GoalRoundMeta>,
+    },
+    ToolMessage {
+        message: Message,
+        tool: ToolExecution,
+        finish_reason: Option<FinishReason>,
+        recovery: Option<ToolRecovery>,
+        evidence: Option<Box<ToolEvidence>>,
     },
     UserInput {
         message: Message,
@@ -599,8 +762,14 @@ pub enum EntryPayload {
     FastModeChange {
         enabled: bool,
     },
+    WorktreeChange {
+        cwd: String,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    },
     TitleChange {
         title: String,
+        provisional: bool,
+        automatic: bool,
     },
     Todos {
         phases: Vec<TodoPhase>,
@@ -613,6 +782,17 @@ pub enum EntryPayload {
         status: PlanStatus,
         version: u32,
         previous_plan_id: Option<String>,
+        review: Option<Box<ReviewOrigin>>,
+        contract: Option<Box<moc_protocol::PlanContract>>,
+    },
+    PlanActivity {
+        activity: Box<PlanActivity>,
+    },
+    PlanReview {
+        checkpoint: Box<ReviewCheckpoint>,
+    },
+    Boost {
+        change: BoostChange,
     },
     /// 用户提交的审阅批注；只更新计划投影，不进入模型 transcript。
     PlanFeedback {
@@ -622,6 +802,8 @@ pub enum EntryPayload {
     },
     ChildTool {
         call: moc_protocol::methods::session::TranscriptChildCall,
+        review: Option<Box<ReviewChild>>,
+        evidence: Option<Box<ToolEvidence>>,
     },
     PtcState {
         parent_tool_call_id: String,
@@ -639,6 +821,11 @@ pub enum EntryPayload {
     },
     ResetBoundary,
     ReasoningBoundary,
+    MediaBoundary,
+    BoostMedia(BoostMedia),
+    Turbo {
+        summary: Box<moc_protocol::TurboSummary>,
+    },
     SwarmCommit {
         commit: Box<crate::swarm::Commit>,
     },
@@ -651,6 +838,11 @@ pub enum EntryPayload {
         report: String,
         result: Option<serde_json::Value>,
         changes: Vec<String>,
+        candidate: Option<String>,
+    },
+    AgentDelivery {
+        candidate: String,
+        acknowledged: bool,
     },
     /// 仅在搭档会话记录交接边界，不进入模型上下文。
     FusionAnchor {
@@ -673,6 +865,14 @@ pub enum EntryPayload {
         detail: Option<String>,
         terminated_jobs: Vec<String>,
     },
+    /// 疑似降智/上游路由异常提醒（首次命中或同波升级证据）。
+    DegradationNotice {
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 静音某一波疑似降智提醒。
+    DegradationDismiss {
+        wave_id: String,
+    },
 }
 
 /// 目标快照的可持久化部分；`rounds_started` 由带 `goal` 标记的 Message 条目回放
@@ -690,6 +890,111 @@ pub struct GoalSnapshot {
     pub updated_at_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewContract {
+    #[default]
+    Legacy,
+    Evidence,
+}
+/// 审查推进时清空在途交接。旧日志没有 journaled，须先从历史定位派发边界。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewCheckpoint {
+    #[serde(default)]
+    pub contract: ReviewContract,
+    pub owner: String,
+    pub operation: String,
+    pub summary: moc_protocol::PlanReviewSummary,
+    pub focus: Option<String>,
+    pub child: Option<String>,
+    pub planner: Option<moc_protocol::PlanImpossibility>,
+    pub reviewer: Option<moc_protocol::PlanImpossibility>,
+    pub step: moc_protocol::PlanReviewPhase,
+    pub unchanged: u32,
+    pub round: Option<moc_protocol::PlanReviewRound>,
+    #[serde(default)]
+    pub journaled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Box<ReviewHandoff>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_cursor: Option<ReviewUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_delivery: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewUsage {
+    pub actor: String,
+    pub handoff: String,
+    pub entry: String,
+}
+
+/// 派发前的父子日志位置和不可变输入。仲裁的 actor 与常驻审查者不同。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewHandoff {
+    pub id: String,
+    pub review_id: String,
+    pub step: moc_protocol::PlanReviewPhase,
+    pub round: u32,
+    pub actor: String,
+    pub model: String,
+    pub tail: String,
+    pub parent_tail: String,
+    pub plan: Option<moc_protocol::PlanInfo>,
+    pub planner: Option<moc_protocol::PlanImpossibility>,
+    pub reviewer: Option<moc_protocol::PlanImpossibility>,
+    pub input: ReviewInput,
+    pub legacy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewInput {
+    Reviewer { task: String, requirements: String },
+    Revision { reminder: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanActivity {
+    Strategy(moc_protocol::PlanStrategy),
+    Research(moc_protocol::PlanResearch),
+    Run(moc_protocol::PlanRun),
+}
+/// 只信任随成功工具结果写入的快照，不从工作文件或展示文案推断提交。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReviewTurn {
+    pub draft: Option<moc_protocol::PlanInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Box<moc_protocol::PlanContract>>,
+    pub response: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<moc_protocol::PlanEvidence>,
+    pub impossible: Option<moc_protocol::PlanImpossibility>,
+}
+
+/// 子调用与审查快照同条写入；重放还要核对外层助手、实际参数与终止结果。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewChild {
+    pub handoff: String,
+    pub assistant: String,
+    pub outer: String,
+    /// 插件改写过的外层脚本必须按实际执行参数接续。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    pub operation: moc_llm::ToolCall,
+    pub snapshot: ReviewTurn,
+    pub result: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewOrigin {
+    pub review_id: String,
+    pub handoff: String,
+    pub base: Option<(String, u32)>,
+    pub delivery: String,
+}
+
 impl EntryPayload {
     /// 由计划投影构造一条计划状态条目。
     ///
@@ -705,6 +1010,8 @@ impl EntryPayload {
             status,
             version: plan.version,
             previous_plan_id: plan.previous_plan_id.clone(),
+            review: None,
+            contract: None,
         }
     }
 }
@@ -726,6 +1033,9 @@ pub struct AgentSessionMeta {
     /// 固定角色名（含 Fusion sidekick）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// 角色和上级委托共同确定的只读上限，独立于会话当前的沙盒档位。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// preset 注入 `<subagent>` 块的系统提示片段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -740,9 +1050,25 @@ pub struct AgentSessionMeta {
     pub workflow_run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<crate::swarm::MemberRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<BoostOwner>,
 }
 
 impl AgentSessionMeta {
+    pub(crate) fn is_read_only(&self) -> bool {
+        use crate::agents::preset;
+        // 旧会话没有只读字段，只认保留角色和真实蜂群身份。
+        self.read_only
+            || matches!(
+                self.preset.as_deref(),
+                Some(preset::EXPLORER_ROLE | preset::PLAN_REVIEWER)
+            )
+            || self
+                .swarm
+                .as_ref()
+                .and_then(|member| member.kind)
+                .is_some_and(preset::read_only_member)
+    }
     pub fn retired_actor(&self) -> bool {
         self.workflow_run.is_some()
             || self
@@ -753,6 +1079,7 @@ impl AgentSessionMeta {
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {
         self.preset.is_none()
+            && !self.read_only
             && self.prompt.is_none()
             && self.tool_policy.is_none()
             && self.output_schema.is_none()
@@ -826,6 +1153,24 @@ mod tagged_de;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::Boost {
+            change: BoostChange::Advance(cp),
+            ..
+        } = entry
+        {
+            ids.extend(
+                cp.summary
+                    .worker
+                    .iter()
+                    .chain(&cp.summary.improver)
+                    .cloned(),
+            );
+            continue;
+        }
+        if let Entry::PlanReview { checkpoint, .. } = entry {
+            ids.extend(checkpoint.child.iter().cloned());
+            continue;
+        }
         if let Entry::SwarmCommit { commit, .. } = entry {
             ids.extend(
                 commit

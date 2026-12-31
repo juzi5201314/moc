@@ -488,7 +488,7 @@ function ScopedSessionButton({
         type="button"
         title={displayScope.summary ?? displayScope.label}
         className={cn(
-          "inline-flex h-7 max-w-80 items-center justify-center rounded-l-md px-2.5 text-xs transition-colors outline-none",
+          "inline-flex h-7 min-w-0 max-w-80 items-center justify-center rounded-l-md px-2.5 text-xs transition-colors outline-none",
           tone,
           isPreviewing && "opacity-75",
         )}
@@ -506,7 +506,7 @@ function ScopedSessionButton({
             type="button"
             aria-label={t("req.choose_scope")}
             className={cn(
-              "inline-flex h-7 items-center justify-center rounded-r-md border-l border-border-subtle/70 px-1.5 text-xs transition-colors outline-none",
+              "inline-flex h-7 w-8 shrink-0 items-center justify-center rounded-r-md border-l border-border-subtle/70 text-xs transition-colors outline-none",
               tone,
             )}
           >
@@ -515,7 +515,7 @@ function ScopedSessionButton({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
-          className="max-w-96 min-w-56"
+          className="max-w-[min(24rem,var(--radix-dropdown-menu-content-available-width))] min-w-56"
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
           {activePersistScopes.length > 0 && (
@@ -541,11 +541,11 @@ function ScopedSessionButton({
                   {selected && <CheckIcon className="size-3.5 text-muted-foreground" />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui leading-4 text-foreground">
+                  <span className="block wrap-anywhere text-ui leading-4 text-foreground sm:truncate">
                     {scope.label}
                   </span>
                   {scope.summary && (
-                    <span className="mt-0.5 block truncate font-mono text-2xs leading-4 text-text-tertiary">
+                    <span className="mt-0.5 block wrap-anywhere font-mono text-2xs leading-4 text-text-tertiary sm:truncate">
                       {scope.summary}
                     </span>
                   )}
@@ -558,7 +558,7 @@ function ScopedSessionButton({
               <DropdownMenuSeparator />
               <DropdownMenuLabel
                 title={persistRule ?? undefined}
-                className="truncate px-2 py-1 font-normal text-2xs text-text-tertiary"
+                className="wrap-anywhere px-2 py-1 font-normal text-2xs text-text-tertiary sm:truncate"
               >
                 {t("req.always_allow_for", { rule: persistRule ?? "" })}
               </DropdownMenuLabel>
@@ -640,7 +640,8 @@ export function PermissionCard({
   const hasPathScopes = sessionScopes.some((scope) => scope.target === "path");
   const hasDiff = Boolean(request.diff && request.diff.files.length > 0);
   const toolLabel = request.tool_name ? toolDisplayName(request.tool_name) : "";
-  const meta = [toolLabel, details?.source].filter(Boolean).join(" · ");
+  const shell = !dangerous && Boolean(command);
+  const meta = [toolLabel, shell ? undefined : details?.source].filter(Boolean).join(" · ");
 
   return (
     <section
@@ -685,7 +686,13 @@ export function PermissionCard({
             dangerous ? "text-foreground" : "text-muted-foreground",
           )}
         >
+          {shell && <span className="font-medium">{t("req.model_reason")}: </span>}
           {summary}
+        </p>
+      )}
+      {shell && details?.source && (
+        <p className="text-xs text-muted-foreground">
+          {t("req.previous_run")}: <code>{details.source}</code>
         </p>
       )}
 
@@ -739,7 +746,12 @@ export function PermissionCard({
         </div>
       )}
 
-      {note && <p className="break-words text-xs leading-5 text-text-tertiary">{note}</p>}
+      {note && (
+        <p className="break-words text-xs leading-5 text-text-tertiary">
+          {shell && <span className="font-medium">{t("req.access_scope")}: </span>}
+          {note}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
         {options.map((option) => {
@@ -766,7 +778,7 @@ export function PermissionCard({
               type="button"
               title={singleScope?.summary ?? undefined}
               className={cn(
-                "inline-flex h-7 max-w-80 items-center justify-center rounded-md px-2.5 text-xs transition-colors outline-none",
+                "inline-flex h-7 min-w-0 max-w-80 items-center justify-center rounded-md px-2.5 text-xs transition-colors outline-none",
                 optionClass(option.kind, dangerous),
               )}
               onClick={() =>

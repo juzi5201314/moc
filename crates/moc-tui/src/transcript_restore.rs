@@ -86,8 +86,20 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             });
             continue;
         }
-        // 运行时提醒与计划执行上下文不进 scrollback。
-        if record.reminder.is_some() || record.plan_execution {
+        if let Some(notice) = &record.degradation {
+            if !notice.dismissed {
+                blocks.push(Entry {
+                    at_ms: Some(record.at_ms),
+                    ..Entry::new(Block::Note {
+                        text: format_degradation_note(notice),
+                        tone: crate::transcript::NoteTone::Warn,
+                    })
+                });
+            }
+            continue;
+        }
+        // 原地执行沿用计划卡；新会话没有计划卡，保留开场的执行指令。
+        if record.reminder.is_some() || (record.plan_execution && !record.plan_execution_start) {
             continue;
         }
         match message.role {
@@ -96,7 +108,11 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
                     &record.finish_reason,
                     Some(moc_protocol::FinishReason::Other(kind)) if kind == "error"
                 ) {
-                    if let Some(error) = record.error.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    if let Some(error) = record
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                     {
                         blocks.push(Entry::new(Block::Note {
                             text: moc_i18n::t!(
@@ -206,6 +222,7 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
         }
         // 恢复条目的终态（含 denied / cancelled）
         if let Some(ToolExecution {
+            approval: _,
             tool_call_id,
             status,
             duration_ms,
@@ -288,9 +305,22 @@ pub(crate) fn content_text(parts: &[ContentPart]) -> String {
     let mut out = String::new();
     let mut images = 0usize;
     let mut previous_text = false;
+    let mut label = None;
     for part in parts {
+        let previous_label = label.take();
         match part {
             ContentPart::Text(text) => {
+                if let Some(number) = moc_shared::attach::image_number(text) {
+                    label = Some(number);
+                    continue;
+                }
+                if let Some(number) = previous_label
+                    && text == "[image omitted]"
+                {
+                    out.push_str(&format!("[image#{number}]"));
+                    previous_text = false;
+                    continue;
+                }
                 if let Some(marker) = attachment_marker(text) {
                     if marker.is_empty() {
                         continue;
@@ -309,7 +339,7 @@ pub(crate) fn content_text(parts: &[ContentPart]) -> String {
                 previous_text = true;
             }
             ContentPart::Image { .. } => {
-                images += 1;
+                images = previous_label.unwrap_or(images + 1);
                 out.push_str(&format!("[image#{images}]"));
                 previous_text = false;
             }
@@ -399,6 +429,20 @@ fn format_prompt_failure(failure: moc_protocol::methods::PromptFailure) -> Strin
     }
 }
 
+/// 格式化疑似降智提醒的 TUI 便签正文（单行摘要 + 可选数值证据）。
+pub fn format_degradation_note(notice: &moc_protocol::DegradationNoticeInfo) -> String {
+    let head = moc_i18n::t!(
+        "tui.event.degradation_note",
+        summary = notice.summary.as_str()
+    )
+    .into_owned();
+    if notice.evidence.is_empty() {
+        head
+    } else {
+        format!("{head}\n{}", notice.evidence.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,10 +461,12 @@ mod tests {
             goal_round: None,
             reminder: None,
             plan_execution: false,
+            plan_execution_start: false,
             agent_result: None,
             job_notice: None,
             swarm_wake: None,
             response: None,
+            degradation: None,
             finish_reason: None,
             failure: None,
             error: None,
@@ -487,6 +533,7 @@ mod tests {
                     })],
                 },
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: "call_1".into(),
                     status: ToolStatus::Completed,
                     duration_ms: Some(12),
@@ -681,7 +728,9 @@ mod tests {
     #[test]
     fn swarm_wake_entries_restore_as_swarm_wake_blocks() {
         let mut wake = entry(
-            Message::custom("Board update through #103. Read relevant posts with read_board before responding."),
+            Message::custom(
+                "Board update through #103. Read relevant posts with read_board before responding.",
+            ),
             None,
         );
         wake.id = "e_wake".into();

@@ -79,6 +79,13 @@ pub(super) struct State {
     /// 跳读只标记实际读出的帖子；连续前缀推进时收回稀疏项。
     pub ahead: BTreeMap<String, BTreeSet<u64>>,
     pub watch: Watch,
+    /// 已向协调者发过一次性故障通知的成员名与模型选择器，避免同一次故障反复唤醒协调者刷爆上下文。
+    #[serde(default)]
+    pub notified_failed_members: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_failed_models: BTreeSet<String>,
+    #[serde(default)]
+    pub workspaces: BTreeMap<String, super::workspace::Task>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,8 +131,12 @@ pub(crate) struct Store {
     base_generation: u64,
     last_delta: Option<Position>,
     pub(super) live: Option<ClientCapabilitySnapshot>,
+    pub(super) frozen: HashSet<String>,
     pub(super) timer: Option<CancellationToken>,
     pub(super) running: HashSet<String>,
+    pub(super) preparing: bool,
+    /// 正在 `AgentSupervisor` 后台队列中静默等待自动恢复的工蜂子会话 ID。
+    pub(super) recovering: HashSet<String>,
     pub(super) blocked: HashSet<String>,
     /// 只有正在正常收尾的同一次操作才能自动批准，绝不序列化这项资格。
     pub(super) submitted_by: Option<String>,
@@ -144,18 +155,20 @@ impl Store {
     pub(super) fn disarm(&mut self) {
         self.live = None;
         self.submitted_by = None;
+        self.recovering.clear();
         self.blocked.clear();
         if let Some(timer) = self.timer.take() {
             timer.cancel();
         }
     }
 
-    /// 蜂群是否仍处于进程内活跃或布防态（运行中、排队投递、待自动审批、监控计时或已布防的未收尾阶段）。
+    /// 蜂群是否仍处于进程内活跃或布防态（运行中、自动恢复中、排队投递、待自动审批、监控计时或已布防的未收尾阶段）。
     ///
     /// 用于阻止空闲维护误回收根会话运行时而意外解除蜂群布防；
     /// 已完成（`Complete` 且无在途/待投递）、已暂停（`disarm`）或已关闭（`Off`）的蜂群可安全回收。
     pub(crate) fn keeps_runtime_alive(&self) -> bool {
         if !self.running.is_empty()
+            || !self.recovering.is_empty()
             || !self.blocked.is_empty()
             || self.timer.is_some()
             || self.submitted_by.is_some()
@@ -237,17 +250,14 @@ impl Store {
         let record = inner.sessions.get(root).await.ok()?;
         let marker = record.state.lock().await.swarm.as_deref().cloned()?;
         let runtime = inner.runtime(root).await;
-        let mut store = runtime
-            .swarm
-            .get_or_init(Default::default)
-            .lock()
-            .await;
+        let mut store = runtime.swarm.get_or_init(Default::default).lock().await;
         if store.commit.as_ref() != Some(&marker) {
             let record_clone = Arc::clone(&record);
-            let loaded = moc_shared::task::spawn_blocking(move || Self::load(&record_clone, marker))
-                .await
-                .ok()?
-                .ok()?;
+            let loaded =
+                moc_shared::task::spawn_blocking(move || Self::load(&record_clone, marker))
+                    .await
+                    .ok()?
+                    .ok()?;
             *store = loaded;
         }
         let state = store.data.as_ref()?;
@@ -273,6 +283,12 @@ impl Store {
         })
     }
 
+    pub(super) fn committed(
+        record: &SessionRecord,
+        commit: Commit,
+    ) -> Result<Option<State>, CoreError> {
+        Ok(Self::load(record, commit)?.data.take())
+    }
     fn load(record: &SessionRecord, commit: Commit) -> Result<Self, CoreError> {
         let pos = commit.position;
         if pos.end > pos.snapshot {
@@ -320,16 +336,14 @@ impl Store {
         let mut store = Self::default();
         let state_file = state_slot_path(record, &commit.summary, commit.summary.revision)?;
         let checkpoint: StateCheckpoint = read_zstd_json(&state_file)?;
-        if checkpoint.position != commit.position
-            || checkpoint.state.view.summary != commit.summary
+        if checkpoint.position != commit.position || checkpoint.state.view.summary != commit.summary
         {
             return Err(stale());
         }
         let mut state = checkpoint.state;
         state.recompute_warnings();
         if checkpoint.base_generation > 0 {
-            let base_file =
-                base_slot_path(record, &commit.summary, checkpoint.base_generation)?;
+            let base_file = base_slot_path(record, &commit.summary, checkpoint.base_generation)?;
             let base: BaseCheckpoint = read_zstd_json(&base_file)?;
             if base.generation != checkpoint.base_generation {
                 return Err(stale());
@@ -391,7 +405,13 @@ fn state_slot_path(
     summary: &SwarmSummary,
     revision: u64,
 ) -> Result<PathBuf, CoreError> {
-    Ok(swarm_dir(record, summary)?.join(format!("{}.state.{}.zst", summary.swarm_id, revision & 1)))
+    Ok(
+        swarm_dir(record, summary)?.join(format!(
+            "{}.state.{}.zst",
+            summary.swarm_id,
+            revision & 1
+        )),
+    )
 }
 
 fn base_slot_path(
@@ -399,10 +419,11 @@ fn base_slot_path(
     summary: &SwarmSummary,
     generation: u64,
 ) -> Result<PathBuf, CoreError> {
-    Ok(
-        swarm_dir(record, summary)?
-            .join(format!("{}.base.{}.zst", summary.swarm_id, generation & 1)),
-    )
+    Ok(swarm_dir(record, summary)?.join(format!(
+        "{}.base.{}.zst",
+        summary.swarm_id,
+        generation & 1
+    )))
 }
 
 fn post_json_bytes(post: &Post) -> usize {
@@ -540,9 +561,13 @@ fn compact_killed_members(state: &mut State, retained_posts: &[Post], prune_exce
         }
     });
     if !dropped_names.is_empty() {
-        state.overrides.retain(|name, _| !dropped_names.contains(name));
+        state
+            .overrides
+            .retain(|name, _| !dropped_names.contains(name));
         state.mail.retain(|name, _| !dropped_names.contains(name));
-        state.delivering.retain(|name, _| !dropped_names.contains(name));
+        state
+            .delivering
+            .retain(|name, _| !dropped_names.contains(name));
         state.ahead.retain(|name, _| !dropped_names.contains(name));
     }
 }
@@ -601,7 +626,10 @@ pub(super) fn parse_state(bytes: &[u8]) -> Result<State, CoreError> {
     let mut raw: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
     let mut removed = Vec::new();
-    if let Some(view) = raw.get_mut("view").and_then(serde_json::Value::as_object_mut) {
+    if let Some(view) = raw
+        .get_mut("view")
+        .and_then(serde_json::Value::as_object_mut)
+    {
         if let Some(members) = view
             .get_mut("members")
             .and_then(serde_json::Value::as_array_mut)
@@ -609,8 +637,7 @@ pub(super) fn parse_state(bytes: &[u8]) -> Result<State, CoreError> {
             members.retain(|m| {
                 let is_narrator =
                     m.get("kind").and_then(serde_json::Value::as_str) == Some("narrator");
-                if is_narrator
-                    && let Some(name) = m.get("name").and_then(serde_json::Value::as_str)
+                if is_narrator && let Some(name) = m.get("name").and_then(serde_json::Value::as_str)
                 {
                     removed.push(name.to_owned());
                 }
@@ -677,6 +704,8 @@ pub(super) struct Tx {
     /// 只有恢复意图成功持久化后才重新布防、解除相关供应商熔断。
     pub recovery: Option<ClientCapabilitySnapshot>,
     pub recovered_scopes: HashSet<crate::concurrency::RateKey>,
+    pub recovery_origin: crate::service::operation::Recovery,
+    pub recovered_ids: Vec<String>,
     fresh: bool,
 }
 
@@ -708,8 +737,24 @@ impl Tx {
             } else {
                 Store::default()
             };
+            if let Some(state) = store.data.as_mut() {
+                state.filter_retired(&inner.config().home)?;
+            }
         }
         let fresh = initial.is_some();
+        if fresh
+            && (store.preparing
+                || !store.frozen.is_empty()
+                || store.data.as_ref().is_some_and(|s| {
+                    s.workspaces
+                        .values()
+                        .any(|t| t.stage == super::workspace::Stage::Closing)
+                }))
+        {
+            return Err(invalid(
+                "Previous workspace cleanup is still running. Retry after it finishes.",
+            ));
+        }
         if fresh
             && store
                 .data
@@ -734,6 +779,8 @@ impl Tx {
             staged,
             recovery: None,
             recovered_scopes: HashSet::new(),
+            recovery_origin: Default::default(),
+            recovered_ids: Vec::new(),
             fresh,
         })
     }
@@ -775,6 +822,7 @@ impl Tx {
             summary.version += 1;
         }
         summary.revision += 1;
+        self.state.seal_tasks();
         compact_killed_members(&mut self.state, &[], false);
         let summary = self.state.view.summary.clone();
         let file_path = path(&self.record, &summary)?;
@@ -830,8 +878,11 @@ impl Tx {
         let (position, next_last_delta, delta, state, rolled) = if should_roll {
             let mut rolled_posts = self.store.posts.clone();
             rolled_posts.extend(self.posts);
-            let rolled_posts_bytes =
-                trim_posts_window(&mut rolled_posts, MAX_RETAINED_POSTS, MAX_RETAINED_POST_BYTES);
+            let rolled_posts_bytes = trim_posts_window(
+                &mut rolled_posts,
+                MAX_RETAINED_POSTS,
+                MAX_RETAINED_POST_BYTES,
+            );
             reconcile_cursors_for_base(&mut self.state, &rolled_posts);
             compact_killed_members(&mut self.state, &rolled_posts, true);
 
@@ -973,9 +1024,29 @@ impl Tx {
                 },
             )
             .await?;
-        self.staged.ids.retain(|id| !commit.sessions.contains(id));
+        let attached = std::mem::take(&mut self.staged.ids);
+        self.staged.ids.extend(
+            attached
+                .iter()
+                .filter(|id| !commit.sessions.contains(id))
+                .cloned(),
+        );
+        for m in &state.view.members {
+            let (Some(name), Some(id)) = (&m.workspace, &m.session_id) else {
+                continue;
+            };
+            if attached.contains(id)
+                && let Some(t) = state.workspaces.get(name)
+                && t.ready()
+                && let Err(error) =
+                    crate::worktree::swarm::activate(&self.inner.config().home, &t.binding, id)
+                        .await
+            {
+                tracing::warn!(%id, %error, "蜂群成员已提交，调度时重新核对工作树绑定");
+            }
+        }
         if let Some(roll) = rolled {
-            // 根会话提交已落盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
+            // 根会话提交已写入磁盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
             let old_base_path = roll.old_base_path;
             let _ = moc_shared::task::spawn_blocking(move || {
                 let _ = write_atomic_bytes(&file_path, b"", false);
@@ -998,6 +1069,7 @@ impl Tx {
                 self.store.reset_history();
                 // 启动轮已在锁内登记为协调者；只清掉上一个群的成员预留。
                 self.store.running.retain(|id| id == &self.root);
+                self.store.recovering.clear();
             }
             if let Some(delta) = delta {
                 self.store.posts_bytes = self
@@ -1015,7 +1087,13 @@ impl Tx {
         if let Some(caps) = self.recovery {
             self.store.submitted_by = None;
             self.store.live = Some(caps);
-            super::recovery::pace(&self.inner, self.recovered_scopes);
+            for id in self.recovered_ids {
+                self.store.recovering.remove(&id);
+                self.inner.supervisor.remove(&id);
+            }
+            for key in self.recovered_scopes {
+                self.recovery_origin.authorize(&self.inner, &key, true);
+            }
         }
         if summary.phase == SwarmPhase::Off || summary.paused {
             self.store.disarm();
@@ -1026,6 +1104,13 @@ impl Tx {
         }
         let dispatch =
             self.store.live.is_some() && (resumed || !state.mail.is_empty()) && !summary.paused;
+        let trees = !self.store.preparing
+            && state.workspaces.values().any(|t| {
+                matches!(
+                    t.stage,
+                    super::workspace::Stage::Queued | super::workspace::Stage::Closing
+                )
+            });
         self.store.data = Some(state);
         for id in &commit.sessions {
             self.inner.publish_session_update(
@@ -1038,11 +1123,51 @@ impl Tx {
         }
         self.store.commit = Some(commit);
         drop(self.store);
+        if trees {
+            super::workspace::wake(&self.inner, &self.root, &summary.swarm_id);
+        }
         if dispatch {
             super::scheduler::kick(&self.inner, &self.root, &summary.swarm_id);
         }
         Ok(())
     }
+}
+
+/// 冷扫描兼容旧版日志（`SwarmPulse.workers` 缺失时）读取状态槽统计活跃非辅助工蜂数。
+pub(crate) fn cold_active_workers(sidecar: &Path, swarm_id: &str, revision: u64) -> Option<usize> {
+    if uuid::Uuid::parse_str(swarm_id).is_err() {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct MinimalCheckpoint {
+        state: MinimalState,
+    }
+    #[derive(Deserialize)]
+    struct MinimalState {
+        view: MinimalView,
+    }
+    #[derive(Deserialize)]
+    struct MinimalView {
+        members: Vec<MinimalMember>,
+    }
+    #[derive(Deserialize)]
+    struct MinimalMember {
+        #[serde(default)]
+        kind: Option<moc_protocol::methods::SwarmKind>,
+        status: SwarmStatus,
+    }
+    let state_file = sidecar
+        .join("swarm")
+        .join(format!("{swarm_id}.state.{}.zst", revision & 1));
+    let checkpoint: MinimalCheckpoint = read_zstd_json(&state_file).ok()?;
+    let workers = checkpoint
+        .state
+        .view
+        .members
+        .iter()
+        .filter(|m| m.status != SwarmStatus::Killed && m.kind.is_some_and(|k| !k.auxiliary()))
+        .count();
+    Some(workers)
 }
 
 #[cfg(test)]
@@ -1153,7 +1278,9 @@ mod tests {
         worker.processed = 5;
         worker.unread = 395;
         state.view.members.push(worker);
-        state.ahead.insert("w1".into(), BTreeSet::from([6, first_seq]));
+        state
+            .ahead
+            .insert("w1".into(), BTreeSet::from([6, first_seq]));
         reconcile_cursors_for_base(&mut state, &store.posts);
         let w1 = state.member("w1").unwrap();
         // first_seq 已在 ahead 中，应连续推进到 first_seq 并重算剩余未读数。
@@ -1184,7 +1311,11 @@ mod tests {
             .collect();
         assert_eq!(killed.len(), MAX_KILLED_MEMBERS);
         assert!(killed.iter().any(|m| m.name == "old-0"));
-        assert!(killed.iter().all(|m| m.brief.chars().count() <= KILLED_BRIEF_MAX_CHARS + 1));
+        assert!(
+            killed
+                .iter()
+                .all(|m| m.brief.chars().count() <= KILLED_BRIEF_MAX_CHARS + 1)
+        );
     }
 
     #[tokio::test]
@@ -1240,8 +1371,14 @@ mod tests {
         let big_body = "a".repeat(12 * 1024);
         for i in 0..190u64 {
             let mut tx = Tx::open(inner, &root).await.unwrap();
-            tx.post(super::super::COORDINATOR, None, format!("#{i} {big_body}"), None, false)
-                .unwrap();
+            tx.post(
+                super::super::COORDINATOR,
+                None,
+                format!("#{i} {big_body}"),
+                None,
+                false,
+            )
+            .unwrap();
             tx.commit().await.unwrap();
         }
         // 再做 40 次无帖子纯状态翻转提交，验证 .jsonl 零增长。
@@ -1255,7 +1392,10 @@ mod tests {
             tx.commit().await.unwrap();
         }
         let jsonl_after = std::fs::metadata(&jsonl_path).map_or(0, |m| m.len());
-        assert_eq!(jsonl_before, jsonl_after, "空 delta 状态提交不得向 .jsonl 追加字节");
+        assert_eq!(
+            jsonl_before, jsonl_after,
+            "空 delta 状态提交不得向 .jsonl 追加字节"
+        );
 
         let total_disk: u64 = std::fs::read_dir(&swarm_folder)
             .unwrap()
@@ -1273,7 +1413,10 @@ mod tests {
         *rt.swarm.get().unwrap().lock().await = Store::default();
         let reopened = Tx::open(inner, &root).await.unwrap();
         assert_eq!(reopened.state.view.summary.head, 190);
-        assert!(reopened.store.posts.len() < 190, "超字节上限旧帖应已滚动裁剪");
+        assert!(
+            reopened.store.posts.len() < 190,
+            "超字节上限旧帖应已滚动裁剪"
+        );
         assert_eq!(reopened.store.posts.last().unwrap().message.seq, 190);
         assert!(reopened.store.post_by_seq(190).is_some());
         drop(reopened);

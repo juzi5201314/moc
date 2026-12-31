@@ -504,6 +504,11 @@ pub struct SessionSnapshot {
     pub session: SessionInfo,
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<super::QueueSnapshot>,
+    /// 与流式输出分离。生成结束后，收尾和交接期间仍有主操作。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Box<SessionLoadPageResult>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation: Option<LiveOperationSnapshot>,
@@ -526,12 +531,18 @@ pub struct SessionSnapshot {
     pub recoverable: Option<RecoverableWorkSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<super::SwarmSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<super::BoostSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbo: Option<super::TurboSummary>,
     /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fusion_pending: bool,
     /// 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grill_decisions: Vec<super::plan::GrillDecision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_reviews: Vec<super::PlanReviewSummary>,
     /// 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<super::session::ContextUsageResult>,
@@ -581,8 +592,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de>
                     crate::methods::tagged_de::take_required(&mut map, "transfer_id")?;
                 let offset = crate::methods::tagged_de::take_required(&mut map, "offset")?;
                 let data = crate::methods::tagged_de::take_required(&mut map, "data")?;
-                let next_offset =
-                    crate::methods::tagged_de::take_default(&mut map, "next_offset")?;
+                let next_offset = crate::methods::tagged_de::take_default(&mut map, "next_offset")?;
                 crate::methods::tagged_de::ensure_empty(
                     &map,
                     &["transfer_id", "offset", "data", "next_offset"],
@@ -744,6 +754,9 @@ pub struct SessionStatusSummary {
     pub active_operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation_kind: Option<OperationKind>,
+    /// 当前主操作的开始时间，运行中的进度更新不改变此值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_started_at_ms: Option<u64>,
     #[serde(default)]
     pub pending_interactions: u32,
     #[serde(default)]

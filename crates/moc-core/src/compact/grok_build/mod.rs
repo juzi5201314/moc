@@ -17,8 +17,7 @@ use crate::error::CoreError;
 use crate::service::CallPhase;
 use crate::session::state::SessionState;
 
-use super::sample::Sampler;
-use super::{CompactionBudget, record_compaction};
+use super::{SoftInput, record_compaction};
 
 /// 摘要请求最多尝试几次（含输出退化后的重试）。
 const MAX_ATTEMPTS: u32 = 3;
@@ -44,16 +43,14 @@ fn retry_delay(model: &ResolvedModel) -> Duration {
 }
 
 pub(crate) async fn compact(
-    input: super::SoftInput<'_>,
+    input: SoftInput<'_>,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
-    let super::SoftInput {
+    let SoftInput {
         sampler,
-        session_model,
         op,
         state,
         messages,
         instructions,
-        budget,
         ..
     } = input;
     let model = sampler.model;
@@ -85,15 +82,7 @@ pub(crate) async fn compact(
             .await
         {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
-                return finish(
-                    sampler,
-                    session_model,
-                    state,
-                    instructions,
-                    prompt::clean_summary(&raw),
-                    budget,
-                )
-                .await;
+                return finish(input, prompt::clean_summary(&raw)).await;
             }
             Ok(raw) => tracing::debug!(
                 session_id = %state.session.id,
@@ -124,15 +113,7 @@ pub(crate) async fn compact(
             .await
         {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
-                return finish(
-                    sampler,
-                    session_model,
-                    state,
-                    instructions,
-                    prompt::clean_summary(&raw),
-                    budget,
-                )
-                .await;
+                return finish(input, prompt::clean_summary(&raw)).await;
             }
             Ok(raw) => {
                 phase = CallPhase::QualityRepair;
@@ -151,7 +132,7 @@ pub(crate) async fn compact(
             }
             Err(error) => match classify_failure(&error) {
                 SampleFailure::Deterministic => {
-                    if matches!(error, CoreError::Llm(moc_llm::LlmError::Encode(_)))
+                    if matches!(&error, CoreError::Llm(llm) if matches!(llm, moc_llm::LlmError::Encode(_)) || llm.is_image_limit())
                         && attempts < MAX_ATTEMPTS
                         && view.strip_media(state, model)
                     {
@@ -218,6 +199,9 @@ fn classify_failure(error: &CoreError) -> SampleFailure {
 
 fn classify_llm_failure(llm: &moc_llm::LlmError) -> SampleFailure {
     use moc_llm::ApiErrorKind;
+    if llm.is_image_limit() {
+        return SampleFailure::Deterministic;
+    }
     if llm.is_capacity_error() {
         return SampleFailure::Overflow;
     }
@@ -243,16 +227,24 @@ fn classify_llm_failure(llm: &moc_llm::LlmError) -> SampleFailure {
 
 /// 提交 checkpoint：full-replace 历史 + 运行时提醒；写历史归档指引但不重复运行状态。
 async fn finish(
-    sampler: &Sampler<'_>,
-    session_model: &ResolvedModel,
-    state: &SessionState,
-    instructions: Option<&str>,
+    input: SoftInput<'_>,
     summary: String,
-    budget: CompactionBudget,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
+    let SoftInput {
+        sampler,
+        session_model,
+        state,
+        instructions,
+        plan,
+        budget,
+        ..
+    } = input;
     let record = sampler.inner.sessions.get(&state.session.id).await?;
     let archive = super::archive::write(&record.paths, state).await?;
-    let reminder = super::checkpoint::snapshot(sampler.inner, state, "grok_build", archive).await?;
+    let reminder = super::checkpoint::with_history(
+        reminder::render(sampler.inner, state, plan).await,
+        archive,
+    );
     let counter = super::TokenCounter::for_model(session_model);
     let mut tokens_after = budget.fixed_tokens;
     if let Some(msg) = state
@@ -306,13 +298,12 @@ pub(crate) fn carrier_from_raw(raw: &str) -> String {
 /// 只重注入已经离开保留尾部的最后一条真实用户消息，避免切回 moc 裁剪后重复。
 pub(crate) fn last_user_message(state: &SessionState) -> Option<Message> {
     super::replay::latest_user_request(state, super::replay::visible_history_start(state))
-        .map(|(_, message)| message.clone())
+        .map(|(_, message)| message)
 }
 
 /// 本次压缩提交后会被重注入的最后一条真实用户消息。
 pub(crate) fn pending_last_query(state: &SessionState) -> Option<Message> {
-    super::replay::latest_user_request(state, state.transcript.len())
-        .map(|(_, message)| message.clone())
+    super::replay::latest_user_request(state, state.transcript.len()).map(|(_, message)| message)
 }
 
 #[cfg(test)]

@@ -7,11 +7,11 @@
 use std::borrow::Cow;
 
 use moc_i18n::t;
-use moc_llm::{Protocol, ReasoningSummary, ThinkingWire};
+use moc_llm_types::{Protocol, ReasoningSummary, ThinkingWire};
 use moc_protocol::{ChoiceOption, ConfigField, FieldKind};
 use serde_json::{Map, Value};
 
-use crate::CoreError;
+use crate::SharedError;
 use crate::model::ThinkingLevel;
 
 #[derive(Clone, Copy)]
@@ -320,7 +320,7 @@ pub fn append_fields(effective: &Value, output: &mut Vec<ConfigField>) {
         );
         if let Some(models) = provider.get("models").and_then(Value::as_object) {
             for (model, spec) in models {
-                if spec.get("image_gen").and_then(Value::as_bool) == Some(true) {
+                if spec["image_gen"] == true || spec["decision"] == true {
                     continue;
                 }
                 append(
@@ -377,17 +377,13 @@ pub fn get<'a>(body: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
-pub fn validate(
-    api: Protocol,
-    body: &Map<String, Value>,
-    label: &str,
-) -> Result<(), CoreError> {
+pub fn validate(api: Protocol, body: &Map<String, Value>, label: &str) -> Result<(), SharedError> {
     for Parameter(name, kind) in parameters(api) {
         if let Some(value) = get(body, name)
             && !value.is_null()
             && !kind.accepts(value)
         {
-            return Err(CoreError::Config(
+            return Err(SharedError::Config(
                 t!(
                     "core.params.invalid_value",
                     label = label,
@@ -408,7 +404,7 @@ pub fn validate(
         && value != "none"
         && value.parse::<ThinkingLevel>().is_err()
     {
-        return Err(CoreError::Config(
+        return Err(SharedError::Config(
             t!("core.params.invalid_effort", label = label, effort = effort).into(),
         ));
     }
@@ -416,7 +412,7 @@ pub fn validate(
         && get(body, "generationConfig.thinkingConfig.thinkingLevel").is_some_and(|v| !v.is_null())
         && get(body, "generationConfig.thinkingConfig.thinkingBudget").is_some_and(|v| !v.is_null())
     {
-        return Err(CoreError::Config(
+        return Err(SharedError::Config(
             t!("core.params.gemini_thinking_conflict", label = label).into_owned(),
         ));
     }
@@ -434,7 +430,7 @@ pub fn validate(
                 items.iter().all(Value::is_string) && (name != "stop" || items.len() <= 4)
             });
         if !valid {
-            return Err(CoreError::Config(
+            return Err(SharedError::Config(
                 t!("core.params.invalid_stop", label = label, name = name).into(),
             ));
         }
@@ -443,10 +439,7 @@ pub fn validate(
 }
 
 /// 模型覆盖逐层合并对象、整体替换数组，保留供应商中未覆盖的同级字段。
-pub fn merge_body(
-    provider: &Map<String, Value>,
-    model: &Map<String, Value>,
-) -> Map<String, Value> {
+pub fn merge_body(provider: &Map<String, Value>, model: &Map<String, Value>) -> Map<String, Value> {
     let mut merged = Value::Object(provider.clone());
     crate::json_merge::merge_json(&mut merged, Value::Object(model.clone()));
     match merged {

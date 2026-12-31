@@ -89,6 +89,41 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
     let directory = tempfile::tempdir().unwrap();
     let table = SessionTable::new(directory.path().join("sessions"), true);
     let info = create_plugin_state_session(&table).await;
+    // 子代理的追加任务不生成普通用户条目，两次正式答复仍是独立交付。
+    table
+        .append_message(&info.id, Message::user_text("首个任务"), None, None)
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text("第一份答复"),
+            None,
+            Some(FinishReason::Stop),
+        )
+        .await
+        .unwrap();
+    table
+        .append_agent_message(
+            &info.id,
+            Message::user_text("追加任务"),
+            AgentMessageMeta {
+                from_id: "parent".into(),
+                from_title: "父代理".into(),
+                delivery: AgentMessageOutcome::Woken,
+            },
+        )
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text("第二份答复"),
+            None,
+            Some(FinishReason::Stop),
+        )
+        .await
+        .unwrap();
     for (reason, terminal) in [
         (FinishReason::Length, None),
         (
@@ -136,6 +171,15 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
         )
         .await
         .unwrap();
+    let replies: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| entry.message.text())
+        .collect();
+    assert_eq!(
+        &replies[..4],
+        &["首个任务", "第一份答复", "追加任务", "第二份答复"]
+    );
     let folded = page.chat.unwrap().folded_work;
     assert_eq!(folded.len(), 1);
     assert!(folded.contains_key(&page.entries.last().unwrap().id));
@@ -146,6 +190,126 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn split_turn_indexes_the_prompt_and_changes_before_loading_older_entries() {
+    use moc_protocol::methods::{HistoryViewTarget, ToolDiff, ToolFileDiff};
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    let diff = |path: &str| ToolDiff {
+        files: vec![ToolFileDiff {
+            path: path.into(),
+            hunks: vec![],
+        }],
+        truncated: false,
+    };
+    for id in ["old", "current"] {
+        table
+            .append_message(&info.id, Message::user_text(id), None, None)
+            .await
+            .unwrap();
+        table
+            .append_message(
+                &info.id,
+                Message {
+                    role: Role::Assistant,
+                    content: moc_llm::message_content![ContentPart::ToolCall(ToolCall::new(
+                        id, "execute", "{}"
+                    ))],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        if id == "current" {
+            table
+                .append(
+                    &info.id,
+                    EntryPayload::ChildTool {
+                        evidence: None,
+                        call: TranscriptChildCall {
+                            id: "child".into(),
+                            parent_tool_call_id: id.into(),
+                            name: "edit".into(),
+                            arguments: "{}".into(),
+                            result: String::new(),
+                            status: ToolStatus::Completed,
+                            duration_ms: None,
+                            diff: Some(diff("child.rs")),
+                            display: None,
+                        },
+                        review: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        table
+            .append_message(
+                &info.id,
+                Message::tool_result(id, "ok", false),
+                Some(ToolExecution {
+                    approval: None,
+                    tool_call_id: id.into(),
+                    status: ToolStatus::Completed,
+                    duration_ms: None,
+                    diff: Some(diff(id)),
+                    display: None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let options = |before_entry_id, max_entries| LoadPageOptions {
+        before_entry_id,
+        max_entries,
+        max_message_bytes: None,
+        redo_page: None,
+        plan_page: None,
+        full_messages: false,
+        chat_preview: true,
+    };
+    let page = table
+        .load_pages_with_options(&info.id, options(None, 1))
+        .await
+        .unwrap();
+    assert_eq!(page.entries.len(), 1);
+    let chat = page.chat.unwrap();
+    let user = page.partial_user.unwrap();
+    assert_eq!(user.message.text(), "current");
+    assert_eq!(chat.earlier_turns, 1);
+    assert_eq!(chat.earlier_outline[0].prompt, "old");
+    assert_eq!(chat.earlier_changes.len(), 2);
+    assert_eq!(chat.earlier_changes[0].tool_call_id, "old");
+    assert_eq!(chat.earlier_changes[1].files[0].path, "child.rs");
+    assert!(matches!(
+        chat.earlier_changes[1].target,
+        HistoryViewTarget::ChildDiff { .. }
+    ));
+    table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Turns {
+                before_id: user.id.clone(),
+                offset: 0,
+                count: 1,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    let older = table
+        .load_pages_with_options(&info.id, options(Some(page.entries[0].id.clone()), 128))
+        .await
+        .unwrap();
+    assert_eq!(older.entries.len(), 2, "只补本轮，不能重复读取已索引的旧轮");
+    assert_eq!(older.entries[0].id, user.id);
+    assert!(older.chat.unwrap().earlier_changes.is_empty());
 }
 
 #[tokio::test]
@@ -566,14 +730,6 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .clone();
     assert!(frozen.is_archived(), "失活的大正文应释放堆副本");
     assert!(!frozen.archive_cache_loaded());
-    let cold_table = SessionTable::new(directory.path().join("sessions"), true);
-    let cold_record = cold_table.get(&info.id).await.unwrap();
-    assert!(
-        cold_record.state.lock().await.transcript[1]
-            .message
-            .content
-            .is_archived()
-    );
     let page = table
         .load_page(&info.id, None, 8, Some(1024))
         .await
@@ -602,6 +758,14 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
     );
     assert_eq!(page.entries[0].message.text(), "第一条");
     assert!(!page.has_more);
+    table.unload(&info.id).await.unwrap();
+    let cold_record = table.get(&info.id).await.unwrap();
+    assert!(
+        cold_record.state.lock().await.transcript[1]
+            .message
+            .content
+            .is_archived()
+    );
     let id = TranscriptEntryId::new(&page.entries[1].id);
     let rewound = table
         .rewind_with_limit(&info.id, &id, Some(0), false)
@@ -789,6 +953,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         role: Role::User,
         content: moc_llm::message_content![
             ContentPart::Text("正文".repeat(20_000)),
+            ContentPart::Text(moc_shared::attach::wrap_image_label(1)),
             ContentPart::Image {
                 source: moc_llm::ImageSource::Base64 {
                     media_type: "image/png".into(),
@@ -815,6 +980,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .await
         .unwrap();
     assert_eq!(full.entries[0].message, image_message);
+    assert_eq!(full.user_image_count, 1);
     assert!(!full.content_truncated);
     table
         .append_message(
@@ -853,7 +1019,14 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
             display: None,
         };
         table
-            .append(&info.id, EntryPayload::ChildTool { call: call.clone() })
+            .append(
+                &info.id,
+                EntryPayload::ChildTool {
+                    evidence: None,
+                    call: call.clone(),
+                    review: None,
+                },
+            )
             .await
             .unwrap();
         children.push(call);
@@ -1049,6 +1222,7 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
                 },
                 output: "clean".into(),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "bash-1".into(),
                     status: moc_protocol::ToolStatus::Completed,
                     duration_ms: Some(12),
@@ -1112,7 +1286,10 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
 
     assert_eq!(chat.earlier_outline[0].turn_offset, 0);
     assert_eq!(chat.earlier_outline[0].entry_id, first_user.id());
-    assert_eq!(chat.earlier_outline[0].prompt, "排查一下 压缩摘要 为什么未采纳");
+    assert_eq!(
+        chat.earlier_outline[0].prompt,
+        "排查一下 压缩摘要 为什么未采纳"
+    );
     assert_eq!(
         chat.earlier_outline[0].reply,
         "排查结论 排查了 ses_848d7a67.jsonl.zst 的 原始记录，对照 HEAD 确认阈值命中。"

@@ -45,7 +45,7 @@ pub enum PickAction {
 }
 
 impl Pick {
-    fn set(value: Value, label: impl Into<String>) -> Self {
+    pub(super) fn set(value: Value, label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             action: PickAction::Set(value),
@@ -104,16 +104,11 @@ impl Entry {
             Entry::Level => {
                 let level: moc_shared::ThinkingLevel = text
                     .parse()
-                    .map_err(|error: moc_shared::CoreError| anyhow::anyhow!(error.detail()))?;
+                    .map_err(|error: moc_shared::SharedError| anyhow::anyhow!(error.detail()))?;
                 anyhow::ensure!(
                     level != moc_shared::ThinkingLevel::Persistent,
                     "{}",
                     t!("llm.err.persistent_protocol")
-                );
-                anyhow::ensure!(
-                    level != moc_shared::ThinkingLevel::Off,
-                    "{}",
-                    t!("tui.ctrl.off_always")
                 );
                 Ok(level.as_str().to_owned())
             }
@@ -142,15 +137,6 @@ pub struct RecordSpec {
     /// 填了任何一项时必须一起填写的键。
     pub required: &'static [&'static str],
 }
-
-/// 内置思考等级与说明；与 core 未配置 `thinking_levels` 时的默认集合一致。
-const LEVELS: [(&str, &str); 5] = [
-    ("low", "tui.level.low"),
-    ("medium", "tui.level.medium"),
-    ("high", "tui.level.high"),
-    ("xhigh", "tui.level.xhigh"),
-    ("max", "tui.level.max"),
-];
 
 /// `(值, 说明)` 表；说明列存 locale 键，构造时翻译。
 fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -191,17 +177,18 @@ pub fn control(field: &ConfigField) -> Control {
     let compat = path.iter().any(|part| part == "compat");
     let server = path.len() == 4 && path[0] == "mcp" && path[1] == "servers";
     match key {
-        "thinking_levels" if model => Control::List(ListSpec {
-            presets: pairs(&LEVELS),
-            custom: Some(Entry::Level),
-            ordered: true,
-            empty: Empty::Default(
-                LEVELS
+        "thinking_levels" if model => {
+            let levels = crate::modal::default_levels();
+            Control::List(ListSpec {
+                presets: levels
                     .iter()
-                    .map(|(level, _)| (*level).to_owned())
+                    .map(|level| (level.clone(), level.clone()))
                     .collect(),
-            ),
-        }),
+                custom: Some(Entry::Level),
+                ordered: true,
+                empty: Empty::Default(levels),
+            })
+        }
         "input" if model => Control::List(ListSpec {
             presets: pairs(&[
                 ("text", "tui.ctrl.input_text"),
@@ -350,6 +337,12 @@ pub fn control(field: &ConfigField) -> Control {
                             .iter()
                             .map(|option| Pick::set(json!(option.value), option.label.clone())),
                     )
+                    .chain(
+                        (path.first().is_some_and(|root| root == "network")).then(|| Pick {
+                            label: t!("core.config.opt.network.fixed").into_owned(),
+                            action: PickAction::Custom,
+                        }),
+                    )
                     .collect(),
             ),
             FieldKind::Strings => Control::List(ListSpec {
@@ -396,24 +389,46 @@ pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
     picks
 }
 
-/// 根据生效配置填充生图模型，过滤无法为蜂群提供对话模型的角色。
+/// 根据生效配置填充生图模型和可用的角色引用。
 pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
     if field.path.as_slice() == ["models", "roles", "image_gen"] {
         return Control::Select(image_gen_picks(effective));
     }
     let mut control = control(field);
-    if let Control::Model(options) = &mut control {
-        options.retain(|(value, _)| {
-            let Some(role) = value.strip_prefix("role:") else {
-                return true;
-            };
-            effective["models"]["roles"][role]
-                .as_str()
-                .is_none_or(|model| {
-                    !matches!(model, "none" | "local" | "fusion")
-                        && !model.starts_with(moc_shared::model::FUSION_PREFIX)
-                })
-        });
+    if let [root, id, models, name, key] = field.path.as_slice()
+        && root == "providers"
+        && models == "models"
+        && key == "input"
+        && (effective[root][id]["api"] == "decisions"
+            || effective[root][id][models][name]["decision"] == true)
+        && let Control::List(spec) = &mut control
+    {
+        spec.presets
+            .retain(|(key, _)| matches!(key.as_str(), "text" | "image"));
+    }
+    if let Control::Model(options) = &mut control
+        && let Some(source) = model_role(&field.path)
+    {
+        let available = |reference| {
+            moc_shared::model::resolve_role_reference(source, reference, |key| {
+                effective["models"]["roles"][key].as_str()
+            })
+            .is_ok()
+        };
+        if source == "swarm" {
+            options.retain(|(value, _)| !value.starts_with("role:") || available(value));
+        } else {
+            for (key, reference) in moc_shared::model::CHAT_ROLES {
+                if available(reference) {
+                    let role =
+                        t!(&format!("core.config.fields.models_roles_{key}.label")).into_owned();
+                    options.push((
+                        reference,
+                        t!("tui.settings.role_follow", role = role).into_owned(),
+                    ));
+                }
+            }
+        }
     }
     control
 }
@@ -423,6 +438,23 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
     let mut control = control_for(field, &panel.effective);
     let path = field.path.as_slice();
     match &mut control {
+        // 全局配置还要能独立加载，不能让项目覆盖掩盖全局回环。
+        Control::Model(options)
+            if panel.scope == ConfigScope::Global
+                && let Some(data) = &panel.data
+                && let Some(source) = model_role(path) =>
+        {
+            options.retain(|(value, _)| {
+                !value.starts_with("role:")
+                    || moc_shared::model::resolve_role_reference(source, value, |key| {
+                        data.document["models"]["roles"][key]
+                            .as_str()
+                            .or_else(|| data.defaults["models"]["roles"][key].as_str())
+                            .or_else(|| panel.effective["models"]["roles"][key].as_str())
+                    })
+                    .is_ok()
+            });
+        }
         Control::List(spec)
             if matches!(path, [root, _, _, _, key] if root == "providers" && key == "thinking_levels")
                 && panel
@@ -458,7 +490,9 @@ pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    if level != "persistent" && !spec.keys.iter().any(|(key, _)| key == level) {
+                    if !matches!(level, "persistent" | "off")
+                        && !spec.keys.iter().any(|(key, _)| key == level)
+                    {
                         spec.keys
                             .push((level.to_owned(), t!("tui.ctrl.custom_level").into_owned()));
                     }

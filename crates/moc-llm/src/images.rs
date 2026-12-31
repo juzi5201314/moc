@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use crate::codec::{self, EncodedRequest};
 use crate::{ChatRequest, ContentPart, ImageSource, LlmConfig, LlmError, Role};
 
+mod recovery;
+pub use recovery::ImageLimits;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +53,12 @@ pub struct RequestDiagnostics {
     pub images: usize,
     pub history_images: usize,
     pub remote_images: usize,
+    /// 最新用户消息中不可自动移除的图片张数。
+    pub user_images: usize,
+    /// 内联图片中最大的单图解码体积。
+    pub largest_image_bytes: usize,
+    /// 规范化并按预算重压后，实际发出的内联图片最长边。
+    pub longest_image_edge: u32,
     /// 内联图片在处理前/后的 Base64 字节数，按出现次数统计。
     pub original_image_bytes: usize,
     pub image_bytes: usize,
@@ -179,6 +187,7 @@ struct Variant {
     /// 压缩结果的解码字节数；`budget`/`cap` 均为解码字节口径。
     decoded: usize,
     source: ImageSource,
+    edge: u32,
 }
 
 /// 每条指纹至多保留的变体数，超出时淘汰预算区间最低（质量最差）的。
@@ -205,7 +214,7 @@ impl CacheEntry {
 
 #[derive(Debug, Default)]
 struct CacheState {
-    entries: HashMap<([u8; 32], u64), CacheEntry>,
+    entries: HashMap<([u8; 32], u64, u32), CacheEntry>,
     bytes: usize,
     clock: u64,
 }
@@ -252,10 +261,21 @@ impl ImageCache {
     }
 
     fn normalize(&self, source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
+        self.normalize_for(source, budget, MAX_DIMENSION)
+            .map(|(image, _)| image)
+    }
+
+    fn normalize_for(
+        &self,
+        source: &ImageSource,
+        budget: usize,
+        edge: u32,
+    ) -> Result<(ImageSource, u32), LlmError> {
         let Some((_, data)) = inline(source)? else {
-            return Ok(source.clone());
+            return Ok((source.clone(), 0));
         };
-        let key = (fingerprint(data), checksum(data));
+        // 体积相同不代表尺寸相同。缩小长边后不得命中此前的高清变体。
+        let key = (fingerprint(data), checksum(data), edge);
         let now = std::time::Instant::now();
         {
             let mut cache = self.0.lock().expect("图片缓存");
@@ -270,11 +290,11 @@ impl ImageCache {
                     .filter(|variant| variant.decoded <= budget && budget <= variant.limit)
                     .max_by_key(|variant| variant.decoded)
                 {
-                    return Ok(variant.source.clone());
+                    return Ok((variant.source.clone(), variant.edge));
                 }
             }
         }
-        let value = normalize(source, budget)?;
+        let (value, actual_edge) = normalize(source, budget, edge)?;
         let decoded = decoded_len(&value);
         let mut cache = self.0.lock().expect("图片缓存");
         cache.clock += 1;
@@ -306,6 +326,7 @@ impl ImageCache {
                     limit: budget,
                     decoded,
                     source: value.clone(),
+                    edge: actual_edge,
                 });
                 inserted = true;
             }
@@ -333,7 +354,7 @@ impl ImageCache {
                 .map(|v| inline_len(&v.source))
                 .sum::<usize>();
         }
-        Ok(value)
+        Ok((value, actual_edge))
     }
 }
 
@@ -398,34 +419,39 @@ fn normalize_initial(
     req: &mut ChatRequest,
     image_messages: &[usize],
     latest_user: usize,
-) -> Result<(), LlmError> {
+) -> Result<u32, LlmError> {
+    let limits = req.options.image_limits;
+    let mut longest = 0;
+    let mut normalize = |source: &ImageSource| {
+        let (image, edge) = cache.normalize_for(source, limits.bytes, limits.edge)?;
+        longest = longest.max(edge);
+        Ok::<_, LlmError>(image)
+    };
     for &index in image_messages {
         let is_history = index < latest_user;
         let message = &mut req.messages[index];
         for (part_index, part) in message.content.iter_mut().enumerate() {
             match part {
-                ContentPart::Image { source, .. } => {
-                    match cache.normalize(source, MAX_IMAGE_BYTES) {
-                        Ok(normalized) => *source = normalized,
-                        Err(error) if is_history => {
-                            tracing::warn!(
-                                message_index = index,
-                                %error,
-                                "历史消息图片预处理失败，仅在本次请求副本中降级为占位文本"
-                            );
-                            *part = ContentPart::Text(HISTORY_IMAGE_PREPROCESS_OMITTED.into());
-                            clean_original.to_mut().messages[index].content[part_index] =
-                                ContentPart::Text(HISTORY_IMAGE_PREPROCESS_OMITTED.into());
-                        }
-                        Err(error) => return Err(error),
+                ContentPart::Image { source, .. } => match normalize(source) {
+                    Ok(normalized) => *source = normalized,
+                    Err(error) if is_history => {
+                        tracing::warn!(
+                            message_index = index,
+                            %error,
+                            "历史消息图片预处理失败，仅在本次请求副本中降级为占位文本"
+                        );
+                        *part = ContentPart::Text(HISTORY_IMAGE_PREPROCESS_OMITTED.into());
+                        clean_original.to_mut().messages[index].content[part_index] =
+                            ContentPart::Text(HISTORY_IMAGE_PREPROCESS_OMITTED.into());
                     }
-                }
+                    Err(error) => return Err(error),
+                },
                 ContentPart::ToolResult(result) if !result.images.is_empty() => {
                     let mut kept = Vec::with_capacity(result.images.len());
                     let mut kept_original = Vec::with_capacity(result.images.len());
                     let mut dropped = 0usize;
                     for source in &result.images {
-                        match cache.normalize(source, MAX_IMAGE_BYTES) {
+                        match normalize(source) {
                             Ok(normalized) => {
                                 kept.push(normalized);
                                 kept_original.push(source.clone());
@@ -459,7 +485,7 @@ fn normalize_initial(
             }
         }
     }
-    Ok(())
+    Ok(longest)
 }
 
 fn collect_inline_lengths(req: &ChatRequest, image_messages: &[usize]) -> Vec<usize> {
@@ -490,12 +516,18 @@ fn count_wire_diagnostics(
     diagnostics.history_images = 0;
     diagnostics.remote_images = 0;
     diagnostics.image_bytes = 0;
+    diagnostics.user_images = 0;
+    diagnostics.largest_image_bytes = 0;
     for &index in image_messages {
         let message = &req.messages[index];
         message.content.with_parts(|parts| {
             for source in parts.iter().flat_map(sources) {
                 diagnostics.images += 1;
                 diagnostics.history_images += usize::from(index < latest_user);
+                diagnostics.user_images +=
+                    usize::from(index == latest_user && message.role == Role::User);
+                diagnostics.largest_image_bytes =
+                    diagnostics.largest_image_bytes.max(decoded_len(source));
                 diagnostics.image_bytes += inline_len(source);
                 diagnostics.remote_images += usize::from(
                     matches!(source, ImageSource::Url(url) if !url.starts_with("data:")),
@@ -520,8 +552,9 @@ fn try_fit_budget(
     overhead: usize,
     max_bytes: usize,
     diagnostics: &RequestDiagnostics,
-) -> Result<(ChatRequest, EncodedRequest), LlmError> {
+) -> Result<(ChatRequest, EncodedRequest, u32), LlmError> {
     debug_assert!(stripped_history.windows(2).all(|w| w[0] < w[1]));
+    let limits = clean_original.options.image_limits;
     let caps = allocate(lengths, budget);
     let mut req = clean_original.clone();
     for &index in stripped_history {
@@ -546,6 +579,16 @@ fn try_fit_budget(
             .into_owned(),
         )
     };
+    let mut longest = 0;
+    let mut fit = |source: &ImageSource| {
+        let cap = quantize_cap(caps[img_index].min(limits.bytes));
+        img_index += 1;
+        let (image, edge) = cache
+            .normalize_for(source, cap, limits.edge)
+            .map_err(|error| map_budget_err(img_index, error))?;
+        longest = longest.max(edge);
+        Ok::<_, LlmError>(image)
+    };
     for &msg_index in image_messages {
         if stripped_history.binary_search(&msg_index).is_ok() {
             continue;
@@ -557,11 +600,7 @@ fn try_fit_budget(
                     if inline(source)?.is_none() {
                         continue;
                     }
-                    let cap = quantize_cap(caps[img_index].min(MAX_IMAGE_BYTES));
-                    img_index += 1;
-                    *source = cache
-                        .normalize(source, cap)
-                        .map_err(|error| map_budget_err(img_index, error))?;
+                    *source = fit(source)?;
                 }
                 ContentPart::ToolResult(result) if !result.images.is_empty() => {
                     let mut kept = Vec::with_capacity(result.images.len());
@@ -570,13 +609,7 @@ fn try_fit_budget(
                             kept.push(source.clone());
                             continue;
                         }
-                        let cap = quantize_cap(caps[img_index].min(MAX_IMAGE_BYTES));
-                        img_index += 1;
-                        kept.push(
-                            cache
-                                .normalize(source, cap)
-                                .map_err(|error| map_budget_err(img_index, error))?,
-                        );
+                        kept.push(fit(source)?);
                     }
                     result.images = kept;
                 }
@@ -586,7 +619,7 @@ fn try_fit_budget(
     }
     let encoded = encoder.encode(&req)?;
     let wire_image_bytes: usize = collect_inline_lengths(&req, image_messages).iter().sum();
-    if encoded.body.len() > max_bytes || wire_image_bytes > MAX_REQUEST_IMAGE_BYTES {
+    if encoded.body.len() > max_bytes || wire_image_bytes > limits.total {
         let mut diag = *diagnostics;
         count_wire_diagnostics(
             &req,
@@ -599,12 +632,12 @@ fn try_fit_budget(
             t!(
                 "llm.img.over_limit",
                 diagnostics = diag.to_string(),
-                budget = MAX_REQUEST_IMAGE_BYTES
+                budget = limits.total
             )
             .into_owned(),
         ));
     }
-    Ok((req, encoded))
+    Ok((req, encoded, longest))
 }
 
 fn quantize_cap(cap: usize) -> usize {
@@ -719,8 +752,17 @@ fn prepare_inner(
         });
     }
     let mut clean_original = Cow::Borrowed(original);
-    let mut req = original.clone();
-    normalize_initial(
+    let limits = original.options.image_limits;
+    if diagnostics.images > limits.count {
+        limits.limit_count(
+            &mut clean_original.to_mut().messages,
+            &image_messages,
+            latest_user,
+            diagnostics.images,
+        );
+    }
+    let mut req = clean_original.as_ref().clone();
+    diagnostics.longest_image_edge = normalize_initial(
         cache,
         &mut clean_original,
         &mut req,
@@ -736,7 +778,7 @@ fn prepare_inner(
         .len()
         .saturating_sub(image_bytes)
         .saturating_add(lengths.len() * 32);
-    let mut budget = MAX_REQUEST_IMAGE_BYTES.min(max_bytes.saturating_sub(overhead));
+    let mut budget = limits.total.min(max_bytes.saturating_sub(overhead));
     if image_bytes > budget || encoded.body.len() > max_bytes {
         let mut stripped_history: Vec<usize> = Vec::new();
         let history_candidates: Vec<usize> = image_messages
@@ -747,11 +789,11 @@ fn prepare_inner(
         let mut next_strip = 0usize;
         // 优先保留全部历史与当前图片并联合降配压缩；仅当预算确实装不下时，
         // 才按从最旧到最新顺序在请求副本中剥离历史旧图，绝不让历史积图锁死会话，也绝不静默丢弃当前轮图片。
-        let (fitted_req, fitted_encoded) = loop {
+        let (fitted_req, fitted_encoded, longest) = loop {
             if lengths.is_empty() {
                 let reencoded = encoder.encode(&req)?;
                 if reencoded.body.len() <= max_bytes {
-                    break (req, reencoded);
+                    break (req, reencoded, 0);
                 }
                 count_wire_diagnostics(
                     &req,
@@ -823,15 +865,31 @@ fn prepare_inner(
                         .len()
                         .saturating_sub(image_bytes)
                         .saturating_add(lengths.len() * 32);
-                    budget = MAX_REQUEST_IMAGE_BYTES.min(max_bytes.saturating_sub(overhead));
+                    budget = limits.total.min(max_bytes.saturating_sub(overhead));
                     if image_bytes <= budget && encoded.body.len() <= max_bytes {
-                        break (req, encoded);
+                        // 仅当剥离历史后无需再压缩时，需重新测量剩余图片，避免沿用已删除图片的长边。
+                        let longest = image_messages
+                            .iter()
+                            .filter_map(|&index| {
+                                req.messages[index].content.with_parts(|parts| {
+                                    parts
+                                        .iter()
+                                        .flat_map(sources)
+                                        .filter_map(image_dimensions)
+                                        .map(|(w, h)| w.max(h))
+                                        .max()
+                                })
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        break (req, encoded, longest);
                     }
                 }
             }
         };
         req = fitted_req;
         encoded = fitted_encoded;
+        diagnostics.longest_image_edge = longest;
     }
     count_wire_diagnostics(
         &req,
@@ -840,12 +898,12 @@ fn prepare_inner(
         &mut diagnostics,
         encoded.body.len(),
     );
-    if encoded.body.len() > max_bytes || diagnostics.image_bytes > MAX_REQUEST_IMAGE_BYTES {
+    if encoded.body.len() > max_bytes || diagnostics.image_bytes > limits.total {
         return Err(LlmError::RequestTooLarge(
             t!(
                 "llm.img.over_limit",
                 diagnostics = diagnostics.to_string(),
-                budget = MAX_REQUEST_IMAGE_BYTES
+                budget = limits.total
             )
             .into_owned(),
         ));
@@ -882,9 +940,13 @@ fn image_error(message: impl std::fmt::Display) -> LlmError {
 }
 
 fn dimensions(width: u32, height: u32) -> (u32, u32) {
+    dimensions_with_edge(width, height, MAX_DIMENSION)
+}
+
+fn dimensions_with_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let scale = (MAX_PIXELS as f64 / (width as f64 * height as f64))
         .sqrt()
-        .min(MAX_DIMENSION as f64 / width.max(height) as f64)
+        .min(edge as f64 / width.max(height) as f64)
         .min(1.0);
     (
         (width as f64 * scale).floor().max(1.0) as u32,
@@ -934,7 +996,7 @@ fn hint_meta(hint: Option<&str>) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// 仅读文件头探测格式与宽高（不做全像素解码），供生图工具落盘与展示元信息复用。
+/// 仅读文件头探测格式与宽高（不做全像素解码），供生图工具保存与展示元信息复用。
 pub fn inspect_image_bytes(bytes: &[u8], mime_hint: Option<&str>) -> ImageBytesInfo {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -1122,7 +1184,7 @@ fn decode_base64(data: &str) -> Result<(Cow<'_, str>, Vec<u8>), LlmError> {
     Ok((compact, bytes))
 }
 
-fn decode_image_bytes(
+pub(crate) fn decode_image_bytes(
     bytes: &[u8],
 ) -> Result<(ImageFormat, image::metadata::Orientation, DynamicImage), LlmError> {
     if bytes.len() > MAX_INPUT_BYTES {
@@ -1326,14 +1388,18 @@ fn encode_for_budget(
     encode_opaque_rgb(&flat, true, best, budget)
 }
 
-fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
+fn normalize(
+    source: &ImageSource,
+    budget: usize,
+    edge: u32,
+) -> Result<(ImageSource, u32), LlmError> {
     let Some((_, data)) = inline(source)? else {
-        return Ok(source.clone());
+        return Ok((source.clone(), 0));
     };
     let (compact, bytes) = decode_base64(data)?;
     let (format, orientation, mut image) = decode_image_bytes(&bytes)?;
     image.apply_orientation(orientation);
-    let (width, height) = dimensions(image.width(), image.height());
+    let (width, height) = dimensions_with_edge(image.width(), image.height(), edge);
     let resized = (width, height) != (image.width(), image.height());
     let original_ok = !resized
         && orientation == image::metadata::Orientation::NoTransforms
@@ -1342,10 +1408,13 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
             ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
         );
     if original_ok && bytes.len() <= budget.min(PASSTHROUGH_BYTES) {
-        return Ok(ImageSource::Base64 {
-            media_type: format.to_mime_type().into(),
-            data: compact.into_owned(),
-        });
+        return Ok((
+            ImageSource::Base64 {
+                media_type: format.to_mime_type().into(),
+                data: compact.into_owned(),
+            },
+            width.max(height),
+        ));
     }
     if resized {
         image = image.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
@@ -1404,10 +1473,13 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
             .into_owned(),
         ));
     }
-    Ok(ImageSource::Base64 {
-        media_type: media.into(),
-        data: STANDARD.encode(bytes),
-    })
+    Ok((
+        ImageSource::Base64 {
+            media_type: media.into(),
+            data: STANDARD.encode(bytes),
+        },
+        final_dimensions.0.max(final_dimensions.1),
+    ))
 }
 
 fn keep_smallest(best: &mut Option<(Vec<u8>, &'static str)>, bytes: Vec<u8>, media: &'static str) {

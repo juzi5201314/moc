@@ -69,7 +69,7 @@ import { selectModels, useConnection } from "@/store/connection";
 import { FieldList, FieldRow, fieldValues, isFieldOverridden } from "./field";
 import { ModelDefaultsView, ModelEditor } from "./model-editor";
 import { ProviderIcon } from "./provider-icon";
-import { ApiKeyInput, KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
+import { ApiKeyInput, RequestParamsEditor } from "./provider-widgets";
 import {
   AdvancedDisclosure,
   InlineEditableTitle,
@@ -87,10 +87,12 @@ const API_FALLBACK: ChoiceOption[] = [
   { value: "openai_responses", label: "OpenAI Responses" },
   { value: "anthropic_messages", label: "Anthropic Messages" },
   { value: "gemini_generate_content", label: "Gemini GenerateContent" },
+  { value: "decisions", label: "Decisions" },
 ];
 
 const PRIMARY_CONN: Record<string, true> = {
   api: true,
+  decision_dialect: true,
   base_url: true,
   api_key: true,
   endpoint: true,
@@ -411,8 +413,9 @@ function AddProvider({
   const idInvalid = trimmed && !/^[A-Za-z0-9_-]+$/.test(trimmed) ? t("sp.id_invalid") : null;
   const idDuplicate = existing.includes(trimmed) ? t("sp.id_dup") : null;
   const urlInvalid = trimmedUrl && !isValidBaseUrl(trimmedUrl) ? t("sp.url_scheme_err") : null;
+  const isAzurePreset = presetKey === "azure" && api !== "decisions";
   const azureInvalid =
-    presetKey === "azure" && (!azureVersion.trim() || /\s/.test(azureVersion.trim()))
+    isAzurePreset && (!azureVersion.trim() || /\s/.test(azureVersion.trim()))
       ? t("sp.azure_version_invalid")
       : null;
   const isVertexPreset = presetKey === "vertex_ai" && api === "gemini_generate_content";
@@ -440,7 +443,7 @@ function AddProvider({
       api_key: apiKey,
       models: {},
     };
-    if (presetKey === "azure" && azureVersion.trim()) {
+    if (isAzurePreset && azureVersion.trim()) {
       payload.endpoint = { Azure: { api_version: azureVersion.trim() } };
     } else if (isVertexPreset && vertexProject.trim() && vertexLocation.trim()) {
       payload.endpoint = {
@@ -563,7 +566,7 @@ function AddProvider({
             spellCheck={false}
           />
         </Labeled>
-        <FoldPanel open={presetKey === "azure"}>
+        <FoldPanel open={isAzurePreset}>
           <Labeled
             label="api_version"
             hint={azureInvalid ?? t("sp.azure_version_hint")}
@@ -768,7 +771,6 @@ function ProviderDetail({
     (field) =>
       field.path.length === 3 && (field.path[2] === "extra_body" || field.path[2] === "headers"),
   );
-  const headersField = rawParamFields.find((field) => field.path[2] === "headers");
   const secondaryConn = connection.filter(
     (field) =>
       !PRIMARY_CONN[field.path[2]] &&
@@ -1036,6 +1038,11 @@ function ProviderDetail({
   const explicitSelectedCount = [...selectedModels].filter(
     (m) => getPath(doc.document, ["providers", id, "models", m]) !== undefined,
   ).length;
+  const canBatchReasoning =
+    providerApi !== "decisions" &&
+    [...selectedModels].every(
+      (model) => getPath(providerObj, ["models", model, "decision"]) !== true,
+    );
 
   const detailTabs: TabItem<DetailTab>[] = [
     { id: "models", label: t("sp.tab_models"), count: models.length },
@@ -1200,20 +1207,26 @@ function ProviderDetail({
                   {t("sp.batch_selected", { n: selectedModels.size })}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => void batchPatch({ reasoning: undefined }, t("sp.batch_updated"))}
-                  >
-                    + Reasoning
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => void batchPatch({ reasoning: false }, t("sp.batch_updated"))}
-                  >
-                    − Reasoning
-                  </Button>
+                  {canBatchReasoning && (
+                    <>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() =>
+                          void batchPatch({ reasoning: undefined }, t("sp.batch_updated"))
+                        }
+                      >
+                        + Reasoning
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => void batchPatch({ reasoning: false }, t("sp.batch_updated"))}
+                      >
+                        − Reasoning
+                      </Button>
+                    </>
+                  )}
                   <Button
                     size="xs"
                     variant="secondary"
@@ -1363,26 +1376,14 @@ function ProviderDetail({
         )}
 
         {tab === "params" && (
-          <div className="space-y-6">
-            {headersField && (
-              <section className="space-y-1.5">
-                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">Headers</h4>
-                <div className="rounded-xl bg-card p-4 ring-1 ring-inset ring-border-subtle">
-                  <KeyValueEditor
-                    path={headersField.path}
-                    explicit={getPath(doc.document, headersField.path)}
-                    fallback={getPath(doc.inherited, headersField.path)}
-                  />
-                </div>
-              </section>
+          <RequestParamsEditor
+            fields={paramFields}
+            rawFields={rawParamFields}
+            doc={doc}
+            renderField={(field, paramDefault) => (
+              <FieldRow field={field} doc={doc} paramDefault={paramDefault} />
             )}
-            <RequestParamsEditor
-              fields={paramFields}
-              rawFields={rawParamFields}
-              doc={doc}
-              renderField={(field) => <FieldRow field={field} doc={doc} />}
-            />
-          </div>
+          />
         )}
       </div>
     </div>
@@ -1429,17 +1430,20 @@ function ModelRow({
   const explicit = explicitObj !== undefined;
   const inherited = scope === "project" && !explicit;
   const enabled = info.enabled !== false;
-  const imageGen = info.image_gen === true;
-  const context =
-    !imageGen && typeof info.context_window === "number" ? info.context_window : undefined;
+  const decision =
+    info.decision === true ||
+    getPath(doc.effective, ["providers", providerId, "api"]) === "decisions";
+  const imageGen = !decision && info.image_gen === true;
+  const chat = !imageGen && !decision;
+  const context = chat && typeof info.context_window === "number" ? info.context_window : undefined;
   const maxOut =
-    !imageGen && typeof info.max_output_tokens === "number" ? info.max_output_tokens : undefined;
+    chat && typeof info.max_output_tokens === "number" ? info.max_output_tokens : undefined;
   // 现代模型默认开启思考；遵循 DESIGN.md 只标示少数有区分度的状态（关闭思考时弱提示）。
-  const noThinking = !imageGen && info.reasoning === false;
+  const noThinking = chat && info.reasoning === false;
   const image = !imageGen && Array.isArray(info.input) && info.input.includes("image");
-  const fast = !imageGen && info.fast_mode === true;
+  const fast = chat && info.fast_mode === true;
   const matchedModel = catalogModels.find((item) => item.id === `${providerId}/${modelId}`);
-  const priceText = !imageGen ? formatPriceBadge(info.pricing, autoPricingOf(matchedModel)) : null;
+  const priceText = chat ? formatPriceBadge(info.pricing, autoPricingOf(matchedModel)) : null;
 
   const remove = async () => {
     const previous = explicitObj;
@@ -1527,6 +1531,7 @@ function ModelRow({
         {!enabled && <Badge variant="secondary">{t("sp.disabled")}</Badge>}
         <span className="ml-auto flex shrink-0 items-center gap-2 text-text-tertiary">
           {imageGen && <Badge variant="brand">Image</Badge>}
+          {decision && <Badge variant="brand">Decision</Badge>}
           {noThinking && <Badge variant="secondary">{t("sp.no_thinking")}</Badge>}
           {image && <ImageIcon className="size-3.5" aria-label={t("mp.images")} />}
           {fast && <ZapIcon className="size-3.5" aria-label="Fast Mode" />}
@@ -1670,7 +1675,8 @@ function DiscoveryPanel({
     const needle = query.trim().toLowerCase();
     return candidates.filter((model) => {
       if (filter === "new" && existing.has(model.id)) return false;
-      if (filter === "reasoning" && model.reasoning === false) return false;
+      if (filter === "reasoning" && (model.decision_dialect || model.reasoning === false))
+        return false;
       if (filter === "vision" && !model.input?.includes("image")) return false;
       if (!needle) return true;
       return `${model.id} ${model.name}`.toLowerCase().includes(needle);
@@ -1808,6 +1814,7 @@ function DiscoveryPanel({
                   )}
                   <span className="ml-auto flex shrink-0 items-center gap-2 text-2xs text-text-tertiary">
                     {model.image_gen && <Badge variant="brand">Image</Badge>}
+                    {model.decision_dialect && <Badge variant="brand">Decision</Badge>}
                     {model.reasoning === false && (
                       <Badge variant="secondary">{t("sp.no_thinking")}</Badge>
                     )}

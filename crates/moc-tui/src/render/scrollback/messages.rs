@@ -683,9 +683,8 @@ pub(super) fn note_block(
         NoteTone::Info => ("» ", theme.gray_bright),
     };
     let wrapped = wrap_text(text, prose_width(width));
-    let fold_error = tone == NoteTone::Error
-        && level != DetailLevel::Full
-        && wrapped.len() > BRIEF_ERROR_ROWS;
+    let fold_error =
+        tone == NoteTone::Error && level != DetailLevel::Full && wrapped.len() > BRIEF_ERROR_ROWS;
     let visible = if fold_error {
         &wrapped[..BRIEF_ERROR_ROWS]
     } else {

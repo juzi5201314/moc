@@ -151,8 +151,7 @@ pub(super) fn enqueue_interaction(
                     })
                     .await;
             });
-        }
-        // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
+        } // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
     }
 }
 
@@ -185,6 +184,31 @@ pub(super) fn apply_update_and_refresh(
         .session
         .as_ref()
         .is_some_and(|session| session.id == session_id);
+    match &update {
+        SessionUpdate::MainSlotChanged { operation_id } => {
+            // Core 接手排队的 Bash 后不会再有本地 PromptReturned，主槽释放即为收尾。
+            if is_current
+                && operation_id.is_none()
+                && app.prompt_running
+                && !app.inflight_prompts.contains(&session_id)
+            {
+                app.finish_prompt();
+            }
+            app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
+            return;
+        }
+        SessionUpdate::QueueChanged { queue } => {
+            crate::queue::changed(app, connection, &session_id, queue.clone());
+            return;
+        }
+        SessionUpdate::OperationStarted { operation_id, .. } => {
+            app.queue_views
+                .entry(session_id.clone())
+                .or_default()
+                .operation = Some(operation_id.clone());
+        }
+        _ => {}
+    }
     if let SessionUpdate::SwarmChanged { summary } = &update {
         if is_current {
             super::swarm::changed(app, connection, summary.clone());
@@ -242,8 +266,6 @@ pub(super) fn apply_update_and_refresh(
         );
         if is_current {
             refresh_context(app, connection);
-            // pending 清空后才能安全启动下一条提示，保证用户块先于新提示落地。
-            crate::queue::dispatch(app, connection);
         }
         return;
     }
@@ -276,7 +298,6 @@ pub(super) fn apply_update_and_refresh(
             }
             if matches!(&update, SessionUpdate::PromptFinished { .. }) {
                 app.inflight_prompts.remove(&session_id);
-                app.interrupt_pending.remove(&session_id);
             }
             return;
         }
@@ -284,7 +305,6 @@ pub(super) fn apply_update_and_refresh(
         // 只按在飞记账收尾。
         if matches!(&update, SessionUpdate::PromptFinished { .. }) {
             app.inflight_prompts.remove(&session_id);
-            app.interrupt_pending.remove(&session_id);
         }
         return;
     }
@@ -371,14 +391,40 @@ pub(super) fn apply_update_and_refresh(
         }
         _ => None,
     };
+    // 工具和用量只刷新当前摘要；阶段或轮次变化才需要重新拉取整份历史。
+    let review_update = match (&update, app.modal.as_ref()) {
+        (SessionUpdate::PlanReviewUpdated { review }, Some(Modal::Plan { state })) => {
+            state.audits.last().is_none_or(|r| {
+                r.summary.review_id != review.review_id
+                    || r.summary.phase != review.phase
+                    || r.summary.round != review.round
+            })
+        }
+        (SessionUpdate::PlanUpdated { plan }, Some(Modal::Plan { state })) => {
+            state.plan_id == plan.plan_id
+        }
+        _ => false,
+    };
     let prompt_finished = matches!(&update, SessionUpdate::PromptFinished { .. });
     // core 在用户主动切换模型时更新最近使用列表；重读配置让选择器的 Recent 分组跟上。
     let model_changed = matches!(&update, SessionUpdate::ModelChanged { .. });
     apply_update(app, update);
+    if prompt_finished
+        && matches!(&app.modal,Some(Modal::Plan{state}) if state.contract.is_none()&&state.status.can_approve())
+    {
+        super::plan::request_audits(app, connection, None);
+    }
+    if review_update {
+        super::plan::request_audits(app, connection, None);
+        if let Some(Modal::Plan { state }) = &app.modal
+            && !state.review_busy
+            && state.previous_plan_id.is_some()
+        {
+            request_plan_diff(app, connection, state.plan_id.clone());
+        }
+    }
     if prompt_finished {
         app.inflight_prompts.remove(&session_id);
-        app.interrupt_pending.remove(&session_id);
-        crate::queue::dispatch(app, connection);
     }
     if model_changed {
         crate::interaction::reload_configuration(app, connection);
@@ -386,8 +432,11 @@ pub(super) fn apply_update_and_refresh(
     if let Some(plan_id) = revised_plan {
         request_plan_diff(app, connection, plan_id);
     }
-    if prompt_started && app.cancel_requested {
-        cancel_prompt(&connection.client, app);
+    if prompt_started {
+        app.startup_tip = None;
+        if app.cancel_requested {
+            cancel_prompt(&connection.client, app);
+        }
     }
     if refresh {
         refresh_context(app, connection);
@@ -431,11 +480,71 @@ pub(super) fn compaction_done_note(
 }
 
 /// 把协议更新折叠进块序列：流式增量续写活动块，工具调用按 ID 归组。
+pub(super) fn restore_review(app: &mut App, review: moc_protocol::PlanReviewSummary) {
+    if let Some(conclusion) = review.impossible {
+        apply_update(
+            app,
+            SessionUpdate::PlanImpossible {
+                conclusion: Box::new(conclusion),
+            },
+        );
+    } else if review.plan_id.is_none()
+        || review.phase.running()
+        || matches!(
+            review.phase,
+            moc_protocol::PlanReviewPhase::NeedsInput
+                | moc_protocol::PlanReviewPhase::Failed
+                | moc_protocol::PlanReviewPhase::Suspended
+        )
+    {
+        apply_update(
+            app,
+            SessionUpdate::PlanReviewUpdated {
+                review: Box::new(review),
+            },
+        );
+    }
+}
+
 pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
+        SessionUpdate::BoostChanged { boost } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::boost::update(app, &session, boost);
+                super::boost::hint(app);
+            }
+        }
+        SessionUpdate::TurboChanged { turbo } => {
+            if let Some(session) = app.session.as_ref().map(|s| s.id.clone()) {
+                super::turbo::update(app, &session, Some(turbo));
+            }
+        }
         SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
+        SessionUpdate::WorktreePrepareProgress {
+            phase,
+            detail,
+            done: _,
+            error,
+        } => {
+            let msg = error.or(detail).unwrap_or_default();
+            app.set_notice(
+                t!(
+                    "tui.worktree.status_preparing_fmt",
+                    stage = phase,
+                    msg = msg
+                )
+                .into_owned(),
+            );
+        }
+        SessionUpdate::WorktreeChanged { worktree, cwd } => {
+            if let Some(session) = app.session.as_mut() {
+                session.worktree = worktree;
+                session.cwd = cwd.clone();
+            }
+            super::bootstrap::refresh_git_branch(app, &cwd);
+        }
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
         SessionUpdate::AgentMessage { meta, body } => {
@@ -539,6 +648,12 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.clear_transient_notice();
             app.finish_retry_wait();
             app.start_generation();
+        }
+        SessionUpdate::GenerationDiscarded { .. } => {
+            app.provider_wait = None;
+            app.clear_transient_notice();
+            app.finish_retry_wait();
+            app.discard_generation();
         }
         SessionUpdate::GenerationRetry {
             message,
@@ -669,6 +784,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::ToolFinished {
+            approval: _,
             tool_call_id,
             name,
             parent_tool_call_id,
@@ -700,6 +816,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::PromptStarted { .. } => {
+            app.entering_plan = None;
+            app.plan_submitted = false;
             app.persistent_deadline = None;
             app.prompt_running = true;
             app.ctrl_c_pending = None;
@@ -716,6 +834,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         } => {
             app.finish_prompt();
             notify_abnormal_finish(app, &finish_reason, &message);
+            super::boost::hint(app);
         }
         SessionUpdate::TitleChanged { title } => {
             if let Some(session) = app.session.as_mut() {
@@ -741,6 +860,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::PlanModeChanged { active } => {
+            app.plan_submitted = false;
+            // 预选非关闭档时还有紧随其后的 GrillChanged，避免中途闪回 off。
+            if !active || app.entering_plan == Some(moc_protocol::GrillIntensity::Off) {
+                app.entering_plan = None;
+            }
             if let Some(session) = app.session.as_mut() {
                 session.plan_active = active;
                 if !active {
@@ -753,6 +877,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::GrillChanged { intensity } => {
+            app.entering_plan = None;
             if let Some(session) = app.session.as_mut() {
                 session.grill = intensity;
             }
@@ -787,17 +912,85 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::TodoReminder { .. } => app.push_todo_reminder(),
         // unattended 时不弹审阅；自动批准由 apply_update_and_refresh 发起。
         SessionUpdate::PlanSubmitted { plan } => {
+            app.plan_submitted = true;
             if !app.session.as_ref().is_some_and(|session| {
                 session.autonomy == moc_protocol::SessionAutonomy::Unattended
             }) {
                 open_plan_review(app, plan);
             }
         }
+        SessionUpdate::PlanReviewUpdated { review } => {
+            if let Some(Modal::Plan { state }) = app.modal.as_mut()
+                && review.plan_id.as_ref() == Some(&state.plan_id)
+            {
+                state.invalidate_review_actions();
+                if !state.review_busy && review.phase.running()
+                    || matches!(
+                        review.phase,
+                        moc_protocol::PlanReviewPhase::NeedsInput
+                            | moc_protocol::PlanReviewPhase::Failed
+                    )
+                {
+                    state.review_model = None;
+                    state.tab = crate::modal::PlanTab::Review;
+                }
+                state.review_busy = review.phase.running();
+                if let Some(last) = state
+                    .audits
+                    .last_mut()
+                    .filter(|r| r.summary.review_id == review.review_id)
+                {
+                    last.summary = *review;
+                } else {
+                    state.audits.push(moc_protocol::PlanReview {
+                        summary: *review,
+                        focus: None,
+                        rounds: Vec::new(),
+                        action: None,
+                        recovery: None,
+                        can_resume: false,
+                    });
+                }
+            } else if review.impossible.is_none() && !review.phase.running() {
+                app.push_note(
+                    format!(
+                        "{} · {} {}",
+                        t!("tui.plan.tab_review"),
+                        crate::modal::review_label(review.phase),
+                        if review.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                            t!("tui.plan.review_next").into_owned()
+                        } else {
+                            review.detail
+                        }
+                    ),
+                    NoteTone::Info,
+                );
+            }
+        }
+        SessionUpdate::PlanImpossible { conclusion } => {
+            app.plan_submitted = true;
+            if matches!(&app.modal, Some(Modal::Plan { .. })) {
+                app.set_modal(None);
+            }
+            app.push_note(
+                format!(
+                    "{} · {}\n{}\n{}\n{}\n{}",
+                    t!("tui.plan.impossible"),
+                    conclusion.planner.goal,
+                    conclusion.planner.proof,
+                    conclusion.reviewer.proof,
+                    conclusion.planner.alternatives,
+                    conclusion.reviewer.alternatives
+                ),
+                NoteTone::Warn,
+            );
+        }
         SessionUpdate::PlanUpdated { plan } => {
             // 同一次审阅里计划被改写（收到批注、被取代、批准）：只更新投影，保留草稿。
             if let Some(Modal::Plan { state }) = app.modal.as_mut()
                 && state.plan_id == plan.plan_id
             {
+                state.invalidate_review_actions();
                 state.status = plan.status;
                 state.version = plan.version;
                 state.previous_plan_id = plan.previous_plan_id;
@@ -902,6 +1095,24 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 .join(" | ");
             app.set_warning(detail);
         }
+        SessionUpdate::DegradationNotice { notice, .. } => {
+            if notice.dismissed {
+                app.dismiss_degradation_note(&notice.wave_id);
+            } else {
+                let text = crate::transcript_restore::format_degradation_note(&notice);
+                app.upsert_degradation_note(&notice.wave_id, text);
+                app.set_warning(
+                    t!(
+                        "tui.event.degradation_warn",
+                        summary = notice.summary.as_str()
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        SessionUpdate::DegradationDismissed { wave_id } => {
+            app.dismiss_degradation_note(&wave_id);
+        }
         SessionUpdate::Error {
             message, retryable, ..
         } => {
@@ -959,7 +1170,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::OperationFinished { outcome } => {
             apply_failed_outcome_note(app, &outcome);
         }
-        SessionUpdate::HistoryReset { .. }
+        SessionUpdate::MainSlotChanged { .. }
+        | SessionUpdate::QueueChanged { .. }
+        | SessionUpdate::HistoryReset { .. }
         | SessionUpdate::InteractionRequested { .. }
         | SessionUpdate::InteractionResolved { .. }
         | SessionUpdate::BtwEvent { .. }
@@ -969,21 +1182,37 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 return;
             }
             let session_id = app.session.as_ref().map(|s| s.id.as_str()).unwrap_or("");
-            let text = entry.message.text();
-            // 若该消息属于当前待确认的 steering，交给紧随其后的 `SteeringApplied` 处理，不提前落块。
-            if app.steers.get(session_id).is_some_and(|queue| {
-                queue.iter().any(|p| {
-                    p.display_text == text || (text.is_empty() && p.display_text.is_empty())
-                })
-            }) {
-                return;
-            }
-            let already_optimistic = app
-                .blocks
-                .iter()
+            let text = crate::transcript_restore::content_text(&entry.message.content);
+            if let Some(last) = entry
+                .message
+                .content
+                .windows(2)
                 .rev()
-                .take_while(|e| !matches!(e.block, Block::Assistant { .. } | Block::Tool(_)))
-                .any(|e| matches!(&e.block, Block::User { text: existing } if existing == &text));
+                .find_map(|parts| match parts {
+                    [
+                        moc_protocol::ContentPart::Text(text),
+                        moc_protocol::ContentPart::Image { .. },
+                    ] => moc_shared::attach::image_number(text),
+                    _ => None,
+                })
+            {
+                app.prompt.set_image_base(app.prompt.image_base.max(last));
+            }
+            let queued = app
+                .queue_views
+                .get(session_id)
+                .and_then(|v| v.snapshot.submitting_entry_id.as_deref())
+                == Some(entry.id.as_str());
+            // 已提交补充同样按历史条目 ID 去重，不能用同文匹配在飞请求。
+            let already_optimistic = !queued
+                && app
+                    .blocks
+                    .iter()
+                    .rev()
+                    .take_while(|e| !matches!(e.block, Block::Assistant { .. } | Block::Tool(_)))
+                    .any(
+                        |e| matches!(&e.block, Block::User { text: existing } if existing == &text),
+                    );
             app.seen_user_entries.insert(entry.id.clone());
             if !already_optimistic {
                 for block in crate::transcript_restore::blocks_from_entries(&[*entry]) {
@@ -1073,7 +1302,12 @@ pub(super) fn apply_failed_outcome_note(
     {
         return;
     }
-    let Some(message) = outcome.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(message) = outcome
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return;
     };
     let already_notified = app

@@ -1,11 +1,11 @@
-//! HTTP 客户端与重试。
+//! 模型客户端与重试。
 //!
 //! 同一超时策略复用一个 reqwest 连接池；连接时限只约束 DNS/TCP/TLS，
 //! 不把模型生成期间等待响应头的时间误算成连接建立时间。
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -15,8 +15,8 @@ use moc_i18n::t;
 
 use crate::codec::{self, EncodedRequest};
 use crate::config::LlmConfig;
-use crate::error::{ApiError, ApiErrorKind, LlmError, RequestContext, RequestStage};
-use crate::retry::RetryBudget;
+use crate::error::{LlmError, RequestContext, RequestStage};
+use crate::retry::{RetryBudget, RetryNotice};
 use crate::stream::ChatStream;
 use crate::traffic::{record_rx, record_tx};
 use crate::types::{ChatRequest, ChatResponse};
@@ -24,11 +24,10 @@ use crate::types::{ChatRequest, ChatResponse};
 const MAX_CACHED_TRANSPORTS: usize = 8;
 const TURN_STATE: &str = "x-codex-turn-state";
 
-/// 一个用户提示内的 Responses 路由状态。不能跨提示或上游复用，也不进入请求快照。
-#[derive(Default)]
-pub struct ResponsesTurn(OnceLock<reqwest::header::HeaderValue>);
+pub(crate) mod websocket;
+pub use websocket::{ResponsesSession, ResponsesTurn};
 
-/// HTTP 客户端。
+/// 模型客户端。
 #[derive(Debug, Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -39,15 +38,29 @@ pub struct PreparedStream {
     prepared: crate::images::PreparedRequest,
 }
 
+impl PreparedStream {
+    /// 仅持有计数，流式预览释放请求体后仍可据此恢复。
+    pub fn diagnostics(&self) -> crate::RequestDiagnostics {
+        self.prepared.diagnostics
+    }
+}
+
 #[derive(Debug)]
 struct ClientInner {
-    http: OnceLock<Result<reqwest::Client, LlmError>>,
     options: ClientBuilder,
-    /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
-    transports: Mutex<HashMap<Duration, reqwest::Client>>,
+    transport: RwLock<Arc<Transport>>,
     images: crate::images::ImageCache,
     media: crate::media::UploadCache,
     image_workers: Arc<tokio::sync::Semaphore>,
+}
+
+/// 切换出口时整体更换连接池，已发出的请求仍持有原客户端。
+#[derive(Debug, Default)]
+struct Transport {
+    route: moc_network::Route,
+    http: OnceLock<Result<reqwest::Client, LlmError>>,
+    /// 按连接时限与重定向策略分组，最多缓存 8 个连接池。
+    transports: Mutex<HashMap<(Option<Duration>, bool), reqwest::Client>>,
 }
 
 impl Client {
@@ -55,9 +68,8 @@ impl Client {
     pub fn new() -> Client {
         Self {
             inner: Arc::new(ClientInner {
-                http: OnceLock::new(),
+                transport: RwLock::default(),
                 options: ClientBuilder::new(),
-                transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
                 media: Default::default(),
@@ -65,12 +77,27 @@ impl Client {
         }
     }
 
-    fn default_http(&self) -> Result<&reqwest::Client, LlmError> {
+    fn transport(&self) -> Arc<Transport> {
+        Arc::clone(&self.inner.transport.read().expect("模型连接池"))
+    }
+
+    pub fn set_proxy(&self, route: moc_network::Route) {
+        let mut current = self.inner.transport.write().expect("模型连接池");
+        if current.route != route {
+            *current = Arc::new(Transport {
+                route,
+                ..Default::default()
+            });
+        }
+    }
+
+    pub(crate) fn proxy(&self) -> moc_network::Route {
         self.inner
-            .http
-            .get_or_init(|| self.inner.options.build_http())
-            .as_ref()
-            .map_err(Clone::clone)
+            .transport
+            .read()
+            .expect("模型连接池")
+            .route
+            .clone()
     }
 
     /// 自定义构造器（`user_agent` / 连接池 / 超时）。
@@ -89,6 +116,8 @@ impl Client {
     ) -> Result<ChatResponse, LlmError> {
         let prepared = self.prepare(cfg, req, false).await?;
         let encoded = &prepared.encoded;
+        let diagnostics = prepared.diagnostics;
+        let stage = RequestStage::Inference;
         let started = Instant::now();
         let guard = req.options.stream_guard;
         let deadline_secs = req.options.connect_deadline_secs;
@@ -98,11 +127,9 @@ impl Client {
                 cfg,
                 &mut RetryBudget::default(),
                 || async {
-                    let response = self
-                        .execute(cfg, encoded, None, prepared.diagnostics)
-                        .await?;
+                    let response = self.execute(cfg, encoded, None, stage, diagnostics).await?;
                     let headers = response.headers().clone();
-                    let context = RequestStage::Inference.context(cfg, response.url());
+                    let context = stage.context(cfg, response.url());
                     let body = read_body(response)
                         .await
                         .map_err(|e| e.with_context(context.clone()))?;
@@ -116,12 +143,21 @@ impl Client {
         )
         .await
         .map_err(|_| {
-            deadline_error("nonstream", deadline_secs).with_inference_url(cfg, &encoded.url)
+            deadline_error("nonstream", deadline_secs).with_request_url(stage, cfg, &encoded.url)
         })
         .and_then(|result| result)
-        .map_err(|error| diagnose(error, prepared.diagnostics, started))
+        .map_err(|error| diagnose(error, diagnostics, started))
     }
 
+    /// 只向当前供应商请求已附视频的一个片段，不发起模型推理。
+    pub async fn video_view(
+        &self,
+        cfg: &LlmConfig,
+        media: &crate::media::Media,
+        view: &crate::media::video::VideoView,
+    ) -> Result<crate::media::video::VideoPage, LlmError> {
+        self.inner.media.view(self, cfg, media, view).await
+    }
     /// 流式请求。
     ///
     /// 首个有效内容前的错误自动重试；交付内容后由调用方撤销失败预览再恢复。
@@ -147,8 +183,9 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<PreparedStream, LlmError> {
-        let prepared = self.prepare(cfg, req, true).await?;
-        Ok(PreparedStream { prepared })
+        Ok(PreparedStream {
+            prepared: self.prepare(cfg, req, true).await?,
+        })
     }
 
     /// 发起单次流式尝试（不做自动退避重试），以便调用方在释放并发许可后再按全局策略等待。
@@ -193,8 +230,25 @@ impl Client {
         prepared: &crate::images::PreparedRequest,
         turn: &ResponsesTurn,
     ) -> Result<ChatStream, LlmError> {
+        if cfg.uses_websocket() {
+            if let Some(mut stream) = self
+                .websocket_stream(cfg, req, prepared, turn, false)
+                .await?
+            {
+                stream.prime().await?;
+                return Ok(stream);
+            }
+        } else {
+            turn.disable_websocket();
+        }
         let response = self
-            .execute(cfg, &prepared.encoded, Some(turn), prepared.diagnostics)
+            .execute(
+                cfg,
+                &prepared.encoded,
+                Some(turn),
+                RequestStage::Inference,
+                prepared.diagnostics,
+            )
             .await?;
         let headers = response.headers().clone();
         let context = RequestStage::Inference.context(cfg, response.url());
@@ -216,8 +270,18 @@ impl Client {
             Box::pin(CountingStream::new(response.bytes_stream()));
         let mut stream = ChatStream::new(body, cfg, req);
         stream.set_response_headers(&headers, context);
+        if cfg.uses_websocket() {
+            stream.set_idle_timeout(self.responses_idle_timeout(cfg));
+        }
         stream.prime().await?;
         Ok(stream)
+    }
+
+    fn responses_idle_timeout(&self, cfg: &LlmConfig) -> Duration {
+        cfg.stream_idle_timeout_ms
+            .map(Duration::from_millis)
+            .or(self.inner.options.read_timeout)
+            .unwrap_or(Duration::from_secs(300))
     }
 
     /// 每次首个有效内容前退避时通知调用方；参数为下次尝试序号、等待时长与失败原因。
@@ -233,7 +297,8 @@ impl Client {
         Fut: Future<Output = ()>,
     {
         let prepared = self.prepare(cfg, req, true).await?;
-        let turn = ResponsesTurn::default();
+        let turn = budget.turn();
+        budget.configure_stream(cfg, &turn);
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
@@ -343,50 +408,66 @@ impl Client {
             match send().await {
                 Ok(value) => return Ok(value),
                 Err(error) => {
-                    let delay = budget.next_delay(&cfg.retry, error.clone())?;
-                    tracing::warn!(
-                        attempt = budget.attempts(),
-                        delay_ms = delay.as_millis() as u64,
-                        error = %error,
-                        "请求失败，按退避策略重试"
-                    );
-                    on_retry(budget.attempts() + 1, delay, error).await;
-                    tokio::time::sleep(delay).await;
+                    let wait = budget.next_retry(&cfg.retry, error.clone())?;
+                    let sleep = tokio::time::sleep(wait.delay);
+                    if matches!(wait.notice, RetryNotice::Countdown { .. }) {
+                        tracing::warn!(
+                            attempt = budget.attempts(),
+                            delay_ms = wait.delay.as_millis() as u64,
+                            error = %error,
+                            "请求失败，按退避策略重试"
+                        );
+                    }
+                    if wait.notice != RetryNotice::Silent {
+                        on_retry(budget.attempts() + 1, wait.delay, error).await;
+                    }
+                    sleep.await;
                 }
             }
         }
     }
 
     pub(crate) fn http_for(&self, cfg: &LlmConfig) -> Result<reqwest::Client, LlmError> {
-        let Some(seconds) = cfg.connect_timeout_secs else {
-            return Ok(self.default_http()?.clone());
-        };
-        let timeout = Duration::try_from_secs_f64(seconds).map_err(|error| {
-            LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
-        })?;
-        if self.inner.options.connect_timeout == Some(timeout) {
-            return Ok(self.default_http()?.clone());
+        self.http_with_timeout(cfg.connect_timeout_secs, true)
+    }
+
+    pub(crate) fn http_with_timeout(
+        &self,
+        seconds: Option<f64>,
+        follow_redirects: bool,
+    ) -> Result<reqwest::Client, LlmError> {
+        let transport = self.transport();
+        let timeout = seconds
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|error| {
+                LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
+            })?;
+        if follow_redirects && (timeout.is_none() || timeout == self.inner.options.connect_timeout)
+        {
+            return transport
+                .http
+                .get_or_init(|| self.inner.options.build_http(&transport.route))
+                .clone();
         }
-        let mut transports = self.inner.transports.lock().expect("HTTP 连接池表");
-        if let Some(http) = transports.get(&timeout) {
+        let key = (timeout, follow_redirects);
+        let mut transports = transport.transports.lock().expect("HTTP 连接池表");
+        if let Some(http) = transports.get(&key) {
             return Ok(http.clone());
+        }
+        let mut builder = self.inner.options.http_builder(&transport.route);
+        if let Some(timeout) = timeout {
+            builder = builder.connect_timeout(timeout);
+        }
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         if transports.len() >= MAX_CACHED_TRANSPORTS {
             drop(transports);
-            return self
-                .inner
-                .options
-                .clone()
-                .connect_timeout(timeout)
-                .build_http();
+            return Ok(builder.build()?);
         }
-        let http = self
-            .inner
-            .options
-            .clone()
-            .connect_timeout(timeout)
-            .build_http()?;
-        transports.insert(timeout, http.clone());
+        let http = builder.build()?;
+        transports.insert(key, http.clone());
         Ok(http)
     }
 
@@ -400,6 +481,7 @@ impl Client {
         cfg: &LlmConfig,
         encoded: &EncodedRequest,
         turn: Option<&ResponsesTurn>,
+        stage: RequestStage,
         mut diagnostics: crate::RequestDiagnostics,
     ) -> Result<reqwest::Response, LlmError> {
         let stream = turn.is_some();
@@ -417,7 +499,7 @@ impl Client {
         for (name, value) in &encoded.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        if let Some(state) = turn.and_then(|turn| turn.0.get()) {
+        if let Some(state) = turn.and_then(|turn| turn.route()) {
             builder = builder.header(TURN_STATE, state.clone());
         }
         if !stream && let Some(timeout) = cfg.timeout_secs {
@@ -426,7 +508,7 @@ impl Client {
         }
 
         tracing::debug!(
-            url = ?reqwest::Url::parse(&encoded.url).ok().map(|url|RequestStage::Inference.endpoint(&url)),
+            url = ?reqwest::Url::parse(&encoded.url).ok().map(|url| stage.endpoint(&url)),
             protocol = ?cfg.protocol,
             model = %cfg.model,
             stream,
@@ -442,21 +524,20 @@ impl Client {
                 tokio::time::timeout(Duration::from_secs_f64(secs), builder.send())
                     .await
                     .map_err(|_| {
-                        LlmError::Api(Box::new(ApiError::new(
-                            None,
-                            ApiErrorKind::Timeout,
-                            t!("llm.err.no_headers", secs = secs).into_owned(),
-                            "",
-                        )))
-                        .with_inference_url(cfg, &encoded.url)
+                        LlmError::timeout(t!("llm.err.no_headers", secs = secs).into_owned())
+                            .with_inference_url(cfg, &encoded.url)
                     })?
             }
             None => builder.send().await,
         }
-        .map_err(|e| LlmError::Transport(RequestStage::Inference.transport(cfg, e)))?;
+        .map_err(|e| LlmError::Transport(stage.transport(cfg, e)))?;
         let status = response.status();
         if !status.is_success() {
-            let mut error = RequestStage::Inference.http_error(cfg, response).await;
+            let mut error = if stream && cfg.uses_websocket() {
+                stage.responses_http_error(cfg, response).await
+            } else {
+                stage.http_error(cfg, response).await
+            };
             tracing::warn!(
                 status = status.as_u16(),
                 body_bytes = error.raw_body.len(),
@@ -468,15 +549,8 @@ impl Client {
             return Err(LlmError::Api(Box::new(error)));
         }
         // 首帧前就可能失败并重试，必须在消费 SSE 前记住首个有效值。
-        if let Some(turn) = turn
-            && let Some(state) = response.headers().get(TURN_STATE)
-            && state.to_str().is_ok_and(|value| !value.trim().is_empty())
-        {
-            turn.0.get_or_init(|| {
-                let mut state = state.clone();
-                state.set_sensitive(true);
-                state
-            });
+        if let Some(turn) = turn {
+            turn.remember(response.headers());
         }
         tracing::debug!(status = status.as_u16(), "收到响应头");
         Ok(response)
@@ -540,12 +614,7 @@ pub(crate) async fn error_body(mut response: reqwest::Response, limit: usize) ->
 
 /// 连接与重试时限到点：请求未完成，恢复策略交给调用方。
 fn deadline_error(slug: &str, secs: u64) -> LlmError {
-    LlmError::Api(Box::new(ApiError::new(
-        None,
-        ApiErrorKind::Timeout,
-        t!(format!("llm.err.{slug}_deadline"), secs = secs).into_owned(),
-        "",
-    )))
+    LlmError::timeout(t!(format!("llm.err.{slug}_deadline"), secs = secs).into_owned())
 }
 
 /// 读取完整的 2xx 响应体。
@@ -643,12 +712,16 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> Result<Client, LlmError> {
-        let http = self.build_http()?;
+        let route = moc_network::Route::default();
+        let http = self.build_http(&route)?;
         Ok(Client {
             inner: Arc::new(ClientInner {
-                http: OnceLock::from(Ok(http)),
+                transport: RwLock::new(Arc::new(Transport {
+                    route,
+                    http: OnceLock::from(Ok(http)),
+                    transports: Mutex::default(),
+                })),
                 options: self,
-                transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
                 media: Default::default(),
@@ -656,9 +729,13 @@ impl ClientBuilder {
         })
     }
 
-    fn build_http(&self) -> Result<reqwest::Client, LlmError> {
+    fn build_http(&self, route: &moc_network::Route) -> Result<reqwest::Client, LlmError> {
+        Ok(self.http_builder(route).build()?)
+    }
+
+    fn http_builder(&self, route: &moc_network::Route) -> reqwest::ClientBuilder {
         crate::ensure_tls_provider();
-        let mut builder = reqwest::Client::builder();
+        let mut builder = route.client_builder();
         if let Some(user_agent) = &self.user_agent {
             builder = builder.user_agent(user_agent);
         }
@@ -671,7 +748,7 @@ impl ClientBuilder {
         if let Some(timeout) = self.connect_timeout {
             builder = builder.connect_timeout(timeout);
         }
-        Ok(builder.build()?)
+        builder
     }
 }
 
@@ -708,7 +785,7 @@ mod tests {
         }
 
         assert_eq!(
-            client.inner.transports.lock().unwrap().len(),
+            client.transport().transports.lock().unwrap().len(),
             MAX_CACHED_TRANSPORTS
         );
     }
@@ -717,12 +794,37 @@ mod tests {
     fn default_transport_is_lazy_and_shared() {
         let client = Client::new();
         let clone = client.clone();
-        assert!(client.inner.http.get().is_none());
+        assert!(client.transport().http.get().is_none());
         let config = LlmConfig::default();
         drop(client.post(&config, "http://127.0.0.1/").unwrap());
-        assert!(client.inner.http.get().is_some());
+        assert!(client.transport().http.get().is_some());
         assert!(Arc::ptr_eq(&client.inner, &clone.inner));
-        assert!(clone.inner.http.get().is_some());
+        assert!(clone.transport().http.get().is_some());
+    }
+
+    #[test]
+    fn proxy_change_rotates_both_pools_across_existing_clones() {
+        let client = Client::new();
+        let active = client.clone();
+        let fixed = moc_network::Route::parse("http://127.0.0.1:7890", "").unwrap();
+        client.set_proxy(fixed.clone());
+        let old = active.transport();
+        active.http_for(&LlmConfig::default()).unwrap();
+        active
+            .http_for(&LlmConfig {
+                connect_timeout_secs: Some(4.0),
+                ..Default::default()
+            })
+            .unwrap();
+        client.set_proxy(fixed);
+        assert!(Arc::ptr_eq(&old, &active.transport()));
+        client.set_proxy(moc_network::Route::direct());
+        let current = active.transport();
+        assert_eq!(current.route, moc_network::Route::direct());
+        assert!(current.http.get().is_none());
+        assert!(current.transports.lock().unwrap().is_empty());
+        assert!(old.http.get().is_some());
+        assert_eq!(old.transports.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -737,7 +839,7 @@ mod tests {
             Client::builder()
                 .build()
                 .unwrap()
-                .inner
+                .transport()
                 .http
                 .get()
                 .is_some()

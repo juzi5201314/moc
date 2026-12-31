@@ -15,6 +15,9 @@ use wiremock::{
 
 use crate::support::{Harness, text_stream};
 
+#[cfg(unix)]
+mod progress;
+
 /// `session/goal` 薄封装；`Err` 原样返回供断言错误码。
 async fn call(
     h: &Harness,
@@ -283,6 +286,217 @@ async fn goal_tools_in_user_turn() {
     let view = goal_view(&shown);
     assert_eq!(view.objective, "工具面建目标");
     call(&h, &id, GoalAction::Pause).await.expect("收尾暂停");
+
+    h.close().await;
+}
+
+/// `session/prompt(enter_goal=true)`：用户消息与 `GoalChange` 同锁按 `[User, GoalChange]` 落库，
+/// 首轮直接执行用户消息（不紧跟重复 `<goal_round>`），结束后自动续跑 round 1，
+/// 并在 fork/rewind 锚定到该用户消息时一并排除/回退本次创建的目标。
+#[tokio::test]
+async fn enter_goal_prompt_anchor_supports_fork_and_rewind() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(text_stream("done")))
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = h.session(SessionEngine::Standard).await;
+
+    // 空目标拒绝且零副作用（不写入用户消息与目标）。
+    let empty_err = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "/goal   ".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            enter_goal: true,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect_err("空目标必须被拒绝");
+    assert!(empty_err.to_string().contains("GOAL_INVALID_OBJECTIVE"));
+    let empty_loaded = h.load(&id).await;
+    assert!(empty_loaded.entries.is_empty());
+    assert!(empty_loaded.goal.is_none());
+
+    // 原子创建目标并执行首轮。
+    let prompt_res = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "/goal 实现功能".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            enter_goal: true,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect("原子创建目标并完成首轮");
+    assert_eq!(prompt_res.finish_reason, FinishReason::Stop);
+
+    // 首轮结束后自动续跑 Goal round 1；首条用户消息保留 `/goal 实现功能` 原文。
+    let round = wait_round(&h, 1).await;
+    assert_eq!(round.round, 1);
+    call(&h, &id, GoalAction::Pause).await.expect("暂停");
+    // 暂停可能恰好命中正在跑的续跑轮（包括 round 1 已秒回后刚启动的 round 2），
+    // 等该轮完全释放提示锁后再执行 fork/rewind。
+    let round_entry_id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let loaded = h.load(&id).await;
+            if let Some(entry) = loaded
+                .entries
+                .iter()
+                .find(|entry| entry.goal_round.as_ref().is_some_and(|m| m.round == 1))
+            {
+                break entry.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("应存在 goal round 1 条目");
+
+    let loaded = h.load(&id).await;
+    assert_eq!(
+        loaded.goal.as_ref().map(|g| g.objective.as_str()),
+        Some("实现功能")
+    );
+    let user_entry = loaded
+        .entries
+        .iter()
+        .find(|entry| entry.goal_round.is_none() && entry.message.role == moc_llm::Role::User)
+        .expect("应持久化普通用户消息锚点");
+    assert_eq!(user_entry.message.text(), "/goal 实现功能");
+    let user_entry_id = user_entry.id.clone();
+
+    // 合成 goal_round 条目不得作为普通用户消息回填。
+    let round_fork = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match h
+                .client
+                .call::<SessionFork>(SessionForkParams {
+                    session_id: id.clone(),
+                    entry_id: Some(round_entry_id.clone()),
+                    title: None,
+                })
+                .await
+            {
+                Err(error) if error.to_string().contains("SESSION_BUSY") => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("等待提示锁释放超时")
+    .expect("分叉 goal_round");
+    assert!(round_fork.restored_user.is_none());
+
+    // 以用户消息为锚点分叉：排除本次创建的 GoalChange 并回填 `/goal 实现功能`。
+    let forked = h
+        .client
+        .call::<SessionFork>(SessionForkParams {
+            session_id: id.clone(),
+            entry_id: Some(user_entry_id.clone()),
+            title: None,
+        })
+        .await
+        .expect("按用户消息锚点分叉");
+    assert_eq!(
+        forked
+            .restored_user
+            .as_ref()
+            .map(|entry| entry.message.text()),
+        Some("/goal 实现功能".into())
+    );
+    let forked_loaded = h.load(&forked.session.id).await;
+    assert!(
+        forked_loaded.goal.is_none(),
+        "分叉到 /goal 消息前应排除目标"
+    );
+
+    // 以用户消息为锚点回退：连同 GoalChange 一并撤回。
+    let rewound = h
+        .client
+        .call::<SessionRewind>(SessionRewindParams {
+            session_id: id.clone(),
+            entry_id: user_entry_id,
+            max_entries: Some(0),
+            omit_auxiliary: true,
+        })
+        .await
+        .expect("按用户消息锚点回退");
+    assert!(rewound.goal.is_none(), "回退到 /goal 消息前应撤回目标");
+
+    h.close().await;
+}
+
+/// `/goal <objective>` 首轮运行期间，`/goal pause` 应中止该首轮并落库 paused。
+#[tokio::test]
+async fn goal_pause_aborts_enter_goal_first_turn() {
+    let upstream = MockServer::builder().start().await;
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let entered_cb = entered.clone();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &wiremock::Request| {
+            entered_cb.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(30))
+                .set_body_string(text_stream("late"))
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = h.session(SessionEngine::Standard).await;
+
+    let client = h.client.clone();
+    let sid = id.clone();
+    let first = tokio::spawn(async move {
+        client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: sid,
+                input: vec![InputPart::Text {
+                    text: "/goal 长时间任务".into(),
+                }],
+                mode: None,
+                enter_plan: false,
+                enter_goal: true,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("首轮应已发出模型请求");
+    let paused = call(&h, &id, GoalAction::Pause).await.expect("暂停首轮");
+    assert_eq!(goal_view(&paused).phase, GoalPhase::Paused);
+    assert!(!goal_view(&paused).armed);
+
+    let result = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .expect("暂停应立即中止首轮")
+        .expect("任务不 panic")
+        .expect("取消返回 Cancelled");
+    assert_eq!(result.finish_reason, FinishReason::Cancelled);
 
     h.close().await;
 }

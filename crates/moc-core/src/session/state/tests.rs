@@ -5,6 +5,64 @@ use super::*;
 use crate::session::entries::{EntryPayload, FusionHandoffState, SessionOrigin};
 
 #[test]
+fn user_images_keep_session_numbers_across_messages_and_replay() {
+    use moc_llm::{ContentPart, ImageSource};
+    use moc_shared::attach::wrap_image_label;
+
+    let header = Entry::header(
+        "ses_images".into(),
+        "/tmp/project".into(),
+        "p/model".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "图片引用".into(),
+        10,
+    );
+    let mut entries = vec![header];
+    for (text, numbers) in [
+        ("第一批", vec![1, 2]),
+        ("比较 #1 和 #3、#4，保留 C#3", vec![3, 4]),
+        ("查看 #1、#2", vec![1, 2]),
+    ] {
+        let mut content = vec![ContentPart::Text(text.into())];
+        for number in numbers {
+            content.push(ContentPart::Text(wrap_image_label(number)));
+            content.push(ContentPart::Image {
+                source: ImageSource::Url(format!("{}/{number}", entries.len())),
+                detail: None,
+            });
+        }
+        entries.push(Entry::from_payload(
+            EntryPayload::UserInput {
+                message: Message {
+                    role: Role::User,
+                    content: content.into(),
+                },
+                source: UserInput::Manual,
+            },
+            entries.last().unwrap().id().into(),
+            11,
+        ));
+    }
+    let state = SessionState::from_entries(entries).unwrap();
+    assert_eq!(state.user_images.len(), 6);
+    assert_eq!(state.user_images[0], (0, 2));
+    assert_eq!(state.user_images[3], (1, 4));
+    assert_eq!(state.user_images[5], (2, 4));
+    let second = &state.transcript[1].message.content;
+    assert_eq!(
+        second[0],
+        ContentPart::Text("比较 #1 和 #3、#4，保留 C#3".into())
+    );
+    assert_eq!(second[1], ContentPart::Text(wrap_image_label(3)));
+    let legacy = &state.transcript[2].message.content;
+    assert_eq!(legacy[0], ContentPart::Text("查看 #5、#6".into()));
+    assert_eq!(legacy[3], ContentPart::Text(wrap_image_label(6)));
+    let rewound = SessionState::from_entries(state.log_entries()[..2].to_vec()).unwrap();
+    assert_eq!(rewound.user_images.len(), 2);
+}
+#[test]
 fn retired_orchestration_records_preserve_session_history() {
     let actor: crate::session::entries::AgentSessionMeta =
         serde_json::from_value(serde_json::json!({"workflow_run": "run_old"}))
@@ -168,6 +226,8 @@ fn out_of_order_tool_results_project_in_call_order() {
     for (index, parent) in ["call_a", "call_b", "call_a"].into_iter().enumerate() {
         partial.apply_entry(Entry::from_payload(
             EntryPayload::ChildTool {
+                evidence: None,
+                review: None,
                 call: moc_protocol::TranscriptChildCall {
                     id: format!("child_{index}"),
                     parent_tool_call_id: parent.into(),
@@ -223,6 +283,7 @@ fn replay_restores_metadata_todos_plans_and_transcript() {
     let todo_id = todo.id().to_owned();
     let plan = Entry::from_payload(
         EntryPayload::Plan {
+            contract: None,
             plan_id: "plan_12345678".into(),
             title: "计划".into(),
             path: "/tmp/plan.md".into(),
@@ -230,6 +291,7 @@ fn replay_restores_metadata_todos_plans_and_transcript() {
             status: PlanStatus::Approved,
             version: 1,
             previous_plan_id: None,
+            review: None,
         },
         todo_id,
         13,
@@ -291,6 +353,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
             entries.push(entry);
         };
         let plan_payload = |status, version| EntryPayload::Plan {
+            contract: None,
             plan_id: "plan_1".into(),
             title: "计划".into(),
             path: "local://plan_1.md".into(),
@@ -298,6 +361,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
             status,
             version,
             previous_plan_id: None,
+            review: None,
         };
         push(&mut entries, plan_payload(PlanStatus::Draft, 0));
         push(&mut entries, plan_payload(PlanStatus::Submitted, 1));
@@ -322,6 +386,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
     }
 
     let state = SessionState::from_entries(entries(vec![EntryPayload::Plan {
+        contract: None,
         plan_id: "plan_1".into(),
         title: "计划".into(),
         path: "local://plan_1.md".into(),
@@ -329,6 +394,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
         status: PlanStatus::Approved,
         version: 1,
         previous_plan_id: None,
+        review: None,
     }]))
     .expect("记录链完整");
     assert_eq!(state.plans.len(), 1);
@@ -603,7 +669,8 @@ fn fusion_handoff_compaction_anchor_and_label() {
         12,
     ));
     assert!(state.anchor.is_none());
-    let handoff_msg = crate::compact::replay::fusion_handoff_message(&state).expect("应生成交接消息");
+    let handoff_msg =
+        crate::compact::replay::fusion_handoff_message(&state).expect("应生成交接消息");
     assert_eq!(
         crate::compact::replay::injected_name(&handoff_msg),
         Some("fusion handoff")

@@ -33,7 +33,7 @@ pub const BROWSER_TOOLS: &[&str] = &[
 
 /// 单次工具结果最多附带给多模态模型的截图数量，控制 token 与请求体积。
 const MAX_INLINE_IMAGES: usize = 4;
-/// `browser_run` 单次脚本返回值超过该字节数时自动落盘为会话产物并向模型返回预览 + URI。
+/// `browser_run` 单次脚本返回值超过该字节数时自动保存为会话产物并向模型返回预览 + URI。
 const SPILL_THRESHOLD_BYTES: usize = 16 * 1024;
 /// 浏览器子代理上下文多步压缩：完整保留最近 N 条浏览器工具结果中的 ARIA 快照与内联图片。
 const BROWSER_COMPACT_KEEP_RECENT: usize = 2;
@@ -79,6 +79,16 @@ pub(super) async fn browser_host_facts_summary(
         return None;
     }
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+    if let Ok(Some(task)) = ctx.core.browser.borrow_task(&root_id) {
+        let access = if task.can_write() {
+            "Element click and fill allowed"
+        } else {
+            "Read-only. The user must explicitly allow actions"
+        };
+        return Some(format!(
+            "[BROWSER_HOST_FACTS] Personal tab. {access}. Use page.snapshot() and page.ref(id); never use coordinates, script evaluation or another tab."
+        ));
+    }
     let session = ctx.core.browser.get_session(&root_id).await?;
     let facts = session.host_facts_snapshot();
     let mut lines = vec!["[BROWSER_HOST_FACTS]".to_owned()];
@@ -124,47 +134,61 @@ pub(super) async fn browser_host_facts_summary(
 /// 仅完整保留最近 `BROWSER_COMPACT_KEEP_RECENT` 步的 ARIA 快照正文与内联截图，
 /// 更早步骤的 `<untrusted_page_content>` 折叠为单行摘要并剥离旧内联 Base64 图片（保留 artifact URI）。
 pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) -> bool {
-    let mut positions: Vec<(usize, usize)> = Vec::new();
-    for (mi, msg) in messages.iter().enumerate() {
-        for (pi, part) in msg.content.iter().enumerate() {
-            if let moc_llm::ContentPart::ToolResult(res) = part
-                && (res.content.contains("<untrusted_page_content>") || !res.images.is_empty())
-            {
-                positions.push((mi, pi));
+    use moc_llm::{ContentPart, ToolResult};
+    fn relevant(part: &ContentPart) -> bool {
+        matches!(part, ContentPart::ToolResult(result)
+            if !result.images.is_empty() || result.content.contains("<untrusted_page_content>"))
+    }
+
+    fn compact_result(result: &ToolResult) -> ContentPart {
+        let mut content = strip_untrusted_snapshot_blocks(&result.content);
+        let count = result.images.len();
+        if count > 0 && !content.contains("(older inline screenshot") {
+            content.push_str(&format!(
+                "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
+            ));
+        }
+        ContentPart::ToolResult(ToolResult {
+            tool_call_id: result.tool_call_id.clone(),
+            content,
+            is_error: result.is_error,
+            images: Vec::new(),
+        })
+    }
+    let mut keep = BROWSER_COMPACT_KEEP_RECENT;
+    let mut folded = false;
+    for message in messages.iter_mut().rev() {
+        if message.content.tool_result_ids().next().is_none() {
+            continue;
+        }
+        // 同一条消息可含多项结果。只重建跨过保留边界的正文，不克隆即将丢弃的图片。
+        let projected = message.content.with_parts(|parts| {
+            let boundary = parts.iter().rposition(|part| {
+                if !relevant(part) {
+                    return false;
+                }
+                if keep == 0 {
+                    return true;
+                }
+                keep -= 1;
+                false
+            })?;
+            let mut output = Vec::with_capacity(parts.len());
+            for part in &parts[..=boundary] {
+                output.push(match part {
+                    ContentPart::ToolResult(result) if relevant(part) => compact_result(result),
+                    _ => part.clone(),
+                });
             }
+            output.extend_from_slice(&parts[boundary + 1..]);
+            Some(output)
+        });
+        if let Some(parts) = projected {
+            message.content = parts.into();
+            folded = true;
         }
     }
-    if positions.len() <= BROWSER_COMPACT_KEEP_RECENT {
-        return false;
-    }
-    let compact_count = positions.len() - BROWSER_COMPACT_KEEP_RECENT;
-    let mut by_message: std::collections::BTreeMap<usize, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for &(mi, pi) in &positions[..compact_count] {
-        by_message.entry(mi).or_default().push(pi);
-    }
-    for (mi, part_indices) in by_message {
-        let mut parts: Vec<moc_llm::ContentPart> =
-            messages[mi].content.with_parts(|slice| slice.to_vec());
-        for pi in part_indices {
-            if let Some(moc_llm::ContentPart::ToolResult(res)) = parts.get_mut(pi) {
-                if res.content.contains("<untrusted_page_content>") {
-                    res.content = strip_untrusted_snapshot_blocks(&res.content);
-                }
-                if !res.images.is_empty() {
-                    let count = res.images.len();
-                    res.images.clear();
-                    if !res.content.contains("(older inline screenshot") {
-                        res.content.push_str(&format!(
-                            "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
-                        ));
-                    }
-                }
-            }
-        }
-        messages[mi].content = parts.into();
-    }
-    true
+    folded
 }
 
 fn strip_untrusted_snapshot_blocks(text: &str) -> String {
@@ -188,7 +212,7 @@ fn strip_untrusted_snapshot_blocks(text: &str) -> String {
     out
 }
 
-/// 将超长脚本返回正文落盘至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
+/// 将超长脚本返回正文保存至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
 async fn spill_large_script_output(
     paths: &crate::session::store::SessionPaths,
     text: String,
@@ -334,9 +358,51 @@ fn map_browser_err(err: BrowserError) -> ToolError {
 }
 
 fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
-    ctx.config.tools.browser.to_runtime_config(&ctx.config.home)
+    ctx.config
+        .tools
+        .browser
+        .to_runtime_config(&ctx.config.home, &ctx.core.config().network.browser)
 }
 
+enum ToolPage {
+    Managed(Arc<BrowserSession>),
+    Personal(moc_browser::manager::BorrowTask),
+}
+impl ToolPage {
+    async fn select(ctx: &ToolCtx) -> Result<Self, ToolError> {
+        let root = ctx.core.root_session_id(&ctx.session_id).await;
+        if let Some(task) = ctx
+            .core
+            .browser
+            .borrow_task(&root)
+            .map_err(map_browser_err)?
+        {
+            return Ok(Self::Personal(task));
+        }
+        Ok(Self::Managed(ensure_browser_session(ctx).await?))
+    }
+    async fn snapshot(
+        &self,
+        selector: Option<&str>,
+        logs: bool,
+        mode: moc_browser::SnapshotRequestMode,
+    ) -> String {
+        match self {
+            Self::Managed(session) => format_snapshot_section(session, selector, logs, mode).await,
+            Self::Personal(task) => {
+                let params = selector
+                    .map(|s| json!({"chain":locator_chain_for_selector(s)}))
+                    .unwrap_or_else(|| json!({}));
+                match task.dispatch("snapshot", params, &mut vec![]).await {
+                    Ok(value) => format!(
+                        "[Personal tab] Use page.ref(id); never substitute coordinates.\n<untrusted_page_content>\n{value}\n</untrusted_page_content>"
+                    ),
+                    Err(e) => e.to_string(),
+                }
+            }
+        }
+    }
+}
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {
     ctx.core.ensure_browser_fanout();
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
@@ -430,6 +496,13 @@ async fn write_screenshot_artifact(
     Ok((uri, png_bytes.len()))
 }
 
+fn inline_screenshot(shot: &CapturedScreenshot) -> moc_llm::ImageSource {
+    moc_llm::ImageSource::Base64 {
+        media_type: "image/png".to_owned(),
+        data: base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes),
+    }
+}
+
 async fn save_screenshot_artifact(
     ctx: &ToolCtx,
     shot: &CapturedScreenshot,
@@ -455,10 +528,7 @@ async fn attach_screenshots(
             shot.width, shot.height
         ));
         if ctx.accepts_image && idx < MAX_INLINE_IMAGES {
-            images.push(moc_llm::ImageSource::Base64 {
-                media_type: "image/png".to_owned(),
-                data: base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes),
-            });
+            images.push(inline_screenshot(shot));
         }
     }
     if !ctx.accepts_image {
@@ -497,6 +567,9 @@ async fn format_snapshot_section(
     mode: moc_browser::SnapshotRequestMode,
 ) -> String {
     let mut out = String::new();
+    if session.is_external() {
+        out.push_str("[External CDP] Tab selection is local to moc. Use browser_pause_for_user for foreground steps or downloads; downloads stay in the user's browser.\n");
+    }
     let opts = snapshot_options_for_selector(selector);
     match session.snapshot_output(opts, mode).await {
         Ok(val) => {
@@ -671,12 +744,15 @@ impl Tool for BrowserRunTool {
                     "description must not be empty",
                 ));
             }
-            let session = ensure_browser_session(ctx).await?;
-            session
-                .wait_for_agent_control(&ctx.cancel)
-                .await
-                .map_err(|err| ToolError::new(err.code(), err.to_string()))?;
-            let _busy = session.begin_agent_operation();
+            let session = ToolPage::select(ctx).await?;
+            let _busy = if let ToolPage::Managed(page) = &session {
+                page.wait_for_agent_control(&ctx.cancel)
+                    .await
+                    .map_err(map_browser_err)?;
+                Some(page.begin_agent_operation())
+            } else {
+                None
+            };
             let timeout_secs = args
                 .timeout_secs
                 .unwrap_or(DEFAULT_RUN_TIMEOUT_SECS)
@@ -762,8 +838,14 @@ impl Tool for BrowserRunTool {
                                         .unwrap_or_else(|| json!({}));
                                     // 将取消令牌与总截止时间传入浏览器层，由引擎在取消/超时时
                                     // 完整执行浏览器端终止与清理收尾后再返回。
-                                    let op_res = session
-                                        .dispatch_script_op(
+                                    let op_res = match &session {
+                                        ToolPage::Personal(task) => tokio::select! {
+                                            biased;
+                                            _ = ctx.cancel.cancelled() => Err(BrowserError::Cancelled),
+                                            _ = tokio::time::sleep_until(deadline) => Err(BrowserError::Cancelled),
+                                            result = task.dispatch(&op,params,&mut screenshots) => result,
+                                        },
+                                        ToolPage::Managed(page) => page.dispatch_script_op(
                                             &op,
                                             params,
                                             &upload_guard,
@@ -771,7 +853,8 @@ impl Tool for BrowserRunTool {
                                             deadline,
                                             &mut screenshots,
                                         )
-                                        .await;
+                                        .await,
+                                    };
                                     match op_res {
                                         Ok(val) => Ok(val),
                                         Err(BrowserError::Cancelled) => {
@@ -838,14 +921,14 @@ impl Tool for BrowserRunTool {
                     if want_snapshot {
                         text.push_str("\n\n");
                         text.push_str(
-                            &format_snapshot_section(
-                                &session,
-                                None,
-                                want_logs,
-                                args.snapshot_mode
-                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-                            )
-                            .await,
+                            &session
+                                .snapshot(
+                                    None,
+                                    want_logs,
+                                    args.snapshot_mode
+                                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                                )
+                                .await,
                         );
                     }
                     let mut outcome = ToolOutcome::success(text);
@@ -863,14 +946,14 @@ impl Tool for BrowserRunTool {
                     if want_snapshot && error.code != "E_CANCELLED" {
                         text.push_str("\n\n");
                         text.push_str(
-                            &format_snapshot_section(
-                                &session,
-                                None,
-                                want_logs,
-                                args.snapshot_mode
-                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-                            )
-                            .await,
+                            &session
+                                .snapshot(
+                                    None,
+                                    want_logs,
+                                    args.snapshot_mode
+                                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                                )
+                                .await,
                         );
                     }
                     let mut outcome = ToolOutcome::failure(&error.code, text);
@@ -945,15 +1028,15 @@ impl Tool for BrowserSnapshotTool {
         Box::pin(async move {
             let args: BrowserSnapshotArgs = serde_json::from_value(args)
                 .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
-            let session = ensure_browser_session(ctx).await?;
-            let text = format_snapshot_section(
-                &session,
-                args.selector.as_deref(),
-                args.include_logs.unwrap_or(true),
-                args.snapshot_mode
-                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-            )
-            .await;
+            let session = ToolPage::select(ctx).await?;
+            let text = session
+                .snapshot(
+                    args.selector.as_deref(),
+                    args.include_logs.unwrap_or(true),
+                    args.snapshot_mode
+                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                )
+                .await;
             Ok(ToolOutcome::success(text))
         })
     }
@@ -966,6 +1049,8 @@ impl Tool for BrowserSnapshotTool {
 struct BrowserScreenshotArgs {
     full_page: Option<bool>,
     selector: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
 pub struct BrowserScreenshotTool;
@@ -992,6 +1077,10 @@ impl Tool for BrowserScreenshotTool {
             "browser_screenshot",
             schema(
                 json!({
+                    "preview": {
+                        "type": "boolean",
+                        "description": "Use true for intermediate visual checks: return the image inline without a persistent PNG artifact. Omit for final evidence or sharing."
+                    },
                     "full_page": {
                         "type": "boolean",
                         "description": "Capture the full scrollable page instead of only the visible viewport (default false)."
@@ -1014,31 +1103,56 @@ impl Tool for BrowserScreenshotTool {
         Box::pin(async move {
             let args: BrowserScreenshotArgs = serde_json::from_value(args)
                 .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
-            let session = ensure_browser_session(ctx).await?;
-            let shot = if let Some(sel) = args
-                .selector
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let chain = locator_chain_for_selector(sel);
-                session
-                    .screenshot_element(chain)
-                    .await
-                    .map_err(map_browser_err)?
-            } else {
-                session
-                    .screenshot(None, None, args.full_page.unwrap_or(false))
-                    .await
-                    .map_err(map_browser_err)?
+            if args.preview && !ctx.accepts_image {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "Preview requires image input. Omit preview to save the screenshot.",
+                ));
+            }
+            let session = ToolPage::select(ctx).await?;
+            let (shot, label) = match session {
+                ToolPage::Personal(task) => {
+                    let mut params =
+                        json!({"options":{"fullPage":args.full_page.unwrap_or(false)}});
+                    if let Some(sel) = args.selector.as_deref() {
+                        params["chain"] = locator_chain_for_selector(sel);
+                    }
+                    let mut shots = vec![];
+                    task.dispatch("screenshot", params, &mut shots)
+                        .await
+                        .map_err(map_browser_err)?;
+                    (shots.remove(0), "Personal tab".to_owned())
+                }
+                ToolPage::Managed(session) => {
+                    let shot = if let Some(sel) = args
+                        .selector
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let chain = locator_chain_for_selector(sel);
+                        session
+                            .screenshot_element(chain)
+                            .await
+                            .map_err(map_browser_err)?
+                    } else {
+                        session
+                            .screenshot(None, None, args.full_page.unwrap_or(false))
+                            .await
+                            .map_err(map_browser_err)?
+                    };
+                    let state = session.state_snapshot();
+                    (shot, format!("{} — {}", state.title, state.url))
+                }
             };
-            let state = session.state_snapshot();
-            let mut text = format!(
-                "[Screenshot] {} — {} ({}x{})",
-                state.title, state.url, shot.width, shot.height
-            );
+            let mut text = format!("[Screenshot] {label} ({}x{})", shot.width, shot.height);
             let mut images = Vec::new();
-            attach_screenshots(ctx, &[shot], &mut text, &mut images).await?;
+            if args.preview {
+                text.push_str(" (inline preview; no saved artifact)");
+                images.push(inline_screenshot(&shot));
+            } else {
+                attach_screenshots(ctx, &[shot], &mut text, &mut images).await?;
+            }
             let mut outcome = ToolOutcome::success(text);
             outcome.images = images;
             Ok(outcome)
@@ -1047,6 +1161,9 @@ impl Tool for BrowserScreenshotTool {
 }
 
 fn is_ref_token(sel: &str) -> bool {
+    if sel.len() == 33 && sel.starts_with('p') && sel[1..].bytes().all(|c| c.is_ascii_hexdigit()) {
+        return true;
+    }
     let mut parts = sel.rsplit('.');
     let valid = |part: &str, prefix| {
         part.starts_with(prefix) && part.len() > 1 && part[1..].bytes().all(|b| b.is_ascii_digit())
@@ -1208,7 +1325,12 @@ impl Tool for BrowserPauseForUserTool {
                 .await;
             let confirm_in_frontend =
                 pause_uses_confirmation(&caps.frontend, &effective_cfg, caps.ask_requests)?;
-            let session = ensure_browser_session(ctx).await?;
+            let ToolPage::Managed(session) = ToolPage::select(ctx).await? else {
+                return Err(ToolError::new(
+                    "E_FORBIDDEN",
+                    "Ask the user to allow actions on the personal tab. Takeover cannot grant permission.",
+                ));
+            };
             let timeout_secs = args
                 .timeout_secs
                 .unwrap_or(DEFAULT_PAUSE_TIMEOUT_SECS)
@@ -1285,6 +1407,18 @@ impl Tool for BrowserCloseTool {
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
             let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+            if ctx
+                .core
+                .browser
+                .borrow_task(&root_id)
+                .map_err(map_browser_err)?
+                .is_some()
+            {
+                return Err(ToolError::new(
+                    "E_FORBIDDEN",
+                    "Only the user can disconnect a personal tab.",
+                ));
+            }
             ctx.core.browser.close_session(&root_id).await;
             Ok(ToolOutcome::success("Browser session closed."))
         })
@@ -1480,9 +1614,12 @@ mod tests {
         let sandbox_cfg = crate::config::ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::WorkspaceOnly,
             network: false,
+            external_network: true,
             on_denied: crate::config::OnDenied::Ask,
             allow_unsandboxed: false,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -1595,7 +1732,8 @@ mod tests {
 
     #[test]
     fn compact_browser_messages_keeps_recent_two_and_compacts_older() {
-        let make_msg = |idx: usize| moc_llm::Message {
+        let make_msg = |idx: usize| {
+            moc_llm::Message {
             role: moc_llm::Role::User,
             content: vec![moc_llm::ContentPart::ToolResult(moc_llm::ToolResult {
                 tool_call_id: format!("tc_{idx}"),
@@ -1609,9 +1747,25 @@ mod tests {
                 }],
             })]
             .into(),
+        }
         };
         let mut msgs = vec![make_msg(1), make_msg(2), make_msg(3), make_msg(4)];
-        compact_browser_messages(&mut msgs);
+        let mut batch = moc_llm::Message {
+            role: moc_llm::Role::Tool,
+            content: msgs
+                .iter()
+                .flat_map(|m| m.content.iter().cloned())
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        assert!(compact_browser_messages(&mut msgs));
+        assert!(compact_browser_messages(std::slice::from_mut(&mut batch)));
+        assert!(
+            batch
+                .tool_results()
+                .eq(msgs.iter().flat_map(moc_llm::Message::tool_results))
+        );
+        assert!(!compact_browser_messages(&mut msgs));
 
         // 第 1、2 步被折叠并清除旧内联图片，但保留页面标题与 artifact URI
         for older in &msgs[..2] {

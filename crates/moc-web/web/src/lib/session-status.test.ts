@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { t, useI18n } from "@/lib/i18n";
 import { outcomeKeyOf, resolveSessionStatus, summarizeStatuses } from "@/lib/session-status";
 import type { SessionInfo, SessionStatusSummary } from "@/protocol/types";
+import type { DismissedSessionAlerts } from "@/store/session-meta";
 
 const baseSession: SessionInfo = {
   id: "s-1",
@@ -28,7 +29,7 @@ function resolve(
     session?: Partial<SessionInfo>;
     todo?: boolean;
     unread?: boolean;
-    dismissedOutcome?: string;
+    dismissedAlerts?: DismissedSessionAlerts;
   },
 ) {
   const fullSummary: SessionStatusSummary | undefined = summary
@@ -40,7 +41,7 @@ function resolve(
     active: false,
     todo: opts?.todo,
     unread: opts?.unread,
-    dismissedOutcome: opts?.dismissedOutcome,
+    dismissedAlerts: opts?.dismissedAlerts,
     translate: t,
   });
 }
@@ -58,6 +59,7 @@ describe("resolveSessionStatus", () => {
       kind: "waiting_permission",
       label: "Approval needed",
       category: "waiting",
+      isBlocking: true,
       canMarkDone: false,
     });
 
@@ -67,7 +69,12 @@ describe("resolveSessionStatus", () => {
         waiting_kind: "browser",
         browser_waiting: true,
       }),
-    ).toMatchObject({ kind: "waiting_browser", label: "Browser needs you", category: "waiting" });
+    ).toMatchObject({
+      kind: "waiting_browser",
+      label: "Browser needs you",
+      category: "waiting",
+      isBlocking: true,
+    });
 
     expect(
       resolve({
@@ -75,25 +82,36 @@ describe("resolveSessionStatus", () => {
         waiting_kind: "ask",
         pending_interactions: 1,
       }),
-    ).toMatchObject({ kind: "waiting_ask", label: "Waiting for answer", category: "waiting" });
-
-    expect(
-      resolve({
-        state: "waiting_interaction",
-        waiting_kind: "plan",
-        pending_plans: 1,
-      }),
     ).toMatchObject({
+      kind: "waiting_ask",
+      label: "Waiting for answer",
+      category: "waiting",
+      isBlocking: true,
+    });
+
+    // 待审计划属于一次性提醒（非实时阻塞），已读后消隐回普通空闲态
+    const waitingPlan = resolve({
+      state: "waiting_interaction",
+      waiting_kind: "plan",
+      pending_plans: 1,
+    });
+    expect(waitingPlan).toMatchObject({
       kind: "waiting_plan",
       label: "Plan ready",
       category: "waiting",
+      isBlocking: false,
       canMarkDone: true,
-      canDismissPlans: true,
     });
+    expect(
+      resolve(
+        { state: "waiting_interaction", waiting_kind: "plan", pending_plans: 1 },
+        { dismissedAlerts: waitingPlan.dismissible },
+      ),
+    ).toMatchObject({ kind: "idle", category: "idle" });
     expect(resolve({ state: "running", waiting_kind: "plan", pending_plans: 1 })).toMatchObject({
       kind: "waiting_plan",
-      canMarkDone: false,
-      canDismissPlans: false,
+      isBlocking: false,
+      canMarkDone: true,
     });
   });
 
@@ -117,12 +135,72 @@ describe("resolveSessionStatus", () => {
     });
 
     // 手动确认该异常后，若存在 Todo 标记则显现蓝色 Todo
+    const failedResolved = resolve(failedSummary, { todo: true });
     const key = outcomeKeyOf(failedSummary);
-    expect(resolve(failedSummary, { todo: true, dismissedOutcome: key })).toMatchObject({
-      kind: "todo",
-      category: "todo",
-      label: "Todo",
+    expect(resolve(failedSummary, { todo: true, dismissedAlerts: { outcome: key } })).toMatchObject(
+      {
+        kind: "todo",
+        category: "todo",
+        label: "Todo",
+      },
+    );
+
+    // 重启后冷扫描回放同类失败（无 operation_id、时间戳未超过已读时刻）不复现，
+    // 即使后续标题/模型变更推进了 session.updated_at_ms 也不应误判为新失败；新终态时间戳才重新显现。
+    expect(
+      resolve(
+        {
+          state: "idle",
+          updated_at_ms: 9999,
+          last_outcome: {
+            phase: "failed",
+            finish_reason: { Other: "error" },
+            finished_at_ms: 120,
+          },
+        },
+        {
+          session: { updated_at_ms: 9999 },
+          dismissedAlerts: failedResolved.dismissible,
+        },
+      ),
+    ).toMatchObject({ kind: "idle", category: "idle" });
+    expect(
+      resolve(
+        {
+          state: "idle",
+          last_outcome: {
+            phase: "failed",
+            finish_reason: { Other: "error" },
+            finished_at_ms: 500,
+          },
+        },
+        { dismissedAlerts: failedResolved.dismissible },
+      ),
+    ).toMatchObject({ kind: "failed", category: "error" });
+
+    // 已取消同样属于一次性提示，已读后恢复普通空闲态
+    const cancelled = resolve({
+      state: "idle",
+      last_outcome: { operation_id: "op-cancel", phase: "cancelled", finish_reason: "Cancelled" },
     });
+    expect(cancelled).toMatchObject({
+      kind: "cancelled",
+      category: "cancelled",
+      canMarkDone: true,
+    });
+    expect(
+      resolve(
+        {
+          state: "idle",
+          last_outcome: {
+            operation_id: "op-cancel",
+            phase: "cancelled",
+            finish_reason: "Cancelled",
+          },
+        },
+        { dismissedAlerts: cancelled.dismissible },
+      ),
+    ).toMatchObject({ kind: "idle", category: "idle" });
 
     // 护栏停止与重试子阶段
     expect(
@@ -273,7 +351,7 @@ describe("resolveSessionStatus", () => {
       label: "Swarm · pending",
     });
 
-    // 开启但暂时无成员在途时仍显示静态蜂群状态，但不计入 running 汇总
+    // 蜂群全员停下且无暂停/中断时：协调者空闲回退为普通空闲态，协调者运行显示普通 Working
     const resting = resolve({
       state: "idle",
       swarm: {
@@ -282,13 +360,106 @@ describe("resolveSessionStatus", () => {
       },
     });
     expect(resting).toMatchObject({
-      kind: "swarm_idle",
+      kind: "idle",
       category: "idle",
-      tone: "brand",
       isRunning: false,
-      label: "Swarm · waiting",
     });
     expect(summarizeStatuses([resting], t)).toMatchObject({ running: 0, lead: null });
+    expect(
+      resolve({
+        state: "running",
+        swarm: {
+          phase: "running",
+          pulse: { members: 5, working: 0, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({ kind: "working", category: "running", label: "Working" });
+
+    // 蜂群暂停 / 中断 / 草案待审均为一次性提醒：未读时提醒，已读消隐后恢复普通会话（保留 Todo）
+    const pausedSummary: Partial<SessionStatusSummary> = {
+      state: "idle",
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 2, working: 0, queued: 0, interrupted: 0 },
+      },
+    };
+    const paused = resolve(pausedSummary);
+    expect(paused).toMatchObject({
+      kind: "swarm_paused",
+      category: "warning",
+      tone: "warn",
+      canMarkDone: true,
+    });
+    expect(summarizeStatuses([paused], t)).toMatchObject({
+      failed: 0,
+      warning: 1,
+      lead: "warning",
+      leadCount: 1,
+      tooltip: "1 warnings",
+    });
+    expect(resolve(pausedSummary, { dismissedAlerts: paused.dismissible })).toMatchObject({
+      kind: "idle",
+      category: "idle",
+    });
+    expect(
+      resolve(pausedSummary, { todo: true, dismissedAlerts: paused.dismissible }),
+    ).toMatchObject({
+      kind: "todo",
+      category: "todo",
+    });
+
+    // 叠加多个一次性提醒（待审计划 + 蜂群中断暂停 + 挂起）时 dismissible 收集全部维度，一次消隐干净
+    const stackedSummary: Partial<SessionStatusSummary> = {
+      state: "idle",
+      pending_plans: 1,
+      waiting_kind: "plan",
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+      },
+      last_outcome: {
+        operation_id: "op-suspend",
+        phase: "failed",
+        finish_reason: { Other: "suspended" },
+      },
+    };
+    const stacked = resolve(stackedSummary);
+    expect(stacked.kind).toBe("waiting_plan");
+    expect(stacked.dismissible).toMatchObject({
+      plan: "plan:1",
+      swarm: "swarm:interrupted:1",
+      outcomeKind: "suspended",
+    });
+    expect(resolve(stackedSummary, { dismissedAlerts: stacked.dismissible })).toMatchObject({
+      kind: "idle",
+      category: "idle",
+    });
+
+    // 运行期已读 1 名中断工蜂（paused=false），重启后转为 paused=true 不得因指纹漂移复现
+    const liveInterrupted = resolve({
+      state: "idle",
+      swarm: {
+        phase: "running",
+        paused: false,
+        pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+      },
+    });
+    expect(liveInterrupted.dismissible?.swarm).toBe("swarm:interrupted:1");
+    expect(
+      resolve(
+        {
+          state: "idle",
+          swarm: {
+            phase: "running",
+            paused: true,
+            pulse: { members: 4, working: 0, queued: 0, interrupted: 1 },
+          },
+        },
+        { dismissedAlerts: liveInterrupted.dismissible },
+      ),
+    ).toMatchObject({ kind: "idle", category: "idle" });
 
     // 已完成且无活动成员时回退为空闲
     expect(

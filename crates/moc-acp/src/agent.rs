@@ -255,6 +255,8 @@ impl<B: Backend> Bridge<B> {
         }
         let info = self
             .moc_call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: Some(req.cwd.to_string_lossy().into_owned()),
                 model: self.options().model.clone(),
                 title: None,
@@ -262,6 +264,7 @@ impl<B: Backend> Bridge<B> {
                 plan_active: self.options().plan,
                 grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .map_err(|e| rpc_err(&e, None))?;
@@ -408,6 +411,7 @@ impl<B: Backend> Bridge<B> {
         let session_id = req.session_id.0.to_string();
         self.moc_call::<SessionDelete>(SessionDeleteParams {
             session_id: session_id.clone(),
+            worktree_action: Default::default(),
         })
         .await
         .map_err(|e| rpc_err(&e, Some(&session_id)))?;
@@ -425,6 +429,7 @@ impl<B: Backend> Bridge<B> {
         let info = match req.mode_id.0.as_ref() {
             MODE_PLAN => self
                 .moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                    planning_strategy: None,
                     session_id: session_id.clone(),
                     active: true,
                 })
@@ -446,6 +451,7 @@ impl<B: Backend> Bridge<B> {
                 // ACP 模式互斥：离开 plan 需要显式退出。
                 if info.plan_active {
                     self.moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                        planning_strategy: None,
                         session_id: session_id.clone(),
                         active: false,
                     })
@@ -511,6 +517,7 @@ impl<B: Backend> Bridge<B> {
                 input,
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -603,6 +610,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         }
     }
 
@@ -625,10 +633,12 @@ mod tests {
             goal_round: None,
             reminder: None,
             plan_execution: false,
+            plan_execution_start: false,
             agent_result: None,
             job_notice: None,
             swarm_wake: None,
             response: None,
+            degradation: None,
             finish_reason: None,
             failure: None,
             error: None,
@@ -643,7 +653,11 @@ mod tests {
             read_only: false,
             snapshot: SessionAttachSnapshotPayload::Inline {
                 snapshot: Box::new(SessionSnapshot {
+                    queue: None,
+                    main_operation_id: None,
                     swarm: None,
+                    boost: None,
+                    turbo: None,
                     session: session_info(id),
                     read_only: false,
                     history: None,
@@ -657,6 +671,7 @@ mod tests {
                     skills_compact: None,
                     recoverable: None,
                     grill_decisions: Vec::new(),
+                    plan_reviews: Vec::new(),
                     context_usage: None,
                     plugins: None,
                     mcp_status: None,
@@ -847,6 +862,7 @@ mod tests {
         let (bridge, backend) = bridge();
         backend.push::<ClientUpdateCapabilities>(Empty {});
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![
                 transcript_entry(Message::user_text("问")),
@@ -941,6 +957,7 @@ mod tests {
     async fn load_session_replays_user_and_agent_chunks() {
         let (bridge, backend) = bridge();
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![
                 transcript_entry(Message::user_text("问")),
@@ -980,6 +997,7 @@ mod tests {
         ]
         .into();
         backend.push::<SessionLoad>(SessionLoadResult {
+            user_image_count: 0,
             session: session_info("ses_1"),
             entries: vec![transcript_entry(message)],
             truncated: false,

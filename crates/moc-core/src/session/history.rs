@@ -38,6 +38,7 @@ const MAX_PAGE_ENTRIES: usize = 128;
 /// 锁内 O(1) 冻结的分页引用快照：只克隆 `Arc` 句柄与小元数据，展开、截断与序列化全在锁外执行。
 pub(crate) struct FrozenPageRefs {
     pub(crate) session: SessionInfo,
+    user_image_count: usize,
     has_fusion: bool,
     anchors: Arc<Vec<(usize, String)>>,
     /// 仅当本实例未持有写租约时探测磁盘锁文件，避免将自身持锁投影为外部只读锁。
@@ -108,6 +109,7 @@ pub(crate) fn freeze_page_refs(
             .cloned()
     };
     FrozenPageRefs {
+        user_image_count: state.user_images.len(),
         session: state.session_info(),
         has_fusion: state.has_fusion,
         anchors: Arc::clone(&state.fusion_anchors),
@@ -183,9 +185,13 @@ pub(crate) fn build_load_page_result(
             MAX_PAGE_BYTES
         }
     };
+    let mut partial_user = None;
     if let Some(chat) = &mut chat {
         // 只让最近几轮参与实时更新；更早的完整轮次由窗口直接定位。
-        let start = if frozen.transcript_ids_unique && end == frozen.transcript.len() {
+        let initial = options.before_entry_id.is_none();
+        let start = if !frozen.transcript_ids_unique {
+            0
+        } else if initial {
             frozen
                 .turns
                 .iter()
@@ -193,7 +199,11 @@ pub(crate) fn build_load_page_result(
                 .nth(3)
                 .map_or(0, |mark| mark.start)
         } else {
-            0
+            // 半轮续读只填到该轮开头。更早的轮次已经可以从历史窗口独立读取。
+            match frozen.turns.binary_search_by_key(&end, |mark| mark.start) {
+                Err(i) if i > 0 => frozen.turns[i - 1].start,
+                _ => 0,
+            }
         };
         let remaining;
         (entries, cursor, remaining) = preview::chat_page(
@@ -211,7 +221,6 @@ pub(crate) fn build_load_page_result(
                 && mark.start < end
             {
                 // 字节或条数预算落在半轮时，只保留后方完整轮次。剩下的整轮交给随机访问窗口。
-                // 若连末轮都放不下，仍按精确条目游标续读，不能丢失运行中的工具。
                 if mark.start != cursor {
                     *chat = ChatHistoryPreview::default();
                     let remaining;
@@ -227,7 +236,24 @@ pub(crate) fn build_load_page_result(
                 }
                 chat.earlier_turns = count.try_into().expect("轮次可编码为游标");
                 chat.earlier_outline = work::earlier_outline(&frozen, count);
+            } else if initial && !entries.is_empty() {
+                // 末轮本身超出首屏预算。提问单独投影，不改变正文游标或割裂工具调用与结果。
+                let start = frozen.turns[count - 1].start;
+                if frozen.transcript[start].is_user_bubble() {
+                    let mut user = (*frozen.transcript[start]).clone();
+                    let projection = preview::project_entry(&mut user);
+                    if !projection.deferred.is_empty() {
+                        chat.deferred_entries
+                            .insert(user.id.clone(), projection.deferred);
+                    }
+                    partial_user = Some(Box::new(user));
+                    chat.earlier_turns = (count - 1).try_into().expect("轮次可编码为游标");
+                    chat.earlier_outline = work::earlier_outline(&frozen, count - 1);
+                }
             }
+        }
+        if initial && cursor > 0 && !entries.is_empty() {
+            chat.earlier_changes = work::earlier_changes(&frozen, cursor);
         }
     } else {
         entries.reserve(end.min(limit));
@@ -373,7 +399,9 @@ pub(crate) fn build_load_page_result(
     session.lock = frozen.lock_file.and_then(lock::read);
     Ok(SessionLoadPageResult {
         session,
+        user_image_count: frozen.user_image_count,
         entries,
+        partial_user,
         has_more,
         todos: frozen.todos,
         plans,
@@ -466,6 +494,7 @@ impl SessionTable {
         session.lock = self.external_lock(session_id, &record);
         Ok(SessionLoadResult {
             session,
+            user_image_count: state.user_images.len(),
             entries,
             truncated: start > 0,
             todos: if omit_auxiliary {

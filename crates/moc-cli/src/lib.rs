@@ -9,7 +9,14 @@ mod commands;
 mod print;
 mod render;
 mod repl;
+pub mod restart;
+pub mod shared;
 pub mod update;
+pub fn is_shared(args: &CliArgs, frontend: Frontend) -> bool {
+    std::env::var_os("MOC_SHARED_CORE").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && !args.models
+        && (frontend == Frontend::Web || (frontend == Frontend::Default && repl::use_tui(args)))
+}
 
 pub use args::CliArgs;
 pub use args::OutputFormat;
@@ -46,7 +53,7 @@ pub enum Frontend {
     Acp,
 }
 
-pub async fn run(config: CliArgs, frontend: Frontend) -> anyhow::Result<()> {
+pub async fn run(config: CliArgs, frontend: Frontend) -> anyhow::Result<Option<restart::Restart>> {
     // 进程级资源采样（`/monitor` 的数据源）：所有前端形态共用同一个环形缓冲，
     // worker 子进程走独立入口不经过这里。
     moc_core::procstats::start();

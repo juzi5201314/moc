@@ -63,6 +63,8 @@
 //! - [Responses](https://developers.openai.com/api/docs/guides/function-calling#streaming)
 //!   的参数 delta 是增量，arguments.done、output_item.done 和最终 output 是快照。
 //!   快照覆盖已收字段而不再次拼接；最终正文只补发缺失后缀，已输出正文与快照冲突时报错。
+//!   默认使用 SSE；开启 [`LlmConfig::websocket`] 时通过 Codex WebSocket v2 交付相同事件。
+//!   同一会话用 [`ResponsesSession::turn`] 创建每次提示的路由状态，工具续跑复用同一个 [`ResponsesTurn`]。
 //! - [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions)
 //!   的流式和非流式响应都只消费 choice 0，其他候选不得污染正文、工具调用或结束原因。
 //!   兼容网关拆分工具名时，完整名称通过工具快照更新，不重复创建调用。
@@ -81,6 +83,7 @@
 pub mod client;
 pub mod codec;
 pub mod config;
+pub mod decision;
 pub mod error;
 pub mod guard;
 pub mod image_gen;
@@ -91,12 +94,16 @@ pub mod stream;
 pub mod traffic;
 pub mod types;
 
-pub use client::{Client, ClientBuilder, PreparedStream, ResponsesTurn};
+pub use client::{Client, ClientBuilder, PreparedStream, ResponsesSession, ResponsesTurn};
 pub use codec::{RequestInspection, RequestSource, inspect_request};
 pub use config::{
     Auth, CacheConfig, CacheTtl, EndpointStyle, InstructionBlock, LlmConfig, MaxTokensField,
     PersistentProtocol, Protocol, ResponseFormatDialect, ThinkingWire, ToolChoiceDialect,
     ToolSchemaDialect, WireConfig,
+};
+pub use decision::{
+    DecisionAnswer, DecisionConfig, DecisionDialect, DecisionQuestion, DecisionRequest,
+    DecisionResponse, DecisionUsage,
 };
 pub use error::{ApiError, ApiErrorKind, LlmError, TransportError, TransportKind};
 pub use guard::{LoopChannel, LoopViolation, StreamGuardConfig};
@@ -104,7 +111,7 @@ pub use image_gen::{
     EditEncoding, GeneratedImage, ImageGenError, ImageGenParams, ImageGenResponse, ImageInputFile,
 };
 pub use images::{
-    ImageBytesInfo, RequestDiagnostics, image_dimensions, inspect_image_bytes,
+    ImageBytesInfo, ImageLimits, RequestDiagnostics, image_dimensions, inspect_image_bytes,
     make_tool_preview_image, validate_image, validate_image_bytes,
 };
 pub use moc_llm_types::message_content;

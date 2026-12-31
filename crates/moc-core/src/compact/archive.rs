@@ -32,14 +32,20 @@ pub async fn write(
     let start = visible_history_start(state);
     let transcript = Arc::clone(&state.transcript);
     let wrapped = Arc::clone(&state.wrapped_context_messages);
-    let has_fusion = state.has_fusion;
+    let suspended = if state.has_fusion {
+        (start..transcript.len())
+            .filter(|&index| state.suspended_wait_at(index))
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let indexed = moc_shared::task::spawn_blocking(move || {
         write_indexed(
             &directory,
             &transcript[start..],
             start,
             &wrapped,
-            has_fusion,
+            &suspended,
             MAX_SEGMENT_BYTES,
         )
     })
@@ -109,7 +115,7 @@ fn write_indexed(
     entries: &[Arc<TranscriptEntry>],
     start: usize,
     wrapped: &HashMap<usize, moc_llm::Message>,
-    has_fusion: bool,
+    suspended: &HashSet<usize>,
     limit: usize,
 ) -> io::Result<bool> {
     let index_path = directory.join("INDEX.md");
@@ -126,7 +132,8 @@ fn write_indexed(
     let mut next = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let disk_name = entry.file_name().to_string_lossy().into_owned();
+        let name = crate::session::packed::logical(directory, &disk_name).to_owned();
         if let Some(number) = name
             .strip_prefix("segment-")
             .and_then(|s| s.strip_suffix(".md"))
@@ -135,7 +142,7 @@ fn write_indexed(
             next = next.max(number.saturating_add(1));
             let meta = entry.metadata()?;
             if meta.is_file() {
-                sizes.insert(name, meta.len());
+                sizes.insert(name, crate::session::packed::size(&entry.path(), &meta)?);
             }
         }
     }
@@ -148,10 +155,7 @@ fn write_indexed(
         let mut line = 1;
         let mut flush = |data: &mut Vec<u8>, number: usize| -> io::Result<()> {
             let path = directory.join(format!("segment-{number:04}.md"));
-            let mut tmp = NamedTempFile::new_in(directory)?;
-            tmp.write_all(data)?;
-            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-            created.push(path);
+            created.push(crate::session::packed::create(&path, data)?);
             data.clear();
             Ok(())
         };
@@ -163,7 +167,7 @@ fn write_indexed(
             let Some(message) = crate::session::state::sanitize_context_message(
                 entry,
                 wrapped.get(&(start + offset)),
-                has_fusion,
+                suspended.contains(&(start + offset)),
             ) else {
                 continue;
             };
@@ -310,8 +314,24 @@ mod tests {
         let dir = root.path();
         let index = dir.join("INDEX.md");
         std::fs::write(&index, "# Compaction history\n\n旧索引\n").unwrap();
-        write_indexed(dir, &state.transcript[..2], 0, &HashMap::new(), false, 512).unwrap();
-        write_indexed(dir, &state.transcript, 0, &HashMap::new(), false, 512).unwrap();
+        write_indexed(
+            dir,
+            &state.transcript[..2],
+            0,
+            &HashMap::new(),
+            &HashSet::new(),
+            512,
+        )
+        .unwrap();
+        write_indexed(
+            dir,
+            &state.transcript,
+            0,
+            &HashMap::new(),
+            &HashSet::new(),
+            512,
+        )
+        .unwrap();
         let locations = std::fs::read_to_string(&index).unwrap();
         assert!(locations.contains("旧索引"));
         let mut combined = String::new();
@@ -331,7 +351,17 @@ mod tests {
         }
         // 已归档分段被截断时，不能把旧索引当作原文已完整写入的证明。
         std::fs::write(dir.join("segment-0000.md"), "").unwrap();
-        assert!(write_indexed(dir, &state.transcript, 0, &HashMap::new(), false, 512).is_err());
+        assert!(
+            write_indexed(
+                dir,
+                &state.transcript,
+                0,
+                &HashMap::new(),
+                &HashSet::new(),
+                512
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read_to_string(index).unwrap(), locations);
     }
 }

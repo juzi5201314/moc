@@ -10,8 +10,10 @@ import {
   askDelete,
   commitNaming,
   confirmDelete,
+  dirtyEditorFilesForRepo,
   loadDir,
   loadFileContent,
+  migrateDraftFiles,
   noteExternalChange,
   type OpenFile,
   refreshExpanded,
@@ -20,9 +22,11 @@ import {
   saveFile,
   setDraft,
   startNaming,
+  switchWorktreeFiles,
   targetKey,
   useFiles,
 } from "./files";
+import { usePanel } from "./panel";
 
 vi.mock("@/protocol/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/protocol/client")>()),
@@ -185,6 +189,75 @@ function openTab(content: string, modifiedMs: number, draft = content) {
 
 const tab = () => useFiles.getState().bySession.s.tabs[0];
 const flush = () => new Promise((done) => setTimeout(done, 0));
+
+it("切换工作树只重定向当前会话的文件标签，不误改历史 diff 或其他会话草稿", () => {
+  openTab("原文件", 1);
+  const { s } = useFiles.getState().bySession;
+  const other = { ...s, tabs: [{ ...tab(), draft: "另一会话未保存的内容" }] };
+  useFiles.setState({ bySession: { s, other } });
+  const panel = usePanel.getState();
+  for (const id of ["s", "other"]) {
+    panel.openTab(id, { kind: "file", target: tab().target });
+    panel.openTab(id, { kind: "diff", path: PATH });
+  }
+  expect(dirtyEditorFilesForRepo("/w", "/w", "s")).toEqual([]);
+  expect(dirtyEditorFilesForRepo("/w")).toEqual(["a.txt"]);
+  switchWorktreeFiles("s", "/w", "/new");
+  const panels = usePanel.getState().bySession;
+  expect(panels.s.groups.primary.tabs.map((t) => t.ref)).toEqual([
+    { kind: "file", target: { kind: "fs", path: "/new/a.txt" } },
+    { kind: "diff", path: PATH },
+  ]);
+  expect(panels.other.groups.primary.tabs[0].ref).toEqual({
+    kind: "file",
+    target: other.tabs[0].target,
+  });
+  expect(useFiles.getState().bySession.other).toBe(other);
+  expect(useFiles.getState().bySession.s.tabs).toHaveLength(0);
+  panel.dropSession("s");
+  panel.dropSession("other");
+});
+
+it("草稿会话转正迁移编辑缓冲与冲突，加载中的文件改用新会话接收内容", async () => {
+  openTab("磁盘", 1, "编辑中");
+  const draft = useFiles.getState().bySession.s;
+  const editing = { ...tab(), diskConflict: true };
+  const pending = { ...tab(), target: { kind: "fs" as const, path: "/w/b.txt" }, loading: true };
+  useFiles.setState({ bySession: { "draft-session": { ...draft, tabs: [editing, pending] } } });
+  vi.mocked(rpc.call).mockResolvedValue(read("已加载", 2));
+  migrateDraftFiles("real");
+  await flush();
+  const state = useFiles.getState().bySession;
+  expect(state["draft-session"]).toBeUndefined();
+  expect(state.real.tabs[0]).toEqual(editing);
+  expect(state.real.tabs[1]).toMatchObject({ content: "已加载", loading: false });
+  expect(rpc.call).toHaveBeenCalledExactlyOnceWith("fs/read_file", { path: "/w/b.txt" });
+});
+
+it("草稿转正时保留保存队列，旧响应只同步写入版本，不覆盖后续输入", async () => {
+  openTab("原文", 1, "甲");
+  useFiles.setState({ bySession: { "draft-session": useFiles.getState().bySession.s } });
+  const write = deferred<FsWriteFileResult>();
+  vi.mocked(rpc.call)
+    .mockReturnValueOnce(write.promise)
+    .mockResolvedValueOnce({ path: PATH, size: 3, modified_ms: 3 });
+  const first = saveFile("draft-session", KEY);
+  await flush();
+  migrateDraftFiles("s");
+  setDraft("s", KEY, "乙");
+  const second = saveFile("s", KEY);
+  await flush();
+  expect(rpc.call).toHaveBeenCalledTimes(1);
+  write.resolve({ path: PATH, size: 3, modified_ms: 2 });
+  await first;
+  expect(await second).toBe(true);
+  expect(rpc.call).toHaveBeenLastCalledWith("fs/write_file", {
+    path: PATH,
+    content: "乙",
+    expected_modified_ms: 2,
+  });
+  expect(tab()).toMatchObject({ content: "乙", draft: "乙", modifiedMs: 3 });
+});
 
 it("迟到的旧读取不覆盖较新的读取与之后输入的草稿", async () => {
   openTab("v0", 0);

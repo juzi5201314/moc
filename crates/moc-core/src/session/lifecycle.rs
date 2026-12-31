@@ -24,6 +24,42 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 
+pub(crate) fn root_swarm_status(
+    state: &SessionState,
+) -> Option<moc_protocol::methods::SessionSwarmStatus> {
+    state
+        .swarm
+        .as_ref()
+        .filter(|commit| commit.summary.root_id == state.session.id)
+        .and_then(|commit| crate::service::events::swarm_status_of(Some(&commit.summary)))
+}
+
+pub(crate) fn root_swarm_status_for_sidecar(
+    sidecar: &Path,
+    state: &SessionState,
+) -> Option<moc_protocol::methods::SessionSwarmStatus> {
+    let commit = state
+        .swarm
+        .as_ref()
+        .filter(|commit| commit.summary.root_id == state.session.id)?;
+    let mut status = crate::service::events::swarm_status_of(Some(&commit.summary))?;
+    if status.phase == moc_protocol::methods::SwarmPhase::Running
+        && !status.paused
+        && status.pulse.workers.is_none()
+        && status.pulse.members > 1
+        && status.pulse.working == 0
+        && status.pulse.queued == 0
+        && status.pulse.interrupted == 0
+    {
+        status.pulse.workers = crate::swarm::cold_active_workers(
+            sidecar,
+            &commit.summary.swarm_id,
+            commit.summary.revision,
+        );
+    }
+    Some(status)
+}
+
 impl SessionTable {
     /// 只登记内存状态；transcript 在第一次 append 时才写盘，空会话不会留下文件。
     /// `compress` 由调用者传入本工作区的有效配置，格式在创建时固定。
@@ -38,21 +74,72 @@ impl SessionTable {
         origin: SessionOrigin,
         compress: bool,
     ) -> Result<SessionInfo, CoreError> {
+        self.create_with_worktree(
+            cwd, model, engine, permission, title, origin, compress, None,
+        )
+        .await
+    }
+
+    /// 创建新会话并可选绑定受管工作树元信息；受管工作树会话按主仓库根分桶，
+    /// 避免工作树回收后在 sessions 目录下留下单会话碎片目录。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_with_worktree(
+        &self,
+        cwd: impl AsRef<Path>,
+        model: &str,
+        engine: SessionEngine,
+        permission: SessionPermission,
+        title: Option<&str>,
+        origin: SessionOrigin,
+        compress: bool,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    ) -> Result<SessionInfo, CoreError> {
         let cwd = cwd.as_ref();
-        let session_id = ids::session_id();
+        let session_id = if origin
+            .agent
+            .as_ref()
+            .is_some_and(|meta| meta.boost.is_some())
+        {
+            format!(
+                "{}{}",
+                ids::BOOST_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else if origin
+            .agent
+            .as_ref()
+            .and_then(|meta| meta.preset.as_deref())
+            == Some(crate::agents::preset::PLAN_REVIEWER)
+            // 审查者的 Explorer 也属于隔离分支：禁用插件、技能和外部写入式会话控制。
+            || origin.parent_session_id.as_deref().is_some_and(|id| id.starts_with(ids::REVIEW_PREFIX))
+        {
+            format!(
+                "{}{}",
+                ids::REVIEW_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else {
+            ids::session_id()
+        };
         let created_at_ms = now_ms();
         let title = title
             .map(sanitize_title)
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| t!("core.session.new_title").into_owned());
         let origin_parent = origin.parent_session_id.clone();
-        let header = Entry::header(
+        let bucket_cwd = worktree
+            .as_ref()
+            .filter(|wt| wt.managed)
+            .map(|wt| PathBuf::from(&wt.repo_root))
+            .unwrap_or_else(|| cwd.to_path_buf());
+        let header = Entry::header_with_worktree(
             session_id.clone(),
             cwd.to_string_lossy().into_owned(),
             model.to_owned(),
             engine,
             permission,
             origin,
+            worktree,
             title,
             created_at_ms,
         );
@@ -61,23 +148,30 @@ impl SessionTable {
         let paths = match origin_parent.as_deref() {
             Some(parent) => {
                 self.store
-                    .paths_for_child(cwd, parent, &session_id, created_at_ms, compress)
+                    .paths_for_child(&bucket_cwd, parent, &session_id, created_at_ms, compress)
                     .await?
             }
-            None if compress => self
+            None if compress => {
+                self.store
+                    .paths_for_compressed(&bucket_cwd, &session_id, created_at_ms)
+            }
+            None => self
                 .store
-                .paths_for_compressed(cwd, &session_id, created_at_ms),
-            None => self.store.paths_for(cwd, &session_id, created_at_ms),
+                .paths_for(&bucket_cwd, &session_id, created_at_ms),
         };
         let info = state.session_info();
         self.records.write().insert(
             session_id,
             Arc::new(SessionRecord {
+                permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+                permission_change: Mutex::new(()),
                 state: Arc::new(Mutex::new(state)),
                 prompt_lock: Arc::new(Mutex::new(())),
                 skills_compacting: AtomicBool::new(false),
                 title_generation: Default::default(),
                 append_lock: Mutex::new(()),
+                delivery_lock: Mutex::new(()),
+                delivery_pending: AtomicBool::new(false),
                 active: AtomicBool::new(true),
                 pinned: AtomicBool::new(true),
                 accessed: std::sync::atomic::AtomicU64::new(now_ms()),
@@ -85,8 +179,12 @@ impl SessionTable {
                 file: Mutex::new(None),
                 header,
                 paths,
+                environment: parking_lot::RwLock::new(moc_shared::environment::current()),
+                binding: parking_lot::Mutex::new((1, Some(now_ms()))),
+                files: Default::default(),
+                ownership: Default::default(),
                 lease: parking_lot::Mutex::new(None),
-                lease_gate: Mutex::new(()),
+                lease_gate: Default::default(),
                 rewind_stash: parking_lot::Mutex::new(Vec::new()),
                 orphaned_agents: parking_lot::Mutex::new(BTreeSet::new()),
             }),
@@ -96,9 +194,19 @@ impl SessionTable {
 
     /// 返回已加载会话；磁盘会话按需读入。
     pub async fn get(&self, session_id: &str) -> Result<Arc<SessionRecord>, CoreError> {
+        self.get_optional(session_id)
+            .await?
+            .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))
+    }
+
+    /// 只有内存和磁盘都没有记录时才返回 None，锁冲突和读取失败原样传播。
+    pub(crate) async fn get_optional(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<Arc<SessionRecord>>, CoreError> {
         if let Some(record) = self.records.read().get(session_id).cloned() {
             record.accessed.store(now_ms(), Ordering::Relaxed);
-            return Ok(record);
+            return Ok(Some(record));
         }
         self.load_record(session_id).await
     }
@@ -108,7 +216,7 @@ impl SessionTable {
     pub(super) async fn load_record(
         &self,
         session_id: &str,
-    ) -> Result<Arc<SessionRecord>, CoreError> {
+    ) -> Result<Option<Arc<SessionRecord>>, CoreError> {
         let gate = {
             let mut loading = self.loading.lock();
             loading.retain(|_, gate| gate.strong_count() > 0);
@@ -124,15 +232,16 @@ impl SessionTable {
         let _loading = gate.lock().await;
         if let Some(record) = self.records.read().get(session_id).cloned() {
             record.accessed.store(now_ms(), Ordering::Relaxed);
-            return Ok(record);
+            return Ok(Some(record));
         }
-        let paths = self
-            .store
-            .find(session_id)
-            .await?
-            .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
-        // 只读加载不碰写租约：写者持锁期间读者仍可查看已写入的完整行。
-        // 版本先于重放取样：读入期间有外部追加时，后续租约升级/列表查询必须失效。
+        let Some(paths) = self.store.find(session_id).await? else {
+            return Ok(None);
+        };
+        // 单飞门闩内先取得所有权；只有写入升级才核对队列和修复残尾。
+        let ownership = self
+            .locking
+            .then(|| self.own(paths.lock_file(session_id), "moc-core"))
+            .transpose()?;
         let file = self.store.open(&paths).await?;
         let state = self.store.read_state(&paths).await?;
         if state.session.id != session_id {
@@ -160,11 +269,15 @@ impl SessionTable {
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?;
         let record = Arc::new(SessionRecord {
+            permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+            permission_change: Mutex::new(()),
             state: Arc::new(Mutex::new(state)),
             prompt_lock: Arc::new(Mutex::new(())),
             skills_compacting: AtomicBool::new(false),
             title_generation: Default::default(),
             append_lock: Mutex::new(()),
+            delivery_lock: Mutex::new(()),
+            delivery_pending: AtomicBool::new(true),
             active: AtomicBool::new(true),
             pinned: AtomicBool::new(false),
             accessed: std::sync::atomic::AtomicU64::new(now_ms()),
@@ -172,8 +285,12 @@ impl SessionTable {
             file: Mutex::new(Some(file)),
             header,
             paths,
+            environment: Default::default(),
+            binding: Default::default(),
+            files: Default::default(),
+            ownership: parking_lot::Mutex::new(ownership),
             lease: parking_lot::Mutex::new(None),
-            lease_gate: Mutex::new(()),
+            lease_gate: Default::default(),
             rewind_stash: parking_lot::Mutex::new(Vec::new()),
             orphaned_agents: parking_lot::Mutex::new(orphaned_agents),
         });
@@ -208,6 +325,7 @@ impl SessionTable {
                         && Arc::strong_count(&record.prompt_lock) == 1
                 }) {
                     if let Some(removed) = records.remove(&id) {
+                        removed.revoke_permission();
                         evicted.push(removed);
                     }
                     bytes = bytes.saturating_sub(size);
@@ -219,7 +337,7 @@ impl SessionTable {
         for removed in &evicted {
             self.cache_record_listing(removed).await;
         }
-        Ok(record)
+        Ok(Some(record))
     }
 
     /// 仅返回当前已驻留内存的会话句柄，绝不触发磁盘冷加载。
@@ -243,10 +361,13 @@ impl SessionTable {
                 has_message.then(|| super::store::CachedListing {
                     info: state.session_info(),
                     last_finish_reason: state.last_finish_reason.clone(),
+                    last_finish_at_ms: state.last_finish_at_ms,
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
+                    pending_delivery: !state.delivery.outbox.is_empty(),
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
+                    swarm: root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
                     agent_message: None,
                 }),
             );
@@ -280,31 +401,43 @@ impl SessionTable {
             .collect())
     }
 
-    /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因（供 `session/list` 冷恢复状态摘要）。
+    /// 列出顶层会话及冷恢复摘要（结束原因、蜂群状态与外部锁），供 `session/list` 初始化侧栏。
     ///
     /// 本实例持有的写租约直接在内存中短路，其余会话在单次 `spawn_blocking` 批量探测 `.lock`。
+    pub async fn list_root_summaries(
+        &self,
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
+        let mut sessions = self.list_unlocked_root_summaries().await?;
+        self.populate_external_locks(&mut sessions, |summary| &mut summary.info)
+            .await?;
+        Ok(sessions)
+    }
+
+    /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因。
     pub async fn list_with_finish_reasons(
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
-        let mut sessions = self.list_unlocked_with_finish_reasons().await?;
-        self.populate_external_locks(&mut sessions, |(info, _)| info)
-            .await?;
-        Ok(sessions)
+        Ok(self
+            .list_root_summaries()
+            .await?
+            .into_iter()
+            .map(|summary| (summary.info, summary.last_finish_reason))
+            .collect())
     }
 
     /// 无锁列出顶层会话（供 `session/search` 预筛候选，零 `.lock` 探测）。
     pub(super) async fn list_unlocked(&self) -> Result<Vec<SessionInfo>, CoreError> {
         Ok(self
-            .list_unlocked_with_finish_reasons()
+            .list_unlocked_root_summaries()
             .await?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|summary| summary.info)
             .collect())
     }
 
-    async fn list_unlocked_with_finish_reasons(
+    async fn list_unlocked_root_summaries(
         &self,
-    ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
         let records: Vec<_> = self.records.read().values().cloned().collect();
         for record in records {
             self.cache_record_listing(&record).await;
@@ -313,7 +446,6 @@ impl SessionTable {
         Ok(summaries
             .into_iter()
             .filter(|summary| !summary.info.is_subagent())
-            .map(|summary| (summary.info, summary.last_finish_reason))
             .collect())
     }
 
@@ -330,7 +462,9 @@ impl SessionTable {
             let records = self.records.read();
             records
                 .iter()
-                .filter(|&(_, record)| record.lease.lock().is_some())
+                .filter(|&(_, record)| {
+                    record.lease.lock().is_some() || record.ownership.lock().is_some()
+                })
                 .map(|(id, _)| id.clone())
                 .collect()
         };
@@ -413,7 +547,19 @@ impl SessionTable {
         .await
     }
 
-    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
+    pub(crate) async fn child_summaries(
+        &self,
+        root_id: &str,
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let root = self.get(root_id).await?;
+        let paths = self
+            .store
+            .child_journals(&root.paths.sidecar, false)
+            .await?;
+        self.local_summaries(paths, |_, r| r.parent_id() == Some(root_id))
+            .await
+    }
+    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未写入磁盘的子会话。
     pub(crate) async fn descendant_summaries(
         &self,
         root_id: &str,
@@ -467,10 +613,13 @@ impl SessionTable {
                 PersistedSessionSummary {
                     info,
                     last_finish_reason: state.last_finish_reason.clone(),
+                    last_finish_at_ms: state.last_finish_at_ms,
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
+                    pending_delivery: !state.delivery.outbox.is_empty(),
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
+                    swarm: root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
                 },
             );
         }
@@ -499,30 +648,42 @@ impl SessionTable {
     pub async fn unload(&self, session_id: &str) -> Result<(), CoreError> {
         let record = self.get(session_id).await?;
         let _prompt = record.try_prompt_lock()?;
+        let _change = record.permission_change.lock().await;
+        let mut gate = record.lease_gate.lock().await;
+        self.check_record(session_id, &record)?;
         self.cache_record_listing(&record).await;
-        self.unload_locked(session_id, &record);
+        self.unload_locked(session_id, &record, &mut gate);
         Ok(())
     }
 
-    /// 调用者必须持有该 record 的提示锁，防止已经拿到句柄的请求继续写入。
-    pub(crate) fn unload_locked(&self, session_id: &str, record: &SessionRecord) {
+    /// 调用方同时持有提示锁、权限变更锁和生命周期门闩。
+    pub(crate) fn unload_locked(
+        &self,
+        session_id: &str,
+        record: &SessionRecord,
+        gate: &mut super::queue::QueueState,
+    ) {
         record.active.store(false, Ordering::Release);
-        self.release_lease(record);
+        record.revoke_permission();
         self.records.write().remove(session_id);
+        self.release_locked(record, gate);
     }
 
     pub async fn delete(&self, session_id: &str) -> Result<(), CoreError> {
         let record = self.get(session_id).await?;
         let _prompt = record.try_prompt_lock()?;
-        self.ensure_storage_lease(session_id, &record, "moc-core")
+        let _change = record.permission_change.lock().await;
+        let mut gate = record.lease_gate.lock().await;
+        self.acquire_locked(session_id, &record, "moc-core", &mut gate)
             .await?;
-        self.delete_locked(session_id, &record).await
+        self.delete_locked(session_id, &record, &mut gate).await
     }
 
     pub(crate) async fn delete_locked(
         &self,
         session_id: &str,
         record: &SessionRecord,
+        gate: &mut super::queue::QueueState,
     ) -> Result<(), CoreError> {
         let _append = record.append_lock.lock().await;
         // 删除期间保持租约：先让文件从磁盘消失，再放开内核锁，否则另一个进程
@@ -530,7 +691,7 @@ impl SessionTable {
         let result = self.store.delete(session_id, &record.paths).await;
         // 删除失败也可能已移除 transcript；必须停用旧记录并释放独立于索引的租约，
         // 避免持有旧句柄的追加请求继续写入已被删除的文件。
-        self.unload_locked(session_id, record);
+        self.unload_locked(session_id, record, gate);
         result
     }
 }

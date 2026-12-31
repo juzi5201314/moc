@@ -36,11 +36,13 @@ pub const TABS: &[&str] = &[
     "skills",
     "tools",
     "sandbox",
+    "worktree",
     "context",
     "session",
     "mcp",
     "ui",
     "plugins",
+    "network",
 ];
 
 /// 编译期查找指定选项卡在 [`TABS`] 中的索引，避免顺序调整时硬编码下标漂移。
@@ -74,6 +76,7 @@ fn tab_of(path: &[String]) -> &'static str {
         Some("providers") => "providers",
         Some("tools" | "web_fetch") => "tools",
         Some("sandbox") => "sandbox",
+        Some("worktree") => "worktree",
         Some("compaction" | "limits") => "context",
         Some("context_files" | "system_prompt" | "git") => "instructions",
         Some("defaults" | "agents" | "models") => "models",
@@ -81,6 +84,7 @@ fn tab_of(path: &[String]) -> &'static str {
         Some("skills") => "skills",
         Some("mcp") => "mcp",
         Some("plugins") => "plugins",
+        Some("network") => "network",
         // 界面语言与 TUI 偏好同属「UI」页（Web 放在 General 的 Theme 下方）。
         Some("tui" | "language") => "ui",
         _ => "session",
@@ -98,11 +102,14 @@ pub(super) fn tab_title(tab: &str) -> &str {
         "skills" => "Skills",
         "tools" => "Tools",
         "sandbox" => "Sandbox",
+        "worktree" => moc_i18n::try_translate(moc_i18n::locale(), "core.config.tabs.worktree")
+            .unwrap_or("Worktrees"),
         "context" => "Context",
         "session" => "Session",
         "mcp" => "MCP",
         "ui" => "UI",
         "plugins" => "Plugins",
+        "network" => "Network",
         other => other,
     }
 }
@@ -158,6 +165,7 @@ pub enum Job {
     Models(u64),
     /// 测试供应商连通性。
     TestProvider(u64),
+    TestDecision(u64),
     /// 仅更新发起请求的选择框，不占用面板读写状态。
     ExecutableChoices(tokio::task::Id),
     /// 检测所选或自定义 bash shell 的可用性，通过后再写入配置。
@@ -409,7 +417,9 @@ fn model_role(path: &[String]) -> Option<&str> {
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
-                && matches!(role.as_str(), "explore" | "title" | "browser") =>
+                && moc_shared::model::CHAT_ROLES
+                    .iter()
+                    .any(|(key, _)| role == key) =>
         {
             Some(role)
         }
@@ -437,6 +447,10 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             let mut options = vec![("inherit", t!("tui.swarm.inherit_coordinator").into_owned())];
             options.extend(swarm_role_options());
             options
+        }
+        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
+        "plan_reviewer" | "boost_worker" | "boost_improver" => {
+            vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
         }
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),

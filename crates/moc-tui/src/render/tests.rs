@@ -156,6 +156,7 @@ fn prompt_resource_refs_render_and_map_atomically() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.refs.take_missing("ses_test", "@src/main.rs");
     app.refs.store(
@@ -220,6 +221,7 @@ fn terminal_title_reflects_app_state() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     assert_eq!(terminal_title(&app), "moc — myproject");
 
@@ -356,6 +358,7 @@ fn status_legend_hit_area_carries_the_menu() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("构造测试终端");
     let mut view = ScrollbackView::new();
@@ -455,11 +458,22 @@ fn status_legend_hit_area_carries_the_menu() {
             terminal
                 .draw(|frame| draw(frame, &mut app, &mut view))
                 .unwrap();
-            assert!(!app.legend_tip_area.is_empty(), "保留帮助或停止入口");
+            if running {
+                let row = Rect::new(0, app.engine_area.y, width, 1);
+                assert!(row_text(&terminal, row).contains("Esc Stop"));
+                assert!(app.legend_tip_area.is_empty(), "停止提示不能通过点击触发");
+            } else {
+                assert!(!app.legend_tip_area.is_empty(), "保留帮助入口");
+            }
             assert_eq!(row_text(&terminal, app.engine_area), "standard+plan");
             assert_eq!(row_text(&terminal, app.permission_tag_area), "full");
             let model = row_text(&terminal, app.model_tag_area);
-            assert_eq!(model, "Fusion", "状态栏不展开组合的任一侧");
+            assert_eq!(
+                model,
+                "Fusion",
+                "状态栏不展开组合的任一侧，宽度={width}，运行中={running}：{}",
+                row_text(&terminal, Rect::new(0, app.engine_area.y, width, 1))
+            );
             assert!(app.model_tag_area.right() < app.engine_area.x);
             if width <= 86 {
                 let selector = app.session.as_ref().unwrap().model.clone();
@@ -518,6 +532,30 @@ fn manual_shell_full_access_hint_preserves_prompt_legends() {
                 assert!(row.contains(permission.as_str()));
             }
         }
+    }
+}
+
+#[test]
+fn startup_tip_uses_the_prompt_gap_without_clipping_the_link() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Theme::global(), events);
+    app.startup_tip = Some(moc_protocol::StartupTip {
+        message: "Using PowerShell. Install Git Bash for better Bash compatibility.".into(),
+        action: moc_protocol::StartupTipAction::InstallGitBash,
+    });
+    let mut view = ScrollbackView::new();
+    for width in [40, 80, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|f| draw(f, &mut app, &mut view)).unwrap();
+        let row: String = (0..width)
+            .filter_map(|x| terminal.backend().buffer().cell((x, app.prompt_area.y - 1)))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(row.contains("Git Bash"));
+        assert_eq!(row.contains("https://gitforwindows.org/"), width >= 80);
+        assert_eq!(row.contains("https:"), width >= 80);
     }
 }
 

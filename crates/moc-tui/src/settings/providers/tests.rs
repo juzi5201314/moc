@@ -52,6 +52,47 @@ fn panel(document: Value) -> SettingsPanel {
     panel
 }
 
+#[test]
+fn decision_mode_switches_fields_atomically_and_inherits_provider_dialect() {
+    let mut page = panel(
+        json!({"providers":{"p":{"api":"openai_chat","decision_dialect":"openrouter",
+        "models":{"v/m":{"image_gen":true,"input":["text","image"],"reasoning":false}}}}}),
+    );
+    let base = ["providers", "p", "models", "v/m"].map(String::from);
+    page.open_model("p", "v/m");
+    page.put_model_kind(&base, Some("Decision"));
+    page.rebuild();
+    let model = page.value(&base).unwrap();
+    assert_eq!(model["image_gen"], false);
+    assert_eq!(model["decision"], true);
+    assert_eq!(model["compat"]["decision_dialect"], "openrouter");
+    assert!(page.rows.iter().any(|r| matches!(
+        r.kind,
+        RowKind::Action(ProviderAction::TestDecision(
+            moc_protocol::DecisionSample::Image
+        ))
+    )));
+    assert!(
+        !page
+            .fields
+            .iter()
+            .any(|f| f.path.starts_with(&base) && f.path[4] == "reasoning")
+    );
+    page.put_model_kind(&base, None);
+    page.rebuild();
+    assert_eq!(page.current_model_kind(), "Chat");
+    assert_eq!(page.value(&base).unwrap()["reasoning"], false);
+    let mut dedicated = panel(json!({"providers":{"p":{"api":"decisions","models":{"m":{}}}}}));
+    dedicated.open_model("p", "m");
+    assert_eq!(dedicated.current_model_kind(), "Decision");
+    assert!(
+        !dedicated
+            .rows
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Action(ProviderAction::ModelKind)))
+    );
+}
+
 fn discovery(generation: u64, ids: &[&str]) -> Discovery {
     Discovery {
         generation,
@@ -160,6 +201,14 @@ fn provider_and_model_subtabs_separate_connection_compat_and_on_demand_params() 
     assert!(panel.rows.iter().any(|row| {
         matches!(&row.kind, RowKind::Field(index) if panel.fields[*index].path == ["providers", "p", "models", "m", "context_window"])
     }));
+    let websocket = ["providers", "p", "models", "m", "websocket"];
+    assert!(panel.rows.iter().any(|row| {
+        matches!(row.kind, RowKind::Field(index) if panel.fields[index].path == websocket)
+    }));
+    assert_eq!(
+        panel.value(&websocket.map(String::from)),
+        Some(&json!(false))
+    );
     assert!(
         !panel.rows.iter().any(|row| {
             matches!(&row.kind, RowKind::Field(index) if panel.fields[*index].path == ["providers", "p", "models", "m", "max_request_bytes"])
@@ -214,6 +263,13 @@ fn api_switch_replaces_stale_provider_fields_before_save_reply() {
         panel.filter = "effort".into();
         panel.rebuild();
         for provider in ["p", "q"] {
+            assert_eq!(
+                panel
+                    .fields
+                    .iter()
+                    .any(|field| field.path == ["providers", provider, "models", "m", "websocket"]),
+                provider == "p" && api == Some("openai_responses")
+            );
             let path = [
                 "providers",
                 provider,

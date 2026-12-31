@@ -162,7 +162,7 @@ impl<'a> Python<'a, '_, '_> {
         }
     }
 
-    // global / nonlocal 的赋值影响已有绑定，不能继续沿用调用前的常量值。
+    // global / nonlocal 的赋值影响已有绑定，不能继续使用调用前的常量值。
     fn mark_outer_writes(&mut self, names: &[ast::Identifier], global: bool) {
         for name in names {
             let name = name.as_str();

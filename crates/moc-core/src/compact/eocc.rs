@@ -113,10 +113,13 @@ pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> 
             }
             None => replay::user_request(state, *index),
         })
-        .map(|(_, entry)| entry);
+        .map(|(index, _)| index);
     let first = requests.next()?;
-    let quote = |entry: &moc_protocol::TranscriptEntry| {
-        let message = entry.context_message().expect("任务请求不会排除上下文");
+    let quote = |index: usize| {
+        let entry = &state.transcript[index];
+        let message = state
+            .context_message(index)
+            .expect("任务请求不会排除上下文");
         replay::request_excerpt(
             &message,
             &format!("\n<request id=\"{}\">\n", entry.id),
@@ -165,8 +168,8 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         state,
         messages,
         instructions,
+        plan,
         budget,
-        ..
     } = input;
     let summary_model = sampler.model;
     let inner = sampler.inner;
@@ -187,7 +190,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let kept_entry = visible().nth(kept);
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let task = task_message(state, kept_index);
-    let reminder = reminder::render(inner, state).await;
+    let reminder = reminder::render(inner, state, plan).await;
     let counter = super::TokenCounter::for_model(session_model);
     let reminder_tokens = reminder
         .as_ref()

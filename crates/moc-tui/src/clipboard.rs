@@ -327,7 +327,7 @@ async fn run(
     stdin: Option<&[u8]>,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(moc_shared::shell::ChildKind::Helper.command(program));
     command.args(args);
     let mut child = command
         .stdout(std::process::Stdio::piped())

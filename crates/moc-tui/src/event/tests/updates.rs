@@ -246,6 +246,7 @@ fn tool_preview_promotes_in_place_and_cleans_only_unstarted_calls() {
     apply_update(
         &mut app,
         SessionUpdate::ToolFinished {
+            approval: None,
             prompt_id: "p".into(),
             tool_call_id: "exec_1".into(),
             name: "execute".into(),
@@ -642,7 +643,11 @@ fn transient_guard_notice_replaces_in_place_and_clears_on_work_tool_start() {
             transient: true,
         },
     );
-    assert_eq!(app.blocks.len(), after_resolve, "前置块移除后仍应原位替换而非追加");
+    assert_eq!(
+        app.blocks.len(),
+        after_resolve,
+        "前置块移除后仍应原位替换而非追加"
+    );
     apply_update(
         &mut app,
         SessionUpdate::Error {
@@ -754,6 +759,69 @@ fn upstream_mismatch_folds_into_warning_text() {
     assert_eq!(app.warning.as_deref(), Some("effort high → medium"));
 }
 
+#[test]
+fn degradation_notice_upserts_in_place_and_clears_on_dismiss() {
+    use crate::transcript::{Block, NoteTone};
+    use moc_protocol::DegradationNoticeInfo;
+
+    let mut app = app();
+    let first = DegradationNoticeInfo {
+        wave_id: "wave_1".into(),
+        model: "p/m".into(),
+        signals: vec!["upstream_tokens".into()],
+        summary: "token 2.15×".into(),
+        evidence: vec!["ev1".into()],
+        dismissed: false,
+    };
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationNotice {
+            entry_id: "e1".into(),
+            at_ms: 10,
+            notice: first.clone(),
+        },
+    );
+    let warn_notes = |app: &App| -> Vec<String> {
+        app.blocks
+            .iter()
+            .filter_map(|e| match &e.block {
+                Block::Note {
+                    text,
+                    tone: NoteTone::Warn,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(warn_notes(&app).len(), 1);
+    assert!(warn_notes(&app)[0].contains("token 2.15×"));
+
+    // 同波升级证据原地替换，不追加第二条。
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationNotice {
+            entry_id: "e2".into(),
+            at_ms: 20,
+            notice: DegradationNoticeInfo {
+                signals: vec!["upstream_tokens".into(), "behavior_loop".into()],
+                summary: "token 2.15× · loop".into(),
+                evidence: vec!["ev1".into(), "ev2".into()],
+                ..first
+            },
+        },
+    );
+    assert_eq!(warn_notes(&app).len(), 1);
+    assert!(warn_notes(&app)[0].contains("ev2"));
+
+    apply_update(
+        &mut app,
+        SessionUpdate::DegradationDismissed {
+            wave_id: "wave_1".into(),
+        },
+    );
+    assert!(warn_notes(&app).is_empty());
+}
+
 /// 压缩提示从 0s 开始计时，完成后原位替换，不追加第二条。
 #[test]
 fn compaction_note_ticks_then_replaces_in_place() {
@@ -781,6 +849,7 @@ fn compaction_note_ticks_then_replaces_in_place() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     let note = |app: &App| match app.blocks.last().map(|entry| &entry.block) {
         Some(Block::Note { text, tone }) => (text.clone(), *tone),
@@ -890,6 +959,7 @@ fn pruning_compaction_is_labelled_as_trim() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
 
     apply_update(&mut app, SessionUpdate::ContextCompactionStarted);
@@ -963,6 +1033,7 @@ fn failed_compaction_ends_the_running_note() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
 
     apply_update(&mut app, SessionUpdate::ContextCompactionStarted);
@@ -1046,7 +1117,10 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
     let old_session = app.session.as_ref().expect("测试会话").id.clone();
     // 旧会话的提示仍在飞，前端运行中切到另一个会话。
     app.inflight_prompts.insert(old_session.clone());
-    app.interrupt_pending.insert(old_session.clone());
+    app.queue_views
+        .entry(old_session.clone())
+        .or_default()
+        .operation = Some("op_a".into());
     let mut other = app.session.clone().expect("测试会话");
     other.id = "ses_other".into();
     app.switch_session(other, Vec::new());
@@ -1100,7 +1174,18 @@ async fn foreign_session_updates_are_dropped_and_recycled() {
         !app.inflight_prompts.contains(&old_session),
         "旧会话收尾应回收在飞记账"
     );
-    assert!(!app.interrupt_pending.contains(&old_session));
+    assert_eq!(
+        app.queue_views[&old_session].operation.as_deref(),
+        Some("op_a"),
+        "生成结束不代表主槽释放"
+    );
+    apply_update_and_refresh(
+        &mut app,
+        &connection,
+        old_session.clone(),
+        SessionUpdate::MainSlotChanged { operation_id: None },
+    );
+    assert!(app.queue_views[&old_session].operation.is_none());
     assert!(app.blocks.is_empty(), "旧会话内容不得落到新会话转写");
 
     connection.shutdown().await;
@@ -1199,6 +1284,7 @@ fn automatic_retry_discards_only_current_preview() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.prompt_running = true;
     app.push_block(Block::Assistant {

@@ -13,6 +13,7 @@ import {
   Prec,
   StateEffect,
   StateField,
+  Transaction,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -22,11 +23,24 @@ import {
   placeholder as placeholderText,
   WidgetType,
 } from "@codemirror/view";
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { Maximize2Icon, Minimize2Icon } from "lucide-react";
+import {
+  type CSSProperties,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { KBD } from "@/components/common/icon-button";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
+import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
+import { useMobile } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
+import { editorMaxHeight, observeEditorShrink } from "./composer-layout";
 
 export type EditorChip = { from: number; to: number; chip: RefChipData };
 
@@ -39,7 +53,11 @@ export type ComposerEditorHandle = {
 };
 
 type Props = {
+  /** 切换会话或提问草稿时重建 EditorState 以隔离撤销栈，同时复用底层 EditorView DOM 实例。 */
+  draftKey?: string;
   value: string;
+  /** 正在翻阅的历史是临时预览，清空或切换范围时不能将其存进撤销栈。 */
+  historyPreview?: boolean;
   /** 升序、互不重叠，坐标对应 `value`。 */
   chips: EditorChip[];
   placeholder: string;
@@ -176,26 +194,64 @@ const ghostHintField = StateField.define<DecorationSet>({
 /** 外部同步写入的标记：不回调 onChange，避免与受控 value 互相触发。 */
 const external = Annotation.define<boolean>();
 
+/** 单行直接翻阅；多行须到文首/文末，软换行也要先让编辑器在行间移动。 */
+export function handleInputHistory(
+  event: KeyboardEvent,
+  view: EditorView,
+  browse: (direction: "up" | "down", caret: number) => { text: string; caret: number } | undefined,
+): boolean {
+  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const { doc, selection } = view.state;
+  if (selection.ranges.length !== 1 || !selection.main.empty) return false;
+  const down = event.key === "ArrowDown";
+  const boundary = down ? doc.length : 0;
+  const { head } = selection.main;
+  if (head !== boundary) {
+    if (doc.lines > 1 || view.moveToLineBoundary(selection.main, down, true).head !== boundary) {
+      return false;
+    }
+  }
+  const next = browse(down ? "down" : "up", head);
+  if (!next) return false;
+  // 文本与选区同一事务落定，连续按键不依赖下一帧；翻阅本身不进撤销栈。
+  view.dispatch({
+    changes: { from: 0, to: doc.length, insert: next.text },
+    selection: { anchor: next.caret },
+    scrollIntoView: true,
+    annotations: [external.of(true), Transaction.addToHistory.of(false)],
+  });
+  return true;
+}
+
 const placeholderConf = new Compartment();
 const attributesConf = new Compartment();
-const sizeConf = new Compartment();
 
+const MOBILE_LINES = 3;
+
+// CodeMirror 每次创建主题都会注册新样式。高度由外层变量传入，所有草稿共用同一主题。
 const baseTheme = EditorView.theme({
-  "&": { color: "inherit", backgroundColor: "transparent", fontSize: "inherit" },
+  "&": {
+    color: "inherit",
+    backgroundColor: "transparent",
+    fontSize: "inherit",
+    minHeight: "var(--composer-min-height)",
+  },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowX: "hidden" },
-  ".cm-content": { padding: "16px 16px 6px", caretColor: "var(--foreground)" },
+  ".cm-scroller": {
+    fontFamily: "inherit",
+    lineHeight: "inherit",
+    overflowX: "hidden",
+    overflowY: "auto",
+    maxHeight: "var(--composer-max-height)",
+  },
+  ".cm-content": {
+    padding: "var(--composer-content-padding, 16px 16px 6px)",
+    caretColor: "var(--foreground)",
+  },
   ".cm-line": { padding: "0" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--foreground)" },
   ".cm-placeholder": { color: "var(--text-tertiary)" },
 });
-
-function sizeTheme(minHeight: number, maxHeight: number): Extension {
-  return EditorView.theme({
-    "&": { minHeight: `${minHeight}px` },
-    ".cm-scroller": { maxHeight: `${maxHeight}px`, overflowY: "auto" },
-  });
-}
 
 /** 占位文案：反引号包住的按键组合渲染成键帽（`Ctrl+Enter` → Ctrl ↵）。 */
 function placeholderContent(text: string): Extension {
@@ -226,8 +282,30 @@ function placeholderContent(text: string): Extension {
   ];
 }
 
+function buildChipDecorations(value: string, chips: EditorChip[], host: SlotHost): DecorationSet {
+  if (!chips.length) return Decoration.none;
+  return Decoration.set(
+    chips
+      .filter((entry) => entry.to <= value.length && entry.from < entry.to)
+      .map((entry) =>
+        Decoration.replace({ widget: new ChipWidget(entry, host) }).range(entry.from, entry.to),
+      ),
+    true,
+  );
+}
+
+function buildGhostDecorations(value: string, ghostHint?: string): DecorationSet {
+  return ghostHint && value.length > 0
+    ? Decoration.set([
+        Decoration.widget({ widget: new GhostHintWidget(ghostHint), side: 1 }).range(value.length),
+      ])
+    : Decoration.none;
+}
+
 export function ComposerEditor({
+  draftKey,
   value,
+  historyPreview = false,
   chips,
   placeholder,
   ghostHint,
@@ -244,8 +322,16 @@ export function ComposerEditor({
   onCopy,
   ref,
 }: Props) {
+  const t = useT();
+  const mobile = useMobile();
+  const [overflowing, setOverflowing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const lastDraftKeyRef = useRef(draftKey);
+  const wasPreview = useRef(false);
+  const configRef = useRef({ placeholder, attributes });
+  configRef.current = { placeholder, attributes };
   const handlers = useRef({ onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy });
   handlers.current = { onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy };
   const [slots, setSlots] = useState<ReadonlyMap<HTMLElement, EditorChip>>(new Map());
@@ -267,93 +353,122 @@ export function ComposerEditor({
       }),
   });
 
-  // 在同步装饰前创建编辑器，切换草稿重新挂载时也能立即显示已有引用。
+  const createState = useRef((doc: string) => {
+    const cfg = configRef.current;
+    return EditorState.create({
+      doc,
+      extensions: [
+        history(),
+        EditorView.lineWrapping,
+        baseTheme,
+        chipField,
+        ghostHintField,
+        placeholderConf.of(placeholderContent(cfg.placeholder)),
+        attributesConf.of(EditorView.contentAttributes.of(cfg.attributes)),
+        Prec.highest(
+          EditorView.domEventHandlers({
+            keydown: (event, view) =>
+              !event.isComposing && !view.composing && handlers.current.onKeyDown(event, view),
+            paste: (event, view) => handlers.current.onPaste(event, view),
+            copy: (event, view) => handlers.current.onCopy(event, view, false),
+            cut: (event, view) => handlers.current.onCopy(event, view, true),
+            blur: () => {
+              handlers.current.onBlur?.();
+              return false;
+            },
+            // 拖入的文件交给外层拖放区上传；CodeMirror 默认会把文件当文本读进来
+            drop: (event) => Boolean(event.dataTransfer?.files.length),
+          }),
+        ),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.updateListener.of((update) => {
+          const head = update.state.selection.main.head;
+          if (
+            update.docChanged &&
+            !update.transactions.some((transaction) => transaction.annotation(external))
+          ) {
+            const typed = update.transactions.some((transaction) =>
+              transaction.isUserEvent("input.type"),
+            );
+            const deleted = update.transactions.some((transaction) =>
+              transaction.isUserEvent("delete"),
+            );
+            handlers.current.onChange(update.state.doc.toString(), head, typed, deleted);
+          } else if (update.selectionSet) {
+            handlers.current.onCursor(head);
+          }
+        }),
+      ],
+    });
+  });
+
+  // 在同步装饰前创建编辑器；切换草稿时复用同一个 EditorView，仅替换 EditorState。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 初始值只在创建时使用
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const view = new EditorView({
       parent: host,
-      state: EditorState.create({
-        doc: value,
-        extensions: [
-          history(),
-          EditorView.lineWrapping,
-          baseTheme,
-          chipField,
-          ghostHintField,
-          placeholderConf.of(placeholderContent(placeholder)),
-          attributesConf.of(EditorView.contentAttributes.of(attributes)),
-          sizeConf.of(sizeTheme(minHeight, maxHeight)),
-          Prec.highest(
-            EditorView.domEventHandlers({
-              keydown: (event, view) =>
-                !event.isComposing && !view.composing && handlers.current.onKeyDown(event, view),
-              paste: (event, view) => handlers.current.onPaste(event, view),
-              copy: (event, view) => handlers.current.onCopy(event, view, false),
-              cut: (event, view) => handlers.current.onCopy(event, view, true),
-              blur: () => {
-                handlers.current.onBlur?.();
-                return false;
-              },
-              // 拖入的文件交给外层拖放区上传；CodeMirror 默认会把文件当文本读进来
-              drop: (event) => Boolean(event.dataTransfer?.files.length),
-            }),
-          ),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
-          EditorView.updateListener.of((update) => {
-            const head = update.state.selection.main.head;
-            if (
-              update.docChanged &&
-              !update.transactions.some((transaction) => transaction.annotation(external))
-            ) {
-              const typed = update.transactions.some((transaction) =>
-                transaction.isUserEvent("input.type"),
-              );
-              const deleted = update.transactions.some((transaction) =>
-                transaction.isUserEvent("delete"),
-              );
-              handlers.current.onChange(update.state.doc.toString(), head, typed, deleted);
-            } else if (update.selectionSet) {
-              handlers.current.onCursor(head);
-            }
-          }),
-        ],
-      }),
+      state: createState.current(value),
     });
     viewRef.current = view;
+    const disconnect = observeEditorShrink(view.scrollDOM, () => {
+      if (view.hasFocus) {
+        view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+      }
+    });
     return () => {
+      disconnect?.();
       view.destroy();
       viewRef.current = null;
     };
   }, []);
 
-  // 受控内容与控件装饰：只替换差异段，保住光标映射与撤销栈；控件坐标按新文本给出。
+  // 观察内容而非限高后的滚动区，软换行、引用胶囊和旋转屏幕都会改变实际行数。
+  const measureLines = mobile && value.length > 0;
+  useLayoutEffect(() => {
+    const content = viewRef.current?.contentDOM;
+    if (!measureLines || !content || typeof ResizeObserver === "undefined") {
+      setOverflowing(false);
+      setExpanded(false);
+      return;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      const lineHeight = Number.parseFloat(getComputedStyle(content).lineHeight);
+      const overflow = entry.contentRect.height > MOBILE_LINES * lineHeight;
+      setOverflowing(overflow);
+      if (!overflow) setExpanded(false);
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [measureLines]);
+
+  // 受控内容与控件装饰：草稿切换时重置 EditorState 以隔离撤销栈；同草稿只替换差异段以保住光标与撤销栈。
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const current = view.state.doc.toString();
-    const decorations = Decoration.set(
-      chips
-        .filter((entry) => entry.to <= value.length && entry.from < entry.to)
-        .map((entry) =>
-          Decoration.replace({ widget: new ChipWidget(entry, slotHost.current) }).range(
-            entry.from,
-            entry.to,
-          ),
-        ),
-      true,
-    );
-    const ghostDecorations =
-      ghostHint && value.length > 0
-        ? Decoration.set([
-            Decoration.widget({ widget: new GhostHintWidget(ghostHint), side: 1 }).range(
-              value.length,
-            ),
-          ])
-        : Decoration.none;
+    const decorations = buildChipDecorations(value, chips, slotHost.current);
+    const ghostDecorations = buildGhostDecorations(value, ghostHint);
+    const changedDraft = lastDraftKeyRef.current !== draftKey;
+    const addToHistory = !wasPreview.current && !historyPreview;
+    wasPreview.current = historyPreview;
+    const state = changedDraft ? createState.current(value) : view.state;
+    // 普通键入已经写入 CodeMirror，回传的受控值没有改变装饰时不再派发空事务。
+    const effects = [];
+    if (decorations !== state.field(chipField)) effects.push(setChips.of(decorations));
+    if (ghostDecorations !== state.field(ghostHintField)) {
+      effects.push(setGhostHint.of(ghostDecorations));
+    }
+    if (changedDraft) {
+      lastDraftKeyRef.current = draftKey;
+      setExpanded(false);
+      // 先装好装饰再替换视图，避免先挂载纯文本又同步读取选区。
+      view.setState(effects.length ? state.update({ effects }).state : state);
+      return;
+    }
+    const current = state.doc.toString();
     if (current === value) {
-      view.dispatch({ effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)] });
+      if (effects.length) view.dispatch({ effects });
       return;
     }
     let start = 0;
@@ -372,10 +487,10 @@ export function ComposerEditor({
         to: current.length - end,
         insert: value.slice(start, value.length - end),
       },
-      annotations: external.of(true),
-      effects: [setChips.of(decorations), setGhostHint.of(ghostDecorations)],
+      annotations: [external.of(true), Transaction.addToHistory.of(addToHistory)],
+      effects,
     });
-  }, [value, chips, ghostHint]);
+  }, [draftKey, value, chips, ghostHint, historyPreview]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -390,10 +505,6 @@ export function ComposerEditor({
       effects: attributesConf.reconfigure(EditorView.contentAttributes.of(attributes)),
     });
   }, [attributesKey]);
-
-  useEffect(() => {
-    viewRef.current?.dispatch({ effects: sizeConf.reconfigure(sizeTheme(minHeight, maxHeight)) });
-  }, [minHeight, maxHeight]);
 
   useImperativeHandle(
     ref,
@@ -414,8 +525,34 @@ export function ComposerEditor({
     [],
   );
 
+  const limit = editorMaxHeight(maxHeight);
+  // 手机端将上下留白移到滚动区外，右边固定留出图标位置，显隐时文字不重新折行。
   return (
-    <div ref={hostRef} className={cn("w-full", className)}>
+    <div
+      ref={hostRef}
+      className={cn("moc-composer-input w-full", mobile && "relative pt-4 pb-1.5", className)}
+      style={
+        {
+          "--composer-content-padding": mobile ? "0 44px 0 16px" : undefined,
+          "--composer-min-height": mobile ? "0px" : `${minHeight}px`,
+          "--composer-max-height": mobile && !expanded ? `min(${MOBILE_LINES}lh, ${limit})` : limit,
+        } as CSSProperties
+      }
+    >
+      {mobile && overflowing && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-lg"
+          className="absolute top-1 right-1"
+          aria-label={t(expanded ? "cb.collapse_input" : "cb.expand_input")}
+          aria-expanded={expanded}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
+        </Button>
+      )}
       {[...slots].map(([element, entry]) =>
         createPortal(
           <RefChip

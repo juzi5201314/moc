@@ -12,11 +12,22 @@ pub fn filtered_sessions<'a>(
         .iter()
         .enumerate()
         .filter(|(_, session)| !session.is_subagent())
-        .filter(|(_, session)| scope == SessionScope::All || session.cwd == cwd)
+        .filter(|(_, session)| {
+            scope == SessionScope::All
+                || session.cwd == cwd
+                || session
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.repo_root == cwd)
+        })
         .filter(|(_, session)| {
             query.is_empty()
                 || session.title.to_lowercase().contains(&query)
                 || session.cwd.to_lowercase().contains(&query)
+                || session.worktree.as_ref().is_some_and(|wt| {
+                    wt.branch.to_lowercase().contains(&query)
+                        || wt.repo_root.to_lowercase().contains(&query)
+                })
         })
         .collect()
 }

@@ -37,8 +37,6 @@ type AgentCursorOverlayProps = {
   displayWidth: number;
   displayHeight: number;
   scale: number;
-  onTakeover: () => void;
-  onStopAgent: () => void;
 };
 
 function ScrollArrow({ dir }: { dir: BrowserScrollDirection | null }) {
@@ -70,8 +68,6 @@ export function AgentCursorOverlay({
   displayWidth,
   displayHeight,
   scale,
-  onTakeover,
-  onStopAgent,
 }: AgentCursorOverlayProps) {
   const t = useT();
   const [rippleKey, setRippleKey] = useState(0);
@@ -199,20 +195,38 @@ export function AgentCursorOverlay({
           )}
         </div>
       )}
+    </div>
+  );
+}
 
-      {/* AI 运行时底部居中悬浮快捷控制胶囊：Take over（暂停移交）与 Stop（停止子代理并接管） */}
-      {agentBusy && (
-        <div className="pointer-events-auto absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-popover/95 p-1 shadow-[var(--elevation-popover)] backdrop-blur-sm">
-          <Button size="xs" variant="secondary" className="rounded-full" onClick={onTakeover}>
-            <HandIcon className="size-3" />
-            {t("br.takeover")}
-          </Button>
-          <Button size="xs" variant="destructive" className="rounded-full" onClick={onStopAgent}>
-            <SquareIcon className="size-3" />
-            {t("br.stop_agent")}
-          </Button>
-        </div>
-      )}
+export function AgentControlPill({
+  onTakeover,
+  onStopAgent,
+}: {
+  onTakeover?: () => void;
+  onStopAgent?: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-popover/95 p-1 shadow-[var(--elevation-popover)] backdrop-blur-sm">
+      <Button
+        size="xs"
+        variant="secondary"
+        className="rounded-full has-[>svg]:px-2.5"
+        onClick={onTakeover}
+      >
+        <HandIcon data-icon="inline-start" />
+        {t("br.takeover")}
+      </Button>
+      <Button
+        size="xs"
+        variant="destructive"
+        className="rounded-full has-[>svg]:px-2.5"
+        onClick={onStopAgent}
+      >
+        <SquareIcon data-icon="inline-start" className="fill-current" />
+        {t("br.stop_agent")}
+      </Button>
     </div>
   );
 }

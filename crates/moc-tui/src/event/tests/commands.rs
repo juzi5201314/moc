@@ -38,6 +38,8 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
         .connection
         .client
         .call::<moc_protocol::SessionNew>(moc_protocol::SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -45,6 +47,7 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -58,6 +61,14 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
     );
     crate::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.notice.as_deref(), Some("暂无可压缩的对话历史"));
+    assert!(!h.app.inflight_session_ops.contains(&h.session));
+    assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
+    execute_command(&mut h.app, &h.connection, "/shake media".into());
+    let event = h.settle().await;
+    assert!(
+        matches!(&event, AppEvent::SessionControlSettled { result: Ok(_), notice: Some(notice), .. } if notice == "上下文中没有需要移除的媒体")
+    );
+    crate::interaction::handle_event(&mut h.app, &h.connection, event);
     assert!(!h.app.inflight_session_ops.contains(&h.session));
     assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
     h.shutdown().await;
@@ -410,6 +421,8 @@ async fn alt_m_cycles_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -417,6 +430,7 @@ async fn alt_m_cycles_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -509,6 +523,8 @@ async fn engine_menu_switches_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -516,6 +532,7 @@ async fn engine_menu_switches_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -746,6 +763,83 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
     connection.shutdown().await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn turbo_preserves_blocked_input_and_previews_without_starting() {
+    let (_core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    app.prompt.insert_str_raw("/turbo /ask nested");
+    commit_prompt(&mut app, &connection);
+    assert!(!app.prompt_running);
+    assert_eq!(app.prompt_text(), "/turbo /ask nested");
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo 调查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    app.prompt_running = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/turbo");
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.is_empty());
+    assert!(app.turbo_drafts.is_empty());
+}
+#[tokio::test]
+async fn boost_preserves_rejected_drafts_and_offers_id_bound_recovery() {
+    let (core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    let session = app.session.as_ref().unwrap().id.clone();
+    for text in ["/boost", "/boost /ask nested"] {
+        app.prompt.clear();
+        app.prompt.insert_str_raw(text);
+        commit_prompt(&mut app, &connection);
+        assert!(!app.prompt_running && app.modal.is_none());
+        assert_eq!(app.prompt_text(), text);
+    }
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/boost 调查 ");
+    app.prompt.insert_image("image/png".into(), "AA==".into());
+    app.prompt_running = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.prompt_running = false;
+    app.read_only = true;
+    commit_prompt(&mut app, &connection);
+    assert!(app.prompt.has_attached_images());
+    app.read_only = false;
+    app.prompt.clear();
+    let summary = moc_protocol::BoostSummary {
+        task_id: "current".into(),
+        kind: Some(moc_protocol::BoostKind::Code),
+        phase: moc_protocol::BoostPhase::Improve,
+        round: 2,
+        max_rounds: 3,
+        worker: None,
+        improver: None,
+        suspended: Some("interrupted".into()),
+    };
+    assert_eq!(
+        crate::event::boost::label(&summary),
+        "Boost · Code · 2/3 · Improve"
+    );
+    crate::event::boost::update(&mut app, &session, Some(summary));
+    app.prompt.insert_str_raw("/boost");
+    commit_prompt(&mut app, &connection);
+    assert!(
+        matches!(app.modal.as_ref(),Some(Modal::Ask {params,..}) if params.prompt_id=="current")
+    );
+    app.set_modal(None);
+    crate::event::boost::apply(
+        &mut app,
+        &connection,
+        crate::event::boost::Reply::Choose {
+            session,
+            task: "obsolete".into(),
+            action: crate::event::boost::Action::Resume,
+        },
+    );
+    assert!(!app.prompt_running);
+    connection.shutdown().await;
+    core.shutdown().await;
+}
 /// `/retry` 只重发上下文：不往转写里塞用户块，但占用提示通道。
 #[tokio::test]
 async fn retry_starts_a_prompt_without_adding_a_user_block() {
@@ -920,4 +1014,74 @@ fn usage_formats_cost_and_pricing_status() {
     assert!(pricing_text.contains("3/4"), "{pricing_text}");
     assert!(pricing_text.contains("1200"), "{pricing_text}");
     assert!(pricing_text.contains("models.dev"), "{pricing_text}");
+}
+
+#[tokio::test]
+async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
+    let (_core, connection, mut app, mut receiver, _root) = app_with_core().await;
+    let source_id = app.session.as_ref().unwrap().id.clone();
+
+    // 1. `/fork 自定义分支` 应创建并切换到新的分叉会话。
+    execute_command(&mut app, &connection, "/fork 自定义分支".to_owned());
+    let forked_event = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match receiver.recv().await {
+                Some(event @ AppEvent::Forked { .. }) => break event,
+                Some(_) => continue,
+                None => panic!("事件通道提前关闭"),
+            }
+        }
+    })
+    .await
+    .expect("应收到 Forked 事件");
+    if let AppEvent::Forked {
+        from_rewind_modal,
+        result,
+    } = forked_event
+    {
+        assert!(!from_rewind_modal);
+        crate::event::rewind::apply_forked(&mut app, &connection, from_rewind_modal, *result);
+    }
+    let forked = app.session.as_ref().expect("已切换到分叉会话");
+    assert_ne!(forked.id, source_id);
+    assert_eq!(forked.forked_from.as_deref(), Some(source_id.as_str()));
+    assert_eq!(forked.title, "自定义分支");
+
+    // 2. Rewind 模态选中已回退的未来条目按 `b` 应留在模态并提示拒绝。
+    let mut rewind_state = crate::modal::RewindState::default();
+    let user_entry = moc_protocol::methods::TranscriptEntry {
+        id: "e-future".into(),
+        at_ms: 1,
+        message: moc_protocol::Message::user_text("测试提问"),
+        tool: None,
+        bash: None,
+        agent: None,
+        agent_result: None,
+        goal_round: None,
+        reminder: None,
+        plan_execution: false,
+        plan_execution_start: false,
+        job_notice: None,
+        swarm_wake: None,
+        response: None,
+        compaction: None,
+        degradation: None,
+        finish_reason: None,
+        failure: None,
+        error: None,
+    };
+    rewind_state.set_entries(vec![], vec![user_entry]);
+    app.modal = Some(Modal::Rewind {
+        state: rewind_state,
+    });
+    crate::event::modal_key::handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
+    let Some(Modal::Rewind { state }) = &app.modal else {
+        panic!("future 条目分叉被拒后应留在模态并提示错误");
+    };
+    assert!(state.error.is_some(), "已回退的未来条目不得分叉");
 }

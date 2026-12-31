@@ -45,6 +45,7 @@ import type {
   SettingsDocument,
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
+import { clearInputHistory } from "@/store/input-history";
 import { refreshSideData } from "@/store/lifecycle";
 import {
   type ChatWidth,
@@ -59,6 +60,7 @@ import {
 } from "@/store/prefs";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
 import { SegmentedControl } from "./settings-controls";
@@ -161,6 +163,7 @@ function PixelStepper({
 export function GeneralSection({ activeCwd }: { activeCwd: string }) {
   const t = useT();
   const prefs = usePrefs();
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const server = useConnection((state) => state.server);
   const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
@@ -320,6 +323,22 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               options={TOOL_DETAIL_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
             />
           </SettingRow>
+          <SettingRow
+            label={t("ss.work_collapse")}
+            description={t("ss.work_collapse_desc")}
+            compactControl
+          >
+            <SegmentedControl
+              value={prefs.workCollapse}
+              ariaLabel={t("ss.work_collapse")}
+              onChange={(workCollapse) => prefs.set({ workCollapse })}
+              options={[
+                { value: "never", label: t("ss.work_collapse_never") },
+                { value: "previous", label: t("ss.work_collapse_previous") },
+                { value: "all", label: t("ss.work_collapse_all") },
+              ]}
+            />
+          </SettingRow>
           <SettingRow label={t("ss.widgets")} description={t("ss.widgets_desc")} compactControl>
             <Switch
               aria-label={t("ss.widgets")}
@@ -340,13 +359,12 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
             compactControl
           >
             <SegmentedControl
-              value={prefs.sketchStyle}
+              value={prefs.sketchStyle === "hand_drawn" ? "hand_drawn" : "clean"}
               ariaLabel={t("ss.sketch_style")}
               onChange={(sketchStyle) => prefs.set({ sketchStyle })}
               options={[
                 { value: "hand_drawn", label: t("sk.style_hand") },
                 { value: "clean", label: t("sk.style_clean") },
-                { value: "blueprint", label: t("sk.style_blueprint") },
               ]}
             />
           </SettingRow>
@@ -416,6 +434,48 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               onCheckedChange={(queueOnEnter) => prefs.set({ queueOnEnter })}
             />
           </SettingRow>
+          <SettingRow
+            label={t("ss.input_history")}
+            description={t(confirmClearHistory ? "ss.history_clear_confirm" : "ss.history_desc")}
+            compactControl
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmClearHistory ? (
+                <>
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    onClick={() => {
+                      if (clearInputHistory()) toast.success(t("ss.history_cleared"));
+                      else toast.error(t("ss.history_clear_failed"));
+                      setConfirmClearHistory(false);
+                    }}
+                  >
+                    {t("common.confirm")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <SegmentedControl
+                    value={prefs.historyScope}
+                    ariaLabel={t("ss.input_history")}
+                    onChange={(historyScope) => prefs.set({ historyScope })}
+                    options={[
+                      { value: "off", label: t("common.off") },
+                      { value: "workspace", label: t("ft.workspace") },
+                      { value: "global", label: t("sd.scope_global") },
+                    ]}
+                  />
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(true)}>
+                    {t("common.clear")}
+                  </Button>
+                </>
+              )}
+            </div>
+          </SettingRow>
           <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")} compactControl>
             <Switch
               aria-label={t("ss.notify")}
@@ -435,11 +495,55 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               server ? `${server.server.name} ${server.server.version}` : t("sd.not_connected")
             }
           />
+          <UpdateSettings />
           <InfoRow label={t("ss.protocol")} value={server?.protocol_version ?? "—"} />
           <InfoRow label={t("ss.cwd")} value={cwd ?? "—"} mono />
         </Card>
       </section>
     </div>
+  );
+}
+
+function UpdateSettings() {
+  const t = useT();
+  const { status, act, connected, pending, setOpen } = useUpdates();
+  if (!status) return null;
+  if (status.phase === "unavailable")
+    return <InfoRow label={t("up.title")} value={t("up.unavailable")} />;
+  const label = updateLabel(status);
+  return (
+    <>
+      <SettingRow label={t("up.auto")} description={t("up.auto_hint")} compactControl>
+        <Switch
+          aria-label={t("up.auto")}
+          checked={status.autoCheck}
+          disabled={!connected || !!pending}
+          onCheckedChange={(enabled) => void act({ action: "auto_check", enabled })}
+        />
+      </SettingRow>
+      <SettingRow label={t("up.title")} compactControl>
+        <div className="flex flex-wrap justify-end gap-1">
+          {label && (
+            <Button variant="link" size="xs" onClick={() => setOpen(true)}>
+              {label}
+            </Button>
+          )}
+          {(!label || status.phase === "available" || status.phase === "failed") && (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!connected || !!pending || status.phase === "checking"}
+              onClick={() => {
+                setOpen(true);
+                void act({ action: "check" });
+              }}
+            >
+              {t(status.phase === "checking" ? "up.checking" : "up.check")}
+            </Button>
+          )}
+        </div>
+      </SettingRow>
+    </>
   );
 }
 
@@ -599,6 +703,41 @@ export function ModelSelectorRow({
   return <ChatModelSelectorRow field={field} doc={doc} label={label} />;
 }
 
+const CHAT_ROLES = [
+  "explore",
+  "browser",
+  "title",
+  "plan_reviewer",
+  "boost_worker",
+  "boost_improver",
+  "approval",
+];
+
+/** 从候选目标出发，只有走回当前角色的边会闭环。带斜杠的是普通模型 ID。 */
+function canFollowRole(doc: SettingsDocument, source: string, reference: string, global = false) {
+  const seen = [source];
+  let selector = reference;
+  while (selector.startsWith("role:") && !selector.includes("/")) {
+    const key = selector.slice(5);
+    if (!CHAT_ROLES.includes(key) || seen.includes(key)) return false;
+    seen.push(key);
+    const path = ["models", "roles", key];
+    const effective = getPath(doc.effective, path);
+    const next = global
+      ? (getPath(doc.document, path) ?? getPath(doc.defaults, path) ?? effective)
+      : effective;
+    if (typeof next !== "string") return false;
+    selector = next;
+  }
+  return (
+    selector !== "none" &&
+    selector !== "local" &&
+    selector !== "fusion" &&
+    !selector.startsWith("fusion:") &&
+    !(source === "approval" && selector === "inherit")
+  );
+}
+
 function ChatModelSelectorRow({
   field,
   doc,
@@ -616,47 +755,63 @@ function ChatModelSelectorRow({
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
+  const approval = field.path[1] === "roles" && field.path[2] === "approval";
+  if (approval && scope === "project") return null;
+  const inheritOnly =
+    field.path[1] === "roles" &&
+    ["plan_reviewer", "boost_worker", "boost_improver"].includes(field.path[2]);
   const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
   const isFusion = field.path[1] === "fusion";
   const swarm = field.path[0] === "swarm";
-  const swarmOptions: SpecialModelOption[] = swarm
-    ? [
-        {
-          value: "inherit",
-          label: t("sw.inherit_coordinator"),
-          keywords: ["inherit", "coordinator"],
-        },
-        ...swarmRoleOptions().filter(({ key }) => {
-          const model = getPath(doc.effective, ["models", "roles", key]);
-          return (
-            model !== "none" &&
-            model !== "local" &&
-            model !== "fusion" &&
-            !(typeof model === "string" && model.startsWith("fusion:"))
-          );
-        }),
-      ]
-    : [];
-  const swarmFallback = swarmOptions.find((option) => option.value === fallbackText);
-  const swarmSelection = swarmOptions.find((option) => option.value === selector);
+  const source = swarm ? "swarm" : field.path[2];
+  const references = swarm
+    ? swarmRoleOptions()
+    : doc.fields
+        .filter(
+          ({ path }) => path[0] === "models" && path[1] === "roles" && CHAT_ROLES.includes(path[2]),
+        )
+        .map(({ path, label }) => ({
+          value: `role:${path[2]}`,
+          label: t("ss.follow_role", { role: label }),
+          keywords: ["role", path[2]],
+        }));
+  // 项目覆盖不能掩盖全局配置自身的循环。
+  const roleOptions: SpecialModelOption[] = isFusion
+    ? []
+    : references.filter(
+        ({ value }) =>
+          canFollowRole(doc, source, value) &&
+          (scope !== "global" || canFollowRole(doc, source, value, true)),
+      );
+  if (swarm) {
+    roleOptions.unshift({
+      value: "inherit",
+      label: t("sw.inherit_coordinator"),
+      keywords: ["inherit", "coordinator"],
+    });
+  }
+  const roleFallback = roleOptions.find((option) => option.value === fallbackText);
+  const roleSelection = roleOptions.find((option) => option.value === selector);
+  const canReset =
+    !fallbackText.startsWith("role:") || fallbackText.includes("/") || !!roleFallback;
 
   let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if (swarmFallback) fallbackLabel = swarmFallback.label;
-  else if ((explorer || browserRole) && fallbackText === "inherit")
+  if (roleFallback) fallbackLabel = roleFallback.label;
+  else if ((explorer || browserRole || inheritOnly) && fallbackText === "inherit")
     fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
+  else if (approval && fallbackText === "none") fallbackLabel = t("common.off");
   else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
   else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
   else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
   else if (fallbackText) fallbackLabel = modelName(fallbackText);
 
-  const specials: SpecialModelOption[] = [
-    { value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] },
-  ];
-  if (swarm) {
-    specials.push(...swarmOptions.filter((option) => option !== swarmFallback));
-  } else if (explorer) {
+  const specials: SpecialModelOption[] = [];
+  if (canReset) {
+    specials.push({ value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] });
+  }
+  if (explorer || inheritOnly) {
     if (fallbackText !== "inherit") {
       specials.push({
         value: "inherit",
@@ -664,7 +819,7 @@ function ChatModelSelectorRow({
         keywords: ["inherit", "parent"],
       });
     }
-    if (fallbackText !== "none") {
+    if (explorer && fallbackText !== "none") {
       specials.push({
         value: "none",
         label: t("ss.disable_explorer"),
@@ -702,14 +857,17 @@ function ChatModelSelectorRow({
       });
     }
   }
+  specials.push(...roleOptions.filter((option) => option !== roleFallback));
 
   let displayLabel: string;
   let displayLevel: string | undefined;
   if (!selector) {
     displayLabel = fallbackLabel;
-  } else if (swarmSelection) {
-    displayLabel = swarmSelection.label;
-  } else if ((explorer || browserRole) && selector === "inherit") {
+  } else if (roleSelection) {
+    displayLabel = roleSelection.label;
+  } else if (approval && selector === "none") {
+    displayLabel = t("common.off");
+  } else if ((explorer || browserRole || inheritOnly) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {
     displayLabel = t("ss.disable_explorer");
@@ -721,7 +879,7 @@ function ChatModelSelectorRow({
     displayLabel = t("ss.title_local");
   } else if (parsed.model) {
     displayLabel = modelName(parsed.id);
-    displayLevel = parsed.level && parsed.level !== "off" ? parsed.level : undefined;
+    displayLevel = parsed.level;
   } else {
     displayLabel = t("ss.not_found", { id: parsed.id });
   }
@@ -740,7 +898,7 @@ function ChatModelSelectorRow({
       description={field.description}
       title={field.path.join(".")}
       overridden={overridden}
-      onReset={() => write("")}
+      onReset={canReset ? () => write("") : undefined}
     >
       <RoleModelPicker
         value={selector}
@@ -771,9 +929,13 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
             {t("ss.roles_subagents")}
           </h3>
           <Card>
-            {subagents.map((field) => (
-              <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
-            ))}
+            {subagents.map((field) =>
+              field.kind.type === "bool" ? (
+                <FieldRow key={field.path.join(".")} field={field} doc={doc} />
+              ) : (
+                <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+              ),
+            )}
           </Card>
         </section>
       )}

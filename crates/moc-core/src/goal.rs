@@ -22,6 +22,8 @@ use crate::service::prompt::PromptRun;
 use crate::service::{CoreInner, invalid_params, to_rpc};
 use crate::session::entries::GoalSnapshot;
 
+pub(crate) mod progress;
+
 /// goal 续跑轮里允许 `blocked` 的最小轮号：前三轮必须先推进过工作，
 /// 不允许第一轮就以「做不到」收场。
 pub(crate) const MIN_ROUND_BEFORE_BLOCK: u32 = 4;
@@ -73,6 +75,52 @@ impl GoalArmed {
             Ordering::Acquire,
         );
     }
+}
+
+/// 剥离前导 `/goal` 命令令牌（仅识别词边界，避免误改普通正文或 `/goal/...` 路径）。
+pub(crate) fn strip_command_prefix(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("/goal") {
+        if rest.is_empty() {
+            return "";
+        }
+        if rest.starts_with(char::is_whitespace) {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
+/// 校验并构造新的活跃目标快照（`session/goal` 与 `session/prompt(enter_goal)` 共用）。
+pub(crate) fn validate_new_goal(
+    state: &crate::session::state::SessionState,
+    objective: &str,
+    now: u64,
+) -> Result<GoalSnapshot, RpcError> {
+    let objective = objective.trim();
+    if objective.is_empty() {
+        return Err(err(
+            "GOAL_INVALID_OBJECTIVE",
+            moc_i18n::t!("core.goal.empty_objective"),
+        ));
+    }
+    if let Some(goal) = &state.goal
+        && goal.phase != GoalPhase::Complete
+    {
+        return Err(err(
+            "GOAL_ALREADY_EXISTS",
+            moc_i18n::t!("core.goal.already_exists"),
+        ));
+    }
+    Ok(GoalSnapshot {
+        id: crate::ids::goal_id(),
+        revision: 1,
+        objective: objective.to_owned(),
+        phase: GoalPhase::Active,
+        blocked_reason: None,
+        created_at_ms: now,
+        updated_at_ms: now,
+    })
 }
 
 /// 快照 + 回放计数 + 进程内 armed → 线上投影。
@@ -150,32 +198,7 @@ pub(crate) async fn apply_action(
         }
         match &action {
             GoalAction::Show | GoalAction::Unset => None,
-            GoalAction::Create { objective } => {
-                let objective = objective.trim();
-                if objective.is_empty() {
-                    return Err(err(
-                        "GOAL_INVALID_OBJECTIVE",
-                        moc_i18n::t!("core.goal.empty_objective"),
-                    ));
-                }
-                if let Some(goal) = &state.goal
-                    && goal.phase != GoalPhase::Complete
-                {
-                    return Err(err(
-                        "GOAL_ALREADY_EXISTS",
-                        moc_i18n::t!("core.goal.already_exists"),
-                    ));
-                }
-                Some(GoalSnapshot {
-                    id: crate::ids::goal_id(),
-                    revision: 1,
-                    objective: objective.to_owned(),
-                    phase: GoalPhase::Active,
-                    blocked_reason: None,
-                    created_at_ms: now,
-                    updated_at_ms: now,
-                })
-            }
+            GoalAction::Create { objective } => Some(validate_new_goal(&state, objective, now)?),
             GoalAction::Edit { objective } => {
                 let objective = objective.trim();
                 if objective.is_empty() {
@@ -280,6 +303,9 @@ pub(crate) async fn apply_action(
             }
         }
     }
+    if changed || (matches!(action, GoalAction::Resume) && !runtime.goal_armed.is_armed()) {
+        runtime.goal_progress.reset();
+    }
     // armed 语义：create/resume 激活续跑；pause/clear 摘掉；edit 保持原值；
     // 落库失败的路径到不了这里。
     match action {
@@ -287,16 +313,12 @@ pub(crate) async fn apply_action(
         GoalAction::Pause | GoalAction::Unset => runtime.goal_armed.set(false),
         GoalAction::Show | GoalAction::Edit { .. } => {}
     }
-    // 用户暂停：正在跑的、属于该目标的 goal round 一并中止（对齐 DSH：宿主
-    // pause 中止在跑的轮；别的提示不受影响）。
+    // 用户暂停：正在跑的、属于该目标的提示（`/goal <msg>` 首轮或续跑轮）一并中止。
     if matches!(action, GoalAction::Pause) {
-        let abort = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
-            runtime
-                .goal_active_round
-                .lock()
-                .as_ref()
-                .is_some_and(|meta| meta.goal_id == goal.id)
-        });
+        let abort =
+            record.state.lock().await.goal.as_ref().is_some_and(|goal| {
+                runtime.goal_active_id.lock().as_deref() == Some(goal.id.as_str())
+            });
         if abort && let Some(guard) = runtime.guard.lock().as_ref() {
             guard.cancel.cancel();
         }
@@ -317,15 +339,8 @@ pub(crate) async fn apply_action(
     {
         let title_target = {
             let state = record.state.lock().await;
-            (!state.session.is_subagent()
-                && crate::service::prompt::title::is_default_title(&state.session.title))
-            .then(|| {
-                (
-                    crate::session::persistence::TitleSnapshot::new(&record, &state, false),
-                    state.model.clone(),
-                    state.session.cwd.clone(),
-                )
-            })
+            crate::service::prompt::title::auto_snapshot(&record, &state)
+                .map(|snapshot| (snapshot, state.model.clone(), state.session.cwd.clone()))
         };
         if let Some((snapshot, session_model, cwd)) = title_target {
             let project_config = inner
@@ -533,12 +548,17 @@ pub(crate) async fn apply_tool_update(
             },
         }
     };
+    let changed = next.is_some();
     if let Some(snapshot) = next {
         inner
             .sessions
             .append_goal_change(session_id, Some(snapshot))
             .await
             .map_err(to_rpc)?;
+    }
+    // 无需落库的 resume 也能把已解除武装的 active 目标重新激活。
+    if changed || !runtime.goal_armed.is_armed() {
+        runtime.goal_progress.reset();
     }
     match update {
         ToolUpdate::Complete | ToolUpdate::Blocked { .. } | ToolUpdate::Pause => {
@@ -690,6 +710,7 @@ pub(crate) async fn maybe_continue(
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: Some(meta),
@@ -798,5 +819,15 @@ mod tests {
         assert!(text.contains("rounds completed: 11"));
         assert!(text.contains("Blocked reason (model-reported): 依赖缺失"));
         assert!(text.contains("get_goal") && text.contains("update_goal"));
+    }
+
+    #[test]
+    fn strip_command_prefix_only_strips_word_boundary_goal() {
+        assert_eq!(strip_command_prefix("/goal 修复单测"), "修复单测");
+        assert_eq!(strip_command_prefix("  /goal\n多行目标  "), "多行目标");
+        assert_eq!(strip_command_prefix("/goal"), "");
+        assert_eq!(strip_command_prefix("/goal   "), "");
+        assert_eq!(strip_command_prefix("/goal/file.txt"), "/goal/file.txt");
+        assert_eq!(strip_command_prefix("直接目标"), "直接目标");
     }
 }

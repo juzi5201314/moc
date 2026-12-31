@@ -1,11 +1,14 @@
-// 会话顶栏：标题（双击/菜单重命名）+ 目录与分支面包屑 + 只读状态 + 检查面板与更多操作。
+// 会话顶栏：标题、目录与分支面包屑、执行进度、只读状态、检查面板与更多操作。
 
 import {
+  ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
+  GitForkIcon,
   Loader2Icon,
   LockIcon,
   Minimize2Icon,
@@ -21,6 +24,8 @@ import {
 import { Fragment, type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { ChatOutlineSlot } from "@/components/common/markdown-outline";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { BeeSprite } from "@/components/swarm/bees";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,14 +48,15 @@ import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
 } from "@/lib/subagents";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
+import type { BoostSummary } from "@/protocol/types.gen";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
@@ -62,10 +68,13 @@ import {
 } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { switchFocusedSubagent } from "@/store/panel-actions";
-import { workspaceName } from "@/store/sessions";
+import { workspaceKey, workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, useTranscript } from "@/store/transcript";
+import { openTurbo } from "@/store/turbo";
 import { clearSubagentFocus, popSubagentFocus, useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
+import { boostProgress } from "./boost-controls";
 import { GitBranchPicker } from "./git-branch-picker";
 import { OverviewPanel } from "./overview-panel";
 
@@ -100,7 +109,7 @@ export function HeaderTooltip({
   );
 }
 
-/** 侧栏收起时，顶栏左侧补上展开与新建入口。 */
+/** 侧栏收起时，顶栏左侧补上移动端抽屉入口与新建会话按钮。 */
 export function SidebarReveal() {
   const t = useT();
   const collapsed = useLayout((state) => state.sidebarCollapsed);
@@ -108,10 +117,99 @@ export function SidebarReveal() {
   const narrow = useNarrow();
   if (!(narrow ? !overlay : collapsed)) return null;
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5">
+      <MobileNavButton />
       <IconButton label={t("hd.new")} shortcut="Alt N" onClick={() => createQuickSession()}>
         <SquarePenIcon />
       </IconButton>
+    </div>
+  );
+}
+
+const progressClass = "h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline";
+
+function BoostButton({ boost }: { boost: BoostSummary }) {
+  const [open, setOpen] = useState(false);
+  const { stage, round, title, description } = boostProgress(boost);
+  const label = ["Boost", stage, round].filter(Boolean).join(" · ");
+  const details = (
+    <div className="flex flex-col gap-0.5 text-left">
+      <span className="font-medium">{title}</span>
+      <span className="font-normal">{description}</span>
+    </div>
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <HeaderTooltip content={details} disabled={open}>
+        <PopoverTrigger asChild>
+          <Badge asChild variant="brand">
+            <button type="button" aria-label={label} className={progressClass}>
+              Boost
+              <span className="hidden @min-[16rem]/identity:inline">· {stage}</span>
+              {round && <span className="hidden @min-[37rem]/identity:inline">· {round}</span>}
+            </button>
+          </Badge>
+        </PopoverTrigger>
+      </HeaderTooltip>
+      <PopoverContent aria-label={label} className="w-fit max-w-[min(24rem,90vw)] p-3 text-xs">
+        {details}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function SessionProgress({ sessionId }: { sessionId: string }) {
+  const t = useT();
+  const boost = useTranscript((state) => {
+    const view = state.bySession[sessionId];
+    if (!view?.running && !view?.mainOperationId && !view?.activeOperationId) return null;
+    return view.boost?.suspended ? null : view.boost;
+  });
+  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
+  if (boost) {
+    return (
+      <div role="status" className="flex shrink-0">
+        <BoostButton key={boost.task_id} boost={boost} />
+      </div>
+    );
+  }
+  if (!turbo || turbo.phase === "delivered" || turbo.phase === "abandoned") return null;
+  const stage = {
+    planning: "Planning",
+    running: "Running",
+    choosing: "Choose result",
+    integrating: "Integrating",
+    paused: "Paused",
+  }[turbo.phase];
+  const attention = turbo.phase === "choosing" || turbo.phase === "paused";
+  const label = `Turbo · ${stage} · ${t("turbo.open")}`;
+  return (
+    <div role="status" className="flex shrink-0">
+      <HeaderTooltip
+        content={
+          <div className="flex flex-col gap-0.5 text-left">
+            <span>{label}</span>
+            <span className="font-normal">{t(`turbo.${turbo.phase}`)}</span>
+            {turbo.message && (
+              <span className="line-clamp-3 font-normal wrap-anywhere opacity-80">
+                {turbo.message}
+              </span>
+            )}
+          </div>
+        }
+      >
+        <Badge asChild variant={attention ? "warn" : "brand"}>
+          <button
+            type="button"
+            aria-label={label}
+            onClick={() => openTurbo(sessionId)}
+            className={progressClass}
+          >
+            Turbo
+            <span className="hidden @min-[16rem]/identity:inline">· {stage}</span>
+          </button>
+        </Badge>
+      </HeaderTooltip>
     </div>
   );
 }
@@ -144,9 +242,11 @@ function SwarmButton({
   const showDetailClass =
     detailBreakpoint === "subagent"
       ? "hidden @min-[36rem]/session:inline"
-      : "hidden @min-[26rem]/session:inline";
+      : "hidden @min-[16rem]/identity:inline";
   const hideDetailClass =
-    detailBreakpoint === "subagent" ? "@min-[36rem]/session:hidden" : "@min-[26rem]/session:hidden";
+    detailBreakpoint === "subagent"
+      ? "@min-[36rem]/session:hidden"
+      : "@min-[16rem]/identity:hidden";
   const variant = {
     off: "secondary",
     complete: "success",
@@ -155,12 +255,27 @@ function SwarmButton({
     planning: "brand",
   } as const;
   return (
-    <HeaderTooltip content={summary}>
+    <HeaderTooltip
+      content={
+        <div className="flex flex-col gap-0.5">
+          <span>{summary}</span>
+          {!history && pulse && (
+            <span className="font-normal">
+              {t("sw.progress_tip", {
+                members: pulse.members,
+                working: pulse.working,
+                interrupted: pulse.interrupted,
+              })}
+            </span>
+          )}
+        </div>
+      }
+    >
       <Badge asChild variant={attention ? "warn" : variant[phase]}>
         <button
           type="button"
           aria-label={summary}
-          className="mr-1 h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline"
+          className={cn("mr-1", progressClass)}
           onClick={() =>
             usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
           }
@@ -231,7 +346,7 @@ export function SessionSyncBadge({
             )}
           >
             <Loader2Icon className="size-3 animate-spin" />
-            {t("hd.disconnected")}
+            <span className="@max-lg/session:sr-only">{t("hd.disconnected")}</span>
           </span>
         </TooltipTrigger>
         <TooltipContent>{t("hd.disconnected_tip")}</TooltipContent>
@@ -249,7 +364,7 @@ export function SessionSyncBadge({
             )}
           >
             <Loader2Icon className="size-3 animate-spin" />
-            {t("hd.syncing")}
+            <span className="@max-lg/session:sr-only">{t("hd.syncing")}</span>
           </span>
         </TooltipTrigger>
         <TooltipContent>{t("hd.syncing_tip")}</TooltipContent>
@@ -294,9 +409,9 @@ export function SubagentFocusHeader({
   const hasSwarm = Boolean(metaBySession[rootSessionId]?.swarm);
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t) : null;
-  const swarm = Boolean(currentMeta?.swarm || isSwarmSubagent(agentInfo));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
+  const managed = Boolean(currentMeta?.swarm || isManagedSubagent(agentInfo));
+  const canStop = !managed && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
+  const canRetry = !managed && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
   const model = agentInfo?.model || currentMeta?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
@@ -602,6 +717,7 @@ export function SubagentFocusHeader({
           <Minimize2Icon />
         </IconButton>
         <SwarmButton sessionId={rootSessionId} detailBreakpoint="subagent" />
+        <ChatOutlineSlot />
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
@@ -638,18 +754,21 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
     <header className="@container/session flex h-12 shrink-0 items-center gap-2 px-4">
       <SidebarReveal />
 
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="@container/identity flex min-w-0 flex-1 items-center gap-1 @lg/session:gap-2.5">
         {parentId && (
-          <div className="flex shrink-0 items-center gap-1 text-sm">
+          <div className="flex min-w-0 max-w-1/3 shrink-0 items-center gap-1 text-sm">
             <button
               type="button"
               onClick={() => void openSession(parentId).catch(() => undefined)}
-              className="max-w-[160px] truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              className="flex h-7 min-w-0 max-w-[160px] items-center justify-center rounded-md px-1 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground @max-lg/session:w-7"
               title={parentTitle || t("ag.back_parent")}
             >
-              {parentTitle || t("ag.back_parent")}
+              <ChevronLeftIcon className="size-4 @lg/session:hidden" />
+              <span className="truncate @max-lg/session:sr-only">
+                {parentTitle || t("ag.back_parent")}
+              </span>
             </button>
-            <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
+            <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary @max-lg/session:hidden" />
           </div>
         )}
         {editing !== null ? (
@@ -669,7 +788,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
               requestAnimationFrame(() => titleButton.current?.focus());
             }}
             onBlur={commitTitle}
-            className="h-7 w-[min(360px,50%)] rounded-md bg-accent px-2 text-sm font-medium outline-none"
+            className="h-7 w-[min(360px,50%)] min-w-0 rounded-md bg-accent px-2 text-sm font-medium outline-none"
           />
         ) : (
           <button
@@ -683,21 +802,66 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           </button>
         )}
 
-        {/* 目录与分支各自封顶宽度且不让位：空间不足时先截断标题，免得两枚 chip 被挤成「m…」。 */}
+        {/* 按标题区实际余宽收起目录与分支，给执行状态和右侧操作留出空间。 */}
         <div
           className={cn(
-            "hidden shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
-            meta.swarm ? "md:@min-[34rem]/session:flex" : "md:flex",
+            "hidden max-w-1/2 min-w-0 shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
+            meta.readOnly || parentId
+              ? "md:@min-[42rem]/identity:flex"
+              : "md:@min-[26rem]/identity:flex",
           )}
         >
           <span className="flex min-w-0 items-center gap-1" title={meta.info.cwd}>
             <FolderIcon className="size-3.5 shrink-0" />
-            <span className="max-w-[160px] truncate">{workspaceName(meta.info.cwd)}</span>
+            <span className="max-w-[160px] truncate">{workspaceName(workspaceKey(meta.info))}</span>
           </span>
+          {meta.info.worktree && (
+            <HeaderTooltip
+              content={
+                <div className="flex flex-col gap-0.5 text-left">
+                  <span className="font-mono text-2xs">{meta.info.worktree.branch}</span>
+                  <span className="font-mono text-2xs opacity-75">
+                    {t("wt.base_ref", { branch: meta.info.worktree.base_branch })}
+                  </span>
+                  <span className="font-mono text-2xs opacity-75 break-all">
+                    {meta.info.worktree.path}
+                  </span>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  useUi.getState().set({
+                    worktrees: { open: true, cwd: meta.info.worktree?.repo_root },
+                  })
+                }
+                className={cn(
+                  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium transition-colors",
+                  meta.info.worktree.status === "prepare_failed"
+                    ? "bg-warn/12 text-warn hover:bg-warn/20"
+                    : meta.info.worktree.status === "cleaned"
+                      ? "bg-accent text-muted-foreground hover:bg-accent/80"
+                      : "bg-brand/10 text-brand hover:bg-brand/15",
+                )}
+              >
+                <GitForkIcon className="size-3 shrink-0" />
+                <span>{t("wt.badge")}</span>
+              </button>
+            </HeaderTooltip>
+          )}
           <GitBranchPicker
+            key={`${sessionId}:${meta.info.cwd}`}
+            sessionId={isDraft || parentId ? undefined : sessionId}
             cwd={meta.info.cwd}
             variant="header"
-            disabled={meta.running || meta.readOnly}
+            disabled={
+              meta.running ||
+              meta.readOnly ||
+              meta.info.worktree?.status === "preparing" ||
+              meta.info.worktree?.status === "cleaned" ||
+              meta.info.worktree?.status === "prepare_failed"
+            }
             disabledReason={
               meta.running
                 ? t("git.disabled_running")
@@ -708,16 +872,22 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           />
         </div>
 
+        {!isDraft && <SessionProgress key={sessionId} sessionId={sessionId} />}
+        {!isDraft && meta.swarm && meta.swarm.phase !== "off" && (
+          <SwarmButton sessionId={sessionId} />
+        )}
         <SessionSyncBadge sessionId={sessionId} />
 
         {meta.readOnly && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="flex shrink-0 items-center gap-1 rounded-md bg-warn/12 px-1.5 py-0.5 text-2xs font-medium text-warn">
-                <LockIcon className="size-3" />
-                {meta.holder
-                  ? t("hd.readonly_by", { frontend: meta.holder.frontend })
-                  : t("hd.readonly")}
+              <span className="flex min-w-0 shrink-0 items-center gap-1 rounded-md bg-warn/12 px-1.5 py-1 text-2xs font-medium text-warn @lg/session:max-w-1/3 @lg/session:py-0.5">
+                <LockIcon className="size-3 shrink-0" />
+                <span className="truncate @max-lg/session:sr-only">
+                  {meta.holder
+                    ? t("hd.readonly_by", { frontend: meta.holder.frontend })
+                    : t("hd.readonly")}
+                </span>
               </span>
             </TooltipTrigger>
             <TooltipContent>
@@ -737,7 +907,8 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 text-xs"
+            className="h-7 text-xs @max-[26em]/session:w-7 @max-[26em]/session:px-0"
+            title={t("cb.acquire")}
             onClick={() =>
               reacquire(sessionId).catch((error) =>
                 toast.error(t("cb.acquire_failed", { error: errorText(error) })),
@@ -745,7 +916,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             }
           >
             <UnlockIcon className="size-3.5" />
-            {t("cb.acquire")}
+            <span className="@max-[26em]/session:sr-only">{t("cb.acquire")}</span>
           </Button>
         )}
         {!isDraft && (
@@ -782,6 +953,40 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
                 <CopyIcon />
                 {t("hd.copy_id")}
               </DropdownMenuItem>
+              {meta.info.worktree?.managed &&
+                meta.info.worktree.status !== "cleaned" &&
+                meta.info.worktree.status !== "detached_main" && (
+                  <DropdownMenuItem
+                    disabled={meta.running}
+                    onSelect={() => {
+                      void useWorktrees
+                        .getState()
+                        .cleanSessionWorktree(sessionId, false, false)
+                        .then((res) => {
+                          useTranscript.getState().mutate(sessionId, (view) => {
+                            view.info = res.session;
+                          });
+                          toast.success(t("wt.cleaned_toast"));
+                        })
+                        .catch((error) =>
+                          toast.error(t("wt.action_failed", { error: errorText(error) })),
+                        );
+                    }}
+                  >
+                    <ArchiveIcon />
+                    {t("wt.clean_keep_session")}
+                  </DropdownMenuItem>
+                )}
+              <DropdownMenuItem
+                onSelect={() =>
+                  useUi.getState().set({
+                    worktrees: { open: true, cwd: workspaceKey(meta.info) },
+                  })
+                }
+              >
+                <GitForkIcon />
+                {t("wt.manage")}
+              </DropdownMenuItem>
               {!meta.readOnly && (
                 <DropdownMenuItem
                   disabled={meta.running}
@@ -808,7 +1013,8 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {!isDraft && <SwarmButton sessionId={sessionId} />}
+        {!isDraft && meta.swarm?.phase === "off" && <SwarmButton sessionId={sessionId} />}
+        {!isDraft && <ChatOutlineSlot />}
         {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />
       </div>

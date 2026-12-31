@@ -2,6 +2,7 @@
 
 import { SearchIcon } from "lucide-react";
 import { useMemo, useState } from "react";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useImagePlayground } from "@/store/image-playground";
@@ -34,7 +35,8 @@ export function PlaygroundGalleryView() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        <h1 className="text-sm font-medium text-foreground">{t("ip.nav_gallery")}</h1>
+        <MobileNavButton />
+        <h1 className="shrink-0 text-sm font-medium text-foreground">{t("ip.nav_gallery")}</h1>
         <span className="font-mono text-xs tabular-nums text-text-tertiary">{items.length}</span>
 
         <div className="ml-auto flex items-center gap-2">
@@ -68,7 +70,19 @@ export function PlaygroundGalleryView() {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="border-b border-border-subtle px-3 py-2 sm:hidden">
+        <label className="flex h-8 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5">
+          <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("ip.search_images")}
+            className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-text-tertiary"
+          />
+        </label>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
         {items.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
             <p className="text-sm text-muted-foreground">

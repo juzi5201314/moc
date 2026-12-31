@@ -11,14 +11,16 @@ import {
 import { HistoryReadStatus } from "@/components/chat/history-content";
 import { ThreadViewport } from "@/components/chat/thread-window";
 import { PageHeights, prefetchRange, TURNS_PER_PAGE } from "@/lib/history-window";
-import {
-  entriesToBlocks,
-  historyDiffs,
-  reconcileJobBlocks,
-  type SessionView,
-} from "@/lib/transcript-model";
+import { entriesToBlocks, reconcileJobBlocks, type SessionView } from "@/lib/transcript-model";
+import { insertNotes, pageNotes } from "@/lib/transcript-notes";
 import { groupTurns, type Turn } from "@/lib/turn";
-import { historyLatency, readHistoryView, useHistoryView } from "@/store/history-view";
+import type { HistoryRail } from "@/lib/turn-rail";
+import {
+  historyLatency,
+  historyTurnPageTarget,
+  readHistoryView,
+  useHistoryView,
+} from "@/store/history-view";
 import { FALLBACK_VIEWPORT_HEIGHT } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 
@@ -29,55 +31,20 @@ type Props = {
   gap: number;
   origin: number;
   initialTop: number;
+  rail?: HistoryRail;
   render: (turn: Turn, first: boolean) => ReactNode;
 };
 
 // 每页只挂载少量完整轮次。页号乘固定步长即可直接定位，最后一页允许不足。
-const pageTarget = ({ beforeId, count }: HistoryIndex, page: number) => ({
-  kind: "turns" as const,
-  before_id: beforeId,
-  offset: page * TURNS_PER_PAGE,
-  count: Math.min(TURNS_PER_PAGE, count - page * TURNS_PER_PAGE),
-});
-
-/** 历史正文离开视口就可释放，改动面板仍保留已读窗口的文件统计及补丁定位符。 */
-function indexChanges(
-  sessionId: string,
-  beforeId: string,
-  offset: number,
-  blocks: SessionView["blocks"],
-) {
-  const view = useTranscript.getState().bySession[sessionId];
-  if (view?.historyWindow?.beforeId !== beforeId) return;
-  let changes = historyDiffs(blocks);
-  if (changes.length === 0) return;
-  let index = 0;
-  let end = view.diffs.length;
-  while (index < end) {
-    const middle = Math.floor((index + end) / 2);
-    if ((view.diffs[middle].historyOffset ?? Infinity) < offset) index = middle + 1;
-    else end = middle;
-  }
-  if (view.diffs[index]?.historyOffset === offset) return;
-  if (view.diffs.at(-1)?.historyOffset === undefined && view.diffs.length) {
-    const known = new Set<string>();
-    for (let i = view.diffs.length - 1; i >= 0 && view.diffs[i].historyOffset === undefined; i--) {
-      known.add(view.diffs[i].toolCallId);
-    }
-    changes = changes.filter((change) => !known.has(change.toolCallId));
-    if (!changes.length) return;
-  }
-  for (const change of changes) change.historyOffset = offset;
-  useTranscript.getState().mutate(sessionId, (draft) => {
-    draft.diffs.splice(index, 0, ...changes);
-  });
-}
+const pageTarget = ({ beforeId, count }: HistoryIndex, page: number) =>
+  historyTurnPageTarget(beforeId, count, page);
 
 function HistoryPage({
   sessionId,
   history,
   page,
   gap,
+  rail,
   render,
   measure,
   height,
@@ -89,29 +56,55 @@ function HistoryPage({
   const target = pageTarget(history, page);
   const result = useHistoryView(sessionId, target);
   const jobs = useTranscript((state) => state.bySession[sessionId]?.jobs);
+  const notes = useTranscript((state) => state.bySession[sessionId]?.historyNotes);
   const content = useRef<HTMLDivElement>(null);
   const { payload } = result;
   const blocks = useMemo(() => {
     if (payload?.kind !== "turns") return;
     const prefix = `history:${payload.entries[0]?.id}:`;
     const items = entriesToBlocks(payload.entries, [], prefix, payload.chat);
-    return reconcileJobBlocks(items, Object.values(jobs ?? {}));
-  }, [payload, jobs]);
+    const blocks = reconcileJobBlocks(items, Object.values(jobs ?? {}));
+    return insertNotes(blocks, pageNotes(blocks, notes));
+  }, [payload, jobs, notes]);
   const turns = useMemo(() => blocks && groupTurns(blocks), [blocks]);
-  useEffect(() => {
-    if (blocks) indexChanges(sessionId, history.beforeId, target.offset, blocks);
-  }, [blocks, sessionId, history.beforeId, target.offset]);
   useLayoutEffect(() => {
     const node = content.current;
     if (!turns || !node) return;
     const update = () => {
-      if (node.offsetHeight > 0) measure(page, node.offsetHeight + gap);
+      const height = node.offsetHeight;
+      if (!height) return;
+      if (rail) {
+        const pageTop = node.getBoundingClientRect().top;
+        const anchors = [];
+        for (const child of node.children) {
+          const key = child.getAttribute("data-turn-rail-key");
+          if (key) anchors.push({ key, top: child.getBoundingClientRect().top - pageTop });
+        }
+        rail.pages.set(page, anchors);
+        rail.refresh?.();
+      }
+      measure(page, height + gap);
     };
-    const observer = new ResizeObserver(update);
+    let frame: number | null = null;
+    // ResizeObserver 回调内同步 setState 会触发 loop error 并迫使浏览器延后外层虚拟行测量。
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(node);
+    // 一轮展开、另一轮收起时页高可能不变，仍需更新页内起点。
+    if (rail) for (const child of node.children) observer.observe(child);
     update();
-    return () => observer.disconnect();
-  }, [turns, page, measure, gap]);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+      rail?.pages.delete(page);
+    };
+  }, [turns, page, measure, gap, rail]);
   if (!turns) {
     return (
       <div style={{ height: height - gap }}>
@@ -127,7 +120,15 @@ function HistoryPage({
 }
 
 /** 历史区在外层虚拟器中只占一行，实测高度与正文分开保存。 */
-export function HistoryWindow({ sessionId, history, gap, origin, initialTop, render }: Props) {
+export function HistoryWindow({
+  sessionId,
+  history,
+  gap,
+  origin,
+  initialTop,
+  rail,
+  render,
+}: Props) {
   const viewport = useContext(ThreadViewport);
   if (!viewport) throw new Error("历史窗口缺少滚动容器");
   const [heights] = useState(() => {
@@ -197,13 +198,24 @@ export function HistoryWindow({ sessionId, history, gap, origin, initialTop, ren
       );
     };
     const update = () => sample(root.scrollTop);
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
     refresh.current = update;
-    const observer = new ResizeObserver(update);
+    const unsubSync = viewport.subscribeSyncScroll?.(update);
+    const observer = new ResizeObserver(schedule);
     observer.observe(root);
     root.addEventListener("scroll", update, { passive: true });
     sample(mountTop);
     return () => {
       refresh.current = undefined;
+      if (frame !== null) cancelAnimationFrame(frame);
+      unsubSync?.();
       observer.disconnect();
       root.removeEventListener("scroll", update);
     };
@@ -239,6 +251,7 @@ export function HistoryWindow({ sessionId, history, gap, origin, initialTop, ren
             sessionId={sessionId}
             history={history}
             gap={gap}
+            rail={rail}
             page={page}
             height={heights.size(page)}
             measure={measure}

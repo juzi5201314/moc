@@ -50,11 +50,11 @@ import {
 } from "@/lib/session-artifacts";
 import {
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentActive,
   isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
   subagentDurationMs,
   subagentStatusDot,
@@ -515,9 +515,9 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
           ) : (
             <ul className="space-y-px">
               {agents.map((agent) => {
-                const swarm = isSwarmSubagent(agent);
-                const canStop = !swarm && isSubagentStoppable(agent.status);
-                const canRetry = !swarm && isSubagentRetryable(agent.status);
+                const managed = isManagedSubagent(agent);
+                const canStop = !managed && isSubagentStoppable(agent.status);
+                const canRetry = !managed && isSubagentRetryable(agent.status);
                 const selected = focusedAgentId === agent.id;
                 const durationMs = subagentDurationMs(agent, now);
                 return (

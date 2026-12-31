@@ -114,21 +114,24 @@ pub(crate) fn default_connector(
     transport: &Transport,
     connect_timeout: Duration,
     stderr_tail: StderrTail,
+    route: moc_network::Route,
 ) -> Connector {
     let server = server.to_owned();
     let transport = transport.clone();
     let http_client = matches!(transport, Transport::Http { .. }).then(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        reqwest::Client::builder()
+        route
+            .client_builder()
             .connect_timeout(connect_timeout)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .map_err(|err| err.to_string())
     });
     Arc::new(move |tool_list_changed| {
         let server = server.clone();
         let transport = transport.clone();
         let http_client = http_client.clone();
         let stderr_tail = Arc::clone(&stderr_tail);
+        let route = route.clone();
         Box::pin(async move {
             match &transport {
                 Transport::Stdio {
@@ -145,6 +148,7 @@ pub(crate) fn default_connector(
                         cwd.as_deref(),
                         tool_list_changed,
                         stderr_tail,
+                        &route,
                     )
                     .await
                 }
@@ -153,7 +157,9 @@ pub(crate) fn default_connector(
                         &server,
                         url,
                         headers,
-                        http_client.unwrap_or_else(reqwest::Client::new),
+                        http_client
+                            .expect("HTTP 传输已构造连接池")
+                            .map_err(McpError::Transport)?,
                         tool_list_changed,
                     )
                     .await
@@ -233,6 +239,7 @@ impl rmcp::transport::Transport<RoleClient> for StdioGroupTransport {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_stdio(
     server: &str,
     command: &str,
@@ -241,9 +248,12 @@ async fn connect_stdio(
     cwd: Option<&Path>,
     tool_list_changed: mpsc::Sender<()>,
     stderr_tail: StderrTail,
+    route: &moc_network::Route,
 ) -> Result<Connection, McpError> {
     let mut child = tokio::process::Command::new(command);
+    moc_env_types::environment::configure(child.as_std_mut());
     child.args(args);
+    route.apply(child.as_std_mut());
     for (key, value) in env {
         child.env(key, value);
     }
@@ -566,6 +576,34 @@ async fn connect_http(
 mod tests {
     use super::{MAX_LOG_LINE_BYTES, drain_stderr, read_log_line, render_log_line};
     use tokio::io::BufReader;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_proxy_respects_explicit_server_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = super::Transport::Stdio {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"printf '%s %s' "$https_proxy" "$HTTP_PROXY" > routes"#.into(),
+            ],
+            env: [("HTTP_PROXY".into(), "http://custom:8080".into())].into(),
+            cwd: Some(dir.path().to_owned()),
+        };
+        let connect = super::default_connector(
+            "probe",
+            &transport,
+            std::time::Duration::from_secs(2),
+            Default::default(),
+            moc_network::Route::parse("socks5h://proxy:1080", "").unwrap(),
+        );
+        // 只验证实际启动环境，记录后退出，不参与 MCP 握手。
+        assert!(connect(tokio::sync::mpsc::channel(1).0).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("routes")).unwrap(),
+            "socks5h://proxy:1080 http://custom:8080"
+        );
+    }
 
     #[tokio::test]
     async fn stderr_long_line_is_bounded_and_next_line_is_read() {

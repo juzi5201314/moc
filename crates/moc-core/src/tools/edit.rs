@@ -7,9 +7,11 @@ use moc_llm::ToolDef;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::output::Page;
 use super::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, resolve_tool_path};
 use crate::hashline::apply::{
-    EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit,
+    EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, commit_plan, encode_file,
+    plan_edit,
 };
 use crate::hashline::{content_hash, numbered_line, parse_tag};
 use crate::resources::ResourceRouter;
@@ -33,7 +35,7 @@ fn reject_resource_path(path: &str) -> Result<(), ToolError> {
 /// `edits` 参数反序列化或分桶校验失败时附带的极简合法写法提示（发给模型，使用简洁英语）。
 pub(crate) const EDITS_FORMAT_HINT: &str = r#"Valid edits: {"replace":[{"from":1,"to":2,"text":"..."}],"insert":[{"after":0,"text":"..."}],"delete":[{"from":1,"to":2}]}"#;
 
-/// 统一构造 `edit` / `plan` 的载荷错误，附上合法 `edits` 写法速查。
+/// 统一构造编辑载荷错误，附上合法 `edits` 写法速查。
 pub(crate) fn bad_payload_error(error: impl std::fmt::Display) -> ToolError {
     ToolError::new("E_BAD_PAYLOAD", format!("{error}. {EDITS_FORMAT_HINT}"))
 }
@@ -72,7 +74,7 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit fully shown lines using a read/grep/edit tag; move requires a different file and its tag. Untouched lines stay addressable via older tags. Returns new tag and line numbers; on rejection, use current lines from the error (read omitted ranges before retrying)."
+        "Edit fully shown lines using a read/grep/edit tag; move requires a different file and its tag. In Plan mode, edit the active local:// plan without move; use the returned draft URI for subsequent reads and edits. Untouched lines stay addressable via older tags. On rejection, use current lines from the error (read omitted ranges before retrying)."
     }
 
     fn tier(&self) -> Tier {
@@ -95,6 +97,10 @@ impl Tool for EditTool {
         Box::pin(async move {
             let payload = args.to_string();
             let request = parse_requests(args)?;
+            if request.path.starts_with("local://") && ctx.mode == crate::service::mode::Mode::Plan
+            {
+                return super::plan::apply_edits(ctx, request, payload).await;
+            }
             let (content, diff, changed) = match apply_one(ctx, request).await? {
                 Ok(output) => {
                     let changed = output.content != "No changes made.";
@@ -102,6 +108,9 @@ impl Tool for EditTool {
                 }
                 Err(outcome) => return Ok(outcome),
             };
+            if ctx.goal_round.is_some() && changed && diff.is_none() {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             let count = ctx.anchors.observe_edit(payload, changed);
             if count >= ctx.config.tools.edit.noop_loop_threshold {
                 return Err(ToolError::new(
@@ -110,6 +119,8 @@ impl Tool for EditTool {
                 ));
             }
             Ok(ToolOutcome {
+                evidence: None,
+                bash_failure: None,
                 content: content.into(),
                 is_error: false,
                 structured_content: None,
@@ -169,7 +180,7 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
     Some(diff)
 }
 
-/// `edits` 参数 schema；`edit` 与 `plan` 共用按操作分桶的结构。
+/// `edits` 参数 schema。
 ///
 /// 采用 `{ replace?, insert?, delete? }` 分桶而非 `anyOf`/`oneOf` 联合数组：
 /// 仅使用 OpenAPI 3.0 基础关键字（避免代理网关剥离联合类型），`minProperties: 1` 与
@@ -333,17 +344,37 @@ async fn apply_one(
     let target_served = target_path
         .as_ref()
         .and_then(|path| ctx.anchors.served(path));
-    match apply_edit(
+    let limit = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
+    let mut diagnostics = String::new();
+    let result = match plan_edit(
         &ctx.cwd,
         &request,
         &source_served,
         target_served.as_ref(),
-        &ctx.anchors,
         ctx.config.tools.edit.max_edits,
-        ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024),
-    )
-    .await
-    {
+        limit,
+    ) {
+        Ok(plan) => {
+            if !plan.no_changes {
+                if display_uri
+                    .as_deref()
+                    .is_some_and(crate::resources::is_widget_artifact_uri)
+                {
+                    let bytes = encode_file(&plan.snapshot, &plan.lines);
+                    diagnostics = super::widget_check::check(&String::from_utf8_lossy(&bytes));
+                } else if display_uri
+                    .as_deref()
+                    .is_some_and(crate::resources::is_sketch_artifact_uri)
+                {
+                    let bytes = encode_file(&plan.snapshot, &plan.lines);
+                    diagnostics = super::sketch_check::check(&String::from_utf8_lossy(&bytes));
+                }
+            }
+            commit_plan(plan, &ctx.anchors, limit).await
+        }
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(mut output) => {
             if let Some(uri) = &display_uri {
                 redirect_output(&mut output, &source_path, uri);
@@ -352,6 +383,37 @@ async fn apply_one(
                 track_diff(ctx, &output, &[&source_path, target]);
             } else {
                 track_diff(ctx, &output, &[&source_path]);
+            }
+            output.content.push_str(&diagnostics);
+            if let Some(delivery) = &ctx.delivery
+                && let Some(diff) = &output.diff
+                && (output.content.len() > super::output::budget(&ctx.config.tools.output)
+                    || !delivery.budget.fits(&output.content))
+            {
+                // 只省略差异正文；移动涉及的两个文件都要能按新版本重新定位。
+                let mut receipt =
+                    String::from("Edit applied. Re-read omitted lines before editing again.");
+                for (i, path) in std::iter::once(&source_path)
+                    .chain(&target_path)
+                    .enumerate()
+                {
+                    let display = display_uri
+                        .as_deref()
+                        .map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
+                    let tag = ctx
+                        .anchors
+                        .current_tag(path)
+                        .expect("提交编辑后已登记新版本");
+                    let _ = write!(receipt, "\n[{display}#{}]", crate::hashline::tag_text(tag));
+                    if let Some(hunk) = diff.files.get(i).and_then(|file| file.hunks.first()) {
+                        let _ = write!(receipt, " read offset={}", hunk.new_start.max(1));
+                    }
+                }
+                receipt.push_str(&diagnostics);
+                delivery.stage(Page {
+                    visible: Some(receipt),
+                    ..Default::default()
+                });
             }
             Ok(Ok(output))
         }
@@ -369,7 +431,7 @@ async fn apply_one(
 
 /// `EditError::Tool` 的结果包装：解析错误码；定位类错误附上当前行与新 tag。
 ///
-/// `edit` 与 `plan`（计划文件增量修订）共用，错误回显保持一致。
+/// 工作区与计划文件共用相同的错误回显。
 pub(crate) fn error_outcome(
     ctx: &ToolCtx,
     request: &EditRequest,
@@ -402,6 +464,8 @@ pub(crate) fn error_outcome(
         );
     }
     ToolOutcome {
+        evidence: None,
+        bash_failure: None,
         // 回显已在行数与字节预算内裁切，不能再截断已登记为可编辑的正文。
         content: super::ToolOutput::Verbatim(content),
         is_error: true,
@@ -434,11 +498,15 @@ fn append_current_lines(
     let max_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
     let mut body_budget =
         super::output::budget(&ctx.config.tools.output).saturating_sub(content.len());
+    let mut receipt = ctx.delivery.as_ref().map(|_| content.clone());
     for (path, tag, hints) in files {
         let display =
             display_uri.map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
         let Ok(snapshot) = crate::hashline::served::read_snapshot(path, max_bytes) else {
             let _ = write!(content, "\n\nCould not re-read {display}; read it again.");
+            if let Some(receipt) = &mut receipt {
+                let _ = write!(receipt, "\nCould not re-read {display}; read it again.");
+            }
             continue;
         };
         let len = snapshot.lines.len();
@@ -504,7 +572,7 @@ fn append_current_lines(
                 page.push_str(&numbered_line(position + 1, &snapshot.lines[position]));
             }
         }
-        ctx.anchors.record_page(
+        let tag = ctx.anchors.record_page(
             path.to_path_buf(),
             snapshot.epoch,
             len,
@@ -514,6 +582,19 @@ fn append_current_lines(
         );
         content.push_str("\n\nCurrent ");
         content.push_str(&page);
+        if let Some(receipt) = &mut receipt {
+            let _ = write!(
+                receipt,
+                "\nCurrent [{display}#{}]; read the target before retrying.",
+                crate::hashline::tag_text(tag)
+            );
+            receipt.push_str(&missing_feedback(
+                &display,
+                ranges.clone(),
+                &[],
+                served.as_ref(),
+            ));
+        }
         // 回显只补一部分时，也要扣掉请求之前就已展示的行。
         windows.sort_unstable_by_key(|range| range.start);
         let missing = missing_feedback(&display, ranges, &windows, served.as_ref());
@@ -526,6 +607,15 @@ fn append_current_lines(
                 content.push_str("\nReview these lines and retry with this tag.");
             }
         }
+    }
+    if let (Some(delivery), Some(visible)) = (&ctx.delivery, receipt)
+        && !delivery.budget.fits(content)
+        && visible.len() < content.len()
+    {
+        delivery.stage(Page {
+            visible: Some(visible),
+            ..Default::default()
+        });
     }
 }
 

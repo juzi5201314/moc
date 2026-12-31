@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use moc_i18n::t;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use super::echo::{self, ReasoningEchoPlan};
@@ -22,6 +23,7 @@ use crate::types::{
 };
 
 mod persistent;
+pub(crate) mod websocket;
 
 /// 加密思维链条目的 include 值；`store:false` / ZDR 下回传必需。
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
@@ -40,7 +42,7 @@ pub(super) fn encode_inspected(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
-    sources: Option<&mut Vec<super::RequestSource>>,
+    mut sources: Option<&mut Vec<super::RequestSource>>,
     media: crate::media::Blocks<'_>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
     let persistent = req
@@ -63,7 +65,30 @@ pub(super) fn encode_inspected(
         text.remove("format");
     }
     body.insert("model".into(), Value::String(cfg.model.clone()));
-    let input = encode_input(cfg, native, req, &breakpoints, sources, media)?;
+    // WS 和降级后的 HTTP 使用同一个完整请求，只有 WS 帧会裁掉可续接的前缀。
+    let codex = stream && cfg.uses_websocket();
+    let system = req
+        .messages
+        .first()
+        .filter(|msg| codex && msg.role == Role::System && !body.contains_key("instructions"));
+    if let Some(message) = system {
+        body.insert(
+            "instructions".into(),
+            Value::String(instruction_text(message)?),
+        );
+        if let Some(sources) = sources.as_deref_mut() {
+            super::inspection::instruction_sources(sources, 0, message, "/instructions");
+        }
+    }
+    let input = encode_input(
+        cfg,
+        native,
+        req,
+        &breakpoints,
+        sources,
+        media,
+        system.is_some(),
+    )?;
     body.insert("input".into(), Value::Array(input));
     if !req.tools.is_empty() {
         let mut tools = Vec::with_capacity(req.tools.len());
@@ -90,28 +115,16 @@ pub(super) fn encode_inspected(
             body.insert("tool_choice".into(), choice);
         }
     }
-    let video = req.messages.iter().any(|m| {
-        m.content.has_media()
-            && m.content.with_parts(|parts| {
-                parts
-                    .iter()
-                    .any(|p| matches!(p, ContentPart::Media(media) if media.is_video()))
-            })
-    });
     if persistent {
         body.remove("truncation");
     }
-    if native || video {
+    if native {
         let tools = body
             .entry("tools")
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| LlmError::Encode(t!("llm.err.persistent_tools").into_owned()))?;
-        if video {
-            tools.retain(|tool| tool["type"] != "video_read");
-            tools.push(json!({"type":"video_read", "execution":"server"}));
-        }
-        if native && !tools.iter().any(|tool| tool["type"] == "clock") {
+        if !tools.iter().any(|tool| tool["type"] == "clock") {
             tools.push(json!({"type": "clock"}));
         }
     }
@@ -177,6 +190,22 @@ pub(super) fn encode_inspected(
     }
     if stream {
         body.insert("stream".into(), Value::Bool(true));
+    }
+    if codex {
+        for key in [
+            "type",
+            "previous_response_id",
+            "generate",
+            "max_output_tokens",
+        ] {
+            body.remove(key);
+        }
+        body.insert("store".into(), Value::Bool(false));
+        if cfg.wire.tool_choice_dialect != ToolChoiceDialect::Unsupported
+            && body.contains_key("tools")
+        {
+            body.entry("tool_choice").or_insert_with(|| json!("auto"));
+        }
     }
 
     Ok(EncodedRequest {
@@ -344,17 +373,24 @@ fn encode_input(
     breakpoints: &BTreeSet<usize>,
     mut sources: Option<&mut Vec<super::RequestSource>>,
     mut media: crate::media::Blocks<'_>,
+    separate_system: bool,
 ) -> Result<Vec<Value>, LlmError> {
     let mut items = Vec::with_capacity(req.messages.len());
     // 连续 `Role::Tool` 批次附带的图片延后到所有 `function_call_output` 之后合并为一条 `user` 消息补发，
     // 避免在并行工具回执之间插入 `user` 消息破坏工具配对。
     let mut pending_tool_images: Vec<(usize, Value)> = Vec::new();
+    let mut video_pages = crate::media::video::VideoOutputs::new();
     let plan = if persistent {
         ReasoningEchoPlan::ItemsOnly
     } else {
         echo::plan(cfg, req)
     };
-    for (index, message) in req.messages.iter().enumerate() {
+    for (index, message) in req
+        .messages
+        .iter()
+        .enumerate()
+        .skip(usize::from(separate_system))
+    {
         if message.role != Role::Tool {
             flush_tool_images(&mut items, &mut pending_tool_images, sources.as_deref_mut());
         }
@@ -367,9 +403,22 @@ fn encode_input(
             }
             Role::Assistant => {
                 encode_assistant_items(plan, persistent, message, breakpoint, &mut items)?;
+                // 只还原本批 video_view 回执；检查视图和复用调用 ID 的普通工具都不接收媒体。
+                if !req.options.video_outputs.is_empty()
+                    && matches!(media, crate::media::Blocks::Wire(_))
+                {
+                    video_pages.clear();
+                    for call in message.tool_calls() {
+                        if call.name == crate::media::video::NAME
+                            && let Some(page) = req.options.video_outputs.get(&call.id)
+                        {
+                            video_pages.insert(call.id.clone(), page.clone());
+                        }
+                    }
+                }
             }
             Role::Tool => items.push(encode_tool_result(
-                cfg,
+                &video_pages,
                 message,
                 breakpoint,
                 index,
@@ -391,6 +440,15 @@ fn encode_input(
     Ok(items)
 }
 
+fn instruction_text(message: &Message) -> Result<String, LlmError> {
+    for part in &message.content {
+        if !matches!(part, ContentPart::Text(_)) {
+            return Err(unsupported_part(message.role, part));
+        }
+    }
+    Ok(message.instruction_text())
+}
+
 /// 系统 / 开发者 / 用户消息：都是 `input` 里的 `message` item。
 fn encode_message_item(
     message: &Message,
@@ -410,13 +468,8 @@ fn encode_message_item(
     let mut blocks = Vec::with_capacity(message.content.len());
     if matches!(message.role, Role::System | Role::Developer | Role::Custom) {
         // 指令消息拍平成单块：块边界只是本地缓存断点的坐标，不是线上结构。
-        for part in &message.content {
-            if !matches!(part, ContentPart::Text(_)) {
-                return Err(unsupported_part(message.role, part));
-            }
-        }
         if !message.content.is_empty() {
-            blocks.push(json!({"type": text_type, "text": message.instruction_text()}));
+            blocks.push(json!({"type": text_type, "text": instruction_text(message)?}));
         }
     } else {
         for part in &message.content {
@@ -533,7 +586,7 @@ fn flush_text(
 }
 
 fn encode_tool_result(
-    _cfg: &LlmConfig,
+    video_outputs: &crate::media::video::VideoOutputs,
     message: &Message,
     breakpoint: bool,
     message_index: usize,
@@ -547,13 +600,19 @@ fn encode_tool_result(
     if breakpoint {
         return Err(LlmError::Encode(t!("llm.err.resp_cache_text").into_owned()));
     }
-    let output_item = json!({
+    let mut output_item = json!({
         "type": "function_call_output",
         "call_id": result.tool_call_id,
         "output": result.content,
     });
+    if !result.is_error
+        && let Some(page) = video_outputs.get(&result.tool_call_id)
+    {
+        output_item["output"] = page.output();
+        return Ok(output_item);
+    }
     if !result.images.is_empty() {
-        // 图片旁路：function_call_output 只收文本，暂存后待整批连续 tool 消息结束再以独立 user message item 补发。
+        // 普通工具的图片仍在整批结果之后合并补发。
         pending_images.reserve(result.images.len() + 1);
         pending_images.push((
             message_index,
@@ -638,7 +697,7 @@ pub(crate) fn decode_response(
     value: &Value,
 ) -> Result<ChatResponse, LlmError> {
     if value.get("status").and_then(Value::as_str) == Some("failed") {
-        return Err(failed_error(value));
+        return Err(failed_error(value, false));
     }
 
     let mut confirmation = persistent::Confirmation::new(cfg, req);
@@ -743,8 +802,32 @@ fn finish_reason(response: &Value) -> FinishReason {
     }
 }
 
+/// 事件中的 HTTP 头与真实响应头使用相同的校验和同名覆盖规则。
+pub(crate) fn event_headers(event: &Value) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Some(map) = event["headers"].as_object() {
+        for (name, value) in map {
+            let value = match value {
+                Value::String(s) => HeaderValue::from_str(s),
+                Value::Number(_) | Value::Bool(_) => HeaderValue::from_str(&value.to_string()),
+                Value::Array(items) if event["type"] == "response.metadata" => {
+                    let Some(text) = items.first().and_then(Value::as_str) else {
+                        continue;
+                    };
+                    HeaderValue::from_str(text)
+                }
+                _ => continue,
+            };
+            if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), value) {
+                headers.insert(name, value);
+            }
+        }
+    }
+    headers
+}
+
 /// 兼容原生失败事件、扁平错误和中转直接返回的错误对象。
-fn failed_error(response: &Value) -> LlmError {
+fn failed_error(response: &Value, codex: bool) -> LlmError {
     let fields = openai::parse_error_value(response);
     let code = fields.as_ref().and_then(|fields| fields.code.as_deref());
     let message = fields
@@ -760,6 +843,9 @@ fn failed_error(response: &Value) -> LlmError {
         response.get("error").unwrap_or(response).to_string(),
     );
     api_error.code = fields.and_then(|fields| fields.code);
+    if codex {
+        api_error.set_responses_event_advice(response);
+    }
     LlmError::Api(Box::new(api_error))
 }
 
@@ -781,6 +867,7 @@ pub(crate) struct ResponsesStreamDecoder {
     text_part: Option<(usize, usize)>,
     /// 思维链通道最近一次的 `(output_index, summary_index / content_index)`。
     reasoning_part: Option<(usize, usize)>,
+    codex: bool,
     confirmation: persistent::Confirmation,
 }
 
@@ -791,6 +878,7 @@ impl ResponsesStreamDecoder {
             terminated: false,
             text_part: None,
             reasoning_part: None,
+            codex: cfg.uses_websocket(),
             confirmation: persistent::Confirmation::new(cfg, req),
         }
     }
@@ -876,15 +964,26 @@ impl ResponsesStreamDecoder {
         }
     }
 
-    fn decode_payload(&mut self, value: &Value, out: &mut Vec<Result<StreamEvent, LlmError>>) {
+    pub(crate) fn decode_payload(
+        &mut self,
+        value: &Value,
+        out: &mut Vec<Result<StreamEvent, LlmError>>,
+    ) {
         let kind = value
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
         match kind {
+            // WS 带状态码的错误已由传输层处理。未知的无状态码通知不终止响应。
+            "error"
+                if self.codex
+                    && value["error"]["code"]
+                        .as_str()
+                        .and_then(|code| ApiError::responses_kind(code, None))
+                        .is_none() => {}
             _ if !value["error"].is_null() => {
                 self.terminated = true;
-                out.push(Err(failed_error(value)));
+                out.push(Err(failed_error(value, self.codex)));
             }
             "response.created" => {
                 if let Some(response) = value.get("response") {
@@ -944,7 +1043,7 @@ impl ResponsesStreamDecoder {
                 let response = value.get("response").unwrap_or(&Value::Null);
                 self.start(response, out);
                 if response["status"] == "failed" || !response["error"].is_null() {
-                    out.push(Err(failed_error(response)));
+                    out.push(Err(failed_error(response, self.codex)));
                     return;
                 }
                 if let Some(items) = response.get("output").and_then(Value::as_array) {
@@ -965,7 +1064,10 @@ impl ResponsesStreamDecoder {
             }
             "response.failed" | "error" => {
                 self.terminated = true;
-                out.push(Err(failed_error(value.get("response").unwrap_or(value))));
+                out.push(Err(failed_error(
+                    value.get("response").unwrap_or(value),
+                    self.codex,
+                )));
             }
             // 不承载客户端内容的进度、注解与冗余子块结束事件不产生增量。
             _ => {}
@@ -984,6 +1086,9 @@ impl StreamDecoder for ResponsesStreamDecoder {
         }
         match serde_json::from_str::<Value>(data) {
             Ok(value) => self.decode_payload(&value, out),
+            Err(err) if self.codex => {
+                tracing::debug!(%err, bytes = data.len(), "忽略无法解析的 SSE 事件");
+            }
             Err(err) => {
                 self.terminated = true;
                 out.push(Err(LlmError::Stream(

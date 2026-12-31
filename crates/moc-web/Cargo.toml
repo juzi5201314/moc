@@ -13,11 +13,14 @@ moc-workspace-hack.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
+moc-network.workspace = true
 moc-protocol = { path = "../moc-protocol" }
 moc-shared.workspace = true
+moc-web-host.workspace = true
 axum = { version = "0.8", features = ["ws", "multipart"] }
 anyhow.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -43,6 +46,12 @@ tokio-util.workspace = true
 # 自定义字体上传：复用 workspace 已有依赖实现 ZIP 字体包解包与 TTF/OTF 字重/可变轴解析。
 flate2.workspace = true
 ttf-parser.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true

@@ -25,9 +25,7 @@ use crate::protocol::EmbeddedConnection;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyModifiers;
 use moc_protocol::SessionEngine;
-use moc_protocol::SessionLoad;
 use moc_protocol::SessionLoadPageParams;
-use moc_protocol::SessionLoadParams;
 use moc_protocol::SessionLoadResult;
 use moc_protocol::SessionPlanApprove;
 use moc_protocol::SessionPlanApproveParams;
@@ -48,6 +46,10 @@ pub(super) fn handle_plan_mouse(
 ) {
     use crossterm::event::{MouseButton, MouseEventKind};
     let position = (mouse.column, mouse.row).into();
+    if matches!(&app.modal, Some(Modal::Plan { state }) if state.risk_confirm.is_some() || state.supplement.is_some())
+    {
+        return;
+    }
     // 批注编辑器优先：它的按钮行直接分发。
     if matches!(&app.modal, Some(Modal::Plan { state }) if state.editor.is_some()) {
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
@@ -114,6 +116,9 @@ pub(super) fn handle_plan_mouse(
                 .copied()
             {
                 plan_switch_tab(app, tab);
+                if tab == PlanTab::Review {
+                    request_audits(app, connection, None);
+                }
                 return;
             }
             if let Some((action, _)) = app
@@ -206,7 +211,7 @@ pub(super) fn handle_plan_mouse(
             };
             if let Some(Modal::Plan { state }) = app.modal.as_mut() {
                 match state.tab {
-                    PlanTab::Plan | PlanTab::Diff => {
+                    PlanTab::Plan | PlanTab::Diff | PlanTab::Review => {
                         state.scroll_offset = state.scroll_offset.saturating_add_signed(delta);
                     }
                     PlanTab::Source => {
@@ -270,7 +275,7 @@ fn plan_body_down(app: &mut App, column: u16, row: u16) {
                 state.dragging = true;
             }
         }
-        PlanTab::Diff => {}
+        PlanTab::Diff | PlanTab::Review => {}
     }
 }
 
@@ -396,10 +401,21 @@ fn plan_editor_action(app: &mut App, action: PlanEditorAction) {
 
 /// 动作区控件激活：芯片开下层 UI，按钮各就各位。
 fn plan_activate_control(app: &mut App, connection: &EmbeddedConnection, control: PlanControl) {
-    if matches!(&app.modal, Some(Modal::Plan { state }) if state.submitting) {
+    if matches!(&app.modal, Some(Modal::Plan { state }) if state.submitting || state.review_busy) {
         return;
     }
     match control {
+        PlanControl::Strategy(strategy) => {
+            if let Some(Modal::Plan { state }) = app.modal.as_mut()
+                && state
+                    .contract
+                    .as_ref()
+                    .is_some_and(|c| c.available.contains(&strategy))
+            {
+                state.execution_strategy = strategy;
+                state.risk_confirm = None;
+            }
+        }
         PlanControl::Model | PlanControl::NewModel => {
             park_plan_for_model_picker(app, control);
         }
@@ -430,8 +446,7 @@ fn plan_open_engine_menu(app: &mut App) {
 
 /// 模型芯片：停放计划审阅并打开模型选择器；选择器没开起来（如无模型）立即还原。
 ///
-/// `control` 区分两个模型芯片：`Model` 改会话模型，`NewModel` 只写回停放的
-/// 审阅状态 `execution_model`（新会话执行专用，不动当前会话）。
+/// 审查页的模型与新会话执行模型只写回停放的计划，不改变当前会话。
 pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
     // 记住芯片矩形：选择器锚到审阅卡上的芯片位置而不是输入框图例。
     let anchor = app
@@ -443,7 +458,23 @@ pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
         return;
     };
     app.parked_plan = Some(state);
-    if control == PlanControl::NewModel {
+    if control == PlanControl::Model
+        && app
+            .parked_plan
+            .as_ref()
+            .is_some_and(|s| s.tab == PlanTab::Review)
+    {
+        let current = app
+            .parked_plan
+            .as_ref()
+            .and_then(|s| s.review_model.clone())
+            .unwrap_or_default();
+        app.open_model_picker_for(
+            current,
+            &[("", t!("tui.plan.review_default").into_owned())],
+            crate::modal::ModelTarget::PlanReview,
+        );
+    } else if control == PlanControl::NewModel {
         // 缺省使用源会话当前模型；已选择时以所选值为当前项。
         let current = app
             .parked_plan
@@ -463,26 +494,48 @@ pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
 }
 
 /// 选择器（含其后的切换确认卡等中间模态）全部关闭后，把停放的计划审阅还原；
-/// 已离开计划模式（计划被执行 / 会话切换）则丢弃。
+/// 归档计划不依赖计划模式；切换会话时已清除停放的审阅。
 pub(crate) fn restore_parked_plan(app: &mut App) {
-    if app.modal.is_some() || app.parked_plan.is_none() {
+    if app.modal.is_some() {
         return;
     }
+    let Some(state) = app.parked_plan.take() else {
+        return;
+    };
     app.model_picker_anchor = None;
-    if app
-        .session
-        .as_ref()
-        .is_some_and(|session| session.plan_active)
-    {
-        let modal = app.parked_plan.take().map(|state| Modal::Plan { state });
-        app.set_modal(modal);
-    } else {
-        app.parked_plan = None;
+    if app.session.as_ref().is_some_and(|session| {
+        session.plan_active || state.status == moc_protocol::PlanStatus::Archived
+    }) {
+        app.set_modal(Some(Modal::Plan { state }));
     }
 }
 
 /// 三个执行按钮统一走 `session/plan_approve`。
 fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanControl) {
+    if app.read_only
+        || app.prompt_running
+        || matches!(&app.modal, Some(Modal::Plan { state }) if state.review_busy || state.submitting || !state.status.can_approve())
+    {
+        return;
+    }
+    let mut accept_risk = None;
+    if let Some(Modal::Plan { state }) = app.modal.as_mut() {
+        let token = state.risk().cloned();
+        if let Some((pending, frozen)) = state.risk_confirm.take() {
+            if pending != control || token.as_ref() != Some(&frozen) {
+                return;
+            }
+            accept_risk = Some(frozen);
+        } else if let Some(token) = token {
+            state.risk_confirm = Some((control, token));
+            state.tab = PlanTab::Review;
+            state.scroll_offset = 0;
+            return;
+        } else if state.needs_input() {
+            request_audits(app, connection, None);
+            return;
+        }
+    }
     let action = match control {
         PlanControl::Run => moc_protocol::methods::PlanAction::Execute,
         PlanControl::RunCompacted => moc_protocol::methods::PlanAction::ExecuteCompacted,
@@ -505,6 +558,17 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
         ),
         _ => return,
     };
+    let (execution_strategy, approval_snapshot) = match &app.modal {
+        Some(Modal::Plan { state }) => {
+            let token = state
+                .contract
+                .as_ref()
+                .and_then(|x| x.approvals.first())
+                .map(|x| x.snapshot.clone());
+            (token.as_ref().map(|_| state.execution_strategy), token)
+        }
+        _ => return,
+    };
     if let Some(Modal::Plan { state }) = app.modal.as_mut() {
         state.submitting = true;
         state.error = None;
@@ -514,12 +578,15 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
     moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy,
+                approval_snapshot,
                 session_id,
                 plan_id,
                 action,
                 execution_engine: Some(execution_engine),
                 execution_model,
                 auto_execute: true,
+                accept_risk,
             })
             .await
             .map_err(anyhow::Error::from);
@@ -564,9 +631,20 @@ pub(super) fn plan_modal_key(
         Some(Modal::Plan { state }) => state.tab,
         _ => return,
     };
+    if tab == PlanTab::Review {
+        audit_key(app, connection, modifiers, code);
+        return;
+    }
+    if code == KeyCode::Char('r') && modifiers == KeyModifiers::NONE {
+        plan_switch_tab(app, PlanTab::Review);
+        request_audits(app, connection, None);
+        return;
+    }
     match tab {
         PlanTab::Source => plan_annotate_key(app, connection, modifiers, code),
-        PlanTab::Plan | PlanTab::Diff => plan_read_key(app, connection, modifiers, code),
+        PlanTab::Plan | PlanTab::Diff | PlanTab::Review => {
+            plan_read_key(app, connection, modifiers, code)
+        }
     }
 }
 
@@ -702,7 +780,7 @@ pub(super) fn plan_read_key(
 ) {
     let submitted = matches!(
         &app.modal,
-        Some(Modal::Plan { state }) if state.status == moc_protocol::methods::PlanStatus::Submitted
+        Some(Modal::Plan { state }) if state.status.can_approve()
     );
     match (code, modifiers) {
         (KeyCode::Esc, _) => {
@@ -719,6 +797,13 @@ pub(super) fn plan_read_key(
         }
         (KeyCode::Char('a'), KeyModifiers::NONE) => plan_toggle_annotate(app),
         (KeyCode::Char('d'), KeyModifiers::NONE) => {
+            if let Some(Modal::Plan { state }) = app.modal.as_mut()
+                && state.tab == PlanTab::Plan
+                && state.diff_pair.take().is_some()
+            {
+                let plan_id = state.plan_id.clone();
+                request_plan_diff(app, connection, plan_id);
+            }
             let tab = match app.modal.as_ref() {
                 Some(Modal::Plan { state }) if state.previous_plan_id.is_some() => {
                     if state.tab == PlanTab::Diff {
@@ -845,70 +930,284 @@ pub(super) fn confirm_plan(app: &mut App, connection: &EmbeddedConnection) {
         app.set_notice(t!("tui.common.no_session").into_owned());
         return;
     };
-    if !session.plan_active {
-        app.set_notice(t!("tui.plan.not_plan_mode").into_owned());
-        return;
-    }
     let session_id = session.id.clone();
     let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
-        let result =
-            async {
-                let loaded = client
-                    .call::<SessionLoad>(SessionLoadParams {
-                        omit_auxiliary: true,
+        let result = async {
+            let mut before = None;
+            let plan = loop {
+                let page = client
+                    .history_page(SessionLoadPageParams {
+                        full_messages: true,
+                        chat_preview: false,
                         session_id: session_id.clone(),
-                        max_entries: Some(0),
-                        read_only: false,
+                        before_entry_id: None,
+                        max_entries: 0,
+                        max_message_bytes: None,
+                        redo_page: Some(Default::default()),
+                        plan_page: Some(moc_protocol::methods::session::PlanPageParams {
+                            before,
+                            max_entries: 32,
+                        }),
                     })
                     .await?;
-                anyhow::ensure!(
-                    loaded.session.plan_active,
-                    "{}",
-                    t!("tui.plan.left_plan_mode")
-                );
-                let mut before = None;
-                let plan =
-                    loop {
-                        let page = client
-                            .history_page(SessionLoadPageParams {
-                                full_messages: true,
-                                chat_preview: false,
-                                session_id: session_id.clone(),
-                                before_entry_id: None,
-                                max_entries: 0,
-                                max_message_bytes: None,
-                                redo_page: Some(Default::default()),
-                                plan_page: Some(moc_protocol::methods::session::PlanPageParams {
-                                    before,
-                                    max_entries: 32,
-                                }),
-                            })
-                            .await?;
-                        anyhow::ensure!(
-                            page.session.plan_active,
-                            "{}",
-                            t!("tui.plan.left_plan_mode")
-                        );
-                        if let Some(plan) = page.plans.into_iter().rev().find(|plan| {
-                            plan.status == moc_protocol::methods::PlanStatus::Submitted
-                        }) {
-                            break plan;
-                        }
-                        before = page.plans_before;
-                        anyhow::ensure!(before.is_some(), "{}", t!("tui.plan.no_pending_plan"));
-                    };
-                anyhow::ensure!(
-                    !plan.markdown.trim().is_empty()
-                        && plan.path == format!("local://{}.md", plan.plan_id),
-                    "{}",
-                    t!("tui.plan.invalid_entity")
-                );
-                Ok(plan)
-            }
-            .await;
+                if let Some(plan) = page
+                    .plans
+                    .into_iter()
+                    .rev()
+                    .find(|plan| plan.status.can_approve())
+                {
+                    break plan;
+                }
+                before = page.plans_before;
+                anyhow::ensure!(before.is_some(), "{}", t!("tui.plan.no_pending_plan"));
+            };
+            anyhow::ensure!(
+                !plan.markdown.trim().is_empty()
+                    && plan.path == format!("local://{}.md", plan.plan_id),
+                "{}",
+                t!("tui.plan.invalid_entity")
+            );
+            Ok(plan)
+        }
+        .await;
         let _ = events.send(AppEvent::PlanReview(result));
+    });
+}
+
+fn audit_key(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    modifiers: KeyModifiers,
+    code: KeyCode,
+) {
+    let Some(Modal::Plan { state }) = app.modal.as_mut() else {
+        return;
+    };
+    if let Some((control, _)) = &state.risk_confirm {
+        match code {
+            KeyCode::Char('Y') => {
+                let control = *control;
+                plan_approve(app, connection, control);
+            }
+            KeyCode::Esc => state.risk_confirm = None,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
+                plan_read_key(app, connection, modifiers, code)
+            }
+            _ => {}
+        }
+        return;
+    }
+    if let Some(input) = &mut state.supplement {
+        match code {
+            KeyCode::Char(c) => input.text.push(c),
+            KeyCode::Backspace => {
+                input.text.pop();
+            }
+            KeyCode::Esc => state.supplement = None,
+            KeyCode::Enter if !input.text.trim().is_empty() => {
+                let supplement = state.supplement.take();
+                audit_request(app, connection, Some(None), supplement);
+            }
+            _ => {}
+        }
+        return;
+    }
+    if let Some(focus) = &mut state.review_focus {
+        match code {
+            KeyCode::Char(c) => focus.push(c),
+            KeyCode::Backspace => {
+                focus.pop();
+            }
+            KeyCode::Esc => state.review_focus = None,
+            KeyCode::Enter => {
+                let focus = state.review_focus.take();
+                request_audits(app, connection, Some(focus));
+            }
+            _ => {}
+        }
+        return;
+    }
+    let rounds = state
+        .audits
+        .last()
+        .map(|r| r.rounds.as_slice())
+        .unwrap_or_default();
+    match code {
+        KeyCode::Char('r') | KeyCode::Esc => plan_switch_tab(app, PlanTab::Plan),
+        KeyCode::Char('m') if state.can_annotate() => {
+            park_plan_for_model_picker(app, PlanControl::Model)
+        }
+        KeyCode::Char('v') => {
+            if let Some(id) = state.audits.last().and_then(|r| r.summary.agent_id.clone()) {
+                super::agents::focus_agent(app, connection, id);
+            }
+        }
+        KeyCode::Char('f') if state.can_annotate() => state.review_focus = Some(String::new()),
+        KeyCode::Char('h') => {
+            state.review_history = !state.review_history;
+            state.scroll_offset = 0;
+        }
+        KeyCode::Char('[' | ']') => {
+            state.review_index = state
+                .review_index
+                .saturating_add_signed(if code == KeyCode::Char('[') { 1 } else { -1 })
+                .min(rounds.len().saturating_sub(1));
+            state.review_history = false;
+            state.scroll_offset = 0;
+        }
+        KeyCode::Char('g') => {
+            if let Some(line) = rounds
+                .iter()
+                .rev()
+                .nth(state.review_index)
+                .filter(|r| r.plan_id.as_ref() == Some(&state.plan_id))
+                .and_then(|r| r.findings.iter().find_map(|f| f.start_line))
+            {
+                state.cursor = line.saturating_sub(1) as usize;
+                state.tab = PlanTab::Source;
+            }
+        }
+        KeyCode::Enter if state.needs_input() => {
+            if !app.read_only
+                && !app.prompt_running
+                && state.can_annotate()
+                && !state.review_history
+                && state.review_index == 0
+            {
+                if !state.drafts.is_empty() {
+                    state.error = Some(t!("tui.plan.review_drafts").into_owned());
+                } else if let Some(action) = state.risk().cloned() {
+                    state.scroll_offset = 0;
+                    state.supplement = Some(moc_protocol::PlanReviewSupplement {
+                        action,
+                        text: String::new(),
+                    });
+                }
+            }
+        }
+        KeyCode::Char('n') if state.needs_input() => request_audits(app, connection, Some(None)),
+        KeyCode::Enter => request_audits(app, connection, Some(None)),
+        KeyCode::Char('d') if state.previous_plan_id.is_some() => {
+            let selected = rounds.len().saturating_sub(1 + state.review_index);
+            state.diff_pair = rounds.get(selected).and_then(|round| {
+                let from = round.plan_id.as_ref()?;
+                let to = rounds[selected + 1..]
+                    .iter()
+                    .find_map(|next| next.plan_id.as_ref().filter(|id| *id != from))
+                    .unwrap_or(&state.plan_id);
+                (to != from).then(|| (from.clone(), to.clone()))
+            });
+            let id = state.plan_id.clone();
+            plan_switch_tab(app, PlanTab::Diff);
+            request_plan_diff(app, connection, id);
+        }
+        KeyCode::Char('j' | 'k')
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::PageUp
+        | KeyCode::PageDown => plan_read_key(app, connection, modifiers, code),
+        _ => {}
+    }
+}
+
+pub(super) fn request_audits(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    action: Option<Option<String>>,
+) {
+    audit_request(app, connection, action, None);
+}
+
+fn audit_request(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    action: Option<Option<String>>,
+    supplement: Option<moc_protocol::PlanReviewSupplement>,
+) {
+    let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
+        return;
+    };
+    let Some(Modal::Plan { state }) = app.modal.as_mut() else {
+        return;
+    };
+    if action.is_some()
+        && (app.read_only || state.submitting || (!state.review_busy && app.prompt_running))
+    {
+        return;
+    }
+    if let Some(input) = &supplement
+        && state.risk() != Some(&input.action)
+    {
+        return;
+    }
+    if action.is_some() && !state.drafts.is_empty() {
+        state.error = Some(t!("tui.plan.review_drafts").into_owned());
+        return;
+    }
+    if action.is_some() && !state.review_busy && !state.can_annotate() {
+        return;
+    }
+    let review = state
+        .audits
+        .last()
+        .filter(|r| r.summary.phase.running())
+        .map(|r| r.summary.review_id.clone());
+    state.audit_request = state.audit_request.wrapping_add(1);
+    let request = state.audit_request;
+    let plan_id = state.plan_id.clone();
+    let model = if supplement.is_some() {
+        None
+    } else {
+        state.review_model.clone()
+    };
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    moc_shared::task::spawn(async move {
+        if let Ok(data) = client
+            .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+                session_id: session_id.clone(),
+                plan_ids: vec![plan_id.clone()],
+            })
+            .await
+        {
+            let _ = events.send(AppEvent::PlanContract(plan_id.clone(), request, data));
+        }
+        let result = async {
+            if let Some(focus) = action {
+                if let Some(review_id) = review {
+                    client
+                        .call::<moc_protocol::SessionPlanReviewCancel>(
+                            moc_protocol::SessionPlanReviewCancelParams {
+                                session_id: session_id.clone(),
+                                review_id,
+                            },
+                        )
+                        .await?;
+                } else {
+                    client
+                        .call::<moc_protocol::SessionPlanReview>(
+                            moc_protocol::SessionPlanReviewParams {
+                                session_id: session_id.clone(),
+                                plan_id: plan_id.clone(),
+                                focus,
+                                model,
+                                supplement,
+                            },
+                        )
+                        .await?;
+                }
+            }
+            Ok(client
+                .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
+                    session_id,
+                    plan_id: Some(plan_id.clone()),
+                })
+                .await?)
+        }
+        .await;
+        let _ = events.send(AppEvent::PlanAudits(plan_id, request, result));
     });
 }
 
@@ -922,7 +1221,7 @@ pub(super) fn open_plan_review(app: &mut App, plan: moc_protocol::methods::PlanI
 }
 
 /// 为当前计划版本拉取与上一版的差异。
-pub(super) fn request_plan_diff(app: &mut App, connection: &EmbeddedConnection, plan_id: String) {
+pub(crate) fn request_plan_diff(app: &mut App, connection: &EmbeddedConnection, plan_id: String) {
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
         return;
     };
@@ -932,11 +1231,19 @@ pub(super) fn request_plan_diff(app: &mut App, connection: &EmbeddedConnection, 
         state.diff_loading = true;
         state.diff_error = None;
     }
+    let (base_plan_id, plan_id) = match app.modal.as_ref() {
+        Some(Modal::Plan { state }) if state.plan_id == plan_id => match &state.diff_pair {
+            Some((from, to)) => (Some(from.clone()), to.clone()),
+            None => (state.review_base().map(str::to_owned), plan_id),
+        },
+        _ => return,
+    };
     let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanDiff>(SessionPlanDiffParams {
+                base_plan_id,
                 session_id,
                 plan_id,
             })
@@ -953,7 +1260,14 @@ pub(crate) fn apply_plan_diff(app: &mut App, result: anyhow::Result<SessionPlanD
     state.diff_loading = false;
     match result {
         Ok(diff) => {
-            if diff.plan_id == state.plan_id {
+            let (from, to) = match &state.diff_pair {
+                Some((from, to)) => (Some(from.as_str()), to),
+                None => (
+                    state.review_base().or(state.previous_plan_id.as_deref()),
+                    &state.plan_id,
+                ),
+            };
+            if &diff.plan_id == to && diff.previous_plan_id.as_deref() == from {
                 state.diff = Some(diff.diff);
             }
         }
@@ -969,12 +1283,14 @@ pub(super) fn apply_plan_review(
     match result {
         Ok(plan)
             if app.session.as_ref().is_some_and(|session| {
-                session.plan_active && plan.path == format!("local://{}.md", plan.plan_id)
+                (session.plan_active || plan.status == moc_protocol::PlanStatus::Archived)
+                    && plan.path == format!("local://{}.md", plan.plan_id)
             }) =>
         {
             let needs_diff = plan.previous_plan_id.is_some();
             let plan_id = plan.plan_id.clone();
             open_plan_review(app, plan);
+            request_audits(app, connection, None);
             if needs_diff {
                 request_plan_diff(app, connection, plan_id);
             }
@@ -1095,6 +1411,14 @@ pub(crate) fn apply_plan_execution_loaded(
                     &loaded.entries,
                     &loaded.child_calls,
                 ),
+            );
+            // 加载期间可能已收到同一条执行指令的提交通知。
+            app.seen_user_entries.extend(
+                loaded
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.plan_execution_start)
+                    .map(|entry| entry.id.clone()),
             );
             if let Some(pending) = app.attached_fusion_pending.remove(&id) {
                 app.fusion_pending = pending;

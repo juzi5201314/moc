@@ -17,22 +17,6 @@ use std::sync::Arc;
 /// 停滞提醒中最多直接列出的未完成项数量；既覆盖绝大多数清单，也避免超大清单膨胀上下文。
 const MAX_TODO_REMINDER_ITEMS: usize = 12;
 
-fn todo_reachable(
-    tools_available: &[moc_llm::ToolDef],
-    catalog: &crate::tools::catalog::ToolCatalog,
-    engine: moc_protocol::SessionEngine,
-    mode: crate::service::mode::Mode,
-) -> bool {
-    if tools_available.iter().any(|def| def.name == "todo") {
-        return true;
-    }
-    tools_available.iter().any(|def| def.name == "execute")
-        && catalog.scope_permits("todo")
-        && catalog.get("todo").is_some_and(|tool| {
-            tool.permitted_in(crate::service::mode::nested_engine(engine), mode)
-        })
-}
-
 fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> String {
     debug_assert!(open_items > 0);
     let mut open: Vec<(moc_protocol::TodoStatus, &str)> = Vec::with_capacity(open_items);
@@ -89,6 +73,16 @@ fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> S
     text
 }
 
+/// 纠偏只补这一条，不重新消费本轮的一次性通知。
+pub(super) fn thinking_redirect(detail: &str) -> Reminder {
+    Reminder::once(
+        reminder::key::THINKING,
+        format!(
+            "<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"
+        ),
+    )
+}
+
 pub(super) struct Scope<'a> {
     pub(super) inner: &'a Arc<CoreInner>,
     pub(super) record: &'a Arc<crate::session::SessionRecord>,
@@ -97,8 +91,7 @@ pub(super) struct Scope<'a> {
     pub(super) session_id: &'a str,
     pub(super) prompt_id: &'a String,
     pub(super) project_config: &'a crate::ResolvedConfig,
-    pub(super) tools_available: &'a [moc_llm::ToolDef],
-    pub(super) catalog: &'a crate::tools::catalog::ToolCatalog,
+    pub(super) surface: &'a crate::tools::catalog::Surface,
     pub(super) engine: moc_protocol::SessionEngine,
     pub(super) mode: crate::service::mode::Mode,
     pub(super) permission: moc_protocol::SessionPermission,
@@ -106,7 +99,6 @@ pub(super) struct Scope<'a> {
     pub(super) mcp_index: &'a Option<String>,
     pub(super) mcp_state: &'a Option<crate::tools::declarations::McpStateReminder>,
     pub(super) cycle_redirect: Option<String>,
-    pub(super) thinking_redirect: Option<String>,
     pub(super) codex: Option<super::persistent::CodexTurn>,
     pub(super) first_turn: bool,
 }
@@ -120,8 +112,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         session_id,
         prompt_id,
         project_config,
-        tools_available,
-        catalog,
+        surface,
         engine,
         mode,
         permission,
@@ -129,16 +120,67 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         mcp_index,
         mcp_state,
         mut cycle_redirect,
-        mut thinking_redirect,
         codex,
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
+    {
+        let s = record.state.lock().await;
+        if s.plan_active
+            && !s.session.is_subagent()
+            && s.planning_strategy != moc_protocol::PlanStrategy::Normal
+            && s.review_turn.is_none()
+        {
+            let strategy = s.planning_strategy;
+            let research = if strategy == moc_protocol::PlanStrategy::Normal
+                || s.review_turn.is_some()
+            {
+                ""
+            } else {
+                "Call plan with only research=scope and directions. Compare both reports before drafting; repeat if decisions change."
+            };
+            candidates.push(Reminder::durable("plan-contract",format!("Planning strategy: {strategy:?}. {research} End each new or revised plan with ## Acceptance or ## 验收 and one '- [ ] step ⇒ expected' per line. Use recommended_execution_strategy in exit_plan only, never in prose.")));
+        } else if let Some(run) = s.active_plan_run() {
+            candidates.push(Reminder::durable(
+                "plan-contract",
+                format!(
+                    "Approved {:?} task. Follow the approved plan and verify its acceptance criteria. Summarize results in the final answer, noting any failed or unverified checks. Decisions: {:?}",
+                    run.strategy, run.approval.contract.decisions
+                ),
+            ));
+        } else {
+            candidates.push(Reminder::retract(
+                "plan-contract",
+                "The previous plan contract is no longer active.",
+            ));
+        }
+    }
+    let boost = record.state.lock().await.boost.clone();
+    if let Some(cp) = boost {
+        let text = super::boost::reminder(inner, record, &cp).await?;
+        candidates.push(Reminder::durable(reminder::key::BOOST, text));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::BOOST,
+            "Boost is over. Its role and handoffs no longer apply.",
+        ));
+    }
+    if let Some(mut text) = crate::turbo::reminder(record).await? {
+        if engine == moc_protocol::SessionEngine::Ptc {
+            text.push_str("\nUse await tools.turbo({...}) alone in execute. Except for inspect, the action runs after successful script exit and execute returns its result.");
+        }
+        candidates.push(Reminder::durable(reminder::key::TURBO, text));
+    } else {
+        candidates.push(Reminder::retract(
+            reminder::key::TURBO,
+            "Turbo is over. Its instructions no longer apply.",
+        ));
+    }
     let todo = &project_config.tools.todo;
     if todo.enabled
         && todo.reminders
         && mode != crate::service::mode::Mode::Plan
-        && todo_reachable(tools_available, catalog, engine, mode)
+        && surface.allows_in("todo", mode)
     {
         let mut state = record.state.lock().await;
         if let Some(open_items) = state.take_todo_reminder(todo) {
@@ -151,24 +193,50 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             });
         }
     }
-    candidates.push(Reminder::durable(
-        reminder::key::ENGINE,
-        engine_reminder(engine),
-    ));
+    let can_write = surface.has("write") || surface.has("edit");
+    let engine_text = match engine {
+        moc_protocol::SessionEngine::Standard if !can_write =>
+            "Standard engine is active: call only this role's native tools directly. Workspace edits are unavailable.".into(),
+        moc_protocol::SessionEngine::Ptc if !surface.has("execute") =>
+            "PTC engine is active. This role has no callable tools.".into(),
+        _ => engine_reminder(engine),
+    };
+    candidates.push(Reminder::durable(reminder::key::ENGINE, engine_text));
     // 模式提醒独立成条目：plan 进出与 ask 到期都会改写或撤掉它。
-    match mode_reminder(mode) {
-        Some(text) => {
+    let (revision, read_only_agent) = {
+        let state = record.state.lock().await;
+        (
+            state.review_revision(),
+            state.session.is_subagent() && (state.read_only_agent() || mode.read_only()),
+        )
+    };
+    let mode_text = match mode {
+        crate::service::mode::Mode::Plan if revision => Some("Automated plan revision. Do not ask or interview the user. Investigate, revise or rebut each ID; report external blockers for independent arbitration via exit_plan. Keep prior user decisions.".into()),
+        crate::service::mode::Mode::Ask if !can_write => {
+            Some("Ask mode applies to this prompt only: the workspace is read-only.".into())
+        }
+        crate::service::mode::Mode::Plan if !surface.has("plan") => {
+            Some("Plan mode is active: the workspace is read-only.".into())
+        }
+        _ => mode_reminder(mode),
+    };
+    match mode_text {
+        Some(mut text) => {
+            if mode == crate::service::mode::Mode::Plan && surface.has("spawn_agent") {
+                text.push_str(" Delegate only research to listed explorer or browser roles. Collect evidence with wait_agent before exit_plan. Do not change remote data.");
+            }
             candidates.push(Reminder::durable(reminder::key::MODE, text));
         }
         None => candidates.push(Reminder::retract(
             reminder::key::MODE,
-            "The earlier execution mode no longer applies: the workspace is writable under the current engine.",
+            if can_write { "The earlier execution mode no longer applies: the workspace is writable under the current engine." }
+            else { "The earlier execution mode no longer applies. Role restrictions still apply." },
         )),
     }
     // Grill 强度每轮从最新会话状态实时读取，支持用户在待答或推理期间热切换并在下一轮即时生效。
     let live_grill = {
         let state = record.state.lock().await;
-        if state.plan_active {
+        if state.plan_active && !revision {
             state.grill
         } else {
             moc_protocol::GrillIntensity::Off
@@ -180,12 +248,31 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         }
         None => candidates.push(Reminder::retract(
             reminder::key::GRILL,
-            crate::grill::RETRACT_REMINDER,
+            if revision {
+                "Interviews are suspended during automatic revision. Do not ask the user."
+            } else {
+                crate::grill::RETRACT_REMINDER
+            },
         )),
     }
     candidates.push(Reminder::durable(
         reminder::key::SANDBOX,
-        sandbox_contract(permission, &project_config.sandbox),
+        if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
+            let access = if boundary.readonly { "read-only" } else { "writable" };
+            format!("Isolated sandbox: the assigned workspace at {} is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.", boundary.cwd.display())
+        } else if surface.has("bash") {
+            sandbox_contract(
+                permission,
+                &project_config.sandbox,
+                read_only_agent,
+                session_id.starts_with(crate::ids::REVIEW_PREFIX),
+            )
+        } else {
+            format!(
+                "Sandbox mode: {}. Respect file access restrictions; never bypass denials.",
+                permission.as_str()
+            )
+        },
     ));
     match &roster {
         Some(roster) => {
@@ -255,18 +342,17 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             format!("<system-interrupt reason=\"tool_loop\">{detail}. Stop repeating: gather new evidence or summarize and finish. Another no-progress loop ends this prompt.</system-interrupt>"),
         ));
     }
-    if let Some(detail) = thinking_redirect.take() {
-        candidates.push(Reminder::once(
-            reminder::key::THINKING,
-            format!("<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"),
-        ));
-    }
     // notice 是一次性事实，drain 之后就不可重复获取。
     let notices = {
         let mut state = record.state.lock().await;
         runtime.jobs.mark_all_reported(&state.notices);
         std::mem::take(&mut state.notices)
     };
+    if notices.iter().any(crate::goal::progress::is_delivery)
+        && let Some(guard) = runtime.guard.lock().as_ref()
+    {
+        guard.goal_evidence.lock().interrupt();
+    }
     for notice in notices {
         let Some(job) = notice.job else {
             if engine == moc_protocol::SessionEngine::ClmExperimental {
@@ -345,6 +431,30 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         ));
     }
     flush_reminders(inner, session_id, record, engine, &candidates, true).await?;
+    // 已收到的子报告不能在取出候选时消耗；只确认本次实际写入提醒的键。
+    if record
+        .delivery_pending
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        crate::agents::delivery::recover(inner, session_id)
+            .await
+            .map_err(to_rpc)?;
+    }
+    let notices = record.state.lock().await.delivery.notices.clone();
+    if !notices.is_empty() {
+        let (keys, texts): (Vec<_>, Vec<_>) = notices.into_iter().unzip();
+        let notice = [Reminder::once(reminder::key::NOTICE, texts.join("\n"))];
+        let (message, items) = reminder::render(&reminder::select(&notice, &Default::default()));
+        inner
+            .sessions
+            .append_turn(
+                session_id,
+                EntryPayload::Reminder { message, items },
+                crate::session::entries::TurnCommit::Notifications { keys },
+            )
+            .await
+            .map_err(to_rpc)?;
+    }
     Ok(candidates)
 }
 
@@ -355,7 +465,6 @@ mod tests {
     use crate::service::mode::Mode;
     use crate::tools::catalog::ToolCatalog;
     use crate::tools::{ToolRegistry, ToolScope};
-    use moc_llm::ToolDef;
     use moc_mcp::{McpManager, McpSnapshot};
     use moc_protocol::{SessionEngine, TodoItem, TodoPhase, TodoStatus};
 
@@ -410,35 +519,21 @@ mod tests {
 
     #[test]
     fn todo_reachable_supports_ptc_and_respects_scope_policy() {
-        let top = catalog_with(ToolScope::top());
-        let ptc_tools = vec![ToolDef::new("execute", serde_json::json!({}))];
-        assert!(todo_reachable(
-            &ptc_tools,
-            &top,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
-        assert!(todo_reachable(
-            &ptc_tools,
-            &top,
-            SessionEngine::Ptc,
-            Mode::Ask
-        ));
-        assert!(!todo_reachable(
-            &[],
-            &top,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
-
-        let mut denied_scope = ToolScope::top();
-        denied_scope.policy = Some(ToolPolicy::Deny(["todo".to_owned()].into()));
-        let denied = catalog_with(denied_scope);
-        assert!(!todo_reachable(
-            &ptc_tools,
-            &denied,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::ResolvedConfig::load(&crate::CoreConfig {
+            cwd: root.path().to_owned(),
+            home: root.path().join("home"),
+            ..Default::default()
+        })
+        .unwrap();
+        let top = catalog_with(ToolScope::top()).surface(SessionEngine::Ptc, true, &config);
+        assert!(top.allows_in("todo", Mode::Default));
+        assert!(top.allows_in("todo", Mode::Ask));
+        for denied in ["execute", "todo"] {
+            let mut scope = ToolScope::top();
+            scope.policy = Some(ToolPolicy::Deny([denied.to_owned()].into()));
+            let surface = catalog_with(scope).surface(SessionEngine::Ptc, true, &config);
+            assert!(!surface.allows_in("todo", Mode::Default));
+        }
     }
 }

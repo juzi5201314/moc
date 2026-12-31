@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   annotationAt,
-  appendSuggestion,
+  colorNotes,
   formatLineRange,
   hasLeadingMatchingTitle,
   pickConfirmPlan,
@@ -10,6 +10,7 @@ import {
   sourceLines,
   splitSuggestion,
 } from "@/lib/plan-annotation";
+import { parsePlanFeedback, planFeedbackTitle } from "@/lib/plan-feedback";
 import type { PlanInfo } from "@/protocol/types";
 
 describe("sourceLines", () => {
@@ -17,6 +18,24 @@ describe("sourceLines", () => {
     expect(sourceLines("# 计划\n\n1. 先看代码\n")).toEqual(["# 计划", "", "1. 先看代码"]);
     expect(sourceLines("")).toEqual([]);
   });
+});
+
+it("区分计划总评、替换建议内的标题和普通消息", () => {
+  const header =
+    "Review notes for plan plan_2 (v2: 计划 (草案)) at local://plan_2.md. Revise, then call exit_plan.\n\n";
+  expect(planFeedbackTitle(`${header.slice(0, -25)}…`)).toBe("Plan v2 · 计划 (草案)");
+  expect(parsePlanFeedback(`${header}### Overall\n只改标题。\n`)?.text).toBe("只改标题。");
+  const body = "```suggestion\n开头\n\n### Overall\n结尾\n```";
+  const message = `${header}### 1. Lines 1-2\nOriginal:\n> 行一\n> 行二\nNote:\n${body}\n`;
+  expect(parsePlanFeedback(message)?.notes).toEqual([
+    { id: "1", range: "L1–2", quote: "行一\n行二", body },
+  ]);
+  const selected = `${header}### 1. Lines 1-2\nOriginal:\n> 行一\n> 行二\nSelected text:\n> 一\n> 行\nNote:\n改这里\n`;
+  expect(parsePlanFeedback(selected)?.notes).toEqual([
+    { id: "1", range: "L1–2", quote: "一\n行", body: "改这里" },
+  ]);
+  expect(parsePlanFeedback(`${header}用户手写的内容`)).toBeNull();
+  expect(parsePlanFeedback("### Overall\n只改标题。\n")).toBeNull();
 });
 
 describe("suggestion 围栏", () => {
@@ -31,20 +50,21 @@ describe("suggestion 围栏", () => {
       suggestion: "1. 先看 InspectorPanel",
     });
   });
+});
 
-  it("追加围栏时保留已有意见", () => {
-    const body = appendSuggestion("太笼统", "1. 先看 InspectorPanel");
-    expect(body).toBe("太笼统\n\n```suggestion\n1. 先看 InspectorPanel\n```");
-  });
-
-  it("已有围栏时原地替换", () => {
-    const body = appendSuggestion(
-      "太笼统\n\n```suggestion\n旧内容\n```\n",
-      "1. 先看 InspectorPanel",
-    );
-    expect(splitSuggestion(body)?.suggestion).toBe("1. 先看 InspectorPanel");
-    expect(splitSuggestion(body)?.note).toBe("太笼统");
-  });
+it("同段批注按稳定 ID 分色，编辑正文不改变配色", () => {
+  const notes = Array.from({ length: 6 }, (_, i) => ({
+    id: `note-${i}`,
+    start_line: 3,
+    end_line: 3,
+    body: "修改这里",
+  }));
+  const colors = colorNotes(notes).map((note) => note.color);
+  expect(new Set(colors).size).toBe(notes.length);
+  expect(
+    colorNotes(notes.map((item) => ({ ...item, body: "改过的意见" }))).map((n) => n.color),
+  ).toEqual(colors);
+  expect(colorNotes(notes.slice(0, 3)).map((n) => n.color)).toEqual(colors.slice(0, 3));
 });
 
 describe("annotationAt", () => {

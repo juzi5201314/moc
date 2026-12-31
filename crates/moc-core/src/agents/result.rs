@@ -97,6 +97,13 @@ pub(super) async fn recorded_changes(record: &SessionRecord) -> String {
     changes
 }
 
+pub(super) fn change_summary(lines: &[String]) -> String {
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{CHANGES_HEADER}\n{}", lines.join("\n"))
+    }
+}
 /// 持久化时正文和清单分开存；恢复时还原为实时交付的同一份报告。
 pub(super) fn restored_report(yielded: &crate::session::state::PersistedYield) -> Message {
     let mut text = yielded.report.clone();
@@ -104,11 +111,7 @@ pub(super) fn restored_report(yielded: &crate::session::state::PersistedYield) -
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(CHANGES_HEADER);
-        for line in &yielded.changes {
-            text.push('\n');
-            text.push_str(line);
-        }
+        text.push_str(&change_summary(&yielded.changes));
     }
     Message::assistant_text(text)
 }

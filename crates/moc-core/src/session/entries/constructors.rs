@@ -43,6 +43,34 @@ impl Entry {
         title: String,
         created_at_ms: u64,
     ) -> Self {
+        Self::header_with_worktree(
+            session_id,
+            cwd,
+            model,
+            engine,
+            permission,
+            origin,
+            None,
+            title,
+            created_at_ms,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "header 的字段就是持久化格式本身，逐字段对应比包装结构更直白"
+    )]
+    pub fn header_with_worktree(
+        session_id: String,
+        cwd: String,
+        model: String,
+        engine: SessionEngine,
+        permission: SessionPermission,
+        origin: SessionOrigin,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+        title: String,
+        created_at_ms: u64,
+    ) -> Self {
         debug_assert!(
             !(origin.parent_session_id.is_some() && origin.forked_from.is_some()),
             "会话来源的两个字段互斥：子代理和回退分叉不能同时存在"
@@ -61,6 +89,7 @@ impl Entry {
             forked_from: origin.forked_from,
             delegation_depth: origin.delegation_depth,
             agent: origin.agent,
+            worktree,
             title,
             created_at_ms,
         }
@@ -115,6 +144,8 @@ impl Entry {
                 at_ms,
                 message,
                 tool,
+                recovery: None,
+                evidence: None,
                 finish_reason,
                 failure,
                 bash: None,
@@ -126,6 +157,35 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input,
+                turn: None,
+                context_anchor: None,
+            },
+            EntryPayload::ToolMessage {
+                message,
+                tool,
+                finish_reason,
+                recovery,
+                evidence,
+            } => Self::Message {
+                id,
+                parent_id,
+                at_ms,
+                message,
+                tool: Some(tool),
+                recovery,
+                evidence,
+                finish_reason,
+                failure: None,
+                bash: None,
+                agent: None,
+                agent_result: None,
+                goal: None,
+                reminder: None,
+                job_notice: None,
+                swarm_wake: None,
+                response: None,
+                user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::UserInput { .. } | EntryPayload::PromptEnd { .. } => {
@@ -142,6 +202,8 @@ impl Entry {
                 at_ms,
                 message,
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: Some(finish_reason),
                 failure: None,
                 bash: None,
@@ -153,6 +215,7 @@ impl Entry {
                 swarm_wake: None,
                 response: Some(meta),
                 user_input: None,
+                turn: None,
                 context_anchor: context_anchor.map(Box::new),
             },
             EntryPayload::AgentResult { meta, report } => Self::Message {
@@ -161,6 +224,8 @@ impl Entry {
                 at_ms,
                 message: Message::custom(report),
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -172,6 +237,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Reminder { message, items } => Self::Message {
@@ -180,6 +246,8 @@ impl Entry {
                 at_ms,
                 message,
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -191,6 +259,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::JobNotice { job, body } => Self::Message {
@@ -199,6 +268,8 @@ impl Entry {
                 at_ms,
                 message: Message::custom(body),
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -210,6 +281,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::SwarmWake { meta, body } => Self::Message {
@@ -218,6 +290,8 @@ impl Entry {
                 at_ms,
                 message: Message::custom(body),
                 tool: None,
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -229,6 +303,7 @@ impl Entry {
                 swarm_wake: Some(meta),
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Bash {
@@ -241,6 +316,8 @@ impl Entry {
                 at_ms,
                 message: Message::user_text(output),
                 tool: Some(tool),
+                recovery: None,
+                evidence: None,
                 finish_reason: None,
                 failure: None,
                 bash: Some(command),
@@ -252,6 +329,7 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input: None,
+                turn: None,
                 context_anchor: None,
             },
             EntryPayload::Compaction {
@@ -338,11 +416,24 @@ impl Entry {
                 at_ms,
                 enabled,
             },
-            EntryPayload::TitleChange { title } => Self::TitleChange {
+            EntryPayload::WorktreeChange { cwd, worktree } => Self::WorktreeChange {
+                id,
+                parent_id,
+                at_ms,
+                cwd,
+                worktree,
+            },
+            EntryPayload::TitleChange {
+                title,
+                provisional,
+                automatic,
+            } => Self::TitleChange {
                 id,
                 parent_id,
                 at_ms,
                 title,
+                provisional,
+                automatic,
             },
             EntryPayload::Todos { phases } => Self::Todos {
                 id,
@@ -358,6 +449,8 @@ impl Entry {
                 status,
                 version,
                 previous_plan_id,
+                review,
+                contract,
             } => Self::Plan {
                 id,
                 parent_id,
@@ -369,6 +462,32 @@ impl Entry {
                 status,
                 version,
                 previous_plan_id,
+                review,
+                contract,
+            },
+            EntryPayload::PlanActivity { activity } => Self::PlanActivity {
+                id,
+                parent_id,
+                at_ms,
+                activity,
+            },
+            EntryPayload::PlanReview { checkpoint } => Self::PlanReview {
+                id,
+                parent_id,
+                at_ms,
+                checkpoint,
+            },
+            EntryPayload::Boost { change } => Self::Boost {
+                id,
+                parent_id,
+                at_ms,
+                change,
+            },
+            EntryPayload::Turbo { summary } => Self::Turbo {
+                id,
+                parent_id,
+                at_ms,
+                summary,
             },
             EntryPayload::PlanFeedback {
                 plan_id,
@@ -382,11 +501,17 @@ impl Entry {
                 annotations,
                 note,
             },
-            EntryPayload::ChildTool { call } => Self::ChildTool {
+            EntryPayload::ChildTool {
+                call,
+                review,
+                evidence,
+            } => Self::ChildTool {
                 id,
                 parent_id,
                 at_ms,
                 call,
+                review,
+                evidence,
             },
             EntryPayload::PtcState {
                 parent_tool_call_id,
@@ -430,6 +555,18 @@ impl Entry {
                 parent_id,
                 at_ms,
             },
+            EntryPayload::MediaBoundary => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+                boost: None,
+            },
+            EntryPayload::BoostMedia(marker) => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+                boost: Some(Box::new(marker)),
+            },
             EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
                 id,
                 parent_id,
@@ -446,6 +583,7 @@ impl Entry {
                 report,
                 result,
                 changes,
+                candidate,
             } => Self::AgentYield {
                 id,
                 parent_id,
@@ -453,6 +591,17 @@ impl Entry {
                 report,
                 result,
                 changes,
+                candidate,
+            },
+            EntryPayload::AgentDelivery {
+                candidate,
+                acknowledged,
+            } => Self::AgentDelivery {
+                id,
+                parent_id,
+                at_ms,
+                candidate,
+                acknowledged,
             },
             EntryPayload::FusionAnchor { lead_entry_id } => Self::FusionAnchor {
                 id,
@@ -494,6 +643,18 @@ impl Entry {
                 detail,
                 terminated_jobs,
             },
+            EntryPayload::DegradationNotice { notice } => Self::DegradationNotice {
+                id,
+                parent_id,
+                at_ms,
+                notice,
+            },
+            EntryPayload::DegradationDismiss { wave_id } => Self::DegradationDismiss {
+                id,
+                parent_id,
+                at_ms,
+                wave_id,
+            },
         }
     }
     pub fn id(&self) -> &str {
@@ -510,9 +671,14 @@ impl Entry {
             | Self::PermissionChange { id, .. }
             | Self::ModelChange { id, .. }
             | Self::FastModeChange { id, .. }
+            | Self::WorktreeChange { id, .. }
             | Self::TitleChange { id, .. }
             | Self::Todos { id, .. }
             | Self::Plan { id, .. }
+            | Self::PlanReview { id, .. }
+            | Self::PlanActivity { id, .. }
+            | Self::Boost { id, .. }
+            | Self::Turbo { id, .. }
             | Self::PlanFeedback { id, .. }
             | Self::ChildTool { id, .. }
             | Self::PtcState { id, .. }
@@ -520,13 +686,17 @@ impl Entry {
             | Self::ClmContext { id, .. }
             | Self::ResetBoundary { id, .. }
             | Self::ReasoningBoundary { id, .. }
+            | Self::MediaBoundary { id, .. }
             | Self::GoalChange { id, .. }
             | Self::SwarmCommit { id, .. }
             | Self::AgentYield { id, .. }
+            | Self::AgentDelivery { id, .. }
             | Self::FusionAnchor { id, .. }
             | Self::FusionPending { id, .. }
             | Self::FusionHandoff { id, .. }
-            | Self::SessionSuspend { id, .. } => id,
+            | Self::SessionSuspend { id, .. }
+            | Self::DegradationNotice { id, .. }
+            | Self::DegradationDismiss { id, .. } => id,
         }
     }
 
@@ -553,9 +723,14 @@ impl Entry {
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
             | Self::FastModeChange { parent_id, .. }
+            | Self::WorktreeChange { parent_id, .. }
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
+            | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -563,13 +738,17 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::AgentDelivery { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
-            | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
+            | Self::SessionSuspend { parent_id, .. }
+            | Self::DegradationNotice { parent_id, .. }
+            | Self::DegradationDismiss { parent_id, .. } => parent_id.as_deref(),
         }
     }
 
@@ -588,9 +767,14 @@ impl Entry {
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
             | Self::FastModeChange { parent_id, .. }
+            | Self::WorktreeChange { parent_id, .. }
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
+            | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
+            | Self::Boost { parent_id, .. }
+            | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -598,13 +782,17 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
+            | Self::AgentDelivery { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
-            | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
+            | Self::SessionSuspend { parent_id, .. }
+            | Self::DegradationNotice { parent_id, .. }
+            | Self::DegradationDismiss { parent_id, .. } => *parent_id = Some(parent),
         }
     }
     pub fn at_ms(&self) -> u64 {
@@ -621,9 +809,14 @@ impl Entry {
             | Self::PermissionChange { at_ms, .. }
             | Self::ModelChange { at_ms, .. }
             | Self::FastModeChange { at_ms, .. }
+            | Self::WorktreeChange { at_ms, .. }
             | Self::TitleChange { at_ms, .. }
             | Self::Todos { at_ms, .. }
             | Self::Plan { at_ms, .. }
+            | Self::PlanReview { at_ms, .. }
+            | Self::PlanActivity { at_ms, .. }
+            | Self::Boost { at_ms, .. }
+            | Self::Turbo { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }
             | Self::ChildTool { at_ms, .. }
             | Self::PtcState { at_ms, .. }
@@ -631,13 +824,17 @@ impl Entry {
             | Self::ClmContext { at_ms, .. }
             | Self::ResetBoundary { at_ms, .. }
             | Self::ReasoningBoundary { at_ms, .. }
+            | Self::MediaBoundary { at_ms, .. }
             | Self::GoalChange { at_ms, .. }
             | Self::SwarmCommit { at_ms, .. }
             | Self::AgentYield { at_ms, .. }
+            | Self::AgentDelivery { at_ms, .. }
             | Self::FusionAnchor { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
             | Self::FusionHandoff { at_ms, .. }
-            | Self::SessionSuspend { at_ms, .. } => *at_ms,
+            | Self::SessionSuspend { at_ms, .. }
+            | Self::DegradationNotice { at_ms, .. }
+            | Self::DegradationDismiss { at_ms, .. } => *at_ms,
         }
     }
 
@@ -703,10 +900,12 @@ impl Entry {
                     }),
                     _ => false,
                 },
+                plan_execution_start: false,
                 job_notice: job_notice.clone(),
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
                 compaction: None,
+                degradation: None,
                 finish_reason: finish_reason.clone(),
                 failure: *failure,
                 error: None,
@@ -742,6 +941,7 @@ impl Entry {
                     full: *full,
                     stages: stages.clone(),
                 }),
+                degradation: None,
                 tool: None,
                 bash: None,
                 agent: None,
@@ -749,6 +949,36 @@ impl Entry {
                 goal_round: None,
                 reminder: None,
                 plan_execution: false,
+                plan_execution_start: false,
+                job_notice: None,
+                swarm_wake: None,
+                response: None,
+                finish_reason: None,
+                failure: None,
+                error: None,
+            }),
+            Self::DegradationNotice {
+                id,
+                at_ms,
+                notice,
+                ..
+            } => Some(TranscriptEntry {
+                id: id.clone(),
+                at_ms: *at_ms,
+                message: Message {
+                    role: moc_llm::Role::Custom,
+                    content: Vec::new().into(),
+                },
+                compaction: None,
+                degradation: Some((**notice).clone()),
+                tool: None,
+                bash: None,
+                agent: None,
+                agent_result: None,
+                goal_round: None,
+                reminder: None,
+                plan_execution: false,
+                plan_execution_start: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,
@@ -771,6 +1001,7 @@ impl Entry {
             forked_from,
             delegation_depth,
             agent,
+            worktree,
             title,
             created_at_ms,
             at_ms,
@@ -800,6 +1031,7 @@ impl Entry {
             delegation_depth: delegation_depth
                 .unwrap_or_else(|| u32::from(parent_session_id.is_some())),
             cwd: cwd.clone(),
+            worktree: worktree.clone(),
             created_at_ms: *created_at_ms,
             updated_at_ms: *at_ms,
             lock,

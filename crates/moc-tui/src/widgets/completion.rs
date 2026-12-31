@@ -57,7 +57,8 @@ fn has_available_branch(app: &App, id: CommandId) -> bool {
             }
             let can_show = state.goal_exists;
             let can_mutate = !state.swarm_active;
-            let can_create = can_mutate && !state.plan_active && !state.goal_unfinished;
+            let can_create =
+                can_mutate && !app.busy() && !state.plan_active && !state.goal_unfinished;
             let can_edit = can_mutate && state.goal_unfinished;
             let can_pause = can_mutate && state.goal_active;
             let can_resume = can_mutate && !state.plan_active && state.goal_resumable;
@@ -96,10 +97,7 @@ fn arg_choice_available(app: &App, id: CommandId, choice: &str, has_trailing_bod
             !state.swarm_member && !state.swarm_active && state.goal_active
         }
         (CommandId::Goal, "resume") => {
-            !state.swarm_member
-                && !state.swarm_active
-                && !state.plan_active
-                && state.goal_resumable
+            !state.swarm_member && !state.swarm_active && !state.plan_active && state.goal_resumable
         }
         (CommandId::Goal, "clear") => {
             !state.swarm_member && !state.swarm_active && state.goal_exists
@@ -129,7 +127,7 @@ pub fn command_accepts_body(id: CommandId) -> bool {
     )
 }
 
-/// 方案 A：输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
+/// 输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
 pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
     matches!(
         id,
@@ -152,7 +150,6 @@ pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
             | CommandId::DebugInfo
             | CommandId::Session
             | CommandId::Export
-            | CommandId::Pause
             | CommandId::Autonomy
             | CommandId::Permission
     )
@@ -176,11 +173,13 @@ fn has_body_branch(app: &App, id: CommandId) -> bool {
             if state.swarm_member || state.swarm_active {
                 return false;
             }
-            let can_create = !state.plan_active && !state.goal_unfinished;
+            let can_create = !app.busy() && !state.plan_active && !state.goal_unfinished;
             let can_edit = state.goal_unfinished;
             can_create || can_edit
         }
-        CommandId::Grill => !app.busy() && !state.swarm_member && !state.swarm_active && !state.goal_active,
+        CommandId::Grill => {
+            !app.busy() && !state.swarm_member && !state.swarm_active && !state.goal_active
+        }
         _ => command_accepts_body(id),
     }
 }
@@ -272,7 +271,10 @@ fn arg_candidates(
         })
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
-    let is_mixed = matches!(spec.id, CommandId::Swarm | CommandId::Goal | CommandId::Grill);
+    let is_mixed = matches!(
+        spec.id,
+        CommandId::Swarm | CommandId::Goal | CommandId::Grill
+    );
     let allow_none = is_mixed || args.is_empty() || args.ends_with(char::is_whitespace);
     Some((
         ranked.into_iter().map(|(_, candidate)| candidate).collect(),
@@ -296,7 +298,7 @@ fn dynamic_args(app: &App, kind: DynamicArg) -> Vec<String> {
 /// `/compact [model]` 的动态参数补全：
 /// - 留空时首项提供 `model://` 触发只读模型选择器（按 `Tab` 立即打开，直接回车用当前模型）；
 /// - 其余项按最近使用序与目录序列出可用模型 ID，选中不补空格方便紧接输入 `:level`；
-/// - 键入 `<provider>/<model>:` 时自动补全该模型支持的思考等级（含 `off`）。
+/// - 键入 `<provider>/<model>:` 时自动补全该模型支持的思考等级。
 fn model_arg_candidates(app: &App, args: &str) -> Option<(Vec<CompletionCandidate>, bool)> {
     if app.models.is_empty() || args.contains(char::is_whitespace) || args.starts_with("model://") {
         return None;
@@ -312,20 +314,18 @@ fn model_arg_candidates(app: &App, args: &str) -> Option<(Vec<CompletionCandidat
         })
         .max_by_key(|(model, _)| model.id.len())
     {
-        let mut levels = model.thinking_levels.clone().unwrap_or_default();
-        if !levels.is_empty() && !levels.iter().any(|level| level == "off") {
-            levels.insert(0, "off".to_owned());
-        }
+        let levels = model.thinking_levels.as_deref()?;
         if levels.is_empty() {
             return None;
         }
         let prefix_chars = model.id.chars().count() + 1;
-        let description = t!("tui.complete.model_level_fmt", model = model.id.as_str()).into_owned();
+        let description =
+            t!("tui.complete.model_level_fmt", model = model.id.as_str()).into_owned();
         let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = levels
-            .into_iter()
+            .iter()
             .enumerate()
             .filter_map(|(order, level)| {
-                let matched = match_command_text(&level, level_query)?;
+                let matched = match_command_text(level, level_query)?;
                 let value = format!("{}:{level}", model.id);
                 Some((
                     (matched.tier, matched.secondary, order),
@@ -492,9 +492,9 @@ fn find_slash_trigger(app: &App, cursor: usize) -> Option<(Range<usize>, &str, S
         return None;
     }
     // 反向找当前 token 起点（最近一个空白字符后，或字符串起点）。
-    let token_start = before
-        .rfind(char::is_whitespace)
-        .map_or(0, |idx| idx + before[idx..].chars().next().map_or(1, char::len_utf8));
+    let token_start = before.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + before[idx..].chars().next().map_or(1, char::len_utf8)
+    });
     let token = &before[token_start..];
     let query = token.strip_prefix('/')?;
     if !query.chars().all(is_slash_query_char) {
@@ -710,6 +710,22 @@ mod tests {
     }
 
     #[test]
+    fn compact_only_completes_declared_levels() {
+        let mut app = app_with_session("/compact test/a:");
+        app.models = serde_json::from_value(serde_json::json!([{
+            "id": "test/a", "display_name": "A", "thinking_levels": ["low", "high"]
+        }]))
+        .unwrap();
+        let state = CompletionState::derive(&app).unwrap();
+        let levels: Vec<_> = state
+            .candidates
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect();
+        assert_eq!(levels, ["test/a:low", "test/a:high"]);
+    }
+
+    #[test]
     fn derive_table_filters_closes_and_keeps_order() {
         let state = CompletionState::derive(&app("/r")).expect("有候选");
         // `/resume` 不需会话而 `/retry` 需要：无会话时前缀命中 `/resume` 排首位，`/retry` 隐藏，同时支持子串联想。
@@ -761,6 +777,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         });
         instance
     }
@@ -890,11 +907,16 @@ mod tests {
     fn optional_and_mixed_arg_completion_starts_unselected_and_handles_multi_word_args() {
         // `/usage `（含多空格）初始无高亮且 allow_none=true；输入子命令前缀 `/usage p` 后自动高亮首项。
         for text in ["/usage ", "/usage  "] {
-            let state = CompletionState::derive(&app_with_session(text)).expect("应弹出 usage 子命令");
+            let state =
+                CompletionState::derive(&app_with_session(text)).expect("应弹出 usage 子命令");
             assert_eq!(state.selected, None);
             assert!(state.allow_none);
             assert_eq!(
-                state.candidates.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+                state
+                    .candidates
+                    .iter()
+                    .map(|c| c.value.as_str())
+                    .collect::<Vec<_>>(),
                 ["pricing", "refresh"]
             );
         }
@@ -909,25 +931,30 @@ mod tests {
         assert!(cleanup.allow_none);
         assert_eq!(cleanup.candidates[0].value, "cleanup all");
         let cleanup_prefix =
-            CompletionState::derive(&app_with_session("/compact-skills cleanup a")).expect("二级前缀");
+            CompletionState::derive(&app_with_session("/compact-skills cleanup a"))
+                .expect("二级前缀");
         assert_eq!(cleanup_prefix.selected, Some(0));
         assert!(!cleanup_prefix.allow_none);
-        assert!(CompletionState::derive(&app_with_session("/compact-skills cleanup all x")).is_none());
+        assert!(
+            CompletionState::derive(&app_with_session("/compact-skills cleanup all x")).is_none()
+        );
 
         // 混合命令（`/swarm`）即便输入前缀也不默认高亮，避免误撞 `off`。
         let mut swarm_app = app_with_session("/swarm of");
-        swarm_app.swarm.set_summary(Some(moc_protocol::SwarmSummary {
-            root_id: "ses_1".into(),
-            swarm_id: "sw_1".into(),
-            phase: moc_protocol::SwarmPhase::Running,
-            title: "t".into(),
-            revision: 1,
-            version: 1,
-            head: 0,
-            paused: false,
-            automatic: false,
-            pulse: Default::default(),
-        }));
+        swarm_app
+            .swarm
+            .set_summary(Some(moc_protocol::SwarmSummary {
+                root_id: "ses_1".into(),
+                swarm_id: "sw_1".into(),
+                phase: moc_protocol::SwarmPhase::Running,
+                title: "t".into(),
+                revision: 1,
+                version: 1,
+                head: 0,
+                paused: false,
+                automatic: false,
+                pulse: Default::default(),
+            }));
         let swarm = CompletionState::derive(&swarm_app).expect("应弹出 off 供手动选择");
         assert_eq!(swarm.candidates[0].value, "off");
         assert_eq!(swarm.selected, None);

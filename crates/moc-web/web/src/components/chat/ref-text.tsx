@@ -22,6 +22,7 @@ export const RefText = memo(function RefText({
   messageId,
   text,
   images,
+  imageNumbers,
   attachments,
   className,
 }: {
@@ -29,12 +30,20 @@ export const RefText = memo(function RefText({
   messageId?: string;
   text: string;
   images: ImageSource[];
+  imageNumbers?: number[];
   attachments: UserAttachment[];
   className?: string;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
+  const [preview, setPreview] = useState<{
+    src: string;
+    number: number;
+    messageId?: string;
+    index: number;
+  } | null>(null);
   const canNavigate = sessionId !== "draft-session";
+  const known = useTranscript((state) => state.bySession[sessionId]?.userImages);
+  const count = useTranscript((state) => state.bySession[sessionId]?.userImageCount ?? 0);
   const plans = useTranscript((state) =>
     canNavigate ? state.bySession[sessionId]?.plans : undefined,
   );
@@ -44,8 +53,11 @@ export const RefText = memo(function RefText({
   const files = attachments.flatMap((attachment) =>
     attachment.ref ? [{ name: attachment.ref.slice(1), path: attachment.path }] : [],
   );
+  const leadGoal = /^\s*\/goal(?=\s|$)/.exec(text);
+  const command = leadGoal ? { start: leadGoal[0].indexOf("/"), end: leadGoal[0].length } : null;
   const spans = scanRefs(text, {
-    imageCount: images.length,
+    command,
+    imageCount: Math.max(count, imageNumbers?.at(-1) ?? images.length),
     fileNames: files.map((file) => file.name),
   });
   const tokens = [
@@ -57,11 +69,17 @@ export const RefText = memo(function RefText({
   for (const span of spans) {
     let chip: RefChipData | null | undefined;
     let onClick: (() => void) | undefined;
-    if (span.kind === "image") {
+    if (span.kind === "command") {
+      chip = { kind: "command", label: span.token };
+    } else if (span.kind === "image") {
       const n = Number(span.token.slice(1));
-      const src = imageSrc(images[n - 1]);
-      chip = { kind: "image", label: span.token, thumb: src, interactive: true };
-      onClick = () => setPreview({ src, index: n - 1 });
+      const index = imageNumbers ? imageNumbers.indexOf(n) : n - 1;
+      const source = images[index] ? { source: images[index], messageId, index } : known?.[n];
+      const src = source && imageSrc(source.source);
+      chip = { kind: "image", label: span.token, thumb: src, interactive: Boolean(src) };
+      if (source && src)
+        onClick = () =>
+          setPreview({ src, number: n, messageId: source.messageId, index: source.index });
     } else if (span.kind === "file-ref") {
       const file = files.find((entry) => entry.name === span.token.slice(1));
       if (file) {
@@ -132,9 +150,11 @@ export const RefText = memo(function RefText({
         open={preview !== null}
         src={preview?.src ?? null}
         alt={t("th.image_preview")}
-        title={preview ? `#${preview.index + 1}` : t("th.image_preview")}
+        title={preview ? `#${preview.number}` : t("th.image_preview")}
         commentTarget={
-          preview && messageId ? messageImageTarget(sessionId, messageId, preview.index) : undefined
+          preview?.messageId
+            ? messageImageTarget(sessionId, preview.messageId, preview.index, preview.number)
+            : undefined
         }
         onOpenChange={(open) => !open && setPreview(null)}
       />

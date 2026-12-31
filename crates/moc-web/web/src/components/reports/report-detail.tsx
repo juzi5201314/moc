@@ -29,7 +29,7 @@ export function ReportDetail({
       aria-labelledby="tool-report-detail"
       ref={detailRef}
       tabIndex={-1}
-      className="min-w-0 rounded-xl bg-code p-4 outline-none @min-[760px]:sticky @min-[760px]:top-4"
+      className="min-w-0 scroll-mt-4 rounded-xl bg-code p-4 outline-none @min-[760px]:sticky @min-[760px]:top-4"
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 id="tool-report-detail" className="font-medium text-title">

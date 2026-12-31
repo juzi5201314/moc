@@ -125,6 +125,9 @@ pub struct SwarmPulse {
     pub working: usize,
     pub queued: usize,
     pub interrupted: usize,
+    /// 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +273,9 @@ pub struct SwarmMember {
     pub session_id: Option<String>,
     pub recruiter: String,
     pub group: String,
+    /// 群内稳定任务标识；缺省沿用共享检出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// 可选的一句话短任务标题，用于总览与成员列表，避免直接截断长简报。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_title: Option<String>,

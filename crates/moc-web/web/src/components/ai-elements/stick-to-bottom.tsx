@@ -196,6 +196,8 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
   const contentElRef = useRef<HTMLDivElement | null>(null);
   const springRef = useRef<ActiveSpring | null>(null);
   const lastScrollTopRef = useRef<number | undefined>(undefined);
+  // 由 ResizeObserver 与显式滚动路径维护的最大可滚动距离缓存，避免 scroll 事件回调内实时读 scrollHeight/clientHeight 触发强制样式重算。
+  const cachedTargetScrollTopRef = useRef<number | null>(null);
   const scrollCheckTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resizeResetRafRef = useRef<number | null>(null);
   const resizeResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -315,6 +317,7 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
         // 先统一读布局量，再执行单次写，避免单帧内读写交错。
         const currentTop = el.scrollTop;
         const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        cachedTargetScrollTopRef.current = maxScroll;
         const diff = maxScroll - currentTop;
 
         if (diff <= SNAP_EPSILON_PX) {
@@ -356,6 +359,11 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
     (rawOptions: ScrollToBottomOptions = {}): Promise<boolean> => {
       const opts = normalizeScrollOptions(rawOptions);
       if (!opts.preserveScrollPosition) {
+        // 主动回到底部优先于上一条上翻事件尚未完成的判断。
+        if (scrollCheckTimerRef.current !== undefined) {
+          clearTimeout(scrollCheckTimerRef.current);
+          scrollCheckTimerRef.current = undefined;
+        }
         setEscapedFromLock(false);
         setIsAtBottom(true);
       }
@@ -374,6 +382,7 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
           return Promise.resolve(true);
         }
         const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        cachedTargetScrollTopRef.current = maxScroll;
         if (el.clientHeight > 0 && maxScroll > el.scrollTop) {
           state.scrollTop = maxScroll;
         }
@@ -400,35 +409,41 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
         lastScrollTop = ignoreScrollToTop;
       }
 
-      updateIsNearBottom(state.isNearBottom);
+      const targetScrollTop = cachedTargetScrollTopRef.current ?? state.targetScrollTop;
+      const remaining = targetScrollTop - scrollTop;
+      const nearBottom = remaining <= STICK_TO_BOTTOM_OFFSET_PX;
+      updateIsNearBottom(nearBottom);
       if (scrollTop === ignoreScrollToTop) return;
 
-      if (scrollCheckTimerRef.current !== undefined) clearTimeout(scrollCheckTimerRef.current);
-      // 浏览器有时在 ResizeObserver 之前触发 scroll，延迟 1ms 过滤布局增高导致的被动偏移。
-      scrollCheckTimerRef.current = setTimeout(() => {
+      if (scrollCheckTimerRef.current !== undefined) {
+        clearTimeout(scrollCheckTimerRef.current);
         scrollCheckTimerRef.current = undefined;
-        if (state.resizeDifference !== 0 || scrollTop === ignoreScrollToTop) return;
-        if (isSelecting()) {
-          stopScroll();
-          return;
+      }
+      // 提问托盘收起或工作段折叠时，浏览器会把 scrollTop 夹到新底部。这不是用户上翻，
+      // 即使 scroll 和 ResizeObserver 分属不同帧，也不能解除跟随。
+      if (scrollTop < lastScrollTop && remaining <= 1) return;
+      if (isSelecting()) {
+        stopScroll();
+        return;
+      }
+      if (springRef.current?.ignoreEscapes) {
+        state.scrollTop = lastScrollTop;
+        return;
+      }
+      if (scrollTop < lastScrollTop) {
+        // 已脱离底部锁且无活跃弹簧时，继续上滚无需再反复创建 1ms 检查定时器。
+        if (state.isAtBottom || !state.escapedFromLock || springRef.current !== null) {
+          // scroll 可能先于 ResizeObserver 到达，只延后判断是否真的离开了底部。
+          scrollCheckTimerRef.current = setTimeout(() => {
+            scrollCheckTimerRef.current = undefined;
+            if (state.resizeDifference === 0) stopScroll();
+          }, 1);
         }
-        const isScrollingUp = scrollTop < lastScrollTop;
-        const isScrollingDown = scrollTop > lastScrollTop;
-        if (springRef.current?.ignoreEscapes) {
-          state.scrollTop = lastScrollTop;
-          return;
-        }
-        if (isScrollingUp) {
-          stopScroll();
-          return;
-        }
-        if (isScrollingDown) {
-          setEscapedFromLock(false);
-        }
-        if (!state.escapedFromLock && state.isNearBottom) {
-          setIsAtBottom(true);
-        }
-      }, 1);
+        return;
+      }
+      // 滚回底部时同步恢复，否则同帧追加的内容会让视口再次落后。
+      if (scrollTop > lastScrollTop) setEscapedFromLock(false);
+      if (!state.escapedFromLock && nearBottom) setIsAtBottom(true);
     },
     [isSelecting, setEscapedFromLock, setIsAtBottom, state, stopScroll],
   );
@@ -462,49 +477,50 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
       prev.removeEventListener("wheel", handleWheel);
     }
     scrollElRef.current = node;
+    cachedTargetScrollTopRef.current = null;
     if (node) {
       node.addEventListener("scroll", handleScroll, { passive: true });
       node.addEventListener("wheel", handleWheel, { passive: true });
     }
+    observeResize();
   });
 
   const contentRef = useCallbackRef<HTMLDivElement>((node) => {
+    contentElRef.current = node;
+    observeResize();
+  });
+
+  function observeResize() {
     resizeObserverRef.current?.disconnect();
     resizeObserverRef.current = null;
-    contentElRef.current = node;
-    if (!node || typeof ResizeObserver === "undefined") return;
+    const el = scrollElRef.current;
+    const content = contentElRef.current;
+    if (!el || !content || typeof ResizeObserver === "undefined") return;
 
-    let previousHeight: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const height = entry.contentRect.height;
-      const difference = height - (previousHeight ?? height);
+    // 正文与视口可在同一帧一起变化，按实际可滚动距离判断底部移动方向。
+    let previousBottom: number | undefined;
+    const observer = new ResizeObserver(() => {
+      if (el.clientHeight <= 0) return;
+      const bottom = state.targetScrollTop;
+      cachedTargetScrollTopRef.current = bottom;
+      const difference = bottom - (previousBottom ?? bottom);
       state.resizeDifference = difference;
+      const remaining = bottom - el.scrollTop;
+      if (remaining < 0) state.scrollTop = bottom;
+      updateIsNearBottom(remaining <= STICK_TO_BOTTOM_OFFSET_PX);
 
-      const el = scrollElRef.current;
-      if (el && el.clientHeight > 0) {
-        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-        if (el.scrollTop > maxScroll) state.scrollTop = maxScroll;
-      }
-      updateIsNearBottom(state.isNearBottom);
-
-      if (difference >= 0) {
-        if (state.isAtBottom && !state.escapedFromLock) {
-          const animation =
-            previousHeight !== undefined ? optionsRef.current.resize : optionsRef.current.initial;
-          if (animation !== false) {
-            void scrollToBottom({
-              animation,
-              preserveScrollPosition: true,
-            });
-          }
+      if (difference >= 0 && state.isAtBottom && !state.escapedFromLock) {
+        const animation =
+          previousBottom !== undefined ? optionsRef.current.resize : optionsRef.current.initial;
+        if (animation !== false) {
+          void scrollToBottom({ animation, preserveScrollPosition: true });
         }
-      } else if (state.isNearBottom) {
+      } else if (difference < 0 && remaining <= 1) {
         setEscapedFromLock(false);
         setIsAtBottom(true);
       }
 
-      previousHeight = height;
+      previousBottom = bottom;
 
       if (resizeResetRafRef.current !== null) cancelAnimationFrame(resizeResetRafRef.current);
       if (resizeResetTimerRef.current !== undefined) clearTimeout(resizeResetTimerRef.current);
@@ -519,9 +535,10 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
       });
     });
 
-    observer.observe(node);
+    observer.observe(content);
+    observer.observe(el);
     resizeObserverRef.current = observer;
-  });
+  }
 
   useEffect(() => {
     const releasePointer = acquirePointerTracking();
@@ -533,6 +550,7 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
       const el = scrollElRef.current;
       if (!el || !state.isAtBottom || state.escapedFromLock || el.clientHeight <= 0) return;
       const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      cachedTargetScrollTopRef.current = maxScroll;
       if (Math.abs(el.scrollTop - maxScroll) > 1) {
         state.scrollTop = maxScroll;
       }

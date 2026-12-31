@@ -97,6 +97,53 @@ fn gemini_image_tokens(width: u32, height: u32) -> u64 {
     258u64.saturating_mul(tiles_x.saturating_mul(tiles_y))
 }
 
+/// 仅修改回放副本。路径和工具回执正文已在独立文本块中，不依赖媒体文件仍可读取。
+pub(crate) fn omit_media(message: &mut Message) {
+    if !message.content.has_images() && !message.content.has_media() {
+        return;
+    }
+    for part in &mut message.content {
+        match part {
+            ContentPart::Image { .. } => {
+                *part = ContentPart::Text("[Image omitted from context]".into())
+            }
+            ContentPart::Media(media) => {
+                let kind = if media.is_video() { "Video" } else { "Audio" };
+                *part = ContentPart::Text(format!("[{kind} omitted from context]"));
+            }
+            ContentPart::ToolResult(result) if !result.images.is_empty() => {
+                result.images.clear();
+                result
+                    .content
+                    .push_str("\n[Tool images omitted from context; re-read if needed]");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 仅扫描上次操作之后新增的记录，包括可能在后续压缩中被重新引用的用户输入。
+pub(crate) fn pending_media(state: &crate::session::state::SessionState) -> usize {
+    state.transcript[state.media_start..]
+        .iter()
+        .filter(|e| {
+            e.in_context() && (e.message.content.has_images() || e.message.content.has_media())
+        })
+        .map(|e| {
+            e.message.content.with_parts(|parts| {
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        ContentPart::Image { .. } | ContentPart::Media(_) => 1,
+                        ContentPart::ToolResult(result) => result.images.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+            })
+        })
+        .sum()
+}
+
 pub fn strip_images(message: &mut Message) -> usize {
     match message.role {
         moc_llm::Role::User => {
@@ -175,7 +222,11 @@ mod tests {
         assert_eq!(moc_llm::image_dimensions(&source), Some((1024, 1024)));
         // OpenAI high: 1024×1024 缩至短边 768 → 768×768 → 2×2 tiles → 85 + 170*4 = 765。
         assert_eq!(
-            image_tokens(&source, Some(ImageDetail::High), Some(Protocol::OpenAiResponses)),
+            image_tokens(
+                &source,
+                Some(ImageDetail::High),
+                Some(Protocol::OpenAiResponses)
+            ),
             765
         );
         // OpenAI low 固定 85。

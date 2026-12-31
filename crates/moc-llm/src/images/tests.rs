@@ -2,6 +2,119 @@
 use super::*;
 use crate::{Message, Role, ToolCall};
 
+fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmError> {
+    super::normalize(source, budget, MAX_DIMENSION).map(|(image, _)| image)
+}
+
+fn rejection(status: u16, message: &str) -> LlmError {
+    LlmError::Api(
+        crate::ApiError::new(
+            Some(status),
+            crate::ApiErrorKind::from_status(status),
+            message,
+            "",
+        )
+        .into(),
+    )
+}
+
+#[test]
+fn adapt_size_without_reusing_larger_cached_images_or_mutating_history() {
+    let cache = ImageCache::default();
+    let original = request(vec![png(320, 640, true)]);
+    for protocol in [
+        crate::Protocol::OpenAiChat,
+        crate::Protocol::OpenAiResponses,
+        crate::Protocol::AnthropicMessages,
+        crate::Protocol::GeminiGenerateContent,
+    ] {
+        let cfg = LlmConfig {
+            protocol,
+            ..Default::default()
+        };
+        let before = prepare(&cache, &cfg, &original, true).unwrap();
+        for (status, reason) in [
+            (422, "Image dimensions exceed the allowed maximum"),
+            (400, "image_too_large"),
+            (413, "Payload too large"),
+        ] {
+            let mut retry = original.clone();
+            retry.options.image_limits = ImageLimits::default()
+                .reduced(&rejection(status, reason), before.diagnostics)
+                .unwrap();
+            let after = prepare(&cache, &cfg, &retry, true).unwrap();
+            assert_eq!(after.diagnostics.images, 1);
+            if status == 422 {
+                let ContentPart::Image { source, .. } =
+                    &after.request.as_ref().unwrap().messages[0].content[0]
+                else {
+                    panic!()
+                };
+                assert_eq!(image_dimensions(source), Some((160, 320)));
+            } else {
+                assert!(after.diagnostics.image_bytes <= before.diagnostics.image_bytes / 2);
+            }
+        }
+        assert_eq!(
+            prepare(&cache, &cfg, &original, true)
+                .unwrap()
+                .diagnostics
+                .image_bytes,
+            before.diagnostics.image_bytes
+        );
+    }
+}
+
+#[test]
+fn count_limit_protects_user_and_keeps_recent_tool_images() {
+    let cache = ImageCache::default();
+    let cfg = LlmConfig::default();
+    let url = |n: u8| ImageSource::Url(format!("https://example.invalid/{n}.png"));
+    let mut req = request(vec![url(1)]);
+    req.messages.push(Message {
+        role: Role::Assistant,
+        content: vec![ContentPart::ToolCall(ToolCall {
+            id: "call".into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+        })]
+        .into(),
+    });
+    req.messages.push(Message::tool_result_with_images(
+        "call",
+        "text",
+        false,
+        vec![url(2), url(3)],
+    ));
+    let before = prepare(&cache, &cfg, &req, true).unwrap();
+    for (status, message) in [
+        (400, "Invalid image format"),
+        (400, "Image URL not found"),
+        (429, "Too many images"),
+        (403, "Image limit"),
+        (524, "Image too large"),
+    ] {
+        assert!(
+            ImageLimits::default()
+                .reduced(&rejection(status, message), before.diagnostics)
+                .is_none()
+        );
+    }
+    let limit = rejection(400, "A maximum of 2 images is allowed");
+    req.options.image_limits = ImageLimits::default()
+        .reduced(&limit, before.diagnostics)
+        .unwrap();
+    let after = prepare(&cache, &cfg, &req, true).unwrap();
+    assert_eq!(after.diagnostics.images, 2);
+    let wire = after.request.unwrap();
+    let tool = wire.messages[2].tool_results().next().unwrap();
+    assert!(tool.content.contains("text") && tool.content.contains("omitted"));
+    assert_eq!(tool.images, [url(3)]);
+    assert_eq!(
+        req.messages[2].tool_results().next().unwrap().images.len(),
+        2
+    );
+}
 fn png(width: u32, height: u32, alpha: bool) -> ImageSource {
     let image = image::RgbaImage::from_fn(width, height, |x, y| {
         image::Rgba([
@@ -112,7 +225,10 @@ fn transparent_image_keeps_alpha_and_tall_image_keeps_aspect_ratio() {
     assert!(width > 500, "长截图不能按 1568px 长边缩到不可辨认");
     // 仅解码头部读取真实尺寸并套用发送缩放上限。
     assert_eq!(image_dimensions(&png(40, 400, true)), Some((40, 400)));
-    assert_eq!(image_dimensions(&png(2000, 2000, false)), Some(dimensions(2000, 2000)));
+    assert_eq!(
+        image_dimensions(&png(2000, 2000, false)),
+        Some(dimensions(2000, 2000))
+    );
     assert_eq!(
         image_dimensions(&ImageSource::Url("https://example.invalid/a.png".into())),
         None
@@ -338,7 +454,10 @@ fn inspect_image_bytes_and_tool_preview_downscale_large_images() {
     let ImageSource::Base64 { media_type, data } = preview else {
         panic!("预览图应为 Base64")
     };
-    assert!(matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/webp"));
+    assert!(matches!(
+        media_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp"
+    ));
     let decoded_bytes = STANDARD.decode(&data).unwrap();
     assert!(decoded_bytes.len() <= 350 * 1024);
     let preview_info = inspect_image_bytes(&decoded_bytes, Some(&media_type));
@@ -462,7 +581,11 @@ fn tight_budget_uses_adaptive_downscale_and_reports_capacity_error_when_impossib
     let out_bytes = STANDARD.decode(&data).unwrap();
     assert!(out_bytes.len() <= 12 * 1024);
     let decoded = image::load_from_memory(&out_bytes).unwrap();
-    assert!(decoded.width() < 448, "应突破 70% 边长下限，实际宽度 {}", decoded.width());
+    assert!(
+        decoded.width() < 448,
+        "应突破 70% 边长下限，实际宽度 {}",
+        decoded.width()
+    );
 
     // 极端不可能装入任何图片的预算（100 B）应返回容量错误而非编码错误。
     let err = normalize(&source, 100).unwrap_err();
@@ -521,8 +644,22 @@ fn broken_or_oversized_history_images_degrade_in_wire_copy_without_blocking_sess
     assert_eq!(prepared.diagnostics.history_images, 0);
     let wire = prepared.request.as_ref().unwrap();
     assert!(wire.messages[0].text().contains("omitted"));
-    assert!(wire.messages[2].tool_results().next().unwrap().images.is_empty());
-    assert!(wire.messages[2].tool_results().next().unwrap().content.contains("omitted"));
+    assert!(
+        wire.messages[2]
+            .tool_results()
+            .next()
+            .unwrap()
+            .images
+            .is_empty()
+    );
+    assert!(
+        wire.messages[2]
+            .tool_results()
+            .next()
+            .unwrap()
+            .content
+            .contains("omitted")
+    );
 
     // 场景 B：多条历史大图加当前图超出严格 max_request_bytes -> 从最旧历史开始剥离，保住当前轮图片。
     let mut state = 0x7788_99AAu32;

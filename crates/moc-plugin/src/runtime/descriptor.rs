@@ -451,7 +451,15 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
         .as_object()
         .ok_or_else(|| invalid(t!("plugin.err.preset_object")))?;
     if object.keys().any(|key| {
-        !["name", "description", "model", "systemPrompt", "tools"].contains(&key.as_str())
+        ![
+            "name",
+            "description",
+            "model",
+            "systemPrompt",
+            "tools",
+            "readOnly",
+        ]
+        .contains(&key.as_str())
     }) {
         return Err(invalid(t!("plugin.err.preset_unknown_field")));
     }
@@ -460,7 +468,8 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
         .and_then(Value::as_str)
         .unwrap_or_default();
     // 与 moc-core 的 preset 名同形：小写字母开头的小写字母/数字/连字符。
-    if !(1..=64).contains(&name.len())
+    if name == "plan-reviewer"
+        || !(1..=64).contains(&name.len())
         || !name.as_bytes()[0].is_ascii_lowercase()
         || !name
             .bytes()
@@ -490,6 +499,12 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
     if system_prompt.chars().count() > MAX_PRESET_PROMPT_CHARS {
         return Err(invalid(t!("plugin.err.preset_prompt_long")));
     }
+    let read_only = match object.get("readOnly") {
+        None => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid(t!("plugin.err.preset_read_only")))?,
+    };
     let mut allow = None;
     let mut deny = None;
     if let Some(tools) = object.get("tools") {
@@ -532,6 +547,7 @@ pub(super) fn agent_preset_declaration(definition: &str) -> Result<AgentPresetDe
         description: description.to_owned(),
         model: model.to_owned(),
         system_prompt: system_prompt.to_owned(),
+        read_only,
         allow,
         deny,
     })

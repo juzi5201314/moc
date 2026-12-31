@@ -48,6 +48,13 @@ pub enum ConfigAction {
         id: String,
         provider: Value,
     },
+    /// 对已保存的决策模型发送内置样例，客户端不能指定请求内容或端点。
+    TestDecision {
+        cwd: String,
+        provider_id: String,
+        model_id: String,
+        sample: DecisionSample,
+    },
     /// 获取可执行文件下拉选项；主动刷新时重新扫描。
     ExecutableChoices {
         kind: ExecutableKind,
@@ -100,6 +107,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "save" => Save { scope: req, cwd: req, document: req, revision: req },
         "models" => Models { id: req, provider: req },
         "test_provider" => TestProvider { id: req, provider: req },
+        "test_decision" => TestDecision { cwd: req, provider_id: req, model_id: req, sample: req },
         "executable_choices" => ExecutableChoices { kind: req, refresh: req },
         "test_shell" => TestShell { shell: req },
         "select_model" => SelectModel { cwd: req, selector: req },
@@ -234,8 +242,25 @@ pub struct CatalogModel {
     /// 是否为图片生成模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_gen: Option<bool>,
+    /// 仅在目录明确声明决策能力或查询的是专用决策目录时提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_dialect: Option<moc_llm_types::DecisionDialect>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionSample {
+    Text,
+    Image,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DecisionTestResult {
+    pub latency_ms: u64,
+    pub response: moc_llm_types::DecisionResponse,
+}
 /// 供应商连通性测试结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -373,6 +398,7 @@ pub enum ConfigReply {
     Settings(Box<SettingsDocument>),
     Models(Vec<CatalogModel>),
     ProviderTest(ProviderTestResult),
+    DecisionTest(DecisionTestResult),
     ExecutableChoices(Vec<ChoiceOption>),
     ShellTest(ShellTestResult),
     Maintenance(MaintenanceReport),
@@ -389,6 +415,7 @@ crate::methods::tagged_de::impl_adjacent_tagged_deserialize!(
         "settings" => Settings(tuple),
         "models" => Models(tuple),
         "provider_test" => ProviderTest(tuple),
+        "decision_test" => DecisionTest(tuple),
         "executable_choices" => ExecutableChoices(tuple),
         "shell_test" => ShellTest(tuple),
         "maintenance" => Maintenance(tuple),
@@ -425,6 +452,7 @@ pub struct SteerResult {
 #[serde(deny_unknown_fields)]
 pub struct SteerParams {
     pub session_id: String,
+    pub target_operation_id: String,
     pub input: Vec<InputPart>,
 }
 
@@ -447,6 +475,7 @@ impl ClientRequest for SessionSteer {}
 #[serde(deny_unknown_fields)]
 pub struct UnsteerParams {
     pub session_id: String,
+    pub target_operation_id: String,
     pub id: u64,
 }
 

@@ -13,6 +13,7 @@ import {
 } from "@/lib/image-attachments";
 import { cn } from "@/lib/utils";
 import { type Attachment, useComposer } from "@/store/composer";
+import { useTranscript } from "@/store/transcript";
 
 function regionStyle({ x, y, width, height, imageWidth, imageHeight }: ImageRegion): CSSProperties {
   return {
@@ -44,7 +45,12 @@ function CommentEditor({
     const composer = useComposer.getState();
     const comment = { origin, name, region, text };
     if (crop.comment) composer.updateImage(draftKey, crop.id, { comment });
-    else composer.addImage(draftKey, { ...crop, comment });
+    else
+      composer.addImage(
+        draftKey,
+        { ...crop, comment },
+        useTranscript.getState().bySession[draftKey]?.userImageCount,
+      );
     onClose();
   };
 
@@ -281,7 +287,7 @@ export function ImageCommentSurface({
                 className="absolute top-0 left-0 origin-top-left rounded-br-md bg-brand px-1 text-2xs font-medium text-primary-foreground tabular-nums"
                 style={{ transform: `scale(${1 / zoom})` }}
               >
-                #{index + 1}
+                #{crop.number ?? index + 1}
               </span>
             </button>
           );

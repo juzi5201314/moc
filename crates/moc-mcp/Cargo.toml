@@ -10,6 +10,8 @@ doctest = false
 
 [dependencies]
 moc-workspace-hack.workspace = true
+moc-network.workspace = true
+moc-env-types.workspace = true
 # 生产路径仅作 MCP 客户端；`server` 特性仅在单测中启用，避免把 MCP 服务端与 schemars 编入发布产物。
 rmcp = { version = "3.4.1", default-features = false, features = [
     "client",

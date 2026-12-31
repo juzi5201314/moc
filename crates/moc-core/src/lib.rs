@@ -14,12 +14,13 @@ pub fn version() -> &'static str {
 }
 
 pub(crate) mod agents;
+mod cache;
 pub(crate) use moc_chart as chart;
 pub(crate) mod clm;
 pub mod compact;
 mod concurrency;
 pub mod config;
-pub use moc_shared::error;
+pub mod error;
 pub(crate) mod fs;
 mod fusion_view;
 pub(crate) mod goal;
@@ -42,13 +43,15 @@ mod swarm;
 pub mod system_prompt;
 mod tips;
 pub mod tools;
+pub(crate) mod turbo;
 pub(crate) mod webfetch;
+pub mod worktree;
 pub use service::{Core, CoreServer};
 
-pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};
+pub use config::model::{ModelCapabilities, ResolvedDecisionModel, ResolvedModel, ThinkingLevel};
 pub use config::{ResolvedConfig, resolve_models};
-pub use moc_shared::CoreError;
-pub use moc_shared::browser_dto::{
+pub use error::CoreError;
+pub use moc_web_host::browser_dto::{
     map_action_hint as browser_action_hint_dto, map_state_snapshot as browser_state_dto,
     probe_report as browser_probe,
 };
@@ -78,6 +81,40 @@ pub struct CoreConfig {
 pub struct PtcWorkerCommand {
     pub program: std::path::PathBuf,
     pub args: Vec<std::ffi::OsString>,
+}
+
+impl PtcWorkerCommand {
+    /// 内置入口使用进程启动时固定的可执行对象，自定义命令不启用扩展协议。
+    pub fn builtin(program: std::path::PathBuf) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = program;
+            Self {
+                program: "/proc/self/exe".into(),
+                args: vec!["--ptc-worker".into(), "--builtin".into()],
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self {
+            program,
+            args: vec![
+                "--ptc-worker".into(),
+                #[cfg(any(target_os = "macos", windows))]
+                "--builtin".into(),
+            ],
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_builtin(&self) -> bool {
+        self.program == std::path::Path::new("/proc/self/exe")
+            && self.args == ["--ptc-worker", "--builtin"]
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn is_builtin(&self) -> bool {
+        self.args == ["--ptc-worker", "--builtin"]
+    }
 }
 
 impl Default for CoreConfig {

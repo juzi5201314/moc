@@ -27,6 +27,15 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 
 impl JobManager {
+    fn closing(&self, ctx: &ToolCtx) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+            || ctx
+                .core
+                .hibernating_sessions
+                .read()
+                .contains(&ctx.session_id)
+    }
+
     /// 显式 `async=true` 预留名额：按 `overflow` 报错或等待。
     pub(crate) async fn reserve(
         &self,
@@ -107,18 +116,23 @@ impl JobManager {
             started_at,
             completion,
         } = process;
-        if self.shutting_down.load(Ordering::Acquire) {
+        let log_uri = ctx
+            .artifact_store()
+            .uri_for_path(spec.log.path())
+            .unwrap_or_else(|error| format!("[{}] {}", error.code, error.message));
+        // 登记任务与回收句柄同在 jobs 锁内，休眠清场不能漏掉刚启动的进程。
+        let mut jobs = self.jobs.lock();
+        if self.closing(ctx) {
             group.kill_force()?;
             return Err(ToolError::new(
                 "E_CANCELLED",
                 "the session is closing; cannot start a command",
             ));
         }
-        let log_uri = ctx
-            .artifact_store()
-            .uri_for_path(spec.log.path())
-            .unwrap_or_else(|error| format!("[{}] {}", error.code, error.message));
         let job = Job {
+            invocation: spec.invocation,
+            policy_version: ctx.launch_policy().map(|ticket| ticket.version()),
+            denial: None,
             id: spec.id.clone(),
             command: spec.command,
             description: spec.description,
@@ -140,6 +154,7 @@ impl JobManager {
             group: Some(group),
             permit,
             attached,
+            foreground_only: ctx.boost_foreground(),
             announce: Announce {
                 events: Arc::clone(&ctx.op.events),
                 tool_display: ctx.op.tool_display.clone(),
@@ -149,7 +164,7 @@ impl JobManager {
         };
         let started = SessionUpdate::JobStarted { job: job.info() };
         let announce = job.announce.clone();
-        self.jobs.lock().insert(spec.id.clone(), job);
+        jobs.insert(spec.id.clone(), job);
         let manager = Arc::clone(self);
         let ctx = ctx.clone();
         let id = spec.id;
@@ -283,7 +298,7 @@ impl JobManager {
             },
         }
 
-        let closing = self.shutting_down.load(Ordering::Acquire);
+        let closing = self.closing(ctx);
         let plan = {
             let mut jobs = self.jobs.lock();
             let job = jobs.get_mut(id).expect("worker 对应的任务一定已登记");
@@ -297,6 +312,18 @@ impl JobManager {
             let mut diagnostics = String::new();
             if let Ok(exit) = &mut waited {
                 exit.killed = killed;
+                if !ctx.permission.is_unsandboxed()
+                    && let Some(diagnostic) = &mut exit.denial
+                {
+                    diagnostic.backend = ctx.sandbox_support.workspace_runner;
+                }
+                job.denial = exit.append_sandbox(
+                    &mut diagnostics,
+                    ctx.permission,
+                    ctx.config.sandbox.on_denied,
+                    ctx.config.sandbox.allow_unsandboxed,
+                    ctx.read_only_sandbox(),
+                );
                 exit.append_diagnostics(&mut diagnostics);
             }
             let exit_code = match &waited {
@@ -385,7 +412,7 @@ impl JobManager {
                 announce,
                 log,
             } => {
-                let shutting_down = self.shutting_down.load(Ordering::Acquire);
+                let shutting_down = self.closing(ctx);
                 let should_wake = if shutting_down {
                     false
                 } else {
@@ -402,9 +429,7 @@ impl JobManager {
                         Some(StopOrigin::UserKill) => {
                             // 用户主动停止：写通知供下次对话同步上下文与历史回放，但不入 unreported、不主动唤醒。
                             let mut notice = user_killed_notice(&info, &log);
-                            if let Ok(exit) = &waited {
-                                exit.append_diagnostics(&mut notice);
-                            }
+                            notice.push_str(&diagnostics);
                             let mut state = ctx.state.lock().await;
                             let prefix = notice_prefix(id);
                             state
@@ -420,9 +445,7 @@ impl JobManager {
                         Some(StopOrigin::Shutdown) => false,
                         None | Some(StopOrigin::LoopGuard) | Some(StopOrigin::Cancel) => {
                             let mut notice = finished_notice(&info, &log, stop_origin);
-                            if let Ok(exit) = &waited {
-                                exit.append_diagnostics(&mut notice);
-                            }
+                            notice.push_str(&diagnostics);
                             let mut state = ctx.state.lock().await;
                             let prefix = notice_prefix(id);
                             state
@@ -527,6 +550,11 @@ impl JobManager {
 
     pub async fn kill_all(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.drain().await;
+    }
+
+    /// 休眠由会话树守卫临时阻止登记；只有永久关闭才会设置 shutting_down。
+    pub(crate) async fn drain(&self) {
         for job in self.jobs.lock().values_mut() {
             if !job.status.is_terminal() {
                 job.stop_origin.get_or_insert(StopOrigin::Shutdown);

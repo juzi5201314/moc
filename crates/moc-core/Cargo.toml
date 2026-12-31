@@ -16,11 +16,13 @@ moc-chart.workspace = true
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 moc-mcp = { path = "../moc-mcp" }
+moc-network.workspace = true
 moc-plugin = { path = "../moc-plugin" }
 moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
 moc-shared.workspace = true
 moc-tok.workspace = true
+moc-web-host.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -64,14 +66,27 @@ xxhash-rust.workspace = true
 jsonschema = { version = "0.60.2", default-features = false }
 notify.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "~0.4.8"
+
 [target.'cfg(windows)'.dependencies]
+mxc-sdk = "=1.3.0"
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]
+rquickjs.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true

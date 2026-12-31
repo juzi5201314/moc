@@ -15,15 +15,25 @@ import {
   SaveIcon,
   WrapTextIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
+import type { Findings } from "@/components/ai-elements/widget-diagnostics";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
+import { appendWidgetPrompt, WidgetRepair } from "@/components/ai-elements/widget-repair";
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import {
+  MarkdownReader,
+  type ReadingArea,
+  useReadingArea,
+} from "@/components/common/markdown-reader";
+import { MarkdownFileContext } from "@/components/common/markdown-refs";
+import { ReadingSelection } from "@/components/common/markdown-selection";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
@@ -32,12 +42,12 @@ import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
-import type { PlanAction, PlanInfo, SessionEngine } from "@/protocol/types";
+import type { PlanAction, PlanInfo, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
-import { useComposer } from "@/store/composer";
 import {
   ensureFileLoaded,
   type FileRoot,
+  hasFileEdits,
   type OpenFile,
   reloadFromDisk,
   saveFile,
@@ -48,7 +58,6 @@ import {
 } from "@/store/files";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
-import { requestComposerFocus } from "@/store/ui";
 
 // CodeMirror、矢量画板预览与计划审阅（含 react-markdown）均按需懒加载，不进首屏主包。
 const CodeEditor = lazy(() =>
@@ -136,13 +145,16 @@ function FileView({
   const dark = useIsDark();
   const locale = useI18n((state) => state.locale);
   const key = targetKey(tab.target);
-  const dirty = tab.draft !== undefined && tab.draft !== tab.content;
+  const dirty = hasFileEdits(tab);
   const [wrap, setWrap] = useState(false);
-  const [markdownPreview, setMarkdownPreview] = useState(true);
+  const [markdownPreview, setMarkdownPreview] = useState(tab.line === undefined);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const readingArea = useReadingArea(scrollRef);
   const [widgetPreview, setWidgetPreview] = useState(true);
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
   const [widgetError, setWidgetError] = useState<string | null>(null);
+  const [widgetIssues, setWidgetIssues] = useState<Findings>([]);
   const isMarkdown = tabTitle(tab).toLowerCase().endsWith(".md");
   const isResource = tab.target.kind === "resource";
   // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
@@ -153,6 +165,11 @@ function FileView({
   const userArtifactKind = userArtifactUri ? artifactKindOf(userArtifactUri) : null;
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+  const widgetFence = useTranscript((state) =>
+    isWidgetHtml && tab.target.kind === "resource"
+      ? state.artifactTitles[sessionId]?.[tab.target.uri]
+      : undefined,
+  );
   const resourceTitle = useFiles((state) =>
     userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
   );
@@ -171,6 +188,11 @@ function FileView({
       ? state.artifactTitles[sessionId]?.[userArtifactUri]?.writeTitle
       : undefined,
   );
+
+  useLayoutEffect(() => {
+    if (tab.heading) setMarkdownPreview(true);
+    else if (tab.line !== undefined && tab.lineNonce > 0) setMarkdownPreview(false);
+  }, [tab.heading, tab.line, tab.lineNonce]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {
@@ -191,7 +213,13 @@ function FileView({
   if (plan) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PlanPane sessionId={sessionId} plan={plan} currentTarget={tab.target} />
+        <PlanPane
+          sessionId={sessionId}
+          plan={plan}
+          currentTarget={tab.target}
+          line={tab.line}
+          lineNonce={tab.lineNonce}
+        />
       </div>
     );
   }
@@ -246,8 +274,8 @@ function FileView({
       dark,
       tokens: readWidgetTokens(dark),
       lang: locale === "zh" ? "zh-CN" : "en",
-      chrome: "flush",
-      tailwind: true,
+      chrome: widgetFence?.widgetChrome,
+      tailwind: widgetFence?.widgetTailwind,
     });
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -261,11 +289,7 @@ function FileView({
   };
   const fillPromptFromWidget = !readOnly
     ? (text: string): boolean => {
-        const composer = useComposer.getState();
-        const existing = composer.drafts[sessionId]?.text ?? "";
-        const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
-        composer.setText(sessionId, next);
-        requestComposerFocus();
+        appendWidgetPrompt(sessionId, text);
         toast.success(t("widget.prompt_filled"));
         return true;
       }
@@ -285,7 +309,7 @@ function FileView({
         ) : (
           <Breadcrumb path={breadcrumb} />
         )}
-        {dirty && !isResource && (
+        {dirty && (
           <Button size="xs" className="h-6" onClick={() => void saveFile(sessionId, key)}>
             <SaveIcon className="size-3.5" />
             {t("common.save")}
@@ -301,6 +325,9 @@ function FileView({
             <DownloadIcon />
           </IconButton>
         )}
+        {isMarkdown && markdownPreview && !tab.loading && !tab.error && !tab.truncated && (
+          <MarkdownOutline key={`${sessionId}:${key}`} area={readingArea} />
+        )}
         {isMarkdown && (
           <IconButton
             label={markdownPreview ? t("fe.view_source") : t("fe.view_md")}
@@ -313,6 +340,13 @@ function FileView({
         )}
         {isWidgetHtml && (
           <>
+            {widgetPreview && tab.target.kind === "resource" && (
+              <WidgetRepair
+                issues={widgetIssues}
+                src={tab.target.uri}
+                fill={fillPromptFromWidget}
+              />
+            )}
             {widgetPreview && (
               <IconButton
                 label={t("widget.reset")}
@@ -360,6 +394,7 @@ function FileView({
           )}
       </div>
 
+      {tab.error && dirty && <p className="px-4 py-2 text-xs text-destructive">{tab.error}</p>}
       {tab.diskConflict && (
         <div className="mx-3 mb-1 flex items-center gap-2 rounded-lg bg-warn/10 px-3 py-1.5 text-xs text-warn">
           <span className="min-w-0 flex-1">{t("fe.disk_changed")}</span>
@@ -380,7 +415,7 @@ function FileView({
         </div>
       )}
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
         {isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex min-h-0 flex-1 flex-col p-3">
@@ -388,12 +423,13 @@ function FileView({
                 code={tab.content ?? ""}
                 title={resolvedArtifactTitle ?? tabTitle(tab)}
                 reloadNonce={widgetReloadNonce}
-                chrome="flush"
-                tailwind
+                chrome={widgetFence?.widgetChrome}
+                tailwind={widgetFence?.widgetTailwind}
                 initialHeight={360}
                 fillHeight
                 onFillPrompt={fillPromptFromWidget}
                 onError={setWidgetError}
+                onDiagnostics={setWidgetIssues}
               />
             </div>
             {widgetError && (
@@ -412,6 +448,7 @@ function FileView({
             tab={tab}
             wrap={wrap}
             markdownPreview={isMarkdown && markdownPreview}
+            readingArea={readingArea}
             isResource={isResource}
             readOnly={readOnly}
           />
@@ -426,6 +463,7 @@ function ContentView({
   tab,
   wrap,
   markdownPreview,
+  readingArea,
   isResource,
   readOnly,
 }: {
@@ -433,6 +471,7 @@ function ContentView({
   tab: OpenFile;
   wrap: boolean;
   markdownPreview: boolean;
+  readingArea: ReadingArea;
   isResource: boolean;
   readOnly: boolean;
 }) {
@@ -440,7 +479,16 @@ function ContentView({
   const key = targetKey(tab.target);
   if (tab.loading)
     return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
-  if (tab.error) return <p className="px-4 py-6 text-xs text-destructive">{tab.error}</p>;
+  if (tab.error && !hasFileEdits(tab)) {
+    return (
+      <div className="flex flex-col items-start gap-2 px-4 py-6 text-xs">
+        <p className="break-all text-destructive">{tab.error}</p>
+        <Button size="xs" variant="secondary" onClick={() => void reloadFromDisk(sessionId, key)}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
 
   const target = tab.target;
   const name = tabTitle(tab).toLowerCase();
@@ -489,7 +537,7 @@ function ContentView({
     return <BinaryCard size={tab.size} />;
   }
 
-  const text = tab.content ?? "";
+  const text = hasFileEdits(tab) ? tab.draft : (tab.content ?? "");
 
   if (isJobLog) {
     return (
@@ -523,9 +571,25 @@ function ContentView({
   }
   if (markdownPreview) {
     return (
-      <div className="mx-auto w-full max-w-3xl px-6 py-5">
-        <MessageResponse sessionId={sessionId}>{text}</MessageResponse>
-      </div>
+      <>
+        <MarkdownReader
+          key={`${sessionId}:${key}`}
+          area={readingArea}
+          fragment={tab.heading}
+          className="mx-auto w-full max-w-3xl px-6 py-5"
+        >
+          <MarkdownFileContext.Provider value={target}>
+            <MessageResponse sessionId={sessionId} mode="static">
+              {text}
+            </MessageResponse>
+          </MarkdownFileContext.Provider>
+        </MarkdownReader>
+        <ReadingSelection
+          key={`selection:${sessionId}:${key}`}
+          area={readingArea}
+          sessionId={sessionId}
+        />
+      </>
     );
   }
   return (
@@ -534,7 +598,7 @@ function ContentView({
     >
       <CodeEditor
         fileName={tabTitle(tab)}
-        content={tab.draft ?? text}
+        content={text}
         editable={!isResource}
         wrap={wrap}
         line={tab.line}
@@ -574,10 +638,14 @@ function PlanPane({
   sessionId,
   plan,
   currentTarget,
+  line,
+  lineNonce,
 }: {
   sessionId: string;
   plan: PlanInfo;
   currentTarget: FileTarget;
+  line?: number;
+  lineNonce: number;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -586,11 +654,19 @@ function PlanPane({
     action: PlanAction,
     executionEngine?: SessionEngine,
     executionModel?: string,
+    acceptRisk?: PlanReviewAction,
   ) => {
     setBusy(true);
     setActionError(null);
     try {
-      await approvePlan(sessionId, plan.plan_id, action, executionEngine, executionModel);
+      await approvePlan(
+        sessionId,
+        plan.plan_id,
+        action,
+        executionEngine,
+        executionModel,
+        acceptRisk,
+      );
     } catch (error) {
       setActionError(errorText(error));
     } finally {
@@ -604,10 +680,12 @@ function PlanPane({
       <LazyPlanReview
         sessionId={sessionId}
         plan={plan}
+        line={line}
+        lineNonce={lineNonce}
         busy={busy}
         actionError={actionError}
-        onAction={(_plan, action, executionEngine, executionModel) =>
-          void act(action, executionEngine, executionModel)
+        onAction={(_plan, action, executionEngine, executionModel, acceptRisk) =>
+          void act(action, executionEngine, executionModel, acceptRisk)
         }
         onSelectVersion={(target) =>
           switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })

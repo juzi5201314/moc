@@ -95,7 +95,19 @@ pub(super) fn truncate_clean(text: &str, max_chars: usize) -> String {
                 Some(byte_idx)
             } else if matches!(
                 ch,
-                '。' | '；' | '，' | '、' | '！' | '？' | '）' | '】' | '》' | '.' | ';' | ',' | ')' | ']'
+                '。' | '；'
+                    | '，'
+                    | '、'
+                    | '！'
+                    | '？'
+                    | '）'
+                    | '】'
+                    | '》'
+                    | '.'
+                    | ';'
+                    | ','
+                    | ')'
+                    | ']'
             ) {
                 Some(byte_idx + ch.len_utf8())
             } else {
@@ -172,14 +184,16 @@ pub(super) fn format_member_post(text: &str) -> String {
     let clipped = strip_brief_meta(text);
     let mut body = strip_leading_mentions(clipped);
     if let Some(tag) = EVIDENCE_TAGS.into_iter().find(|tag| body.starts_with(tag)) {
-        body = strip_leading_mentions(body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']));
+        body = strip_leading_mentions(
+            body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']),
+        );
     }
     let source = if body.is_empty() { clipped } else { body };
     let compact = compact_plain_text(source);
     truncate_clean(&compact, MEMBER_POST_MAX_CHARS)
 }
 
-/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回上一轮旧帖。
+/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回更早的帖子。
 pub(super) fn wake_summaries(
     posts: &[Post],
     members: &[SwarmMember],
@@ -227,7 +241,10 @@ pub(super) fn wake_summaries(
                 } else {
                     format!("#{} from @{}: {text}", msg.seq, msg.author)
                 };
-                out.insert(name.to_owned(), truncate_clean(&line, MEMBER_POST_MAX_CHARS));
+                out.insert(
+                    name.to_owned(),
+                    truncate_clean(&line, MEMBER_POST_MAX_CHARS),
+                );
                 pending.swap_remove(idx);
             } else {
                 idx += 1;
@@ -441,6 +458,14 @@ impl State {
             .any(|c| c.name == name && !c.archived)
     }
 
+    /// 是否仍存在未移除的非辅助工蜂（含 `Waiting` / `Stopped` / `Working`）。
+    pub(super) fn has_active_workers(&self) -> bool {
+        self.view
+            .members
+            .iter()
+            .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
+    }
+
     /// 返回当前仍在工作或存在可投递邮件的非辅助活跃工蜂名（供 `[done]` 收尾时提示协调者）。
     pub(super) fn still_active_workers(&self) -> Vec<String> {
         self.view
@@ -627,11 +652,9 @@ impl Tx {
                 if view.decisions.len() > 64 {
                     view.decisions.remove(0);
                 }
-                if let Some(sender) = view
-                    .members
-                    .iter_mut()
-                    .find(|m| m.name == actor && active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
-                {
+                if let Some(sender) = view.members.iter_mut().find(|m| {
+                    m.name == actor && active(m) && m.kind.is_some_and(|k| !k.auxiliary())
+                }) {
                     if tag == "[done]" {
                         sender.done = true;
                     } else if matches!(tag, "[blocked]" | "[risk]") {
@@ -647,7 +670,9 @@ impl Tx {
                         .iter()
                         .any(|m| m.status == SwarmStatus::Killed && matches(&m.name, t))
                 });
-            if actor == COORDINATOR && text.trim_start().starts_with("[done]") && only_killed_mentions
+            if actor == COORDINATOR
+                && text.trim_start().starts_with("[done]")
+                && only_killed_mentions
             {
                 view.summary.phase = SwarmPhase::Complete;
                 self.state.mail.clear();
@@ -820,6 +845,7 @@ impl Tx {
             "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
             "total":view.members.len(),
             "slots": {"used": self.state.count(), "max": view.max_members},
+            "workspaces": self.state.workspace_status(),
             "warnings":view.warnings, "error":view.error,
             "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
     }

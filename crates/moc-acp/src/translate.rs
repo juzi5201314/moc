@@ -395,7 +395,7 @@ pub(crate) fn todo_plan(phases: &[TodoPhase]) -> Plan {
 fn plan_status_update(plan: &PlanInfo) -> Option<SessionUpdate> {
     let text = match plan.status {
         PlanStatus::Approved => t!("acp.plan.approved", title = plan.title).into_owned(),
-        PlanStatus::Rejected => t!("acp.plan.rejected", title = plan.title).into_owned(),
+        PlanStatus::Archived => t!("acp.plan.archived", title = plan.title).into_owned(),
         PlanStatus::Superseded => t!("acp.plan.superseded", title = plan.title).into_owned(),
         _ => return None,
     };
@@ -535,6 +535,14 @@ pub(crate) fn session_update(
             vec![]
         }
         MocUpdate::PlanSubmitted { plan } => vec![plan_submitted_update(plan)],
+        MocUpdate::PlanImpossible { conclusion } => vec![agent_chunk(format!(
+            "## {}\n\n{}\n\n{}\n\n{}\n\n{}",
+            conclusion.planner.goal,
+            conclusion.planner.proof,
+            conclusion.reviewer.proof,
+            conclusion.planner.alternatives,
+            conclusion.reviewer.alternatives
+        ))],
         MocUpdate::PlanUpdated { plan } => plan_status_update(plan).into_iter().collect(),
         MocUpdate::GenerationRetry { message, .. } => vec![notice(
             caps,
@@ -571,6 +579,20 @@ pub(crate) fn session_update(
             t!("acp.notice.mismatch_title").into_owned(),
             mismatch_text(fields),
         )],
+        MocUpdate::DegradationNotice { notice: info, .. } if !info.dismissed => {
+            let mut body = info.summary.clone();
+            if !info.evidence.is_empty() {
+                body.push('\n');
+                body.push_str(&info.evidence.join("\n"));
+            }
+            vec![notice(
+                caps,
+                NoticeSeverity::Warning,
+                t!("acp.notice.degradation_title").into_owned(),
+                body,
+            )]
+        }
+        MocUpdate::DegradationNotice { .. } | MocUpdate::DegradationDismissed { .. } => vec![],
         MocUpdate::ContextCompactionStarted => {
             vec![thought_chunk(t!("acp.notice.compacting").into_owned())]
         }
@@ -641,6 +663,7 @@ pub(crate) fn input_part(block: &ContentBlock) -> Result<InputPart, acp::Error> 
             text: text.text.clone(),
         }),
         ContentBlock::Image(image) => Ok(InputPart::Image {
+            number: None,
             source: ImageSource::Base64 {
                 media_type: image.mime_type.clone(),
                 data: image.data.clone(),
@@ -709,14 +732,17 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
     } else if let Some(meta) = &entry.goal_round {
         Some(format!("[goal round {}] ", meta.round))
     } else {
-        entry.swarm_wake.as_ref().map(|meta| match (meta.kind, meta.head) {
-            (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
-                format!("[swarm board #{head}] ")
-            }
-            (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board] ".into(),
-            (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief] ".into(),
-            (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task] ".into(),
-        })
+        entry
+            .swarm_wake
+            .as_ref()
+            .map(|meta| match (meta.kind, meta.head) {
+                (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
+                    format!("[swarm board #{head}] ")
+                }
+                (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board] ".into(),
+                (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief] ".into(),
+                (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task] ".into(),
+            })
     };
     for part in &message.content {
         match part {
@@ -740,20 +766,20 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
                         .raw_output(raw_output(result)),
                 )));
             }
-            ContentPart::Text(text) => match message.role {
-                Role::User => updates.push(user_chunk(format!(
-                    "{}{}",
-                    prefix.as_deref().unwrap_or(""),
-                    text
-                ))),
-                Role::Custom if entry.swarm_wake.is_some() => updates.push(user_chunk(format!(
-                    "{}{}",
-                    prefix.as_deref().unwrap_or(""),
-                    text
-                ))),
-                Role::Assistant => updates.push(agent_chunk(text.clone())),
-                _ => {}
-            },
+            ContentPart::Text(text) => {
+                match message.role {
+                    Role::User => updates.push(user_chunk(format!(
+                        "{}{}",
+                        prefix.as_deref().unwrap_or(""),
+                        text
+                    ))),
+                    Role::Custom if entry.swarm_wake.is_some() => updates.push(user_chunk(
+                        format!("{}{}", prefix.as_deref().unwrap_or(""), text),
+                    )),
+                    Role::Assistant => updates.push(agent_chunk(text.clone())),
+                    _ => {}
+                }
+            }
             ContentPart::Image { source, .. } if message.role == Role::User => {
                 updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
                     image_content(source),

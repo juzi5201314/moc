@@ -97,6 +97,7 @@ fn load_and_lock_shapes() {
         agent_preset: None,
         delegation_depth: 0,
         cwd: "/tmp".into(),
+        worktree: None,
         created_at_ms: 1,
         engine: SessionEngine::Ptc,
         autonomy: SessionAutonomy::Unattended,
@@ -138,6 +139,11 @@ fn load_and_lock_shapes() {
         "workspace_only"
     );
     assert_eq!(SessionPermission::WorkspaceOnly.as_str(), "workspace-only");
+    let legacy: SessionPermission = serde_json::from_str(r#""landlock""#).unwrap();
+    assert_eq!(legacy, SessionPermission::Workspace);
+    assert_eq!(serde_json::to_value(legacy).unwrap(), "workspace");
+    assert!(SessionPermission::WorkspaceOnly.can_widen_to(SessionPermission::Workspace));
+    assert!(!SessionPermission::Workspace.can_widen_to(SessionPermission::WorkspaceOnly));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Full));
     assert!(!SessionPermission::Full.can_widen_to(SessionPermission::Workspace));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Workspace));
@@ -266,10 +272,12 @@ fn swarm_wake_entry_wraps_context_as_custom_message() {
         goal_round: None,
         reminder: None,
         plan_execution: false,
+        plan_execution_start: false,
         job_notice: None,
         swarm_wake: Some(wake),
         response: None,
         compaction: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

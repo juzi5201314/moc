@@ -32,7 +32,11 @@ use tokio_util::sync::CancellationToken;
 /// 交错，结果都会是「立即返回终态」或「等待者已就绪」。
 #[cfg(test)]
 pub(super) fn wait_snapshot(registry: &AgentRegistry, targets: &[SessionInfo]) -> WaitSnapshot {
-    let with_fallback: Vec<(SessionInfo, AgentStatus, Option<moc_protocol::methods::SuspendReasonKind>)> = targets
+    let with_fallback: Vec<(
+        SessionInfo,
+        AgentStatus,
+        Option<moc_protocol::methods::SuspendReasonKind>,
+    )> = targets
         .iter()
         .cloned()
         .map(|session| (session, AgentStatus::Idle, None))
@@ -271,7 +275,17 @@ pub(super) async fn resolve_wait_targets(
     )>,
     CoreError,
 > {
-    let peers = peers(inner, session_id).await?;
+    let mut peers = peers(inner, session_id).await?;
+    if peers.me.plan_active {
+        // 不把规划前尚未收取的 Fusion 交接或插件代理结果当成本轮调研。
+        peers.children.retain(|entry| {
+            entry
+                .session
+                .agent_preset
+                .as_deref()
+                .is_some_and(super::roles::plan_role)
+        });
+    }
     match agent_ids.filter(|ids| !ids.is_empty()) {
         Some(ids) => ids
             .iter()
@@ -308,9 +322,10 @@ pub(super) async fn resolve_wait_targets(
     }
 }
 
-/// `wait_checked` 的返回：区分常规就绪/超时与「全部等待目标已因上游挂起或休眠」。
+/// 手动停止不等于收到回执；纯等待可接续，阻塞交接按原策略停止搭档。
 pub(crate) enum WaitOutcome {
     Ready(AgentWaitResult),
+    Cancelled(AgentWaitResult),
     AllSuspended(AgentWaitResult),
 }
 
@@ -324,7 +339,9 @@ pub(crate) async fn wait(
     cancel: &CancellationToken,
 ) -> Result<AgentWaitResult, CoreError> {
     match wait_checked(inner, session_id, agent_ids, timeout_secs, progress, cancel).await? {
-        WaitOutcome::Ready(result) | WaitOutcome::AllSuspended(result) => Ok(result),
+        WaitOutcome::Ready(result)
+        | WaitOutcome::Cancelled(result)
+        | WaitOutcome::AllSuspended(result) => Ok(result),
     }
 }
 
@@ -337,6 +354,9 @@ pub(crate) async fn wait_checked(
     progress: Option<&WaitProgress>,
     cancel: &CancellationToken,
 ) -> Result<WaitOutcome, CoreError> {
+    if inner.sessions.holds_write_lease(session_id) {
+        super::delivery::recover(inner, session_id).await?;
+    }
     let targets = resolve_wait_targets(inner, session_id, agent_ids).await?;
     let session_runtime = inner.runtime(session_id).await;
     let preserve_wait = || {
@@ -398,7 +418,7 @@ pub(crate) async fn wait_checked(
                     rows, false, false, false,
                 )));
             }
-            return Ok(WaitOutcome::Ready(wait_result(
+            return Ok(WaitOutcome::Cancelled(wait_result(
                 rows,
                 false,
                 messages_pending,
@@ -424,7 +444,7 @@ pub(crate) async fn wait_checked(
                 if preserve_wait() {
                     return Ok(WaitOutcome::AllSuspended(wait_result(rows, false, false, false)));
                 }
-                return Ok(WaitOutcome::Ready(wait_result(rows, false, false, false)));
+                return Ok(WaitOutcome::Cancelled(wait_result(rows, false, false, false)));
             }
             // 所有待决子代理都处于 429 自动恢复冷却期时，暂停 180s 超时时钟，防止误打断父模型。
             _ = tokio::time::sleep_until(step_deadline), if !all_auto_recovering => {

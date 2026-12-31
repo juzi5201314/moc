@@ -354,11 +354,11 @@ pub(crate) fn prompt_selection_text(app: &App) -> &str {
 /// 运行中且输入框有内容时，图例改为 queue 键位及其当前动作：默认排队（Enter 按偏好补充或中断），
 /// `queue_on_enter` 时为补充或中断；未绑定 queue 键时返回 `None`，仍显示停止。
 pub(crate) fn queue_legend(app: &App) -> Option<(String, Cow<'static, str>)> {
-    if !app.prompt_running || app.prompt.is_empty() {
+    if (!app.prompt_running && app.compaction_progress.is_none()) || app.prompt.is_empty() {
         return None;
     }
     let keys = app.preferences.keybindings.get("queue")?;
-    let tip = if !app.preferences.queue_on_enter {
+    let tip = if app.compaction_progress.is_some() || !app.preferences.queue_on_enter {
         t!("tui.prompt.queue")
     } else if app.preferences.active_submit == ActiveSubmit::Interrupt {
         t!("tui.prompt.interrupt")
@@ -385,18 +385,42 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     // 无会话时右端只画 idle；左端仍能显示选区操作。
     let no_session = app.session.is_none();
     let mut model = app.model_display();
-    let status = app.status_label();
+    let mut status = app.mode_label();
+    let engine_cells = cell_width(&status);
+    // 窄屏优先保留模型名，关闭的追问模式随快捷键提示一起折叠。
+    let grill = app
+        .grill_level()
+        .filter(|level| level.is_active() || inner >= 64);
+    if let Some(level) = grill {
+        status.push_str("·grill:");
+        status.push_str(level.as_str());
+        if inner >= 64 && app.entering_plan.is_none() {
+            status.push_str(" Alt+G");
+        }
+    }
     let mode = app
         .session
         .as_ref()
         .map(|session| session.permission)
-        .unwrap_or_default();
-    let permission = mode.as_str();
+        .or_else(|| {
+            app.pending_permission
+                .as_ref()
+                .and_then(|params| params.permission)
+        })
+        .filter(|mode| moc_shared::sandbox::HOST_MODES.contains(mode))
+        .filter(|mode| {
+            app.permission_options
+                .as_ref()
+                .is_none_or(|opts| opts.available(*mode))
+        });
+    let permission = mode.map_or("—", |mode| mode.as_str());
     let selecting = app.selection.is_some() && app.modal.is_none();
     let copy_feedback = app.modal.is_none()
         && app
             .selection_copy_deadline()
             .is_some_and(|deadline| std::time::Instant::now() < deadline);
+    let queue = queue_legend(app);
+    let clickable = !app.prompt_running || queue.is_some();
     let (left_key, mut left_tip, left_color) = if selecting {
         (
             Cow::Borrowed("Ctrl+C"),
@@ -409,7 +433,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
             t!("tui.prompt.copied"),
             theme.gray_bright,
         )
-    } else if let Some((queue_key, tip)) = queue_legend(app) {
+    } else if let Some((queue_key, tip)) = queue {
         (Cow::Owned(queue_key), tip, theme.gray_bright)
     } else if app.prompt_running {
         (
@@ -464,7 +488,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
             (labels::SEP, theme.border),
             (
                 permission,
-                if mode == moc_protocol::SessionPermission::Yolo {
+                if mode == Some(moc_protocol::SessionPermission::Yolo) {
                     theme.accent_warning
                 } else {
                     theme.accent_model
@@ -518,13 +542,12 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
                     code: crossterm::event::KeyCode::Esc,
                 });
             }
-        } else if !copy_feedback {
-            // 普通图例仍然可点：空闲打开帮助，运行中停止。
+        } else if !copy_feedback && clickable {
             app.legend_tip_area = Rect::new(end_x, y, x - end_x, 1);
         }
         end_x = x;
     }
-    if app.prompt_text().starts_with('!') && !mode.is_unsandboxed() {
+    if app.prompt_text().starts_with('!') && mode.is_some_and(|mode| !mode.is_unsandboxed()) {
         let note = t!("tui.prompt.manual_full_access");
         let has_left = end_x > area.x + 3;
         let nx = end_x + if has_left { cell_width(labels::SEP) } else { 0 };
@@ -558,7 +581,16 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     if no_session {
         app.model_tag_area = Rect::default();
         app.engine_area = Rect::default();
-        app.permission_tag_area = Rect::default();
+        app.permission_tag_area = if app.pending_permission.is_some() {
+            Rect {
+                x: perm_start,
+                y,
+                width: perm_cells,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
         return;
     }
     app.model_tag_area = Rect {
@@ -571,9 +603,21 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     app.engine_area = Rect {
         x: status_start,
         y,
-        width: status_cells,
+        width: engine_cells,
         height: 1,
     };
+    if grill.is_some() && app.entering_plan.is_none() && app.modal.is_none() {
+        app.key_hits.push(labels::KeyHit {
+            area: Rect::new(
+                status_start + engine_cells + 1,
+                y,
+                status_cells - engine_cells - 1,
+                1,
+            ),
+            modifiers: crossterm::event::KeyModifiers::ALT,
+            code: crossterm::event::KeyCode::Char('g'),
+        });
+    }
     app.permission_tag_area = Rect {
         x: perm_start,
         y,

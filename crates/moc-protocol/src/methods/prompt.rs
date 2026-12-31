@@ -89,6 +89,11 @@ pub struct PromptParams {
     /// 与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enter_plan: bool,
+    /// 在同一主操作槽与提示锁内创建并激活会话持久目标，再以本条用户消息执行首轮；
+    /// 冲突、已有未完成目标或目标正文为空时零副作用（不写用户消息与 `GoalChange`）。
+    /// 与 `mode: Some(PromptMode::Ask)`、`enter_plan` 及活跃 `grill` 互斥。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enter_goal: bool,
     /// 在 plan 模式下（或配合 `enter_plan = true`）原子设定本次启动的 Grill 访谈强度。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grill: Option<super::plan::GrillIntensity>,
@@ -132,6 +137,9 @@ pub enum InputPart {
         /// 精度提示；`None` 交给上游默认。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ImageDetail>,
+        /// 草稿里引用这张图的 `#N`。排队期间其他消息可能先提交，最终编号由会话分配。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<usize>,
     },
     /// 按路径引用文件，正文用 `#<name>` 指代；模型启用对应音视频输入时附带媒体内容。
     File {
@@ -148,7 +156,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
     deny_unknown = false,
     variants = [
         "text" => Text { text: req },
-        "image" => Image { source: req, detail: opt },
+        "image" => Image { source: req, detail: opt, number: opt },
         "file" => File { path: req, name: req },
     ]
 );
@@ -264,6 +272,7 @@ mod tests {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -287,10 +296,18 @@ mod tests {
         );
         let plan = PromptParams {
             enter_plan: true,
-            ..params
+            ..params.clone()
         };
         assert_eq!(
             serde_json::to_value(&plan).expect("可序列化")["enter_plan"],
+            json!(true)
+        );
+        let goal = PromptParams {
+            enter_goal: true,
+            ..params
+        };
+        assert_eq!(
+            serde_json::to_value(&goal).expect("可序列化")["enter_goal"],
             json!(true)
         );
         let decoded = serde_json::from_value::<PromptParams>(json!({
@@ -300,9 +317,11 @@ mod tests {
         .expect("可反序列化");
         assert_eq!(decoded.mode, None);
         assert!(!decoded.enter_plan);
+        assert!(!decoded.enter_goal);
         let image = InputPart::Image {
             source: ImageSource::Url("https://example.com/a.png".into()),
             detail: Some(ImageDetail::High),
+            number: None,
         };
         assert_eq!(
             serde_json::to_value(&image).expect("可序列化"),

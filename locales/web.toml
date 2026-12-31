@@ -8,12 +8,16 @@ export.param.path.placeholder = { zh = "例如 ./notes/session.md（留空使用
 export.param.path.default = { zh = "保存到默认路径并自动下载 Markdown", en = "Export to the default path and download Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
+worktree.desc = { zh = "管理 Git 工作树", en = "Manage Git worktrees" }
+fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
+fork.param.title.desc = { zh = "新分叉会话的自定义标题", en = "Custom title for the forked session" }
+fork.param.title.placeholder = { zh = "留空则在原标题后附加 (fork)", en = "Leave empty to derive from current title" }
+fork.param.title.default = { zh = "按当前会话标题自动生成 (fork) 后缀并切入新会话", en = "Derive a (fork) title and switch to the new session" }
 resume.desc = { zh = "搜索并切换到历史会话", en = "Search and switch to a previous session" }
-pause.desc = { zh = "暂停当前会话及子代理，保留进度供恢复", en = "Pause this session and its subagents; preserve progress to resume" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the current session and release the edit lock" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式，可附带任务描述", en = "Enter or exit plan mode, optionally with a task description" }
-plan.param.prompt.desc = { zh = "可选任务描述；回车后原子进入 plan 模式并提交本轮提示", en = "Optional task description; atomically enters plan mode and submits on Enter" }
+plan.param.prompt.desc = { zh = "可选任务描述；回车后进入 plan 模式并立即发送", en = "Optional task description; enters plan mode and submits on Enter" }
 plan.param.prompt.placeholder = { zh = "输入计划任务描述…", en = "Describe what to plan..." }
 plan.param.prompt.default = { zh = "切换进入或退出 plan 模式", en = "Toggle plan mode on or off" }
 grill.usage = { zh = "[quick|balanced|deep|off] [prompt]", en = "[quick|balanced|deep|off] [prompt]" }
@@ -56,20 +60,31 @@ permission.param.mode.default = { zh = "查看当前生效的权限模式", en =
 permission.choice.clear.desc = { zh = "清空当前会话已记住的沙盒授权", en = "Clear remembered sandbox grants for this session" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答处理", en = "Read-only Q&A for this turn" }
+boost.usage = { zh = "<任务>", en = "<task>" }
+boost.param.task.desc = { zh = "每轮两名工作者分别计费，默认不限轮数。跨供应商时会传递任务、附件及交接报告。", en = "Two billable workers per round, unlimited by default. Tasks, attachments and reports may cross providers." }
+boost.param.task.placeholder = { zh = "描述要实现或调查的任务", en = "Describe what to implement or investigate" }
+boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
+turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
+turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
+turbo.param.task.desc = { zh = "描述要在独立工作树中并行实现的任务", en = "Describe the task to implement in parallel in separate worktrees" }
+turbo.param.task.placeholder = { zh = "任务描述，或 off…", en = "Task description or off…" }
+turbo.param.task.default = { zh = "查看当前会话的 Turbo 候选", en = "View Turbo candidates for this session" }
+turbo.choice.off.desc = { zh = "停止 Turbo 并保留历史", en = "Stop Turbo and keep its history" }
 ask.param.question.desc = { zh = "只读提问内容", en = "Read-only question" }
 ask.param.question.placeholder = { zh = "输入只读问题…", en = "Ask a read-only question..." }
 retry.desc = { zh = "基于当前上下文重新生成回复", en = "Regenerate from the current context" }
-compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clear summary caches" }
-compact_skills.param.action.desc = { zh = "选择 skills 摘要目录的压缩或清理操作", en = "Choose how to compact or clean up skills summary caches" }
-compact_skills.param.action.default = { zh = "增量压缩尚未生成摘要的 skills（等同 compact）", en = "Incrementally compact skills missing summaries (same as compact)" }
-compact_skills.choice.compact.desc = { zh = "增量压缩尚未生成摘要的 skills", en = "Incrementally compact skills missing summaries" }
-compact_skills.choice.force.desc = { zh = "强制全量重新生成所有 skills 摘要", en = "Force regenerate summaries for all skills" }
-compact_skills.choice.cleanup.desc = { zh = "清理失效或孤立的 skills 摘要缓存", en = "Remove stale or orphaned skills summary caches" }
-compact_skills.param.cleanup_scope.desc = { zh = "可选范围，传入 all 将清空全部摘要缓存", en = "Optional scope; pass all to clear every summary cache" }
-compact_skills.param.cleanup_scope.default = { zh = "仅清理已失效的摘要缓存", en = "Clean up only stale summary caches" }
-compact_skills.choice.all.desc = { zh = "清空全部 skills 摘要缓存", en = "Clear all skills summary caches" }
+compact_skills.desc = { zh = "为新增或变更的技能生成摘要，或清理缓存", en = "Summarize new or changed skills, or clean the cache" }
+compact_skills.param.action.desc = { zh = "生成或清理技能摘要", en = "Generate or remove skill summaries" }
+compact_skills.param.action.default = { zh = "仅生成缺失或过期的摘要（等同 compact）", en = "Generate only missing or outdated summaries (same as compact)" }
+compact_skills.choice.compact.desc = { zh = "补齐缺失的摘要，更新触发条件有变化的摘要", en = "Generate missing summaries and refresh those with changed triggers" }
+compact_skills.choice.force.desc = { zh = "用当前模型重新生成全部可调用技能的摘要", en = "Regenerate all model-invocable skill summaries with the current model" }
+compact_skills.choice.cleanup.desc = { zh = "清理已删除技能和当前目录中过期的摘要", en = "Remove summaries for deleted skills and outdated summaries in this project" }
+compact_skills.param.cleanup_scope.desc = { zh = "传入 all 清空所有项目的摘要缓存", en = "Pass all to clear summaries across all projects" }
+compact_skills.param.cleanup_scope.default = { zh = "仅清理失效的摘要", en = "Remove only stale summaries" }
+compact_skills.choice.all.desc = { zh = "清空所有项目的技能摘要缓存", en = "Clear skill summaries across all projects" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally using a specific model and thinking level" }
+shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
 compact.param.model.desc = { zh = "可选：仅用于本次压缩的模型与思考等级（压缩后继续使用当前模型）", en = "Optional model and thinking level for this compaction only (resumes with the current model afterward)" }
 compact.param.model.placeholder = { zh = "provider/model[:level]", en = "provider/model[:level]" }
 compact.param.model.default = { zh = "使用当前会话模型压缩并归档旧历史", en = "Compact and archive older history with the current session model" }
@@ -140,7 +155,8 @@ write_failed = { zh = "写入文件失败：%{error}", en = "Write failed: %{err
 publish_failed = { zh = "保存文件失败：%{error}", en = "Failed to save uploaded file: %{error}" }
 io_broken = { zh = "连接已中断", en = "Connection interrupted" }
 session_required = { zh = "当前操作需要有效的会话", en = "A session is required" }
-bind_failed = { zh = "无法监听 127.0.0.1:%{port}：端口已被占用或权限不足", en = "Cannot listen on 127.0.0.1:%{port}: port in use or insufficient permissions" }
+bind_failed = { zh = "无法监听端口 %{port}：端口已被占用或权限不足", en = "Cannot listen on port %{port}: port in use or insufficient permissions" }
+token_file = { zh = "无法读写本机登录令牌 %{path}。请检查文件权限，或用 --token 临时启动。", en = "Cannot read or write the local login token at %{path}. Check its permissions or use --token for a temporary session." }
 port_fallback = { zh = "端口 %{port} 已被占用，改用随机端口 %{addr}", en = "Port %{port} is in use; falling back to random port %{addr}" }
 started = { zh = "moc web 已启动：%{url}", en = "moc web is running: %{url}" }
 log_file = { zh = "运行日志：%{path}", en = "Runtime log: %{path}" }

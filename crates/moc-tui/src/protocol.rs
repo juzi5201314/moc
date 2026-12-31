@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use moc_shared::host::TuiHost;
 use moc_i18n::t;
 use moc_protocol::{
     ClientBuilder, ClientHandle, ClientInfo, RpcError, ServerConnection, ServerOptions,
@@ -17,6 +16,7 @@ use moc_protocol::{
         PermissionResult, SessionUpdateMethod, SessionUpdateParams,
     },
 };
+use moc_shared::host::TuiHost;
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedSender, channel};
 
 /// 会话更新有界背压队列；旁路问答事件经 `SessionUpdate::BtwEvent` 下发。
@@ -29,20 +29,29 @@ pub enum UiUpdate {
 
 /// UI 事件队列承载的消息。
 pub enum AppEvent {
+    Personal(tokio::sync::mpsc::Sender<serde_json::Value>,serde_json::Value),
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
+    Queue(Box<crate::queue::Reply>),
     Swarm(Box<crate::event::swarm::Reply>),
+    Boost(Box<crate::event::boost::Reply>),
+    Turbo(Box<crate::event::turbo::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
     /// 会话 `session/attach` 订阅已建立；先于 `Loaded`/`FocusLoaded` 投递以登记订阅 ID。
     SessionAttached {
         session_id: String,
         subscription_id: String,
+        main_operation_id: Option<String>,
+        queue: Option<moc_protocol::QueueSnapshot>,
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
+        boost: Option<moc_protocol::BoostSummary>,
+        turbo: Option<moc_protocol::TurboSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
+        last_review: Option<Box<moc_protocol::PlanReviewSummary>>,
         fusion_pending: bool,
     },
     BtwReturned {
@@ -92,6 +101,12 @@ pub enum AppEvent {
     PlanRevised(anyhow::Result<moc_protocol::methods::SessionPlanReviseResult>),
     /// 计划版本 diff 回执。
     PlanDiff(anyhow::Result<moc_protocol::methods::SessionPlanDiffResult>),
+    PlanContract(String, u64, moc_protocol::SessionPlanContractResult),
+    PlanAudits(
+        String,
+        u64,
+        anyhow::Result<moc_protocol::SessionPlanReviewsResult>,
+    ),
     /// 从权威会话状态重新载入待审计划。
     PlanReview(anyhow::Result<moc_protocol::methods::PlanInfo>),
     /// 新执行会话加载完成后，前端才能发起执行提示。
@@ -183,6 +198,25 @@ pub enum AppEvent {
         result: anyhow::Result<String>,
     },
     Sessions(Vec<moc_protocol::SessionInfo>),
+    WorktreesLoaded {
+        all_repos: bool,
+        result: anyhow::Result<moc_protocol::methods::WorkspaceWorktreeListResult>,
+    },
+    WorktreeSessionUpdated {
+        session: moc_protocol::SessionInfo,
+        notice: String,
+    },
+    WorktreeRolledBack {
+        deleted_session_id: String,
+    },
+    WorktreeOverview(Box<moc_protocol::WorkspaceWorktreeListResult>),
+    WorktreeGcCompleted(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeGcResult>),
+    WorktreeRemoved(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeRemoveResult>),
+    SwarmCleanup {
+        session_id: String,
+        action: moc_protocol::SwarmCleanupAction,
+        result: anyhow::Result<moc_protocol::WorkspaceSwarmCleanupResult>,
+    },
     /// 历史展示页；`prepend=true` 时插入当前转写之前。
     HistoryPageLoaded {
         prepend: bool,
@@ -192,6 +226,7 @@ pub enum AppEvent {
     RewindLoaded(anyhow::Result<moc_protocol::methods::SessionLoadPageResult>),
     Loaded(
         moc_protocol::SessionInfo,
+        usize,
         Vec<crate::transcript::Entry>,
         bool,
         Option<String>,
@@ -207,6 +242,16 @@ pub enum AppEvent {
         is_redo: bool,
         // 装箱收窄枚举：SessionLoadResult 比其余变体大 200+ 字节。
         result: Box<anyhow::Result<moc_protocol::SessionLoadResult>>,
+    },
+    /// 会话分叉完成：加载新分叉会话首页，并可选携带回填到输入框的用户消息。
+    Forked {
+        from_rewind_modal: bool,
+        result: Box<
+            anyhow::Result<(
+                moc_protocol::SessionLoadResult,
+                Option<moc_protocol::methods::TranscriptEntry>,
+            )>,
+        >,
     },
     /// 重新作答完成：ask 已按新答案落库，视图切到截断后的历史，随后续跑。
     Reasked {
@@ -237,8 +282,29 @@ pub enum AppEvent {
     },
     /// 非模态异步操作的用户可见提示。
     Notice(String),
+    /// 无正文的模式切换失败；成功由 PlanModeChanged / GrillChanged 确认。
+    PlanModeFailed {
+        session_id: String,
+        message: String,
+    },
     /// 只在用户主动切换权限成功后更新偏好；恢复会话、清空授权不触发。
     RememberYolo(bool),
+    PermissionFailed {
+        generation: u64,
+        session: Option<String>,
+        error: String,
+    },
+    ChooseInitialPermission {
+        generation: u64,
+        params: moc_protocol::SessionNewParams,
+        options: moc_protocol::SessionPermissionOptionsResult,
+    },
+    PermissionOptions {
+        generation: u64,
+        session: Option<String>,
+        open: bool,
+        result: Result<moc_protocol::SessionPermissionOptionsResult, String>,
+    },
     /// 选择器加载失败。
     PickerError(String),
     /// git 分支就绪（statusline 异步刷新）。
@@ -279,10 +345,13 @@ pub enum ClipboardPayload {
 /// 一条内嵌连接。
 pub struct EmbeddedConnection {
     pub client: ClientHandle,
+    pub session_queue: bool,
     /// 流式更新使用有界队列；队列满时阻塞协议读循环，向 core 传播背压。
     pub updates: Receiver<UiUpdate>,
     /// 当前平台可用的沙盒模式，由 core 探测后下发。
-    pub sandbox_modes: Vec<moc_protocol::SessionPermission>,
+    pub sandbox: moc_shared::sandbox::SandboxSupport,
+    /// 内嵌宿主句柄（供 `/doctor` 等本机探测调用，无需 TUI 直接依赖重型 crate）。
+    pub host: Arc<dyn TuiHost>,
     server_connection: ServerConnection,
 }
 
@@ -295,23 +364,32 @@ impl EmbeddedConnection {
     }
 }
 
-/// 新会话优先遵从项目的沙盒范围。仅在默认 Full 下沿用本前端记住的 YOLO 开关。
+/// 新会话优先遵从项目的沙盒范围。仅在默认 Full 下恢复本前端记住的 YOLO 开关。
 pub(crate) async fn new_session(
     client: &ClientHandle,
     yolo: bool,
-    params: moc_protocol::SessionNewParams,
+    mut params: moc_protocol::SessionNewParams,
 ) -> Result<moc_protocol::SessionInfo, moc_protocol::RpcCallError> {
-    let info = client.call::<moc_protocol::SessionNew>(params).await?;
-    if !yolo || info.permission != moc_protocol::SessionPermission::Full {
-        return Ok(info);
+    use moc_protocol::SessionPermission::{Full, Yolo};
+    if params.policy_version.is_none() {
+        let opts = client
+            .call::<moc_protocol::SessionPermissionOptions>(
+                moc_protocol::SessionPermissionOptionsParams {
+                    cwd: params.cwd.clone(),
+                    session_id: None,
+                },
+            )
+            .await?;
+        params.policy_version = Some(opts.version);
+        params
+            .permission
+            .get_or_insert(if yolo && opts.default_mode == Full {
+                Yolo
+            } else {
+                opts.default_mode
+            });
     }
-    client
-        .call::<moc_protocol::SessionSetPermission>(moc_protocol::SessionSetPermissionParams {
-            session_id: info.id,
-            permission: moc_protocol::SessionPermission::Yolo,
-            clear_grants: false,
-        })
-        .await
+    client.call::<moc_protocol::SessionNew>(params).await
 }
 
 /// 建立内嵌连接并注册全部处理器。
@@ -320,7 +398,7 @@ pub async fn connect_embedded(
     events: UnboundedSender<AppEvent>,
 ) -> anyhow::Result<EmbeddedConnection> {
     let (update_tx, update_rx) = channel(256);
-    let sandbox_modes = core.sandbox_support().modes;
+    let sandbox = core.sandbox_support();
     let server = core.server(ServerOptions::default());
     let (frontend_side, server_connection) = server.connect(64 * 1024);
 
@@ -329,6 +407,7 @@ pub async fn connect_embedded(
         version: moc_shared::version().into(),
         frontend: "tui".into(),
     })
+    .request_startup_tip(true)
     .capabilities(ClientCapabilities {
         permission_requests: true,
         ask_requests: true,
@@ -389,8 +468,10 @@ pub async fn connect_embedded(
     );
     Ok(EmbeddedConnection {
         client,
+        session_queue: handshake.capabilities.session_queue,
         updates: update_rx,
-        sandbox_modes,
+        sandbox,
+        host: core,
         server_connection,
     })
 }

@@ -1,0 +1,129 @@
+/* =========================================================================
+   moc 官网设计令牌：严格同源于 crates/moc-web/web/src/index.css 与 DESIGN.md。
+   克制、清晰、安静：中性灰阶承担层级，强调色（brand）仅用于选中、链接与标识。
+   ========================================================================= */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --moc-font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', Helvetica, Arial, sans-serif;
+  --moc-font-mono:
+    ui-monospace, SFMono-Regular, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'Liberation Mono',
+    monospace;
+
+  --moc-chrome: #ededed;
+  --moc-bg: #fcfcfc;
+  --moc-panel: #f8f8f8;
+  --moc-card: #ffffff;
+  --moc-popover: #ffffff;
+  --moc-fg: #191919;
+  --moc-muted-fg: #616161;
+  --moc-tertiary: #707070;
+  --moc-primary: #171717;
+  --moc-primary-fg: #fafafa;
+  --moc-accent: rgba(0, 0, 0, 0.06);
+  --moc-surface-hover: rgba(0, 0, 0, 0.04);
+  --moc-bubble: #f0f0f0;
+  --moc-code-bg: #f4f4f4;
+  --moc-inline-code-bg: rgba(0, 0, 0, 0.045);
+  --moc-composer-tray: #f3f3f3;
+
+  --moc-brand: #3b6ff5;
+  --moc-brand-soft: rgba(59, 111, 245, 0.1);
+  --moc-success: #16a34a;
+  --moc-diff-add-fg: #167a3b;
+  --moc-diff-del-fg: #c42020;
+  --moc-diff-insert: rgba(22, 163, 74, 0.1);
+  --moc-diff-delete: rgba(220, 38, 38, 0.09);
+  --moc-warn: #d97706;
+  --moc-destructive: #dc2626;
+
+  --moc-border: rgba(0, 0, 0, 0.08);
+  --moc-border-subtle: rgba(0, 0, 0, 0.06);
+  --moc-border-strong: rgba(0, 0, 0, 0.13);
+  --moc-selection: rgba(59, 111, 245, 0.14);
+
+  --moc-elevation-popover:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.08),
+    0 4px 6px -4px rgba(0, 0, 0, 0.05);
+  --moc-elevation-dialog:
+    0 0 0 1px rgba(23, 23, 23, 0.07), 0 24px 64px -16px rgba(23, 23, 23, 0.14),
+    0 4px 12px rgba(23, 23, 23, 0.04);
+
+  --moc-motion-fast: 140ms;
+  --moc-motion-normal: 180ms;
+  --moc-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --moc-chrome: #0f0f0f;
+  --moc-bg: #141414;
+  --moc-panel: #141414;
+  --moc-card: #1f1f1f;
+  --moc-popover: #1f1f1f;
+  --moc-fg: #e6e6e6;
+  --moc-muted-fg: #a3a3a3;
+  --moc-tertiary: #8c8c8c;
+  --moc-primary: #e6e6e6;
+  --moc-primary-fg: #141414;
+  --moc-accent: rgba(255, 255, 255, 0.06);
+  --moc-surface-hover: rgba(255, 255, 255, 0.045);
+  --moc-bubble: #232323;
+  --moc-code-bg: #1a1a1a;
+  --moc-inline-code-bg: rgba(255, 255, 255, 0.075);
+  --moc-composer-tray: #101010;
+
+  --moc-brand: #6d97ff;
+  --moc-brand-soft: rgba(109, 151, 255, 0.13);
+  --moc-success: #3fc56f;
+  --moc-diff-add-fg: #3fc56f;
+  --moc-diff-del-fg: #f26161;
+  --moc-diff-insert: rgba(63, 197, 111, 0.13);
+  --moc-diff-delete: rgba(242, 97, 97, 0.13);
+  --moc-warn: #f0a33a;
+  --moc-destructive: #f26161;
+
+  --moc-border: rgba(255, 255, 255, 0.08);
+  --moc-border-subtle: rgba(255, 255, 255, 0.05);
+  --moc-border-strong: rgba(255, 255, 255, 0.15);
+  --moc-selection: rgba(109, 151, 255, 0.28);
+
+  --moc-elevation-popover:
+    0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 10px 18px -4px rgba(0, 0, 0, 0.48),
+    0 4px 8px -4px rgba(0, 0, 0, 0.36);
+  --moc-elevation-dialog:
+    0 0 0 1px rgba(255, 255, 255, 0.08), 0 24px 64px -16px rgba(0, 0, 0, 0.65),
+    0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* TUI 原生深色色板（同源于 crates/moc-tui/src/theme.rs 的 GrokNight + TokyoNight 定义） */
+.moc-tui-surface {
+  --tui-bg-base: #141414;
+  --tui-bg-dark: #0c0c0c;
+  --tui-bg-panel: #111111;
+  --tui-bg-highlight: #242424;
+  --tui-code-bg: #18181b;
+  --tui-text-primary: #e1e1e1;
+  --tui-text-secondary: #c8c8c8;
+  --tui-gray: #787882;
+  --tui-gray-dim: #54545a;
+  --tui-gray-bright: #9e9eaa;
+  --tui-border: #323237;
+  --tui-border-subtle: #2a2a2e;
+  --tui-border-active: #505058;
+  --tui-user: #7aa2f7;
+  --tui-assistant: #bb9af7;
+  --tui-thinking: #737d94;
+  --tui-tool: #7dcfff;
+  --tui-success: #9ece6a;
+  --tui-running: #e0af68;
+  --tui-warning: #ff9e64;
+  --tui-error: #f7768e;
+  --tui-diff-del-bg: #420e14;
+  --tui-diff-del-fg: #e08c99;
+  --tui-diff-ins-bg: #063806;
+  --tui-diff-ins-fg: #9ece6a;
+}

@@ -26,6 +26,9 @@ pub(crate) async fn swarm_screenshot(
     State(state): State<AppState>,
     Query(query): Query<SwarmScreenshotQuery>,
 ) -> Response {
+    let Ok(access) = state.core.read_access(&query.session_id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Ok(path) = state
         .core
         .swarm_screenshot_path(&query.session_id, &query.swarm_id, query.seq)
@@ -58,7 +61,11 @@ pub(crate) async fn swarm_screenshot(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=86400, immutable"),
     );
-    let stream = tokio_util::io::ReaderStream::new(file);
+    use futures_util::StreamExt;
+    let stream = tokio_util::io::ReaderStream::new(file).map(move |chunk| {
+        let _pin = &access;
+        chunk
+    });
     (headers, Body::from_stream(stream)).into_response()
 }
 
@@ -73,7 +80,8 @@ pub(crate) async fn reports(
     Query(query): Query<ReportsQuery>,
 ) -> Response {
     let core = Arc::clone(&state.core);
-    match moc_shared::task::spawn_blocking(move || core.read_report_month(query.month.as_deref())).await
+    match moc_shared::task::spawn_blocking(move || core.read_report_month(query.month.as_deref()))
+        .await
     {
         Ok(Ok(report)) => ([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response(),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -143,6 +151,7 @@ pub struct SandboxInfo {
     pub runner: Option<&'static str>,
     pub modes: Vec<&'static str>,
     pub home_overlay: bool,
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -159,7 +168,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
     let browser_enabled = state.core.features().enabled(FeatureFlag::Browser);
     let (git_version, probe) = tokio::join!(
         async {
-            tokio::process::Command::new("git")
+            tokio::process::Command::from(moc_shared::shell::ChildKind::Git.command("git"))
                 .arg("--version")
                 .output()
                 .await
@@ -167,7 +176,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         },
-        moc_shared::task::spawn_blocking(moc_shared::browser_dto::probe_report),
+        moc_shared::task::spawn_blocking(moc_web_host::browser_dto::probe_report),
     );
     let browser = match probe.ok() {
         Some(report) => match report.resolved {
@@ -204,9 +213,10 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
         arch: std::env::consts::ARCH,
         config_home: state.core.config_home().display().to_string(),
         sandbox: SandboxInfo {
-            runner: support.runner.map(|runner| runner.name()),
+            runner: support.workspace_runner.map(|_| "workspace"),
             modes: support.modes.iter().map(|mode| mode.as_str()).collect(),
             home_overlay: support.home_overlay,
+            diagnostics: support.diagnostics(),
         },
         git_version,
         browser,

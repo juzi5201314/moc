@@ -24,11 +24,25 @@ pub(super) async fn run(
     if params.command.command.trim().is_empty() {
         return Err(invalid_params(t!("core.err.bash_empty").into_owned()));
     }
+    let record = inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    let lock = record.try_prompt_lock().map_err(to_rpc)?;
+    run_with_lock(inner, op, guard, params, record, lock).await
+}
+
+pub(super) async fn run_with_lock(
+    inner: Arc<CoreInner>,
+    op: OperationContext,
+    mut guard: OperationGuard,
+    params: BashParams,
+    record: Arc<crate::session::SessionRecord>,
+    lock: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<BashResult, RpcError> {
     let session_id = params.session_id.clone();
-    let (result, status, duration_ms, effective_caps) = {
-        let _guard = guard;
-        let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-        let _operation = record.try_prompt_lock().map_err(to_rpc)?;
+    let (result, status, duration_ms, effective_caps, handed_off) = {
         let _epoch = inner.config_epoch.read().await;
         op.emit(SessionUpdate::OperationStarted {
             operation_id: op.operation_id.clone(),
@@ -55,9 +69,51 @@ pub(super) async fn run(
             });
             return Err(error);
         }
-        let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
+        let (cwd, wt_status) = {
+            let state = record.state.lock().await;
+            (
+                PathBuf::from(&state.session.cwd),
+                state.session.worktree.as_ref().map(|w| w.status),
+            )
+        };
+        if let Some(status) = wt_status {
+            let blocked_msg = match status {
+                moc_protocol::SessionWorktreeStatus::PrepareFailed => {
+                    Some(t!("core.worktree.err_prepare_failed_block").into_owned())
+                }
+                moc_protocol::SessionWorktreeStatus::Cleaned => {
+                    Some(t!("core.worktree.err_cleaned_block").into_owned())
+                }
+                _ => None,
+            };
+            if let Some(message) = blocked_msg {
+                op.emit(SessionUpdate::OperationFinished {
+                    outcome: OperationOutcomeSummary {
+                        operation_id: op.operation_id.clone(),
+                        kind: OperationKind::Bash,
+                        phase: OperationPhase::Failed,
+                        prompt_id: None,
+                        finish_reason: None,
+                        error: Some(message.clone()),
+                        finished_at_ms: now_ms(),
+                    },
+                });
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    message,
+                ));
+            }
+        }
         let config = inner.project_config(&cwd).map_err(to_rpc)?;
         let call_id = format!("bash_{}", crate::ids::entry_id());
+        {
+            let mut gate = record.lease_gate.lock().await;
+            // 只允许从空队列开始的新命令接收后继，不能接管已暂停的队列。
+            if !gate.fault && gate.disk.items.is_empty() && gate.disk.claim.is_none() {
+                gate.completed = None;
+                gate.direct_shell = Some(op.operation_id.clone());
+            }
+        }
         op.emit(SessionUpdate::BashStarted {
             tool_call_id: call_id.clone(),
             command: params.command.clone(),
@@ -73,13 +129,15 @@ pub(super) async fn run(
             .session_skills_async(&cwd, flags)
             .await
             .map_err(to_rpc)?;
+        let worktree_env = crate::worktree::hydrate::resolve_worktree_env(&cwd, &config);
         let outcome = crate::tools::bash::run_manual(
             params.command.command.clone(),
             cwd,
             &record.paths,
             &record.state,
             &skills,
-            &config.tools.bash,
+            &config,
+            worktree_env,
             &cancel,
         )
         .await
@@ -124,6 +182,7 @@ pub(super) async fn run(
                     command: params.command,
                     output: content.clone(),
                     tool: ToolExecution {
+                        approval: None,
                         tool_call_id: call_id.clone(),
                         status,
                         duration_ms: Some(duration_ms),
@@ -134,7 +193,12 @@ pub(super) async fn run(
             )
             .await
             .map_err(to_rpc)?;
+        // 用户手动提交的命令是新输入，不把它当成目标发起的验证。
+        if let Some(runtime) = inner.runtimes.lock().await.get(&session_id) {
+            runtime.goal_progress.reset();
+        }
         op.emit(SessionUpdate::ToolFinished {
+            approval: None,
             prompt_id: call_id.clone(),
             tool_call_id: call_id,
             name: "bash".to_owned(),
@@ -193,10 +257,22 @@ pub(super) async fn run(
                 finished_at_ms: now_ms(),
             },
         });
-        (result, status, duration_ms, effective_caps)
+        let handed_off = super::queue::finish_shell(
+            &inner,
+            &record,
+            &op,
+            &mut guard,
+            lock,
+            status == ToolStatus::Completed && !is_error,
+            effective_caps.clone(),
+        )
+        .await?;
+        (result, status, duration_ms, effective_caps, handed_off)
     };
-    if status != ToolStatus::Cancelled {
+    drop(guard);
+    if !handed_off && status != ToolStatus::Cancelled {
         super::control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
+        crate::worktree::gc::schedule(&inner, record.state.lock().await.session.cwd.clone());
     }
     Ok(BashResult {
         result,

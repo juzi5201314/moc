@@ -105,7 +105,22 @@ jobs:
           cache: pnpm
           cache-dependency-path: crates/moc-web/web/pnpm-lock.yaml
 
-      # Ubuntu 镜像已提供 clang，直接安装预编译工具，省去 apt 索引更新。
+      - name: 安装工作区沙盒启动器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04 默认限制非特权用户命名空间；只为系统安装的 bwrap 授权。
+          if ! /usr/bin/bwrap --unshare-user --ro-bind / / -- /usr/bin/true; then
+            sudo apparmor_parser -a <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            /usr/bin/bwrap --unshare-user --ro-bind / / -- /usr/bin/true
+          fi
+
       - name: 安装 mold 和 cargo-nextest
         uses: taiki-e/install-action@v2
         with:
@@ -121,6 +136,48 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  native-sandbox:
+    needs: changes
+    if: inputs.full || needs.changes.outputs.rust == 'true' || github.event_name == 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: 构建原生启动入口
+        run: cargo build --locked -p moc-cli --no-default-features
+      - name: 检查平台候选、路径绑定和真实隔离
+        id: sandbox
+        shell: pwsh
+        run: |
+          $bin = if ($IsWindows) { 'moc.exe' } else { 'moc' }
+          $env:MOC_TEST_LAUNCHER = (Resolve-Path "target/debug/$bin").Path
+          cargo test --locked -p moc-protocol --lib -- commands::
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p moc-core --test integration sandbox_flow::foreign_default_is_preserved_but_not_selectable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p moc-core --lib -- native_ sandbox::options:: sandbox::macos::profile:: --nocapture --test-threads=1 | Tee-Object -Variable results
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($IsWindows -and ($results -match 'MOC_NATIVE_UNSUPPORTED')) {
+            '缺少原生隔离能力；策略和不支持路径已验证，未验证受限命令。' >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($results -match 'MOC_NATIVE_ENFORCED') {
+            '已验证原生工作区和内置 Worker 隔离。' >> $env:GITHUB_STEP_SUMMARY
+          } else { throw '未收到原生测试结果' }
+      - name: 记录原生验证结果
+        if: always()
+        shell: pwsh
+        run: |
+          if ('${{ steps.sandbox.outcome }}' -ne 'success') { '构建或原生隔离验证失败。' >> $env:GITHUB_STEP_SUMMARY }
+          if ($IsWindows) { 'Windows 11 本机复验命令见 docs/sandbox.md 的「原生验证」一节。' >> $env:GITHUB_STEP_SUMMARY }
   web:
     needs: changes
     if: inputs.full || needs.changes.outputs.web == 'true'

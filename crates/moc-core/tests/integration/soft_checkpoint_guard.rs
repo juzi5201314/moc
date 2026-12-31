@@ -1,5 +1,6 @@
 //! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性回退。
 
+mod decisions;
 mod diagnostics;
 use crate::support;
 
@@ -589,10 +590,10 @@ async fn execute_compacted_requires_the_pending_plan_steps() {
                             "plan",
                             serde_json::json!({
                                 "title": "实施计划",
-                                "markdown": "# 实施计划\n## 实施步骤\n1. 改 A\n2. 改 B\n3. 改 C\n"
+                                "markdown": "# 实施计划\n## 实施步骤\n1. 改 A\n2. 改 B\n3. 改 C\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"
                             }),
                         ),
-                        ("exit", "exit_plan", serde_json::json!({})),
+                        ("exit", "exit_plan", serde_json::json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 );
@@ -621,12 +622,30 @@ async fn execute_compacted_requires_the_pending_plan_steps() {
     harness
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                harness
+                    .client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: session.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: session.clone(),
             plan_id: plan.plan_id,
             action: PlanAction::ExecuteCompacted,
             execution_engine: None,
             execution_model: None,
             auto_execute: false,
+            accept_risk: None,
         })
         .await
         .expect("批准并压缩");

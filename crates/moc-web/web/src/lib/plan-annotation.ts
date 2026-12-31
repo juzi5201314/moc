@@ -61,9 +61,9 @@ export const PLAN_STATUS_META: Record<PlanStatus, PlanStatusMeta> = {
     badgeVariant: "success",
     rank: 3,
   },
-  rejected: {
-    label: "planst.rejected",
-    shortLabel: "planst.rejected",
+  archived: {
+    label: "planst.archived",
+    shortLabel: "planst.archived",
     tone: "text-text-tertiary",
     badgeVariant: "secondary",
     rank: 4,
@@ -158,15 +158,38 @@ export function splitSuggestion(body: string): { note: string; suggestion: strin
   return { note, suggestion: match[1] };
 }
 
-/** 把建议改法写进 `suggestion` 围栏；已有围栏时原地替换。 */
-export function appendSuggestion(body: string, replacement: string): string {
-  const fence = `\`\`\`suggestion\n${replacement}\n\`\`\``;
-  const existing = splitSuggestion(body);
-  if (existing) {
-    return body.replace(/```suggestion[^\n]*\n[\s\S]*?\n?```/, fence);
-  }
-  const note = body.trimEnd();
-  return note.length > 0 ? `${note}\n\n${fence}` : fence;
+export type ReviewNote = PlanAnnotation & { submitted?: boolean };
+export type ColoredNote = ReviewNote & { color: string; number: number };
+
+const NOTE_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+  "color-mix(in oklch, var(--chart-7), var(--destructive))",
+  "color-mix(in oklch, var(--chart-1), var(--chart-5))",
+];
+
+/** 随机 ID 决定首选色；同一段按创建顺序取色，用完一轮再复用。 */
+export function colorNotes(notes: readonly ReviewNote[]): ColoredNote[] {
+  const used = new Set<string>();
+  return notes.map((note, index) => {
+    if (used.size === NOTE_COLORS.length) used.clear();
+    let seed = 0;
+    for (const char of note.id) seed = (Math.imul(seed, 31) + char.charCodeAt(0)) >>> 0;
+    let color = NOTE_COLORS[seed % NOTE_COLORS.length];
+    while (used.has(color)) color = NOTE_COLORS[++seed % NOTE_COLORS.length];
+    used.add(color);
+    return { ...note, color, number: index + 1 };
+  });
+}
+
+/** 与 Core 的引文上限一致，不把 UTF-16 字符数当成 UTF-8 字节数。 */
+export function annotationQuote(text: string): string {
+  const quote = text.trim();
+  if (quote.length * 3 <= 4096) return quote;
+  const { read } = new TextEncoder().encodeInto(quote, new Uint8Array(4096));
+  return quote.slice(0, read);
 }
 
 /** 这一行（1-based）是否落在某条批注里。 */
@@ -260,7 +283,13 @@ export function selectionDetails(
   }
 
   const range = rangeFromSelection(selection);
-  const quote = selectionQuote(selection);
+  // 跨段选择可能经过已有的批注和轨道按钮，它们不属于计划原文。
+  const contents = domRange.cloneContents();
+  const controls = contents.querySelectorAll(
+    "[data-plan-inline-slot],.moc-plan-gutter,[data-md-actions],[data-md-toggle]",
+  );
+  for (const control of controls) control.remove();
+  const quote = controls.length ? contents.textContent.trim() : selectionQuote(selection);
   if (!range || !quote) return null;
 
   const clientRect = domRange.getBoundingClientRect();

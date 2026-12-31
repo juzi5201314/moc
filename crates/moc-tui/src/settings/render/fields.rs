@@ -93,6 +93,7 @@ pub(super) fn draw_fields(
                 "providers" => t!("tui.settings.empty_providers").into_owned(),
                 "mcp" => t!("tui.settings.empty_mcp").into_owned(),
                 "plugins" => t!("tui.settings.empty_plugins").into_owned(),
+                "network" => t!("tui.settings.network_global").into_owned(),
                 _ => t!("tui.settings.empty_page").into_owned(),
             }
         };
@@ -259,6 +260,8 @@ pub(super) fn draw_fields(
                             _ => theme.accent_model,
                         },
                         ProviderAction::Manual
+                        | ProviderAction::ModelKind
+                        | ProviderAction::TestDecision(_)
                         | ProviderAction::FilterModels
                         | ProviderAction::AddParam
                         | ProviderAction::Clone
@@ -474,6 +477,8 @@ pub(super) fn draw_fields(
         Some(RowKind::Action(action)) => Footer {
             description: match action {
                 ProviderAction::Test => t!("tui.settings.act_test"),
+                ProviderAction::ModelKind => t!("core.config.keys.decision.desc"),
+                ProviderAction::TestDecision(_) => t!("tui.decision.test_desc"),
                 ProviderAction::Fetch => t!("tui.settings.act_fetch"),
                 ProviderAction::Manual => t!("tui.settings.act_manual"),
                 ProviderAction::FilterModels => t!("tui.settings.act_filter_models"),

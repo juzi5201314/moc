@@ -1,4 +1,4 @@
-// 关闭未保存文件标签的确认框（挂载在检查面板顶层，跨分组共享）。
+// 单个文件与整个会话共用关闭确认；检查面板收起时也要保护文件草稿。
 
 import {
   AlertDialog,
@@ -11,49 +11,60 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useT } from "@/lib/i18n";
-import { closeTab, saveFile, useFiles } from "@/store/files";
+import {
+  closeTab,
+  dismissFileClose,
+  hasFileEdits,
+  isFileDirty,
+  saveFile,
+  useFiles,
+} from "@/store/files";
+import { closeSession } from "@/store/lifecycle";
 
 export function FileCloseConfirm({ sessionId }: { sessionId: string }) {
   const t = useT();
   const closing = useFiles((state) => state.bySession[sessionId]?.closing);
-  const dismiss = () =>
-    useFiles.setState((state) => {
-      const current = state.bySession[sessionId];
-      return current
-        ? { bySession: { ...state.bySession, [sessionId]: { ...current, closing: undefined } } }
-        : state;
-    });
+  const sessionTabs = useFiles((state) => {
+    const files = state.bySession[sessionId];
+    return files?.closingSession ? files.tabs : undefined;
+  });
+  const dismiss = () => dismissFileClose(sessionId);
+  const decide = (action: "save" | "discard") => {
+    if (sessionTabs) {
+      void closeSession(sessionId, action);
+    } else if (closing) {
+      const { key } = closing;
+      if (action === "discard") closeTab(sessionId, key, true);
+      else {
+        void saveFile(sessionId, key).then((ok) => {
+          if (ok && !isFileDirty(sessionId, key)) closeTab(sessionId, key);
+        });
+      }
+    }
+  };
   return (
-    <AlertDialog open={closing !== undefined} onOpenChange={(open) => !open && dismiss()}>
+    <AlertDialog open={Boolean(closing || sessionTabs)} onOpenChange={(open) => !open && dismiss()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("fe.close_q", { title: closing?.title ?? "" })}</AlertDialogTitle>
-          <AlertDialogDescription>{t("fe.unsaved")}</AlertDialogDescription>
+          <AlertDialogTitle>
+            {sessionTabs ? t("fe.close_session") : t("fe.close_q", { title: closing?.title ?? "" })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="max-h-[40dvh] overflow-auto whitespace-pre-wrap break-all">
+            {sessionTabs
+              ? sessionTabs
+                  .filter(hasFileEdits)
+                  .map((tab) => tab.target.path)
+                  .join("\n")
+              : t("fe.unsaved")}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              const key = closing?.key;
-              dismiss();
-              if (key) closeTab(sessionId, key, true);
-            }}
-          >
-            {t("fe.discard")}
+          <AlertDialogAction variant="destructive" onClick={() => decide("discard")}>
+            {t(sessionTabs ? "fe.discard_all" : "fe.discard")}
           </AlertDialogAction>
-          <AlertDialogAction
-            onClick={() => {
-              const key = closing?.key;
-              dismiss();
-              // 保存失败（如磁盘冲突）时留下标签，由 banner 处理。
-              if (key) {
-                void saveFile(sessionId, key).then((ok) => {
-                  if (ok) closeTab(sessionId, key, true);
-                });
-              }
-            }}
-          >
-            {t("common.save")}
+          <AlertDialogAction onClick={() => decide("save")}>
+            {t(sessionTabs ? "fe.save_all" : "common.save")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

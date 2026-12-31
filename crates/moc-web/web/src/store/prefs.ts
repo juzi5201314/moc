@@ -16,9 +16,11 @@ import type {
   WebChatWidth,
   WebContextIndicator,
   WebDetailLevel,
+  WebHistoryScope,
   WebSketchStyle,
   WebState,
   WebStateDocument,
+  WebWorkCollapse,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
 import { resetThreadDetail } from "./thread-scroll";
@@ -68,13 +70,15 @@ export type Prefs = {
   runningEnter: RunningEnter;
   /** 运行中互换 Enter 与 Ctrl+Enter：Enter 排队，Ctrl+Enter 按 runningEnter 发送。 */
   queueOnEnter: boolean;
+  historyScope: WebHistoryScope;
   notify: boolean;
-  /** 新建会话默认使用的命令执行权限；记住上次选择，初始默认 `full`。 */
+  /** 仅原样保留旧版 web.toml 的权限字段，不能作为新会话的默认值。 */
   permission: SessionPermission;
   /** 思考块显示档位。 */
   thinkingDetail: WebDetailLevel;
   /** 工具块显示档位。 */
   toolDetail: WebDetailLevel;
+  workCollapse: WebWorkCollapse;
   /** 允许在主对话中渲染交互式 widget，并向模型暴露组件能力与文档。 */
   widgets: boolean;
   /** 允许在主对话中渲染矢量画板 sketch，并向模型暴露画板能力与文档。 */
@@ -90,6 +94,8 @@ export type Prefs = {
 type PrefsStore = Prefs & {
   /** 用户手动添加的工作区目录。 */
   workspaces: string[];
+  /** 是否已至少从 Core 读回过一次 `web.toml`（避免未加载手动工作区前误裁剪侧栏目录）。 */
+  loaded: boolean;
   set: (patch: Partial<Prefs>) => void;
   addWorkspace: (cwd: string) => void;
   removeWorkspace: (cwd: string) => void;
@@ -158,10 +164,12 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     chat_width: prefs.chatWidth,
     active_submit: prefs.runningEnter === "steer" ? "steering" : "interrupt",
     queue_on_enter: prefs.queueOnEnter,
+    history_scope: prefs.historyScope,
     notify: prefs.notify,
     permission: prefs.permission,
     thinking_detail: prefs.thinkingDetail,
     tool_detail: prefs.toolDetail,
+    work_collapse: prefs.workCollapse,
     widgets: prefs.widgets,
     sketches: prefs.sketches,
     sketch_style: prefs.sketchStyle,
@@ -188,10 +196,12 @@ function fromWire(state: WebState): Prefs {
     chatWidth,
     runningEnter: state.active_submit === "interrupt" ? "interrupt" : "steer",
     queueOnEnter: state.queue_on_enter ?? false,
+    historyScope: state.history_scope ?? "workspace",
     notify: state.notify ?? false,
     permission: state.permission ?? "full",
     thinkingDetail: state.thinking_detail ?? "brief",
     toolDetail: state.tool_detail === "hidden" ? "hidden" : "brief",
+    workCollapse: state.work_collapse ?? "previous",
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
@@ -205,7 +215,7 @@ function fromWire(state: WebState): Prefs {
 function apply(doc: WebStateDocument): void {
   revision = doc.revision;
   const prefs = fromWire(doc.state);
-  usePrefs.setState({ ...prefs, workspaces: doc.state.workspaces ?? [] });
+  usePrefs.setState({ ...prefs, workspaces: doc.state.workspaces ?? [], loaded: true });
   mirrorAppearance(prefs);
 }
 
@@ -251,10 +261,12 @@ async function sync(): Promise<void> {
     chatWidth,
     runningEnter,
     queueOnEnter,
+    historyScope,
     notify,
     permission,
     thinkingDetail,
     toolDetail,
+    workCollapse,
     widgets,
     sketches,
     sketchStyle,
@@ -274,10 +286,12 @@ async function sync(): Promise<void> {
           chatWidth,
           runningEnter,
           queueOnEnter,
+          historyScope,
           notify,
           permission,
           thinkingDetail,
           toolDetail,
+          workCollapse,
           widgets,
           sketches,
           sketchStyle,
@@ -378,16 +392,19 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   chatWidth: "standard",
   runningEnter: "steer",
   queueOnEnter: false,
+  historyScope: "workspace",
   notify: false,
   permission: "full",
   thinkingDetail: "brief",
   toolDetail: "brief",
+  workCollapse: "previous",
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",
   visualBoost: true,
   contextIndicator: "zones",
   workspaces: [],
+  loaded: false,
 
   set: (patch) => {
     const normalized: Partial<Prefs> = { ...patch };

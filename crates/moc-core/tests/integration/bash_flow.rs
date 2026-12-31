@@ -454,6 +454,7 @@ async fn background_job_during_last_request(
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -844,6 +845,7 @@ async fn foreground_bash_killed_by_user_reports_cancelled_status() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1004,6 +1006,17 @@ async fn persistent_unexpected_exit_zero_and_external_signal_notify_and_wake() {
     .expect("persistent 意外退出（含 exit 0）必须回报通知并唤醒");
 
     // 2. 外部信号 SIGTERM 杀死非主动停止任务：JobInfo.signal=Some("SIGTERM") 且通知体现信号名。
+    // 仅此任务需要宿主 PID 和原生 wait 状态；不能向宿主上与沙盒内 $$ 同号的进程发信号。
+    harness
+        .client
+        .call::<SessionSetPermission>(SessionSetPermissionParams {
+            session_id: id.clone(),
+            permission: SessionPermission::Full,
+            clear_grants: false,
+            policy_version: None,
+        })
+        .await
+        .unwrap();
     harness.prompt(&id, "启动外部信号测试任务").await;
     let pid_file = harness.root.path().join("work/sig.pid");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1018,6 +1031,9 @@ async fn persistent_unexpected_exit_zero_and_external_signal_notify_and_wake() {
         .trim()
         .parse()
         .unwrap();
+    assert!(pid > 1);
+    // SAFETY: 只查询进程组，确认目标是独立任务的组长。
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
     // SAFETY: 仅向本测试启动的独立子进程发送 SIGTERM 验证外部信号终止上报。
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
 

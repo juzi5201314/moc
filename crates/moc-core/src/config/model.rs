@@ -6,13 +6,16 @@ use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_llm::{
-    Auth, EndpointStyle, LlmConfig, MaxTokensField, Protocol, ReasoningEcho,
-    ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect, ToolSchemaDialect,
-    WireConfig,
+    Auth, DecisionConfig, DecisionDialect, EndpointStyle, LlmConfig, MaxTokensField, Protocol,
+    ReasoningEcho, ResponseFormatDialect, RetryPolicy, ThinkingWire, ToolChoiceDialect,
+    ToolSchemaDialect, WireConfig,
 };
 use serde::Deserialize;
 
 use crate::error::CoreError;
+
+mod decision;
+pub use decision::ResolvedDecisionModel;
 
 /// 缓存保留策略；自动遵循协议默认，不进行额外预热请求。
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -29,18 +32,20 @@ pub enum CachePolicy {
 #[serde(rename_all = "snake_case")]
 pub(super) enum ProviderApi {
     OpenaiChat,
+    Decisions,
     OpenaiResponses,
     AnthropicMessages,
     GeminiGenerateContent,
 }
 
 impl ProviderApi {
-    fn protocol(&self) -> Protocol {
+    fn protocol(&self) -> Option<Protocol> {
         match self {
-            Self::OpenaiChat => Protocol::OpenAiChat,
-            Self::OpenaiResponses => Protocol::OpenAiResponses,
-            Self::AnthropicMessages => Protocol::AnthropicMessages,
-            Self::GeminiGenerateContent => Protocol::GeminiGenerateContent,
+            Self::Decisions => None,
+            Self::OpenaiChat => Some(Protocol::OpenAiChat),
+            Self::OpenaiResponses => Some(Protocol::OpenAiResponses),
+            Self::AnthropicMessages => Some(Protocol::AnthropicMessages),
+            Self::GeminiGenerateContent => Some(Protocol::GeminiGenerateContent),
         }
     }
 }
@@ -121,8 +126,13 @@ pub struct FusionModels {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
+    pub approval: String,
+    pub plan_reviewer: String,
+    pub boost_worker: String,
+    pub boost_improver: String,
     pub explore: String,
     pub title: String,
+    pub title_fallback_to_main: bool,
     pub browser: String,
     pub image_gen: String,
 }
@@ -130,12 +140,63 @@ pub struct ModelRoles {
 impl Default for ModelRoles {
     fn default() -> Self {
         Self {
+            approval: ROLE_NONE.into(),
             explore: ROLE_INHERIT.into(),
+            plan_reviewer: ROLE_INHERIT.into(),
+            boost_worker: ROLE_INHERIT.into(),
+            boost_improver: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
+            title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
         }
     }
+}
+
+fn role_selector<'a>(roles: &'a toml::Table, key: &str) -> Result<Option<&'a str>, CoreError> {
+    let lookup = |name: &str| roles.get(name).and_then(toml::Value::as_str);
+    let Some(reference) = lookup(key).filter(|s| s.starts_with("role:") && !s.contains('/')) else {
+        return Ok(None);
+    };
+    moc_shared::model::resolve_role_reference(key, reference, lookup)
+        .map(Some)
+        .map_err(CoreError::Config)
+}
+
+/// 仅展开运行时副本，保留原始引用供设置编辑和项目覆盖后重新解析。
+pub(super) fn expand_role_references(raw: &mut toml::Value) -> Result<(), CoreError> {
+    if let Some(roles) = raw
+        .get_mut("models")
+        .and_then(|models| models.get_mut("roles"))
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (key, _) in moc_shared::model::CHAT_ROLES {
+            if let Some(selector) = role_selector(roles, key)? {
+                roles[key] = toml::Value::String(selector.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 审批模型只读全局层，项目改动被引用的角色也不能改派审批。
+pub(super) fn pin_project_approval(
+    project: &mut toml::Value,
+    global: &toml::Value,
+) -> Result<(), CoreError> {
+    if let Some(roles) = global
+        .get("models")
+        .and_then(|m| m.get("roles"))
+        .and_then(toml::Value::as_table)
+        && let Some(selector) = role_selector(roles, "approval")?
+        && let Some(approval) = project
+            .get_mut("models")
+            .and_then(|m| m.get_mut("roles"))
+            .and_then(|r| r.get_mut("approval"))
+    {
+        *approval = toml::Value::String(selector.into());
+    }
+    Ok(())
 }
 
 impl ModelRoles {
@@ -181,12 +242,16 @@ pub(super) struct ProviderDocument {
     /// 是否启用该供应商；关闭后其下模型不在选择器显示且不可调用，但保留配置。
     pub enabled: bool,
     pub api: Option<ProviderApi>,
+    pub decision_dialect: DecisionDialect,
     pub base_url: String,
     pub api_key: String,
     pub headers: BTreeMap<String, String>,
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     pub timeout_secs: Option<f64>,
     pub connect_timeout_secs: Option<f64>,
+    pub stream_max_retries: Option<u32>,
+    pub websocket_connect_timeout_ms: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
     pub max_concurrency: usize,
     rate_limit_scope: RateLimitScope,
     pub cache: CachePolicy,
@@ -201,12 +266,16 @@ impl Default for ProviderDocument {
         Self {
             enabled: true,
             api: None,
+            decision_dialect: DecisionDialect::default(),
             base_url: String::new(),
             api_key: String::new(),
             headers: BTreeMap::new(),
             extra_body: serde_json::Map::new(),
             timeout_secs: None,
             connect_timeout_secs: Some(20.0),
+            stream_max_retries: None,
+            websocket_connect_timeout_ms: None,
+            stream_idle_timeout_ms: None,
             max_concurrency: 0,
             rate_limit_scope: RateLimitScope::Provider,
             cache: CachePolicy::Auto,
@@ -306,8 +375,14 @@ pub(super) struct ModelDocument {
     pub pricing: Option<ModelPricingOverride>,
     /// 是否支持 Fast Mode；开启后前端显示开关，会话打开开关时请求带 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 对话模型的 Responses WebSocket v2 开关，默认关闭。
+    pub websocket: bool,
+    /// 高度实验性：是否启用疑似上游路由异常或模型降智检测（默认关闭，修改后即时生效）。
+    pub detect_degradation: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
     pub image_gen: bool,
+    /// 在混合网关下将单个模型划入决策类别。
+    pub decision: bool,
 }
 impl Default for ModelDocument {
     fn default() -> Self {
@@ -326,7 +401,10 @@ impl Default for ModelDocument {
             compat: ModelCompat::default(),
             pricing: None,
             fast_mode: false,
+            websocket: false,
+            detect_degradation: false,
             image_gen: false,
+            decision: false,
         }
     }
 }
@@ -334,6 +412,7 @@ impl Default for ModelDocument {
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ModelCompat {
+    pub decision_dialect: Option<DecisionDialect>,
     pub max_output_tokens_field: MaxTokensField,
     pub supports_stop: bool,
     pub supports_prompt_cache_key: bool,
@@ -357,6 +436,7 @@ pub(super) struct ModelCompat {
 impl Default for ModelCompat {
     fn default() -> Self {
         Self {
+            decision_dialect: None,
             max_output_tokens_field: MaxTokensField::default(),
             supports_stop: true,
             supports_prompt_cache_key: true,
@@ -422,12 +502,14 @@ pub struct ResolvedModel {
     pub max_output_tokens: u32,
     /// 解析后的模型 thinking level。
     pub thinking_level: ThinkingLevel,
-    /// 模型允许选择的 thinking level；`off` 始终可用于显式关闭推理。
+    /// 模型允许选择的全部思考等级。
     pub thinking_levels: Vec<ThinkingLevel>,
     /// 每百万 token 定价覆写（美元）；`None` 表示未手动覆盖。
     pub pricing: Option<ModelPricingOverride>,
     /// 模型配置了 `fast_mode = true`，即上游接受 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 高度实验性：启用该模型的疑似降智 / 上游路由异常启发式检测。
+    pub detect_degradation: bool,
     /// 是否为图片生成模型（仅 Image Playground 可见）。
     pub image_gen: bool,
     /// 供应商协议配置。
@@ -486,12 +568,16 @@ impl ResolvedModel {
 pub(super) struct ResolvedProvider {
     enabled: bool,
     api: ProviderApi,
+    decision_dialect: DecisionDialect,
     base_url: String,
     auth: Auth,
     headers: BTreeMap<String, String>,
     extra_body: serde_json::Map<String, serde_json::Value>,
     timeout_secs: Option<f64>,
     connect_timeout_secs: Option<f64>,
+    stream_max_retries: Option<u32>,
+    websocket_connect_timeout_ms: Option<u64>,
+    stream_idle_timeout_ms: Option<u64>,
     max_concurrency: usize,
     rate_limit_scope: RateLimitScope,
     cache: CachePolicy,
@@ -509,19 +595,35 @@ impl ResolvedProvider {
         &self.base_url
     }
 
-    pub(super) fn catalog_config(&self, provider_id: &str) -> LlmConfig {
-        LlmConfig {
-            provider_id: provider_id.to_owned(),
-            protocol: self.api.protocol(),
-            base_url: self.base_url.clone(),
-            auth: self.auth.clone(),
-            headers: self.headers.clone(),
-            endpoint: self.endpoint.clone(),
-            connect_timeout_secs: self.connect_timeout_secs,
-            ..Default::default()
+    pub(super) fn catalog_config(&self, provider_id: &str) -> super::discovery::ProbeConfig {
+        use super::discovery::ProbeConfig;
+        match self.api.protocol() {
+            Some(protocol) => ProbeConfig::Chat(LlmConfig {
+                provider_id: provider_id.to_owned(),
+                protocol,
+                base_url: self.base_url.clone(),
+                auth: self.auth.clone(),
+                headers: self.headers.clone(),
+                endpoint: self.endpoint.clone(),
+                connect_timeout_secs: self.connect_timeout_secs,
+                ..Default::default()
+            }),
+            None => ProbeConfig::Decision(DecisionConfig {
+                provider_id: provider_id.to_owned(),
+                dialect: self.decision_dialect,
+                base_url: self.base_url.clone(),
+                auth: DecisionConfig::auth_for(self.decision_dialect, &self.auth),
+                headers: self.headers.clone(),
+                connect_timeout_secs: self.connect_timeout_secs,
+                ..Default::default()
+            }),
         }
     }
-    pub(super) fn from_document(id: &str, document: ProviderDocument) -> Result<Self, CoreError> {
+    pub(super) fn from_document(
+        id: &str,
+        document: ProviderDocument,
+        route: &moc_network::Route,
+    ) -> Result<Self, CoreError> {
         let api = document.api.ok_or_else(|| {
             CoreError::Config(t!("core.err.provider_no_api", id = id).into_owned())
         })?;
@@ -531,8 +633,14 @@ impl ResolvedProvider {
                 t!("core.err.provider_base_url", id = id).into_owned(),
             ));
         }
+        let protocol = api.protocol();
+        if protocol.is_none() && document.endpoint != EndpointStyle::Default {
+            return Err(CoreError::Config(
+                t!("core.decision.endpoint", id = id).into_owned(),
+            ));
+        }
         if let EndpointStyle::VertexAi { project, location } = &document.endpoint {
-            if api.protocol() != Protocol::GeminiGenerateContent {
+            if protocol != Some(Protocol::GeminiGenerateContent) {
                 return Err(CoreError::Config(
                     t!("core.err.vertex_endpoint_api", id = id).into_owned(),
                 ));
@@ -554,11 +662,13 @@ impl ResolvedProvider {
                 ));
             }
         }
-        super::parameters::validate(
-            api.protocol(),
-            &document.extra_body,
-            &format!("providers.{id}.extra_body"),
-        )?;
+        if let Some(protocol) = protocol {
+            super::parameters::validate(
+                protocol,
+                &document.extra_body,
+                &format!("providers.{id}.extra_body"),
+            )?;
+        }
         // 上下文窗口为 0 会使压缩阈值饱和为 0，导致每一轮都触发压缩。
         for (model_id, model) in &document.models {
             let valid_duration = |secs| std::time::Duration::try_from_secs_f64(secs).is_ok();
@@ -582,6 +692,31 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
+            if protocol.is_none() || model.decision {
+                let label = format!("providers.{id}.models.{model_id}");
+                if model.image_gen {
+                    return Err(CoreError::Config(
+                        t!("core.decision.conflict", id = label).into_owned(),
+                    ));
+                }
+                if document.endpoint != EndpointStyle::Default {
+                    return Err(CoreError::Config(
+                        t!("core.decision.endpoint", id = label).into_owned(),
+                    ));
+                }
+                if model.max_request_bytes == Some(0) {
+                    return Err(CoreError::Config(
+                        t!(
+                            "core.err.model_req_bytes_positive",
+                            provider = id,
+                            model = model_id
+                        )
+                        .into_owned(),
+                    ));
+                }
+                continue;
+            }
+            let protocol = protocol.expect("非决策模型要求供应商具备聊天协议");
             if model.image_gen {
                 // 图片生成模型不走聊天协议，跳过聊天专属校验，允许 compat.extra_body 携带任意生图参数。
                 continue;
@@ -606,19 +741,17 @@ impl ResolvedProvider {
                     .into_owned(),
                 ));
             }
-            if let Some(levels) = &model.thinking_levels
-                && (levels.is_empty() || levels.contains(&ThinkingLevel::Off))
-            {
+            if model.thinking_levels.as_ref().is_some_and(Vec::is_empty) {
                 return Err(CoreError::Config(
                     t!(
-                        "core.err.model_thinking_non_off",
+                        "core.err.model_thinking_empty",
                         provider = id,
                         model = model_id
                     )
                     .into_owned(),
                 ));
             }
-            if api.protocol() != Protocol::OpenAiResponses
+            if protocol != Protocol::OpenAiResponses
                 && model
                     .thinking_levels
                     .as_ref()
@@ -631,14 +764,13 @@ impl ResolvedProvider {
             let body =
                 super::parameters::merge_body(&document.extra_body, &model.compat.extra_body);
             super::parameters::validate(
-                api.protocol(),
+                protocol,
                 &body,
                 &format!("providers.{id}.models.{model_id}.compat.extra_body"),
             )?;
             if model.reasoning
                 && let Some(level) =
-                    super::parameters::default_effort(api.protocol(), &body, &model.compat.thinking)
-                && level != ThinkingLevel::Off
+                    super::parameters::default_effort(protocol, &body, &model.compat.thinking)
                 && !effective_thinking_levels(model).contains(&level)
             {
                 return Err(CoreError::Config(
@@ -655,17 +787,19 @@ impl ResolvedProvider {
 
         // 已停用的供应商跳过密钥环境变量/命令求值，避免停用项阻塞其他配置保存。
         let auth = if document.enabled {
-            let key = resolve_api_key(id, &document.api_key)?;
-            match (api.protocol(), &document.endpoint, key) {
+            let key = resolve_secret(&format!("providers.{id}.api_key"), &document.api_key, route)?;
+            match (protocol, &document.endpoint, key) {
                 (_, _, None) => Auth::None,
-                (Protocol::AnthropicMessages, _, Some(value)) => Auth::Header {
+                (Some(Protocol::AnthropicMessages), _, Some(value)) => Auth::Header {
                     name: "x-api-key".into(),
                     value,
                 },
-                (Protocol::GeminiGenerateContent, EndpointStyle::VertexAi { .. }, Some(value)) => {
-                    Auth::Bearer(value)
-                }
-                (Protocol::GeminiGenerateContent, _, Some(value)) => Auth::Header {
+                (
+                    Some(Protocol::GeminiGenerateContent),
+                    EndpointStyle::VertexAi { .. },
+                    Some(value),
+                ) => Auth::Bearer(value),
+                (Some(Protocol::GeminiGenerateContent), _, Some(value)) => Auth::Header {
                     name: "x-goog-api-key".into(),
                     value,
                 },
@@ -677,12 +811,16 @@ impl ResolvedProvider {
         Ok(Self {
             enabled: document.enabled,
             api,
+            decision_dialect: document.decision_dialect,
             base_url: document.base_url,
             auth,
             headers: document.headers,
             extra_body: document.extra_body,
             timeout_secs: document.timeout_secs,
             connect_timeout_secs: document.connect_timeout_secs,
+            stream_max_retries: document.stream_max_retries,
+            websocket_connect_timeout_ms: document.websocket_connect_timeout_ms,
+            stream_idle_timeout_ms: document.stream_idle_timeout_ms,
             max_concurrency: document.max_concurrency,
             rate_limit_scope: document.rate_limit_scope,
             cache: document.cache,
@@ -699,15 +837,13 @@ impl ResolvedProvider {
         model: &ModelDocument,
         level: Option<ThinkingLevel>,
     ) -> ResolvedModel {
+        let protocol = self.api.protocol().expect("决策模型不走聊天解析器");
         let mut extra_body =
             super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
         let cache = model.cache.unwrap_or(self.cache);
         if !model.image_gen
             && cache == CachePolicy::Long
-            && matches!(
-                self.api.protocol(),
-                Protocol::OpenAiChat | Protocol::OpenAiResponses
-            )
+            && matches!(protocol, Protocol::OpenAiChat | Protocol::OpenAiResponses)
             && model.compat.supports_prompt_cache_key
         {
             // 24h 是 OpenAI 自动缓存协议的长保留值；只在用户明确选择长缓存时发送。
@@ -715,7 +851,8 @@ impl ResolvedProvider {
                 .entry("prompt_cache_retention".to_owned())
                 .or_insert_with(|| serde_json::json!("24h"));
         }
-        let thinking_levels = effective_thinking_levels(model);
+        let thinking_levels = effective_thinking_levels(model).to_vec();
+        debug_assert!(!thinking_levels.is_empty(), "配置校验要求至少一个思考等级");
         if cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
             for name in [
                 "prompt_cache_key",
@@ -729,19 +866,10 @@ impl ResolvedProvider {
             extra_body.remove("cache_control");
         }
         let level = level.unwrap_or_else(|| {
-            super::parameters::default_effort(
-                self.api.protocol(),
-                &extra_body,
-                &model.compat.thinking,
-            )
-            .unwrap_or_else(|| {
-                thinking_levels
-                    .first()
-                    .cloned()
-                    .unwrap_or(ThinkingLevel::Off)
-            })
+            super::parameters::default_effort(protocol, &extra_body, &model.compat.thinking)
+                .unwrap_or_else(|| thinking_levels[0].clone())
         });
-        if self.api.protocol() == Protocol::AnthropicMessages
+        if protocol == Protocol::AnthropicMessages
             && level != ThinkingLevel::Off
             && let Some(thinking) = extra_body
                 .get_mut("thinking")
@@ -750,7 +878,7 @@ impl ResolvedProvider {
         {
             thinking.insert("type".into(), serde_json::json!("adaptive"));
         }
-        if self.api.protocol() == Protocol::GeminiGenerateContent
+        if protocol == Protocol::GeminiGenerateContent
             && level != ThinkingLevel::Off
             && let Some(thinking) = extra_body
                 .get_mut("generationConfig")
@@ -765,16 +893,18 @@ impl ResolvedProvider {
             // 保留预算模式并切回动态思考预算（-1），避免删除后回退发送互斥的 thinkingLevel 导致 Gemini 2.5 报 400。
             thinking.insert("thinkingBudget".into(), serde_json::json!(-1));
         }
-        // HTTP 请求头不区分大小写；先供应商后模型，避免大小写变体打乱覆盖顺序。
-        let headers = self
-            .headers
-            .iter()
-            .chain(&model.compat.headers)
-            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
-            .collect();
+        let headers = self.model_headers(model);
         let llm = LlmConfig {
             provider_id: provider_id.to_owned(),
-            protocol: self.api.protocol(),
+            protocol,
+            websocket: model.websocket && !model.image_gen && protocol == Protocol::OpenAiResponses,
+            stream_max_retries: model
+                .retry
+                .max_attempts
+                .map(|n| n - 1)
+                .or(self.stream_max_retries),
+            websocket_connect_timeout_ms: self.websocket_connect_timeout_ms,
+            stream_idle_timeout_ms: self.stream_idle_timeout_ms,
             base_url: self.base_url.clone(),
             model: model_id.to_owned(),
             auth: self.auth.clone(),
@@ -794,18 +924,12 @@ impl ResolvedProvider {
             },
             headers,
             extra_body,
-            timeout_secs: match model.timeout_secs {
-                Some(0.0) => None,
-                value => value.or(self.timeout_secs),
-            },
+            timeout_secs: self.model_timeout(model),
             connect_timeout_secs: self.connect_timeout_secs,
             retry: model.retry.resolve(&self.retry),
         };
         let id = format!("{provider_id}/{model_id}");
-        let rate_scope = match self.rate_limit_scope {
-            RateLimitScope::Provider => crate::concurrency::RateScope::Provider,
-            RateLimitScope::Model => crate::concurrency::RateScope::Model(Arc::from(model_id)),
-        };
+        let rate_scope = self.model_rate_scope(model_id);
         ResolvedModel {
             selector: format!("{id}:{}", level.as_str()),
             display_name: format!("{id} @{}", level.as_str()),
@@ -831,6 +955,7 @@ impl ResolvedProvider {
             thinking_levels,
             pricing: model.pricing,
             fast_mode: model.fast_mode,
+            detect_degradation: model.detect_degradation,
             image_gen: model.image_gen,
             llm,
             max_concurrency: self.max_concurrency,
@@ -852,24 +977,16 @@ impl ResolvedProvider {
         }
     }
 }
-fn default_thinking_levels() -> Vec<ThinkingLevel> {
-    vec![
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-        ThinkingLevel::Xhigh,
-        ThinkingLevel::Max,
-    ]
-}
 
-fn effective_thinking_levels(model: &ModelDocument) -> Vec<ThinkingLevel> {
-    if !model.reasoning {
-        return Vec::new();
+fn effective_thinking_levels(model: &ModelDocument) -> &[ThinkingLevel] {
+    if !model.reasoning || model.image_gen {
+        // 非推理模型的规范选择串以 :off 结尾，请求不注入思考参数。
+        return &[ThinkingLevel::Off];
     }
     model
         .thinking_levels
-        .clone()
-        .unwrap_or_else(default_thinking_levels)
+        .as_deref()
+        .unwrap_or(ThinkingLevel::DEFAULTS)
 }
 
 #[derive(Debug, Clone)]
@@ -904,13 +1021,14 @@ impl<'a> ModelSelector<'a> {
 
 pub(super) fn resolve_catalog(
     providers: &BTreeMap<String, ProviderDocument>,
+    route: &moc_network::Route,
 ) -> Result<BTreeMap<String, ResolvedProvider>, CoreError> {
     providers
         .iter()
         .map(|(id, document)| {
             Ok((
                 id.clone(),
-                ResolvedProvider::from_document(id, document.clone())?,
+                ResolvedProvider::from_document(id, document.clone(), route)?,
             ))
         })
         .collect()
@@ -975,19 +1093,21 @@ pub(super) fn resolve_one(
             .into_owned(),
         ));
     }
+    if provider.is_decision(model) {
+        return Err(CoreError::Config(
+            t!("core.decision.not_chat", id = selector).into_owned(),
+        ));
+    }
     if model.image_gen {
         return Err(CoreError::Config(
             t!("core.err.model_is_image_gen", selector = selector).into_owned(),
         ));
     }
-    let resolved = provider.resolve_model(
-        provider_id,
-        model_id,
-        model,
-        explicit_level.or(fallback_level),
-    );
+    let level = explicit_level.or_else(|| {
+        fallback_level.filter(|level| effective_thinking_levels(model).contains(level))
+    });
+    let resolved = provider.resolve_model(provider_id, model_id, model, level);
     if (model.reasoning || resolved.thinking_level == ThinkingLevel::Persistent)
-        && resolved.thinking_level != ThinkingLevel::Off
         && !resolved.thinking_levels.contains(&resolved.thinking_level)
     {
         return Err(CoreError::Config(
@@ -1053,6 +1173,11 @@ pub(super) fn resolve_image_one(
                 model = model_id
             )
             .into_owned(),
+        ));
+    }
+    if provider.is_decision(model) {
+        return Err(CoreError::Config(
+            t!("core.decision.not_chat", id = selector).into_owned(),
         ));
     }
     if !model.image_gen {
@@ -1123,7 +1248,7 @@ pub(super) fn all_models(providers: &BTreeMap<String, ResolvedProvider>) -> Vec<
             continue;
         }
         for (model_id, model) in &provider.models {
-            if model.enabled && !model.image_gen {
+            if model.enabled && !model.image_gen && !provider.is_decision(model) {
                 result.push(provider.resolve_model(provider_id, model_id, model, None));
             }
         }
@@ -1148,10 +1273,12 @@ pub(super) fn all_image_models(
     result
 }
 
-fn shell_command(command: &str) -> Result<Command, CoreError> {
+fn shell_command(command: &str, route: &moc_network::Route) -> Result<Command, CoreError> {
     let shell = crate::shell::detect()
         .ok_or_else(|| CoreError::Config(t!("core.err.no_shell_keys").into_owned()))?;
     let mut process = Command::new(&shell.program);
+    moc_shared::environment::configure(&mut process);
+    route.apply(&mut process);
     crate::shell::apply_arguments(&mut process, shell, command);
     Ok(process)
 }
@@ -1159,16 +1286,30 @@ fn shell_command(command: &str) -> Result<Command, CoreError> {
 /// 解析密钥描述：空 → None；`env:NAME` → 环境变量；`!command` → 命令输出；否则字面量。
 ///
 /// `label` 用于错误信息（如 `providers.p.api_key`），从不携带密钥值。
-pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, CoreError> {
+fn resolve_secret(
+    label: &str,
+    spec: &str,
+    route: &moc_network::Route,
+) -> Result<Option<String>, CoreError> {
     if spec.is_empty() {
         return Ok(None);
     }
+    // 后台候选只装载配置结构，登记完成后按启动端重新解析凭据。
+    if (spec.starts_with("env:") || spec.starts_with('!'))
+        && moc_shared::environment::current().is_some_and(|env| env.id == 0)
+    {
+        return Ok(None);
+    }
     let value = if let Some(name) = spec.strip_prefix("env:") {
-        std::env::var(name).map_err(|_| {
-            CoreError::Config(t!("core.err.env_missing", label = label, name = name).into_owned())
-        })?
+        moc_shared::environment::var_os(name)
+            .and_then(|s| s.into_string().ok())
+            .ok_or_else(|| {
+                CoreError::Config(
+                    t!("core.err.env_missing", label = label, name = name).into_owned(),
+                )
+            })?
     } else if let Some(command) = spec.strip_prefix('!') {
-        let output = shell_command(command)?.output().map_err(|error| {
+        let output = shell_command(command, route)?.output().map_err(|error| {
             CoreError::Config(t!("core.err.cmd_start", label = label, error = error).into_owned())
         })?;
         if !output.status.success() {
@@ -1191,10 +1332,6 @@ pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, 
         ));
     }
     Ok(Some(value))
-}
-
-fn resolve_api_key(provider: &str, spec: &str) -> Result<Option<String>, CoreError> {
-    resolve_secret(&format!("providers.{provider}.api_key"), spec)
 }
 
 pub(super) fn validate_models(
@@ -1246,18 +1383,37 @@ pub(super) fn validate_models(
             )
         })?;
     }
+    if catalog.roles.approval != ROLE_NONE {
+        resolve_one(providers, &catalog.roles.approval, None).map_err(|error| {
+            CoreError::Config(format!("models.roles.approval: {}", error.detail()))
+        })?;
+    }
+    for (role, selector) in [
+        ("plan_reviewer", &catalog.roles.plan_reviewer),
+        ("boost_worker", &catalog.roles.boost_worker),
+        ("boost_improver", &catalog.roles.boost_improver),
+    ] {
+        if selector != ROLE_INHERIT {
+            resolve_one(providers, selector, None).map_err(|error| {
+                CoreError::Config(format!("models.roles.{role}: {}", error.detail()))
+            })?;
+        }
+    }
     if catalog.roles.image_gen != ROLE_NONE {
         resolve_image_one(providers, &catalog.roles.image_gen).map_err(|error| {
             CoreError::Config(
-                t!("core.err.image_gen_model_unparsable", detail = error.detail()).into_owned(),
+                t!(
+                    "core.err.image_gen_model_unparsable",
+                    detail = error.detail()
+                )
+                .into_owned(),
             )
         })?;
     }
     Ok(())
 }
 
-/// 解析会话标题生成模型：`local` 返回 `None`；`inherit` 继承主会话模型（Fusion 取 lead）
-/// 并强制关闭思考；显式模型未带 `:level` 时同样关闭思考，显式带 `:level` 时尊重该等级。
+/// 标题继承主模型（Fusion 取 Lead）。未指定等级时优先选 off，不支持时使用模型默认等级。
 pub(super) fn resolve_title_model(
     providers: &BTreeMap<String, ResolvedProvider>,
     fusion: &FusionDefaults,
@@ -1267,12 +1423,13 @@ pub(super) fn resolve_title_model(
     if role == ROLE_LOCAL {
         return Ok(None);
     }
-    if role == ROLE_INHERIT {
-        let base = resolve_selector(providers, fusion, session_selector)?;
-        return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
-    }
-    if is_fusion_selector(role) {
-        let base = resolve_selector(providers, fusion, role)?;
+    if role == ROLE_INHERIT || is_fusion_selector(role) {
+        let selector = if role == ROLE_INHERIT {
+            session_selector
+        } else {
+            role
+        };
+        let base = resolve_selector(providers, fusion, selector)?;
         return resolve_one(providers, &base.id, Some(ThinkingLevel::Off)).map(Some);
     }
     resolve_one(providers, role, Some(ThinkingLevel::Off)).map(Some)
@@ -1348,7 +1505,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let catalog = resolve_catalog(&providers).unwrap();
+        let catalog = resolve_catalog(&providers, &Default::default()).unwrap();
         let plain = resolve_one(&catalog, "r/alias", None).unwrap();
         assert_eq!(plain.thinking_level, ThinkingLevel::Low);
         assert_eq!(
@@ -1383,7 +1540,7 @@ mod tests {
             .get_mut("m")
             .unwrap()
             .thinking_levels = Some(vec![ThinkingLevel::Persistent]);
-        assert!(resolve_catalog(&providers).is_err());
+        assert!(resolve_catalog(&providers, &Default::default()).is_err());
     }
 
     #[test]
@@ -1415,7 +1572,7 @@ mod tests {
         };
         let mut map = BTreeMap::new();
         map.insert("p".to_owned(), provider);
-        let catalog = resolve_catalog(&map).expect("解析目录");
+        let catalog = resolve_catalog(&map, &Default::default()).expect("解析目录");
 
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         let image_ids: Vec<_> = all_image_models(&catalog)
@@ -1462,7 +1619,8 @@ mod tests {
         map.insert("active".to_owned(), active_provider);
         map.insert("paused".to_owned(), disabled_provider);
 
-        let catalog = resolve_catalog(&map).expect("停用的供应商不应因缺失环境变量而阻止加载");
+        let catalog = resolve_catalog(&map, &Default::default())
+            .expect("停用的供应商不应因缺失环境变量而阻止加载");
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         assert_eq!(agent_ids, vec!["active/enabled-m"]);
         assert!(resolve_one(&catalog, "active/enabled-m", None).is_ok());

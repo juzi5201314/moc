@@ -490,6 +490,25 @@ describe("entriesToBlocks", () => {
     expect(user.kind === "user" && user.text).toBe("你好");
   });
 
+  it("已加载的历史图片和新消息使用同一套会话编号", () => {
+    const view = createView(INFO);
+    view.userImageCount = 2;
+    const image = (n: number) => [
+      { Text: `<moc-attachment kind="image" ref="#${n}">\n…\n</moc-attachment>` },
+      { Image: { source: { Url: `image-${n}` } } },
+    ];
+    const entry: TranscriptEntry = {
+      id: "more",
+      at_ms: 3,
+      message: { role: "User", content: [{ Text: "比较 #1 和 #4" }, ...image(3), ...image(4)] },
+    };
+    appendLocalUser(view, "比较 #1 和 #4", [{ Url: "image-3" }, { Url: "image-4" }]);
+    applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([{ kind: "user", entryId: "more", imageNumbers: [3, 4] }]);
+    expect(view.userImageCount).toBe(4);
+    expect(view.userImages?.[3].source).toEqual({ Url: "image-3" });
+    expect(entriesToBlocks([entry], [])).toMatchObject([{ imageNumbers: [3, 4] }]);
+  });
   it("批准计划的内部消息不生成用户气泡或轮次，手动发送同文仍可见", () => {
     const view = createView(INFO);
     const entries: TranscriptEntry[] = [
@@ -515,6 +534,26 @@ describe("entriesToBlocks", () => {
     expect(view.blocks).toMatchObject([{ kind: "user", entryId: "manual" }]);
     expect(entriesToBlocks(entries, [])).toMatchObject([{ kind: "user", entryId: "manual" }]);
     expect(entries.filter(startsHistoryTurn).map((entry) => entry.id)).toEqual(["manual"]);
+  });
+
+  it("新会话执行指令实时与回放都在工具之前显示一次", () => {
+    const view = createView(INFO);
+    const text = "Read the approved plan at local://plan_7.md in full, then implement it.";
+    const entry: TranscriptEntry = {
+      id: "start",
+      at_ms: 1,
+      plan_execution: true,
+      plan_execution_start: true,
+      message: { role: "User", content: [{ Text: text }] },
+    };
+    const expected = { kind: "user", entryId: entry.id, text, planExecution: true };
+    applyUpdate(view, { type: "user_message_committed", entry });
+    applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([expected]);
+    expect(startsHistoryTurn(entry)).toBe(true);
+    const restored = entriesToBlocks([entry, ...entries.slice(1, 3)], []);
+    expect(restored[0]).toMatchObject(expected);
+    expect(restored.map((block) => block.kind)).toEqual(["user", "reasoning", "text", "tool"]);
   });
 
   it("历史里的 exit_plan 结果复原计划卡，失败的提交不复原", () => {
@@ -549,6 +588,24 @@ describe("entriesToBlocks", () => {
 });
 
 describe("applyUpdate", () => {
+  it("静默重连撤销未提交的正文和思考，不显示重试状态或丢弃历史", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    const history = [...view.blocks];
+    for (const type of ["reasoning", "text"] as const) {
+      applyUpdate(view, {
+        type: "assistant_delta",
+        prompt_id: "p",
+        delta: { type, delta: "片段" },
+      });
+    }
+    expect(view.blocks.length).toBeGreaterThan(history.length);
+    applyUpdate(view, { type: "generation_discarded", prompt_id: "p" });
+    expect(view.blocks).toEqual(history);
+    expect(view.live?.retryWait).toBeUndefined();
+    expect(view.live?.generationBlockIds).toEqual([]);
+  });
   it("内部等待不建块；并行操作不会替主响应提交草稿，重试时保留真实操作", () => {
     const view = createView(INFO);
     const start = { type: "fusion_wait", prompt_id: "p", agent_id: "child" } as const;
@@ -1202,6 +1259,89 @@ describe("applyUpdate", () => {
     expect(view.blocks.some((block) => block.kind === "footer")).toBe(false);
   });
 
+  it("只重放混合批次的待执行项，保留同批结果、差异和已提交的子调用", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m1", at_ms: 0 });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    for (const [id, status, content] of [
+      ["done", "completed", "已写入"],
+      ["denied", "denied", "已拒绝"],
+      ["unknown", "cancelled", "E_OUTCOME_UNKNOWN"],
+      ["script", "cancelled", "等待恢复"],
+      ["script:0", "completed", "子调用结果"],
+    ] as const) {
+      applyUpdate(view, {
+        type: "tool_finished",
+        prompt_id: "p",
+        tool_call_id: id,
+        parent_tool_call_id: id === "script:0" ? "script" : undefined,
+        name: id === "script" ? "execute" : "write",
+        arguments: "{}",
+        status,
+        result: { tool_call_id: id, content, is_error: status !== "completed" },
+        diff: id === "done" ? DIFF : undefined,
+      });
+    }
+    applyUpdate(view, {
+      type: "prompt_finished",
+      prompt_id: "p",
+      message: { role: "Assistant", content: [] },
+      finish_reason: "Cancelled",
+      usage: { input_tokens: 0, output_tokens: 0 },
+    });
+    applyUpdate(view, { type: "prompt_rewound", replayed_tools: true });
+    applyUpdate(view, { type: "prompt_started", prompt_id: "r", model: "m1", at_ms: 1 });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "r",
+      tool_call_id: "script",
+      name: "execute",
+      arguments: "{}",
+    });
+    expect(view.blocks).toMatchObject([
+      { status: "completed", result: "已写入" },
+      { status: "denied", result: "已拒绝" },
+      { status: "cancelled", result: "E_OUTCOME_UNKNOWN" },
+      {
+        status: "running",
+        result: undefined,
+        isError: false,
+        children: [{ result: "子调用结果" }],
+      },
+    ]);
+    expect(view.diffs.map((diff) => diff.toolCallId)).toEqual(["done"]);
+
+    applyUpdate(view, { type: "generation_started", prompt_id: "r" });
+    applyUpdate(view, {
+      type: "tool_batch_started",
+      prompt_id: "r",
+      batch_id: "new",
+      calls: [{ tool_call_id: "unknown", name: "read" }],
+    });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "r",
+      tool_call_id: "unknown",
+      name: "read",
+      arguments: "{}",
+    });
+    expect(view.blocks[2]).toMatchObject({ status: "cancelled", result: "E_OUTCOME_UNKNOWN" });
+    expect(view.blocks[2]).not.toMatchObject({ batchId: "new" });
+    expect(view.blocks.at(-1)).toMatchObject({ name: "read", status: "running", batchId: "new" });
+
+    const attached = createView(INFO);
+    attached.blocks = view.blocks.slice(0, 3);
+    hydrateLiveOperation(attached, {
+      kind: "prompt",
+      operation_id: "op",
+      phase: "running",
+      started_at_ms: 2,
+      active_tools: [{ tool_call_id: "unknown", name: "read", arguments: "{}", status: "running" }],
+    });
+    expect(attached.blocks[2]).toMatchObject({ status: "cancelled", result: "E_OUTCOME_UNKNOWN" });
+    expect(attached.blocks.at(-1)).toMatchObject({ name: "read", status: "running" });
+  });
+
   it("只回退同一 prompt 的最后 generation", () => {
     const view = createView(INFO);
     const usage = {
@@ -1782,6 +1922,42 @@ describe("本地 Note", () => {
     open,
   });
 
+  it("最终正文只随 prompt_finished 到达时不能拼回便签上方的进度正文", () => {
+    const view = createView(INFO);
+    appendLocalUser(view, "检查", []);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "progress",
+      delta: { type: "text", delta: "先检查" },
+    });
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p",
+      block_id: "thinking",
+      delta: { type: "reasoning", delta: "核实" },
+    });
+    view.blocks.push(note("n", 1));
+    applyUpdate(view, {
+      type: "prompt_finished",
+      prompt_id: "p",
+      message: {
+        role: "Assistant",
+        content: [{ Text: "先检查" }, { Reasoning: { Text: { text: "核实" } } }, { Text: "完成" }],
+      },
+      finish_reason: "Stop",
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    expect(view.blocks.map((block) => (block.kind === "text" ? block.text : block.kind))).toEqual([
+      "user",
+      "先检查",
+      "reasoning",
+      "note",
+      "完成",
+      "footer",
+    ]);
+  });
   it("新用户消息收起此前未手动切换的 Note，快照重载按稳定身份放回原位且不依赖时钟", () => {
     const view = createView(INFO);
     view.blocks.push(note("n-kept", 1, true), note("n-old", 2));
@@ -2013,6 +2189,29 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
   });
 });
 
+it("手动压缩快照与开始事件共用占位，操作取消或重同步时不残留进行中提示", () => {
+  const view = createView(INFO);
+  hydrateLiveOperation(view, {
+    operation_id: "op",
+    kind: "compact",
+    phase: "compacting",
+    compacting: true,
+    started_at_ms: 1,
+  });
+  const id = view.compactingId;
+  applyUpdate(view, { type: "context_compaction_started" });
+  expect(view.blocks).toMatchObject([{ id, compaction: { phase: "running" } }]);
+  applyUpdate(view, {
+    type: "operation_finished",
+    outcome: { operation_id: "op", kind: "compact", phase: "cancelled", finished_at_ms: 2 },
+  });
+  expect(view.compactingId).toBeNull();
+  expect(view.blocks).toEqual([]);
+  applyUpdate(view, { type: "context_compaction_started" });
+  hydrateLiveOperation(view, null);
+  expect(view.blocks).toEqual([]);
+});
+
 it("会话私有工件改动不进入 view.diffs 与 historyDiffs，真实工作区改动照常统计", () => {
   const widgetDiff: ToolDiff = {
     files: [
@@ -2170,7 +2369,7 @@ it("终态错误详情经回放/快照/operation_finished 多路径恢复且不�
   hydrateLastOutcome(completedView, failedOutcome);
   expect(completedView.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
 
-  // 3. operation_finished 兜底：若中间路径未发 SessionUpdate::Error，结束时仍补错误块
+  // 3. operation_finished 补录：若中间路径未发 SessionUpdate::Error，结束时仍补错误块
   const live = createView(INFO);
   live.blocks = [{ kind: "user", id: "u3", text: "执行", images: [], atMs: 1 }];
   applyUpdate(live, { type: "prompt_started", prompt_id: "p3", model: "m1", at_ms: 2 });
@@ -2674,5 +2873,64 @@ describe("瞬态通知标记与活动工具路径索引", () => {
         .filter((b): b is Extract<Block, { kind: "status" }> => b.kind === "status")
         .map((b) => b.text),
     ).toEqual(["上下文压缩失败: timeout", "HTTP 502 Bad Gateway"]);
+  });
+
+  it("疑似降智提醒支持历史水合、同波原地升级与静音移除", () => {
+    const active = {
+      id: "d1",
+      at_ms: 10,
+      message: { role: "Custom" as const, content: [] },
+      degradation: {
+        wave_id: "wave_1",
+        model: "p/m",
+        signals: ["upstream_tokens"],
+        summary: "token 2.15×",
+        evidence: ["ev1"],
+        dismissed: false,
+      },
+    };
+    const dismissed = {
+      id: "d2",
+      at_ms: 20,
+      message: { role: "Custom" as const, content: [] },
+      degradation: {
+        wave_id: "wave_old",
+        model: "p/m",
+        signals: ["upstream_tokens"],
+        summary: "token 2.00×",
+        evidence: ["old"],
+        dismissed: true,
+      },
+    };
+    const view = createView(INFO);
+    view.blocks = entriesToBlocks([dismissed, active]);
+    const degBlocks = () =>
+      view.blocks.filter(
+        (b): b is Extract<Block, { kind: "status" }> =>
+          b.kind === "status" && Boolean(b.degradation),
+      );
+    expect(degBlocks()).toHaveLength(1);
+    expect(degBlocks()[0]?.degradation?.wave_id).toBe("wave_1");
+
+    // 同波升级原地替换，不堆叠第二条。
+    applyUpdate(view, {
+      type: "degradation_notice",
+      entry_id: "d3",
+      at_ms: 30,
+      notice: {
+        wave_id: "wave_1",
+        model: "p/m",
+        signals: ["upstream_tokens", "behavior_loop"],
+        summary: "token 2.15× · loop",
+        evidence: ["ev1", "ev2"],
+        dismissed: false,
+      },
+    });
+    expect(degBlocks()).toHaveLength(1);
+    expect(degBlocks()[0]?.degradation?.evidence).toEqual(["ev1", "ev2"]);
+
+    // 静音事件移除该波提醒。
+    applyUpdate(view, { type: "degradation_dismissed", wave_id: "wave_1" });
+    expect(degBlocks()).toHaveLength(0);
   });
 });

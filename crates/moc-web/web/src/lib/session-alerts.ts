@@ -1,6 +1,6 @@
 // 全局会话状态汇总 Hook、浏览器标签页标题前缀与动态 SVG Favicon 状态角标。
 
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useT } from "@/lib/i18n";
 import { useRoute } from "@/lib/route";
 import {
@@ -11,11 +11,10 @@ import {
 } from "@/lib/session-status";
 import type { SessionInfo } from "@/protocol/types";
 import { useBrowser } from "@/store/browser";
-import { useSessionMeta } from "@/store/session-meta";
+import { type DismissedSessionAlerts, useSessionMeta } from "@/store/session-meta";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
+import { useSessionCompacting, useTranscript } from "@/store/transcript";
 
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
 
@@ -30,28 +29,23 @@ function buildFaviconSvg(dotColor: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-const FAVICON_BY_LEAD: Record<"waiting" | "error" | "todo" | "unread", string> = {
+const FAVICON_BY_LEAD: Record<"waiting" | "error" | "warning" | "todo" | "unread", string> = {
   waiting: buildFaviconSvg("#d97706"),
   error: buildFaviconSvg("#dc2626"),
+  warning: buildFaviconSvg("#d97706"),
   todo: buildFaviconSvg("#3b6ff5"),
   unread: buildFaviconSvg("#3b6ff5"),
 };
 
-/** 汇总所有顶层会话的状态分布，供 AppRail 与浏览器标签页标题/Favicon 共用。 */
-export function useGlobalSessionSummary(): {
-  summary: StatusBucketSummary;
-  backgroundSummary: StatusBucketSummary;
-  activeSession: SessionInfo | undefined;
-  activeAbnormalOutcomeKey: string | undefined;
-} {
+/** 仅订阅状态摘要与活跃会话元数据（不订阅流式正文切片），供全局汇总与侧栏徽标复用。 */
+export function useSessionStatusResolver(
+  active: string | null,
+): (session: SessionInfo) => ResolvedSessionStatus {
   const translate = useT();
-  const list = useSessions((state) => state.list);
-  const extra = useSessions((state) => state.extra);
   const statuses = useSessions((state) => state.statuses);
-  const active = useTabs((state) => state.active);
   const unread = useSessionMeta((state) => state.unread);
   const todos = useSessionMeta((state) => state.todos);
-  const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
+  const dismissedAlerts = useSessionMeta((state) => state.dismissedAlerts);
 
   const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
   const activeMeta = useTranscript((state) => (active ? state.metaBySession[active] : undefined));
@@ -59,9 +53,7 @@ export function useGlobalSessionSummary(): {
     active ? (state.permissions[active]?.length ?? 0) : 0,
   );
   const activeAsks = useTranscript((state) => (active ? (state.asks[active]?.length ?? 0) : 0));
-  const activeCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[active]) : false,
-  );
+  const activeCompacting = useSessionCompacting(active);
   const activeBrowserWaiting = useBrowser((state) =>
     active
       ? Boolean(
@@ -71,22 +63,15 @@ export function useGlobalSessionSummary(): {
       : false,
   );
   const activeSwarm = activeMeta?.swarm;
-
   const activePendingPlans = useMemo(
     () => activeMeta?.plans.filter((plan) => plan.status === "submitted").length,
     [activeMeta?.plans],
   );
 
-  return useMemo(() => {
-    const sessions = allSessions({ list, extra });
-    const allResolved: ResolvedSessionStatus[] = [];
-    const bgResolved: ResolvedSessionStatus[] = [];
-    let activeSession: SessionInfo | undefined;
-    let activeAbnormalOutcomeKey: string | undefined;
-
-    for (const session of sessions) {
+  return useCallback(
+    (session: SessionInfo) => {
       const isActive = session.id === active;
-      const resolved = resolveSessionStatus({
+      return resolveSessionStatus({
         session,
         summary: statuses[session.id],
         active: isActive,
@@ -103,13 +88,56 @@ export function useGlobalSessionSummary(): {
           : undefined,
         unread: Boolean(unread[session.id]),
         todo: Boolean(todos[session.id]),
-        dismissedOutcome: dismissedOutcomes[session.id],
+        dismissedAlerts: dismissedAlerts[session.id],
         translate,
       });
+    },
+    [
+      active,
+      statuses,
+      unread,
+      todos,
+      dismissedAlerts,
+      activeActivity?.running,
+      activeCompacting,
+      activePerms,
+      activeAsks,
+      activePendingPlans,
+      activeBrowserWaiting,
+      activeSwarm,
+      translate,
+    ],
+  );
+}
+
+/** 汇总所有顶层会话的状态分布，供 AppRail 与浏览器标签页标题/Favicon 共用。 */
+export function useGlobalSessionSummary(): {
+  summary: StatusBucketSummary;
+  backgroundSummary: StatusBucketSummary;
+  activeSession: SessionInfo | undefined;
+  activeDismissibleAlerts: DismissedSessionAlerts | undefined;
+} {
+  const translate = useT();
+  const list = useSessions((state) => state.list);
+  const extra = useSessions((state) => state.extra);
+  const active = useTabs((state) => state.active);
+  const resolve = useSessionStatusResolver(active);
+
+  return useMemo(() => {
+    const sessions = allSessions({ list, extra });
+    const allResolved: ResolvedSessionStatus[] = [];
+    const bgResolved: ResolvedSessionStatus[] = [];
+    let activeSession: SessionInfo | undefined;
+    let activeDismissibleAlerts: DismissedSessionAlerts | undefined;
+
+    for (const session of sessions) {
+      const resolved = resolve(session);
       allResolved.push(resolved);
-      if (isActive) {
+      if (session.id === active) {
         activeSession = session;
-        if (resolved.isAbnormal) activeAbnormalOutcomeKey = resolved.outcomeKey;
+        if (resolved.hasUndismissedAlert && resolved.dismissible) {
+          activeDismissibleAlerts = resolved.dismissible;
+        }
       } else {
         bgResolved.push(resolved);
       }
@@ -119,45 +147,29 @@ export function useGlobalSessionSummary(): {
       summary: summarizeStatuses(allResolved, translate),
       backgroundSummary: summarizeStatuses(bgResolved, translate),
       activeSession,
-      activeAbnormalOutcomeKey,
+      activeDismissibleAlerts,
     };
-  }, [
-    list,
-    extra,
-    statuses,
-    active,
-    unread,
-    todos,
-    dismissedOutcomes,
-    activeActivity?.running,
-    activeCompacting,
-    activePerms,
-    activeAsks,
-    activePendingPlans,
-    activeBrowserWaiting,
-    activeSwarm,
-    translate,
-  ]);
+  }, [list, extra, active, resolve, translate]);
 }
 
 /** 在根 App 同步前台会话已读状态，以及浏览器标题与 Favicon 提醒。 */
 export function useSessionAlertSync(): void {
   const translate = useT();
   const route = useRoute();
-  const { summary, activeSession, activeAbnormalOutcomeKey } = useGlobalSessionSummary();
+  const { summary, activeSession, activeDismissibleAlerts } = useGlobalSessionSummary();
   const viewedSessionId = route === "agent" ? activeSession?.id : undefined;
 
   useEffect(() => {
     if (!viewedSessionId) return;
     const markViewed = () => {
       if (!document.hidden) {
-        useSessionMeta.getState().markRead(viewedSessionId, activeAbnormalOutcomeKey);
+        useSessionMeta.getState().markRead(viewedSessionId, activeDismissibleAlerts);
       }
     };
     markViewed();
     document.addEventListener("visibilitychange", markViewed);
     return () => document.removeEventListener("visibilitychange", markViewed);
-  }, [viewedSessionId, activeAbnormalOutcomeKey]);
+  }, [viewedSessionId, activeDismissibleAlerts]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

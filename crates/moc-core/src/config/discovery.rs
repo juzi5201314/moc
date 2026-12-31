@@ -6,28 +6,90 @@ use super::model::{ProviderDocument, ResolvedProvider};
 use super::presets;
 use crate::CoreError;
 use moc_i18n::t;
-use moc_llm::{Auth, EndpointStyle, LlmConfig, Protocol, error::RequestStage};
+use moc_llm::{
+    Auth, DecisionConfig, DecisionDialect, EndpointStyle, LlmConfig, Protocol, error::RequestStage,
+};
 use moc_protocol::{CatalogModel, ModelPricing, ProviderTestResult};
 use serde_json::Value;
 
-fn resolve_for_probe(id: &str, value: Value) -> Result<LlmConfig, CoreError> {
+pub(super) enum ProbeConfig {
+    Chat(LlmConfig),
+    Decision(DecisionConfig),
+}
+
+impl ProbeConfig {
+    fn models_endpoint_url(&self) -> String {
+        match self {
+            Self::Chat(chat) => chat.models_endpoint_url(),
+            Self::Decision(cfg) => {
+                let filter = if cfg.dialect == DecisionDialect::Openrouter {
+                    "?output_modalities=decisions"
+                } else {
+                    ""
+                };
+                format!(
+                    "{}/models{filter}",
+                    DecisionConfig::root_url(cfg.dialect, &cfg.base_url)
+                )
+            }
+        }
+    }
+
+    fn dialect(&self) -> Option<DecisionDialect> {
+        match self {
+            Self::Chat(_) => None,
+            Self::Decision(cfg) => Some(cfg.dialect),
+        }
+    }
+
+    fn transport(&self, stage: RequestStage, error: reqwest::Error) -> moc_llm::TransportError {
+        match self {
+            Self::Chat(cfg) => stage.transport(cfg, error),
+            Self::Decision(_) => error.without_url().into(),
+        }
+    }
+
+    async fn http_error(&self, stage: RequestStage, response: reqwest::Response) -> String {
+        match self {
+            Self::Chat(cfg) => stage.http_error(cfg, response).await.to_string(),
+            Self::Decision(_) => format!(
+                "HTTP {} · {}",
+                response.status(),
+                stage.endpoint(response.url())
+            ),
+        }
+    }
+}
+
+fn resolve_for_probe(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<ProbeConfig, CoreError> {
     let mut document: ProviderDocument =
         serde_json::from_value(value).map_err(|error| CoreError::Config(error.to_string()))?;
     document.models.clear();
     // 即使供应商处于停用状态，仍允许先测试连接或拉取模型再启用。
     document.enabled = true;
-    let resolved = ResolvedProvider::from_document(id, document)?;
+    let resolved = ResolvedProvider::from_document(id, document, route)?;
     Ok(resolved.catalog_config(id))
 }
 
 fn build_client(
-    config: &LlmConfig,
+    config: &ProbeConfig,
     timeout: Option<Duration>,
+    route: &moc_network::Route,
 ) -> Result<reqwest::Client, CoreError> {
     moc_llm::ensure_tls_provider();
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if let Some(seconds) = config.connect_timeout_secs {
-        builder = builder.connect_timeout(Duration::from_secs_f64(seconds));
+    let mut builder = route
+        .client_builder()
+        .redirect(reqwest::redirect::Policy::none());
+    let timeout_secs = match config {
+        ProbeConfig::Chat(cfg) => cfg.connect_timeout_secs,
+        ProbeConfig::Decision(cfg) => cfg.connect_timeout_secs,
+    };
+    if let Some(seconds) = timeout_secs {
+        builder = builder.connect_timeout(Duration::try_from_secs_f64(seconds).map_err(failure)?);
     }
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
@@ -37,19 +99,32 @@ fn build_client(
 
 fn build_request(
     client: &reqwest::Client,
-    config: &LlmConfig,
+    config: &ProbeConfig,
     url: reqwest::Url,
 ) -> reqwest::RequestBuilder {
     let mut request = client.get(url);
-    for (key, value) in &config.headers {
+    let (headers, auth, endpoint) = match config {
+        ProbeConfig::Chat(cfg) => (&cfg.headers, &cfg.auth, &cfg.endpoint),
+        ProbeConfig::Decision(cfg) => (&cfg.headers, &cfg.auth, &EndpointStyle::Default),
+    };
+    for (key, value) in headers {
+        if config.dialect().is_some()
+            && auth != &Auth::None
+            && matches!(
+                key.to_ascii_lowercase().as_str(),
+                "x-goog-api-key" | "x-api-key" | "authorization" | "api-key"
+            )
+        {
+            continue;
+        }
         request = request.header(key, value);
     }
-    if config.protocol == Protocol::AnthropicMessages {
+    if matches!(config, ProbeConfig::Chat(cfg) if cfg.protocol == Protocol::AnthropicMessages) {
         request = request.header("anthropic-version", "2023-06-01");
     }
-    match &config.auth {
+    match auth {
         Auth::None => request,
-        Auth::Bearer(key) if matches!(config.endpoint, EndpointStyle::Azure { .. }) => {
+        Auth::Bearer(key) if matches!(endpoint, EndpointStyle::Azure { .. }) => {
             request.header("api-key", key)
         }
         Auth::Bearer(key) => request.bearer_auth(key),
@@ -106,7 +181,17 @@ fn parse_pricing(row: &Value) -> Option<ModelPricing> {
     })
 }
 
-fn parse_catalog_row(row: &Value) -> Result<CatalogModel, CoreError> {
+fn parse_catalog_row(
+    row: &Value,
+    dialect: Option<DecisionDialect>,
+) -> Result<Option<CatalogModel>, CoreError> {
+    let output = row
+        .pointer("/architecture/output_modalities")
+        .and_then(Value::as_array);
+    let decision = output.is_some_and(|items| items.iter().any(|v| v == "decisions"));
+    if dialect.is_some() && output.is_some() && !decision {
+        return Ok(None);
+    }
     let id = row
         .get("id")
         .and_then(Value::as_str)
@@ -152,7 +237,7 @@ fn parse_catalog_row(row: &Value) -> Result<CatalogModel, CoreError> {
                 })
         });
     let pricing = parse_pricing(row);
-    Ok(presets::enrich_catalog_model(CatalogModel {
+    Ok(Some(presets::enrich_catalog_model(CatalogModel {
         id: id.into(),
         name: name.into(),
         context_window,
@@ -162,17 +247,28 @@ fn parse_catalog_row(row: &Value) -> Result<CatalogModel, CoreError> {
         pricing,
         fast_mode: None,
         image_gen: None,
-    }))
+        decision_dialect: dialect.or(decision.then_some(DecisionDialect::Openrouter)),
+    })))
 }
 
-fn parse_gemini_catalog_row(row: &Value) -> Result<Option<CatalogModel>, CoreError> {
-    // 跳过仅支持 embedding / aqa 等非 generateContent 的模型，避免污染模型目录。
-    if let Some(methods) = row
+fn parse_gemini_catalog_row(
+    row: &Value,
+    dedicated: bool,
+) -> Result<Option<CatalogModel>, CoreError> {
+    let methods = row
         .get("supportedGenerationMethods")
-        .and_then(Value::as_array)
-        && !methods
-            .iter()
-            .any(|method| method.as_str() == Some("generateContent"))
+        .and_then(Value::as_array);
+    let decision = methods.map_or(dedicated, |methods| {
+        methods.iter().any(|m| {
+            matches!(
+                m.as_str(),
+                Some("decide" | "decisions" | "createDecision" | "createDecisions")
+            )
+        })
+    });
+    if !decision
+        && (dedicated
+            || methods.is_some_and(|methods| !methods.iter().any(|m| m == "generateContent")))
     {
         return Ok(None);
     }
@@ -203,24 +299,45 @@ fn parse_gemini_catalog_row(row: &Value) -> Result<Option<CatalogModel>, CoreErr
         context_window,
         max_output_tokens,
         reasoning,
-        input: None,
+        input: decision.then(|| {
+            let image = row.get("inputModalities").and_then(Value::as_array).map_or(
+                matches!(id, "gemini-decision-2" | "gemini-decision-1"),
+                |items| {
+                    items
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|m| m.eq_ignore_ascii_case("image")))
+                },
+            );
+            if image {
+                vec!["text".into(), "image".into()]
+            } else {
+                vec!["text".into()]
+            }
+        }),
         pricing: None,
         fast_mode: None,
         image_gen: None,
+        decision_dialect: decision.then_some(DecisionDialect::Google),
     })))
 }
 
-pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreError> {
-    let config = resolve_for_probe(id, value)?;
-    let client = build_client(&config, None)?;
-    if matches!(config.endpoint, EndpointStyle::VertexAi { .. }) {
+pub async fn models(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<Vec<CatalogModel>, CoreError> {
+    let config = resolve_for_probe(id, value, route)?;
+    let client = build_client(&config, None, route)?;
+    if matches!(&config, ProbeConfig::Chat(cfg) if matches!(cfg.endpoint, EndpointStyle::VertexAi { .. }))
+    {
         return Err(CoreError::Config(
             t!("core.err.vertex_no_public_models").into_owned(),
         ));
     }
     let url = reqwest::Url::parse(&config.models_endpoint_url())
         .map_err(|error| CoreError::Config(error.to_string()))?;
-    let is_gemini = config.protocol == Protocol::GeminiGenerateContent;
+    let is_gemini = matches!(&config, ProbeConfig::Chat(cfg) if cfg.protocol == Protocol::GeminiGenerateContent)
+        || config.dialect() == Some(DecisionDialect::Google);
     let mut result = Vec::new();
     let mut cursor = None::<String>;
     loop {
@@ -236,27 +353,28 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
         let response = build_request(&client, &config, page)
             .send()
             .await
-            .map_err(|error| failure(RequestStage::Models.transport(&config, error)))?;
+            .map_err(|error| failure(config.transport(RequestStage::Models, error)))?;
         if !response.status().is_success() {
             return Err(failure(
-                RequestStage::Models.http_error(&config, response).await,
+                config.http_error(RequestStage::Models, response).await,
             ));
         }
         let body: Value = response
             .json()
             .await
-            .map_err(|e| failure(RequestStage::Models.transport(&config, e)))?;
+            .map_err(|e| failure(config.transport(RequestStage::Models, e)))?;
         if is_gemini {
             if let Some(rows) = body.get("models").and_then(Value::as_array) {
                 for row in rows {
-                    if let Some(model) = parse_gemini_catalog_row(row)? {
+                    if let Some(model) = parse_gemini_catalog_row(row, config.dialect().is_some())?
+                    {
                         result.push(model);
                     }
                 }
             } else if let Some(rows) = body.get("data").and_then(Value::as_array) {
                 // 兼容部分第三方 Gemini 网关以 OpenAI `data` 数组返回模型目录。
                 for row in rows {
-                    result.push(parse_catalog_row(row)?);
+                    result.extend(parse_catalog_row(row, config.dialect())?);
                 }
             } else {
                 return Err(CoreError::Config(t!("core.err.no_model_list").into_owned()));
@@ -278,7 +396,7 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
                 .and_then(Value::as_array)
                 .ok_or_else(|| CoreError::Config(t!("core.err.no_model_list").into_owned()))?;
             for row in rows {
-                result.push(parse_catalog_row(row)?);
+                result.extend(parse_catalog_row(row, config.dialect())?);
             }
             if body.get("has_more").and_then(Value::as_bool) != Some(true) {
                 break;
@@ -302,8 +420,12 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
 }
 
 /// 探测供应商配置的有效性、鉴权与网络连通性；不修改配置文件。
-pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult, CoreError> {
-    let config = match resolve_for_probe(id, value) {
+pub async fn test_provider(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<ProviderTestResult, CoreError> {
+    let config = match resolve_for_probe(id, value, route) {
         Ok(config) => config,
         Err(error) => {
             return Ok(ProviderTestResult {
@@ -331,7 +453,7 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
         }
     };
     let endpoint = RequestStage::Probe.endpoint(&url);
-    let client = build_client(&config, Some(Duration::from_secs(15)))?;
+    let client = build_client(&config, Some(Duration::from_secs(15)), route)?;
     let started = Instant::now();
     let response = match build_request(&client, &config, url).send().await {
         Ok(response) => response,
@@ -345,7 +467,7 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
                 models_count: None,
                 message: t!(
                     "core.provider_test.network_error",
-                    error = RequestStage::Probe.transport(&config, error)
+                    error = config.transport(RequestStage::Probe, error)
                 )
                 .into_owned(),
             });
@@ -386,7 +508,7 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
     }
     // 未开放目录并不代表推理不可用，保留已有探测语义及耗时。
     let reachable = matches!(code, 404 | 405 | 501);
-    let detail = RequestStage::Probe.http_error(&config, response).await;
+    let detail = config.http_error(RequestStage::Probe, response).await;
     let message = if reachable {
         format!(
             "{}\n{detail}",
@@ -419,6 +541,57 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
     #[tokio::test]
+    async fn decision_catalog_respects_modalities_and_google_methods() {
+        use serde_json::json;
+        let server = MockServer::start().await;
+        let chat = json!({"id":"chat","architecture":{"output_modalities":["text"]}});
+        let decision = json!({"id":"vendor/id.1:free","architecture":{"output_modalities":["decisions"], "input_modalities":["text","image"]}});
+        assert!(
+            parse_catalog_row(&chat, None)
+                .unwrap()
+                .unwrap()
+                .decision_dialect
+                .is_none()
+        );
+        assert_eq!(
+            parse_catalog_row(&decision, None)
+                .unwrap()
+                .unwrap()
+                .decision_dialect,
+            Some(DecisionDialect::Openrouter)
+        );
+        Mock::given(path("/api/v1/models"))
+            .and(wiremock::matchers::query_param(
+                "output_modalities",
+                "decisions",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[chat,decision]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = json!({"api":"decisions", "decision_dialect":"openrouter", "base_url":format!("{}/api/v1", server.uri())});
+        let rows = models("gateway", config, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "vendor/id.1:free");
+        assert_eq!(rows[0].input.as_ref().unwrap(), &["text", "image"]);
+        let row = json!({"name":"models/custom", "supportedGenerationMethods":["decide"], "inputModalities":["TEXT"]});
+        let google = parse_gemini_catalog_row(&row, true).unwrap().unwrap();
+        assert_eq!(google.decision_dialect, Some(DecisionDialect::Google));
+        assert_eq!(google.input.unwrap(), ["text"]);
+        let row = json!({"name":"models/gemini-decision-custom", "supportedGenerationMethods":["generateContent"]});
+        assert!(parse_gemini_catalog_row(&row, true).unwrap().is_none());
+        assert!(
+            parse_gemini_catalog_row(&row, false)
+                .unwrap()
+                .unwrap()
+                .decision_dialect
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn unavailable_catalog_is_reachable_but_reports_the_failed_request() {
         let server = MockServer::start().await;
         Mock::given(path("/v1/models"))
@@ -427,10 +600,15 @@ mod tests {
             .mount(&server)
             .await;
         let config = serde_json::json!({"api":"openai_responses", "base_url":server.uri()});
-        let probe = test_provider("relay", config.clone()).await.unwrap();
+        let probe = test_provider("relay", config.clone(), &Default::default())
+            .await
+            .unwrap();
         assert!(probe.ok);
         assert_eq!(probe.status, Some(404));
-        let failure = models("relay", config).await.unwrap_err().detail();
+        let failure = models("relay", config, &Default::default())
+            .await
+            .unwrap_err()
+            .detail();
         for message in [&probe.message, &failure] {
             assert!(
                 message.contains(&format!("GET {}/v1/models", server.uri())),

@@ -1,6 +1,5 @@
 use crate::{
     compact,
-    compact::replay::model_messages,
     service::{
         CoreInner,
         operation::{OperationContext, OperationGuard},
@@ -12,25 +11,32 @@ use moc_llm::Message;
 use moc_protocol::{RpcError, methods::PromptResult};
 use std::sync::Arc;
 
+mod attempt;
+pub(crate) mod boost;
+pub(crate) mod degradation;
 mod failure;
 pub(crate) mod guard;
 mod input;
-pub(super) mod persistent;
+pub(crate) mod persistent;
+pub(crate) mod prefix;
 mod preview;
 pub(crate) use preview::script_calls;
+pub(super) mod recovery;
 mod reminders;
 pub(crate) mod request;
 mod stream;
 pub(crate) mod title;
 pub(crate) mod tools;
+mod video;
 
 mod retry;
+pub(crate) mod review;
 pub(crate) use retry::finish_reask;
-pub(crate) use retry::turn_completed;
+pub(crate) use retry::{stored_turn_completed, turn_completed};
 mod lifecycle;
 pub(crate) use lifecycle::run_prompt_entry;
-pub(crate) use lifecycle::run_prompt_with_lock;
 pub(crate) use lifecycle::wake_for_jobs;
+pub(crate) use lifecycle::{LockedPrompt, run_child, run_prompt_with_lock};
 mod warnings;
 
 /// 提示运行类型，仅在 crate 内部区分输入处理语义。
@@ -38,6 +44,9 @@ mod warnings;
 pub(crate) enum PromptRun {
     /// 普通提示：解析并校验新输入，写入用户消息。
     Normal,
+    /// 仅显式的 boost/start 可创建根任务。
+    Boost,
+    Turbo,
     /// 前端显式 /swarm 任务；只有这个入口可以建立新群。
     Swarm,
     /// 群内唤醒投递，不允许被解析成用户斜杠命令；
@@ -85,11 +94,12 @@ pub(crate) fn is_suspended_reason(reason: Option<&moc_llm::FinishReason>) -> boo
 /// 也不落库新的用户消息，直接把当前 transcript 交给模型。
 pub(crate) async fn run_retry(
     inner: Arc<CoreInner>,
-    op_ctx: OperationContext,
+    mut op_ctx: OperationContext,
     guard: OperationGuard,
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
     let session_id = params.session_id;
+    op_ctx.recovery = super::operation::Recovery::manual();
     let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
     let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
     // 只读会话升级时先同步外部追加，随后直接检查内存中的日志尾部。
@@ -98,37 +108,64 @@ pub(crate) async fn run_retry(
         .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
         .await
         .map_err(to_rpc)?;
+    crate::agents::delivery::recover(&inner, &session_id)
+        .await
+        .map_err(to_rpc)?;
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
     let completed = {
         let state = record.state.lock().await;
-        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries)).then(|| {
+        if state.boost_ended {
+            return Err(super::invalid_params(
+                moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
+            ));
+        }
+        if let Some(cp) = state.review.as_deref()
+            && state.plans.last().is_some_and(|p| {
+                Some(&p.plan_id) == cp.summary.plan_id.as_ref()
+                    && p.status == moc_protocol::PlanStatus::Submitted
+            })
+        {
+            if cp.summary.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                return Err(super::invalid_params(
+                    moc_i18n::t!("core.err.review_risk").into_owned(),
+                ));
+            }
+            if cp.summary.phase == moc_protocol::PlanReviewPhase::Failed && !review::can_resume(cp)
+            {
+                return Err(super::invalid_params(cp.summary.detail.clone()));
+            }
+        }
+        (!state.session.is_subagent()
+            && state.boost.is_none()
+            && !state.turbo_active()
+            && !state
+                .review
+                .as_ref()
+                .is_some_and(|cp| cp.summary.phase.running() || review::can_resume(cp))
+            && retry::stored_turn_completed(&state.entries))
+        .then(|| {
             (
                 state.prompt_sequence,
-                state.model.clone(),
-                state.session.cwd.clone(),
                 (!state.plan_active)
                     .then(|| state.pending_sidekick.clone())
                     .flatten(),
             )
         })
     };
-    if let Some((prompt_seq, model_selector, cwd, pending_sidekick)) = completed {
-        if let Some(key) = inner.recovery_key(&cwd, &model_selector) {
-            inner
-                .provider_gate(&key.provider_id)
-                .clear_recovery_block(&key.scope);
-        }
+    if let Some((prompt_seq, pending_sidekick)) = completed {
         let sidekick_suspended = match pending_sidekick {
             Some(id) => crate::agents::sidekick::is_suspended(&inner, &id).await,
             None => false,
         };
-        let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
-            .await
-            .map_err(to_rpc)?;
+        let resumed_swarm =
+            crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities, &op_ctx.recovery)
+                .await
+                .map_err(to_rpc)?;
         let resumed_agents = crate::agents::resume_suspended_descendants(
             Arc::clone(&inner),
             op_ctx.capabilities.clone(),
             session_id.clone(),
+            &op_ctx.recovery,
         )
         .await
         .map_err(to_rpc)?;
@@ -210,11 +247,13 @@ pub(crate) async fn run_retry(
             ));
         }
     }
+    let mode = super::queue::retry(&inner, &record, &op_ctx).await?;
     let params = moc_protocol::methods::PromptParams {
         session_id,
         input: Vec::new(),
-        mode: None,
+        mode,
         enter_plan: false,
+        enter_goal: false,
         grill: None,
         agent_message: None,
         goal_round: None,
@@ -238,11 +277,24 @@ pub(crate) async fn run_retry(
 /// （长会话带 base64 图片时一次可达数十 MB）。
 struct TurnInputs {
     messages: Vec<Message>,
+    video_outputs: moc_llm::media::video::VideoOutputs,
     context_tokens: u64,
     fixed_tokens: u64,
     estimated_input_tokens: u64,
     /// 仅记录检查点后的第一笔正常用量，不据此放宽用户设定的触发线。
     after_compaction: bool,
+}
+
+/// 此时 assistant 已提交。新实测锚点已经包含可回传的响应；旧锚点按尾部增量计入，不能再加一次。
+fn batch_measurement(
+    state: &crate::session::state::SessionState,
+    model: &crate::ResolvedModel,
+    fixed_tokens: u64,
+) -> compact::ContextMeasurement {
+    compact::projection::try_measure(state, model, fixed_tokens).map_or_else(
+        || compact::projection::ModelView::project(state, model, &[], None).measure(fixed_tokens),
+        |(measured, _)| measured,
+    )
 }
 
 /// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
@@ -254,20 +306,11 @@ fn turn_inputs(
     model: &crate::ResolvedModel,
     fixed_tokens: u64,
 ) -> TurnInputs {
-    let mut messages = model_messages(state, Some(system), Some(model));
-    // 浏览器子代理历史多步压缩：仅在发往模型的请求视图中折叠旧 ARIA 快照与旧内联截图，保留完整落盘历史。
-    let browser_compacted = state.session.agent_preset.as_deref()
-        == Some(crate::agents::preset::BROWSER_ROLE)
-        && crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
-    let measurement = compact::context_measurement_for_turn(
-        state,
-        &messages[system.len()..],
-        fixed_tokens,
-        Some(model),
-        browser_compacted,
-    );
+    let view = compact::projection::ModelView::project(state, model, system, None);
+    let measurement = view.measure(fixed_tokens);
     TurnInputs {
-        messages,
+        video_outputs: video::outputs(state, model, &view.messages),
+        messages: view.messages,
         context_tokens: measurement.total_tokens,
         fixed_tokens,
         estimated_input_tokens: measurement.local_total_tokens,
@@ -303,7 +346,7 @@ async fn flush_reminders(
             .collect();
         &filtered
     };
-    let (message, items, clm_mcp_state) = {
+    let (message, items, clm_updates) = {
         let mut state = record.state.lock().await;
         let selection = reminder::select(slice, &state.reminder_digests);
         if selection.emit.is_empty() {
@@ -316,19 +359,19 @@ async fn flush_reminders(
             }
             return Ok(());
         }
-        let clm_mcp_state = (engine == moc_protocol::SessionEngine::ClmExperimental)
-            .then(|| {
-                selection
-                    .emit
-                    .iter()
-                    .find(|item| item.key == reminder::key::MCP_STATE)
-                    .map(|item| reminder::wrap(&item.text))
+        let clm_updates = selection
+            .emit
+            .iter()
+            .filter(|item| {
+                engine == moc_protocol::SessionEngine::ClmExperimental
+                    && matches!(item.key, reminder::key::MCP_STATE | reminder::key::BOOST)
             })
-            .flatten();
+            .map(|item| reminder::wrap(&item.text))
+            .collect::<Vec<_>>();
         let (message, items) = reminder::render(&selection);
-        (message, items, clm_mcp_state)
+        (message, items, clm_updates)
     };
-    if let Some(text) = clm_mcp_state {
+    for text in clm_updates {
         crate::tools::clm::append_message(
             &inner.sessions,
             &record.state,
@@ -350,11 +393,12 @@ pub(super) mod execution;
 mod skills;
 
 /// `/retry` 原地重放的一条工具调用。
+#[derive(Clone)]
 pub(super) struct ReplayCall {
+    pub owner: Arc<str>,
     pub call: moc_llm::ToolCall,
-    /// 阻塞 `sidekick` 已投递任务后因上游挂起暂停：重放时直接接续等待该 agent_id，
-    /// 不再重复投递消息。
-    pub resume_sidekick: Option<String>,
+    /// 首次调用及经证实未派发的调用没有等待对象。
+    pub wait: Option<crate::session::entries::ToolWait>,
 }
 
 /// `/retry` 对 transcript 尾部的处理结果。
@@ -363,8 +407,8 @@ enum RetryTrim {
     Nothing,
     /// 已剪掉被打断的半截回复（含它后面的记账条目）。
     Dropped,
-    /// 失败或挂起暂停的工具调用：占位结果已删，直接重放这批调用。
-    Replay(Vec<ReplayCall>),
+    /// 直到新批次即将派发，日志仍保留原调用的恢复证据。
+    Replay(retry::RetryTail),
 }
 
 /// 请求耗时警告：到时间只推一条通知，请求结束时取消计时器。

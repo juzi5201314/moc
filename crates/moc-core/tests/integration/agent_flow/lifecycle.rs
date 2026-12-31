@@ -478,6 +478,7 @@ async fn fusion_cancel_stops_a_background_sidekick() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -513,9 +514,7 @@ async fn fusion_cancel_stops_a_background_sidekick() {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let moc_protocol::methods::SessionUpdate::AgentStatusChanged {
-                agent_id,
-                status,
-                ..
+                agent_id, status, ..
             } = events.recv().await.expect("事件流开启")
                 && agent_id == sidekick_id
                 && status == AgentStatus::Stopped

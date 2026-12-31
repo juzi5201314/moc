@@ -469,7 +469,6 @@ const DRAFT_PRESERVING_INSTANT_BUILTINS = new Set([
   "debuginfo",
   "session",
   "export",
-  "pause",
 ]);
 
 /** 已有正文时，该命令是否属于「无参就地执行且保留草稿」类别（例如 `/model`、`/context`、`/tools`）。 */
@@ -596,6 +595,7 @@ export type CommandContext = {
   activeWork?: boolean;
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
+  permissionModes?: SessionPermission[];
   mcpServers?: McpServerInfo[];
   /** 输入框中除去当前斜杠触发片段外是否已有正文内容。 */
   hasDraftBody?: boolean;
@@ -1035,6 +1035,9 @@ function evaluateCommandTopGate(
           : t("slash.needs_session", { name: command.name }),
     };
   }
+  if (!command.plugin && command.name === "boost" && ctx.readOnly) {
+    return { kind: "running", reason: t("hd.readonly"), toast: t("hd.readonly") };
+  }
   if (command.availableDuringTask === false && ctx.promptRunning) {
     return {
       kind: "running",
@@ -1151,7 +1154,7 @@ export function commandDisabledReason(command: SlashCommand, ctx: CommandContext
     }
   }
 
-  // 输入框含正文时（方案 A）：允许包裹正文的命令、以及只读/弹窗/就地配置类命令（执行并保留草稿）；
+  // 输入框含正文时：允许包裹正文的命令、以及只读/弹窗/就地配置类命令（执行并保留草稿）；
   // 会破坏草稿或仅面向空框的生命周期/主操作命令（如 `/new`、`/close`、`/retry`、`/compact-skills`）置灰提示。
   if (ctx.hasDraftBody) {
     const hasBodySub = hasBodyCompatibleBranch(command, ctx);
@@ -1217,7 +1220,9 @@ export function commandTrailing(
     !command.plugin && command.name === "autonomy"
       ? t(AUTONOMY_LABEL[ctx.autonomy ?? "default"])
       : !command.plugin && command.name === "permission"
-        ? t(PERMISSION_LABEL[ctx.permission ?? "full"])
+        ? ctx.permission && ctx.permissionModes?.includes(ctx.permission)
+          ? t(PERMISSION_LABEL[ctx.permission])
+          : undefined
         : !command.plugin && command.name === "grill" && ctx.planActive
           ? t(GRILL_LABEL[ctx.grill ?? "off"])
           : undefined;
@@ -1384,11 +1389,13 @@ export function resolveParamChoices(
 ): ResolvedChoice[] {
   const result: ResolvedChoice[] = [];
   if (param.dynamic === "sandbox_mode") {
-    const activePerm = ctx.permission ?? "full";
+    const activePerm = ctx.permission;
     for (const item of SANDBOX_CHOICES) {
+      if (!ctx.permissionModes?.includes(item.id)) continue;
+      const name = item.id === "workspace_only" ? "workspace-only" : item.id;
       result.push({
-        value: item.id,
-        label: item.id,
+        value: name,
+        label: name,
         description: t(item.desc),
         current: item.id === activePerm,
         disabledReason: null,
@@ -1738,7 +1745,7 @@ export function resolveStage2(
       };
     }
 
-    // `model` 动态参数由独立只读模型选择器浮层直接承接，不在阶段二叠放文本引导或平铺列表。
+    // `model` 动态参数由独立只读模型选择器浮层直接处理，不在阶段二叠放文本引导或平铺列表。
     if (currentParam.kind === "dynamic" && currentParam.dynamic === "model") {
       return null;
     }
@@ -2197,25 +2204,26 @@ export function resolveCommandInvocation(
       !command.plugin &&
       command.usage?.startsWith("<") &&
       rawArgs === "" &&
-      !hasAttachments
+      (!hasAttachments || command.name === "boost")
     ) {
       missingRequiredParam = command.usage.slice(1, -1);
-    } else if (!command.plugin && command.name === "swarm") {
+    } else if (!command.plugin && (command.name === "swarm" || command.name === "turbo")) {
       if (rawFirst.toLowerCase() === "off") {
         choicePath.push("off");
         branchKind = "choice";
         trailingText = "";
         if (rawTail !== "") {
-          invalidArgsMessage = t("slash.extra_args", { name: "swarm off" });
+          invalidArgsMessage = t("slash.extra_args", { name: `${command.name} off` });
         }
       } else if (rawArgs !== "" || hasAttachments) {
         branchKind = "text";
         trailingText = rawArgs;
+        if (command.name === "turbo" && !rawArgs) missingRequiredParam = "task";
         if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
           gateFailure = {
             kind: "running",
             reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
-            toast: t("sw.idle"),
+            toast: command.name === "turbo" ? t("turbo.idle") : t("sw.idle"),
           };
         }
       }
@@ -2239,6 +2247,13 @@ export function resolveCommandInvocation(
       } else if (rawArgs !== "") {
         branchKind = "text";
         trailingText = rawArgs;
+        if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
+          gateFailure = {
+            kind: "running",
+            reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
+            toast: t("cmd.disabled_running"),
+          };
+        }
       }
     } else if (!command.plugin && command.name === "grill") {
       const lowered = rawFirst.toLowerCase();
@@ -2297,10 +2312,12 @@ export function resolveCommandInvocation(
     nestedCommand = findNestedCommand(trailingText, commands);
   }
 
-  // 判定附件兼容性：仅发提示分支（/ask、/plan、/grill [非off]、/swarm [非off]）支持图片/文件。
+  // Boost 可附带文件，但附件不能代替任务正文。
   const acceptsAttachments =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
+      (command.name === "turbo" && choicePath[0] !== "off") ||
       command.name === "plan" ||
       (command.name === "grill" && choicePath[0] !== "off") ||
       (command.name === "swarm" && choicePath[0] !== "off"));
@@ -2308,6 +2325,8 @@ export function resolveCommandInvocation(
   const promptText =
     !command.plugin &&
     (command.name === "ask" ||
+      command.name === "boost" ||
+      command.name === "turbo" ||
       command.name === "plan" ||
       command.name === "grill" ||
       command.name === "swarm")
@@ -2494,8 +2513,8 @@ function matchResolvedChoice(
   raw: string,
 ): ResolvedChoice | undefined {
   const normalized =
-    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace-only"
-      ? "workspace_only"
+    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace_only"
+      ? "workspace-only"
       : raw;
   return choices.find((item) => item.value.toLowerCase() === normalized.toLowerCase());
 }

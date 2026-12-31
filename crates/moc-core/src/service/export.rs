@@ -479,6 +479,7 @@ mod tests {
                     },
                     output,
                     tool: ToolExecution {
+                        approval: None,
                         tool_call_id: format!("manual-{index}"),
                         status,
                         duration_ms: None,
@@ -586,6 +587,8 @@ mod tests {
             ),
         ] {
             append(EntryPayload::ChildTool {
+                evidence: None,
+                review: None,
                 call: TranscriptChildCall {
                     id: id.into(),
                     parent_tool_call_id: parent.into(),

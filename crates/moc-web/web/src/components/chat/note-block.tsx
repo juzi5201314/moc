@@ -23,9 +23,17 @@ import {
   TooltipTrigger,
   useHasTooltipProvider,
 } from "@/components/ui/tooltip";
-import { clockTime, formatBytes, formatDuration, formatTokens, localDateTime } from "@/lib/format";
+import {
+  clockTime,
+  formatBytes,
+  formatDuration,
+  formatTokenDelta,
+  formatTokens,
+  localDateTime,
+} from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
+import { findNote } from "@/lib/transcript-notes";
 import { cn } from "@/lib/utils";
 import type {
   CompactStage,
@@ -61,7 +69,7 @@ function kpiRateTextClass(percent: number | null): string {
 }
 
 /**
- * 展示压缩步骤名：仅裁剪历史时检查点的 `method` 会沿用上一份摘要载体，
+ * 展示压缩步骤名：仅裁剪历史时检查点的 `method` 会保留上一份摘要载体，
  * 优先取阶段链 `stages` 中的实际步骤名，无阶段链且 `full === false` 时回退 `"shake"`。
  */
 function compactionMethodLabel(
@@ -217,8 +225,8 @@ export function NoteBlockCard({ sessionId, block }: { sessionId: string; block: 
   const summary = !open ? collapsedSummary(block) : undefined;
   const toggle = () =>
     useTranscript.getState().mutate(sessionId, (view) => {
-      const target = view.blocks.find((item) => item.id === block.id);
-      if (target?.kind === "note") target.open = !open;
+      const target = findNote(view, block.id);
+      if (target) target.open = !open;
     });
 
   return (
@@ -1015,13 +1023,6 @@ function SkillsCompactView({ data }: { data: SkillsCompactNoteData }) {
 }
 
 // ---------- 上下文压缩居中发丝分隔条 ----------
-
-/** 阶段净变化：减少用 U+2212 减号，与 DiffStat 同符号。 */
-function formatTokenDelta(before: number, after: number): string {
-  if (after === before) return "0";
-  const magnitude = formatTokens(Math.abs(after - before));
-  return after < before ? `−${magnitude}` : `+${magnitude}`;
-}
 
 export function CompactionDivider({ block }: { block: Extract<Block, { kind: "status" }> }) {
   const t = useT();

@@ -8,25 +8,22 @@ beforeEach(() => {
   useI18n.setState({ locale: "en" });
 });
 
-it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 WebSocket 附加凭据", async () => {
+it("本机默认要求令牌，启动链接自动登录，刷新后重新验证已保存的令牌", async () => {
   const request = vi.fn().mockImplementation(async () => Response.json(true));
   vi.stubGlobal("fetch", request);
-  vi.stubEnv("DEV", false);
-  const marker = document.createElement("meta");
-  marker.name = "moc-token-required";
   try {
-    localStorage.setItem("moc-token", "old");
     const local = await import("./client");
-    expect(await local.initialAccess()).toBe("granted");
+    expect(await local.initialAccess()).toBe("required");
     expect(request).not.toHaveBeenCalled();
     expect(local.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
     expect(local.authedUrl("/fs/raw", { path: "a b" })).toBe("/fs/raw?path=a+b");
 
     vi.resetModules();
-    document.head.append(marker);
+    localStorage.setItem("moc-token", "old");
     history.replaceState(null, "", "/reports?token=a%2Bb&x=1#day");
     const secured = await import("./client");
     expect(location.pathname + location.search + location.hash).toBe("/reports?x=1#day");
+    expect(localStorage.getItem("moc-token")).toBe("old");
     expect(await secured.initialAccess()).toBe("granted");
     expect(request).toHaveBeenCalledWith("/auth", expect.objectContaining({ body: "a+b" }));
     expect(localStorage.getItem("moc-token")).toBe("a+b");
@@ -47,8 +44,6 @@ it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 Web
     expect(await secured.signIn()).toBe("invalid");
     expect(localStorage.getItem("moc-token")).toBe("new");
   } finally {
-    marker.remove();
-    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     history.replaceState(null, "", "/");
     localStorage.removeItem("moc-token");
@@ -56,6 +51,63 @@ it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 Web
   }
 });
 
+it("远端从片段兑换票据，不读写本机令牌，重开页面只用 Cookie", async () => {
+  const request = vi.fn().mockImplementation(async () => Response.json(true));
+  vi.stubGlobal("fetch", request);
+  const marker = document.createElement("meta");
+  marker.name = "moc-remote";
+  document.head.append(marker);
+  try {
+    vi.resetModules();
+    localStorage.setItem("moc-token", "local-only");
+    history.replaceState(null, "", "/?token=ignored#pair=one-time");
+    const remote = await import("./client");
+    expect(location.search + location.hash).toBe("");
+    expect(await remote.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith(
+      "/auth",
+      expect.objectContaining({ body: "one-time" }),
+    );
+    expect(remote.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
+    const { connectRemote, useRemote } = await import("@/store/remote");
+    expect(connectRemote()).toBeUndefined();
+    useRemote.getState().setOpen(true);
+    expect(useRemote.getState().open).toBe(false);
+    expect(remote.authedUrl("/pty")).toBe("/pty");
+    vi.resetModules();
+    const reopened = await import("./client");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith("/auth", expect.objectContaining({ body: "" }));
+    request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect(await reopened.signIn()).toBe("required");
+    expect(localStorage.getItem("moc-token")).toBe("local-only");
+    history.replaceState(null, "", "/#pair=new-code");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(location.hash).toBe("");
+    expect(request).toHaveBeenLastCalledWith(
+      "/auth",
+      expect.objectContaining({ body: "new-code" }),
+    );
+    history.replaceState(null, "", "/#token=private-login");
+    expect(reopened.hasLoginFragment()).toBe(true);
+    const login = reopened.initialAccess();
+    expect(location.hash).toBe("");
+    expect(await login).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith(
+      "/auth",
+      expect.objectContaining({ method: "POST", body: "private-login" }),
+    );
+    expect(localStorage.getItem("moc-token")).toBe("local-only");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith("/auth", expect.objectContaining({ body: "" }));
+  } finally {
+    marker.remove();
+    localStorage.removeItem("moc-token");
+    history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
+});
 class FakeSocket implements SocketLike {
   readyState = 0;
   sent: Record<string, unknown>[] = [];
@@ -98,6 +150,7 @@ async function connected() {
   socket.open();
   const init = socket.last();
   expect(init.method).toBe("initialize");
+  expect(init.params).toMatchObject({ request_startup_tip: true });
   socket.receive({
     jsonrpc: "2.0",
     id: init.id,

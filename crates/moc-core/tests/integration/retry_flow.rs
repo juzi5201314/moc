@@ -13,6 +13,9 @@ use wiremock::{
     matchers::{method, path},
 };
 
+mod media;
+#[cfg(unix)]
+mod recovery;
 async fn terminal_record(h: &Harness, id: &str) -> Value {
     crate::support::transcript_entries(h, id)
         .await
@@ -175,6 +178,7 @@ async fn retry_drops_the_interrupted_turn_before_asking_again() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -284,6 +288,7 @@ async fn retry_replays_tools_that_never_ran_without_asking_the_model() {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -374,6 +379,7 @@ async fn retry_resends_context_without_appending_user_message() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -458,6 +464,7 @@ async fn retry_keeps_completed_history_but_not_superseded_unanswered_prompts() {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -550,6 +557,7 @@ async fn cancelled_prompt_without_output_stays_in_context_for_followup_prompt() 
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -729,6 +737,7 @@ async fn empty_stop_response_retries_and_errors_without_persisting_empty_assista
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -816,6 +825,7 @@ async fn invalid_image_is_rejected_before_persisting_user_message() {
         .call::<SessionPrompt>(PromptParams {
             session_id: id.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Base64 {
                     media_type: "image/png".into(),
                     data: "bm90LWEtcG5n".into(),
@@ -824,6 +834,7 @@ async fn invalid_image_is_rejected_before_persisting_user_message() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -863,10 +874,12 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
     std::fs::write(h.root.path().join("work/shot.png"), b"png-bytes").unwrap();
     for part in [
         InputPart::Image {
+            number: None,
             source: moc_llm::ImageSource::Url("https://example.invalid/image.png".into()),
             detail: None,
         },
         InputPart::Image {
+            number: None,
             source: moc_llm::ImageSource::Base64 {
                 media_type: "image/png".into(),
                 data: "cG5nLWJ5dGVz".into(),
@@ -893,6 +906,7 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
                 ],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -933,28 +947,30 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     let counter = Arc::clone(&calls);
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(move |_: &Request| match counter.fetch_add(1, Ordering::SeqCst) {
-            0 => ResponseTemplate::new(429)
-                .insert_header("retry-after", "383794")
-                .set_body_json(json!({
-                    "error": {
-                        "type": "usage_limit_reached",
-                        "message": "The usage limit has been reached"
-                    }
-                })),
-            1 => ResponseTemplate::new(200)
-                .set_body_raw(text_stream("新会话立即成功"), "text/event-stream"),
-            2 => ResponseTemplate::new(429)
-                .insert_header("retry-after", "383794")
-                .set_body_json(json!({
-                    "error": {
-                        "type": "rate_limit_exceeded",
-                        "message": "Rate limit exceeded"
-                    }
-                })),
-            _ => ResponseTemplate::new(200)
-                .set_body_raw(text_stream("手动重试立即恢复"), "text/event-stream"),
-        })
+        .respond_with(
+            move |_: &Request| match counter.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(429)
+                    .insert_header("retry-after", "383794")
+                    .set_body_json(json!({
+                        "error": {
+                            "type": "usage_limit_reached",
+                            "message": "The usage limit has been reached"
+                        }
+                    })),
+                1 => ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("新会话立即成功"), "text/event-stream"),
+                2 => ResponseTemplate::new(429)
+                    .insert_header("retry-after", "383794")
+                    .set_body_json(json!({
+                        "error": {
+                            "type": "rate_limit_exceeded",
+                            "message": "Rate limit exceeded"
+                        }
+                    })),
+                _ => ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("手动重试立即恢复"), "text/event-stream"),
+            },
+        )
         .mount(&upstream)
         .await;
 
@@ -984,6 +1000,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -1049,6 +1066,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -1071,7 +1089,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     assert_eq!(retried.message.text(), "手动重试立即恢复");
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 
-    // 冷重启后重读 s1：脱敏结构化 failure 保留，原始报错不落盘故 error 为 None。
+    // 冷重启后重读 s1：脱敏结构化 failure 保留，原始报错不写入磁盘故 error 为 None。
     let h = h.restart().await;
     let reloaded_s1 = h.load(&s1).await;
     let cold_terminal = reloaded_s1

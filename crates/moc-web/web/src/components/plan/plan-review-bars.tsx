@@ -31,9 +31,17 @@ import {
   splitSuggestion,
 } from "@/lib/plan-annotation";
 import { cn } from "@/lib/utils";
-import type { PlanAction, PlanAnnotation, PlanInfo, SessionEngine } from "@/protocol/types";
+import type {
+  PlanAction,
+  PlanAnnotation,
+  PlanInfo,
+  PlanReview,
+  PlanReviewAction,
+  SessionEngine,
+} from "@/protocol/types";
+import { PlanStrategyBar } from "./plan-strategy";
 
-export type PlanViewTab = "plan" | "diff" | "source";
+export type PlanViewTab = "plan" | "diff" | "source" | "review";
 
 /** 遵循 DESIGN.md 第 155 条：无框单行轻提示，绝不用彩色实线外框和大面积底色。 */
 export function InlineFeedback({
@@ -94,6 +102,7 @@ export function PlanReviewHeader({
   plan,
   chain,
   tab,
+  outline,
   hasPrev,
   diffStatsTotal,
   hasDiffHunks,
@@ -106,6 +115,7 @@ export function PlanReviewHeader({
   plan: PlanInfo;
   chain: PlanVersionChain;
   tab: PlanViewTab;
+  outline?: ReactNode;
   hasPrev: boolean;
   diffStatsTotal: { added: number; removed: number };
   hasDiffHunks: boolean;
@@ -135,7 +145,7 @@ export function PlanReviewHeader({
 
   return (
     <>
-      <header className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border-subtle px-3 py-1">
         <div className="flex shrink-0 items-center gap-0.5">
           <TabButton active={tab === "plan"} onClick={() => onSelectTab("plan")}>
             {t("pr.tab_plan")}
@@ -150,6 +160,9 @@ export function PlanReviewHeader({
           )}
           <TabButton active={tab === "source"} onClick={() => onSelectTab("source")}>
             {t("pr.tab_source")}
+          </TabButton>
+          <TabButton active={tab === "review"} onClick={() => onSelectTab("review")}>
+            {t("pr.review")}
           </TabButton>
         </div>
 
@@ -216,6 +229,7 @@ export function PlanReviewHeader({
             </IconButton>
           )}
 
+          {outline}
           <IconButton
             size="xs"
             label={copiedMd ? t("pr.copied") : t("pr.copy_md")}
@@ -258,8 +272,12 @@ export function PlanReviewHeader({
 }
 
 export function PlanReviewFooter({
+  sessionId,
+  onJumpLine,
   plan,
   annotatable,
+  risk,
+  riskLoading,
   drafts,
   submittedCount,
   pendingCount,
@@ -286,8 +304,12 @@ export function PlanReviewFooter({
   onAction,
   onToggleSubmitted,
 }: {
+  sessionId: string;
+  onJumpLine: (line: number) => void;
   plan: PlanInfo;
   annotatable: boolean;
+  risk?: PlanReview;
+  riskLoading?: boolean;
   drafts: PlanAnnotation[];
   submittedCount: number;
   pendingCount: number;
@@ -311,7 +333,12 @@ export function PlanReviewFooter({
   onChangeOverallNote: (note: string) => void;
   onToggleOverallOpen: (open: boolean) => void;
   onSubmitRevision: () => void;
-  onAction: (action: PlanAction, engine?: SessionEngine, model?: string) => void;
+  onAction: (
+    action: PlanAction,
+    engine?: SessionEngine,
+    model?: string,
+    acceptRisk?: PlanReviewAction,
+  ) => void;
   onToggleSubmitted: () => void;
 }) {
   const t = useT();
@@ -437,61 +464,46 @@ export function PlanReviewFooter({
         </FoldPanel>
       )}
 
-      {annotatable && (
-        <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="mr-auto"
-            onClick={() => onAction("reject")}
-            disabled={actionsDisabled}
-            title={lockedReason ?? t("pr.dismiss_hint")}
-          >
-            {t("pr.dismiss")}
-          </Button>
-
-          <Button
-            size="sm"
-            variant="secondary"
-            className="text-ui"
-            onClick={onSubmitRevision}
-            disabled={pendingCount > 0 ? actionsDisabled : busy || submitting}
-            title={
-              pendingCount > 0
-                ? (lockedReason ?? t("pr.submit_n", { n: pendingCount }))
-                : t("pr.request_changes_hint")
-            }
-          >
-            {submitting && <Loader2Icon className="animate-spin" />}
-            {pendingCount > 0 ? `${t("pr.submit")} (${pendingCount})` : t("pr.request_changes")}
-          </Button>
+      <PlanStrategyBar
+        sessionId={sessionId}
+        plan={plan}
+        busy={busy || submitting || !!riskLoading}
+        onJump={onJumpLine}
+      />
+      {(annotatable || plan.status === "archived") && (
+        <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
+          {annotatable && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="text-ui"
+              onClick={onSubmitRevision}
+              disabled={pendingCount > 0 ? actionsDisabled : busy || submitting}
+              title={
+                pendingCount > 0
+                  ? (lockedReason ?? t("pr.submit_n", { n: pendingCount }))
+                  : t("pr.request_changes_hint")
+              }
+            >
+              {submitting && <Loader2Icon className="animate-spin" />}
+              {pendingCount > 0 ? `${t("pr.submit")} (${pendingCount})` : t("pr.request_changes")}
+            </Button>
+          )}
 
           <PlanExecuteMenu
+            key={
+              risk?.action
+                ? risk.action.submission + risk.action.checkpoint + actionsDisabled
+                : plan.plan_id
+            }
+            risk={risk}
             sourceEngine={sourceEngine}
             sourceModel={sourceModel}
             busy={busy}
-            disabled={actionsDisabled}
+            disabled={actionsDisabled || !!riskLoading}
             disabledTitle={lockedReason}
             onExecute={onAction}
           />
-        </div>
-      )}
-
-      {plan.status === "rejected" && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-          <span className="min-w-0 truncate text-xs text-text-tertiary">
-            {t("pr.dismissed_note")}
-          </span>
-          <Button
-            size="sm"
-            variant="success"
-            onClick={() => onAction("restore")}
-            disabled={actionsDisabled}
-            title={lockedReason ?? t("pr.restore_hint")}
-          >
-            {busy && <Loader2Icon className="animate-spin" />}
-            {t("pr.restore")}
-          </Button>
         </div>
       )}
 

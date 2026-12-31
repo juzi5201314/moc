@@ -67,6 +67,7 @@ impl State {
         self.view.summary.phase == SwarmPhase::Running
             && !self.view.summary.paused
             && !self.watch.dormant()
+            && self.has_active_workers()
             && !self.view.members.iter().any(|m| {
                 active(m)
                     && matches!(m.kind, None | Some(SwarmKind::Monitor))
@@ -182,7 +183,27 @@ async fn tick(
     {
         return Ok(false);
     }
-    if !tx.store.running.is_empty() || tx.state.has_deliverable_mail() {
+    if !tx.store.running.is_empty()
+        || !tx.store.recovering.is_empty()
+        || tx.state.has_deliverable_mail()
+    {
+        return Ok(true);
+    }
+    let has_suspended_worker = tx
+        .state
+        .view
+        .members
+        .iter()
+        .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && m.suspended);
+    let has_runnable_unfinished_worker = tx.state.view.members.iter().any(|m| {
+        active(m)
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && !m.done
+            && !m.suspended
+            && m.status != SwarmStatus::Stopped
+    });
+    // 剩余未完工工蜂已全部挂起等待人工介入时，不再触发停滞告警反复打扰协调者。
+    if has_suspended_worker && !has_runnable_unfinished_worker {
         return Ok(true);
     }
     let mut ids = Vec::new();
@@ -304,6 +325,11 @@ mod tests {
         assert!(!state.monitor_enabled());
         state.view.members[2].status = SwarmStatus::Killed;
         assert!(state.monitor_enabled());
+
+        // 全部非辅助工蜂已移除后，监控器不再空转。
+        state.view.members[1].suspended = false;
+        state.view.members[1].status = SwarmStatus::Killed;
+        assert!(!state.monitor_enabled());
     }
 
     #[test]

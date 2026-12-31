@@ -219,6 +219,25 @@ impl JobLog {
         Ok(bytes)
     }
 
+    /// 只有完整排空、无裁切且能无损解码的一份日志可用于核对单一目标。
+    pub(crate) fn diagnostic_tail(&self, drained: bool) -> (String, bool) {
+        let state = self.state.lock();
+        let Ok(bytes) = self.tail_bytes(&state, TAIL_WINDOW) else {
+            return (String::new(), false);
+        };
+        let intact = drained
+            && state.finished
+            && state.seen <= self.capacity
+            && state.seen == len64(bytes.len());
+        drop(state);
+        let text = String::from_utf8_lossy(&bytes);
+        let intact = intact && matches!(text, std::borrow::Cow::Borrowed(_));
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        match text.rmatch_indices('\n').nth(79) {
+            Some((cut, _)) => (text[cut + 1..].to_owned(), false),
+            None => (text.to_owned(), intact),
+        }
+    }
     /// `read_tail` 同时返回已展示的逻辑字节位置；运行中不消费末尾尚未完整的 UTF-8 字符。
     pub(crate) fn read_tail_and_seen(
         &self,
@@ -378,6 +397,39 @@ impl JobLog {
 mod tests {
     use super::*;
 
+    #[test]
+    fn diagnostic_tail_detects_every_cut_even_without_capacity_elision() {
+        let dir = tempfile::tempdir().unwrap();
+        let end = "mkdir: cannot create directory '../sdk/cache': Permission denied\n";
+        for (i, (prefix, capacity, drained, complete)) in [
+            (String::new(), 4096, true, true),
+            (String::new(), 4096, false, false),
+            (
+                "other: permission denied\n".to_owned() + &"\n".repeat(79),
+                4096,
+                true,
+                false,
+            ),
+            (
+                "x".repeat(TAIL_WINDOW as usize) + "\n",
+                2 * TAIL_WINDOW,
+                true,
+                false,
+            ),
+            ("x".repeat(512) + "\n", 256, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let log = JobLog::create(dir.path().join(i.to_string()), capacity).unwrap();
+            log.append(prefix.as_bytes()).unwrap();
+            log.append(end.as_bytes()).unwrap();
+            log.finish().unwrap();
+            let (tail, intact) = log.diagnostic_tail(drained);
+            assert!(tail.ends_with(end.trim_end()));
+            assert_eq!(intact, complete, "{i}");
+        }
+    }
     #[test]
     fn overflow_keeps_head_and_latest_tail_and_marks_the_gap() {
         let directory = tempfile::tempdir().expect("临时目录");

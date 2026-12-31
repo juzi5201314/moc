@@ -7,6 +7,7 @@
 // 走 wiremock 的全局对象池，同一测试进程内并发的用例会共用池化实例与 mock 表，
 // 实测会把别的用例的 mock 应答到当前用例（压缩摘要随机串台）。
 pub mod content;
+pub mod recovery;
 pub mod steering;
 
 use moc_core::{Core, CoreConfig, PtcWorkerCommand};
@@ -185,7 +186,11 @@ impl Harness {
         Self::build_for(root, core, frontend).await
     }
 
-    async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
+    pub(super) async fn build_for(
+        root: tempfile::TempDir,
+        core: Arc<Core>,
+        frontend: &str,
+    ) -> Self {
         let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);
@@ -222,9 +227,21 @@ impl Harness {
     }
 
     pub async fn session(&self, engine: SessionEngine) -> String {
-        let id = self
+        let id = self.session_without_attach(engine).await;
+        attach_control(&self.client, &id).await;
+        id
+    }
+
+    pub async fn session_without_attach(&self, engine: SessionEngine) -> String {
+        let options = self
             .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
+        self.client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,
@@ -232,19 +249,25 @@ impl Harness {
                 plan_active: false,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()
-            .id;
-        attach_control(&self.client, &id).await;
-        id
+            .id
     }
 
     /// 会话直接带 plan 模式创建。
     pub async fn session_plan(&self, engine: SessionEngine) -> String {
+        let options = self
+            .client
+            .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+            .await
+            .unwrap();
         let id = self
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: None,
                 model: None,
                 title: None,
@@ -252,6 +275,7 @@ impl Harness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()
@@ -267,6 +291,7 @@ impl Harness {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -292,20 +317,14 @@ impl Harness {
     pub async fn assert_write_lease_held(&self, id: &str) {
         let observer =
             moc_core::session::SessionTable::new(self.root.path().join("sessions"), true);
-        let loaded = observer.load(id, None).await.expect("另一实例可只读加载");
+        let listed = observer.list().await.unwrap();
+        let session = listed.iter().find(|session| session.id == id).unwrap();
         assert_eq!(
-            loaded.session.lock.map(|lock| lock.pid),
-            Some(std::process::id()),
-            "原实例应继续持有写租约"
+            session.lock.as_ref().map(|lock| lock.pid),
+            Some(std::process::id())
         );
-        let record = observer.get(id).await.expect("取得只读会话");
-        assert!(
-            matches!(
-                observer.ensure_write_lease(id, &record, "test").await,
-                Err(moc_core::CoreError::Session(_))
-            ),
-            "另一实例不得抢占写租约"
-        );
+        let error = observer.load(id, None).await.unwrap_err();
+        assert!(error.to_string().contains("SESSION_LOCKED"), "{error}");
     }
 
     /// 重建 Core 与连接，保留会话目录，验证恢复不依赖内存注册表。

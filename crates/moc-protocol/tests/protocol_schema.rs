@@ -122,6 +122,7 @@ fn register_all(
     client::<SessionAttach>(generator, client_map);
     client::<SessionDetach>(generator, client_map);
     client::<SessionContinuationHold>(generator, client_map);
+    client::<SessionQueue>(generator, client_map);
     client::<SessionInteractionReply>(generator, client_map);
     server_notification::<SessionSubscriptionLagged>(generator, server_ntf);
     server_notification::<SessionStatusUpdated>(generator, server_ntf);
@@ -138,6 +139,10 @@ fn register_all(
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);
+    client::<SessionPlanContract>(generator, client_map);
+    client::<SessionPlanReview>(generator, client_map);
+    client::<SessionPlanReviewCancel>(generator, client_map);
+    client::<SessionPlanReviews>(generator, client_map);
     // plugin.rs
     client::<PluginList>(generator, client_map);
     client::<PluginReload>(generator, client_map);
@@ -175,18 +180,28 @@ fn register_all(
     client::<SessionRename>(generator, client_map);
     client::<SessionRegenerateTitle>(generator, client_map);
     client::<SessionRewind>(generator, client_map);
+    client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
+    client::<SessionShakeMedia>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
+    client::<BoostStart>(generator, client_map);
+    client::<BoostAbandon>(generator, client_map);
+    client::<TurboStart>(generator, client_map);
+    client::<TurboView>(generator, client_map);
+    client::<TurboControl>(generator, client_map);
     client::<SwarmControl>(generator, client_map);
     client::<SwarmView>(generator, client_map);
     client::<SwarmMessages>(generator, client_map);
     client::<SessionSetModel>(generator, client_map);
     client::<SessionSetEngine>(generator, client_map);
     client::<SessionSetPermission>(generator, client_map);
+    client::<SessionPermissionOptions>(generator, client_map);
     client::<SessionSetAutonomy>(generator, client_map);
     client::<SessionSetFastMode>(generator, client_map);
+    client::<SessionDismissDegradation>(generator, client_map);
     client::<SessionUnlock>(generator, client_map);
+    client::<SessionEnvironment>(generator, client_map);
     client::<SessionUsage>(generator, client_map);
     client::<SessionDebugInfo>(generator, client_map);
     client::<SessionExport>(generator, client_map);
@@ -201,10 +216,22 @@ fn register_all(
     client::<WebStateGet>(generator, client_map);
     client::<WebStateSave>(generator, client_map);
     server_notification::<WebStateUpdated>(generator, server_ntf);
+    client::<WebSessionMetaGet>(generator, client_map);
+    client::<WebSessionMetaPatch>(generator, client_map);
+    server_notification::<WebSessionMetaUpdated>(generator, server_ntf);
     // workspace.rs
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);
     client::<WorkspaceGitSwitch>(generator, client_map);
+    // worktree.rs
+    client::<WorkspaceWorktreeList>(generator, client_map);
+    client::<WorkspaceWorktreeOpen>(generator, client_map);
+    client::<WorkspaceWorktreePrepareAction>(generator, client_map);
+    client::<WorkspaceWorktreeClean>(generator, client_map);
+    client::<WorkspaceWorktreeRecreate>(generator, client_map);
+    client::<WorkspaceWorktreeRemove>(generator, client_map);
+    client::<WorkspaceWorktreeGc>(generator, client_map);
+    client::<WorkspaceSwarmCleanup>(generator, client_map);
 }
 
 // ---------- 源码预处理（独立扫描器，与注册表/schema 双向核对） ----------

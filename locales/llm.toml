@@ -330,7 +330,10 @@ hint = { zh = "请检查代理转译配置和供应商文档。", en = "Check pr
 
 [llm.request]
 inference = { zh = "模型推理", en = "Model inference" }
+websocket = { zh = "Responses WebSocket", en = "Responses WebSocket" }
 video_upload = { zh = "视频上传", en = "Video upload" }
+video_view = { zh = "远程视频读取", en = "Remote video view" }
+video_view_hint = { zh = "请确认网关支持 POST /v1/video/view，且上传的视频仍可读取。", en = "Verify that the gateway supports POST /v1/video/view and the uploaded video is still available." }
 audio_upload = { zh = "音频上传", en = "Audio upload" }
 start_upload = { zh = "初始化媒体上传", en = "Start media upload" }
 finish_upload = { zh = "上传媒体内容", en = "Upload media content" }
@@ -345,7 +348,7 @@ provider = { zh = "\n供应商：%{name}", en = "\nProvider: %{name}" }
 model = { zh = "\n模型：%{name}", en = "\nModel: %{name}" }
 empty_body = { zh = "空响应体", en = "Empty response body" }
 not_found = { zh = "接口或资源未找到", en = "Endpoint or resource not found" }
-video_hint = { zh = "视频未上传：请核对 base_url 并确认支持 Files API 与 video_read；若仅发路径，可关闭 Video 输入。", en = "Video not uploaded: check base_url and Files API / video_read support, or disable Video input." }
+video_hint = { zh = "视频未上传：请核对 base_url 并确认支持 Files API 与 /v1/video/view；若仅发路径，可关闭 Video 输入。", en = "Video not uploaded: check base_url and support for the Files API and /v1/video/view, or disable Video input." }
 files_hint = { zh = "核对 base_url，并确认供应商或中转站开放了 Files API，且当前凭据有上传权限。", en = "Check base_url, Files API support on the provider or gateway, and upload permissions." }
 file_status_hint = { zh = "检查临时上传地址或文件引用是否过期，以及中转站是否支持分步上传和文件状态查询。", en = "Check whether the upload URL or file reference expired and whether the gateway supports resumable uploads and file status queries." }
 image_hint = { zh = "核对图片接口路径，确认供应商和模型支持所选的生成或编辑操作。", en = "Check the image endpoint and verify that the provider and model support the selected generation or edit operation." }
@@ -401,6 +404,14 @@ persistent_unconfirmed = { zh = "上游未确认持续推理已开启，已停�
 persistent_expired = { zh = "持续推理已到截止时间，请开始新一轮任务。", en = "Persistent reasoning deadline elapsed; start a new turn." }
 persistent_rewritten = { zh = "上游将持续推理强度从 disabled 改写为 %{effort}，已停止请求；请检查中转思考等级映射。", en = "Upstream rewrote persistent reasoning effort from disabled to %{effort}; request stopped. Check gateway effort mapping." }
 resp_stream_json = { zh = "Responses 流数据不是合法 JSON：%{err}", en = "Responses stream data is not valid JSON: %{err}" }
+ws_upgrade = { zh = "上游未完成有效的 WebSocket 握手（HTTP %{status}）", en = "Invalid WebSocket handshake (HTTP %{status})" }
+ws_url = { zh = "无效的 WebSocket 地址", en = "Invalid WebSocket URL" }
+ws_connect_timeout = { zh = "WebSocket 握手超过 %{secs} 秒", en = "WebSocket handshake timed out after %{secs}s" }
+ws_send_timeout = { zh = "发送 WebSocket 请求超时", en = "WebSocket request upload timed out" }
+ws_peer_limit = { zh = "请求超过上游 WebSocket 消息大小限制", en = "Request exceeds the upstream WebSocket message size limit" }
+ws_frame = { zh = "Responses WebSocket 只接受 JSON 文本帧", en = "Responses WebSocket expects JSON text frames" }
+responses_idle = { zh = "等待 %{transport} 事件超过 %{secs} 秒", en = "No %{transport} event for %{secs}s" }
+ws_limit = { zh = "WebSocket 请求体为 %{bytes} 字节，超过 %{max} 字节上限，未发送。", en = "WebSocket request not sent: %{bytes} bytes exceeds the %{max}-byte limit." }
 chat_cache_ttl = { zh = "Chat 协议的显式缓存只支持 30m，收到 %{value}", en = "The Chat protocol's explicit cache only supports 30m; got %{value}" }
 chat_index_missing = { zh = "Chat 工具调用增量缺少 index", en = "Chat tool-call delta is missing its index" }
 chat_index_range = { zh = "Chat 工具调用 index 超出范围：%{raw_index}", en = "Chat tool-call index out of range: %{raw_index}" }
@@ -448,6 +459,7 @@ gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en
 
 [llm.img]
 diag_body = { zh = "请求体 %{body}（上限 %{limit}）", en = "body %{body} (limit %{limit})" }
+limit_hint = { zh = "请减少图片或缩小尺寸。也可用 /shake media 从上下文移除已有媒体，再用 /retry 继续。", en = "Send fewer or smaller images, or run /shake media to remove existing media from context, then /retry." }
 diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
 diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
 diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }

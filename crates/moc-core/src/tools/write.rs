@@ -122,6 +122,13 @@ impl Tool for WriteTool {
                 let _ = tokio::fs::remove_file(&temporary).await;
                 return Err(ToolError::new("E_ACCESS", error.to_string()));
             }
+            // 大文件、空文件和仅换行变化都可能没有展示 diff，按实际提交的字节判断。
+            if ctx.goal_round.is_some()
+                && diff.is_none()
+                && old.as_deref() != Some(content.as_bytes())
+            {
+                ctx.guard.goal_evidence.lock().interrupt();
+            }
             let mut notes = String::new();
             if ctx.catalog.scope.write_without_read() {
                 notes.push_str(
@@ -154,7 +161,14 @@ impl Tool for WriteTool {
             }
             ctx.anchors.invalidate(&path);
             let lines = content.lines().count();
+            if crate::resources::is_widget_artifact_uri(&display) {
+                notes.push_str(&super::widget_check::check(&content));
+            } else if crate::resources::is_sketch_artifact_uri(&display) {
+                notes.push_str(&super::sketch_check::check(&content));
+            }
             Ok(ToolOutcome {
+                evidence: None,
+                bash_failure: None,
                 content: format!(
                     "Wrote {display} ({lines} lines, {} bytes){notes}",
                     content.len()
@@ -241,7 +255,7 @@ async fn read_previous(
 }
 
 /// 覆盖写入的 diff：任一侧超过展示上限就返回 `None`，不影响整体替换本身。
-fn write_diff(
+pub(crate) fn write_diff(
     path: &Path,
     old: Option<&[u8]>,
     content: &str,

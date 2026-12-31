@@ -11,6 +11,7 @@ import { deriveOptimisticDoc, getPath, setPath } from "@/lib/settings-doc";
 import { rpc } from "@/protocol/client";
 import type { ConfigAction, ConfigReply, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { invalidatePermissions } from "@/store/permissions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 
@@ -65,13 +66,13 @@ export function useSettingsScope(cwd: string, scope: ConfigScope) {
 }
 
 /** 标签切换不一定修改会话内容，设置弹窗和插件页都要单独订阅活动标签。 */
-export function useActiveSettings(open = true) {
+export function useActiveSettings(open = true, targetScope?: ConfigScope) {
   const active = useTabs((state) => state.active);
   const activeCwd = useTranscript((state) => state.bySession[active ?? ""]?.info.cwd);
   const coreCwd = useConnection((state) => state.config?.cwd);
   const cwd = activeCwd || coreCwd || "";
   const locale = useI18n((state) => state.locale);
-  const scope = useSettings((state) => state.scope);
+  const scope = useSettings((state) => targetScope ?? state.scope);
   const view = useSettingsScope(cwd, scope);
   useEffect(() => {
     void locale;
@@ -274,6 +275,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
     slot.committed = reply.data;
     slot.committedGen = sentGen;
     slot.dirtySince = slot.localGen > sentGen ? (slot.dirtySince ?? Date.now()) : null;
+    invalidatePermissions();
 
     if (slot.localGen === sentGen) {
       // 同步期间没有新的本地改动：直接采用服务端权威文档（含完整 fields 与 revision）。
@@ -351,7 +353,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   }
 }
 
-/** 同目录重开沿用已显示的文档，两个范围各自就绪即可编辑。 */
+/** 同目录重开继续使用已显示的文档，两个范围各自就绪即可编辑。 */
 export async function loadSettings(cwd: string): Promise<void> {
   const scopes = ["global", "project"] as const;
   if (useSettings.getState().cwd !== cwd) {
@@ -430,14 +432,40 @@ export function writeField(
   return writeSettings((doc) => setPath(doc, path, value), undefined, targetScope);
 }
 
+const executablePath = ["tools", "browser", "executable"];
+const cdpPath = ["tools", "browser", "cdp_url"];
+
+/** 两种来源共用一个选择器；切回本地时不能让继承的 CDP 地址继续生效。 */
+export function selectBrowser(target?: string, scope = useSettings.getState().scope) {
+  const inherited = useSettings.getState().docs[scope]?.inherited;
+  if (target && /^(https?|wss?):\/\//i.test(target)) {
+    return writeField(cdpPath, target, scope);
+  }
+  const auto = target === "auto" && (getPath(inherited, executablePath) ?? "auto") === "auto";
+  const clear = target !== undefined && getPath(inherited, cdpPath) ? "" : undefined;
+  return writeSettings(
+    (doc) => {
+      const next = setPath(doc, executablePath, auto ? undefined : target);
+      return setPath(next, cdpPath, clear);
+    },
+    undefined,
+    scope,
+  );
+}
 /** 校验通过后只写发起时的范围；切换目录或该路径已被修改时，丢弃过期结果。 */
 export function captureExecutableWrite(path: string[]) {
   const { cwd, scope, docs } = useSettings.getState();
   const original = getPath(docs[scope]?.document, path);
+  const browser = path.join(".") === "tools.browser.executable";
+  const originalCdp = getPath(docs[scope]?.document, cdpPath);
   return async (value: string) => {
     const current = useSettings.getState();
     if (current.cwd !== cwd || getPath(current.docs[scope]?.document, path) !== original) {
       return false;
+    }
+    if (browser) {
+      if (getPath(current.docs[scope]?.document, cdpPath) !== originalCdp) return false;
+      return selectBrowser(value, scope);
     }
     return writeField(path, value, scope);
   };

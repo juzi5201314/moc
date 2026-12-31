@@ -11,7 +11,7 @@ const initialLocale = useI18n.getState().locale;
 
 function makeDoc(allowedDirs: string[] = [], allowedCommands: string[] = []): SettingsDocument {
   const sandbox = {
-    default_mode: "full",
+    default_mode: "workspace",
     network: true,
     on_denied: "ask",
     allow_unsandboxed: true,
@@ -46,6 +46,40 @@ afterEach(() => {
   vi.restoreAllMocks();
   useSettings.setState(initialSettings);
   useI18n.setState({ locale: initialLocale });
+});
+
+it("默认选中 Workspace，可切换 Full 和工作区读取范围", () => {
+  const write = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const doc = makeDoc();
+  const path = ["sandbox", "default_mode"];
+  doc.fields = [
+    {
+      path,
+      tab: "sandbox",
+      advanced: false,
+      label: "Default Mode",
+      description: "新会话的初始隔离级别。",
+      kind: {
+        type: "choice",
+        options: [
+          { value: "full", label: "Full" },
+          { value: "workspace", label: "Workspace" },
+          { value: "workspace_only", label: "工作区 · 限制外部读取" },
+        ],
+      },
+    },
+  ];
+  const view = render(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
+  expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Full" }));
+  expect(write).toHaveBeenCalledWith(path, "full");
+  expect(view.queryByRole("button", { name: "Landlock" })).toBeNull();
+
+  doc.document = { sandbox: { default_mode: "workspace_only" } };
+  view.rerender(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
+  expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(view.getByRole("switch", { name: "限制外部读取", checked: true }));
+  expect(write).toHaveBeenLastCalledWith(path, undefined);
 });
 
 it("支持添加允许目录、切换正则模式即时可视化、一键修复与实时试测", () => {

@@ -2,8 +2,8 @@
 // 详情卡里改思考强度会直接切到该模型，Fast Mode 是会话级开关。
 // selector 形如 `provider/model[:level]`；规范 Fusion selector 经 Fusion 卡配置。
 
-import { CheckIcon, ChevronDownIcon, PinIcon, Settings2Icon } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { BotIcon, CheckIcon, ChevronDownIcon, PinIcon, Settings2Icon } from "lucide-react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +35,7 @@ import {
   parseSelector,
   providerOf,
   reasoningLevels,
+  validModelSelection,
 } from "@/lib/models";
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
@@ -121,7 +122,7 @@ function LevelSelect({
   onChange,
 }: {
   value: string | undefined;
-  levels: string[];
+  levels: readonly string[];
   onChange: (level: string) => void;
 }) {
   const t = useT();
@@ -177,18 +178,18 @@ function PriceGrid({
   return (
     <div
       className={cn(
-        "grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
+        "@container/price grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
         cells.length === 2 && "grid-cols-2",
         cells.length === 3 && "grid-cols-3",
-        cells.length === 4 && "grid-cols-4",
+        cells.length === 4 && "grid-cols-2 @min-[22rem]/price:grid-cols-4",
       )}
     >
       {cells.map(([label, value]) => (
-        <div key={label} className="rounded-lg px-2 py-1.5">
-          <div className="text-2xs text-text-tertiary">{label}</div>
-          <div className="mt-0.5 text-ui text-foreground tabular-nums">
+        <div key={label} className="min-w-0 rounded-lg px-2 py-1.5">
+          <div className="truncate text-2xs text-text-tertiary">{label}</div>
+          <div className="mt-0.5 whitespace-nowrap text-ui text-foreground tabular-nums">
             {price(value)}
-            <span className="text-2xs text-text-tertiary"> / 1M</span>
+            <span className="whitespace-nowrap text-2xs text-text-tertiary"> / 1M</span>
           </div>
         </div>
       ))}
@@ -228,7 +229,7 @@ function ModelCard({
 }: {
   model: ModelInfo;
   level: string | undefined;
-  /** 为真时在思考强度列表中补入 `off`（用于标题模型等默认关闭思考的角色）。 */
+  /** 标题角色在模型支持时优先选 off。 */
   preferOff?: boolean;
   fast: boolean;
   onLevel: (level: string) => void;
@@ -240,11 +241,8 @@ function ModelCard({
   onPin?: () => void;
 }) {
   const t = useT();
-  const baseLevels = model.thinking_levels ?? [];
-  const levels =
-    preferOff && reasoningLevels(model).length > 0 && !baseLevels.includes("off")
-      ? ["off", ...baseLevels]
-      : baseLevels;
+  const levels = reasoningLevels(model);
+  const defaultLevel = preferOff && levels.includes("off") ? "off" : levels[0];
   const meta = modelSpecs(model);
   return (
     <>
@@ -271,11 +269,11 @@ function ModelCard({
         </div>
         <div className="mt-1 text-xs text-text-tertiary">{meta.join(" · ")}</div>
       </div>
-      {(reasoningLevels(model).length > 0 || model.fast_mode) && (
+      {(levels.length > 0 || model.fast_mode) && (
         <div className="px-4 pb-2">
-          {reasoningLevels(model).length > 0 && (
+          {levels.length > 0 && (
             <CardRow label={t("mp.level")}>
-              <LevelSelect value={level} levels={levels} onChange={onLevel} />
+              <LevelSelect value={level ?? defaultLevel} levels={levels} onChange={onLevel} />
             </CardRow>
           )}
           {model.fast_mode && onFast && <FastModeRow enabled={fast} onChange={onFast} />}
@@ -289,18 +287,11 @@ function ModelCard({
 type FusionDraft = { lead: string; sidekick: string };
 
 /** 最近组合和草稿都可能引用已下线的模型。不能静默改用另一个模型或等级。 */
-function validSlot(side: ReturnType<typeof parseSelector>): boolean {
-  return Boolean(
-    side.model &&
-      (!side.level || side.level === "off" || side.model.thinking_levels?.includes(side.level)),
-  );
-}
-
 function validPair({ lead, sidekick }: FusionDraft, models: ModelInfo[]): boolean {
   return (
     !lead.includes("+") &&
-    validSlot(parseSelector(lead, models)) &&
-    validSlot(parseSelector(sidekick, models))
+    validModelSelection(parseSelector(lead, models)) &&
+    validModelSelection(parseSelector(sidekick, models))
   );
 }
 
@@ -320,10 +311,9 @@ function FusionSlotRow({
 }) {
   const t = useT();
   const parsed = parseSelector(value, models);
-  const levels = parsed.model?.thinking_levels ?? [];
-  const hasReasoning = reasoningLevels(parsed.model).length > 0;
+  const levels = reasoningLevels(parsed.model);
   const choices = label === "Lead" ? models.filter((model) => !model.id.includes("+")) : models;
-  const valid = validSlot(parsed) && (label !== "Lead" || !value.includes("+"));
+  const valid = validModelSelection(parsed) && (label !== "Lead" || !value.includes("+"));
   const pricing = parsed.model?.pricing;
   return (
     <div className="space-y-1">
@@ -332,12 +322,12 @@ function FusionSlotRow({
         <Select
           value={parsed.id || undefined}
           onValueChange={(id) => {
-            const next = models.find((model) => model.id === id);
+            const available = reasoningLevels(models.find((model) => model.id === id));
             const remembered = rememberedLevels[id];
             const level =
-              remembered && next?.thinking_levels?.includes(remembered)
+              remembered && available.includes(remembered)
                 ? remembered
-                : parsed.level && next?.thinking_levels?.includes(parsed.level)
+                : parsed.level && available.includes(parsed.level)
                   ? parsed.level
                   : undefined;
             onChange(level ? `${id}:${level}` : id);
@@ -363,9 +353,9 @@ function FusionSlotRow({
             ))}
           </SelectContent>
         </Select>
-        {hasReasoning && (
+        {levels.length > 0 && (
           <Select
-            value={parsed.level ?? ""}
+            value={parsed.level ?? levels[0]}
             onValueChange={(level) => onChange(`${parsed.id}:${level}`)}
           >
             <SelectTrigger
@@ -487,7 +477,7 @@ export function PickerPanel({
   allowFusion?: boolean;
   /** 是否在底部显示「Manage providers」跳转入口。 */
   showManage?: boolean;
-  /** 未显式带 `:level` 的模型默认落到 `off`（标题生成角色）。 */
+  /** 标题生成角色在模型支持时优先关闭思考。 */
   preferOff?: boolean;
   /** 只读继承排序/记忆等级/置顶，不修改置顶、最近使用、思考等级记忆或会话模型。 */
   readOnly?: boolean;
@@ -537,8 +527,7 @@ export function PickerPanel({
     if (pinnedModels.length > 0) return `${PINNED_PREFIX}${pinnedModels[0].id}`;
     const firstRecent = recents.find((item) => {
       if (parseFusion(item)) return false;
-      const id = parseSelector(item, models).id;
-      return models.some((model) => model.id === id);
+      return validModelSelection(parseSelector(item, models));
     });
     if (firstRecent) return `${RECENT_PREFIX}${parseSelector(firstRecent, models).id}`;
     return models[0]?.id ?? "";
@@ -559,7 +548,44 @@ export function PickerPanel({
   }
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [narrowDetailMaxHeight, setNarrowDetailMaxHeight] = useState<number>();
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!narrow) {
+      setNarrowDetailMaxHeight(undefined);
+      return;
+    }
+    const update = () => {
+      const box = list.current?.parentElement;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const above = rect.top - 20;
+      const below = window.innerHeight - rect.bottom - 20;
+      setNarrowDetailMaxHeight(Math.max(140, Math.floor(Math.max(above, below))));
+    };
+    update();
+    const box = list.current?.parentElement;
+    if (!box || typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(box);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [narrow]);
   const trackAnchor = useCallback((node: HTMLElement | null) => {
     // 焦点留在详情卡时，固定分组的重排也必须让新锚点保持可见。
     if (node && !list.current?.contains(document.activeElement)) {
@@ -596,7 +622,9 @@ export function PickerPanel({
   const visibleRecents = useMemo(() => {
     const filtered = recents.filter((item) => {
       const pair = parseFusion(item);
-      return !pair || (allowFusion && validPair(pair, models));
+      return pair
+        ? allowFusion && validPair(pair, models)
+        : validModelSelection(parseSelector(item, models));
     });
     if (!preferOff) return filtered;
     const seen = new Set<string>();
@@ -613,8 +641,8 @@ export function PickerPanel({
 
   /** 按模型 ID 查找持久化的上次思考等级（兼容旧后端未下发 model_levels 时回退查 recents）。 */
   const rememberedLevelFor = (model: ModelInfo): string | undefined => {
-    const allowed = model.thinking_levels;
-    if (!allowed?.length) return undefined;
+    const allowed = reasoningLevels(model);
+    if (!allowed.length) return undefined;
     const saved = rememberedLevels[model.id];
     if (saved && allowed.includes(saved)) return saved;
     for (const item of recents) {
@@ -627,19 +655,16 @@ export function PickerPanel({
     return undefined;
   };
 
-  /** 该模型被选中时实际生效的思考等级：当前模型保持其等级；`preferOff` 默认 `off`；
-   * 其余优先恢复该模型上次记忆等级，再回落到当前会话兼容等级。 */
-  const levelFor = (model: ModelInfo): string | undefined => {
-    if (readOnly && draftLevels[model.id]) return draftLevels[model.id];
-    const hasReasoning = reasoningLevels(model).length > 0;
-    if (!fusion && model.id === parsed.id) {
-      if (parsed.level) return parsed.level;
-      return preferOff && hasReasoning ? "off" : undefined;
-    }
-    if (preferOff) return hasReasoning ? "off" : undefined;
-    const remembered = rememberedLevelFor(model);
-    if (remembered) return remembered;
-    return parsed.level && model.thinking_levels?.includes(parsed.level) ? parsed.level : undefined;
+  /** 未选过等级时写裸 ID，让内核应用模型或标题角色的默认值。 */
+  const levelFor = (model: ModelInfo, recentLevel?: string): string | undefined => {
+    const allowed = reasoningLevels(model);
+    const draft = draftLevels[model.id];
+    if (readOnly && draft && allowed.includes(draft)) return draft;
+    const current = !fusion && model.id === parsed.id;
+    if (current && parsed.level && allowed.includes(parsed.level)) return parsed.level;
+    if (preferOff) return undefined;
+    if (recentLevel) return recentLevel;
+    return current ? undefined : rememberedLevelFor(model);
   };
 
   const pick = (next: string) => {
@@ -650,28 +675,9 @@ export function PickerPanel({
     }
   };
 
-  const pickModel = (model: ModelInfo) => {
-    const level = levelFor(model);
-    if (preferOff && (!level || level === "off")) {
-      pick(model.id);
-      return;
-    }
+  const pickModel = (model: ModelInfo, recentLevel?: string) => {
+    const level = levelFor(model, recentLevel);
     pick(level ? `${model.id}:${level}` : model.id);
-  };
-
-  const pickRecent = (
-    item: string,
-    entry: ReturnType<typeof parseSelector>,
-    useCurrentLevel: boolean,
-  ) => {
-    if (
-      entry.model &&
-      (preferOff || useCurrentLevel || (readOnly && Boolean(draftLevels[entry.model.id])))
-    ) {
-      pickModel(entry.model);
-      return;
-    }
-    pick(item);
   };
 
   const pickLevel = (model: ModelInfo, level: string) => {
@@ -679,7 +685,7 @@ export function PickerPanel({
       setDraftLevels((previous) => ({ ...previous, [model.id]: level }));
       return;
     }
-    const next = preferOff && level === "off" ? model.id : `${model.id}:${level}`;
+    const next = `${model.id}:${level}`;
     if (next !== effectiveSelector) {
       setPicked({ base: selector, next });
       onPick(next);
@@ -730,18 +736,7 @@ export function PickerPanel({
             (recentParsed?.id ??
               (active.startsWith(PINNED_PREFIX) ? active.slice(PINNED_PREFIX.length) : active)),
         );
-  const activeLevel = activeModel
-    ? readOnly && draftLevels[activeModel.id]
-      ? draftLevels[activeModel.id]
-      : recentParsed
-        ? !fusion &&
-          !isSpecialSelected &&
-          activeModel.id === parsed.id &&
-          parsed.level !== undefined
-          ? levelFor(activeModel)
-          : (recentParsed.level ?? levelFor(activeModel))
-        : levelFor(activeModel)
-    : undefined;
+  const activeLevel = activeModel && levelFor(activeModel, recentParsed?.level);
 
   const togglePin = async () => {
     if (!activeModel || pinBusy.current) return;
@@ -779,7 +774,7 @@ export function PickerPanel({
       >
         <span className="min-w-0 flex-1 truncate text-ui text-foreground">
           {modelName(model.id)}
-          {level && level !== "off" && <span className="text-text-tertiary"> {level}</span>}
+          {level && <span className="text-text-tertiary"> {level}</span>}
         </span>
         {pinnedGroup && (
           <span className="shrink-0 text-xs text-text-tertiary">{providerOf(model.id)}</span>
@@ -813,7 +808,13 @@ export function PickerPanel({
           placeholder={t("mp.search")}
           className="h-10 text-ui"
         />
-        <CommandList className="max-h-80 min-h-0 p-1" onWheel={(event) => event.stopPropagation()}>
+        <CommandList
+          className={cn(
+            "min-h-0 p-1",
+            narrow ? "max-h-[min(14rem,36dvh)]" : "max-h-[min(20rem,45dvh)]",
+          )}
+          onWheel={(event) => event.stopPropagation()}
+        >
           <CommandEmpty className="py-8 text-center text-xs text-text-tertiary">
             {models.length === 0 && !specials?.length ? t("mp.empty") : t("mp.no_match")}
           </CommandEmpty>
@@ -855,28 +856,18 @@ export function PickerPanel({
                 const value = recentItemValue(item);
                 const isCurrentModel =
                   !pair && !fusion && !isSpecialSelected && entry.id === parsed.id;
-                const useCurrentLevel = isCurrentModel && parsed.level !== undefined;
-                const levelLabel =
-                  readOnly && draftLevels[entry.id]
-                    ? draftLevels[entry.id]
-                    : preferOff
-                      ? isCurrentModel
-                        ? parsed.level
-                        : undefined
-                      : useCurrentLevel
-                        ? parsed.level
-                        : entry.level;
-                const selected = pair
-                  ? item === effectiveSelector
-                  : preferOff
-                    ? isCurrentModel
-                    : useCurrentLevel || item === effectiveSelector;
+                const levelLabel = entry.model && levelFor(entry.model, entry.level);
+                const selected =
+                  item === effectiveSelector || (isCurrentModel && (preferOff || !!parsed.level));
                 return (
                   <CommandItem
                     key={value}
                     ref={anchorFor(value)}
                     value={value}
-                    onSelect={() => (pair ? pick(item) : pickRecent(item, entry, useCurrentLevel))}
+                    onSelect={() => {
+                      if (entry.model) pickModel(entry.model, entry.level);
+                      else pick(item);
+                    }}
                     className="gap-3 rounded-lg px-2 py-1.5"
                   >
                     <span className="min-w-0 flex-1 truncate text-ui text-foreground">
@@ -884,7 +875,7 @@ export function PickerPanel({
                       <span className="text-text-tertiary">
                         {pair
                           ? ` ${shortName(pair.lead, models)} + ${shortName(pair.sidekick, models)}`
-                          : levelLabel && levelLabel !== "off" && ` ${levelLabel}`}
+                          : levelLabel && ` ${levelLabel}`}
                       </span>
                     </span>
                     {!pair && (
@@ -956,7 +947,8 @@ export function PickerPanel({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
-        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-0 pb-1"
+        style={narrow && narrowDetailMaxHeight ? { maxHeight: narrowDetailMaxHeight } : undefined}
+        className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] overflow-y-auto p-0 pb-1"
       >
         {activeModel ? (
           <ModelCard
@@ -998,6 +990,7 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
   const fusion = parseFusion(selector);
   const parsed = parseSelector(selector, models);
   const label = fusion ? "Fusion" : modelName(parsed.id) || t("mp.default_model");
+  const level = fusion ? undefined : parsed.level;
 
   const setOpen = (next: boolean) => {
     useUi.getState().set({ modelPicker: next ? sessionId : null });
@@ -1009,12 +1002,16 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
         <button
           type="button"
           disabled={disabled}
-          className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground @max-[6rem]/model:w-8 @max-[6rem]/model:justify-center @max-[6rem]/model:px-0"
+          title={level ? `${label} · ${level}` : label}
           aria-label={t("mp.pick")}
         >
-          <span className="max-w-[180px] truncate">{label}</span>
-          {!fusion && parsed.level && parsed.level !== "off" && (
-            <span className="text-text-tertiary">· {parsed.level}</span>
+          <BotIcon className="hidden size-4 @max-[6rem]/model:block" />
+          <span className="min-w-0 max-w-[180px] truncate @max-[6rem]/model:hidden">{label}</span>
+          {level && (
+            <span className="shrink-0 whitespace-nowrap text-text-tertiary @max-[15em]/model:hidden">
+              · {level}
+            </span>
           )}
         </button>
       </PopoverTrigger>
@@ -1093,7 +1090,7 @@ export function ExecutionModelPicker({
 
 /**
  * 设置页模型角色与 Fusion 槽位的可搜索弹窗选择器：复用聊天栏 `PickerPanel`，
- * 支持角色专属特殊项与可选默认关闭思考。
+ * 支持角色专属选项与标题模型的默认等级。
  */
 export function RoleModelPicker({
   value,

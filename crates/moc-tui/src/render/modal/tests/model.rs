@@ -28,7 +28,10 @@ fn model_picker_separates_provider_and_context_colors() {
         }],
         current: "p/model:high".into(),
         picker: PickerState::default(),
-        level: crate::modal::LevelState::default(),
+        level: crate::modal::LevelState {
+            manual: Some("high".into()),
+            ..Default::default()
+        },
         detail: Default::default(),
         target: crate::modal::ModelTarget::Session,
     };
@@ -158,6 +161,7 @@ fn session_picker_scopes_to_current_folder_and_marks_fork_provenance() {
         created_at_ms: 1,
         updated_at_ms: 2,
         lock: None,
+        worktree: None,
     };
     let rows = |scope| -> Vec<String> {
         let modal = Modal::Sessions {

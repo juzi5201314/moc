@@ -3,7 +3,13 @@
 use super::group::GRACEFUL_STOP_TIMEOUT;
 use super::{BashArgs, JobLog, ProcessExit, ProcessGroup, ToolError};
 use crate::limits::BashLimits;
-use crate::sandbox::{SandboxPolicy, WrappedCommand, wrap_command};
+#[cfg(unix)]
+use crate::sandbox::WrappedCommand;
+#[cfg(target_os = "linux")]
+use crate::sandbox::linux::Launch;
+#[cfg(any(target_os = "macos", windows))]
+use crate::sandbox::native::Launch;
+use crate::sandbox::{SandboxPolicy, wrap_command};
 use futures_util::future::BoxFuture;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
@@ -25,6 +31,9 @@ pub(crate) struct Process {
     pub started_at: std::time::Instant,
     pub completion: BoxFuture<'static, Result<ProcessExit, ToolError>>,
 }
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod native_tests;
 
 impl Process {
     #[allow(clippy::too_many_arguments)]
@@ -91,10 +100,16 @@ impl Process {
         drain_grace: Duration,
         graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
-        if policy.mode != moc_protocol::SessionPermission::Full && cfg!(not(unix)) {
+        #[cfg(any(target_os = "macos", windows))]
+        if !policy.mode.is_unsandboxed()
+            && args.pty.unwrap_or(false)
+            && !crate::sandbox::detect()
+                .pty_modes
+                .contains(&(policy.mode, policy.network))
+        {
             return Err(ToolError::new(
                 "E_SANDBOX_UNAVAILABLE",
-                "sandboxed permissions require a Unix sandbox runner",
+                "Workspace terminal unavailable. Use a non-interactive command without PTY.",
             ));
         }
         if args.pty.unwrap_or(false) {
@@ -111,17 +126,28 @@ impl Process {
             )
             .await
         } else {
-            Self::pipe(
-                args,
-                &shell,
-                cwd,
-                timeout,
-                log,
-                policy,
-                limits,
-                drain_grace,
-                graceful_stop_timeout,
-            )
+            let cancel = CancellationToken::new();
+            let guard = cancel.clone().drop_guard();
+            let spawn = move || {
+                Self::pipe(
+                    args,
+                    &shell,
+                    cwd,
+                    timeout,
+                    log,
+                    policy,
+                    limits,
+                    drain_grace,
+                    graceful_stop_timeout,
+                    &cancel,
+                )
+            };
+            // 文件系统重验和启动握手不能阻塞 Tokio 工作线程。
+            let result = tokio::task::spawn_blocking(spawn)
+                .await
+                .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
+            guard.disarm();
+            result
         }
     }
 
@@ -136,27 +162,46 @@ impl Process {
         limits: Option<BashLimits>,
         drain_grace: Duration,
         graceful_stop_timeout: Duration,
+        cancel: &CancellationToken,
     ) -> Result<Self, ToolError> {
-        let wrapped = wrap_command(shell, &args.command, &cwd, &policy)?;
-        let WrappedCommand {
-            program,
-            args: sandbox_args,
-            envs: sandbox_envs,
-            scratch,
-            overlay_work,
-        } = wrapped;
-        // 资源限制只改启动方式，不动沙盒、环境与管道。
-        let (program, sandbox_args) = crate::limits::wrap(program, sandbox_args, limits);
-        let keepalive = (scratch, overlay_work);
-        let mut command = Command::new(program);
-        command.args(&sandbox_args);
+        let mut wrapped = wrap_command(shell, &args.command, &cwd, &policy)?;
+        let keepalive = (wrapped.scratch.take(), wrapped.overlay_work.take());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let mut sandbox = None;
+        let mut command = if policy.mode.is_unsandboxed() {
+            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
+            let mut command = Command::new(program);
+            args.proxy.apply(command.as_std_mut());
+            #[cfg(windows)]
+            if let Some(path) = shell.bash_tool_path() {
+                command.env("PATH", path);
+            }
+            command
+                .current_dir(&cwd)
+                .args(argv)
+                .envs(args.env.unwrap_or_default())
+                .envs(wrapped.envs)
+                .env_remove("BASH_ENV")
+                .env_remove("ENV");
+            command
+        } else {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            {
+                let (command, setup) = Launch::prepare(
+                    wrapped,
+                    &cwd,
+                    &policy,
+                    limits,
+                    &args.proxy,
+                    args.env.as_ref(),
+                )?;
+                sandbox = Some(setup);
+                Command::from(command)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            unreachable!()
+        };
         command
-            .current_dir(cwd)
-            .envs(args.env.unwrap_or_default())
-            .envs(sandbox_envs)
-            // 非交互 bash/sh 仍会读取 BASH_ENV/ENV；清掉它们，避免用户脚本改变行为。
-            .env_remove("BASH_ENV")
-            .env_remove("ENV")
             .stdin(if args.stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -172,9 +217,23 @@ impl Process {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| ToolError::new("E_BASH_SPAWN", error.to_string()))?;
+        let launch = policy.begin_launch()?;
+        if cancel.is_cancelled() {
+            return Err(ToolError::permission_changed());
+        }
+        #[cfg(target_os = "linux")]
+        let child = crate::sandbox::linux::Launch::spawn_pipe(command, policy.mode);
+        #[cfg(not(target_os = "linux"))]
+        let child = command.spawn();
+        let mut child = child.map_err(|error| {
+            let code = if !policy.mode.is_unsandboxed() {
+                "E_SANDBOX_UNAVAILABLE"
+            } else {
+                "E_BASH_SPAWN"
+            };
+            ToolError::new(code, error.to_string())
+        })?;
+        drop(launch);
         let pid = child.id();
         #[cfg(windows)]
         {
@@ -188,6 +247,31 @@ impl Process {
         }
         #[cfg(unix)]
         let group = ProcessGroup::new(pid)?;
+        #[cfg(target_os = "macos")]
+        if sandbox.is_some()
+            && let Err(error) = group.track_descendants()
+        {
+            let _ = child.start_kill();
+            let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            return Err(error);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(mut setup) = sandbox
+            && let Err(error) = setup.confirm(
+                &policy,
+                cancel,
+                #[cfg(any(target_os = "macos", windows))]
+                pid,
+            )
+        {
+            let _ = group.kill_force();
+            let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            #[cfg(target_os = "macos")]
+            if let Err(cleanup) = group.finish_descendants() {
+                tracing::error!(%cleanup, "启动中断后未能确认工作区进程退出");
+            }
+            return Err(error);
+        }
         let completion_group = group.clone();
         let deadline = timeout.map(|duration| tokio::time::Instant::now() + duration);
         let input = child.stdin.take();
@@ -211,7 +295,11 @@ impl Process {
                 super::super::job::copy_output(stderr, reader_log),
                 write_input
             );
-            output.and(errors).and(input)
+            // stdout 与 stderr 仍共用原日志；只有纯 stderr 才能核对报错目标。
+            let stdout = output?;
+            let stderr = errors?;
+            input?;
+            Ok::<_, std::io::Error>(!stdout && stderr)
         });
         let completion = Box::pin(async move {
             let _keepalive = keepalive;
@@ -236,6 +324,8 @@ impl Process {
                     return Err(ToolError::new("E_BASH_WAIT", error.to_string()));
                 }
             };
+            #[cfg(target_os = "macos")]
+            let cleanup = completion_group.clone();
             let mut completion_group = Some(completion_group);
             if let Some(group) = completion_group.as_ref() {
                 if group.is_graceful() {
@@ -250,25 +340,31 @@ impl Process {
                     completion_group.take();
                 }
             }
-            match tokio::time::timeout(drain_grace, &mut reader).await {
+            #[cfg(target_os = "macos")]
+            tokio::task::spawn_blocking(move || cleanup.finish_descendants())
+                .await
+                .map_err(|e| ToolError::new("E_BASH_KILL", e.to_string()))??;
+            let complete_stderr = match tokio::time::timeout(drain_grace, &mut reader).await {
                 Ok(joined) => joined
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?,
                 Err(_) => {
                     tracing::warn!("子进程已退出但 stdout 仍被占用，停止读取输出");
                     reader.abort();
+                    false
                 }
-            }
+            };
             if let Some(group) = completion_group.take() {
                 group.mark_reaped_if_empty();
             }
             log.finish()
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
-            let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+            let (tail, intact) = log.diagnostic_tail(complete_stderr);
             Ok(ProcessExit::pipe(
                 status,
                 timed_out,
                 &tail,
+                intact,
                 limits.is_some_and(|limits| {
                     cfg!(target_os = "linux")
                         && limits.memory_max_bytes > 0
@@ -318,7 +414,10 @@ impl Process {
             Ok((pid, group)) => (pid, group),
             Err(_) => {
                 return match worker.await {
-                    Ok(Err(error)) => Err(ToolError::new("E_PTY", error.to_string())),
+                    Ok(Err(error)) => match error.downcast::<ToolError>() {
+                        Ok(error) => Err(error),
+                        Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
+                    },
                     Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
                     Ok(Ok(_)) => Err(ToolError::new("E_PTY", "PTY did not report startup status")),
                 };
@@ -343,6 +442,66 @@ impl Process {
     }
 }
 
+/// portable_pty 的 spawn_command 会关闭非标准 FD。只在需要交接 FD 时直接打开同一对 PTY 的从端。
+#[cfg(target_os = "linux")]
+pub(crate) fn attach_pty(
+    command: &mut std::process::Command,
+    master: Option<i32>,
+) -> std::io::Result<()> {
+    use std::os::fd::FromRawFd;
+    let master = master.ok_or_else(|| std::io::Error::other("missing PTY fd"))?;
+    // TIOCGPTPEER 返回新描述符，避免通过不稳定的 /dev/pts 路径重新查找。
+    let fd = unsafe {
+        libc::ioctl(
+            master,
+            libc::TIOCGPTPEER,
+            libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let slave = unsafe { std::fs::File::from_raw_fd(fd) };
+    configure_terminal(command, slave)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn attach_pty(
+    command: &mut std::process::Command,
+    slave: Option<PathBuf>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = slave.ok_or_else(|| std::io::Error::other("missing PTY slave"))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)?;
+    configure_terminal(command, file)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn configure_terminal(
+    command: &mut std::process::Command,
+    slave: std::fs::File,
+) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    command
+        .stdin(slave.try_clone()?)
+        .stdout(slave.try_clone()?)
+        .stderr(slave);
+    // fork 后仅执行异步信号安全的会话/终端操作，0 已经指向从端。
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_pty(
     args: BashArgs,
@@ -357,6 +516,25 @@ fn run_pty(
     cancel: CancellationToken,
     started: tokio::sync::oneshot::Sender<(Option<u32>, ProcessGroup)>,
 ) -> std::io::Result<ProcessExit> {
+    // 先校验环境与挂载。无效的请求不应占用终端，或被宿主 openpty 错误掩盖。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let prepared = if policy.mode.is_unsandboxed() {
+        None
+    } else {
+        let wrapped =
+            wrap_command(&shell, &args.command, &cwd, &policy).map_err(std::io::Error::other)?;
+        Some(
+            Launch::prepare(
+                wrapped,
+                &cwd,
+                &policy,
+                limits,
+                &args.proxy,
+                args.env.as_ref(),
+            )
+            .map_err(std::io::Error::other)?,
+        )
+    };
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -365,51 +543,6 @@ fn run_pty(
             pixel_height: 0,
         })
         .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let shell = &shell;
-    let user_env = args.env.clone().unwrap_or_default();
-    #[cfg(unix)]
-    let (program, arguments, sandbox_envs, _pty_keepalive) = {
-        let wrapped = wrap_command(shell, &args.command, &cwd, &policy)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        let WrappedCommand {
-            program,
-            args,
-            envs,
-            scratch,
-            overlay_work,
-        } = wrapped;
-        let (program, args) = crate::limits::wrap(program, args, limits);
-        (program, args, envs, (scratch, overlay_work))
-    };
-    #[cfg(windows)]
-    let (program, arguments, sandbox_envs): (
-        std::ffi::OsString,
-        Vec<std::ffi::OsString>,
-        Vec<(std::ffi::OsString, std::ffi::OsString)>,
-    ) = {
-        let (program, arguments) = crate::shell::pty_idle_command(shell);
-        (program.into_os_string(), arguments, Vec::new())
-    };
-    let mut builder = CommandBuilder::new(program);
-    for argument in arguments {
-        builder.arg(argument);
-    }
-    builder.cwd(cwd);
-    #[cfg(windows)]
-    if matches!(
-        shell.kind,
-        crate::shell::ShellKind::Bash | crate::shell::ShellKind::GitBash
-    ) {
-        builder.env("PS1", "");
-    }
-    for (key, value) in user_env {
-        builder.env(key, value);
-    }
-    for (key, value) in sandbox_envs {
-        builder.env(key, value);
-    }
-    builder.env_remove("BASH_ENV");
-    builder.env_remove("ENV");
     let mut reader = pair
         .master
         .try_clone_reader()
@@ -418,13 +551,107 @@ fn run_pty(
         .master
         .take_writer()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let shell = &shell;
+    let user_env = args.env.clone().unwrap_or_default();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let mut sandbox = None;
+    #[cfg(unix)]
+    let mut _pty_keepalive = None;
     #[cfg(windows)]
-    let group = ProcessGroup::new_windows(limits)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut child = pair
-        .slave
-        .spawn_command(builder)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let group = ProcessGroup::new_windows(limits).map_err(std::io::Error::other)?;
+    let mut child: Box<dyn portable_pty::Child + Send + Sync> = if !policy.mode.is_unsandboxed() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let (mut command, setup) = prepared.expect("受限 PTY 已校验启动参数");
+            #[cfg(target_os = "linux")]
+            attach_pty(&mut command, pair.master.as_raw_fd())?;
+            #[cfg(target_os = "macos")]
+            attach_pty(&mut command, pair.master.tty_name())?;
+            sandbox = Some(setup);
+            let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
+            if cancel.is_cancelled() {
+                return Err(std::io::Error::other(ToolError::permission_changed()));
+            }
+            Box::new(command.spawn().map_err(|error| {
+                std::io::Error::other(ToolError::new("E_SANDBOX_UNAVAILABLE", error.to_string()))
+            })?)
+        }
+        #[cfg(windows)]
+        {
+            let (command, setup) = prepared.expect("受限 PTY 已校验启动参数");
+            let builder = crate::sandbox::windows::terminal(&command);
+            sandbox = Some(setup);
+            let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
+            if cancel.is_cancelled() {
+                return Err(std::io::Error::other(ToolError::permission_changed()));
+            }
+            pair.slave
+                .spawn_command(builder)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        unreachable!()
+    } else {
+        #[cfg(unix)]
+        let (program, arguments, sandbox_envs) = {
+            let wrapped = wrap_command(shell, &args.command, &cwd, &policy)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let WrappedCommand {
+                program,
+                args,
+                envs,
+                scratch,
+                overlay_work,
+                ..
+            } = wrapped;
+            let (program, args) = crate::limits::wrap(program, args, limits);
+            _pty_keepalive = Some((scratch, overlay_work));
+            (program, args, envs)
+        };
+        #[cfg(windows)]
+        let (program, arguments, sandbox_envs): (
+            std::ffi::OsString,
+            Vec<std::ffi::OsString>,
+            Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        ) = {
+            let (program, arguments) = crate::shell::pty_idle_command(shell);
+            (program.into_os_string(), arguments, Vec::new())
+        };
+        let mut builder = CommandBuilder::new(program);
+        for argument in arguments {
+            builder.arg(argument);
+        }
+        builder.cwd(cwd);
+        for (name, value) in args.proxy.env() {
+            if let Some(value) = value {
+                builder.env(name, value);
+            } else {
+                builder.env_remove(name);
+            }
+        }
+        #[cfg(windows)]
+        if matches!(
+            shell.kind,
+            crate::shell::ShellKind::Bash | crate::shell::ShellKind::GitBash
+        ) {
+            builder.env("PS1", "");
+            if let Some(path) = shell.bash_tool_path() {
+                builder.env("PATH", path);
+            }
+        }
+        for (key, value) in user_env {
+            builder.env(key, value);
+        }
+        for (key, value) in sandbox_envs {
+            builder.env(key, value);
+        }
+        builder.env_remove("BASH_ENV");
+        builder.env_remove("ENV");
+        let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
+        pair.slave
+            .spawn_command(builder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+    };
     let pid = child.process_id();
     #[cfg(windows)]
     {
@@ -441,7 +668,32 @@ fn run_pty(
     }
     #[cfg(unix)]
     let group = ProcessGroup::new(pid).map_err(|error| std::io::Error::other(error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    if sandbox.is_some()
+        && let Err(error) = group.track_descendants()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other(error));
+    }
     drop(pair.slave);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(setup) = sandbox.as_mut()
+        && let Err(error) = setup.confirm(
+            &policy,
+            &cancel,
+            #[cfg(any(target_os = "macos", windows))]
+            pid,
+        )
+    {
+        let _ = group.kill_force();
+        let _ = child.wait();
+        #[cfg(target_os = "macos")]
+        if let Err(cleanup) = group.finish_descendants() {
+            tracing::error!(%cleanup, "启动中断后未能确认工作区终端退出");
+        }
+        return Err(std::io::Error::other(error));
+    }
     #[cfg(windows)]
     if args.command.contains('\0') {
         return Err(std::io::Error::new(
@@ -452,7 +704,11 @@ fn run_pty(
     #[cfg(unix)]
     let input = args.stdin.unwrap_or_default().into_bytes();
     #[cfg(windows)]
-    let input = crate::shell::pty_input(shell, &args.command, args.stdin.as_deref());
+    let input = if policy.mode.is_unsandboxed() {
+        crate::shell::pty_input(shell, &args.command, args.stdin.as_deref())
+    } else {
+        args.stdin.unwrap_or_default().into_bytes()
+    };
     let writer_thread = std::thread::spawn(move || writer.write_all(&input));
     let began = std::time::Instant::now();
     let _ = started.send((pid, group.clone()));
@@ -504,6 +760,8 @@ fn run_pty(
             .wait_graceful_exit_blocking(graceful_stop_timeout, &cancel)
             .map_err(std::io::Error::other)?;
     }
+    #[cfg(target_os = "macos")]
+    group.finish_descendants().map_err(std::io::Error::other)?;
     // 读写共用一个排空期限；无人读取 stdin 时，写线程也可能一直阻塞。
     let drain_deadline = std::time::Instant::now() + drain_grace;
     while !reader_thread.is_finished() || !writer_thread.is_finished() {
@@ -531,7 +789,7 @@ fn run_pty(
     }
     let status = waited?;
     group.mark_reaped_if_empty();
-    let tail = log.read_tail(80).map(|(text, _)| text).unwrap_or_default();
+    let (tail, _) = log.diagnostic_tail(false);
     Ok(ProcessExit::pty(
         status,
         timed_out,
@@ -552,18 +810,30 @@ mod unix_tests {
     use std::fs;
     use std::sync::Arc;
 
+    #[cfg(target_os = "linux")]
+    mod linux {
+        include!("linux_tests.rs");
+    }
+    #[cfg(target_os = "macos")]
+    mod macos {
+        include!("process/macos_tests.rs");
+    }
+
     fn bash_args(command: &str) -> BashArgs {
         BashArgs {
             description: Some(format!("Run `{command}`")),
             command: command.to_owned(),
             cwd: None,
             env: None,
+            proxy: Default::default(),
             timeout_secs: Some(5),
             lifecycle: Some(crate::tools::bash::BashLifecycle::Monitored),
             pty: Some(false),
             stdin: None,
             asynchronous: false,
             sandbox_permissions: None,
+            additional_directory: None,
+            additional_directories: None,
             justification: None,
             force_bash: false,
         }
@@ -590,9 +860,12 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: mode,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -612,6 +885,78 @@ mod unix_tests {
         )
     }
 
+    #[tokio::test]
+    async fn read_only_agent_shell_uses_private_scratch_when_sharing_is_off() {
+        use moc_protocol::SessionPermission::{Workspace, WorkspaceOnly};
+        let support = crate::sandbox::detect();
+        for mode in [Workspace, WorkspaceOnly] {
+            if !support.supports(mode) {
+                eprintln!("跳过不可用后端 {mode:?}");
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let work = root.path().join("project");
+            fs::create_dir(&work).unwrap();
+            fs::write(work.join("file"), "original").unwrap();
+            fs::write(root.path().join("external"), "external").unwrap();
+            std::os::unix::fs::symlink("../external", work.join("link")).unwrap();
+            let mut p = policy_with(mode, &work, true);
+            p.landlock = support.profile(mode, p.network);
+            p.extra_write.push(root.path().canonicalize().unwrap());
+            p.restrict_writes(None);
+            let script = r#"test "$(cat file)" = original || exit 11
+                printf ok > "$TMPDIR/check" && test "$(cat "$TMPDIR/check")" = ok || exit 12
+                ( : > created ) && exit 13
+                ( : > file ) && exit 14
+                sh -c 'echo leak > link' && exit 15
+                mv file renamed && exit 16
+                rm file && exit 17
+                exit 0"#;
+            for pty in [false, true] {
+                if pty && !support.pty_modes.contains(&(mode, p.network)) {
+                    continue;
+                }
+                let mut args = bash_args(script);
+                args.pty = Some(pty);
+                let log = test_log(root.path().join(format!("{pty}.log"))).await;
+                let process = Process::spawn(
+                    args,
+                    test_shell(),
+                    work.clone(),
+                    Some(Duration::from_secs(5)),
+                    log,
+                    p.clone(),
+                    None,
+                )
+                .await
+                .unwrap();
+                let status = process.completion.await.unwrap();
+                assert_eq!(status.code(), Some(0), "{mode:?} pty={pty}");
+                assert_eq!(fs::read_to_string(work.join("file")).unwrap(), "original");
+                assert_eq!(
+                    fs::read_to_string(root.path().join("external")).unwrap(),
+                    "external"
+                );
+                assert!(!work.join("created").exists());
+            }
+            p.read_only = false;
+            p.overlay_home = false;
+            let log = test_log(root.path().join("control.log")).await;
+            let process = Process::spawn(
+                bash_args("echo ok > created"),
+                test_shell(),
+                work.clone(),
+                Some(Duration::from_secs(5)),
+                log,
+                p,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(process.completion.await.unwrap().code(), Some(0));
+            assert!(work.join("created").is_file());
+        }
+    }
     #[tokio::test]
     async fn workspace_shell_writes_workspace_but_not_external_paths() {
         if !crate::sandbox::detect().supports(moc_protocol::SessionPermission::Workspace) {
@@ -658,7 +1003,7 @@ mod unix_tests {
         .expect("启动 external shell");
         let result = process.completion.await.expect("等待 external shell");
         assert_ne!(result.code(), Some(0));
-        assert!(result.sandbox_denied);
+        assert!(result.denial.is_some());
         assert!(!external.exists(), "沙盒不能写入工作区外");
     }
 
@@ -673,9 +1018,12 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -723,9 +1071,12 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -770,9 +1121,12 @@ mod unix_tests {
         let config = ResolvedSandboxConfig {
             default_mode: moc_protocol::SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: false,
+            host: Default::default(),
+            allowed_read_dirs: Vec::new(),
             allowed_dirs: Vec::new(),
             allowed_commands: Vec::new(),
             extra_read_paths: Vec::new(),
@@ -977,6 +1331,38 @@ mod unix_tests {
         let result = process.completion.await.expect("等待 shell");
         assert_eq!(result.code(), Some(0));
         assert!(!marker.exists(), "BASH_ENV 不应被执行");
+    }
+
+    #[tokio::test]
+    async fn bash_proxy_reaches_pipe_and_pty_before_explicit_env() {
+        let directory = tempfile::tempdir().unwrap();
+        for pty in [false, true] {
+            let mut args = bash_args(
+                r#"test "$HTTP_PROXY" = http://proxy.test:8080 && test "$https_proxy" = http://proxy.test:8080 && test "$ALL_PROXY" = override"#,
+            );
+            args.pty = Some(pty);
+            args.proxy = moc_network::Route::parse("http://proxy.test:8080", "").unwrap();
+            args.env = Some(std::collections::BTreeMap::from([(
+                "ALL_PROXY".into(),
+                "override".into(),
+            )]));
+            let process = Process::spawn(
+                args,
+                test_shell(),
+                directory.path().to_owned(),
+                Some(Duration::from_secs(5)),
+                test_log(directory.path().join(format!("proxy-{pty}.log"))).await,
+                policy(moc_protocol::SessionPermission::Full, directory.path()),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                process.completion.await.unwrap().code(),
+                Some(0),
+                "pty={pty}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -35,13 +35,13 @@ const BRANCH_NOTICE_PREFIX: &str = "Workspace git branch switched ";
 
 // ---------- 快速零子进程探测（.git/HEAD） ----------
 
-struct DiscoveredGit {
-    work_tree: PathBuf,
-    git_dir: PathBuf,
+pub(crate) struct DiscoveredGit {
+    pub(crate) work_tree: PathBuf,
+    pub(crate) git_dir: PathBuf,
 }
 
 /// 沿目录树向上查找 `.git`（目录或 linked worktree 文件），不启动子进程。
-fn discover_git_fast(cwd: &Path) -> Option<DiscoveredGit> {
+pub(crate) fn discover_git_fast(cwd: &Path) -> Option<DiscoveredGit> {
     if !cwd.is_dir() {
         return None;
     }
@@ -80,8 +80,21 @@ fn discover_git_fast(cwd: &Path) -> Option<DiscoveredGit> {
 }
 
 /// 零子进程定位当前工作目录所属的 Git 工作树根（canonical）；用于同仓库会话匹配。
-fn find_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn find_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
     discover_git_fast(cwd).map(|found| found.work_tree)
+}
+
+/// 零子进程定位主仓库工作树根：普通仓库返回自身工作树根，linked worktree 沿 `commondir` 回溯到主仓库。
+pub(crate) fn main_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
+    let found = discover_git_fast(cwd)?;
+    let common = common_git_dir(&found.git_dir);
+    if common != found.git_dir
+        && common.file_name().is_some_and(|name| name == ".git")
+        && let Some(parent) = common.parent()
+    {
+        return Some(parent.to_path_buf());
+    }
+    Some(found.work_tree)
 }
 
 /// 补全索引还需要观察上层忽略文件和工作树共享的 info/exclude。
@@ -91,7 +104,7 @@ pub(crate) fn git_ignore_paths(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// 读取 linked worktree 的 `commondir`（普通仓库返回 `git_dir` 自身）。
-fn common_git_dir(git_dir: &Path) -> PathBuf {
+pub(crate) fn common_git_dir(git_dir: &Path) -> PathBuf {
     let marker = git_dir.join("commondir");
     let Ok(text) = std::fs::read_to_string(marker) else {
         return git_dir.to_path_buf();
@@ -246,7 +259,7 @@ enum GitExecError {
 }
 
 async fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, GitExecError> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::from(crate::shell::ChildKind::Git.command("git"));
     cmd.args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")

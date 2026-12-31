@@ -27,14 +27,15 @@ use crate::error::CoreError;
 use crate::service::CoreInner;
 
 /// `yield` 交付物：报告文本 + 可选的结构化结果（按 `output_schema` 校验过）。
-#[derive(Debug, Clone)]
-pub(crate) struct Yielded {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Yielded {
     pub report: String,
     pub result: Option<serde_json::Value>,
 }
 
 pub(crate) struct AgentRuntime {
     pub info: AgentInfo,
+    pub operation_id: String,
     pub cancel: CancellationToken,
     /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止写入为 `Stopped`。
     pub user_cancelled: bool,
@@ -74,6 +75,7 @@ pub(crate) struct AgentProgressState {
 
 /// 待投递的代理消息；`meta` 为 `None` 表示人类用户直发。
 pub(crate) struct PendingAgentMessage {
+    pub id: String,
     pub meta: Option<AgentMessageMeta>,
     pub message: Message,
 }
@@ -187,18 +189,24 @@ async fn parent_snapshot(
     Ok(record.state.lock().await.clone())
 }
 
+pub(crate) mod boost;
+pub(crate) mod managed;
+pub(crate) mod plan_review;
+pub(crate) mod planning;
 mod spawn;
+pub(crate) mod turbo;
 pub(crate) use spawn::spawn;
+pub(crate) mod delivery;
 mod lifecycle;
+pub(crate) use lifecycle::{ChildPrompt, before_reask, run_direct};
 mod result;
-pub(crate) use lifecycle::activate_swarm;
-pub(crate) use lifecycle::child_cancel;
 pub(crate) use lifecycle::count_recoverable_descendants;
 pub(crate) use lifecycle::note_activity;
 pub(crate) use lifecycle::note_activity_finished;
 pub(crate) use lifecycle::resume_suspended_descendants;
 pub(crate) use lifecycle::retry_agent;
 pub(crate) use lifecycle::retry_wakeup;
+pub(crate) use lifecycle::{SwarmTurn, activate_swarm};
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;
 pub(crate) use messaging::drain_inbox;
@@ -244,6 +252,19 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
+    Planning(String),
+    Boost {
+        model: String,
+        owner: crate::session::entries::BoostOwner,
+    },
+    Turbo {
+        model: String,
+        boundary: std::sync::Arc<crate::turbo::Boundary>,
+    },
+    PlanReviewer {
+        model: Option<String>,
+        contract: crate::session::entries::ReviewContract,
+    },
     Sidekick {
         model: String,
     },
@@ -254,28 +275,6 @@ pub(crate) struct SpawnSpec {
     pub task: String,
     pub title: Option<String>,
     pub profile: SpawnProfile,
-}
-
-/// 唤醒空闲代理所需的交付信息。
-///
-/// `spawn` 的首轮任务两者都为空；被代理消息唤醒时则带着来源信息和已占用的提示锁。
-#[derive(Default)]
-struct Wakeup {
-    /// 来源信息；写入会话后显示为代理间消息，用户直发时为 `None`。
-    agent: Option<AgentMessageMeta>,
-    /// 蜂群唤醒元信息；后台任务唤醒为 `None`。
-    swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
-    /// 派发前已抢占的提示锁。
-    prompt_lock: Option<tokio::sync::OwnedMutexGuard<()>>,
-    /// `sidekick` 工具的 `mode="retry"`：不带新消息重跑，`run_prompt_locked`
-    /// 的 retry 分支负责剪尾并重放未执行的调用。
-    retry: bool,
-    /// 用户通过 `agent/message`（`from_user = true`）唤醒时回显普通用户消息。
-    emit_user: bool,
-    /// 阻塞交接标记：必须在任务启动前写入 `runtime.awaited`，避免快速完成泄漏完成通知。
-    awaited: bool,
-    /// 调用方已在切换模型或预压缩前写入 `FusionAnchor`，`activate` 无需重复记录。
-    anchored: bool,
 }
 
 /// 会话与其注册表状态的组合。
