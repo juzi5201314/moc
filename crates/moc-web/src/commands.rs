@@ -297,6 +297,31 @@ const SWARM_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: Some(false),
 }];
 
+const TURBO_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "task",
+    kind: ParamKind::Choice,
+    required: false,
+    accepts_text: true,
+    description: "web.commands.turbo.param.task.desc",
+    placeholder: "web.commands.turbo.param.task.placeholder",
+    default_behavior: "web.commands.turbo.param.task.default",
+    default_conflicts: &[],
+    default_requires: &[SessionRequirementTag::Session],
+    default_available_during_task: Some(true),
+    choices: &[ParamChoiceSpec {
+        value: "off",
+        label: "",
+        description: "web.commands.turbo.choice.off.desc",
+        params: &[],
+        conflicts: &[],
+        requires: &[SessionRequirementTag::Session],
+        available_during_task: Some(true),
+    }],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: Some(false),
+}];
 const AUTONOMY_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "level",
     kind: ParamKind::Choice,
@@ -675,6 +700,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::Permission => PERMISSION_PARAMS,
         CommandId::Ask => ASK_PARAMS,
         CommandId::Boost => BOOST_PARAMS,
+        CommandId::Turbo => TURBO_PARAMS,
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
         CommandId::Shake => SHAKE_PARAMS,
