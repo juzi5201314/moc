@@ -675,6 +675,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
     };
 
     let plan = |plan_id: &str, status: PlanStatus, version: u32| EntryPayload::Plan {
+        contract: None,
         plan_id: plan_id.into(),
         title: "计划".into(),
         path: format!("local://{plan_id}.md"),

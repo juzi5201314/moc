@@ -227,7 +227,11 @@ pub(super) async fn settle(
     let Some(cp) = record.state.lock().await.boost.clone() else {
         return Ok(());
     };
-    if super::is_suspended_reason(Some(reason)) || inner.is_hibernating(&op.session_id) {
+    let pending = crate::tools::acceptance::active(&*record.state.lock().await).is_some()
+        && (cp.summary.phase != BoostPhase::Answer
+            || !cp.gap.starts_with("Passed:")
+            || op.cancel.is_cancelled());
+    if pending || super::is_suspended_reason(Some(reason)) || inner.is_hibernating(&op.session_id) {
         let mut cp = Arc::unwrap_or_clone(cp);
         cp.summary.suspended = Some(
             record

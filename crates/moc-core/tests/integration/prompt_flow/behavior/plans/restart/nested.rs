@@ -23,7 +23,7 @@ async fn plan_review_nested_exit_replays_only_the_missing_outer_commit() {
         let upstream = MockServer::builder().start().await;
         let first = execute(
             "initial",
-            r#"await tools.plan({title:'方案',markdown:'第一版'}); await tools.exit_plan({});"#,
+            r#"await tools.plan({title:'方案',markdown:'第一版\n## 验收\n- [ ] 核验 ⇒ 通过'}); await tools.exit_plan({recommended_execution_strategy:'normal'});"#,
         );
         let change = execute(
             "change",
@@ -36,7 +36,7 @@ async fn plan_review_nested_exit_replays_only_the_missing_outer_commit() {
         );
         let revision = execute(
             "revision",
-            "await tools.exit_plan({response:'提供独立证据',evidence:[{id:'P',kind:'probe',method:'读取配置',result:'支持'}]});",
+            "await tools.exit_plan({recommended_execution_strategy:'normal',response:'提供独立证据',evidence:[{id:'P',kind:'probe',method:'读取配置',result:'支持'}]});",
         );
         let check = |status: &str| {
             paid(vec![(

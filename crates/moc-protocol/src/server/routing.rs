@@ -530,6 +530,12 @@ define_routes![
         session_plan_revise
     ),
     (
+        SessionPlanContract,
+        SessionPlanContract,
+        handle_session_plan_contract,
+        session_plan_contract
+    ),
+    (
         SessionPlanDiff,
         SessionPlanDiff,
         handle_session_plan_diff,

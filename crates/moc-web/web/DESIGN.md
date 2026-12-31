@@ -132,6 +132,7 @@
 - **工具全局档位**：`Hidden` / `Brief`（`Ctrl+O` 切换），完整输出由单条点击展开至 `rounded-xl bg-code` 等宽卡。流式参数预览按终态形态渲染（`execute` 展示子调用树、`write`/`edit` 展示 6 行 `DiffCard`、`todo` 展示任务树），不吐原始 JSON。
 - **告警与本地便签**：`NoticeRow` 为左缘对齐无框单行，多行详情默认折叠至 `Details`。`/debuginfo`、`/session`、`/compact-skills` 等本地命令输出渲染为 `NoteBlockCard`（同心圆角灰托盘 + 白卡），新便签默认展开，下一条消息后自动收为单行摘要。上下文压缩以居中发丝分隔条 `CompactionDivider` 随工作段一起折叠，悬停展示分阶段明细。
 - **计划卡与审阅（`PlanCard` / `PlanReview`）**：对话内计划卡为 `rounded-xl bg-code` 轻卡（待审用主色 `Review plan`，其余用柔灰 `View`）。右侧审阅面板提供 `Plan` / `Diff` / `Source` / `Auto Review` 分段切换、版本切换、块级与行内批注及固定底栏（`Revise`/`Submit` 与执行分裂按钮）。归档计划只保留执行分裂按钮。主按钮初始为 `Approve & run`，之后沿用本浏览器上次审批成功的执行方式，不沿用模型、引擎或风险确认。
+- **执行策略**：四选一与执行方式分开。底色表示当前选择，品牌色四角星只标记当前版本的推荐，不改变焦点或默认执行策略。图标位等宽，首次亮起一次，减少动态效果时不播放。窄面板换行。
 - **计划批注**：选区下划线、上标和段下批注编号同色，同段按批注 ID 从主题色板取色，一轮内不重复。整段批注或引文无法唯一定位时用左引导线。点击左侧计数折叠本段批注，点击选区展开定位；已提交批注默认隐藏，从顶栏查看。编辑器原位展开，仅保留正文、`Cancel` 和 `Save`。
 - **权限确认与 Sandbox 设置**：`PermissionCard` 无外框、用左侧 2px 引导线标识挂起态，命令落在 `bg-code` 块内并高亮危险片段或可调授权范围；高危将 `Deny` 置首主色，常规将 `Allow once` 置首。`Settings → Sandbox` 置顶展示 `Allowed Folders` 与 `Allowed Commands`，正则模式原地展开三层可视化预览与试测卡。
 - **后台任务状态色**：完成/主动停止用中性灰，`monitored` 非零退出、信号终止与停滞用 `text-warn`，超时与常驻服务意外退出用 `text-destructive`；仅失败、停滞或异常退出项进入工作流异常汇总。

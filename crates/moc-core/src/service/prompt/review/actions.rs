@@ -10,7 +10,7 @@ pub(super) fn legacy_failure(cp: &ReviewCheckpoint) -> bool {
                 && cp.round.as_ref().is_some_and(|r| !r.limitations.is_empty()))
 }
 
-fn action(state: &SessionState, plan: &PlanInfo) -> Option<PlanReviewAction> {
+pub(crate) fn action(state: &SessionState, plan: &PlanInfo) -> Option<PlanReviewAction> {
     let mut submission = None;
     let mut checkpoint = None;
     let mut source = None;
@@ -67,6 +67,11 @@ pub(crate) fn authorize(
     plan: &PlanInfo,
     params: &SessionPlanApproveParams,
 ) -> Result<(), RpcError> {
+    if crate::service::contract::approval(state, plan).map(|a| a.snapshot)
+        != params.approval_snapshot
+    {
+        return Err(stale());
+    }
     let required = action(state, plan);
     if required.is_some() && params.accept_risk.is_none() {
         return Err(invalid(t!("core.err.review_risk").into_owned()));

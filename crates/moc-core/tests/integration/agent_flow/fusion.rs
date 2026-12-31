@@ -419,6 +419,7 @@ async fn fusion_plan_denies_handoff_and_goal_stops_on_partner_failure() {
     assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id.clone(),
             active: false,
         })

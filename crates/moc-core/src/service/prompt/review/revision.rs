@@ -33,6 +33,9 @@ fn apply_snapshot(
             || snapshot.response.as_deref() != args["response"].as_str()
             || json!(snapshot.impossible) != args["impossible"]
             || json!(snapshot.evidence) != evidence
+            || snapshot.contract.as_ref().is_some_and(|c| {
+                json!(c.recommended_execution_strategy) != args["recommended_execution_strategy"]
+            })
             || snapshot
                 .impossible
                 .as_ref()
@@ -405,6 +408,17 @@ pub(super) async fn revise(
             return Err(conflict().into());
         }
         restore_file(record, &turn).await?;
+        if let Some(c) = &turn.contract
+            && crate::service::contract::freeze(
+                &state,
+                draft,
+                Some(c.recommended_execution_strategy),
+            )
+            .map_err(invalid)?
+                != *c
+        {
+            return Err(conflict().into());
+        }
     } else if let Some(draft) = &turn.draft {
         validate_path(draft)?;
         let path = record.paths.plans().join(format!("{}.md", draft.plan_id));
@@ -424,6 +438,7 @@ pub(super) async fn revise(
             exit.clone(),
             submitted,
             submitted.is_some(),
+            turn.contract.as_deref(),
         )
         .await?;
     }

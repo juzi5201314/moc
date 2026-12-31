@@ -149,6 +149,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     for active in [false, true, false] {
         let info = tui
             .call::<SessionPlanMode>(SessionPlanModeParams {
+                planning_strategy: None,
                 session_id: session.id.clone(),
                 active,
             })

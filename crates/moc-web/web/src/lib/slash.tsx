@@ -586,17 +586,22 @@ export function runSlash(
     case "plan": {
       const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
       const grill = ctx.planActive ? undefined : submitted?.planGrill;
-      if (invocation.promptText || hasAttachments) {
+      const raw = invocation.promptText ?? "";
+      const flag = /^--(boost|swarm|turbo|normal)?(?:\s+|$)/.exec(raw);
+      const planningStrategy = flag?.[1] as import("@/protocol/types").PlanStrategy | undefined;
+      const text = flag ? raw.slice(flag[0].length) : raw;
+      if (text || hasAttachments) {
         if (submitted) stashSubmittedDraft(sessionId, submitted);
-        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        void sendPrompt(sessionId, toInput(text, sendingImages, sendingFiles), {
           enterPlan: true,
+          planningStrategy,
           grill,
           ...uploadOpts,
         });
         break;
       }
-      const active = !ctx.planActive;
-      void togglePlanMode(sessionId, active, grill)
+      const active = !!planningStrategy || !ctx.planActive;
+      void togglePlanMode(sessionId, active, grill, planningStrategy)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })

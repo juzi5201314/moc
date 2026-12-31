@@ -1743,6 +1743,13 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>> {
         Box::pin(async move { mode::plan_diff(&self.inner, params).await })
     }
+    fn session_plan_contract(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::SessionPlanContractParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPlanContractResult, RpcError>> {
+        Box::pin(super::contract::query(&self.inner, params))
+    }
 
     fn session_shake_media(
         &self,

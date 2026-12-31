@@ -100,6 +100,18 @@ pub async fn plan_mode(
         state.plan_active
     };
     let mut info = change_plan_mode(inner, &record, &params.session_id, params.active).await?;
+    if params.active
+        && let Some(s) = params.planning_strategy
+    {
+        inner
+            .sessions
+            .append(
+                &params.session_id,
+                super::contract::activity(crate::session::entries::PlanActivity::Strategy(s)),
+            )
+            .await
+            .map_err(to_rpc)?;
+    }
     info.lock = None;
     let state = record.state.lock().await.metadata();
     super::emit_session_config_changed(
@@ -248,6 +260,21 @@ pub(crate) async fn run_plan_approve_with_lock(
     let plan_id = params.plan_id.clone();
     let auto_execute = params.auto_execute;
     let source_session_id = params.session_id.clone();
+    use moc_protocol::{PlanCheckResult, PlanItemStatus, PlanRun, PlanRunStatus, PlanStrategy};
+    let strategy = params.execution_strategy.unwrap_or_default();
+    let run = match strategy {
+        PlanStrategy::Normal => super::prompt::PromptRun::Normal,
+        PlanStrategy::Boost => super::prompt::PromptRun::Boost,
+        PlanStrategy::Swarm => super::prompt::PromptRun::Swarm,
+        PlanStrategy::Turbo => super::prompt::PromptRun::Turbo,
+    };
+    let approved = {
+        let s = record.state.lock().await;
+        s.plans
+            .iter()
+            .find(|p| p.plan_id == plan_id)
+            .and_then(|p| super::contract::approval(&s, p))
+    };
 
     let approve_result = approve_plan_body(&inner, &op, &record, params).await;
     let mut result = match approve_result {
@@ -273,6 +300,44 @@ pub(crate) async fn run_plan_approve_with_lock(
         }
     };
 
+    if let Some(approval) = approved.as_ref() {
+        let progress = PlanRun {
+            run_id: op.operation_id.clone(),
+            target_session_id: result.session_id.clone(),
+            strategy,
+            status: PlanRunStatus::Starting,
+            results: vec![
+                PlanCheckResult {
+                    status: PlanItemStatus::Pending,
+                    observation: String::new(),
+                    evidence: vec![]
+                };
+                approval.contract.acceptance.len()
+            ],
+            approval: approval.clone(),
+            reason: None,
+        };
+        inner
+            .sessions
+            .append(
+                &result.session_id,
+                super::contract::activity(crate::session::entries::PlanActivity::Run(
+                    progress.clone(),
+                )),
+            )
+            .await
+            .map_err(to_rpc)?;
+        if result.session_id != source_session_id {
+            inner
+                .sessions
+                .append(
+                    &source_session_id,
+                    super::contract::activity(crate::session::entries::PlanActivity::Run(progress)),
+                )
+                .await
+                .map_err(to_rpc)?;
+        }
+    }
     if let Ok(target_record) = inner.sessions.get(&result.session_id).await {
         let state = target_record.state.lock().await.metadata();
         if let Some(host) =
@@ -341,7 +406,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                     },
                     record,
                     prompt_lock,
-                    super::prompt::PromptRun::Normal,
+                    run,
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
@@ -384,7 +449,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                     },
                     fork_record,
                     fork_prompt_lock,
-                    super::prompt::PromptRun::Normal,
+                    run,
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
@@ -392,6 +457,9 @@ pub(crate) async fn run_plan_approve_with_lock(
         }
     } else {
         super::queue::failed(&inner, &record, &op).await;
+    }
+    if approved.is_some() && auto_execute {
+        result.auto_prompt = None;
     }
 
     Ok(result)
@@ -428,6 +496,24 @@ async fn approve_plan_body(
     let config = inner
         .project_config(std::path::Path::new(&state.session.cwd))
         .map_err(to_rpc)?;
+    let strategy = params.execution_strategy.unwrap_or_default();
+    if strategy != moc_protocol::PlanStrategy::Normal
+        && (!params.auto_execute
+            || !crate::swarm::supported(&op.capabilities.frontend)
+            || config.agents.max_depth == 0)
+    {
+        return Err(RpcError::of(RpcErrorCode::NotSupported));
+    }
+    if strategy == moc_protocol::PlanStrategy::Boost {
+        for role in [&config.roles.boost_worker, &config.roles.boost_improver] {
+            crate::agents::plan_review::resolve_model(
+                &config,
+                params.execution_model.as_ref().unwrap_or(&state.model),
+                role,
+            )
+            .map_err(to_rpc)?;
+        }
+    }
     let execution_model = config.resolve_model(&state.model).map_err(to_rpc)?;
 
     let auto_prompt = Some(plan_execution_prompt(&plan.path));

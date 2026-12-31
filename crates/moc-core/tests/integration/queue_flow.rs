@@ -493,9 +493,13 @@ async fn unattended_approval_needs_successful_execution_before_dispatch() {
             (
                 "save",
                 "plan",
-                json!({"title":"检查","markdown":"核对结果"}),
+                json!({"title":"检查","markdown":"核对结果\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
             ),
-            ("submit", "exit_plan", json!({})),
+            (
+                "submit",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal",}),
+            ),
         ]);
         let report = tool_stream(vec![(
             "proof",

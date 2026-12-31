@@ -62,8 +62,25 @@ pub(super) async fn approve_plan(
         _ => bail!("{}", t!("cli.cmd.usage_approve")),
     };
     let prev_id = session.id.clone();
+    let approval_snapshot = client
+        .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+            session_id: session.id.clone(),
+            plan_ids: vec![plan.plan_id.clone()],
+        })
+        .await?
+        .approvals
+        .into_iter()
+        .next()
+        .map(|a| {
+            for item in a.contract.acceptance {
+                println!("{} ⇒ {}", item.step, item.expected);
+            }
+            a.snapshot
+        });
     let approved = client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot,
             session_id: session.id.clone(),
             plan_id: plan.plan_id.clone(),
             action,

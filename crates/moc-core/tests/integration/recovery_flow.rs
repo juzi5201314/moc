@@ -667,6 +667,7 @@ async fn fatal_upstream_error_emits_error_and_releases_session_lock() {
     );
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id,
             active: true,
         })
@@ -770,9 +771,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                     (
                         "plan",
                         "plan",
-                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现"}),
+                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     ),
-                    ("exit", "exit_plan", json!({})),
+                    ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ]),
                 "text/event-stream",
             )
@@ -804,6 +805,22 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         let result = h
             .client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: Some(
+                    h.client
+                        .call::<moc_protocol::SessionPlanContract>(
+                            moc_protocol::SessionPlanContractParams {
+                                session_id: id.clone(),
+                                plan_ids: vec![],
+                            },
+                        )
+                        .await
+                        .unwrap()
+                        .approvals
+                        .pop()
+                        .unwrap()
+                        .snapshot,
+                ),
                 session_id: id.clone(),
                 plan_id: plan.plan_id,
                 action,
@@ -841,9 +858,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"失败后重试", "markdown":"# 保留计划"}),
+                            json!({"title":"失败后重试", "markdown":"# 保留计划\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -858,6 +875,22 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
     let error = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: before.plans[0].plan_id.clone(),
             action: PlanAction::ExecuteCompacted,

@@ -1050,6 +1050,14 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
 
+    fn session_plan_contract(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanContractParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionPlanContractResult, RpcError>> {
+        not_supported()
+    }
+
     fn session_plan_review(
         &self,
         _ctx: RequestContext,

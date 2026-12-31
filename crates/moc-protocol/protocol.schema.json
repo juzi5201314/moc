@@ -7814,6 +7814,31 @@
       ],
       "type": "object"
     },
+    "PlanApproval": {
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/PlanContract"
+        },
+        "risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract",
+        "snapshot"
+      ],
+      "type": "object"
+    },
     "PlanCheck": {
       "additionalProperties": false,
       "properties": {
@@ -7906,6 +7931,28 @@
       ],
       "type": "object"
     },
+    "PlanCheckResult": {
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "observation": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanItemStatus"
+        }
+      },
+      "required": [
+        "status",
+        "observation",
+        "evidence"
+      ],
+      "type": "object"
+    },
     "PlanCheckScope": {
       "enum": [
         "fact",
@@ -7922,6 +7969,53 @@
         "needs_input"
       ],
       "type": "string"
+    },
+    "PlanContract": {
+      "properties": {
+        "acceptance": {
+          "items": {
+            "$ref": "#/$defs/PlanAcceptance"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/GrillDecision"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "planning_strategy": {
+          "$ref": "#/$defs/PlanStrategy"
+        },
+        "recommended_execution_strategy": {
+          "$ref": "#/$defs/PlanStrategy"
+        },
+        "requirements": {
+          "type": "string"
+        },
+        "source_session_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_session_id",
+        "plan_id",
+        "version",
+        "planning_strategy",
+        "recommended_execution_strategy",
+        "requirements",
+        "decisions",
+        "acceptance"
+      ],
+      "type": "object"
     },
     "PlanDisposition": {
       "enum": [
@@ -8130,6 +8224,15 @@
       ],
       "type": "object"
     },
+    "PlanItemStatus": {
+      "enum": [
+        "pending",
+        "passed",
+        "failed",
+        "blocked"
+      ],
+      "type": "string"
+    },
     "PlanPageParams": {
       "additionalProperties": false,
       "description": "计划版本按创建顺序分页；游标是当前计划列表的排他上界，追加版本不移动旧下标。",
@@ -8151,6 +8254,32 @@
       },
       "required": [
         "max_entries"
+      ],
+      "type": "object"
+    },
+    "PlanResearch": {
+      "properties": {
+        "assignment": {
+          "type": "string"
+        },
+        "reports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "round": {
+          "type": "string"
+        },
+        "strategy": {
+          "$ref": "#/$defs/PlanStrategy"
+        }
+      },
+      "required": [
+        "round",
+        "strategy",
+        "assignment",
+        "reports"
       ],
       "type": "object"
     },
@@ -8489,6 +8618,57 @@
       ],
       "type": "object"
     },
+    "PlanRun": {
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/PlanApproval"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/PlanCheckResult"
+          },
+          "type": "array"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanRunStatus"
+        },
+        "strategy": {
+          "$ref": "#/$defs/PlanStrategy"
+        },
+        "target_session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "target_session_id",
+        "approval",
+        "strategy",
+        "status",
+        "results"
+      ],
+      "type": "object"
+    },
+    "PlanRunStatus": {
+      "enum": [
+        "starting",
+        "running",
+        "verifying",
+        "paused",
+        "completed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "PlanSeverity": {
       "enum": [
         "P0",
@@ -8533,6 +8713,15 @@
           "type": "string"
         }
       ]
+    },
+    "PlanStrategy": {
+      "enum": [
+        "normal",
+        "boost",
+        "swarm",
+        "turbo"
+      ],
+      "type": "string"
     },
     "PluginCommandInfo": {
       "additionalProperties": false,
@@ -12207,6 +12396,12 @@
         "action": {
           "$ref": "#/$defs/PlanAction"
         },
+        "approval_snapshot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "auto_execute": {
           "description": "批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。",
           "type": "boolean"
@@ -12227,6 +12422,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "execution_strategy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanStrategy"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "plan_id": {
@@ -12285,6 +12490,76 @@
       ],
       "type": "object"
     },
+    "SessionPlanContractParams": {
+      "additionalProperties": false,
+      "properties": {
+        "plan_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanContractResult": {
+      "properties": {
+        "approvals": {
+          "items": {
+            "$ref": "#/$defs/PlanApproval"
+          },
+          "type": "array"
+        },
+        "available": {
+          "items": {
+            "$ref": "#/$defs/PlanStrategy"
+          },
+          "type": "array"
+        },
+        "planning_strategy": {
+          "$ref": "#/$defs/PlanStrategy"
+        },
+        "research": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanResearch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sequence",
+        "planning_strategy",
+        "approvals",
+        "available"
+      ],
+      "type": "object"
+    },
     "SessionPlanDiffParams": {
       "additionalProperties": false,
       "description": "计划版本 diff 参数。",
@@ -12340,6 +12615,16 @@
         "active": {
           "description": "`true` 进入 plan，`false` 退出。",
           "type": "boolean"
+        },
+        "planning_strategy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanStrategy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "session_id": {
           "description": "目标会话。",
@@ -20512,6 +20797,15 @@
           "$ref": "#/$defs/SessionPlanApproveResult"
         },
         "type": "SessionPlanApprove"
+      },
+      "session/plan_contract": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanContractParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPlanContractResult"
+        },
+        "type": "SessionPlanContract"
       },
       "session/plan_diff": {
         "params": {

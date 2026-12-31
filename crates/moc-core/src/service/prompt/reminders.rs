@@ -124,6 +124,31 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
+    {
+        let s = record.state.lock().await;
+        if s.plan_active
+            && !s.session.is_subagent()
+            && s.planning_strategy != moc_protocol::PlanStrategy::Normal
+            && s.review_turn.is_none()
+        {
+            let strategy = s.planning_strategy;
+            let research = if strategy == moc_protocol::PlanStrategy::Normal
+                || s.review_turn.is_some()
+            {
+                ""
+            } else {
+                "Call plan with only research=scope and directions. Compare both reports before drafting; repeat if decisions change."
+            };
+            candidates.push(Reminder::durable("plan-contract",format!("Planning strategy: {strategy:?}. {research} End each new or revised plan with ## Acceptance or ## 验收 and one '- [ ] step ⇒ expected' per line. Use recommended_execution_strategy in exit_plan only, never in prose.")));
+        } else if let Some(run) = crate::tools::acceptance::active(&s) {
+            candidates.push(Reminder::durable("plan-contract",format!("Approved {:?} task. Follow the approved design, not a new plan. Use plan_check({{}}) for criteria and IDs, then plan_check once per item with observations before finishing. Decisions: {:?}",run.strategy,run.approval.contract.decisions)));
+        } else {
+            candidates.push(Reminder::retract(
+                "plan-contract",
+                "The previous plan contract is no longer active.",
+            ));
+        }
+    }
     let boost = record.state.lock().await.boost.clone();
     if let Some(cp) = boost {
         let text = super::boost::reminder(inner, record, &cp).await?;

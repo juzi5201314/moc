@@ -104,6 +104,7 @@ pub(crate) async fn start(
         ..Default::default()
     };
     let task = Task {
+        prepared: None,
         session: op.session_id.clone(),
         summary,
         config: config.turbo.clone(),

@@ -136,6 +136,8 @@ pub struct SessionPlanModeParams {
     pub session_id: String,
     /// `true` 进入 plan，`false` 退出。
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_strategy: Option<super::PlanStrategy>,
 }
 
 /// `session/plan_approve`：批准待审或已归档的计划。
@@ -170,6 +172,10 @@ pub struct SessionPlanApproveParams {
     pub session_id: String,
     pub plan_id: String,
     pub action: PlanAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_strategy: Option<super::PlanStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_snapshot: Option<String>,
     /// `execute_new_session` 的目标会话引擎；缺省继承源会话引擎。
     /// 其他动作下忽略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,6 +422,8 @@ mod tests {
             started_operation_id: None,
         };
         let params = SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: None,
             session_id: "ses_1".into(),
             plan_id: "plan_1".into(),
             action: PlanAction::Execute,
@@ -436,6 +444,8 @@ mod tests {
         assert!(parsed.auto_execute);
         assert_eq!(
             serde_json::to_value(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: None,
                 session_id: "ses_1".into(),
                 plan_id: "plan_1".into(),
                 action: PlanAction::ExecuteNewSession,

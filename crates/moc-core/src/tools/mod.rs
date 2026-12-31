@@ -1,5 +1,6 @@
 //! 工具的公共接口：执行上下文、结果类型，以及按模式筛选的注册表。
 
+pub(crate) mod acceptance;
 pub mod agent;
 pub mod ask;
 pub mod bash;
@@ -524,9 +525,11 @@ pub trait Tool: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ToolScope {
     plan_reviewer: bool,
+    planning_helper: bool,
     evidence_reviewer: bool,
     read_only_agent: bool,
     pub(crate) boost_root: bool,
+    pub(crate) plan_execution: bool,
     pub(crate) turbo_root: bool,
     pub(crate) turbo_worker: bool,
     pub(crate) boost_worker: bool,
@@ -554,9 +557,11 @@ impl ToolScope {
     pub fn top() -> Self {
         Self {
             plan_reviewer: false,
+            planning_helper: false,
             evidence_reviewer: false,
             read_only_agent: false,
             boost_root: false,
+            plan_execution: false,
             turbo_root: false,
             turbo_worker: false,
             boost_worker: false,
@@ -599,6 +604,9 @@ impl ToolScope {
                 == Some(crate::agents::preset::PLAN_REVIEWER),
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
+            plan_execution: state.plan_execution,
+            planning_helper: state.session.agent_preset.as_deref()
+                == Some(crate::agents::planning::ROLE),
             turbo_root: state.turbo_root,
             turbo_worker,
             boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
@@ -630,6 +638,7 @@ impl ToolScope {
     fn permits_tool(&self, tool: &dyn Tool) -> bool {
         match tool.origin() {
             // MCP 服务不受本地目录能力约束；插件只能经只读桥调用本地工具。
+            ToolOrigin::Mcp | ToolOrigin::Plugin if self.planning_helper => false,
             ToolOrigin::Mcp if self.turbo_root || self.turbo_worker => false,
             ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
             ToolOrigin::Plugin if self.plan_reviewer => false,
@@ -637,6 +646,12 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "plan_check" {
+            return self.plan_execution && !self.subagent;
+        }
+        if self.planning_helper {
+            return matches!(name, "read" | "grep" | "find" | "yield");
+        }
         if name == "turbo" {
             return self.turbo_root;
         }
@@ -874,6 +889,7 @@ impl ToolRegistry {
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),
                 Arc::new(plan::PlanTool),
+                Arc::new(acceptance::Acceptance),
                 Arc::new(boost::BoostTool),
                 Arc::new(crate::turbo::TurboTool),
                 Arc::new(plan::ExitPlanTool),

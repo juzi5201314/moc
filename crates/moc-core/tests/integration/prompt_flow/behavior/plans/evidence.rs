@@ -19,9 +19,13 @@ fn initial() -> String {
         (
             "save",
             "plan",
-            json!({"title":"沙盒","markdown":"核实 ABI\n运行 bwrap 与 PTY 测试，预期全部通过"}),
+            json!({"title":"沙盒","markdown":"核实 ABI\n运行 bwrap 与 PTY 测试，预期全部通过\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
         ),
-        ("submit", "exit_plan", json!({})),
+        (
+            "submit",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"normal",}),
+        ),
     ])
 }
 
@@ -29,7 +33,7 @@ fn reply(id: &str, evidence: Vec<Value>) -> String {
     support::tool_stream(vec![(
         id,
         "exit_plan",
-        json!({"response":"按编号复查，见证据","evidence":evidence}),
+        json!({"recommended_execution_strategy":"normal","response":"按编号复查，见证据","evidence":evidence}),
     )])
 }
 
@@ -172,7 +176,21 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                 .await
                 .is_err()
         );
+        let snapshot = h
+            .client
+            .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+                session_id: id.clone(),
+                plan_ids: vec![],
+            })
+            .await
+            .unwrap()
+            .approvals
+            .pop()
+            .unwrap()
+            .snapshot;
         let params = |action, accept_risk| SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(snapshot.clone()),
             session_id: id.clone(),
             plan_id: token.plan_id.clone(),
             action,
@@ -221,6 +239,7 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
         if accept {
             h.client
                 .call::<SessionPlanMode>(SessionPlanModeParams {
+                    planning_strategy: None,
                     session_id: id.clone(),
                     active: false,
                 })
@@ -234,7 +253,24 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
             );
             let fresh = reviews(&h, &id).await.pop().unwrap().action.unwrap();
             h.client
-                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(fresh)))
+                .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                    approval_snapshot: Some(
+                        h.client
+                            .call::<moc_protocol::SessionPlanContract>(
+                                moc_protocol::SessionPlanContractParams {
+                                    session_id: id.clone(),
+                                    plan_ids: vec![],
+                                },
+                            )
+                            .await
+                            .unwrap()
+                            .approvals
+                            .pop()
+                            .unwrap()
+                            .snapshot,
+                    ),
+                    ..params(PlanAction::Execute, Some(fresh))
+                })
                 .await
                 .unwrap();
             assert_eq!(h.load(&id).await.plans[0].status, PlanStatus::Approved);
@@ -310,7 +346,7 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
             support::tool_stream(vec![(
                 "answer",
                 "exit_plan",
-                json!({"response":"补充验收","evidence":[change]}),
+                json!({"recommended_execution_strategy":"normal","response":"补充验收","evidence":[change]}),
             )]),
             report("omitted", vec![], vec![]),
             report("bad_line", vec![], vec![invalid]),

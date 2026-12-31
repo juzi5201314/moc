@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 8692f5d6de11d8da
+// schema sha256: 9891f6d6689aa124
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1095,6 +1095,11 @@ export type PermissionOptionKind = "allow_once" | "allow_session" | "reject_once
 export type PlanAction = "execute" | "execute_compacted" | "execute_new_session";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanStrategy".
+ */
+export type PlanStrategy = "normal" | "boost" | "swarm" | "turbo";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanCheckScope".
  */
 export type PlanCheckScope = "fact" | "implementation";
@@ -1103,6 +1108,11 @@ export type PlanCheckScope = "fact" | "implementation";
  * via the `definition` "PlanCheckStatus".
  */
 export type PlanCheckStatus = "pending" | "verified" | "dismissed" | "acceptance" | "needs_input";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanItemStatus".
+ */
+export type PlanItemStatus = "pending" | "passed" | "failed" | "blocked";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanDisposition".
@@ -1150,6 +1160,17 @@ export type PlanReviewPhase =
   | "cancelled"
   | "failed"
   | "suspended";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanRunStatus".
+ */
+export type PlanRunStatus =
+  | "starting"
+  | "running"
+  | "verifying"
+  | "paused"
+  | "completed"
+  | "cancelled";
 /**
  * 单次提示的执行模式：仅约束该次 `session/prompt`，提示结束即失效。
  *
@@ -6123,6 +6144,44 @@ export interface PlanAnnotation {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanApproval".
+ */
+export interface PlanApproval {
+  contract: PlanContract;
+  risk?: PlanReviewAction | null;
+  snapshot: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanContract".
+ */
+export interface PlanContract {
+  acceptance: PlanAcceptance[];
+  decisions: GrillDecision[];
+  plan_id: string;
+  planning_strategy: PlanStrategy;
+  recommended_execution_strategy: PlanStrategy;
+  requirements: string;
+  source_session_id: string;
+  version: number;
+}
+/**
+ * 在用户打开确认时冻结；重新提交或重审后，原操作失效。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewAction".
+ */
+export interface PlanReviewAction {
+  checkpoint: string;
+  plan_id: string;
+  review_id: string;
+  round: number;
+  session_id: string;
+  submission: string;
+  version: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanCheck".
  */
 export interface PlanCheck {
@@ -6149,6 +6208,15 @@ export interface PlanCheckCounts {
   needs_input: number;
   pending: number;
   verified: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckResult".
+ */
+export interface PlanCheckResult {
+  evidence: string[];
+  observation: string;
+  status: PlanItemStatus;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6237,6 +6305,16 @@ export interface PlanPageParams {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanResearch".
+ */
+export interface PlanResearch {
+  assignment: string;
+  reports: string[];
+  round: string;
+  strategy: PlanStrategy;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReview".
  */
 export interface PlanReview {
@@ -6249,21 +6327,6 @@ export interface PlanReview {
   recovery?: PlanReviewRecovery | null;
   rounds: PlanReviewRound[];
   summary: PlanReviewSummary;
-}
-/**
- * 在用户打开确认时冻结；重新提交或重审后，原操作失效。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PlanReviewAction".
- */
-export interface PlanReviewAction {
-  checkpoint: string;
-  plan_id: string;
-  review_id: string;
-  round: number;
-  session_id: string;
-  submission: string;
-  version: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6326,6 +6389,19 @@ export interface PlanReviewSummary {
 export interface PlanReviewSupplement {
   action: PlanReviewAction;
   text: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanRun".
+ */
+export interface PlanRun {
+  approval: PlanApproval;
+  reason?: string | null;
+  results: PlanCheckResult[];
+  run_id: string;
+  status: PlanRunStatus;
+  strategy: PlanStrategy;
+  target_session_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8279,6 +8355,7 @@ export interface SessionPlanApproveParams {
    */
   accept_risk?: PlanReviewAction | null;
   action: PlanAction;
+  approval_snapshot?: string | null;
   /**
    * 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
    */
@@ -8293,6 +8370,7 @@ export interface SessionPlanApproveParams {
    * 其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。
    */
   execution_model?: string | null;
+  execution_strategy?: PlanStrategy | null;
   plan_id: string;
   session_id: string;
 }
@@ -8326,6 +8404,26 @@ export interface SessionPlanApproveResult {
    * 当 `auto_execute = true` 且 Core 已直接在目标会话启动执行时给出该操作 ID；前端不应重复发送 `session/prompt`。
    */
   started_operation_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanContractParams".
+ */
+export interface SessionPlanContractParams {
+  plan_ids?: string[];
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanContractResult".
+ */
+export interface SessionPlanContractResult {
+  approvals: PlanApproval[];
+  available: PlanStrategy[];
+  planning_strategy: PlanStrategy;
+  research?: PlanResearch | null;
+  run?: PlanRun | null;
+  sequence: number;
 }
 /**
  * 计划版本 diff 参数。
@@ -8378,6 +8476,7 @@ export interface SessionPlanModeParams {
    * `true` 进入 plan，`false` 退出。
    */
   active: boolean;
+  planning_strategy?: PlanStrategy | null;
   /**
    * 目标会话。
    */

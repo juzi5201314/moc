@@ -42,7 +42,7 @@ impl Tool for PlanTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a new plan draft once. To revise an existing plan, read it and use edit on its local:// URI. Submit via exit_plan."
+        "Create one draft. End with exactly one ## Acceptance or ## 验收 section. Every nonblank line there must be '- [ ] step ⇒ expected' (optional [post-delivery] before step for external checks only). Include all required checks. Revise via edit on local://, submit via exit_plan."
     }
 
     fn tier(&self) -> Tier {
@@ -58,6 +58,7 @@ impl Tool for PlanTool {
             "plan",
             schema(
                 serde_json::json!({
+                "research":{"type":"string","description":"For multi-agent planning only: call plan with just research (scope and directions) before drafting. Repeat after decisions change."},
                     "title": {"type":"string"},
                     "markdown": {"type":"string","description":"Initial plan text only. Never rewrite an existing plan here."},
                     "resolved_decisions": {
@@ -74,7 +75,7 @@ impl Tool for PlanTool {
                         }
                     },
                 }),
-                &["title", "markdown"],
+                &[],
             ),
         )
     }
@@ -85,6 +86,11 @@ impl Tool for PlanTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
+            if args.as_object().is_some_and(|x| x.len() == 1)
+                && let Some(scope) = args["research"].as_str()
+            {
+                return crate::agents::planning::research(ctx, scope).await;
+            }
             let args = parse_plan_args(args)?;
             let saved = write_draft(ctx, args.title, args.markdown).await?;
             if !args.resolved_decisions.is_empty() {
@@ -465,6 +471,7 @@ impl Tool for ExitPlanTool {
             "exit_plan",
             schema(
                 serde_json::json!({
+                "recommended_execution_strategy":{"enum":["normal","boost","swarm","turbo"],"description":"Required on every new or changed version. Choose independently of drafting: normal for short tasks, boost for sequential refinement, swarm for parallel work, turbo for competing testable implementations. Never mention this recommendation in prose."},
                     "response": {"type":"string","description":"Address each finding by ID with changes or counterevidence."},
                     "evidence":{"type":"array","description":"Automatic revisions only. One answer per pending check. Give a source locator, probe steps, plan change or failed attempts in method and the result or missing input in result. External requires an attempted alternative.","items":{
                         "type":"object","additionalProperties":false,"required":["id","kind","method","result"],
@@ -486,6 +493,7 @@ impl Tool for ExitPlanTool {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct ExitPlanArgs {
+                recommended_execution_strategy: Option<moc_protocol::PlanStrategy>,
                 response: Option<String>,
                 evidence: Option<Vec<moc_protocol::PlanEvidence>>,
                 impossible: Option<moc_protocol::PlanImpossibility>,
@@ -506,6 +514,12 @@ impl Tool for ExitPlanTool {
                 return Err(ToolError::new(
                     "E_BAD_PAYLOAD",
                     "Provide a goal, proof and alternatives.",
+                ));
+            }
+            if args.impossible.is_some() && args.recommended_execution_strategy.is_some() {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "Do not recommend execution for an impossibility claim",
                 ));
             }
             let mut state = ctx.state.lock().await;
@@ -532,6 +546,24 @@ impl Tool for ExitPlanTool {
                     ));
                 }
             }
+            let contract = state
+                .review_turn
+                .as_ref()
+                .and_then(|t| t.draft.as_ref())
+                .filter(|d| {
+                    args.impossible.is_none()
+                        && state
+                            .plans
+                            .iter()
+                            .rev()
+                            .find(|x| x.status == PlanStatus::Submitted)
+                            .is_none_or(|p| p.markdown != d.markdown || p.title != d.title)
+                })
+                .map(|d| {
+                    crate::service::contract::freeze(&state, d, args.recommended_execution_strategy)
+                })
+                .transpose()
+                .map_err(|s| ToolError::new("E_BAD_PAYLOAD", s))?;
             let crate::session::state::SessionState {
                 review_turn, plans, ..
             } = &mut *state;
@@ -565,6 +597,10 @@ impl Tool for ExitPlanTool {
                             .saturating_add(1);
                         draft.previous_plan_id = current.map(|p| p.plan_id.clone());
                         draft.status = PlanStatus::Submitted;
+                        turn.contract = contract.map(|mut c| {
+                            c.version = draft.version;
+                            c
+                        });
                         return Ok(ToolOutcome::end_prompt(submitted_message(draft)));
                     }
                 }
@@ -649,17 +685,29 @@ impl Tool for ExitPlanTool {
             };
             let review = plan.status == PlanStatus::Draft && ctx.config.auto_plan_review;
             let mut submitted = plan;
+            if submitted.status != PlanStatus::Draft {
+                return Ok(ToolOutcome::end_prompt(submitted_message(&submitted)));
+            }
             submitted.status = PlanStatus::Submitted;
             submitted.version = version;
             if submitted.previous_plan_id.is_none() {
                 submitted.previous_plan_id =
                     previous.as_ref().map(|previous| previous.plan_id.clone());
             }
+            let mut payload = EntryPayload::plan(&submitted, PlanStatus::Submitted);
+            if let EntryPayload::Plan { contract, .. } = &mut payload {
+                let state = ctx.state.lock().await;
+                *contract = Some(
+                    crate::service::contract::freeze(
+                        &state,
+                        &submitted,
+                        args.recommended_execution_strategy,
+                    )
+                    .map_err(|s| ToolError::new("E_BAD_PAYLOAD", s))?,
+                );
+            }
             ctx.sessions
-                .append(
-                    &ctx.session_id,
-                    EntryPayload::plan(&submitted, PlanStatus::Submitted),
-                )
+                .append(&ctx.session_id, payload)
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
             crate::service::queue::plan_checkpoint(

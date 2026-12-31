@@ -258,6 +258,32 @@ pub(crate) async fn retry(
     gate.current = Some(task);
     Ok(mode)
 }
+pub(crate) async fn swarm_wake(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    op: &OperationContext,
+) -> Result<(), RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    let Some(mut task) = gate.disk.waiting.clone().or_else(|| gate.current.clone()) else {
+        return Ok(());
+    };
+    {
+        let s = record.state.lock().await;
+        let Some(run) = crate::tools::acceptance::active(&s) else {
+            return Ok(());
+        };
+        if run.strategy!=moc_protocol::PlanStrategy::Swarm || task.plan_id.as_ref()!=Some(&run.approval.contract.plan_id)||task.awaiting_execution||s.swarm.is_none()||!s.entries.iter().any(|e|e.id()==task.entry_id&&matches!(e,StoredEntry::Message{user_input:Some(UserInput::PlanExecution(id)),..} if Some(id)==task.plan_id.as_ref())){return Ok(())}
+    }
+    let waiting = waiting(&gate, &task.operation_id);
+    task.operation_id.clone_from(&op.operation_id);
+    if waiting {
+        let mut next = gate.disk.clone();
+        next.waiting = Some(task.clone());
+        publish(inner, &op.session_id, record, &mut gate, next, None).await?;
+    }
+    gate.current = Some(task);
+    Ok(())
+}
 
 /// 扫描本任务实际写入的计划及审查记录，不读其它任务的最近终态。
 /// 恢复审查可直接合成 Stop，且 Impossible 不一定带有 plan_id。

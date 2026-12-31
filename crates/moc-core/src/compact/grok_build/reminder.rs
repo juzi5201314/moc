@@ -306,6 +306,7 @@ mod tests {
         let mut initial = state();
         initial.apply_entry(Entry::from_payload(
             EntryPayload::Plan {
+                contract: None,
                 plan_id: "plan_b".into(),
                 title: "计划".into(),
                 path: uri.into(),

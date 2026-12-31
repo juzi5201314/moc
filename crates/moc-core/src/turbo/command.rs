@@ -61,6 +61,7 @@ enum Action {
     },
     Deliver {
         reason: String,
+        preparation: Option<String>,
     },
     Pause {
         reason: String,
@@ -87,6 +88,7 @@ impl Tool for TurboTool {
                 json!({
                     "task_id":{"type":"string"},
                     "action":{"enum":["plan","advance","inspect","select","rework","respond","deliver","pause"]},
+                "preparation":{"type":"string","description":"After checking the final image pass its preparation ID to confirm delivery."},
                     "write":{"type":"boolean","description":"True ONLY for an explicit user request to change project files. Never for investigation or ambiguity."},
                     "groups":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
                         "id":{"type":"string"},"objective":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}},
@@ -190,7 +192,7 @@ async fn dispatch(ctx: &ToolCtx, id: &str, action: Action) -> Result<ToolOutcome
             if live.task.summary.phase == TurboPhase::Integrating {
                 let (task, store) = (live.task.clone(), live.store.clone());
                 drop(gate);
-                return deliver(ctx, task, store).await;
+                return deliver(ctx, task, store, None).await;
             }
             drop(gate);
             return scheduler::drive(ctx).await.map(ToolOutcome::success);
@@ -229,7 +231,10 @@ async fn dispatch(ctx: &ToolCtx, id: &str, action: Action) -> Result<ToolOutcome
             ));
         }
         Action::Pause { reason } => live.pause(&reason),
-        Action::Deliver { reason } => {
+        Action::Deliver {
+            reason,
+            preparation,
+        } => {
             if !live.task.ready() || !live.cancels.is_empty() || reason.trim().is_empty() {
                 return Err(error(
                     "Select one verified implementation per group and wait for outstanding work",
@@ -240,7 +245,7 @@ async fn dispatch(ctx: &ToolCtx, id: &str, action: Action) -> Result<ToolOutcome
             live.save(&ctx.core).await?;
             let (task, store) = (live.task.clone(), live.store.clone());
             drop(gate);
-            return deliver(ctx, task, store).await;
+            return deliver(ctx, task, store, preparation).await;
         }
     }
     live.save(&ctx.core).await?;
@@ -308,7 +313,12 @@ async fn check_final(
     Ok(FinalResult { checks, journal })
 }
 
-async fn deliver(ctx: &ToolCtx, task: Task, store: super::snapshot::Store) -> Result<ToolOutcome> {
+async fn deliver(
+    ctx: &ToolCtx,
+    task: Task,
+    store: super::snapshot::Store,
+    preparation: Option<String>,
+) -> Result<ToolOutcome> {
     let runtime = ctx.core.runtime(&ctx.session_id).await;
     let mut pending = runtime.turbo.final_check.lock().await;
     let job = pending.get_or_insert_with(|| {
@@ -362,6 +372,47 @@ async fn deliver(ctx: &ToolCtx, task: Task, store: super::snapshot::Store) -> Re
         live.task.summary.message = e.to_string().chars().take(512).collect();
         live.save(&ctx.core).await?;
         return Err(e);
+    }
+    let run = crate::tools::acceptance::active(&*ctx.state.lock().await).cloned();
+    if let Some(run) = run {
+        let image = json!([
+            run.run_id,
+            task.summary.revision,
+            task.groups.iter().map(|g| &g.selected).collect::<Vec<_>>(),
+            &journal
+        ]);
+        if live.task.prepared.as_ref().is_none_or(|(_, v)| *v != image) {
+            let key = crate::ids::entry_id();
+            live.task.prepared = Some((key.clone(), image));
+            live.task.summary.phase = TurboPhase::Running;
+            live.save(&ctx.core).await?;
+            let mut reset = run;
+            for item in &mut reset.results {
+                item.evidence.clear();
+                item.status = moc_protocol::PlanItemStatus::Pending;
+            }
+            reset.status = moc_protocol::PlanRunStatus::Starting;
+            ctx.sessions
+                .append(
+                    &ctx.session_id,
+                    crate::service::contract::activity(crate::session::entries::PlanActivity::Run(
+                        reset,
+                    )),
+                )
+                .await
+                .map_err(error)?;
+            return Ok(ToolOutcome::success(format!(
+                "Final image prepared, not delivered. Register checks via plan_check and repeat deliver with preparation={key}. Checks: {}",
+                json!(live.task.checks)
+            )));
+        }
+        if live.task.prepared.as_ref().map(|p| &p.0) != preparation.as_ref()
+            || !crate::tools::acceptance::ready(&*ctx.state.lock().await, true)
+        {
+            live.task.summary.phase = TurboPhase::Running;
+            live.save(&ctx.core).await?;
+            return Err(error("Confirm the prepared image after plan_check"));
+        }
     }
     if let Some((mut journal, verified_base)) = journal {
         workspace::authorize(ctx, repo, &journal.patch)?;

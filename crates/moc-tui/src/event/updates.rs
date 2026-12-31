@@ -409,6 +409,11 @@ pub(super) fn apply_update_and_refresh(
     // core 在用户主动切换模型时更新最近使用列表；重读配置让选择器的 Recent 分组跟上。
     let model_changed = matches!(&update, SessionUpdate::ModelChanged { .. });
     apply_update(app, update);
+    if prompt_finished
+        && matches!(&app.modal,Some(Modal::Plan{state}) if state.contract.is_none()&&state.status.can_approve())
+    {
+        super::plan::request_audits(app, connection, None);
+    }
     if review_update {
         super::plan::request_audits(app, connection, None);
         if let Some(Modal::Plan { state }) = &app.modal

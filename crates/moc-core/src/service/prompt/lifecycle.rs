@@ -658,6 +658,31 @@ async fn run_owned(
         crate::swarm::after_root(&inner, &op_ctx, finished_normally, interrupted, failure)
             .await
             .map_err(to_rpc)?;
+        let bound = crate::tools::acceptance::active(&*record.state.lock().await)
+            .is_some_and(|r| r.strategy == moc_protocol::PlanStrategy::Swarm);
+        if bound
+            && crate::swarm::summary(&inner, &session_id)
+                .await
+                .is_some_and(|s| s.phase == moc_protocol::SwarmPhase::Complete)
+        {
+            let ok = crate::tools::acceptance::settle(
+                &inner,
+                &record,
+                finished_normally && !op_ctx.cancel.is_cancelled(),
+            )
+            .await?;
+            let _ = crate::service::queue::finish(
+                &inner,
+                &record,
+                &op_ctx,
+                &mut op_guard,
+                prompt_lock,
+                ok,
+                effective_caps,
+            )
+            .await?;
+            return result;
+        }
         // 释放旧操作后复查邮箱；交叉发帖可能恰好落在旧锁的最后一个窗口中。
         drop(prompt_lock);
         drop(op_guard);
@@ -680,14 +705,17 @@ async fn run_owned(
     let queue_success = normal_stop
         && sequence_after != sequence_before
         && !record.state.lock().await.turbo_active();
+    let no_boost = record.state.lock().await.boost.is_none();
+    let queue_success =
+        crate::tools::acceptance::settle(&inner, &record, queue_success && no_boost).await?;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
-        let require_review = inner
+        let config = inner
             .project_config(std::path::Path::new(&plugin_state.session.cwd))
-            .map_err(to_rpc)?
-            .auto_plan_review;
+            .map_err(to_rpc)?;
+        let require_review = config.auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
@@ -707,9 +735,16 @@ async fn run_owned(
                             review.phase == moc_protocol::PlanReviewPhase::Passed
                         })
                 })
-                .map(|plan| plan.plan_id.clone())
+                .and_then(|plan| {
+                    let a = crate::service::contract::approval(&state, plan);
+                    let strategy = config.unattended_strategy.resolve(
+                        a.as_ref()
+                            .map(|x| x.contract.recommended_execution_strategy),
+                    )?;
+                    Some((plan.plan_id.clone(), strategy, a.map(|x| x.snapshot)))
+                })
         };
-        if let Some(plan_id) = submitted_plan_id
+        if let Some((plan_id, strategy, approval_snapshot)) = submitted_plan_id
             && let Some(next_guard) = crate::service::queue::approval(
                 &inner,
                 &record,
@@ -735,6 +770,8 @@ async fn run_owned(
                     next_op,
                     next_guard,
                     SessionPlanApproveParams {
+                        execution_strategy: Some(strategy),
+                        approval_snapshot,
                         session_id: session_id.clone(),
                         plan_id,
                         action: PlanAction::ExecuteCompacted,

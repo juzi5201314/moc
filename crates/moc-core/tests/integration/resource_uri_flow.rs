@@ -384,6 +384,7 @@ async fn tool_documents_preserve_visibility_and_read_only_boundaries() {
     harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.clone(),
             active: true,
         })

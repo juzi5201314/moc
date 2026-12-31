@@ -39,6 +39,7 @@ import type {
   PlanReviewAction,
   SessionEngine,
 } from "@/protocol/types";
+import { PlanStrategyBar } from "./plan-strategy";
 
 export type PlanViewTab = "plan" | "diff" | "source" | "review";
 
@@ -271,6 +272,8 @@ export function PlanReviewHeader({
 }
 
 export function PlanReviewFooter({
+  sessionId,
+  onJumpLine,
   plan,
   annotatable,
   risk,
@@ -301,6 +304,8 @@ export function PlanReviewFooter({
   onAction,
   onToggleSubmitted,
 }: {
+  sessionId: string;
+  onJumpLine: (line: number) => void;
   plan: PlanInfo;
   annotatable: boolean;
   risk?: PlanReview;
@@ -459,6 +464,12 @@ export function PlanReviewFooter({
         </FoldPanel>
       )}
 
+      <PlanStrategyBar
+        sessionId={sessionId}
+        plan={plan}
+        busy={busy || submitting || !!riskLoading}
+        onJump={onJumpLine}
+      />
       {(annotatable || plan.status === "archived") && (
         <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
           {annotatable && (

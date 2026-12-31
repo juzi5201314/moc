@@ -83,6 +83,32 @@ impl Default for TurboConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PlanConfig {
     pub review: ReviewConfig,
+    pub unattended_strategy: UnattendedStrategy,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnattendedStrategy {
+    #[default]
+    Normal,
+    Recommended,
+    Boost,
+    Swarm,
+    Turbo,
+}
+impl UnattendedStrategy {
+    pub fn resolve(
+        self,
+        recommended: Option<moc_protocol::PlanStrategy>,
+    ) -> Option<moc_protocol::PlanStrategy> {
+        use moc_protocol::PlanStrategy::*;
+        Some(match self {
+            Self::Normal => Normal,
+            Self::Boost => Boost,
+            Self::Swarm => Swarm,
+            Self::Turbo => Turbo,
+            Self::Recommended => recommended?,
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

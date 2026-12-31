@@ -1,0 +1,10 @@
+@media (prefers-reduced-motion: no-preference) {
+  .plan-spark {
+    animation: plan-glint 640ms ease-in-out;
+  }
+  @keyframes plan-glint {
+    45% {
+      transform: scale(1.22) rotate(10deg);
+    }
+  }
+}

@@ -628,6 +628,8 @@ export function PlanReview({
 
       {showFooter && (
         <PlanReviewFooter
+          sessionId={sessionId}
+          onJumpLine={jumpToLine}
           plan={plan}
           annotatable={annotatable}
           risk={risk}

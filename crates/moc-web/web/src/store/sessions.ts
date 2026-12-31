@@ -36,6 +36,7 @@ export type DraftWorktreeConfig = {
 
 /** 首次发送前的本地会话参数。 */
 export type DraftSession = {
+  planningStrategy?: import("@/protocol/types").PlanStrategy;
   cwd: string;
   model?: string;
   engine: SessionEngine;

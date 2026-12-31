@@ -799,20 +799,20 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
         app.set_notice(t!("tui.common.no_session"));
         return;
     };
-    let text = rest.trim();
+    let (planning_strategy, text) = moc_protocol::PlanStrategy::parse_prefix(rest.trim());
     if !text.is_empty() {
         send_plan_prompt(
             app,
             connection,
-            text.to_owned(),
+            rest.trim().to_owned(),
             vec![moc_protocol::InputPart::Text {
-                text: text.to_owned(),
+                text: rest.trim().to_owned(),
             }],
             None,
         );
         return;
     }
-    let active = !session.plan_active;
+    let active = planning_strategy.is_some() || !session.plan_active;
     if active {
         app.entering_plan = Some(GrillIntensity::Off);
     }
@@ -822,6 +822,7 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
     moc_shared::task::spawn(async move {
         if let Err(error) = client
             .call::<SessionPlanMode>(SessionPlanModeParams {
+                planning_strategy,
                 session_id: session_id.clone(),
                 active,
             })

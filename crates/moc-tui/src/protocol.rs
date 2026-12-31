@@ -100,6 +100,7 @@ pub enum AppEvent {
     PlanRevised(anyhow::Result<moc_protocol::methods::SessionPlanReviseResult>),
     /// 计划版本 diff 回执。
     PlanDiff(anyhow::Result<moc_protocol::methods::SessionPlanDiffResult>),
+    PlanContract(String, u64, moc_protocol::SessionPlanContractResult),
     PlanAudits(
         String,
         u64,

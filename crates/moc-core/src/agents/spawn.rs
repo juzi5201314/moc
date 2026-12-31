@@ -40,6 +40,7 @@ async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
+        SpawnProfile::Planning(model) => (model, super::planning::metadata()),
         SpawnProfile::Boost { model, owner } => (model, super::boost::metadata(owner)),
         SpawnProfile::Turbo { model, boundary } => {
             (model, super::turbo::metadata(boundary.readonly))
@@ -154,7 +155,10 @@ pub(super) async fn create_child(
     let (model, mut agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
     agent_meta.read_only |= parent.read_only_agent();
     // 浏览器与独立审查不继承父会话的 PTC / CLM 引擎。
-    let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
+    let child_engine = if reviewer
+        || agent_meta.preset.as_deref() == Some(super::planning::ROLE)
+        || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE)
+    {
         moc_protocol::SessionEngine::Standard
     } else {
         parent.engine

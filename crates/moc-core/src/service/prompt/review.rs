@@ -1,6 +1,6 @@
 //! 计划审查占用主会话的提示锁，独立审查子会话跨轮复用。
 mod actions;
-pub(crate) use actions::{authorize, details};
+pub(crate) use actions::{action, authorize, details};
 mod checks;
 mod report;
 use crate::session::entries::ReviewContract;
@@ -482,7 +482,7 @@ async fn drive(
                 .reviewer_delivery
                 .clone()
                 .ok_or_else(handoff::input_error)?;
-            handoff::commit_plans(inner, op, &state, h, delivery, None, true).await?;
+            handoff::commit_plans(inner, op, &state, h, delivery, None, true, None).await?;
             next.summary.impossible = Some(conclusion);
             next.step = Phase::Impossible;
         }

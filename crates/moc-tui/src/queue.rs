@@ -436,6 +436,31 @@ fn send_prompt_with_options(
 ) {
     let client = client.clone();
     moc_shared::task::spawn(async move {
+        let mut parts = parts;
+        if enter_plan
+            && let Some(InputPart::Text { text }) = parts
+                .iter_mut()
+                .find(|p| matches!(p, InputPart::Text { .. }))
+        {
+            let (strategy, body) = moc_protocol::PlanStrategy::parse_prefix(text);
+            if let Some(s) = strategy {
+                if let Err(e) = client
+                    .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+                        session_id: session_id.clone(),
+                        active: true,
+                        planning_strategy: Some(s),
+                    })
+                    .await
+                {
+                    let _ = events.send(AppEvent::PromptReturned {
+                        session: session_id,
+                        result: Err(e.into()),
+                    });
+                    return;
+                }
+            }
+            *text = body.to_owned();
+        }
         let result = client
             .call::<SessionPrompt>(PromptParams {
                 session_id: session_id.clone(),

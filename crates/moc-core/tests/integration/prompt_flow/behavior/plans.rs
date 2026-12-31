@@ -14,9 +14,9 @@ async fn leaving_plan_mode_archives_without_execution_and_allows_later_approval(
                 (
                     "save",
                     "plan",
-                    serde_json::json!({"title": "可恢复计划", "markdown": "# 计划\n\n1. 保留接口\n"}),
+serde_json::json!({"title":"可恢复计划","markdown":"# 计划\n\n1. 保留接口\n## 验收\n- [ ] 调用旧接口 ⇒ 成功"}),
                 ),
-                ("submit", "exit_plan", serde_json::json!({})),
+("submit", "exit_plan", serde_json::json!({"recommended_execution_strategy":"swarm"})),
             ]),
             "text/event-stream",
         ))
@@ -27,7 +27,26 @@ async fn leaving_plan_mode_archives_without_execution_and_allows_later_approval(
     h.prompt(&session, "提交计划").await;
     let original = h.load(&session).await.plans.pop().unwrap();
     let requests_before = upstream.received_requests().await.unwrap().len();
-    let params = |action| SessionPlanApproveParams {
+    let snapshot = || async {
+        h.client
+            .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+                session_id: session.clone(),
+                plan_ids: vec![],
+            })
+            .await
+            .unwrap()
+            .approvals
+            .pop()
+            .unwrap()
+    };
+    let before = snapshot().await;
+    assert_eq!(
+        before.contract.recommended_execution_strategy,
+        moc_protocol::PlanStrategy::Swarm
+    );
+    let params = |action, snapshot: String| SessionPlanApproveParams {
+        execution_strategy: None,
+        approval_snapshot: Some(snapshot),
         session_id: session.clone(),
         plan_id: original.plan_id.clone(),
         action,
@@ -38,6 +57,7 @@ async fn leaving_plan_mode_archives_without_execution_and_allows_later_approval(
     };
 
     let mode = |active| SessionPlanModeParams {
+        planning_strategy: None,
         session_id: session.clone(),
         active,
     };
@@ -66,16 +86,25 @@ async fn leaving_plan_mode_archives_without_execution_and_allows_later_approval(
         upstream.received_requests().await.unwrap().len(),
         requests_before
     );
+    let archived = snapshot().await;
+    assert_eq!(archived.contract, before.contract);
+    assert_ne!(archived.snapshot, before.snapshot);
+    assert!(
+        h.client
+            .call::<SessionPlanApprove>(params(PlanAction::Execute, before.snapshot))
+            .await
+            .is_err()
+    );
     let result = h
         .client
-        .call::<SessionPlanApprove>(params(PlanAction::Execute))
+        .call::<SessionPlanApprove>(params(PlanAction::Execute, archived.snapshot.clone()))
         .await
         .unwrap();
     assert!(result.auto_prompt.is_some(), "历史计划可直接批准执行");
     assert_eq!(h.load(&session).await.plans[0].status, PlanStatus::Approved);
     assert!(
         h.client
-            .call::<SessionPlanApprove>(params(PlanAction::Execute))
+            .call::<SessionPlanApprove>(params(PlanAction::Execute, archived.snapshot))
             .await
             .is_err(),
         "已批准计划不能重复执行"
@@ -187,9 +216,13 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
             (
                 "private_save",
                 "plan",
-                json!({"title":"方案","markdown":"修改"}),
+                json!({"title":"方案","markdown":"修改\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
             ),
-            ("first_exit", "exit_plan", json!({})),
+            (
+                "first_exit",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal",}),
+            ),
         ]),
         support::tool_stream(vec![(
             "audit",
@@ -204,7 +237,7 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
         support::tool_stream(vec![(
             "submit",
             "exit_plan",
-            json!({"response":"F1 已补充"}),
+            json!({"recommended_execution_strategy":"normal","response":"F1 已补充"}),
         )]),
         support::tool_stream(vec![(
             "verify",
@@ -338,8 +371,8 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
             let mut response = ResponseTemplate::new(200);
             let body = if index == 0 {
                 support::tool_stream(vec![
-                    ("save", "plan", json!({"title":"方案","markdown":"正文"})),
-                    ("submit", "exit_plan", json!({})),
+                    ("save", "plan", json!({"title":"方案","markdown":"正文\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"})),
+                    ("submit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ])
             } else if index == 1 {
                 // 模型已完成一次带用量的工具调用，下一次请求仍未返回，审查尚未交付。
@@ -617,7 +650,7 @@ async fn plan_review_counterexample_and_independent_arbitration() {
         support::tool_stream(vec![(
             id,
             "exit_plan",
-            json!({"response":"F1 已由第一步涵盖"}),
+            json!({"recommended_execution_strategy":"normal","response":"F1 已由第一步涵盖"}),
         )])
     };
     support::mount_tool_rounds(
@@ -635,9 +668,9 @@ async fn plan_review_counterexample_and_independent_arbitration() {
                 (
                     "save",
                     "plan",
-                    json!({"title":"检查","markdown":"使用已有接口检查"}),
+                    json!({"title":"检查","markdown":"使用已有接口检查\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                 ),
-                ("submit", "exit_plan", json!({"response":"采纳反例"})),
+                ("submit", "exit_plan", json!({"recommended_execution_strategy":"normal","response":"采纳反例"})),
             ]),
             report("open", "检查缺失", vec![finding("open", "第一行")]),
             rebut("rebut1"),
@@ -693,8 +726,9 @@ async fn plan_review_counterexample_and_independent_arbitration() {
 async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     use serde_json::json;
 
-    let first_plan = "# 计划\n\n1. 先看代码\n2. 再做修改\n";
-    let second_plan = "# 计划\n\n1. 先看 InspectorPanel\n2. 再做修改\n";
+    let first_plan = "# 计划\n\n1. 先看代码\n2. 再做修改\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
+    let second_plan =
+        "# 计划\n\n1. 先看 InspectorPanel\n2. 再做修改\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
     let responses = [
         support::tool_stream(vec![
             (
@@ -702,7 +736,11 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
                 "plan",
                 json!({"title": "改版方案", "markdown": first_plan}),
             ),
-            ("exit_one", "exit_plan", json!({})),
+            (
+                "exit_one",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal",}),
+            ),
         ]),
         support::tool_stream(vec![(
             "overwrite",
@@ -712,7 +750,11 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
         read_round(),
         edit_round(3, 3, "1. 先看 InspectorPanel"),
         check_round(),
-        support::tool_stream(vec![("exit_two", "exit_plan", json!({}))]),
+        support::tool_stream(vec![(
+            "exit_two",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"normal",}),
+        )]),
     ];
     let upstream = MockServer::builder().start().await;
     mount(&upstream, responses).await;
@@ -883,8 +925,9 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
 
     use serde_json::{Value, json};
 
-    let markdown_a = "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n";
-    let markdown_b = "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n4. 第四步\n";
+    let markdown_a =
+        "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
+    let markdown_b = "# 方案\n1. 第一步\n2. 第二步\n3. 第三步\n4. 第四步\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
     let upstream = MockServer::builder().start().await;
     let index = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&index);
@@ -924,7 +967,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                     ])
                 }
                 4 => read_saved(request, "patch_draft", "check_draft"),
-                5 => support::tool_stream(vec![("exit_draft", "exit_plan", json!({}))]),
+                5 => support::tool_stream(vec![("exit_draft", "exit_plan", json!({"recommended_execution_strategy":"normal",}))]),
                 6 => {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     support::tool_stream(vec![("blocked", "edit", json!({"path":plan_uri(&result_text(&body,"exit_draft")), "tag":"0000", "edits":{"replace":[{"from":1,"to":1,"text":"篡改"}]}}))])
@@ -963,7 +1006,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
                             json!({"path":plan_uri(&result_text(&body, "seed_draft")), "tag": tag, "edits": {"replace": [{"from": 5, "to": 5, "text": "3. 细化后的第三步"}]}}),
                         ),
                         ("overwrite_seed", "plan", json!({"title":"覆盖", "markdown":markdown_b})),
-                        ("exit_seed", "exit_plan", json!({})),
+                        ("exit_seed", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ])
                 }
 
@@ -996,7 +1039,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
         .expect("提交的 v1")
         .clone();
     assert_eq!(v1.version, 1);
-    let expected_v1 = "# 方案\n1. 第一步\n2. 第二步\n2a. 新增的第二步\n3. 第三步\n4. 第四步\n";
+    let expected_v1 = "# 方案\n1. 第一步\n2. 第二步\n2a. 新增的第二步\n3. 第三步\n4. 第四步\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
     assert_eq!(v1.markdown, expected_v1);
     let v1_file = plans_dir(&loaded).join(format!("{}.md", v1.plan_id));
     assert_eq!(
@@ -1082,8 +1125,7 @@ async fn plan_edits_patch_draft_seed_reviewed_and_reject_submitted() {
     assert_ne!(v2.plan_id, v1.plan_id);
     assert_eq!(v2.version, 2);
     assert_eq!(v2.previous_plan_id.as_deref(), Some(v1.plan_id.as_str()));
-    let expected_v2 =
-        "# 方案\n1. 第一步\n2. 第二步\n2a. 新增的第二步\n3. 细化后的第三步\n4. 第四步\n";
+    let expected_v2 = "# 方案\n1. 第一步\n2. 第二步\n2a. 新增的第二步\n3. 细化后的第三步\n4. 第四步\n\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n";
     assert_eq!(v2.markdown, expected_v2);
     assert_eq!(v2.title, v1.title);
     let reused = after
@@ -1145,6 +1187,7 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
     h.prompt(&id, "第一问").await;
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id.clone(),
             active: true,
         })
@@ -1161,6 +1204,7 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
     h.prompt(&id, "第二问").await;
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id.clone(),
             active: false,
         })

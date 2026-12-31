@@ -33,6 +33,7 @@ import {
 } from "./lifecycle";
 import { usePanel } from "./panel";
 import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
+import { approvalFields } from "./plan-contract";
 import { usePlanReview } from "./plan-review";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
@@ -46,6 +47,7 @@ export type SendOptions = {
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
+  planningStrategy?: import("@/protocol/types").PlanStrategy;
   /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
   enterGoal?: boolean;
   /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
@@ -184,6 +186,12 @@ async function materialize(sessionId: string): Promise<string> {
     if (worktreeSpec) useWorktrees.getState().setCreatingDraft(false);
   }
   const tasks: Promise<void>[] = [];
+  if (draft.plan && draft.planningStrategy)
+    await rpc.call("session/plan_mode", {
+      session_id: info.id,
+      active: true,
+      planning_strategy: draft.planningStrategy,
+    });
   if (draft.autonomy !== info.autonomy) {
     tasks.push(setSessionAutonomy(info.id, draft.autonomy));
   }
@@ -328,6 +336,12 @@ export async function sendPrompt(
           },
         );
       } else {
+        if (options.planningStrategy)
+          await rpc.call("session/plan_mode", {
+            session_id: target,
+            active: true,
+            planning_strategy: options.planningStrategy,
+          });
         await rpc.call<PromptResult>("session/prompt", {
           session_id: target,
           input,
@@ -514,6 +528,7 @@ export async function approvePlan(
     session_id: sessionId,
     plan_id: planId,
     action,
+    ...approvalFields(sessionId, planId),
     ...(acceptRisk ? { accept_risk: acceptRisk } : {}),
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。

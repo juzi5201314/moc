@@ -335,6 +335,7 @@ mod compression_tests;
 mod bash;
 mod btw;
 mod context;
+pub(crate) mod contract;
 mod executables;
 mod history;
 pub(crate) mod management;

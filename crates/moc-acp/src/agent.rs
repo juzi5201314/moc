@@ -429,6 +429,7 @@ impl<B: Backend> Bridge<B> {
         let info = match req.mode_id.0.as_ref() {
             MODE_PLAN => self
                 .moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                    planning_strategy: None,
                     session_id: session_id.clone(),
                     active: true,
                 })
@@ -450,6 +451,7 @@ impl<B: Backend> Bridge<B> {
                 // ACP 模式互斥：离开 plan 需要显式退出。
                 if info.plan_active {
                     self.moc_call::<SessionPlanMode>(SessionPlanModeParams {
+                        planning_strategy: None,
                         session_id: session_id.clone(),
                         active: false,
                     })

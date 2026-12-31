@@ -39,6 +39,7 @@ fn plan(id: &str, depends: &[&str]) -> Plan {
 
 fn fixture(path: &Path) -> Live {
     let task = Task {
+        prepared: None,
         session: "root".into(),
         summary: TurboSummary {
             task_id: "request".into(),

@@ -290,6 +290,16 @@ desc = { zh = "可手动启动或提交后自动审查，按模型用量计费�
 [core.config.opt.plan_review]
 manual = { zh = "手动", en = "Manual" }
 auto = { zh = "自动", en = "Automatic" }
+[core.config.fields.plan_unattended_strategy]
+label = { zh = "无人值守执行策略", en = "Unattended plan strategy" }
+desc = { zh = "仅限全局。多代理会增加模型用量。人工审批时自行选择。", en = "Global only. Multi-agent strategies incur extra usage. Manual approval uses your selection." }
+[core.config.opt.plan_strategy]
+normal = { zh = "普通", en = "Normal" }
+recommended = { zh = "跟随推荐", en = "Follow recommendation" }
+boost = { zh = "Boost", en = "Boost" }
+swarm = { zh = "Swarm", en = "Swarm" }
+turbo = { zh = "Turbo", en = "Turbo" }
+turbo_git = { zh = "写入任务可能初始化 Git 并创建工作树。", en = "Write tasks may initialize Git and create worktrees." }
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }

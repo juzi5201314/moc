@@ -104,6 +104,31 @@ fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
             t!("tui.plan.btn_submit_fmt", count = state.drafts.len()).into_owned(),
         ));
     }
+    if let Some(a) = state.contract.as_ref().and_then(|c| c.approvals.first()) {
+        for s in moc_protocol::PlanStrategy::ALL {
+            let mark = if s == a.contract.recommended_execution_strategy {
+                "✦"
+            } else {
+                " "
+            };
+            let selected = if state.execution_strategy == s {
+                "●"
+            } else {
+                "○"
+            };
+            items.push(secondary(
+                PlanControl::Strategy(s),
+                format!(
+                    "{selected} {}{mark}",
+                    if s == moc_protocol::PlanStrategy::Normal {
+                        t!("core.config.opt.plan_strategy.normal").into_owned()
+                    } else {
+                        s.label().into()
+                    }
+                ),
+            ));
+        }
+    }
     items.push(secondary(
         PlanControl::RunNew,
         t!("tui.plan.btn_run_new").into_owned(),
@@ -209,7 +234,10 @@ pub(crate) fn plan_fixed_rows(
     } else {
         tail += 1;
     }
-    if state.error.is_some() || state.submitting {
+    if state.error.is_some()
+        || state.submitting
+        || state.execution_strategy == moc_protocol::PlanStrategy::Turbo
+    {
         tail += 1;
     }
     PLAN_HEADER_ROWS + if tail > 0 { tail + 1 } else { 0 }
@@ -725,9 +753,7 @@ pub(super) fn plan_lines(
                     .iter()
                     .zip(&slots)
                     .filter(|(_, slot)| slot.row == row_index)
-                    .map(|((control, _), slot)| {
-                        (*control, lines.len() + row_index, slot.col, slot.width)
-                    }),
+                    .map(|((control, _), slot)| (*control, lines.len(), slot.col, slot.width)),
             );
             lines.push(row);
         }
@@ -738,7 +764,15 @@ pub(super) fn plan_lines(
         )));
     }
 
-    if let Some(error) = &state.error {
+    if state.execution_strategy == moc_protocol::PlanStrategy::Turbo
+        && state.error.is_none()
+        && !state.submitting
+    {
+        lines.push(Line::from(Span::styled(
+            t!("core.config.opt.plan_strategy.turbo_git"),
+            Style::new().fg(theme.gray),
+        )));
+    } else if let Some(error) = &state.error {
         lines.push(Line::from(Span::styled(
             truncate(t!("tui.err.fmt", err = error.as_str()), width).into_owned(),
             Style::new().fg(theme.accent_error),

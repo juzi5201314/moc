@@ -18,6 +18,7 @@ use crate::session::{
 };
 
 pub(super) use dispatch::{finish, finish_shell};
+pub(crate) use task::swarm_wake;
 pub(crate) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 

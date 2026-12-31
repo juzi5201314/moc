@@ -1134,17 +1134,30 @@ export async function togglePlanMode(
   sessionId: string,
   active: boolean,
   selectedGrill?: GrillIntensity,
+  planningStrategy?: import("@/protocol/types").PlanStrategy,
 ): Promise<void> {
   const grill = active
     ? (selectedGrill ?? useComposer.getState().drafts[sessionId]?.planGrill ?? "off")
     : "off";
   if (sessionId === "draft-session") {
-    patchDraft({ plan: active, grill }, { plan_active: active, grill });
+    patchDraft(
+      { plan: active, grill, planningStrategy: active ? planningStrategy : undefined },
+      { plan_active: active, grill },
+    );
     return;
   }
   if (active) setEnteringPlan(sessionId, grill);
   try {
-    if (active && grill !== "off") {
+    if (planningStrategy) {
+      applyInfo(
+        await rpc.call<SessionInfo>("session/plan_mode", {
+          session_id: sessionId,
+          active,
+          planning_strategy: planningStrategy,
+        }),
+      );
+      if (grill !== "off") await setSessionGrill(sessionId, grill);
+    } else if (active && grill !== "off") {
       await setSessionGrill(sessionId, grill, true);
     } else {
       applyInfo(

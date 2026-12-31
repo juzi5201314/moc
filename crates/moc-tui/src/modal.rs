@@ -177,6 +177,7 @@ pub enum PlanTab {
 /// 动作区焦点环上的控件：左侧芯片在前，右侧按钮按显示顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanControl {
+    Strategy(moc_protocol::PlanStrategy),
     /// 「模型 <当前模型> ▾」芯片：打开模型选择器（计划停放待还原）。
     Model,
     /// 「新会话模型 <selector> ▾」芯片：为新会话执行单独选模型（计划停放待还原）。
@@ -253,6 +254,8 @@ pub struct PlanAnnotationEditor {
 
 /// 计划审阅窗口的完整状态。
 pub struct PlanReviewState {
+    pub contract: Option<moc_protocol::SessionPlanContractResult>,
+    pub execution_strategy: moc_protocol::PlanStrategy,
     pub plan_id: String,
     pub title: String,
     pub path: String,

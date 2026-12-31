@@ -109,8 +109,16 @@ fn paid(calls: Vec<(&str, &str, Value)>) -> String {
 }
 fn initial() -> String {
     paid(vec![
-        ("save", "plan", json!({"title":"方案", "markdown":"第一版"})),
-        ("submit", "exit_plan", json!({})),
+        (
+            "save",
+            "plan",
+            json!({"title":"方案", "markdown":"第一版\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
+        ),
+        (
+            "submit",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"normal",}),
+        ),
     ])
 }
 fn audit(disposition: &str) -> String {
@@ -180,7 +188,7 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
             paid(vec![(
                 "submit",
                 "exit_plan",
-                json!({"response":"A 已补测试"}),
+                json!({"recommended_execution_strategy":"normal","response":"A 已补测试"}),
             )]),
             audit("resolved"),
         ];

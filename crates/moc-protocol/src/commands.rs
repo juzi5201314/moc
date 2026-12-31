@@ -1042,7 +1042,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         id: BuiltinCommandId::Plan,
         name: "plan",
         aliases: &[],
-        usage: "",
+        usage: "[--normal|--boost|--swarm|--turbo] [prompt]",
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
         needs_session: true,

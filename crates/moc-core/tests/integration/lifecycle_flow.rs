@@ -811,12 +811,12 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
                     tool_stream(vec![(
                         "call_plan_1",
                         "plan",
-                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行"}),
+                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     )]),
                     "text/event-stream",
                 ),
                 1 => ResponseTemplate::new(200).set_body_raw(
-                    tool_stream(vec![("call_exit_1", "exit_plan", json!({}))]),
+                    tool_stream(vec![("call_exit_1", "exit_plan", json!({"recommended_execution_strategy":"normal",}))]),
                     "text/event-stream",
                 ),
                 _ => ResponseTemplate::new(200)
@@ -887,6 +887,23 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
     let approved = client_a
         .handle
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                client_a
+                    .handle
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: sid.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: sid.clone(),
             plan_id,
             action: PlanAction::Execute,

@@ -1970,6 +1970,7 @@ mod tests {
         let parent_for_plan = state.last_entry_id.clone();
         state.apply_entry(Entry::from_payload(
             EntryPayload::Plan {
+                contract: None,
                 plan_id: "plan_1".into(),
                 title: "Cache Fix".into(),
                 path: "local://plan_1.md".into(),

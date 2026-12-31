@@ -62,8 +62,8 @@ impl PlanHarness {
                 serde_json::json!({"role":"assistant", "content":"执行完成"})
             } else {
                 serde_json::json!({"role":"assistant", "tool_calls":[
-                    {"index":0,"id":"save","type":"function","function":{"name":"plan","arguments":serde_json::json!({"title":"审阅计划","markdown":"# 实施方案\n保持接口\n完成实现"}).to_string()}},
-                    {"index":1,"id":"exit","type":"function","function":{"name":"exit_plan","arguments":"{}"}}
+                    {"index":0,"id":"save","type":"function","function":{"name":"plan","arguments":serde_json::json!({"title":"审阅计划","markdown":"# 实施方案\n保持接口\n完成实现\n## 验收\n- [ ] 调用接口 ⇒ 返回成功"}).to_string()}},
+                    {"index":1,"id":"exit","type":"function","function":{"name":"exit_plan","arguments":serde_json::json!({"recommended_execution_strategy":"turbo"}).to_string()}}
                 ]})
             };
             let response = format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"id":"response", "model":body["model"], "choices":[{"index":0,"delta":delta,"finish_reason":if delta.get("tool_calls").is_some(){"tool_calls"}else{"stop"}}]}));
@@ -155,6 +155,19 @@ impl PlanHarness {
             .await
             .expect("计划轮次");
         self.updates();
+        if matches!(&self.app.modal,Some(Modal::Plan{state}) if state.status.can_approve()) {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while matches!(&self.app.modal,Some(Modal::Plan{state}) if state.contract.is_none())
+                {
+                    let event = self.events.recv().await.expect("契约事件");
+                    if matches!(&event, AppEvent::PlanContract(..)) {
+                        crate::interaction::handle_event(&mut self.app, &self.connection, event);
+                    }
+                }
+            })
+            .await
+            .expect("审批快照");
+        }
         self.connection
             .client
             .call::<SessionLoad>(SessionLoadParams {
@@ -216,6 +229,7 @@ async fn plan_command_submits_arguments_and_bare_command_only_toggles() {
         h.connection
             .client
             .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+                planning_strategy: None,
                 session_id: session_id.clone(),
                 active: false,
             })
@@ -1093,6 +1107,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
     h.connection
         .client
         .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.id,
             active: false,
         })

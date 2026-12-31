@@ -152,6 +152,7 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::TitleChange { .. }
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
+            | Entry::PlanActivity { .. }
             | Entry::Boost { .. }
             | Entry::Turbo { .. }
             | Entry::AgentYield { .. }

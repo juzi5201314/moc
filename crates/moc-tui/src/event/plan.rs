@@ -405,6 +405,17 @@ fn plan_activate_control(app: &mut App, connection: &EmbeddedConnection, control
         return;
     }
     match control {
+        PlanControl::Strategy(strategy) => {
+            if let Some(Modal::Plan { state }) = app.modal.as_mut()
+                && state
+                    .contract
+                    .as_ref()
+                    .is_some_and(|c| c.available.contains(&strategy))
+            {
+                state.execution_strategy = strategy;
+                state.risk_confirm = None;
+            }
+        }
         PlanControl::Model | PlanControl::NewModel => {
             park_plan_for_model_picker(app, control);
         }
@@ -547,6 +558,17 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
         ),
         _ => return,
     };
+    let (execution_strategy, approval_snapshot) = match &app.modal {
+        Some(Modal::Plan { state }) => {
+            let token = state
+                .contract
+                .as_ref()
+                .and_then(|x| x.approvals.first())
+                .map(|x| x.snapshot.clone());
+            (token.as_ref().map(|_| state.execution_strategy), token)
+        }
+        _ => return,
+    };
     if let Some(Modal::Plan { state }) = app.modal.as_mut() {
         state.submitting = true;
         state.error = None;
@@ -556,6 +578,8 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
     moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy,
+                approval_snapshot,
                 session_id,
                 plan_id,
                 action,
@@ -1141,6 +1165,15 @@ fn audit_request(
     let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
+        if let Ok(data) = client
+            .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+                session_id: session_id.clone(),
+                plan_ids: vec![plan_id.clone()],
+            })
+            .await
+        {
+            let _ = events.send(AppEvent::PlanContract(plan_id.clone(), request, data));
+        }
         let result = async {
             if let Some(focus) = action {
                 if let Some(review_id) = review {

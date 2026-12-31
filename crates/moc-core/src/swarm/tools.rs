@@ -495,7 +495,11 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             if text.len() > (budget / 2).min(16_384) {
                 return Err(invalid("Split this post into shorter messages."));
             }
-            let pending_workers = if actor == COORDINATOR && text.trim_start().starts_with("[done]") {
+            let pending_workers = if actor == COORDINATOR && text.trim_start().starts_with("[done]")
+            {
+                if !crate::tools::acceptance::ready(&*ctx.state.lock().await, false) {
+                    return Err(invalid("Complete plan_check first."));
+                }
                 tx.state.still_active_workers()
             } else {
                 Vec::new()

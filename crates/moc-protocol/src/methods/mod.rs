@@ -38,6 +38,8 @@ pub mod management;
 pub mod mcp;
 pub mod permission;
 pub mod plan;
+pub mod plan_contract;
+pub use plan_contract::*;
 pub mod plan_review;
 pub use plan_review::*;
 pub mod plugin;

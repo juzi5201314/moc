@@ -124,6 +124,15 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         }
         AppEvent::PlanRevised(result) => crate::event::apply_plan_revised(app, connection, result),
         AppEvent::PlanDiff(result) => crate::event::apply_plan_diff(app, result),
+        AppEvent::PlanContract(id, request, data) => {
+            if let Some(crate::modal::Modal::Plan { state }) = app.modal.as_mut()
+                && state.plan_id == id
+                && state.audit_request == request
+            {
+                state.contract = Some(data);
+                state.risk_confirm = None;
+            }
+        }
         AppEvent::PlanAudits(id, request, result) => {
             if let Some(crate::modal::Modal::Plan { state }) = app.modal.as_mut()
                 && state.plan_id == id

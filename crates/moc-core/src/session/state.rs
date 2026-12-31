@@ -190,6 +190,7 @@ pub(crate) struct SessionMetadata {
     pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub read_only_agent: bool,
     pub boost_root: bool,
+    pub plan_execution: bool,
     pub turbo_root: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
@@ -270,6 +271,9 @@ pub struct SessionState {
     pub grill: GrillIntensity,
     /// 当前 Plan 周期内累计的访谈决策短签列表；退出 plan 自动清空。
     pub grill_decisions: Vec<GrillDecision>,
+    pub planning_strategy: moc_protocol::PlanStrategy,
+    pub research: Option<moc_protocol::PlanResearch>,
+    pub plan_run: Option<moc_protocol::PlanRun>,
     pub permission: SessionPermission,
     pub model: String,
     pub todos: Vec<TodoPhase>,
@@ -496,6 +500,8 @@ impl SessionState {
             return;
         }
         self.review = None;
+        self.planning_strategy = Default::default();
+        self.research = None;
         self.grill = GrillIntensity::Off;
         self.session.grill = GrillIntensity::Off;
         self.grill_decisions.clear();
@@ -601,6 +607,7 @@ impl SessionState {
             swarm: self.swarm_role(),
             read_only_agent: self.read_only_agent(),
             boost_root: self.boost.is_some(),
+            plan_execution: crate::tools::acceptance::active(self).is_some(),
             turbo_root: self.turbo_active(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),
@@ -678,6 +685,9 @@ impl SessionState {
             plan_active: engine.legacy_enters_plan(),
             grill: GrillIntensity::Off,
             grill_decisions: Vec::new(),
+            planning_strategy: Default::default(),
+            research: None,
+            plan_run: None,
             permission: *permission,
             model: model.clone(),
             // 以 plan 创建（旧持久模式或会话恢复）时，header 记录的就是会话自身模型。
@@ -1223,6 +1233,20 @@ impl SessionState {
                 self.session.worktree = worktree.clone();
             }
             Entry::PlanMode { active, .. } => self.apply_plan_mode(*active),
+            Entry::PlanActivity { activity, .. } => {
+                use super::entries::PlanActivity::*;
+                match activity.as_ref() {
+                    Strategy(s) => {
+                        self.planning_strategy = *s;
+                        self.research = None;
+                    }
+                    Research(r) => self.research = Some(r.clone()),
+                    Run(r) if r.target_session_id == self.session.id => {
+                        self.plan_run = Some(r.clone())
+                    }
+                    Run(_) => {}
+                }
+            }
             Entry::GrillChange { intensity, .. } => {
                 let effective = if self.plan_active {
                     *intensity

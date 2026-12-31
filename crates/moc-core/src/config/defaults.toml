@@ -45,6 +45,8 @@ boost_worker = "inherit"
 boost_improver = "inherit"
 image_gen = "none"
 
+[plan]
+unattended_strategy = "normal"
 [plan.review]
 mode = "manual"
 

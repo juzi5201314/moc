@@ -225,6 +225,7 @@ fn replay_restores_metadata_todos_plans_and_transcript() {
     let todo_id = todo.id().to_owned();
     let plan = Entry::from_payload(
         EntryPayload::Plan {
+            contract: None,
             plan_id: "plan_12345678".into(),
             title: "计划".into(),
             path: "/tmp/plan.md".into(),
@@ -294,6 +295,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
             entries.push(entry);
         };
         let plan_payload = |status, version| EntryPayload::Plan {
+            contract: None,
             plan_id: "plan_1".into(),
             title: "计划".into(),
             path: "local://plan_1.md".into(),
@@ -326,6 +328,7 @@ fn replay_keeps_plan_version_and_annotations_across_status_rewrites() {
     }
 
     let state = SessionState::from_entries(entries(vec![EntryPayload::Plan {
+        contract: None,
         plan_id: "plan_1".into(),
         title: "计划".into(),
         path: "local://plan_1.md".into(),
