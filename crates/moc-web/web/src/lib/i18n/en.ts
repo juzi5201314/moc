@@ -2805,16 +2805,19 @@ export const en: Record<MsgKey, string> = {
   "brs.enabled_desc":
     "Expose the built-in browser subagent for web navigation, frontend debugging, and automation.",
   "brs.model_label": "Subagent Model",
-  "brs.executable_label": "Browser Executable",
+  "brs.executable_label": "Browser",
   "brs.executable_desc":
-    "Auto selects the best Chromium engine, or pick a detected browser or custom executable path.",
+    "Auto launches an installed browser. Select a detected CDP browser to reuse its session. Only connect to a browser you trust.",
+  "brs.target_configured": "The selected browser was not detected. Use Test to check it.",
+  "brs.cdp_only": "No installed browser found for Auto. Select a detected CDP browser below.",
+  "brs.headless_external": "The connected browser controls its own window mode.",
   "brs.auto_option": "Auto (detect best)",
   "brs.custom_path_ph": "Custom Chromium path, e.g. /usr/bin/chromium",
   "brs.test": "Test",
   "brs.apply": "Apply",
   "brs.cdp_url_label": "External CDP URL",
   "brs.cdp_url_desc":
-    "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch.",
+    "Local discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here.",
   "brs.cdp_url_ph": "http://127.0.0.1:9222",
   "brs.test_ok": "Verified: {summary}",
   "brs.test_failed": "Verification failed: {error}",

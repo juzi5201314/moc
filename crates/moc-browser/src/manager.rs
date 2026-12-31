@@ -1938,34 +1938,10 @@ async fn resolve_cdp_ws_url(raw: &str) -> Result<String, BrowserError> {
         return Ok(raw.to_owned());
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let endpoint = format!("{}/json/version", raw.trim_end_matches('/'));
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .no_proxy()
-            .build()
-            .map_err(|err| BrowserError::Transport(err.to_string()))?;
-        let json: Value = client
-            .get(&endpoint)
-            .send()
+        return crate::discovery::http_version(raw, Duration::from_secs(5))
             .await
-            .map_err(|err| BrowserError::Transport(format!("failed to query `{endpoint}`: {err}")))?
-            .error_for_status()
-            .map_err(|err| BrowserError::Transport(format!("`{endpoint}` returned error: {err}")))?
-            .json()
-            .await
-            .map_err(|err| {
-                BrowserError::Transport(format!("invalid JSON from `{endpoint}`: {err}"))
-            })?;
-        return json
-            .get("webSocketDebuggerUrl")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                BrowserError::Transport(
-                    "CDP /json/version response missing `webSocketDebuggerUrl`".into(),
-                )
-            });
+            .map(|info| info.ws_url)
+            .map_err(BrowserError::Transport);
     }
     Err(BrowserError::InvalidArgument(
         "cdp_url must start with http://, https://, ws://, or wss://".into(),

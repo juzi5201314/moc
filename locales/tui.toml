@@ -337,7 +337,7 @@ custom_level = { zh = "Custom", en = "Custom" }
 title_lang_auto = { zh = "Auto（跟随首条消息语言）", en = "Auto (match first message)" }
 title_lang_custom = { zh = "Custom…", en = "Custom…" }
 shell_custom = { zh = "自定义路径…", en = "Custom path…" }
-browser_custom = { zh = "自定义路径…", en = "Custom path…" }
+browser_custom = { zh = "自定义路径或 CDP 地址…", en = "Custom path or CDP URL…" }
 unset = { zh = "Unset", en = "Unset" }
 none = { zh = "None", en = "None" }
 default_list = { zh = "Default (%{items})", en = "Default (%{items})" }
@@ -961,8 +961,8 @@ proxy_hint = { zh = "输入不含凭据的代理 URL，如 http://127.0.0.1:7890
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
-browser_custom_hint = { zh = "输入 Chromium 系浏览器可执行文件路径，确认后将当场检测可用性", en = "Enter a Chromium-based browser executable path; availability is verified on submit" }
-browser_custom_invalid = { zh = "浏览器路径须为非空单行，不含控制字符。", en = "Browser path must be a non-empty single line without control characters." }
+browser_custom_hint = { zh = "输入 Chromium 可执行文件路径或 CDP 地址，确认后检测可用性", en = "Enter a Chromium executable path or CDP URL to test on submit" }
+browser_custom_invalid = { zh = "浏览器路径或地址须为非空单行，不含控制字符。", en = "Browser path or URL must be a non-empty single line without control characters." }
 browser_testing = { zh = "正在检测浏览器可用性：%{path}…", en = "Checking browser availability: %{path}…" }
 browser_test_failed = { zh = "浏览器可执行文件不可用或不是受支持的 Chromium 浏览器。", en = "Browser executable is unavailable or not a supported Chromium browser." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }

@@ -586,12 +586,12 @@ label = { zh = "Enable Browser", en = "Enable Browser" }
 desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en = "Enable the built-in browser subagent and browser automation tools." }
 
 [core.config.fields.tools_browser_executable]
-label = { zh = "Browser Executable", en = "Browser Executable" }
-desc = { zh = "Chromium 浏览器路径；auto 自动探测，也可手动指定。", en = "Chromium browser executable path; auto detects an installed browser, or specify a path." }
+label = { zh = "Browser", en = "Browser" }
+desc = { zh = "Auto 启动独立浏览器。选中 CDP 后记住地址，可复用已有登录态，请只连接可信的浏览器。", en = "Auto launches a separate browser. Selecting CDP saves its address and can reuse logins. Only connect to a trusted browser." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "可选：连接已有调试浏览器（http://127.0.0.1:9222 或 ws://...），留空自动启动。", en = "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch." }
+desc = { zh = "自动探测本机 127.0.0.1 的 9222–9224 端口。其他端口或远程浏览器可填写 HTTP 或 WebSocket 地址。", en = "Discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }

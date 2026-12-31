@@ -1247,11 +1247,20 @@
     },
     "BrowserOrigin": {
       "description": "浏览器候选来源。",
-      "enum": [
-        "local",
-        "windows_host"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "local",
+            "windows_host"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "cdp",
+          "description": "运行中的调试浏览器；候选 path 是稳定的 CDP 地址，不能用于启动进程。",
+          "type": "string"
+        }
+      ]
     },
     "BrowserPageTheme": {
       "description": "当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。",
