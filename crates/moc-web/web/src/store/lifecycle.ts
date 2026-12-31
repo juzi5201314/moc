@@ -110,7 +110,6 @@ const PAGE_SIZE = 80;
 // 首屏保持轻量；上翻使用 Core 允许的最大条数，仍受预览页 512 KiB 预算约束。
 const OLDER_PAGE_SIZE = 128;
 const MAX_MESSAGE_BYTES = 65536;
-const CLOSE_WAIT_MS = 5000;
 const ATTACH_BUSY_BACKOFF_MS = [200, 400, 800, 1600];
 /** 前端内存保留的已加载非活跃会话转写上限，切回时按需重新 attach 恢复。 */
 const MAX_CACHED_TRANSCRIPTS = 6;
@@ -576,7 +575,7 @@ async function loadSession(
       {
         session_id: sessionId,
         mode: requestedMode,
-        fallback_observe: !forceReadOnly,
+        fallback_observe: false,
         include_history: true,
         include_side_data: true,
         max_entries: PAGE_SIZE,
@@ -860,33 +859,9 @@ export async function reacquire(sessionId: string): Promise<void> {
   await openSession(sessionId, { notify: false });
 }
 
-function waitForIdle(sessionId: string): Promise<void> {
-  const isBusy = () => {
-    const view = useTranscript.getState().bySession[sessionId];
-    const btwBusy = useBtw.getState().threads[sessionId]?.inflight != null;
-    return Boolean(view?.running) || btwBusy;
-  };
-  if (!isBusy()) return Promise.resolve();
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const timer = window.setTimeout(done, CLOSE_WAIT_MS);
-  const check = () => {
-    if (!isBusy()) done();
-  };
-  const unsubT = useTranscript.subscribe(check);
-  const unsubB = useBtw.subscribe(check);
-  function done() {
-    window.clearTimeout(timer);
-    unsubT();
-    unsubB();
-    resolve();
-  }
-  return promise;
-}
-
 /**
  * 主动关闭会话（`/close` 等显式用户命令）。
- * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw → 等收尾 → `session/unload`。
- * 只读观察者仅 `session/detach` 释放本地订阅。
+ * 草稿直接丢弃；已打开的会话只解除本视图订阅，其他端的操作不受影响。
  */
 export function closeSession(sessionId: string, edits?: "save" | "discard"): Promise<void> {
   if (edits === "save") {
@@ -914,25 +889,7 @@ async function finishClose(sessionId: string): Promise<void> {
     useTranscript.getState().drop(sessionId);
     return;
   }
-  const view = useTranscript.getState().bySession[sessionId];
-  if (view?.readOnly === false) {
-    if (view.running) {
-      await rpc
-        .call("session/cancel", {
-          session_id: sessionId,
-          ...(view.activeOperationId ? { operation_id: view.activeOperationId } : {}),
-        })
-        .catch(() => undefined);
-    }
-    if (useBtw.getState().threads[sessionId]?.inflight != null) {
-      useBtw.getState().cancel(sessionId);
-    }
-    await waitForIdle(sessionId);
-    await rpc.call("session/unload", { session_id: sessionId }).catch(() => undefined);
-    dropSubscription(sessionId);
-  } else {
-    detachSession(sessionId);
-  }
+  detachSession(sessionId);
   dropAuxiliarySessionStores(sessionId);
   useTranscript.getState().drop(sessionId);
 }

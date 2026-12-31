@@ -317,7 +317,7 @@ fn environment(
         }
     };
     let mut env = BTreeMap::new();
-    for (k, v) in std::env::vars_os() {
+    for (k, v) in moc_shared::environment::vars() {
         env.insert(name(text(k)?), text(v)?);
     }
     for (k, v) in proxy.env() {

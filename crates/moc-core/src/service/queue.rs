@@ -108,6 +108,12 @@ pub(super) async fn handle(
         action,
     } = params.command
     {
+        if moc_shared::environment::current().is_some() && record.environment.read().is_none() {
+            return Err(RpcError::new(
+                RpcErrorCode::InvalidParams.code(),
+                "请先执行 /session env，使用本端启动环境".to_owned(),
+            ));
+        }
         // 与转写提交相同，即使原 RPC 被取消也必须把清单、内存和通知一次提交完。
         let sid = params.session_id;
         return moc_shared::task::spawn_result(async move {

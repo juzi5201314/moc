@@ -130,7 +130,15 @@ impl moc_web_host::WebHost for Core {
                 .map(|rt| rt.jobs.running_count())
                 .sum::<usize>();
             let reserve = confirmed_jobs.is_some_and(|n| jobs <= n);
-            (self.inner.operations.restart_activity(reserve), jobs)
+            let mut lifecycle = self.inner.frontends.lifecycle.lock();
+            if self.frontend.is_some() && (lifecycle.0 != 1 || lifecycle.1) {
+                return (1, jobs);
+            }
+            let active = self.inner.operations.restart_activity(reserve);
+            if reserve && active == 0 {
+                lifecycle.1 = true;
+            }
+            (active, jobs)
         })
     }
 
@@ -142,6 +150,60 @@ impl moc_web_host::WebHost for Core {
             Core::session_uploads_dir(self, session_id)
                 .await
                 .map_err(|error| error.to_string())
+        })
+    }
+    fn read_access<'a>(
+        &'a self,
+        sid: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<moc_web_host::FileAccess, String>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(|e| e.to_string())?;
+            let files = record.files.clone().read_owned().await;
+            self.inner
+                .sessions
+                .check_record(sid, &record)
+                .map_err(|e| e.to_string())?;
+            Ok(Box::new((files, record)) as moc_web_host::FileAccess)
+        })
+    }
+    fn upload_ticket<'a>(
+        &'a self,
+        sid: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<moc_web_host::UploadTicket, String>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(|e| e.to_string())?;
+            let weak = Arc::downgrade(&record);
+            let sid = sid.to_owned();
+            let core = self.clone();
+            let ticket: moc_web_host::UploadTicket =
+                Box::new(move || {
+                    Box::pin(async move {
+                        let record = weak.upgrade().ok_or_else(|| "SESSION_LOCKED".to_owned())?;
+                        let files = record.files.clone().read_owned().await;
+                        core.inner
+                            .sessions
+                            .check_record(&sid, &record)
+                            .map_err(|e| e.to_string())?;
+                        if core.frontend.as_ref().is_some_and(|reg| {
+                            !reg.active.load(std::sync::atomic::Ordering::Acquire)
+                        }) || !core.inner.sessions.holds_write_lease(&sid)
+                        {
+                            return Err("SESSION_LOCKED".into());
+                        }
+                        Ok(Box::new((files, record)) as moc_web_host::FileAccess)
+                    })
+                });
+            Ok(ticket)
         })
     }
 
@@ -547,6 +609,7 @@ impl Core {
             shutdown.child_token(),
         ));
         let inner = Arc::new(CoreInner {
+            frontends: Default::default(),
             config: RwLock::new(resolved),
             boot: config.clone(),
             injected_settings: settings,
@@ -696,7 +759,10 @@ impl Core {
                     crate::session::SessionCommitEvent::Rewritten(None) => {}
                 }
             }));
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self {
+            inner,
+            frontend: None,
+        }))
     }
 
     /// 优雅休眠并等待所有提示与子代理保存状态，终止后台进程组和 MCP 连接，释放运行时状态。

@@ -264,7 +264,7 @@ pub(crate) async fn attach_session(
             } else {
                 SessionAttachMode::Control
             },
-            fallback_observe: read_only,
+            fallback_observe: false,
             include_history: false,
             max_entries: None,
             max_message_bytes: None,

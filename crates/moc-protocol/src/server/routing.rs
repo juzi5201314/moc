@@ -440,6 +440,12 @@ define_routes![
         session_unlock
     ),
     (
+        SessionEnvironment,
+        SessionEnvironment,
+        handle_session_environment,
+        session_environment
+    ),
+    (
         SessionSetEngine,
         SessionSetEngine,
         handle_session_set_engine,

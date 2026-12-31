@@ -444,6 +444,30 @@ impl SessionEventHub {
         ids
     }
 
+    pub(crate) fn has_connection(&self, connection: u64) -> bool {
+        self.state
+            .lock()
+            .subscribers
+            .values()
+            .any(|entry| entry.connection_id == connection)
+    }
+
+    pub(crate) fn has_other_subscribers(&self, connection: u64) -> bool {
+        self.state
+            .lock()
+            .subscribers
+            .values()
+            .any(|entry| entry.connection_id != connection && !entry.sink.is_closed())
+    }
+
+    pub(crate) fn cursor(&self, unified: bool) -> u64 {
+        let state = self.state.lock();
+        if unified {
+            state.chat_seq
+        } else {
+            state.raw_seq
+        }
+    }
     /// 检查给定连接在本会话上是否处于纯只读观测模式（存在订阅且全为 `Observe`）。
     pub(crate) fn is_observe_only(&self, connection_id: u64) -> bool {
         let guard = self.state.lock();

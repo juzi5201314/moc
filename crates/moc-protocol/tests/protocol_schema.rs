@@ -201,6 +201,7 @@ fn register_all(
     client::<SessionSetFastMode>(generator, client_map);
     client::<SessionDismissDegradation>(generator, client_map);
     client::<SessionUnlock>(generator, client_map);
+    client::<SessionEnvironment>(generator, client_map);
     client::<SessionUsage>(generator, client_map);
     client::<SessionDebugInfo>(generator, client_map);
     client::<SessionExport>(generator, client_map);

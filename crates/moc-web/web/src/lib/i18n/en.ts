@@ -511,6 +511,7 @@ export const en: Record<MsgKey, string> = {
     "Skill summary maintenance is in progress; run after it finishes or is cancelled.",
   "slash.btw_busy": "The previous aside question is still being answered.",
   "slash.close_failed": "Failed to close session: {error}",
+  "slash.environment_bound": "Using this frontend’s launch environment",
   "cb.recoverable_title": "Paused work",
   "cb.recoverable_turn": "interrupted turn",
   "boost.managed": "Observation only. Manage Boost in the main session.",

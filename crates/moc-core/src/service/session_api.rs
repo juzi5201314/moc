@@ -601,7 +601,6 @@ async fn attach_snapshot(
                 .await
             {
                 Ok(()) => (SessionAttachMode::Control, false),
-                Err(_) if params.fallback_observe => (SessionAttachMode::Observe, true),
                 Err(error) => {
                     return Err(write_lease_error(core, &params.session_id, &record, error));
                 }
@@ -634,11 +633,13 @@ async fn attach_snapshot(
         core.inner.warm_mcp(std::path::Path::new(&cwd)).await;
     }
 
-    // 锁外采集不与 transcript 严格绑定的辅态（jobs / agents / skills_compact）。
+    // 观测端同样持有存储，不能被冷缓存驱逐。取样前记录流版本；若冻结前发生更新则重读。
+    let hub = core.inner.session_hub(&params.session_id);
     let unified = crate::fusion_view::unified(&ctx.client().frontend);
+    let sampled = hub.cursor(unified);
     let moc_protocol::JobListResult {
-        jobs,
-        outputs: job_outputs,
+        mut jobs,
+        outputs: mut job_outputs,
     } = core
         .inner
         .visible_jobs(&params.session_id, unified, Some(200))
@@ -650,14 +651,11 @@ async fn attach_snapshot(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
-    // 延迟至冻结前再创建 hub，避免在漫长 I/O 期间向并发 `session/list` 暴露空壳摘要。
-    let hub = core.inner.session_hub(&params.session_id);
     if let Some(root_id) = permission_root_id {
         let _ = hub.permission_root.set(root_id);
     }
     let (
         mut session_info,
-        lock_file_path,
         frozen_page_refs,
         frozen_hub,
         prompt_state_for_recovery,
@@ -668,6 +666,12 @@ async fn attach_snapshot(
         turbo,
     ) = {
         let state = record.state.lock().await;
+        core.inner
+            .sessions
+            .check_record(&params.session_id, &record)
+            .map_err(to_rpc)?;
+        let _access = record.files.try_read().map_err(|_| session_busy_rpc())?;
+        record.pin();
         let info = state.session_info();
         let page_refs = params.include_history.then(|| {
             crate::session::SessionTable::freeze_page_refs(
@@ -715,7 +719,6 @@ async fn attach_snapshot(
         let fusion_pending = state.pending_sidekick.is_some();
         (
             info,
-            record.paths.lock_file(&params.session_id),
             page_refs,
             frozen_hub,
             (
@@ -731,6 +734,17 @@ async fn attach_snapshot(
             state.turbo.as_deref().cloned(),
         )
     };
+    if sampled != frozen_hub.seq {
+        let current = core
+            .inner
+            .visible_jobs(&params.session_id, unified, Some(200))
+            .await;
+        jobs = current.jobs;
+        job_outputs = current.outputs;
+        agents = crate::agents::list_agents_only(&core.inner, &params.session_id)
+            .await
+            .unwrap_or_default();
+    }
 
     // 先订阅再读取根权限，避免子代理在附着期间错过权限变更通知。
     session_info.permission = source.permission_snapshot().mode;
@@ -777,15 +791,7 @@ async fn attach_snapshot(
             }
         }
     } else {
-        session_info.lock =
-            if !read_only || core.inner.sessions.holds_write_lease(&params.session_id) {
-                None
-            } else {
-                moc_shared::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
-                    .await
-                    .ok()
-                    .flatten()
-            };
+        session_info.lock = None;
         None
     };
 
@@ -936,6 +942,7 @@ pub(super) async fn session_detach(
                 .into_iter()
                 .find(|(id, _)| id == &params.session_id)
         {
+            core.inner.schedule_idle_unload(&params.session_id);
             let info = record.state.lock().await.session_info();
             if let Some(wt) = info.worktree.filter(|wt| wt.managed) {
                 core.inner
@@ -1261,6 +1268,15 @@ pub(super) async fn session_unload(
 ) -> Result<Empty, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+    unload_idle(core, params.session_id, ctx.connection_id()).await
+}
+
+pub(super) async fn unload_idle(
+    core: &Core,
+    session_id: String,
+    connection: u64,
+) -> Result<Empty, RpcError> {
+    let params = SessionUnloadParams { session_id };
     if core.inner.operations.is_session_busy(&params.session_id)
         || core
             .inner
@@ -1276,6 +1292,7 @@ pub(super) async fn session_unload(
         .await
         .map_err(to_rpc)?;
     // unload_locked 要求调用方持有提示锁：进行中的提示会因运行时状态被移除而 panic 或写入失败，
+    let _files = record.files.clone().write_owned().await;
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
@@ -1286,6 +1303,22 @@ pub(super) async fn session_unload(
         .check_record(&params.session_id, &record)
         .map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
+    if core
+        .inner
+        .live_agent_protected_ids()
+        .await
+        .contains(&params.session_id)
+        || runtime.jobs.running_count() != 0
+        || gate.disk.claim.is_some()
+        || core
+            .inner
+            .session_hub_if_present(&params.session_id)
+            .is_some_and(|hub| {
+                hub.has_other_subscribers(connection) || hub.has_pending_interactions()
+            })
+    {
+        return Err(session_busy_rpc());
+    }
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
     if let Some(host) =
@@ -1309,9 +1342,6 @@ pub(super) async fn session_unload(
     core.inner.unload_session_hub(&params.session_id, false);
     core.inner.sessions.cache_record_listing(&record).await;
     core.inner
-        .sessions
-        .unload_locked(&params.session_id, &record, &mut gate);
-    core.inner
         .context_views
         .lock()
         .remove_session(&params.session_id);
@@ -1320,6 +1350,9 @@ pub(super) async fn session_unload(
         .worktree_departures
         .lock()
         .remove(&params.session_id);
+    core.inner
+        .sessions
+        .unload_locked(&params.session_id, &record, &mut gate);
     drop(gate);
     drop(_closing);
     drop(_prompt);
@@ -1410,6 +1443,7 @@ pub(super) async fn delete_session(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
+    let _files = record.files.clone().write_owned().await;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
     let _closing = core.inner.operations.close_idle(&params.session_id)?;
@@ -1541,41 +1575,13 @@ pub(super) async fn session_unlock(
     }
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-    let record = core
-        .inner
-        .sessions
-        .get(&params.session_id)
-        .await
-        .map_err(to_rpc)?;
     super::control::check_session_action(
         &core.inner,
         &params.session_id,
         super::control::SessionAction::Unlock,
     )
     .await?;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    let _change = record.permission_change.lock().await;
-    let _closing = core.inner.operations.close_idle(&params.session_id)?;
-    let mut gate = record.lease_gate.lock().await;
-    core.inner
-        .sessions
-        .check_record(&params.session_id, &record)
-        .map_err(to_rpc)?;
-    if !core.inner.sessions.release_locked(&record, &mut gate)
-        && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
-    {
-        return Err(RpcError::new(
-            RpcErrorCode::SessionLocked.code(),
-            t!(
-                "core.err.session_unlock_held",
-                pid = info.pid,
-                frontend = info.frontend
-            )
-            .into_owned(),
-        )
-        .with_data(json!({ "lock": info })));
-    }
-    Ok(Empty {})
+    unload_idle(core, params.session_id, ctx.connection_id()).await
 }
 
 pub(super) async fn session_plan_approve(

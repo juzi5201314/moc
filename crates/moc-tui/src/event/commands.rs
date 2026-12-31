@@ -132,6 +132,38 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
     let (name, rest) = line
         .split_once(char::is_whitespace)
         .unwrap_or((line.as_str(), ""));
+    if name == "/session" && rest.trim() == "env" {
+        let Some(sid) = app.session.as_ref().map(|s| s.id.clone()) else {
+            app.set_notice(t!("tui.common.no_session"));
+            return;
+        };
+        let client = connection.client.clone();
+        let events = app.events.clone();
+        moc_shared::task::spawn(async move {
+            use moc_protocol::{SessionEnvironment, SessionEnvironmentParams};
+            let result = async {
+                let current = client
+                    .call::<SessionEnvironment>(SessionEnvironmentParams {
+                        session_id: sid.clone(),
+                        bind_generation: None,
+                    })
+                    .await?;
+                client
+                    .call::<SessionEnvironment>(SessionEnvironmentParams {
+                        session_id: sid,
+                        bind_generation: Some(current.generation),
+                    })
+                    .await
+            }
+            .await;
+            let text = match result {
+                Ok(_) => "使用本端启动环境".to_owned(),
+                Err(error) => error.to_string(),
+            };
+            let _ = events.send(AppEvent::Notice(text));
+        });
+        return;
+    }
     let resolved = match app.commands.resolve(name) {
         Some(CommandRef::Builtin(spec)) => ResolvedCommand::Builtin(spec),
         Some(CommandRef::Plugin(command)) => ResolvedCommand::Plugin(command.clone()),
@@ -266,11 +298,16 @@ pub(super) fn dispatch_command(
                 app.set_notice(t!("tui.common.no_session"));
                 return;
             };
+            let Some(subscription_id) = app.attached_sessions.get(&session_id).cloned() else {
+                let _ = app.events.send(AppEvent::SessionClosed { session_id });
+                return;
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
             moc_shared::task::spawn(async move {
                 match client
-                    .call::<moc_protocol::SessionUnload>(moc_protocol::SessionUnloadParams {
+                    .call::<moc_protocol::SessionDetach>(moc_protocol::SessionDetachParams {
+                        subscription_id,
                         session_id: session_id.clone(),
                     })
                     .await

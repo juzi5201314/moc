@@ -1,6 +1,6 @@
 # moc
 
-Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开发、依赖选型、CI 和发布统一跟随最新 Rust nightly，以本机 `nightly` 工具链为准。默认 TUI 前端，另有 Web（`moc web`）、ACP（`moc acp`）与行式降级；核心逻辑在 `moc-core`，每个前端进程内嵌一个 core。
+Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开发、依赖选型、CI 和发布统一跟随最新 Rust nightly，以本机 `nightly` 工具链为准。核心逻辑在 `moc-core`。设置 `MOC_SHARED_CORE=1` 时，交互式 TUI 与 Web（`moc web`）通过 `moc-cli/src/shared/` 接入按需启动的独立 Core；默认路径、ACP（`moc acp`）、行式和 `--print` 内嵌独立 Core。会话由一个 Core 独占，同一 Core 可有多个控制端。
 
 ## 命令
 

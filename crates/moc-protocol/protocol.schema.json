@@ -11151,6 +11151,54 @@
         }
       ]
     },
+    "SessionEnvironmentParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bind_generation": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionEnvironmentResult": {
+      "properties": {
+        "bound_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "generation"
+      ],
+      "type": "object"
+    },
     "SessionExportParams": {
       "additionalProperties": false,
       "properties": {
@@ -20864,6 +20912,15 @@
           "$ref": "#/$defs/SessionDismissDegradationResult"
         },
         "type": "SessionDismissDegradation"
+      },
+      "session/environment": {
+        "params": {
+          "$ref": "#/$defs/SessionEnvironmentParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionEnvironmentResult"
+        },
+        "type": "SessionEnvironment"
       },
       "session/export": {
         "params": {

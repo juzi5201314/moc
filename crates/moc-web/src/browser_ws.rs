@@ -176,6 +176,9 @@ pub async fn download_file(
     AxumPath((session_id, download_id)): AxumPath<(String, String)>,
 ) -> Response {
     let root_id = state.core.root_session_id(&session_id).await;
+    let Ok(_access) = state.core.read_access(&root_id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let manager = state.core.browser_manager();
     let Some(session) = manager.get_session(&root_id).await else {
         return StatusCode::NOT_FOUND.into_response();

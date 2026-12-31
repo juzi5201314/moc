@@ -179,6 +179,10 @@ impl SessionTable {
                 file: Mutex::new(None),
                 header,
                 paths,
+                environment: parking_lot::RwLock::new(moc_shared::environment::current()),
+                binding: parking_lot::Mutex::new((1, Some(now_ms()))),
+                files: Default::default(),
+                ownership: Default::default(),
                 lease: parking_lot::Mutex::new(None),
                 lease_gate: Default::default(),
                 rewind_stash: parking_lot::Mutex::new(Vec::new()),
@@ -225,8 +229,11 @@ impl SessionTable {
             .find(session_id)
             .await?
             .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
-        // 只读加载不碰写租约：写者持锁期间读者仍可查看已写入的完整行。
-        // 版本先于重放取样：读入期间有外部追加时，后续租约升级/列表查询必须失效。
+        // 单飞门闩内先取得所有权；只有写入升级才核对队列和修复残尾。
+        let ownership = self
+            .locking
+            .then(|| self.own(paths.lock_file(session_id), "moc-core"))
+            .transpose()?;
         let file = self.store.open(&paths).await?;
         let state = self.store.read_state(&paths).await?;
         if state.session.id != session_id {
@@ -270,6 +277,10 @@ impl SessionTable {
             file: Mutex::new(Some(file)),
             header,
             paths,
+            environment: Default::default(),
+            binding: Default::default(),
+            files: Default::default(),
+            ownership: parking_lot::Mutex::new(ownership),
             lease: parking_lot::Mutex::new(None),
             lease_gate: Default::default(),
             rewind_stash: parking_lot::Mutex::new(Vec::new()),
@@ -443,7 +454,9 @@ impl SessionTable {
             let records = self.records.read();
             records
                 .iter()
-                .filter(|&(_, record)| record.lease.lock().is_some())
+                .filter(|&(_, record)| {
+                    record.lease.lock().is_some() || record.ownership.lock().is_some()
+                })
                 .map(|(id, _)| id.clone())
                 .collect()
         };
@@ -644,8 +657,8 @@ impl SessionTable {
     ) {
         record.active.store(false, Ordering::Release);
         record.revoke_permission();
-        self.release_locked(record, gate);
         self.records.write().remove(session_id);
+        self.release_locked(record, gate);
     }
 
     pub async fn delete(&self, session_id: &str) -> Result<(), CoreError> {

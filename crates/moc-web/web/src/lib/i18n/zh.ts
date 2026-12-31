@@ -491,6 +491,7 @@ export const zh = {
   "slash.skills_busy": "正在更新 skills 摘要，完成后或取消后再执行。",
   "slash.btw_busy": "上一个旁路问题仍在回答中。",
   "slash.close_failed": "关闭会话失败：{error}",
+  "slash.environment_bound": "已使用本端启动环境",
   "cb.recoverable_title": "有可恢复的进度",
   "cb.recoverable_turn": "未完成回合",
   "boost.managed": "此处仅可查看，请在主会话中管理 Boost。",

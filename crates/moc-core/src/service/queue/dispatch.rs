@@ -220,6 +220,11 @@ pub(super) async fn start(
             }
         }
     };
+    // 持有当前队首的原始门闩，重登只唤醒原领取者，不能重复提交。
+    if !inner.wait_for_frontend().await {
+        next.pause(QueuePause::Interrupted);
+        return publish(inner, sid, record, gate, next, None).await;
+    }
     next.claim = Some(Claim {
         operation_id: guard.operation_id.clone(),
         item_id,

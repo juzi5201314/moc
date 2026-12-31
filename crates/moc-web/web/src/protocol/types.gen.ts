@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c70a43d650cef498
+// schema sha256: b6fde29dd75958cc
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -7674,6 +7674,23 @@ export interface SessionDismissDegradationResult {
    * 本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。
    */
   dismissed: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionEnvironmentParams".
+ */
+export interface SessionEnvironmentParams {
+  bind_generation?: number | null;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionEnvironmentResult".
+ */
+export interface SessionEnvironmentResult {
+  bound_at_ms?: number | null;
+  generation: number;
+  source?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

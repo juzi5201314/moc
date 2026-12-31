@@ -241,12 +241,8 @@ impl SessionTable {
         turn: Option<super::entries::TurnCommit>,
     ) -> Result<Option<Entry>, CoreError> {
         let record = self.get(session_id).await?;
-        let result_lease = self.locking
-            && matches!(
-                payload,
-                EntryPayload::AgentResult { .. } | EntryPayload::SwarmCommit { .. }
-            );
-        if result_lease {
+        let result_lease = self.locking;
+        if result_lease && record.write_lease().is_none() {
             self.ensure_write_lease(session_id, &record, "moc-core")
                 .await?;
         }

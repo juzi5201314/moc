@@ -1,17 +1,7 @@
 //! 会话生命周期方法：`session/new` / `list` / `load` / `unload` / `rename` / `delete` / `unlock` / `set_engine` / `set_autonomy` / `compact`。
 //!
-//! 会话状态、持久化与锁的实际持有全在 core；协议层只搬运 [`SessionInfo::lock`] 这类
-//! 投影。锁语义只有一条：**某进程正在该会话里跑一次提示 agent 工作时上锁；其它 core
-//! 可读不可写**。
-//!
-//! | 操作 | 被他人持锁时 |
-//! |---|---|
-//! | `session/list`、`session/load`、`config/get` | 始终允许 |
-//! | `session/prompt`、`session/rename`、`session/delete`、`session/set_engine`、`session/set_autonomy` | [`crate::RpcErrorCode::SessionLocked`] |
-//! | `session/unlock{force:true}` | 无条件清除锁记录（强夺） |
-//!
-//! `force=false` 的 `session/unlock` 只释放**本进程**持有的锁；对他人持有的锁，
-//! core 返回 [`crate::RpcErrorCode::SessionLocked`]，`force=true` 则无条件清除。
+//! Core 在打开会话前取得存储独占权。同一 Core 的多个连接可以控制或观察；
+//! 其他 Core 只能列出摘要，打开会话返回 SessionLocked。解锁等价于安全卸载，不能强夺。
 
 use super::{
     plan::{GrillDecision, GrillIntensity, PlanInfo},
@@ -168,6 +158,27 @@ pub struct SessionDelete;
 /// `session/unlock`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionUnlock;
+
+/// 查询绑定，或以当前连接的可信启动环境替换指定代次。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionEnvironment;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionEnvironmentParams {
+    pub session_id: String,
+    #[serde(default)]
+    pub bind_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SessionEnvironmentResult {
+    pub generation: u64,
+    pub source: Option<String>,
+    pub bound_at_ms: Option<u64>,
+}
 
 /// 会话引擎：模型与工具的交互形态。
 ///
@@ -1108,6 +1119,13 @@ impl Method for SessionUnlock {
 }
 
 impl ClientRequest for SessionUnlock {}
+impl Method for SessionEnvironment {
+    const NAME: &'static str = "session/environment";
+    type Params = SessionEnvironmentParams;
+    type Result = SessionEnvironmentResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionEnvironment {}
 impl Method for SessionUsage {
     const NAME: &'static str = "session/usage";
     type Params = SessionUsageParams;

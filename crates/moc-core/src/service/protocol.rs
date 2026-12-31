@@ -69,6 +69,20 @@ fn u64_field(params: Option<&Value>, key: &str) -> Option<u64> {
 }
 
 impl AgentService for Core {
+    fn scope_request(
+        &self,
+        _method: &str,
+        session: Option<&Value>,
+        task: ServiceFuture<'static, ()>,
+    ) -> ServiceFuture<'static, ()> {
+        if self.frontend.is_none() {
+            return task;
+        }
+        Box::pin(moc_shared::environment::run(
+            self.request_environment(session.and_then(Value::as_str)),
+            task,
+        ))
+    }
     fn alloc_connection_id(&self) -> Option<u64> {
         Some(self.inner.next_connection.fetch_add(1, Ordering::Relaxed))
     }
@@ -95,6 +109,13 @@ impl AgentService for Core {
         method: &str,
         params: Option<&Value>,
     ) -> Admission {
+        if self
+            .frontend
+            .as_ref()
+            .is_some_and(|reg| !reg.active.load(Ordering::Acquire))
+        {
+            return Admission::Busy;
+        }
         let worker = str_field(params, "session_id")
             .is_some_and(|id| id.starts_with(crate::ids::BOOST_PREFIX));
         if worker
@@ -156,6 +177,18 @@ impl AgentService for Core {
             {
                 return Admission::NotOperation;
             }
+            if self.frontend.is_some()
+                && self
+                    .inner
+                    .sessions
+                    .get_loaded(session_id)
+                    .is_none_or(|record| record.environment.read().is_none())
+            {
+                return Admission::Rejected(RpcError::new(
+                    RpcErrorCode::InvalidParams.code(),
+                    "请先执行 /session env，使用本端启动环境".to_owned(),
+                ));
+            }
             return self
                 .inner
                 .operations
@@ -212,6 +245,10 @@ impl AgentService for Core {
         params: InitializeParams,
     ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>> {
         Box::pin(async move {
+            let mut params = params;
+            if let Some(reg) = &self.frontend {
+                params.client.frontend = reg.kind.to_owned();
+            }
             self.inner
                 .capabilities
                 .write()
@@ -1448,6 +1485,77 @@ impl AgentService for Core {
         params: SessionUnlockParams,
     ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
         Box::pin(async move { session_api::session_unlock(self, _ctx, params).await })
+    }
+    fn session_environment(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::SessionEnvironmentParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionEnvironmentResult, RpcError>> {
+        Box::pin(async move {
+            let registration = self
+                .frontend
+                .as_ref()
+                .ok_or_else(|| RpcError::of(RpcErrorCode::NotSupported))?;
+            let sid = &params.session_id;
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(super::errors::to_rpc)?;
+            let hub = self
+                .inner
+                .session_hub_if_present(sid)
+                .ok_or_else(|| RpcError::of(RpcErrorCode::SessionLocked))?;
+            if !hub
+                .active_control_connections()
+                .contains(&ctx.connection_id())
+            {
+                return Err(RpcError::of(RpcErrorCode::SessionLocked));
+            }
+            if let Some(expected) = params.bind_generation {
+                let _prompt = record.try_prompt_lock().map_err(super::errors::to_rpc)?;
+                let _closing = self.inner.operations.close_idle(sid)?;
+                let gate = record.lease_gate.lock().await;
+                self.inner
+                    .sessions
+                    .check_record(sid, &record)
+                    .map_err(super::errors::to_rpc)?;
+                if gate.disk.claim.is_some()
+                    || hub.has_pending_interactions()
+                    || self.inner.live_agent_protected_ids().await.contains(sid)
+                    || self.inner.runtime(sid).await.jobs.running_count() != 0
+                {
+                    return Err(RpcError::of(RpcErrorCode::SessionBusy));
+                }
+                let mut binding = record.binding.lock();
+                let mut environment = record.environment.write();
+                if binding.0 != expected
+                    || (environment.is_some() && !gate.disk.items.is_empty())
+                    || !registration.active.load(Ordering::Acquire)
+                {
+                    return Err(RpcError::of(RpcErrorCode::SessionBusy));
+                }
+                *environment = Some(registration.environment.clone());
+                binding.0 += 1;
+                binding.1 = Some(crate::session::store::now_ms());
+                // 已订阅的旧环境诊断不再送达。刷新时按新代次重新订阅。
+                let mut sinks = self.inner.mcp_status_sinks.lock();
+                for id in hub.active_control_connections() {
+                    sinks.remove(&id);
+                }
+            }
+            let binding = record.binding.lock();
+            Ok(moc_protocol::SessionEnvironmentResult {
+                generation: binding.0,
+                source: record
+                    .environment
+                    .read()
+                    .as_ref()
+                    .map(|env| format!("local-{}", env.id)),
+                bound_at_ms: binding.1,
+            })
+        })
     }
 
     fn session_permission_options(

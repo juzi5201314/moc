@@ -113,7 +113,7 @@ fn environment(
     user: Option<&BTreeMap<String, String>>,
     forced: Vec<(OsString, OsString)>,
 ) -> Result<Environment, ToolError> {
-    let mut env: Environment = std::env::vars_os().collect();
+    let mut env: Environment = moc_shared::environment::vars().into_iter().collect();
     for (key, value) in proxy.env() {
         if let Some(value) = value {
             env.insert(key.into(), value.into());
