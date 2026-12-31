@@ -20,6 +20,7 @@ import { usePrefs } from "./prefs";
 import {
   applyStoredOrder,
   type OrderByCwd,
+  type TodoOrderByCwd,
   useSessionMeta,
   waitForSessionMeta,
   workspaceKey,
@@ -36,6 +37,7 @@ export type DraftWorktreeConfig = {
 
 /** 首次发送前的本地会话参数。 */
 export type DraftSession = {
+  planningStrategy?: import("@/protocol/types").PlanStrategy;
   cwd: string;
   model?: string;
   engine: SessionEngine;
@@ -59,12 +61,11 @@ export type Workspace = {
 type PendingSend = {
   atMs: number;
   epoch: number;
-  order?: OrderByCwd[string];
 };
 
 type ListedSession = SessionInfo & {
-  /** 同一轮按开始时间排序，结束通知也不能覆盖开工后的拖动。 */
-  runningOrder?: { operationId?: string | null; atMs: number; order?: OrderByCwd[string] };
+  /** 同一轮按服务端开始时间排序，避免进度更新或重新加载改变位置。 */
+  runningOrder?: { operationId?: string | null; atMs: number };
   /** 发送按最新在前排列，共享同一个 Core 时间；失败只撤回对应的那一次。 */
   optimistic?: { confirmedAtMs: number; sends: PendingSend[]; keepThroughRefresh: number };
 };
@@ -150,13 +151,6 @@ function confirmedAt(session: ListedSession): number {
   return session.optimistic?.confirmedAtMs ?? session.updated_at_ms;
 }
 
-function promoteIfUnchanged(session: SessionInfo, order?: OrderByCwd[string]): void {
-  if (!order?.manual) return;
-  const meta = useSessionMeta.getState();
-  const cwd = workspaceKey(session);
-  if (meta.orderByCwd[cwd] === order) meta.bumpSession(cwd, session.id);
-}
-
 type InfoSource = "activeSnapshot" | "idleSnapshot" | "patch";
 
 /** 仅在 Core 时间之间取最大值，旧列表或快照不能覆盖较新的活动。 */
@@ -184,7 +178,7 @@ function mergeActivity(
       // 请求早于发送或运行快照。只更新失败时要恢复的时间，不能替这次发送确认排序。
       optimistic = { ...bump, confirmedAtMs };
     } else if (confirmedAtMs > bump.confirmedAtMs) {
-      promoteIfUnchanged(info, send.order);
+      // Core 已确认本次新活动，撤掉临时本地时间，恢复使用服务端时间。
     } else if (source === "activeSnapshot") {
       optimistic = { ...bump, keepThroughRefresh: refreshSeq };
     } else if (running || source === "patch") {
@@ -214,7 +208,6 @@ function mergeActivity(
     runningOrder = {
       operationId: status.active_operation_id,
       atMs: status.active_operation_started_at_ms ?? confirmedAtMs,
-      order: send ? send.order : useSessionMeta.getState().orderByCwd[workspaceKey(info)],
     };
   }
   if (
@@ -282,8 +275,6 @@ function recordWorkFinished(
   }
 
   // 全局摘要也覆盖已离开或从未打开的顶层会话。
-  // 尚未确认的发送由 mergeActivity 核实时间，避免在这里提前写入手动顺序。
-  if (!session.optimistic) promoteIfUnchanged(session, session.runningOrder?.order);
   if (!isViewingSession(session.id)) useSessionMeta.getState().markUnread(session.id);
 }
 
@@ -404,10 +395,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
       other.updated_at_ms >= at && workspaceKey(other) === cwd ? other.updated_at_ms + 1 : at;
     const listedAt = state.list.reduce(after, Date.now());
     const updated_at_ms = Object.values(state.extra).reduce(after, listedAt);
-    const send = {
+    const send: PendingSend = {
       atMs: updated_at_ms,
       epoch: statusEpoch,
-      order: useSessionMeta.getState().orderByCwd[cwd],
     };
     const optimistic = {
       confirmedAtMs: confirmedAt(session),
@@ -529,16 +519,19 @@ function putFirst(
 }
 
 /** 自动排序时，进行中和未读结果共用一个时间序列。等待用户操作仍属进行中。 */
+function isActiveSession(
+  session: ListedSession,
+  statuses?: ReadonlyMap<string, ResolvedSessionStatus>,
+): boolean {
+  const status = statuses?.get(session.id);
+  return Boolean(session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread);
+}
+
 export function prioritizeActiveSessions(
   sessions: SessionInfo[],
   statuses: ReadonlyMap<string, ResolvedSessionStatus>,
 ): SessionInfo[] {
-  return putFirst(sessions, (session) => {
-    const status = statuses.get(session.id);
-    return Boolean(
-      session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread,
-    );
-  });
+  return putFirst(sessions, (session) => isActiveSession(session, statuses));
 }
 
 /** 把手动标记为 Todo 的会话稳定置顶，其余会话保持既有顺序。 */
@@ -547,6 +540,103 @@ export function pinTodoSessions(
   todos: Readonly<Record<string, true>>,
 ): SessionInfo[] {
   return putFirst(sessions, (session) => Boolean(todos[session.id]));
+}
+
+export type WorkspaceSessionOrderOptions = {
+  statuses?: ReadonlyMap<string, ResolvedSessionStatus>;
+  todos?: Readonly<Record<string, true>>;
+  todoOrder?: readonly string[];
+  manualOrder?: OrderByCwd[string];
+};
+
+export type OrderedWorkspaceSessions = {
+  sessions: ListedSession[];
+  todoIds: string[];
+  activeIds: ReadonlySet<string>;
+  readIds: string[];
+  readBaseIds: string[];
+};
+
+/** 把暂时位于 Todo 或活跃分区的已手动排序会话按原相对位置插回，不改变可见已读项顺序。 */
+function mergeHiddenManualIds(
+  readIds: readonly string[],
+  manualIds: readonly string[],
+  readSet: ReadonlySet<string>,
+  liveSet: ReadonlySet<string>,
+): string[] {
+  let hasHidden = false;
+  for (const id of manualIds) {
+    if (!readSet.has(id) && liveSet.has(id)) {
+      hasHidden = true;
+      break;
+    }
+  }
+  if (!hasHidden) return [...readIds];
+  const result = [...readIds];
+  for (let i = manualIds.length - 1; i >= 0; i--) {
+    const id = manualIds[i];
+    if (readSet.has(id) || !liveSet.has(id)) continue;
+    let insertAt = result.length;
+    for (let j = i + 1; j < manualIds.length; j++) {
+      const anchor = result.indexOf(manualIds[j]);
+      if (anchor >= 0) {
+        insertAt = anchor;
+        break;
+      }
+    }
+    result.splice(insertAt, 0, id);
+  }
+  return result;
+}
+
+/**
+ * 在已按 `compareSidebar` 降序排列的同工作区会话上应用三层严格排序：
+ * 1. Todo 分区（有手动 Todo 顺序时优先沿用，否则活跃/未读优先 + 时间降序）
+ * 2. 活跃/未读分区（运行中、阻塞等待、未读结果、发送中，始终按时间降序混排）
+ * 3. 已读普通分区（启用手动排序时套用手动顺序，否则按时间降序）
+ */
+export function orderWorkspaceSessions(
+  recent: readonly ListedSession[],
+  { statuses, todos, todoOrder, manualOrder }: WorkspaceSessionOrderOptions,
+): OrderedWorkspaceSessions {
+  const todoBucket: ListedSession[] = [];
+  const activeBucket: ListedSession[] = [];
+  const readBucket: ListedSession[] = [];
+  const activeIds = new Set<string>();
+  const liveIds = new Set<string>();
+
+  for (const session of recent) {
+    liveIds.add(session.id);
+    if (todos?.[session.id]) {
+      todoBucket.push(session);
+    } else if (isActiveSession(session, statuses)) {
+      activeBucket.push(session);
+      activeIds.add(session.id);
+    } else {
+      readBucket.push(session);
+    }
+  }
+
+  const orderedTodos = todoOrder?.length
+    ? applyStoredOrder(todoBucket, todoOrder, (session) => session.id)
+    : statuses
+      ? prioritizeActiveSessions(todoBucket, statuses)
+      : todoBucket;
+  const orderedRead = manualOrder?.manual
+    ? applyStoredOrder(readBucket, manualOrder.ids, (session) => session.id)
+    : readBucket;
+  const readIds = orderedRead.map((session) => session.id);
+  const readBaseIds = manualOrder?.manual
+    ? mergeHiddenManualIds(readIds, manualOrder.ids, new Set(readIds), liveIds)
+    : readIds;
+
+  return {
+    sessions: [...orderedTodos, ...activeBucket, ...orderedRead],
+    todoIds: orderedTodos.map((session) => session.id),
+    activeIds,
+    readIds,
+    readBaseIds,
+  };
 }
 
 /**
@@ -561,6 +651,7 @@ export function groupWorkspaces(
   workspaceOrder: readonly string[] = [],
   recentWorkspaces: readonly string[] = [],
   todos?: Readonly<Record<string, true>>,
+  todoOrderByCwd: TodoOrderByCwd = {},
 ): Workspace[] {
   const groups = new Map<string, Workspace>();
   const ensure = (cwd: string) => {
@@ -579,18 +670,13 @@ export function groupWorkspaces(
   }
 
   for (const group of groups.values()) {
-    const order = orderByCwd[group.cwd];
     const recent: ListedSession[] = group.sessions.sort(compareSidebar);
-    let ordered = recent;
-    if (order?.manual) {
-      // 在当前手动顺序上预览发送，用户再次拖动后以新的顺序为准。
-      const pending = recent.filter((session) => session.optimistic?.sends[0].order === order);
-      const ids = pending.length
-        ? [...pending.map((session) => session.id), ...order.ids]
-        : order.ids;
-      ordered = applyStoredOrder(recent, ids, (session) => session.id);
-    }
-    group.sessions = todos ? pinTodoSessions(ordered, todos) : ordered;
+    const manualOrder = orderByCwd[group.cwd];
+    const todoOrder = todoOrderByCwd[group.cwd];
+    group.sessions =
+      manualOrder?.manual || todos || todoOrder?.length
+        ? orderWorkspaceSessions(recent, { todos, todoOrder, manualOrder }).sessions
+        : recent;
   }
 
   const byCwd = (group: Workspace) => group.cwd;

@@ -156,8 +156,8 @@ desc = { zh = "进入/退出 plan 模式；附带内容时进入并发送", en =
 desc = { zh = "查看或设置会话目标（启用后自动续跑）", en = "View or set the session goal (auto-continues while active)" }
 
 [cli.commands.approve]
-usage = { zh = "<execute|compact|new [engine]|reject>", en = "<execute|compact|new [engine]|reject>" }
-desc = { zh = "处理已提交的计划", en = "Handle a submitted plan" }
+usage = { zh = "<execute|compact|new [engine]>", en = "<execute|compact|new [engine]>" }
+desc = { zh = "执行最近可批准的计划", en = "Run the latest eligible plan" }
 
 [cli.commands.ask]
 usage = { zh = "<question>", en = "<question>" }
@@ -232,7 +232,7 @@ trimmed = { zh = "上下文裁剪：%{before} → %{after} tokens（未生成摘
 usage_debuginfo = { zh = "用法：/debuginfo", en = "Usage: /debuginfo" }
 usage_session = { zh = "用法：/session", en = "Usage: /session" }
 usage_model = { zh = "用法：/model <provider/model>", en = "Usage: /model <provider/model>" }
-usage_approve = { zh = "用法：/approve <execute|compact|new [engine]|reject>", en = "Usage: /approve <execute|compact|new [engine]|reject>" }
+usage_approve = { zh = "用法：/approve <execute|compact|new [engine]>", en = "Usage: /approve <execute|compact|new [engine]>" }
 usage_compact = { zh = "用法：/compact [provider/model[:level]]", en = "Usage: /compact [provider/model[:level]]" }
 model_compact_notice = { zh = "%{notice}；切换会先用 %{model} 压缩上下文（压缩后不超过 %{target} tokens）", en = "%{notice}; switching compacts the context with %{model} first (down to %{target} tokens)" }
 model_confirm = { zh = "是否切换到 %{model} 并压缩？[y/N] ", en = "Switch to %{model} and compact? [y/N] " }
@@ -316,7 +316,7 @@ submitted = { zh = "submitted", en = "submitted" }
 revised = { zh = "awaiting revision", en = "awaiting revision" }
 superseded = { zh = "superseded", en = "superseded" }
 approved = { zh = "approved", en = "approved" }
-rejected = { zh = "rejected", en = "rejected" }
+archived = { zh = "archived", en = "archived" }
 
 # ---- 行式统计与状态文本 ----
 
@@ -344,7 +344,7 @@ goal_disarmed = { zh = "已停止（/goal resume 可恢复）", en = "stopped (/
 # ---- 审批与问答交互 ----
 
 [cli.inter]
-no_plan = { zh = "当前会话没有等待批准的计划", en = "No plan is awaiting approval in this session" }
+no_plan = { zh = "当前会话没有可执行的计划", en = "No plan is available to run in this session" }
 choose = { zh = "请选择 [默认：reject]：", en = "Choose [default: reject]: " }
 recommended = { zh = " (recommended)", en = " (recommended)" }
 input_number = { zh = "输入编号%{multi}或自定义内容：", en = "Enter a number%{multi} or custom text: " }

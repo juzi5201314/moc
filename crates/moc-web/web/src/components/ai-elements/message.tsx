@@ -26,10 +26,16 @@ import {
   Streamdown,
   StreamdownContext,
   type StreamdownTranslations,
+  useIsCodeFenceIncomplete,
 } from "streamdown";
 
 import { ErrorBoundary, lazyRetry } from "@/components/common/error-boundary";
-import { readableCode, ReadingCode, TableReader } from "@/components/common/markdown-blocks";
+import {
+  MarkdownSvg,
+  readableCode,
+  ReadingCode,
+  TableReader,
+} from "@/components/common/markdown-blocks";
 import {
   ChatReadingArea,
   MarkdownReader,
@@ -54,12 +60,13 @@ import { codePlugin } from "@/lib/streamdown-plugins";
 import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
+import { StreamingSvg } from "./diagram-preview";
 import { MermaidBlock } from "./mermaid-block";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
 import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
 
-// 矢量画板按需懒加载，避免 roughjs / sketch 编译与渲染引擎进入首屏主包。
+// 矢量画板按需懒加载，避免 Excalidraw 与 elkjs 编译渲染引擎进入首屏主包。
 const LazySketchCard = lazyRetry(() =>
   import("./sketch-card").then((module) => ({ default: module.SketchCard })),
 );
@@ -387,12 +394,14 @@ const MarkdownAnchor = createMarkdownAnchor(BuiltinAnchor) as NonNullable<Compon
 
 const MarkdownCode: NonNullable<Components["code"]> = (props) => {
   const reading = useContext(MarkdownReading);
+  const incomplete = useIsCodeFenceIncomplete();
   if ("data-block" in props) {
-    const code = reading && readableCode(props.children, props.className);
-    if (code !== null) {
-      const language = /\blanguage-(\S+)/.exec(props.className ?? "")?.[1];
-      return <ReadingCode code={code} language={language} />;
+    const language = /\blanguage-(\S+)/.exec(props.className ?? "")?.[1];
+    if (incomplete && language?.toLowerCase() === "svg") {
+      return <StreamingSvg code={typeof props.children === "string" ? props.children : ""} />;
     }
+    const code = reading && readableCode(props.children, props.className);
+    if (code !== null) return <ReadingCode code={code} language={language} />;
     return BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;
   }
   const fallback = BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;
@@ -533,6 +542,7 @@ MarkdownTable.displayName = "MarkdownTable";
 const messageComponents: Components = {
   a: MarkdownAnchor,
   img: MarkdownImage,
+  svg: MarkdownSvg,
   code: MarkdownCode,
   br: MarkdownBreak,
   table: MarkdownTable,
@@ -667,6 +677,7 @@ export const MessageResponse = memo(
               resetKeys={[part.code, part.src, sessionId]}
             >
               <WidgetCard
+                position={readingId ? { message: readingId, fence: part.index + 1 } : undefined}
                 code={part.code}
                 title={part.title}
                 height={part.height}

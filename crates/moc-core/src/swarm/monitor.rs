@@ -189,9 +189,12 @@ async fn tick(
     {
         return Ok(true);
     }
-    let has_suspended_worker = tx.state.view.members.iter().any(|m| {
-        active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && m.suspended
-    });
+    let has_suspended_worker = tx
+        .state
+        .view
+        .members
+        .iter()
+        .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && m.suspended);
     let has_runnable_unfinished_worker = tx.state.view.members.iter().any(|m| {
         active(m)
             && m.kind.is_some_and(|k| !k.auxiliary())

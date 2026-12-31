@@ -33,7 +33,7 @@ fn system_owner(m: &fs::Metadata) -> bool {
     m.uid() == 0 || *ROOT.get_or_init(|| fs::metadata("/").ok().map(|m| m.uid())) == Some(m.uid())
 }
 
-pub(super) fn valid_lock(m: &fs::Metadata) -> bool {
+pub(super) fn valid_private_dir(m: &fs::Metadata) -> bool {
     m.is_dir() && m.uid() == uid() && m.mode() & 0o777 == 0o700
 }
 
@@ -259,7 +259,7 @@ impl HostPaths {
                             && ((meta.uid() == uid() && meta.mode() & 0o300 == 0o300)
                                 || (system_owner(&meta) && meta.mode() & 0o1003 == 0o1003))
                     }
-                    Source::PnpmLock => valid_lock(&meta),
+                    Source::PnpmLock | Source::BuildCache => valid_private_dir(&meta),
                     _ => meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o002 == 0,
                 };
                 if !valid {
@@ -369,7 +369,7 @@ pub(in crate::sandbox) fn private_session() -> io::Result<tempfile::TempDir> {
             continue;
         }
         if let Ok(dir) = secure_dir(&path)
-            && valid_lock(&dir.metadata()?)
+            && valid_private_dir(&dir.metadata()?)
             && path.canonicalize()? == path
             && let Ok(session) = tempfile::Builder::new()
                 .prefix("session-")

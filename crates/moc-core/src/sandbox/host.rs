@@ -9,6 +9,7 @@ use std::{
     sync::OnceLock,
 };
 
+mod cache;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
@@ -89,11 +90,11 @@ impl Item {
 
     fn active(&self) -> bool {
         #[cfg(unix)]
-        if self.source == Source::PnpmLock
+        if matches!(self.source, Source::PnpmLock | Source::BuildCache)
             && !self
                 .path
                 .symlink_metadata()
-                .is_ok_and(|m| unix::valid_lock(&m))
+                .is_ok_and(|m| unix::valid_private_dir(&m))
         {
             return false;
         }
@@ -191,7 +192,10 @@ impl SandboxPolicy {
         let (mut ready, mut pending, mut blocked) = (0, 0, 0);
         let mut pnpm_pending = false;
         for item in &self.host.items {
-            if item.source != Source::Cache && item.source != Source::PnpmStore {
+            if !matches!(
+                item.source,
+                Source::Cache | Source::BuildCache | Source::PnpmStore
+            ) {
                 continue;
             }
             if self.denied(&item.path, Access::Write) {
@@ -232,8 +236,8 @@ impl SandboxPolicy {
         } else {
             BTreeMap::new()
         };
-        env.entry("XDG_CACHE_HOME")
-            .or_insert_with(|| private.join("cache").into());
+        let cache = self.build_cache();
+        self.cache_env(cache, private, &mut env);
         if self.read_only {
             let target = self
                 .read_only_target
@@ -266,7 +270,7 @@ impl SandboxPolicy {
         }
         #[cfg(windows)]
         {
-            if shared && let Some(root) = windows::cache(self) {
+            if let Some(root) = cache {
                 for (key, leaf) in [
                     ("CARGO_HOME", "cargo"),
                     ("NUGET_PACKAGES", "nuget/packages"),
@@ -359,7 +363,8 @@ impl SandboxPolicy {
             }
             if let Ok(dir) = secure_dir(&item.path)
                 && let Ok(meta) = dir.metadata()
-                && (item.source != Source::PnpmLock || unix::valid_lock(&meta))
+                && (!matches!(item.source, Source::PnpmLock | Source::BuildCache)
+                    || unix::valid_private_dir(&meta))
             {
                 let id = Identity::of(&meta);
                 if !id.current(&item.path) || item.id.get_or_init(|| id) != &id {

@@ -59,7 +59,7 @@
 | `/config`、`/settings` | 打开设置页 |
 | `/model` | 切换模型、思考等级或配置 [Fusion 双模型分工](fusion.md)（目标窗口不足时先询问是否压缩） |
 | `/engine`、`/clm-experimental` | 首条消息前切换引擎（`standard` / `ptc` / `clm`） |
-| `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 重新打开当前待审计划 |
+| `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 打开最近可执行的计划（含归档计划） |
 | `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/ask <question>` | 仅本轮只读提问，结束后自动恢复原模式 |
 | `/boost <任务>` | [两棒接力](boost.md)，主代理验收。挂起后输入 `/boost` 继续或确认放弃 |

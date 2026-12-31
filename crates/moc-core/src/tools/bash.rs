@@ -681,6 +681,7 @@ async fn next_job_id(
             let name = file.file_name();
             if let Some(number) = name
                 .to_str()
+                .map(|name| crate::session::packed::logical(&jobs, name))
                 .and_then(|name| name.strip_prefix("job_"))
                 .and_then(|name| name.strip_suffix(".log"))
                 .and_then(|number| number.parse::<u64>().ok())

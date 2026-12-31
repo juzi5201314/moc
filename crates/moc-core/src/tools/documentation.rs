@@ -285,7 +285,11 @@ impl ToolDocumentation {
             let _ = writeln!(
                 text,
                 "Text read limits (bytes): {} per file, {} per prompt across direct calls and scripts. Files >= {}: {} per page. Single-line chunks: {}. E_READ_BUDGET stops the script.",
-                read.file_budget_bytes, read.prompt_budget_bytes, read.large_file_bytes, read.large_page_bytes, read.chunk_bytes
+                read.file_budget_bytes,
+                read.prompt_budget_bytes,
+                read.large_file_bytes,
+                read.large_page_bytes,
+                read.chunk_bytes
             );
             text.push_str("Never reconstruct large files by paging. For JSONL logs use one query with from_line/to_line/limit/include_line instead of looping line-by-line, e.g. await tools.read({path:'log',query:{format:'jsonl',from_line:-20,include_line:true,select:'/message/content',fields:[{path:'/ToolCall/name'}]}}).\n");
             if surface.has("grep") {

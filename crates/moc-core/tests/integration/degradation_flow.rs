@@ -36,10 +36,10 @@ async fn degradation_detection_defaults_off_activates_immediately_on_save_and_pe
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(
-            inflated_openai_stream("收到", 120_000),
-            "text/event-stream",
-        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(inflated_openai_stream("收到", 120_000), "text/event-stream"),
+        )
         .mount(&upstream)
         .await;
 

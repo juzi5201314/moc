@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Journal {
+pub(crate) struct Journal {
     pub patch: Patch,
     complete: bool,
     started: usize,
@@ -115,7 +115,7 @@ impl Journal {
         Self::recover(store, repo)
     }
 
-    fn paths(&self, repo: &Repo) -> Result<Vec<std::path::PathBuf>> {
+    pub(crate) fn paths(&self, repo: &Repo) -> Result<Vec<std::path::PathBuf>> {
         self.patch
             .keys()
             .map(|p| safe_path(&repo.root, p))

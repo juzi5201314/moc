@@ -151,7 +151,12 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
     let (cmd, launch) = if worker {
         super::worker::restricted(&policy, args)?
     } else {
-        let env = super::environment(&Default::default(), None, scratch.target_env(&policy))?;
+        let env = super::environment(
+            &policy,
+            &Default::default(),
+            None,
+            scratch.target_env(&policy),
+        )?;
         #[cfg(windows)]
         let env = {
             let mut env = env;

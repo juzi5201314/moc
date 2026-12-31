@@ -1,4 +1,4 @@
-//! 同一提交可以经历拒绝、恢复或新审查；计划版本和轮号都不足以标识一次确认。
+//! 同一提交可以重新审查；计划版本和轮号都不足以标识一次确认。
 use super::*;
 use moc_i18n::t;
 
@@ -10,7 +10,7 @@ pub(super) fn legacy_failure(cp: &ReviewCheckpoint) -> bool {
                 && cp.round.as_ref().is_some_and(|r| !r.limitations.is_empty()))
 }
 
-fn action(state: &SessionState, plan: &PlanInfo) -> Option<PlanReviewAction> {
+pub(crate) fn action(state: &SessionState, plan: &PlanInfo) -> Option<PlanReviewAction> {
     let mut submission = None;
     let mut checkpoint = None;
     let mut source = None;
@@ -67,18 +67,16 @@ pub(crate) fn authorize(
     plan: &PlanInfo,
     params: &SessionPlanApproveParams,
 ) -> Result<(), RpcError> {
-    if matches!(params.action, PlanAction::Reject | PlanAction::Restore) {
-        return if params.accept_risk.is_none() {
-            Ok(())
-        } else {
-            Err(stale())
-        };
+    if crate::service::contract::approval(state, plan).map(|a| a.snapshot)
+        != params.approval_snapshot
+    {
+        return Err(stale());
     }
     let required = action(state, plan);
     if required.is_some() && params.accept_risk.is_none() {
         return Err(invalid(t!("core.err.review_risk").into_owned()));
     }
-    if required != params.accept_risk || required.is_some() && state.plans.last() != Some(plan) {
+    if required != params.accept_risk {
         return Err(stale());
     }
     Ok(())
@@ -144,16 +142,18 @@ pub(crate) async fn details(
     plan_id: Option<&str>,
 ) -> Vec<PlanReview> {
     let mut reviews = history(&state.entries, plan_id);
-    if let Some(plan) = state
+    for plan in state
         .plans
-        .last()
-        .filter(|p| p.status == PlanStatus::Submitted && plan_id.is_none_or(|id| id == p.plan_id))
-        && let Some(token) = action(state, plan)
-        && let Some(review) = reviews
-            .iter_mut()
-            .find(|r| r.summary.review_id == token.review_id)
+        .iter()
+        .filter(|p| p.status.can_approve() && plan_id.is_none_or(|id| id == p.plan_id))
     {
-        review.action = Some(token);
+        if let Some(token) = action(state, plan)
+            && let Some(review) = reviews
+                .iter_mut()
+                .find(|r| r.summary.review_id == token.review_id)
+        {
+            review.action = Some(token);
+        }
     }
     for review in &mut reviews {
         if review.summary.phase != Phase::Failed || review.summary.checks.is_some() {

@@ -675,6 +675,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
     };
 
     let plan = |plan_id: &str, status: PlanStatus, version: u32| EntryPayload::Plan {
+        contract: None,
         plan_id: plan_id.into(),
         title: "计划".into(),
         path: format!("local://{plan_id}.md"),
@@ -708,7 +709,15 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         1
     );
     assert_eq!(
-        append(plan("plan_2", PlanStatus::Approved, 2), 106).await,
+        append(EntryPayload::PlanMode { active: false }, 106).await,
+        0
+    );
+    assert_eq!(
+        append(EntryPayload::PlanMode { active: true }, 107).await,
+        0
+    );
+    assert_eq!(
+        append(plan("plan_2", PlanStatus::Approved, 2), 108).await,
         0
     );
 }

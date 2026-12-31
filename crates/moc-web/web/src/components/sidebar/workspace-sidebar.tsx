@@ -60,7 +60,6 @@ import { cn } from "@/lib/utils";
 import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
-import { dismissPendingPlans } from "@/store/actions";
 import { useBrowser } from "@/store/browser";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
@@ -75,14 +74,13 @@ import { usePrefs } from "@/store/prefs";
 import {
   type DropEdge,
   moveSessionId,
-  moveSessionIdInGroup,
+  moveSessionIdInZone,
   useSessionMeta,
 } from "@/store/session-meta";
 import {
   filterWorkspaces,
   groupWorkspaces,
-  pinTodoSessions,
-  prioritizeActiveSessions,
+  orderWorkspaceSessions,
   useSessions,
 } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
@@ -92,7 +90,7 @@ import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 import { SessionTime } from "./session-time";
 
-/** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
+/** 每个工作区默认展示的普通会话数；置顶的 Todo 不占名额。 */
 const VISIBLE_SESSIONS = 6;
 /** 侧栏内容匹配展示的会话数上限。 */
 const SEARCH_CONTENT_ITEMS = 8;
@@ -279,6 +277,7 @@ export function WorkspaceSidebar() {
   const workspaces = usePrefs((state) => state.workspaces);
   const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
+  const todoOrderByCwd = useSessionMeta((state) => state.todoOrderByCwd);
   const todos = useSessionMeta((state) => state.todos);
   const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
   const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
@@ -313,12 +312,41 @@ export function WorkspaceSidebar() {
     updateDropTarget(null);
   };
 
-  const commitDrop = (cwd: string, baseIds: readonly string[]) => {
+  type GroupOrderMeta = {
+    todoIds: string[];
+    activeIds: ReadonlySet<string>;
+    readBaseIds: string[];
+    readSet: ReadonlySet<string>;
+  };
+
+  const canDropInGroup = (
+    meta: GroupOrderMeta | undefined,
+    fromId: string,
+    targetId: string,
+    edge: DropEdge,
+  ): boolean => {
+    if (!meta) return false;
+    const fromTodo = Boolean(todos[fromId]);
+    const targetTodo = Boolean(todos[targetId]);
+    if (fromTodo || targetTodo) {
+      return fromTodo && targetTodo && Boolean(moveSessionId(meta.todoIds, fromId, targetId, edge));
+    }
+    return Boolean(
+      moveSessionIdInZone(meta.readBaseIds, (id) => meta.readSet.has(id), fromId, targetId, edge),
+    );
+  };
+
+  const commitDrop = (cwd: string, meta: GroupOrderMeta | undefined) => {
     const source = dragSourceRef.current;
     const target = dropTargetRef.current;
     clearDrag();
-    if (!source || !target || source.cwd !== cwd || target.cwd !== cwd) return;
-    useSessionMeta.getState().reorder(cwd, baseIds, source.id, target.id, target.edge);
+    if (!source || !target || !meta || source.cwd !== cwd || target.cwd !== cwd) return;
+    const store = useSessionMeta.getState();
+    if (store.todos[source.id] && store.todos[target.id]) {
+      store.reorderTodos(cwd, meta.todoIds, source.id, target.id, target.edge);
+      return;
+    }
+    store.reorder(cwd, meta.readBaseIds, source.id, target.id, target.edge, meta.readSet);
   };
 
   // 工作区整组拖动排序：与会话行拖动分开记录来源，两者互不响应。
@@ -355,11 +383,11 @@ export function WorkspaceSidebar() {
         [...Object.values(extra), ...list],
         [...workspaces, ...(defaultWorkspace ? [defaultWorkspace] : [])],
         "",
-        orderByCwd,
+        {},
         workspaceOrder,
         recentWorkspaces,
       ),
-    [list, extra, workspaces, defaultWorkspace, orderByCwd, workspaceOrder, recentWorkspaces],
+    [list, extra, workspaces, defaultWorkspace, workspaceOrder, recentWorkspaces],
   );
   const resolvedById = useMemo(() => {
     const map = new Map<string, ResolvedSessionStatus>();
@@ -377,22 +405,25 @@ export function WorkspaceSidebar() {
   useEffect(() => {
     if (attentionOnly && attentionCount === 0) setAttentionOnly(false);
   }, [attentionOnly, attentionCount]);
-  const { allGroups, baseIdsByCwd } = useMemo(() => {
-    const baseIdsByCwd = new Map<string, string[]>();
+  const { allGroups, orderMetaByCwd } = useMemo(() => {
+    const orderMetaByCwd = new Map<string, GroupOrderMeta>();
     const allGroups = baseGroups.map((group) => {
-      const ordered = orderByCwd[group.cwd]?.manual
-        ? group.sessions
-        : prioritizeActiveSessions(group.sessions, resolvedById);
-      // 拖动从当前显示顺序出发，但不把 Todo 置顶写入手动顺序。
-      baseIdsByCwd.set(
-        group.cwd,
-        ordered.map((session) => session.id),
-      );
-      const sessions = pinTodoSessions(ordered, todos);
-      return sessions === group.sessions ? group : { ...group, sessions };
+      const result = orderWorkspaceSessions(group.sessions, {
+        statuses: resolvedById,
+        todos,
+        todoOrder: todoOrderByCwd[group.cwd],
+        manualOrder: orderByCwd[group.cwd],
+      });
+      orderMetaByCwd.set(group.cwd, {
+        todoIds: result.todoIds,
+        activeIds: result.activeIds,
+        readBaseIds: result.readBaseIds,
+        readSet: new Set(result.readIds),
+      });
+      return { ...group, sessions: result.sessions };
     });
-    return { allGroups, baseIdsByCwd };
-  }, [baseGroups, orderByCwd, resolvedById, todos]);
+    return { allGroups, orderMetaByCwd };
+  }, [baseGroups, orderByCwd, todoOrderByCwd, resolvedById, todos]);
   const groups = useMemo(() => {
     const matches = filterWorkspaces(allGroups, query);
     if (!attentionOnly) return matches;
@@ -408,6 +439,7 @@ export function WorkspaceSidebar() {
   }, [allGroups, query, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
+  const normalLimit = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
   const { hits: contentHits } = useSessionSearch(query, SEARCH_CONTENT_ITEMS);
@@ -567,21 +599,21 @@ export function WorkspaceSidebar() {
             )}
             {groups.map((group) => {
               const isFolded = !attentionOnly && expandedWorkspaces[group.cwd] !== true;
-              let todoCount = 0;
-              for (const item of group.sessions) {
-                if (todos[item.id]) todoCount += 1;
-                else break;
-              }
-              const normalCount = group.sessions.length - todoCount;
-              const base = attentionOnly
-                ? group.sessions.length
-                : Math.max(query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS, todoCount);
+              const todoCount = group.sessions.reduce(
+                (count, item) => (todos[item.id] ? count + 1 : count),
+                0,
+              );
+              const base = attentionOnly ? group.sessions.length : todoCount + normalLimit;
               const extraCount = attentionOnly ? 0 : (extraShown[group.cwd] ?? 0);
               const visible = group.sessions.slice(0, base + extraCount);
               const hidden = group.sessions.length - visible.length;
               const canCollapse =
                 !attentionOnly && !isFolded && extraCount > 0 && visible.length > base;
-              const baseIds = baseIdsByCwd.get(group.cwd) ?? [];
+              const orderMeta = orderMetaByCwd.get(group.cwd);
+              const visibleReadCount = visible.reduce(
+                (count, item) => (orderMeta?.readSet.has(item.id) ? count + 1 : count),
+                0,
+              );
               const hiddenAttention =
                 !attentionOnly && !isFolded && hidden > 0
                   ? summarizeStatuses(
@@ -804,14 +836,16 @@ export function WorkspaceSidebar() {
                       onDrop={(event) => {
                         if (dragSourceRef.current?.cwd !== group.cwd) return;
                         event.preventDefault();
-                        commitDrop(group.cwd, baseIds);
+                        commitDrop(group.cwd, orderMeta);
                       }}
                     >
                       {visible.map((session) => {
+                        const isTodo = Boolean(todos[session.id]);
+                        const isActive = Boolean(orderMeta?.activeIds.has(session.id));
                         const canDragRow =
                           !query.trim() &&
                           !attentionOnly &&
-                          (todos[session.id] ? todoCount > 1 : normalCount > 1);
+                          (isTodo ? todoCount > 1 : !isActive && visibleReadCount > 1);
                         return (
                           <SessionRow
                             key={session.id}
@@ -862,9 +896,7 @@ export function WorkspaceSidebar() {
                               const rect = event.currentTarget.getBoundingClientRect();
                               const edge: DropEdge =
                                 event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                              if (
-                                moveSessionIdInGroup(baseIds, todos, source.id, session.id, edge)
-                              ) {
+                              if (canDropInGroup(orderMeta, source.id, session.id, edge)) {
                                 updateDropTarget({ cwd: group.cwd, id: session.id, edge });
                               } else {
                                 updateDropTarget(null);
@@ -874,7 +906,7 @@ export function WorkspaceSidebar() {
                               if (dragSourceRef.current?.cwd !== group.cwd) return;
                               event.preventDefault();
                               event.stopPropagation();
-                              commitDrop(group.cwd, baseIds);
+                              commitDrop(group.cwd, orderMeta);
                             }}
                             onDragEnd={clearDrag}
                           />
@@ -1286,7 +1318,6 @@ function SessionRow({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
   const [forking, setForking] = useState(false);
-  const [markingDone, setMarkingDone] = useState(false);
   const isRunning = runningInView || localCompacting || resolved.category === "running";
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
@@ -1318,25 +1349,8 @@ function SessionRow({
       key: "mark-done",
       icon: <CheckCircle2Icon />,
       label: translate("sb.mark_done"),
-      disabled: markingDone || !resolved.canMarkDone,
-      onSelect: () => {
-        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.dismissible);
-        if (!resolved.canDismissPlans) {
-          markDone();
-          return;
-        }
-        setMarkingDone(true);
-        dismissPendingPlans(session.id)
-          .then(markDone)
-          .catch((error: unknown) =>
-            toast.error(
-              translate("sb.mark_done_failed", {
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            ),
-          )
-          .finally(() => setMarkingDone(false));
-      },
+      disabled: !resolved.canMarkDone,
+      onSelect: () => useSessionMeta.getState().markDone(session.id, resolved.dismissible),
     },
     {
       key: "fork",

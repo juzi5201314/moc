@@ -42,16 +42,16 @@ pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inli
 /// WebUI 正文交互组件启发式入口，仅在启用了组件与技能的顶层 webui 会话追加到 `webui render` 片段。
 /// 完整编写契约、沙盒与主题令牌按需由内置 `generative-ui` skill 渐进披露，不在系统提示常驻。
 pub const WEB_WIDGET_PIECE: &str = "WebUI supports interactive HTML widgets and UI mockups; load skill `generative-ui` before authoring one.";
-/// TUI 不支持 WebUI 交互组件围栏。
-const TUI_RENDER_PIECE: &str = "Do not use `widget` fences.";
+/// TUI 不支持 WebUI 交互组件与矢量画板围栏。
+const TUI_RENDER_PIECE: &str = "Do not use `widget` or `sketch` fences.";
 /// WebUI 矢量画板启发式入口，仅在启用了画板与技能的顶层 webui 会话追加到 `webui render` 片段。
-/// 完整声明式 DSL、ELK 自动布局、底图归一化标注与版本保留规范按需由内置 `vector-sketch` skill 渐进披露。
-pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector diagrams and screenshot annotations (prefer over mermaid/svg for architectures, flowcharts, wireframes, and callouts); load skill `vector-sketch` before authoring one.";
+/// 完整声明式 DSL、设计规范、ELK 自动布局、底图归一化标注与 Excalidraw v2 编辑契约按需由内置 `vector-sketch` skill 渐进披露。
+pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector canvases (prefer over mermaid/svg for architectures, flows, wireframes, and image annotations); load skill `vector-sketch` before authoring or editing one.";
 /// WebUI 可视化倾向增强的头部说明，仅在 `web.toml` 的 `visual_boost = true` 且处于顶层 WebUI 会话时注入。
 pub const WEB_VISUAL_BOOST_HEADER: &str = "Default to visual output whenever any part of your response can be expressed visually; use visuals as much as possible instead of plain text or tables, and keep surrounding prose brief. Pick the lightest format that fits, ordered from lowest to highest generation and expressive complexity:";
 const WEB_VISUAL_BOOST_MERMAID: &str = "Mermaid (```mermaid): lowest cost; compact flows, sequences, states, dependencies, and quick graphs.";
 const WEB_VISUAL_BOOST_SVG: &str = "Inline SVG (```svg): higher expressive control; custom layouts, geometry, and visuals Mermaid cannot express.";
-const WEB_VISUAL_BOOST_SKETCH: &str = "Vector sketch (load skill `vector-sketch`): richer editable canvas; architectures, layered flows, wireframes, concept maps, and screenshot callouts.";
+const WEB_VISUAL_BOOST_SKETCH: &str = "Vector sketch (`vector-sketch`): editable canvas; architectures, flows, wireframes, concept maps, and image annotations.";
 const WEB_VISUAL_BOOST_WIDGET: &str = "HTML widget (load skill `generative-ui`): highest expressiveness; interactive UI, mockups/comparisons, live simulations, calculators, and rich charts.";
 
 /// WebUI 会话的可视化渲染与提示词增强开关（仅顶层 WebUI 会话生效）。
@@ -94,7 +94,7 @@ const TOOL_POLICY: &str = "Use read for files and directories, grep for content,
 const TOOL_POLICY_BUILTIN: &str = "Do not use bash (cat/grep/rg/find/ls/sed/awk/redirection) or external scripts (Python/Node/Perl/Ruby via bash) to read, search, or edit workspace files; scripting via execute over built-in tools is fine.";
 /// tools.bash.prefer_builtin 开启时追加在 TOOL_POLICY_BUILTIN 之后的一句。
 const TOOL_POLICY_PREFER_BUILTIN: &str = "Always call read, grep, find, edit, and write directly for workspace files—never wrap them in bash (single-file sed -i/perl -pi and literal redirections fail with E_PREFER_BUILTIN without executing). Keep command-output pipes, multi-file mechanical edits, and build/test chains in bash; set force_bash=true only when no built-in tool suffices.";
-const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) plus session artifact namespaces documented by active skills. Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `local://<id>.md` (plan-mode plans), `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.";
+const TOOL_POLICY_REST: &str = "Read before editing. Internal resources: writable via write/edit are `artifact://artifacts/<name>` (user-facing deliverables you author for the user to read/review: research reports, analyses, ad-hoc non-plan-mode plans, checklists — single ASCII filename; allowed even in Ask/Plan mode; never dump raw tool output here) plus session artifact namespaces documented by active skills. Read-only are `artifact://outputs/<file>` (archived tool outputs & web_fetch snapshots), `artifact://jobs/<file>`, `artifact://browser/<file>`, `history://transcript`, `skill://<name>/SKILL.md`, `tool://<capability>`. Plans (`local://<id>.md`) are read-only except for targeted edit calls by the active planner. Use read for resource text; a bare scheme lists its namespace. Never pass internal URIs to external programs.";
 const AGENT_POLICY: &str = "Do not stop or take over a subagent's work without evidence of a stall or failure or a change in task requirements.";
 /// 项目指令块的开头一句：告诉模型下面是仓库规则文件，别和工具政策混着读。
 const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
@@ -102,7 +102,7 @@ const REPO_RULES_INTRO: &str = "MUST follow these context files for all tasks:";
 /// Fusion lead 的分工契约：只在 Fusion 顶层会话注入，子代理与普通会话没有。
 /// 静态片段，排在 execution runtime 之后，保持静态前缀连续。
 const FUSION_PIECE: &str = "<fusion>
-You are the Fusion lead. Own investigation, design decisions, critical logic, review, and user communication. Delegate routine implementation and verification by default to your persistent `sidekick` once the approach is clear. Include multi-file edits, reproductions, builds, and tests. Handle simple answers, small edits, urgent fixes, and correctness-critical work directly. Never delegate in Ask or Plan mode or bypass tool restrictions.
+You are the Fusion lead. Own investigation, design decisions, critical logic, review, and user communication. Delegate routine implementation and verification by default to your persistent `sidekick` once the approach is clear. Include multi-file edits, reproductions, builds, and tests. Handle simple answers, small edits, urgent fixes, and correctness-critical work directly. Never use sidekick in Ask or Plan mode or bypass tool restrictions.
 - Present one coherent response. Describe the work, not internal roles, handoffs, waits, or reports. Use task-focused progress and tool descriptions. Disclose delegation and model use when asked or relevant to consent, cost, or a blocker. Never hide failures or imply you verified something you did not.
 - The sidekick shares your workspace, not your conversation. Send only needed context: goal, scope and file ownership, constraints, acceptance checks, and evidence to return. Resolve consequential choices first. Do not send secrets or authorize unrequested external actions.
 - Prefer a blocking handoff. Use block=false only for independent work. Avoid overlapping edits. Collect by agent ID with `wait_agent` before relying on the result. A collected report needs no further wait. Relay changes in user instructions to ongoing work.
@@ -554,7 +554,7 @@ pub fn mode_reminder(mode: crate::service::mode::Mode) -> Option<String> {
             "Ask mode applies to this prompt only: the workspace is read-only (including inside execute); read and search freely, and you may write/edit user-facing session deliverables at artifact://artifacts/<name>. Restriction ends after this prompt."
         }
         Mode::Plan => {
-            "Plan mode is active: the workspace is read-only (including inside execute). If blocking ambiguities or key decisions with significant impact on the plan or project remain after exploring the codebase, clarify them with ask before drafting. Write the draft with plan(markdown); read it for anchors and refine with plan(edits) (including after review notes). Supporting user-facing deliverables (e.g. research reports) may still be written via write/edit at artifact://artifacts/<name>. Finish the plan before calling exit_plan: it submits the draft, ends this prompt immediately, and enters plan review (no further tool calls run). Only if the goal itself is provably impossible, use exit_plan(impossible={goal,proof,alternatives}) without drafting. Seek counterexamples first. Conflicting constraints, missing evidence, access restrictions and difficulty never qualify."
+            "Plan mode is active: the workspace is read-only (including inside execute). If blocking ambiguities or key decisions with significant impact on the plan or project remain after exploring the codebase, clarify them with ask before drafting. Use plan(markdown) only for a new plan. To revise, read the current local:// plan and apply targeted changes with edit. Use the returned draft URI for subsequent edits. Re-read the draft as needed to verify changes. Supporting user-facing deliverables (e.g. research reports) may still be written via write/edit at artifact://artifacts/<name>. Finish the plan before calling exit_plan: it submits the draft, ends this prompt immediately, and enters plan review (no further tool calls run). Only if the goal itself is provably impossible, use exit_plan(impossible={goal,proof,alternatives}) without drafting. Seek counterexamples first. Conflicting constraints, missing evidence, access restrictions and difficulty never qualify."
         }
     };
     Some(text.to_owned())
@@ -599,9 +599,9 @@ pub fn sandbox_contract(
             sharing.push_str(if permission == SessionPermission::WorkspaceOnly {
                 " Recognized tool entries are read-only; use private caches."
             } else if cfg!(windows) {
-                " Selected host caches are writable; tool entries are read-only."
+                " Use XDG_CACHE_HOME or selected host caches; tool entries are read-only."
             } else {
-                " Common caches, stores and selected toolchains are shared and writable."
+                " Use XDG_CACHE_HOME for caches. Selected stores and toolchains are shared and writable."
             });
         }
     }

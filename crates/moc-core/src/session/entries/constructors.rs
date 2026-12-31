@@ -450,6 +450,7 @@ impl Entry {
                 version,
                 previous_plan_id,
                 review,
+                contract,
             } => Self::Plan {
                 id,
                 parent_id,
@@ -462,6 +463,13 @@ impl Entry {
                 version,
                 previous_plan_id,
                 review,
+                contract,
+            },
+            EntryPayload::PlanActivity { activity } => Self::PlanActivity {
+                id,
+                parent_id,
+                at_ms,
+                activity,
             },
             EntryPayload::PlanReview { checkpoint } => Self::PlanReview {
                 id,
@@ -668,6 +676,7 @@ impl Entry {
             | Self::Todos { id, .. }
             | Self::Plan { id, .. }
             | Self::PlanReview { id, .. }
+            | Self::PlanActivity { id, .. }
             | Self::Boost { id, .. }
             | Self::Turbo { id, .. }
             | Self::PlanFeedback { id, .. }
@@ -719,6 +728,7 @@ impl Entry {
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
             | Self::Boost { parent_id, .. }
             | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
@@ -762,6 +772,7 @@ impl Entry {
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
             | Self::PlanReview { parent_id, .. }
+            | Self::PlanActivity { parent_id, .. }
             | Self::Boost { parent_id, .. }
             | Self::Turbo { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
@@ -803,6 +814,7 @@ impl Entry {
             | Self::Todos { at_ms, .. }
             | Self::Plan { at_ms, .. }
             | Self::PlanReview { at_ms, .. }
+            | Self::PlanActivity { at_ms, .. }
             | Self::Boost { at_ms, .. }
             | Self::Turbo { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }

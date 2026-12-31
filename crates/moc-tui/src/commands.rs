@@ -73,6 +73,9 @@ mod tests {
                 "不支持的变体 {id:?} 不应出现在 TUI 投影中"
             );
         }
-        assert_eq!(commands().len() + unsupported.len(), BuiltinCommandId::ALL.len());
+        assert_eq!(
+            commands().len() + unsupported.len(),
+            BuiltinCommandId::ALL.len()
+        );
     }
 }

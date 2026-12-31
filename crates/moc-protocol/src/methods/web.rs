@@ -366,6 +366,9 @@ pub struct WebSessionMeta {
     pub unread: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<String>,
+    /// 各工作区 Todo 分区的手动顺序；独立于常规会话的 `order_by_cwd` / `manual_order_cwds`。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub todo_order_by_cwd: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dismissed_alerts: BTreeMap<String, WebDismissedAlerts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -385,6 +388,9 @@ pub struct WebSessionMetaPatchParams {
     /// 保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set_manual_order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 保存指定工作区 Todo 分区的手动顺序；空数组或不足两条时清除该工作区的 Todo 手动顺序。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_todo_order_by_cwd: BTreeMap<String, Vec<String>>,
     /// 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_recent_workspaces: Vec<String>,

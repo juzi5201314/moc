@@ -66,6 +66,10 @@ boost.param.task.placeholder = { zh = "描述要实现或调查的任务", en = 
 boost.desc = { zh = "两名子代理先后执行和改进，主代理验收", en = "Run two agents in sequence, then verify their work" }
 turbo.usage = { zh = "[任务 | off]", en = "[task | off]" }
 turbo.desc = { zh = "隔离并行实现，独立验收后选用一份", en = "Compare isolated implementations against independent checks" }
+turbo.param.task.desc = { zh = "描述要在独立工作树中并行实现的任务", en = "Describe the task to implement in parallel in separate worktrees" }
+turbo.param.task.placeholder = { zh = "任务描述，或 off…", en = "Task description or off…" }
+turbo.param.task.default = { zh = "查看当前会话的 Turbo 候选", en = "View Turbo candidates for this session" }
+turbo.choice.off.desc = { zh = "停止 Turbo 并保留历史", en = "Stop Turbo and keep its history" }
 ask.param.question.desc = { zh = "只读提问内容", en = "Read-only question" }
 ask.param.question.placeholder = { zh = "输入只读问题…", en = "Ask a read-only question..." }
 retry.desc = { zh = "基于当前上下文重新生成回复", en = "Regenerate from the current context" }

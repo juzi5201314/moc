@@ -152,7 +152,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 ### 权限与计划语义
 
 - **沙盒与 Bash 护栏**：Linux 工作区使用 bwrap，macOS 使用 Seatbelt；限制外部读取对应 `workspace_only`。Linux 仅在严格工作区、受限网络和内置 Worker 中按实测能力启用 Landlock。只有 YOLO 跳过护栏。详见[沙盒与路径权限](../../docs/sandbox.md)。
-- **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；支持 `/grill` 需求访谈与独立计划审查（`[plan.review]` / 专用 `plan-reviewer` 角色，见 [docs/plan-review.md](../../docs/plan-review.md)）。审批支持当前会话执行、压缩后执行、新会话执行与标记不执行（`reject`，可通过 `restore` 恢复待审）；切换计划模式不改变当前模型。
+- **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；支持 `/grill` 需求访谈与独立计划审查（`[plan.review]` / 专用 `plan-reviewer` 角色，见 [docs/plan-review.md](../../docs/plan-review.md)）。退出计划模式不改变当前模型，待审或待修订的计划自动归档。待审和归档计划均可在当前会话执行、压缩后执行或在新会话执行。
 
 ### 循环保护与请求时限
 

@@ -241,12 +241,8 @@ impl SessionTable {
         turn: Option<super::entries::TurnCommit>,
     ) -> Result<Option<Entry>, CoreError> {
         let record = self.get(session_id).await?;
-        let result_lease = self.locking
-            && matches!(
-                payload,
-                EntryPayload::AgentResult { .. } | EntryPayload::SwarmCommit { .. }
-            );
-        if result_lease {
+        let result_lease = self.locking;
+        if result_lease && record.write_lease().is_none() {
             self.ensure_write_lease(session_id, &record, "moc-core")
                 .await?;
         }
@@ -308,6 +304,10 @@ impl SessionTable {
                     return Err(CoreError::Session(
                         moc_i18n::t!("core.swarm.stale").into_owned(),
                     ));
+                }
+                // 在追加锁内按实际提交顺序定号，撤回或校验失败的输入不占号。
+                if let EntryPayload::UserInput { message, .. } = &mut payload {
+                    super::images::number(message, state.user_images.len());
                 }
                 let mut entry = Entry::from_payload(payload, state.last_entry_id.clone(), now_ms());
                 if let (Some(reserved), Entry::Message { id, .. }) = (&reserved, &mut entry) {

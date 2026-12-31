@@ -252,7 +252,8 @@ fn digit_border(c: char) -> bool {
 
 fn digit_border_general(c: char) -> bool {
     let cat = general_category(c);
-    (cat == GeneralCategory::OtherNumber || (cat == GeneralCategory::DecimalNumber && !c.is_ascii()))
+    (cat == GeneralCategory::OtherNumber
+        || (cat == GeneralCategory::DecimalNumber && !c.is_ascii()))
         && (c as u32) < 0x10000
 }
 
@@ -265,7 +266,10 @@ fn is_digit_run(body: &str) -> bool {
         return false;
     };
     let category = general_category(first);
-    if !matches!(category, GeneralCategory::DecimalNumber | GeneralCategory::OtherNumber) {
+    if !matches!(
+        category,
+        GeneralCategory::DecimalNumber | GeneralCategory::OtherNumber
+    ) {
         return false;
     }
     chars.all(|c| general_category(c) == category)
@@ -366,7 +370,12 @@ impl<'a> Runs<'a> {
             };
             (0, cls)
         });
-        Self { s, chars, open, hard: None }
+        Self {
+            s,
+            chars,
+            open,
+            hard: None,
+        }
     }
 
     fn close(&mut self, cls: Class, start: usize, end: usize) -> Run {
@@ -375,7 +384,11 @@ impl<'a> Runs<'a> {
         }
         let sub_end = hard_sub_end(self.s, start, end);
         self.hard = (sub_end < end).then_some((sub_end, end));
-        Run { cls, start, end: sub_end }
+        Run {
+            cls,
+            start,
+            end: sub_end,
+        }
     }
 }
 
@@ -582,7 +595,8 @@ impl<F: FnMut(&[u8])> Stream<F> {
         while !rest.is_empty() {
             let (piece, tail) = rest.split_at(crate::floor_char_boundary(rest, Self::CHUNK));
             if piece.is_ascii() {
-                self.out.extend(piece.bytes().map(|b| b.to_ascii_lowercase()));
+                self.out
+                    .extend(piece.bytes().map(|b| b.to_ascii_lowercase()));
             } else {
                 for c in piece.chars() {
                     if keep_dotted && c == 'İ' {

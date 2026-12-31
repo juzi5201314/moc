@@ -556,6 +556,16 @@ export function runSlash(
     }
     case "debuginfo":
     case "session":
+      if (command.name === "session" && args === "env") {
+        void rpc
+          .call<{ generation: number }>("session/environment", { session_id: sessionId })
+          .then(({ generation }) =>
+            rpc.call("session/environment", { session_id: sessionId, bind_generation: generation }),
+          )
+          .then(() => toast.success(t("slash.environment_bound")))
+          .catch((error) => toast.error(errorText(error)));
+        break;
+      }
       void runInspectionNote(sessionId, command.name);
       break;
     case "compact-skills":
@@ -578,7 +588,7 @@ export function runSlash(
       useUi.getState().set({ palette: true });
       break;
     case "close":
-      // 与标签关闭同一套：运行中先 cancel 等收尾，再 unload 放租约、关标签。
+      // 只解除当前视图的订阅。
       void closeSession(sessionId).catch((error) =>
         toast.error(t("slash.close_failed", { error: errorText(error) })),
       );
@@ -586,17 +596,22 @@ export function runSlash(
     case "plan": {
       const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
       const grill = ctx.planActive ? undefined : submitted?.planGrill;
-      if (invocation.promptText || hasAttachments) {
+      const raw = invocation.promptText ?? "";
+      const flag = /^--(boost|swarm|turbo|normal)?(?:\s+|$)/.exec(raw);
+      const planningStrategy = flag?.[1] as import("@/protocol/types").PlanStrategy | undefined;
+      const text = flag ? raw.slice(flag[0].length) : raw;
+      if (text || hasAttachments) {
         if (submitted) stashSubmittedDraft(sessionId, submitted);
-        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        void sendPrompt(sessionId, toInput(text, sendingImages, sendingFiles), {
           enterPlan: true,
+          planningStrategy,
           grill,
           ...uploadOpts,
         });
         break;
       }
-      const active = !ctx.planActive;
-      void togglePlanMode(sessionId, active, grill)
+      const active = !!planningStrategy || !ctx.planActive;
+      void togglePlanMode(sessionId, active, grill, planningStrategy)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })

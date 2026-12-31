@@ -172,6 +172,7 @@ impl TitleInput {
     fn from_parts(parts: &[ContentPart], image_names: Vec<String>) -> Self {
         let mut text_segments: Vec<&str> = Vec::new();
         let mut images = Vec::new();
+        let mut image_base = 0;
         let mut real_image_count = 0usize;
         let mut label_image_count = 0usize;
         let mut file_names = Vec::new();
@@ -185,6 +186,11 @@ impl TitleInput {
                 ContentPart::Text(text) => {
                     if let Some(att) = crate::resources::attach::parse_attachment(text) {
                         if att.kind == "image" {
+                            if label_image_count == 0
+                                && let Some(first) = moc_shared::attach::image_number(text)
+                            {
+                                image_base = first.saturating_sub(1);
+                            }
                             label_image_count += 1;
                         } else if let Some(path) = att.path {
                             push_unique_basename(&mut file_names, path);
@@ -208,7 +214,10 @@ impl TitleInput {
         let images = if !user_text.is_empty() && !images.is_empty() {
             let selected = user_text.split('#').skip(1).find_map(|suffix| {
                 let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
-                let index = suffix[..digits].parse::<usize>().ok()?.checked_sub(1)?;
+                let index = suffix[..digits]
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_sub(image_base + 1)?;
                 images.get(index).copied()
             });
             vec![selected.unwrap_or(images[0]).clone()]

@@ -1,5 +1,6 @@
 //! 用固定上游复现「缺陷清零但仍须补证」，不依赖本机内核或用户会话。
 mod access;
+mod delegation;
 use super::*;
 use moc_protocol::{PlanReviewPhase, SessionPlanReviews, SessionPlanReviewsParams};
 use serde_json::{Value, json};
@@ -19,9 +20,13 @@ fn initial() -> String {
         (
             "save",
             "plan",
-            json!({"title":"沙盒","markdown":"核实 ABI\n运行 bwrap 与 PTY 测试，预期全部通过"}),
+            json!({"title":"沙盒","markdown":"核实 ABI\n运行 bwrap 与 PTY 测试，预期全部通过\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
         ),
-        ("submit", "exit_plan", json!({})),
+        (
+            "submit",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"normal",}),
+        ),
     ])
 }
 
@@ -29,7 +34,7 @@ fn reply(id: &str, evidence: Vec<Value>) -> String {
     support::tool_stream(vec![(
         id,
         "exit_plan",
-        json!({"response":"按编号复查，见证据","evidence":evidence}),
+        json!({"recommended_execution_strategy":"normal","response":"按编号复查，见证据","evidence":evidence}),
     )])
 }
 
@@ -172,7 +177,21 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                 .await
                 .is_err()
         );
+        let snapshot = h
+            .client
+            .call::<moc_protocol::SessionPlanContract>(moc_protocol::SessionPlanContractParams {
+                session_id: id.clone(),
+                plan_ids: vec![],
+            })
+            .await
+            .unwrap()
+            .approvals
+            .pop()
+            .unwrap()
+            .snapshot;
         let params = |action, accept_risk| SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(snapshot.clone()),
             session_id: id.clone(),
             plan_id: token.plan_id.clone(),
             action,
@@ -193,12 +212,8 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                     .is_err()
             );
         }
-        for action in [PlanAction::Reject, PlanAction::Restore] {
-            h.client
-                .call::<SessionPlanApprove>(params(action, None))
-                .await
-                .unwrap();
-        }
+        let mut stale = token.clone();
+        stale.submission.push_str("-stale");
         let supplement = |action| SessionPlanReviewParams {
             session_id: id.clone(),
             plan_id: token.plan_id.clone(),
@@ -211,22 +226,52 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
         };
         assert!(
             h.client
-                .call::<SessionPlanReview>(supplement(token.clone()))
+                .call::<SessionPlanReview>(supplement(stale.clone()))
                 .await
                 .is_err()
         );
         assert!(
             h.client
-                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(token.clone())))
+                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(stale)))
                 .await
                 .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
-        let fresh = reviews(&h, &id).await.pop().unwrap().action.unwrap();
-        assert_ne!(fresh.submission, token.submission);
         if accept {
             h.client
-                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(fresh)))
+                .call::<SessionPlanMode>(SessionPlanModeParams {
+                    planning_strategy: None,
+                    session_id: id.clone(),
+                    active: false,
+                })
+                .await
+                .unwrap();
+            assert!(
+                h.client
+                    .call::<SessionPlanApprove>(params(PlanAction::Execute, None))
+                    .await
+                    .is_err()
+            );
+            let fresh = reviews(&h, &id).await.pop().unwrap().action.unwrap();
+            h.client
+                .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                    approval_snapshot: Some(
+                        h.client
+                            .call::<moc_protocol::SessionPlanContract>(
+                                moc_protocol::SessionPlanContractParams {
+                                    session_id: id.clone(),
+                                    plan_ids: vec![],
+                                },
+                            )
+                            .await
+                            .unwrap()
+                            .approvals
+                            .pop()
+                            .unwrap()
+                            .snapshot,
+                    ),
+                    ..params(PlanAction::Execute, Some(fresh))
+                })
                 .await
                 .unwrap();
             assert_eq!(h.load(&id).await.plans[0].status, PlanStatus::Approved);
@@ -235,6 +280,7 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                 PlanReviewPhase::NeedsInput
             );
         } else {
+            let fresh = token.clone();
             let resumed = h
                 .client
                 .call::<SessionPlanReview>(supplement(fresh.clone()))
@@ -287,7 +333,7 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
     invalid["acceptance"]["line"] = json!(2);
     let mut substituted = accepted.clone();
     substituted["claim"] = json!("无关主张");
-    support::mount_tool_rounds(
+    super::mount(
         &upstream,
         [
             initial(),
@@ -295,18 +341,14 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
             report("pending", vec![], vec![pending]),
             reply("missing", vec![]),
             reply("unchanged", vec![change.clone()]),
-            support::tool_stream(vec![
-                (
-                    "revision",
-                    "plan",
-                    json!({"title":"沙盒","markdown":"执行冒烟测试，预期返回零"}),
-                ),
-                (
-                    "answer",
-                    "exit_plan",
-                    json!({"response":"补充验收","evidence":[change]}),
-                ),
-            ]),
+            super::read_round(),
+            super::edit_round(1, 2, "执行冒烟测试，预期返回零"),
+            super::check_round(),
+            support::tool_stream(vec![(
+                "answer",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal","response":"补充验收","evidence":[change]}),
+            )]),
             report("omitted", vec![], vec![]),
             report("bad_line", vec![], vec![invalid]),
             report("other", vec![], vec![substituted]),
@@ -322,7 +364,7 @@ async fn plan_review_rejects_unproven_decisions_and_requires_anchored_acceptance
     assert_eq!(review.summary.round, 2);
     assert_eq!(review.summary.checks.unwrap().acceptance, 1);
     assert_eq!(h.load(&id).await.plans.len(), 2);
-    assert_eq!(upstream.received_requests().await.unwrap().len(), 10);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 13);
     h.close().await;
 }
 

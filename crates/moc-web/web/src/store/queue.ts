@@ -91,7 +91,8 @@ export function draftFromPrompt(prompt: QueuePrompt): Draft {
       else
         draft.images.push({
           id,
-          name: `#${draft.images.length + 1}`,
+          number: part.number ?? undefined,
+          name: `#${part.number ?? draft.images.length + 1}`,
           source: part.source,
           detail: part.detail ?? undefined,
         });

@@ -29,6 +29,7 @@ import { openSession } from "@/store/lifecycle";
 import { workspaceName } from "@/store/sessions";
 import { openSettings, useUi } from "@/store/ui";
 import { dirtyFileCount, formatWorktreeBytes, useWorktrees } from "@/store/worktrees";
+import { SwarmWorktrees } from "./swarm-worktrees";
 
 type Scope = "repo" | "all";
 
@@ -55,6 +56,7 @@ export function WorktreesDialog() {
 
   const close = () => {
     setConfirmEntry(null);
+    useWorktrees.getState().dismissSweep();
     useUi.getState().set({ worktrees: { open: false } });
   };
 
@@ -288,6 +290,7 @@ export function WorktreesDialog() {
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+          <SwarmWorktrees entries={entries} />
           {loading && entries.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
               <Loader2Icon className="size-4 animate-spin" />
@@ -300,6 +303,7 @@ export function WorktreesDialog() {
           ) : (
             <div className="space-y-2.5">
               {entries.map((entry) => {
+                if (entry.swarm) return null;
                 const isBusy = busyId === entry.id;
                 const dirtyCount = dirtyFileCount(entry.status);
                 const needsForce = dirtyCount > 0 || (!entry.merged && entry.ahead > 0);

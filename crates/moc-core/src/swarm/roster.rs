@@ -23,6 +23,7 @@ pub(super) struct Assignment {
     pub name: String,
     pub kind: SwarmKind,
     pub group: String,
+    pub workspace: Option<super::workspace::Assignment>,
     #[serde(default)]
     pub writes: Vec<String>,
     #[serde(default)]
@@ -50,6 +51,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
         session_id: None,
         recruiter: String::new(),
         group: String::new(),
+        workspace: None,
         task_title: None,
         brief: String::new(),
         writes: Vec::new(),
@@ -120,6 +122,7 @@ impl State {
             watch: Default::default(),
             notified_failed_members: Default::default(),
             notified_failed_models: Default::default(),
+            workspaces: Default::default(),
         }
     }
 
@@ -343,6 +346,7 @@ impl State {
             }
             ids.push((id, brief));
         }
+        let spaces = self.assign_spaces(actor, a.workspace, count, config, a.kind)?;
         let mut pending_confirm = Vec::new();
         for (i, (id, brief)) in ids.into_iter().enumerate() {
             let mut m = member(id.clone(), Some(a.kind), String::new());
@@ -357,6 +361,7 @@ impl State {
             m.brief = brief.to_owned();
             m.recruiter = actor.into();
             m.group = group.clone();
+            m.workspace = spaces[i].clone();
             m.dependencies = dependencies.clone();
             m.writes = writes.clone();
             m.acceptance = acceptance.clone();
@@ -415,7 +420,14 @@ impl State {
                     {
                         self.view
                             .warnings
-                            .push(format!("{} ↔ {}: {path}", left.name, right.name));
+                            .push(if left.workspace != right.workspace {
+                                format!(
+                                    "{} ↔ {}: {path} (isolated; check delivery conflicts)",
+                                    left.name, right.name
+                                )
+                            } else {
+                                format!("{} ↔ {}: {path}", left.name, right.name)
+                            });
                     }
                 }
             }
@@ -452,8 +464,9 @@ impl State {
                         || (!writes.is_empty()
                             && !m.writes.is_empty()
                             && writes.iter().any(|path| {
-                                let prefix =
-                                    Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
+                                let prefix = Path::new(
+                                    path.split(['*', '?', '[']).next().unwrap_or_default(),
+                                );
                                 m.writes.iter().any(|p| {
                                     let p = Path::new(
                                         p.split(['*', '?', '[']).next().unwrap_or_default(),
@@ -698,6 +711,11 @@ pub(super) fn resolve(config: &ResolvedConfig, selector: &str) -> Result<String,
 
 fn append_brief_meta(out: &mut String, m: &SwarmMember, first_sep: &str) {
     let mut sep = first_sep;
+    if let Some(task) = &m.workspace {
+        out.push_str(sep);
+        out.push_str(&format!("Isolated workspace: {task}. Work only here. Report changes; the coordinator handles delivery."));
+        sep = "\n";
+    }
     if !m.writes.is_empty() {
         out.push_str(sep);
         out.push_str("Write scope: ");
@@ -782,6 +800,11 @@ impl Tx {
             .iter()
             .filter(|m| active(m) && m.session_id.is_none())
         {
+            if let Some(name) = &m.workspace
+                && !self.state.workspaces.get(name).is_some_and(|t| t.ready())
+            {
+                continue;
+            }
             if m.proposed_model.is_some() {
                 if automatic.is_some() {
                     return Err(invalid("A model change requires user confirmation."));
@@ -842,11 +865,24 @@ impl Tx {
                 swarm: Some(MemberRef {
                     swarm_id: self.state.view.summary.swarm_id.clone(),
                     name: m.name.clone(),
+                    workspace: m.workspace.clone(),
                     kind: Some(kind),
                 }),
                 ..Default::default()
             };
             let mut engine = parent.engine;
+            if m.workspace.is_some() {
+                engine = SessionEngine::Standard;
+                meta.tool_policy = Some(ToolPolicy::Allow(
+                    [
+                        "read", "grep", "find", "edit", "write", "bash", "execute", "todo",
+                    ]
+                    .into_iter()
+                    .chain(super::tools::NAMES)
+                    .map(str::to_owned)
+                    .collect(),
+                ));
+            }
             if kind == SwarmKind::Browser {
                 engine = SessionEngine::Standard;
                 let mut policy = self
@@ -879,6 +915,11 @@ impl Tx {
                 )
                 .await?;
             self.staged.ids.push(child.id.clone());
+            if let Some(name) = &m.workspace {
+                let task = &self.state.workspaces.get(name).ok_or_else(stale)?.binding;
+                let row = task.load(&config.home)?;
+                crate::worktree::swarm::boundary(&config, &row, preset::read_only_member(kind))?;
+            }
             let record = self.inner.sessions.get(&child.id).await?;
             self.inner
                 .sessions

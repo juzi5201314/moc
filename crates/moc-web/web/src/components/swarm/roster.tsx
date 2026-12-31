@@ -168,6 +168,7 @@ function MemberDetailDialog({
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {t(`sw.${m.kind ?? "coordinator"}`)}
                 {m.group && ` · ${m.group}`}
+                {m.workspace && ` · ⎇ ${m.workspace}`}
               </p>
             </div>
           </div>
@@ -709,6 +710,7 @@ function PendingDraftCard({
             <span className="text-xs text-muted-foreground">
               {t(`sw.${m.kind ?? "coordinator"}`)}
               {m.group && ` · ${m.group}`}
+              {m.workspace && ` · ⎇ ${m.workspace}`}
             </span>
           </div>
           {title && <p className="mt-0.5 text-xs text-muted-foreground">{title}</p>}

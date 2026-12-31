@@ -3,7 +3,7 @@
 // 缩放时 will-change 还会让矢量图发糊。
 
 import { CodeIcon, ImageIcon, Maximize2Icon } from "lucide-react";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   CodeBlock,
@@ -23,6 +23,7 @@ import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { useUploadedFonts } from "@/store/fonts";
 import { usePrefs } from "@/store/prefs";
+import { DiagramPending, useDiagramPreview } from "./diagram-preview";
 import {
   type MermaidDiagram,
   mermaidToPng,
@@ -32,8 +33,6 @@ import {
   uniqueDiagramId,
 } from "./mermaid-render";
 
-// 内联图最高占视口的比例：再高的图也一屏看全，细节交给全屏预览。
-const INLINE_MAX_HEIGHT = "70dvh";
 // 预览初始视图占视口的比例，与图片预览的 92dvw × 86dvh 一致；小图不放大。
 const PREVIEW_VIEWPORT_WIDTH = 0.92;
 const PREVIEW_VIEWPORT_HEIGHT = 0.86;
@@ -63,7 +62,7 @@ function cachedState(code: string, dark: boolean, fontFamily: string): DiagramSt
 }
 
 /** 跟随源码、深浅色与界面字体渲染；重渲染期间保留上一张图，切换时不闪回源码。 */
-function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
+function useMermaidDiagram(code: string, streaming: boolean): DiagramState {
   const dark = useIsDark();
   const fontFamily = usePrefs((state) => state.fontFamily);
   const codeFontFamily = usePrefs((state) => state.codeFontFamily);
@@ -74,10 +73,23 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
     [fontFamily, codeFontFamily, uploadedFonts, locale],
   );
   const [state, setState] = useState<DiagramState>(() =>
-    enabled ? cachedState(code, dark, uiFont) : null,
+    streaming ? null : cachedState(code, dark, uiFont),
   );
+  const draw = useCallback(
+    (source: string, signal: AbortSignal, previous: string) =>
+      renderMermaid(source, dark, uiFont, signal).catch(() => {
+        // 一次收到多行时，半截尾行不应挡住新到的完整语句。跳过图头和已经画过的行。
+        const end = source.trimEnd().lastIndexOf("\n");
+        if (signal.aborted || end <= previous.trimEnd().length || end === source.indexOf("\n")) {
+          return null;
+        }
+        return renderMermaid(source.slice(0, end), dark, uiFont, signal);
+      }),
+    [dark, uiFont],
+  );
+  useDiagramPreview(streaming ? code : null, draw, setState);
   useEffect(() => {
-    if (!enabled) return;
+    if (streaming) return;
     let cancelled = false;
     renderMermaid(code, dark, uiFont).then(
       (diagram) => {
@@ -90,8 +102,8 @@ function useMermaidDiagram(code: string, enabled: boolean): DiagramState {
     return () => {
       cancelled = true;
     };
-  }, [code, dark, uiFont, enabled]);
-  return enabled ? state : null;
+  }, [code, dark, uiFont, streaming]);
+  return state;
 }
 
 export function MermaidBlock({
@@ -102,21 +114,24 @@ export function MermaidBlock({
 }: CustomRendererProps & { lineNumbers?: boolean }) {
   const t = useT();
   const streamdown = useContext(StreamdownContext);
-  const state = useMermaidDiagram(code, !isIncomplete);
+  const state = useMermaidDiagram(code, isIncomplete);
   const diagram = state === "error" ? null : state;
+  // 首帧命中同步缓存时直接落位，避免切换会话或滚回时闪一次淡入动画。
+  const [skipFade] = useState(() => !isIncomplete && diagram !== null);
   const [open, setOpen] = useState(false);
   const [instanceId] = useState(uniqueDiagramId);
   const svg = useMemo(() => diagram && svgWithId(diagram, instanceId), [diagram, instanceId]);
 
-  // 流式输出中、首次渲染中与解析失败都显示源码；失败态带 moc-mermaid-fallback 标记。
+  // 半句 Mermaid 往往无法解析，只有完整围栏渲染失败才展示源码。
   if (!diagram || !svg) {
+    if (isIncomplete || state !== "error") return <DiagramPending />;
     return (
       <CodeBlock
         code={code}
         language={language}
         isIncomplete={isIncomplete}
         lineNumbers={lineNumbers ?? streamdown.lineNumbers}
-        className={state === "error" ? "moc-mermaid-fallback" : undefined}
+        className="moc-mermaid-fallback"
       >
         <CodeBlockCopyButton />
       </CodeBlock>
@@ -127,29 +142,37 @@ export function MermaidBlock({
   return (
     <div
       data-streamdown="mermaid"
-      className="moc-fade-in group/mermaid relative mx-auto my-[1em]"
-      // 宽度取图的原始宽度，再受栏宽与内联高度上限约束；外框始终贴合图，放大钮落在图的右上角。
+      aria-busy={isIncomplete}
+      className={cn(!skipFade && "moc-fade-in", "group/mermaid relative mx-auto my-[1em]")}
+      // 按自然尺寸跟随界面字号比例缩放，仅受栏宽约束；不按视口高度强压，避免长时序图/纵向流程图字号缩成蚂蚁字。
       style={{
-        width: diagram.width,
-        maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${diagram.width / diagram.height})`,
+        width: `calc(${diagram.width}px * var(--moc-font-scale, 1))`,
+        maxWidth: "100%",
       }}
     >
       {/* 鼠标点图即开预览；键盘走下方放大钮，图本身不进 Tab 序列。 */}
       <div
-        className="cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
-        onClick={openPreview}
+        className={cn(
+          "[&>svg]:block [&>svg]:h-auto [&>svg]:w-full",
+          !isIncomplete && "cursor-zoom-in",
+        )}
+        onClick={isIncomplete ? undefined : openPreview}
         dangerouslySetInnerHTML={{ __html: svg }}
       />
-      <button
-        type="button"
-        aria-label={t("mermaid.expand")}
-        title={t("mermaid.expand")}
-        onClick={openPreview}
-        className="absolute top-2 right-2 grid size-7 place-items-center rounded-md border border-border-strong bg-code text-muted-foreground opacity-0 shadow-[var(--code-btn-shadow)] transition-opacity duration-120 hover:text-foreground focus-visible:opacity-100 group-hover/mermaid:opacity-100 pointer-coarse:opacity-100"
-      >
-        <Maximize2Icon aria-hidden className="size-3.5" />
-      </button>
-      <MermaidPreview open={open} onOpenChange={setOpen} code={code} diagram={diagram} />
+      {!isIncomplete && (
+        <>
+          <button
+            type="button"
+            aria-label={t("mermaid.expand")}
+            title={t("mermaid.expand")}
+            onClick={openPreview}
+            className="absolute top-2 right-2 grid size-7 place-items-center rounded-md border border-border-strong bg-code text-muted-foreground opacity-0 shadow-[var(--code-btn-shadow)] transition-opacity duration-120 hover:text-foreground focus-visible:opacity-100 group-hover/mermaid:opacity-100 pointer-coarse:opacity-100"
+          >
+            <Maximize2Icon aria-hidden className="size-3.5" />
+          </button>
+          <MermaidPreview open={open} onOpenChange={setOpen} code={code} diagram={diagram} />
+        </>
+      )}
     </div>
   );
 }

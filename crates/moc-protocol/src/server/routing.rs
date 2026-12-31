@@ -363,6 +363,12 @@ define_routes![
         workspace_worktree_remove
     ),
     (
+        WorkspaceSwarmCleanup,
+        WorkspaceSwarmCleanup,
+        handle_workspace_swarm_cleanup,
+        workspace_swarm_cleanup
+    ),
+    (
         WorkspaceWorktreeGc,
         WorkspaceWorktreeGc,
         handle_workspace_worktree_gc,
@@ -432,6 +438,12 @@ define_routes![
         SessionUnlock,
         handle_session_unlock,
         session_unlock
+    ),
+    (
+        SessionEnvironment,
+        SessionEnvironment,
+        handle_session_environment,
+        session_environment
     ),
     (
         SessionSetEngine,
@@ -528,6 +540,12 @@ define_routes![
         SessionPlanRevise,
         handle_session_plan_revise,
         session_plan_revise
+    ),
+    (
+        SessionPlanContract,
+        SessionPlanContract,
+        handle_session_plan_contract,
+        session_plan_contract
     ),
     (
         SessionPlanDiff,

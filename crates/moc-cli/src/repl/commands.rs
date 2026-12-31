@@ -393,6 +393,7 @@ pub(super) async fn run_command(
                 let active = !session.plan_active;
                 *session = client
                     .call::<SessionPlanMode>(SessionPlanModeParams {
+                        planning_strategy: None,
                         session_id: session.id.clone(),
                         active,
                     })

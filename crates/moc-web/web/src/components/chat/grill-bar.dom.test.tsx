@@ -155,12 +155,16 @@ it("/plan 的预选档位随首条提示原子提交，清空输入后到首个 
   expect(view.getByLabelText(levelName("deep"))).toBeTruthy();
   fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Enter" });
   await waitFor(() =>
-    expect(call).toHaveBeenCalledWith("session/prompt", {
-      session_id: SESSION_ID,
-      input: [{ type: "text", text: "设计接口" }],
-      enter_plan: true,
-      grill: "deep",
-    }),
+    expect(call).toHaveBeenCalledWith(
+      "session/prompt",
+      {
+        session_id: SESSION_ID,
+        input: [{ type: "text", text: "设计接口" }],
+        enter_plan: true,
+        grill: "deep",
+      },
+      false,
+    ),
   );
   expect(call).not.toHaveBeenCalledWith("session/set_grill", expect.anything());
   expect(call).not.toHaveBeenCalledWith("session/plan_mode", expect.anything());

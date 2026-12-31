@@ -1,6 +1,10 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FileTabView } from "@/components/files/editor-area";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { t } from "@/lib/i18n";
 import { useComposer } from "@/store/composer";
+import { useFiles } from "@/store/files";
 import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts } from "@/store/widget-artifacts";
 
@@ -50,6 +54,158 @@ describe("WidgetCard 柔和画布、桥接协议与 artifact 热更新", () => {
     useWidgetArtifacts.setState({ entries: {} });
     useComposer.setState({ drafts: {} });
     useTranscript.setState({ bySession: {} });
+  });
+
+  it.each([false, true])(
+    "聊天、全屏、右栏、导出一致遵守创意根标记，Tailwind=%s",
+    async (tailwind) => {
+      const sessionId = "widget-entries";
+      const target = { kind: "resource" as const, uri: "artifact://widgets/demo.html" };
+      const content =
+        '<html class="dark retro" data-theme="synthwave" data-moc-design="creative"' +
+        (tailwind ? ' data-moc-tailwind="true"' : "") +
+        "><body>Demo</body></html>";
+      const file = { content, encoding: "utf8" as const, size: content.length, truncated: false };
+      rpcCallMock.mockResolvedValueOnce({ ...file, modified_ms: 100 });
+      const writes: string[] = [];
+      const blob = vi.spyOn(globalThis, "Blob").mockImplementation(function (this: Blob, parts) {
+        writes.push(String(parts?.[0]));
+        return this;
+      });
+      const link = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const create = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+      const revoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+      Object.defineProperties(URL, {
+        createObjectURL: { value: () => "blob:test", configurable: true },
+        revokeObjectURL: { value: () => {}, configurable: true },
+      });
+      function capture(frame: HTMLIFrameElement) {
+        const source = { postMessage: vi.fn() } as unknown as Window;
+        Object.defineProperty(frame, "contentWindow", { value: source, configurable: true });
+        const id = frame.src.split("#")[1];
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source,
+              data: { channel: "moc-widget", id, type: "ready" },
+            }),
+          );
+        });
+        return vi.mocked(source.postMessage).mock.calls[0][0].html as string;
+      }
+      const chat = render(
+        <WidgetCard code="" complete sessionId={sessionId} src={target.uri} tailwind={!tailwind} />,
+        { wrapper: TooltipProvider },
+      );
+      try {
+        const inline = capture(
+          await waitFor(() => {
+            const frame = chat.container.querySelector("iframe");
+            if (!frame) throw new Error("等待内联组件");
+            return frame;
+          }),
+        );
+        fireEvent.click(chat.getByRole("button", { name: t("widget.export") }));
+        fireEvent.click(chat.getByRole("button", { name: t("widget.fullscreen") }));
+        const full = capture(
+          await waitFor(() => {
+            const frame = document.querySelector<HTMLIFrameElement>('[role="dialog"] iframe');
+            if (!frame) throw new Error("等待全屏组件");
+            return frame;
+          }),
+        );
+        chat.unmount();
+        useFiles.setState({
+          bySession: {
+            [sessionId]: {
+              root: "workspace",
+              expanded: {},
+              nodes: {},
+              loading: {},
+              stackedView: "editor",
+              tabs: [{ ...file, target, preview: false, loading: false, lineNonce: 0 }],
+            },
+          },
+        });
+        const side = render(<FileTabView sessionId={sessionId} target={target} />, {
+          wrapper: TooltipProvider,
+        });
+        const panel = capture(side.container.querySelector("iframe") as HTMLIFrameElement);
+        fireEvent.click(side.getByRole("button", { name: t("widget.export") }));
+        side.unmount();
+        expect(writes).toHaveLength(2);
+        for (const html of [inline, full, panel, ...writes]) {
+          expect(html.includes('class="dark retro" data-theme="synthwave"')).toBe(true);
+          expect(/id="moc-widget-(theme|fonts|tailwind-config)"|@layer moc-base/.test(html)).toBe(
+            false,
+          );
+          expect(html.match(/id="moc-widget-tailwind"/g)?.length ?? 0).toBe(Number(tailwind));
+        }
+      } finally {
+        chat.unmount();
+        useFiles.setState({ bySession: {} });
+        blob.mockRestore();
+        link.mockRestore();
+        for (const [key, descriptor] of [
+          ["createObjectURL", create],
+          ["revokeObjectURL", revoke],
+        ] as const) {
+          if (descriptor) Object.defineProperty(URL, key, descriptor);
+          else Reflect.deleteProperty(URL, key);
+        }
+      }
+    },
+  );
+
+  it("只接收当前预览的受限诊断，点击后才追加修复请求", () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const sessionId = "ses-repair";
+    useComposer.getState().setText(sessionId, "draft");
+    const view = render(
+      <WidgetCard
+        code="<div>demo</div>"
+        position={{ message: "m12", fence: 2 }}
+        complete
+        sessionId={sessionId}
+      />,
+    );
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    const post = vi.fn();
+    const source = { postMessage: post } as unknown as Window;
+    Object.defineProperty(frame, "contentWindow", { value: source, configurable: true });
+    const id = frame.src.split("#")[1];
+    const emit = (type: string, payload: object = {}, sender = source) =>
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: sender,
+            data: { channel: "moc-widget", id, type, ...payload },
+          }),
+        );
+      });
+    emit("ready");
+    emit("painted", { height: 150 });
+    const version = post.mock.calls.find(([data]) => data.type === "inspect")?.[0].version;
+    expect(version).toBeGreaterThan(0);
+    const diagnosis = { version, partial: false, issues: [["clip", 3]] };
+    const label = t("widget.fix_with_agent");
+    emit("diagnostics", diagnosis, window);
+    emit("diagnostics", { ...diagnosis, version: version - 1 });
+    emit("diagnostics", { ...diagnosis, text: "untrusted" });
+    expect(view.queryByText(label)).toBeNull();
+    emit("diagnostics", diagnosis);
+    expect(useComposer.getState().drafts[sessionId].text).toBe("draft");
+    fireEvent.click(view.getByText(label));
+    const draft = useComposer.getState().drafts[sessionId].text;
+    expect(draft.startsWith("draft\n\n")).toBe(true);
+    expect(draft).toContain("m12");
+    expect(draft).toContain("#3");
+    expect(draft).not.toContain("untrusted");
+    act(() => useTranscript.setState({ bySession: { [sessionId]: { readOnly: true } as never } }));
+    expect(view.queryByText(label)).toBeNull();
+    expect(rpcCallMock).not.toHaveBeenCalled();
+    view.unmount();
+    vi.unstubAllGlobals();
   });
 
   it("默认 flush 态渲染柔和画布与精简眉标，收到 painted 后显影并响应 fill-prompt 与只读拦截", async () => {

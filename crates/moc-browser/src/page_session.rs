@@ -23,6 +23,7 @@ use crate::guard::{
     UploadGuard, UrlGuard, is_cloud_metadata_ip, sanitize_headers_for_log, sanitize_url_for_log,
     security_level_for_url,
 };
+use crate::manager::TabSource;
 use crate::{
     ActionHint, BrowserError, BrowserStateSnapshot, BrowserTabInfo, CapturedScreenshot,
     ConsoleEntry, ControlMode, CursorState, DownloadEntry, LoadError, ManagerEvent,
@@ -259,8 +260,8 @@ pub struct BrowserSession {
     sub_targets: Mutex<HashMap<String, SubTargetInfo>>,
     /// 按 CDP sessionId 跟踪进行中的网络请求，用于 `waitForLoadState("networkidle")` 与日志关联。
     inflight_requests: Mutex<HashMap<String, HashMap<String, InflightRequest>>>,
-    /// 由 `TargetRouter` 提供的原子 `createTarget + auto-attach` 协调回调（消除竞态窗口）。
-    tab_creator: Option<crate::manager::TabCreateFn>,
+    /// 托管实例通过全局路由认领页签；外部连接只附加自己创建的页签。
+    tab_source: TabSource,
     active_target: Mutex<String>,
     viewport: Mutex<(u32, u32)>,
     viewport_mobile: AtomicBool,
@@ -334,7 +335,9 @@ impl<'a> AgentBusyGuard<'a> {
         let was_busy = session.agent_busy.fetch_add(1, Ordering::AcqRel);
         session.note_screencast_activity();
         if was_busy == 0 {
-            session.step_started_at_ms.store(now_ms(), Ordering::Release);
+            session
+                .step_started_at_ms
+                .store(now_ms(), Ordering::Release);
             if *session.cursor_state.read() == CursorState::Idle {
                 *session.cursor_state.write() = CursorState::Thinking;
             }
@@ -401,7 +404,7 @@ impl BrowserSession {
         viewport_width: u32,
         viewport_height: u32,
         manager_events: broadcast::Sender<ManagerEvent>,
-        tab_creator: Option<crate::manager::TabCreateFn>,
+        tab_source: TabSource,
     ) -> Arc<Self> {
         let (screencast_tx, _) = broadcast::channel(32);
         let session = Arc::new(Self {
@@ -415,7 +418,7 @@ impl BrowserSession {
             tabs: Mutex::new(Vec::new()),
             sub_targets: Mutex::new(HashMap::new()),
             inflight_requests: Mutex::new(HashMap::new()),
-            tab_creator,
+            tab_source,
             active_target: Mutex::new(String::new()),
             viewport: Mutex::new((viewport_width, viewport_height)),
             viewport_mobile: AtomicBool::new(false),
@@ -489,13 +492,16 @@ impl BrowserSession {
             viewport_width,
             viewport_height,
             manager_events,
-            tab_creator,
+            tab_creator.map_or(TabSource::Direct, TabSource::Managed),
         );
         session.open_new_tab().await?;
         session.broadcast_state();
         Ok(session)
     }
 
+    pub fn is_external(&self) -> bool {
+        matches!(self.tab_source, TabSource::External)
+    }
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -746,7 +752,7 @@ impl BrowserSession {
     fn handle_cdp_event(self: &Arc<Self>, ev: &CdpEvent) {
         if ev.session_id.is_none() {
             match ev.method.as_str() {
-                "Target.targetCreated" => {
+                "Target.targetCreated" if !self.is_external() => {
                     // 仅对明确归属本会话（匹配 openerId / openerFrameId / 独立 browserContextId）的
                     // target 检查初始 URL，不干扰同进程其他项目或外部 Chrome 用户标签页。
                     if let Some(info) = ev.params.get("targetInfo") {
@@ -791,12 +797,24 @@ impl BrowserSession {
                     if let Some(sid) = ev.params.get("sessionId").and_then(Value::as_str) {
                         self.sub_targets.lock().remove(sid);
                         self.inflight_requests.lock().remove(sid);
+                        // 外部连接不订阅全局目标发现；用户关闭受管页时按会话 ID 回收。
+                        if self.is_external() {
+                            let closed = self
+                                .tabs
+                                .lock()
+                                .iter()
+                                .find(|tab| tab.cdp_session_id == sid)
+                                .map(|tab| tab.target_id.clone());
+                            if let Some(id) = closed {
+                                self.remove_closed_tab_state(&id);
+                            }
+                        }
                     }
                 }
-                "Browser.downloadWillBegin" => {
+                "Browser.downloadWillBegin" if !self.is_external() => {
                     self.handle_download_will_begin(&ev.params);
                 }
-                "Browser.downloadProgress" => {
+                "Browser.downloadProgress" if !self.is_external() => {
                     self.handle_download_progress(&ev.params);
                 }
                 _ => {}
@@ -883,10 +901,7 @@ impl BrowserSession {
                     .map(str::to_owned)
                     .or_else(|| {
                         // 对于子请求或同标签跳转，用当前标签 URL 作为来源上下文
-                        let is_doc = ev
-                            .params
-                            .get("resourceType")
-                            .and_then(Value::as_str)
+                        let is_doc = ev.params.get("resourceType").and_then(Value::as_str)
                             == Some("Document");
                         let redirected = ev.params.get("redirectedRequestId").is_some();
                         if !is_doc || redirected {
@@ -1201,7 +1216,8 @@ impl BrowserSession {
                             let mut changed = false;
                             {
                                 let mut tabs = self.tabs.lock();
-                                if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
+                                if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid)
+                                {
                                     if let Some(t) = title
                                         && tab.title != t
                                     {
@@ -1574,7 +1590,10 @@ impl BrowserSession {
                     .get("hasBrowserHandler")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let dialog_id = format!("dlg_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+                let dialog_id = format!(
+                    "dlg_{}",
+                    self.next_dialog_seq.fetch_add(1, Ordering::Relaxed)
+                );
 
                 // 1) 当有 WebUI 观察者且处于人工可交互态（人工接管、等待人工或 AI 空闲）时，
                 //    交由 WebUI 内置模态对话框响应，避免 Headless 模式下弹窗永久冻结渲染进程。
@@ -1600,7 +1619,9 @@ impl BrowserSession {
                     tokio::spawn(async move {
                         tokio::time::sleep(DIALOG_FAILSAFE_TIMEOUT).await;
                         if let Some(session) = weak.upgrade() {
-                            let _ = session.respond_dialog(Some(&id_for_timeout), false, None).await;
+                            let _ = session
+                                .respond_dialog(Some(&id_for_timeout), false, None)
+                                .await;
                         }
                     });
                 } else {
@@ -1625,7 +1646,10 @@ impl BrowserSession {
                     );
                     let entry = ConsoleEntry {
                         level: "warning".into(),
-                        text: format!("[auto-handled {dtype} dialog] {}", truncate_chars(&msg, 240)),
+                        text: format!(
+                            "[auto-handled {dtype} dialog] {}",
+                            truncate_chars(&msg, 240)
+                        ),
                         at_ms: now_ms(),
                     };
                     {
@@ -1669,7 +1693,10 @@ impl BrowserSession {
                     .find(|t| t.cdp_session_id == sid)
                     .map(|t| t.target_id.clone())
                     .unwrap_or_default();
-                let chooser_id = format!("fc_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+                let chooser_id = format!(
+                    "fc_{}",
+                    self.next_dialog_seq.fetch_add(1, Ordering::Relaxed)
+                );
                 let info = PendingFileChooser {
                     chooser_id: chooser_id.clone(),
                     multiple: mode == "selectMultiple",
@@ -1743,6 +1770,26 @@ impl BrowserSession {
         }
     }
 
+    async fn attach_tab_children(&self, sid: &str) {
+        let mut params = json!({"autoAttach":true, "waitForDebuggerOnStart":true, "flatten":true});
+        if self.is_external() {
+            // 外部实例的其他页面和共享 worker 不属于当前会话。
+            params["filter"] = json!([{"type":"iframe"}, {"type":"worker"}]);
+        }
+        let _ = self
+            .cdp
+            .call_session(sid, "Target.setAutoAttach", params)
+            .await;
+    }
+
+    async fn activate_managed_tab(&self, tab: &TabState) {
+        if !self.is_external() {
+            let _ = self
+                .cdp
+                .call_session(&tab.cdp_session_id, "Page.bringToFront", json!({}))
+                .await;
+        }
+    }
     async fn handle_attached_child(
         self: &Arc<Self>,
         child_sid: String,
@@ -1754,6 +1801,10 @@ impl BrowserSession {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if self.is_external() && !matches!(target_type, "iframe" | "worker") {
+            crate::manager::resume_and_detach(&self.cdp, &child_sid, waiting_for_debugger).await;
+            return;
+        }
         let target_id = target_info
             .get("targetId")
             .and_then(Value::as_str)
@@ -1861,12 +1912,12 @@ impl BrowserSession {
         } else {
             self.record_recent_event(
                 "popup",
-                format!("opened popup tab {target_id} ({})", truncate_chars(&popup_url, 120)),
+                format!(
+                    "opened popup tab {target_id} ({})",
+                    truncate_chars(&popup_url, 120)
+                ),
             );
-            self.push_script_event(
-                "popup",
-                json!({ "targetId": target_id, "url": popup_url }),
-            );
+            self.push_script_event("popup", json!({ "targetId": target_id, "url": popup_url }));
         }
     }
 
@@ -1942,18 +1993,7 @@ impl BrowserSession {
                     }),
                 )
                 .await;
-            let _ = self
-                .cdp
-                .call_session(
-                    &cdp_session_id,
-                    "Target.setAutoAttach",
-                    json!({
-                        "autoAttach": true,
-                        "waitForDebuggerOnStart": true,
-                        "flatten": true,
-                    }),
-                )
-                .await;
+            self.attach_tab_children(&cdp_session_id).await;
             if let Ok(tree) = self
                 .cdp
                 .call_session(&cdp_session_id, "Page.getFrameTree", json!({}))
@@ -2004,12 +2044,15 @@ impl BrowserSession {
         let mut create_params = json!({
             "url": "about:blank",
         });
+        if self.is_external() {
+            create_params["background"] = json!(true);
+        }
         if let Some(ctx_id) = &self.browser_context_id {
             create_params["browserContextId"] = Value::String(ctx_id.clone());
         }
 
         let (target_id, cdp_session_id, waiting_for_debugger) =
-            if let Some(creator) = &self.tab_creator {
+            if let TabSource::Managed(creator) = &self.tab_source {
                 creator(create_params).await?
             } else {
                 let created = self.cdp.call("Target.createTarget", create_params).await?;
@@ -2151,18 +2194,7 @@ impl BrowserSession {
                 }),
             )
             .await;
-        let _ = self
-            .cdp
-            .call_session(
-                &cdp_session_id,
-                "Target.setAutoAttach",
-                json!({
-                    "autoAttach": true,
-                    "waitForDebuggerOnStart": true,
-                    "flatten": true,
-                }),
-            )
-            .await;
+        self.attach_tab_children(&cdp_session_id).await;
         let _ = self
             .cdp
             .call_session(
@@ -2280,7 +2312,10 @@ impl BrowserSession {
             .unwrap_or_else(|| self.active_target.lock().clone());
         tabs.iter()
             .find(|t| t.target_id == wanted)
-            .or_else(|| tabs.first())
+            .or_else(|| {
+                tabs.first()
+                    .filter(|_| !self.is_external() || target_id.is_none())
+            })
             .cloned()
             .ok_or_else(|| BrowserError::Page {
                 code: "E_NO_PAGE".into(),
@@ -3345,10 +3380,7 @@ impl BrowserSession {
         }
         *self.last_frame.lock() = None;
         self.broadcast_state();
-        let _ = self
-            .cdp
-            .call_session(&tab.cdp_session_id, "Page.bringToFront", json!({}))
-            .await;
+        self.activate_managed_tab(&tab).await;
         if self.screencast_subs.load(Ordering::Acquire) > 0 {
             let _ = self.start_screencast_on_active().await;
             self.push_fallback_preview_frame().await;
@@ -3729,7 +3761,14 @@ impl BrowserSession {
         deadline: tokio::time::Instant,
         screenshots: &'a mut Vec<CapturedScreenshot>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, BrowserError>> {
-        Box::pin(self.dispatch_script_op_inner(op, params, upload_guard, cancel, deadline, screenshots))
+        Box::pin(self.dispatch_script_op_inner(
+            op,
+            params,
+            upload_guard,
+            cancel,
+            deadline,
+            screenshots,
+        ))
     }
 
     async fn dispatch_script_op_inner(
@@ -3752,9 +3791,7 @@ impl BrowserSession {
         let target_id_opt = params.get("targetId").and_then(Value::as_str);
 
         // 只读查询不抢控制权锁，也不触发光标移动
-        if let Some(res) =
-            Box::pin(self.dispatch_readonly_op(op, &params, target_id_opt)).await
-        {
+        if let Some(res) = Box::pin(self.dispatch_readonly_op(op, &params, target_id_opt)).await {
             return res;
         }
 
@@ -3774,10 +3811,24 @@ impl BrowserSession {
                 Box::pin(self.dispatch_nav_wait_op(op, &params, target_id_opt, cancel, deadline))
                     .await
             }
-            "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "pressSequentially"
-            | "selectOption" | "check" | "scrollIntoView" | "setInputFiles"
-            | "handleScriptFileChooser" | "focus" | "blur" | "selectText" | "dragTo"
-            | "dragAndDrop" | "dispatchEvent" => {
+            "click"
+            | "dblclick"
+            | "hover"
+            | "fill"
+            | "type"
+            | "press"
+            | "pressSequentially"
+            | "selectOption"
+            | "check"
+            | "scrollIntoView"
+            | "setInputFiles"
+            | "handleScriptFileChooser"
+            | "focus"
+            | "blur"
+            | "selectText"
+            | "dragTo"
+            | "dragAndDrop"
+            | "dispatchEvent" => {
                 Box::pin(self.dispatch_dom_input_op(
                     op,
                     &params,
@@ -3813,16 +3864,22 @@ impl BrowserSession {
         target_id_opt: Option<&str>,
     ) -> Option<Result<Value, BrowserError>> {
         match op {
-            "url" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
-                Ok(Value::String(url))
-            }.await),
-            "title" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let (_, title) = self.refresh_tab_meta(&tab.target_id).await;
-                Ok(Value::String(title))
-            }.await),
+            "url" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let (url, _) = self.refresh_tab_meta(&tab.target_id).await;
+                    Ok(Value::String(url))
+                }
+                .await,
+            ),
+            "title" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let (_, title) = self.refresh_tab_meta(&tab.target_id).await;
+                    Ok(Value::String(title))
+                }
+                .await,
+            ),
             "viewportSize" => {
                 let (w, h) = *self.viewport.lock();
                 Some(Ok(json!({"width": w, "height": h})))
@@ -3833,7 +3890,7 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
                 Some(Ok(
-                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([])),
+                    serde_json::to_value(self.recent_console_logs(limit)).unwrap_or(json!([]))
                 ))
             }
             "networkErrors" => {
@@ -3842,7 +3899,7 @@ impl BrowserSession {
                     .and_then(Value::as_u64)
                     .unwrap_or(50) as usize;
                 Some(Ok(
-                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([])),
+                    serde_json::to_value(self.recent_network_errors(limit)).unwrap_or(json!([]))
                 ))
             }
             "listPages" => {
@@ -3854,93 +3911,111 @@ impl BrowserSession {
                     .collect();
                 Some(Ok(json!(ids)))
             }
-            "snapshot" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let opts = params.get("options").cloned().unwrap_or(json!({}));
-                self.snapshot_tab(&tab.target_id, opts).await
-            }.await),
-            "count" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
-                    .await?;
-                Ok(res.get("count").cloned().unwrap_or(json!(0)))
-            }.await),
+            "snapshot" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let opts = params.get("options").cloned().unwrap_or(json!({}));
+                    self.snapshot_tab(&tab.target_id, opts).await
+                }
+                .await,
+            ),
+            "count" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
+                        .await?;
+                    Ok(res.get("count").cloned().unwrap_or(json!(0)))
+                }
+                .await,
+            ),
             "pollEvents" => Some(Ok(self.script_event_queues.lock().drain_all())),
             "isVisible" | "isHidden" | "isEnabled" | "isDisabled" | "isChecked" | "isEditable"
-            | "boundingBox" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
-                    .await?;
-                let first = res.pointer("/matches/0");
-                let visible = first
-                    .and_then(|m| m.get("visible"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let disabled = first
-                    .and_then(|m| m.get("disabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                Ok(match op {
-                    "isVisible" => json!(visible),
-                    "isHidden" => json!(!visible),
-                    "isEnabled" => json!(!disabled),
-                    "isDisabled" => json!(disabled),
-                    "isChecked" => json!(
-                        first
-                            .and_then(|m| m.get("checked"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    ),
-                    "isEditable" => json!(
-                        first
-                            .and_then(|m| m.get("editable"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    ),
-                    "boundingBox" => first
-                        .and_then(|m| m.get("rect"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
-                })
-            }.await),
-            "textContent" | "innerText" | "inputValue" | "innerHTML" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let res = self
-                    .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
-                    .await?;
-                check_page_result(res, "value")
-            }.await),
-            "allTextContents" | "allInnerTexts" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let mode = if op == "allInnerTexts" {
-                    "innerText"
-                } else {
-                    "textContent"
-                };
-                let res = self
-                    .call_page_agent(&tab.target_id, "readAllText", json!([chain, mode]), false)
-                    .await?;
-                check_page_result(res, "values")
-            }.await),
-            "getAttribute" => Some(async {
-                let tab = self.resolve_tab(target_id_opt)?;
-                let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let attr = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let res = self
-                    .call_page_agent(&tab.target_id, "readAttr", json!([chain, attr]), false)
-                    .await?;
-                check_page_result(res, "value")
-            }.await),
+            | "boundingBox" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
+                        .await?;
+                    let first = res.pointer("/matches/0");
+                    let visible = first
+                        .and_then(|m| m.get("visible"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let disabled = first
+                        .and_then(|m| m.get("disabled"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    Ok(match op {
+                        "isVisible" => json!(visible),
+                        "isHidden" => json!(!visible),
+                        "isEnabled" => json!(!disabled),
+                        "isDisabled" => json!(disabled),
+                        "isChecked" => json!(
+                            first
+                                .and_then(|m| m.get("checked"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        ),
+                        "isEditable" => json!(
+                            first
+                                .and_then(|m| m.get("editable"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        ),
+                        "boundingBox" => first
+                            .and_then(|m| m.get("rect"))
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        _ => Value::Null,
+                    })
+                }
+                .await,
+            ),
+            "textContent" | "innerText" | "inputValue" | "innerHTML" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
+                        .await?;
+                    check_page_result(res, "value")
+                }
+                .await,
+            ),
+            "allTextContents" | "allInnerTexts" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let mode = if op == "allInnerTexts" {
+                        "innerText"
+                    } else {
+                        "textContent"
+                    };
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readAllText", json!([chain, mode]), false)
+                        .await?;
+                    check_page_result(res, "values")
+                }
+                .await,
+            ),
+            "getAttribute" => Some(
+                async {
+                    let tab = self.resolve_tab(target_id_opt)?;
+                    let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                    let attr = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let res = self
+                        .call_page_agent(&tab.target_id, "readAttr", json!([chain, attr]), false)
+                        .await?;
+                    check_page_result(res, "value")
+                }
+                .await,
+            ),
             _ => None,
         }
     }
@@ -3962,10 +4037,8 @@ impl BrowserSession {
             "bringToFront" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 *self.active_target.lock() = tab.target_id.clone();
-                let _ = self
-                    .cdp
-                    .call_session(&tab.cdp_session_id, "Page.bringToFront", json!({}))
-                    .await;
+                *self.last_frame.lock() = None;
+                self.activate_managed_tab(&tab).await;
                 if self.screencast_subs.load(Ordering::Acquire) > 0 {
                     let _ = self.start_screencast_on_active().await;
                 }
@@ -4671,7 +4744,9 @@ impl BrowserSession {
                             .collect()
                     })
                     .unwrap_or_default();
-                let count = self.respond_file_chooser(id, &raw_files, upload_guard).await?;
+                let count = self
+                    .respond_file_chooser(id, &raw_files, upload_guard)
+                    .await?;
                 Ok(json!({"uploaded": count}))
             }
             "pressSequentially" => {
@@ -5782,7 +5857,7 @@ mod tests {
             1280,
             800,
             broadcast::channel(16).0,
-            None,
+            TabSource::Direct,
         );
         // 之前的代理下载只留下 12 字节的额度；人工下载即使更大也不计入。
         for (name, size) in [

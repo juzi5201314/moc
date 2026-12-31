@@ -389,11 +389,12 @@ pub(super) fn directory_entries(prefix: &str, directory: &Path) -> Vec<DirRow> {
         if !metadata.is_file() {
             continue;
         }
+        let name = crate::session::packed::logical(directory, &name).to_owned();
         let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
         rows.push(DirRow {
             uri: format!("{prefix}{name}"),
             name,
-            size: metadata.len(),
+            size: crate::session::packed::size(&entry.path(), &metadata).unwrap_or(metadata.len()),
             modified,
         });
     }

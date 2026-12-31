@@ -3,6 +3,7 @@ use super::*;
 use moc_protocol::methods::*;
 
 mod control;
+mod plan;
 
 fn task(id: &str) -> BoostStartParams {
     BoostStartParams {
@@ -181,6 +182,7 @@ async fn restart_resumes_only_the_unfinished_stage_and_drops_old_media() {
         let id = h.session(SessionEngine::Standard).await;
         let mut params = task(&id);
         params.input.push(InputPart::Image {
+            number: None,
             source: moc_llm::ImageSource::Url("https://example.invalid/old.png".into()),
             detail: None,
         });

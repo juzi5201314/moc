@@ -248,7 +248,10 @@ mod tests {
             "Use SQLite"
         );
         assert_eq!(compact_decision_token("存储方案："), "存储方案");
-        assert_eq!(compact_decision_token("非常长的中文决策方案描述"), "非常长的中…");
+        assert_eq!(
+            compact_decision_token("非常长的中文决策方案描述"),
+            "非常长的中…"
+        );
     }
 
     #[test]
@@ -338,7 +341,10 @@ mod tests {
 
     #[test]
     fn short_custom_answer_is_shown_directly_without_waiting() {
-        assert_eq!(short_custom_value("PostgreSQL").as_deref(), Some("PostgreSQL"));
+        assert_eq!(
+            short_custom_value("PostgreSQL").as_deref(),
+            Some("PostgreSQL")
+        );
         assert_eq!(short_custom_value("本地文件").as_deref(), Some("本地文件"));
         assert_eq!(short_custom_value("Use postgres, and add pooling."), None);
         assert_eq!(short_custom_value("one two three"), None);
