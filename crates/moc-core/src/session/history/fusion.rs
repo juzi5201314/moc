@@ -415,6 +415,7 @@ fn promote(entry: &TranscriptEntry, call: TranscriptChildCall, emit: &mut impl F
     row.id.push_str("/result");
     row.message = Message::tool_result(&call.id, call.result, call.status != ToolStatus::Completed);
     row.tool = Some(ToolExecution {
+        approval: None,
         tool_call_id: call.id,
         status: call.status,
         duration_ms: call.duration_ms,

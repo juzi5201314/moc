@@ -37,6 +37,7 @@ impl SettingsPanel {
             data.effective.clone()
         };
         moc_shared::catalog::complete_view(&mut self.effective);
+        self.providers.decision_test = None;
         // 服务端目录包含插件声明的字段（即便插件尚未加载成功也能修复配置）；
         // 不能用本地值推断结果覆盖它，否则动态字段会丢失且描述/类型会漂移。
         // 供应商目录按当前 API 重建，避免本地切换协议后旧字段与候选值继续残留。
@@ -59,8 +60,10 @@ impl SettingsPanel {
         }
         if self.scope == moc_protocol::ConfigScope::Project {
             // 本地重建目录也会看到全局生效值，不能从项目页或搜索结果改写代理。
-            self.fields
-                .retain(|field| !field.path.first().is_some_and(|root| root == "network"));
+            self.fields.retain(|field| {
+                !field.path.first().is_some_and(|root| root == "network")
+                    && field.path != ["models", "roles", "approval"]
+            });
         }
         // 保存回执和本地目录都只有 Auto；保留当前面板已探测的选项，不重新扫描。
         for old in previous {
@@ -470,6 +473,10 @@ impl SettingsPanel {
         if value.get("enabled").and_then(Value::as_bool) == Some(false) {
             parts.push(t!("tui.providers.disabled_tag").into_owned());
         }
+        if self.is_decision_model(provider, model) {
+            parts.push("Decision".into());
+            return parts.join(&t!("tui.nav.sep"));
+        }
         if value.get("image_gen").and_then(Value::as_bool) == Some(true) {
             parts.push("Image Gen".into());
             return parts.join(&t!("tui.nav.sep"));
@@ -577,7 +584,7 @@ impl SettingsPanel {
     }
 
     pub fn value(&self, path: &[String]) -> Option<&Value> {
-        get(&self.effective, path)
+        super::editing::field_value(&self.effective, path)
     }
 
     /// 字段是否由当前配置文件显式设置（界面偏好没有继承概念）。

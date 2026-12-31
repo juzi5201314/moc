@@ -196,7 +196,7 @@ impl SessionTable {
         self.append_reserved(session_id, payload, None, Some(turn))
             .await
     }
-    async fn append_reserved(
+    pub(crate) async fn append_reserved(
         &self,
         session_id: &str,
         payload: EntryPayload,
@@ -241,12 +241,8 @@ impl SessionTable {
         turn: Option<super::entries::TurnCommit>,
     ) -> Result<Option<Entry>, CoreError> {
         let record = self.get(session_id).await?;
-        let result_lease = self.locking
-            && matches!(
-                payload,
-                EntryPayload::AgentResult { .. } | EntryPayload::SwarmCommit { .. }
-            );
-        if result_lease {
+        let result_lease = self.locking;
+        if result_lease && record.write_lease().is_none() {
             self.ensure_write_lease(session_id, &record, "moc-core")
                 .await?;
         }
@@ -309,6 +305,10 @@ impl SessionTable {
                         moc_i18n::t!("core.swarm.stale").into_owned(),
                     ));
                 }
+                // 在追加锁内按实际提交顺序定号，撤回或校验失败的输入不占号。
+                if let EntryPayload::UserInput { message, .. } = &mut payload {
+                    super::images::number(message, state.user_images.len());
+                }
                 let mut entry = Entry::from_payload(payload, state.last_entry_id.clone(), now_ms());
                 if let (Some(reserved), Entry::Message { id, .. }) = (&reserved, &mut entry) {
                     id.clone_from(reserved);
@@ -335,9 +335,11 @@ impl SessionTable {
             }
             let freeze_old = {
                 let mut state = record.state.lock().await;
+                let moved = matches!(&entry, Entry::WorktreeChange { cwd, .. } if *cwd != state.session.cwd);
                 state.apply_entry_with_error(entry.clone(), runtime_error);
-                if let Entry::PermissionChange { permission, .. } = &entry {
-                    record.sync_permission(*permission, true);
+                if moved || matches!(entry, Entry::PermissionChange { .. }) {
+                    // 切换工作目录后，原工作区的临时目录授权不再适用。
+                    record.sync_permission(state.permission, true);
                 }
                 // 在持有 `record.state` 锁期间同步触发提交钩子，保证历史与运行投影切换无空窗。
                 if let Some(hook) = &commit_hook {
@@ -632,7 +634,21 @@ impl SessionTable {
                 ));
             }
             let snapshot = record.state.lock().await.clone();
-            let (entries, output) = prepare(snapshot).await?;
+            let (mut entries, output) = prepare(snapshot).await?;
+            if gate.is_some() {
+                // 回退、重做或重新提问可以保留接力记录，但不能沿用被截断任务的控制权。
+                super::entries::detach_unfinished_boost(&mut entries);
+                for entry in &mut entries {
+                    if let Entry::Message { turn, .. } = entry
+                        && matches!(
+                            turn.as_deref(),
+                            Some(super::entries::TurnCommit::Turbo { .. })
+                        )
+                    {
+                        *turn = None;
+                    }
+                }
+            }
             let replay_entries = entries.clone();
             let mut state =
                 moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))

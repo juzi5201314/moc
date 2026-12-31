@@ -59,18 +59,19 @@
 | `/config`、`/settings` | 打开设置页 |
 | `/model` | 切换模型、思考等级或配置 [Fusion 双模型分工](fusion.md)（目标窗口不足时先询问是否压缩） |
 | `/engine`、`/clm-experimental` | 首条消息前切换引擎（`standard` / `ptc` / `clm`） |
-| `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 重新打开当前待审计划 |
+| `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 打开最近可执行的计划（含归档计划） |
 | `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/ask <question>` | 仅本轮只读提问，结束后自动恢复原模式 |
+| `/boost <任务>` | [两棒接力](boost.md)，主代理验收。挂起后输入 `/boost` 继续或确认放弃 |
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（代答提问）、`unattended`（代答并自动压缩执行计划） |
-| `/permission` | 选择当前项目可用的 `full` 或 `workspace`；空格切换 YOLO 或限制外部读取（`workspace-only`）。仅 Linux 另有 `landlock`。`clear` 清空临时授权，详见[沙盒与路径权限](sandbox.md) |
+| `/permission` | 选择当前项目可用的 `full` 或 `workspace`；空格切换 YOLO 或限制外部读取（`workspace-only`）。`clear` 清空临时授权，详见[沙盒与路径权限](sandbox.md) |
 | `/btw [question]` | 打开或追问旁路问答面板（读取当前上下文快照，不调工具、不写入主历史或用量，内存中保留最近 20 轮，退出清空） |
 | `/goal [pause\|resume\|edit\|clear]` | 设定持久目标，自动多轮推进直到完成或遇阻 |
 | `/swarm [任务\|off]` | 启动同工作区蜂群、打开原生看板或停止保留历史（详见 [蜂群协作](swarm.md)） |
 | `/retry` | 从当前上下文续跑；上次回复中断或出错时先清理半截内容，也会级联恢复挂起的子代理 |
 | `/compact [model]` | 手动压缩上下文；可附带 `<provider>/<model>[:<level>]` 临时换模型压缩，完成后交还当前模型 |
 | `/shake media` | 本地移除当前上下文中的图片、音频和视频，不改动原始记录，也不调用模型 |
-| `/compact-skills [compact\|force\|cleanup [all]]` | 增量压缩、重压或清理技能目录触发摘要缓存 |
+| `/compact-skills [compact\|force\|cleanup [all]]` | 默认只为新增或触发条件变更的技能生成摘要，全部命中时不调用模型。`force` 全量重压，`cleanup` 清理过期摘要，`cleanup all` 清空所有项目的摘要缓存 |
 | `/context` | 打开真实上下文分布面板（按 `AGENTS.md` / `tools` / `system` / `skills` / `plugins` / `messages` 分组钻取，按 `r` 刷新） |
 | `/tools` / `/features` | 查看下一轮开放给模型的工具列表 / 特性状态与大致上下文开销 |
 | `/usage [pricing\|refresh [source]]` | 查看各模型调用次数、token、缓存命中率、首字延迟与 TPS；`pricing` / `refresh` 查看或刷新在线价格目录 |
@@ -97,7 +98,8 @@
 ### 计划审阅、独立审查与提问卡片
 
 - **计划审阅**：提交计划后弹出四标签窗口——`Changes`（`d`，版本 diff）、`Plan`（悬停段落点 `+` 或拖选写批注）、`Source`（`a`，行号视图，`v` 选行、`c` 批注、`Ctrl+G` 插入建议改法）与 `审查`（`r`，启动或查看 [独立计划审查](plan-review.md)）。按 `s` 一次提交全部批注给模型修订；批准执行时支持当前会话、压缩后执行，或新会话执行（按 `n`/`e` 单独指定新会话模型与引擎）。
-- **审查需要输入**：在「审查」页查看缺口和影响，按 `Enter` 填写材料，再按 `Enter` 继续原审查；`n` 从头重审（另计用量）。`r` 返回计划后可要求修订或选择执行方式，有风险时按大写 `Y` 再次确认，`Esc` 取消。审查与仲裁使用 Full，可访问网络、Bash 和启用的 Fetch、MCP，旁观窗口只读不等于进程只读。
+- **审查需要输入**：在「审查」页查看缺口和影响，按 `Enter` 填写材料，再按 `Enter` 继续原审查；`n` 从头重审（另计用量）。`r` 返回计划后可要求修订或选择执行方式，有风险时按大写 `Y` 再次确认，`Esc` 取消。
+- **审查权限**：审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。详见[计划审查](plan-review.md)。
 - **提问卡片**：推荐项默认高亮，`Enter` 直接采纳；`1`–`9` 直达选项、`Space` 多选、`z` 自定义输入、`←`/`→` 翻题；按一次 `Esc` 可将卡片停泊以便翻看上方历史（再按 `Tab`/`Enter` 返回作答，再按 `Esc` 取消），`Shift+X` 跳过整单。
 
 ### 显示档位

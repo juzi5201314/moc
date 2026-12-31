@@ -61,12 +61,12 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
     });
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1 text-ui text-muted-foreground">
+    <div className="flex min-w-0 flex-1 items-center gap-1 text-ui text-muted-foreground">
       <DropdownMenu>
         <DropdownMenuTrigger asChild disabled={!isDraft}>
           <button
             type="button"
-            className="group/ws-switch inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent"
+            className="group/ws-switch inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none data-[state=open]:bg-accent @max-sm/welcome:px-1"
             title={cwd}
           >
             <FolderOpenIcon className="size-3.5 shrink-0" />
@@ -74,7 +74,7 @@ function WorkspaceSwitch({ sessionId }: { sessionId: string }) {
               {cwd ? workspaceName(cwd) : t("wel.pick_dir")}
             </span>
             {isDraft && (
-              <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/ws-switch:rotate-180" />
+              <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/ws-switch:rotate-180 @max-sm/welcome:hidden" />
             )}
           </button>
         </DropdownMenuTrigger>
@@ -126,15 +126,15 @@ export function WelcomeView({ sessionId }: { sessionId: string }) {
           <InspectorToggle sessionId={sessionId} />
         </div>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pt-4 pb-16 sm:px-6">
-        <div className="my-auto flex w-full max-w-[688px] flex-col">
+      <div className="flex min-h-0 flex-1 flex-col-reverse items-center overflow-y-auto px-4 pt-4 pb-4 sm:px-6 sm:pb-16">
+        <div className="my-auto flex w-full max-w-[688px] shrink-0 flex-col">
           <h1 className="mb-4 flex items-center gap-2.5 px-1 text-foreground select-none">
             <MocLogo className="size-7" />
             <MocWordmark className="h-7" />
             <span className="sr-only">moc</span>
           </h1>
           <ComposerBar sessionId={sessionId} inline />
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="@container/welcome mt-1 flex items-center gap-2 px-1">
             <WorkspaceSwitch sessionId={sessionId} />
             <SessionStatusPopover sessionId={sessionId} cwd={cwd} side="bottom" variant="welcome" />
           </div>

@@ -271,4 +271,46 @@ describe("TurnRail component", () => {
       expect(container.querySelector("[data-turn-rail-card]")?.textContent).toContain("2 / 2");
     }
   });
+
+  it("提供虚拟器位置解析器后，滚动采样直接定位当前轮次而不触发 DOM 查询与几何回读", () => {
+    const { scroller, content } = setupDom(80);
+    const querySpy = vi.spyOn(scroller, "querySelectorAll");
+    const rectSpy = vi.spyOn(scroller, "getBoundingClientRect");
+    let currentIndex = 1;
+    const resolveActiveIndex = vi.fn(() => currentIndex);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+
+    const { container } = render(
+      <TurnRail
+        items={sampleItems}
+        scrollElement={() => scroller}
+        contentElement={() => content}
+        historyPaddingStart={32}
+        historyMemory={() => undefined}
+        resolveActiveIndex={resolveActiveIndex}
+        onJump={vi.fn()}
+      />,
+    );
+
+    // 清除首次布局测量产生的调用，仅观测滚屏帧采样。
+    querySpy.mockClear();
+    rectSpy.mockClear();
+    currentIndex = 0;
+
+    fireEvent.scroll(scroller);
+    act(() => {
+      for (const cb of rafCallbacks.splice(0)) cb(16);
+    });
+
+    expect(resolveActiveIndex).toHaveBeenCalled();
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-rail-index="0"]')?.getAttribute("aria-current")).toBe(
+      "location",
+    );
+  });
 });

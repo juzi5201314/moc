@@ -14,11 +14,12 @@ use moc_protocol::{
 use super::{CoreInner, invalid_params, to_rpc};
 use crate::session::{
     SessionRecord,
-    queue::{Manifest, QueueState, Receipt, digest},
+    queue::{Completed, Manifest, QueueState, Receipt, digest},
 };
 
-pub(super) use dispatch::{finish, finish_shell};
-pub(super) use task::{append_input, approval, execution, failed, retry};
+pub(super) use dispatch::{begin_compact, finish, finish_compact, finish_shell};
+pub(crate) use task::swarm_wake;
+pub(crate) use task::{append_input, append_task, approval, execution, failed, retry};
 pub(crate) use task::{checkpoint, plan_checkpoint};
 
 fn conflict() -> RpcError {
@@ -32,6 +33,26 @@ fn storage_error() -> RpcError {
     )
 }
 
+pub(crate) async fn abandon_managed(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    sid: &str,
+    task_id: &str,
+) -> Result<(), RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    if gate
+        .disk
+        .waiting
+        .as_ref()
+        .is_some_and(|task| task.entry_id == task_id)
+    {
+        let mut next = gate.disk.clone();
+        next.waiting = None;
+        next.pause(moc_protocol::QueuePause::Interrupted);
+        publish(inner, sid, record, &mut gate, next, None).await?;
+    }
+    Ok(())
+}
 async fn publish(
     inner: &CoreInner,
     sid: &str,
@@ -87,6 +108,12 @@ pub(super) async fn handle(
         action,
     } = params.command
     {
+        if moc_shared::environment::current().is_some() && record.environment.read().is_none() {
+            return Err(RpcError::new(
+                RpcErrorCode::InvalidParams.code(),
+                "请先执行 /session env，使用本端启动环境".to_owned(),
+            ));
+        }
         // 与转写提交相同，即使原 RPC 被取消也必须把清单、内存和通知一次提交完。
         let sid = params.session_id;
         return moc_shared::task::spawn_result(async move {
@@ -171,6 +198,29 @@ async fn write(
     let fingerprint = digest(&serde_json::to_vec(&(version, &action)).map_err(|_| conflict())?);
     let frontend = &ctx.client().frontend;
     let caps = inner.capability_snapshot_for_connection(ctx.connection_id(), frontend);
+    let mut gate = record.lease_gate.lock().await;
+    inner
+        .sessions
+        .acquire_locked(sid, &record, frontend, &mut gate)
+        .await
+        .map_err(to_rpc)?;
+    // 回执指纹仍对应原请求。压缩期间不能抢占主槽，也不能把新消息提到队首。
+    let compacting =
+        |id: &str| gate.compact.as_deref() == Some(id) || inner.session_hub(sid).is_compacting(id);
+    let action = match action {
+        QueueAction::Interrupt {
+            target_operation_id,
+            prompt,
+        } if compacting(&target_operation_id)
+            || matches!(&gate.completed, Some(Completed::Compact(id)) if id == &target_operation_id) =>
+        {
+            QueueAction::Enqueue {
+                target_operation_id,
+                prompt,
+            }
+        }
+        other => other,
+    };
     // 空闲时的显式发送和迟到入队必须先取得提示锁。运行中的普通入队绝不等待该锁。
     let immediate = matches!(
         action,
@@ -190,19 +240,14 @@ async fn write(
         } => Some(target_operation_id.as_str()),
         _ => None,
     };
-    let mut gate = record.lease_gate.lock().await;
-    inner
-        .sessions
-        .acquire_locked(sid, &record, frontend, &mut gate)
-        .await
-        .map_err(to_rpc)?;
+
     let mut prompt_lock = None;
     let late = enqueue.is_some_and(|id| {
         gate.current.is_none()
             && gate
                 .completed
                 .as_ref()
-                .is_some_and(|t| t.operation_id == id)
+                .is_some_and(|t| t.operation_id() == id)
     });
     if immediate || late {
         let lease = record.write_lease().ok_or_else(storage_error)?;
@@ -271,10 +316,18 @@ async fn write(
                     && gate
                         .completed
                         .as_ref()
-                        .is_some_and(|t| t.operation_id == *target_operation_id) =>
+                        .is_some_and(|t| t.operation_id() == target_operation_id) =>
                 {
                     start = true;
-                    gate.completed.as_ref()
+                    match gate.completed.as_ref() {
+                        Some(Completed::Prompt(task)) => Some(task),
+                        _ => None,
+                    }
+                }
+                None if gate.compact.as_ref() == Some(target_operation_id)
+                    && active.as_ref() == Some(target_operation_id) =>
+                {
+                    None
                 }
                 None if matches!(action, QueueAction::Shell { .. })
                     && gate.direct_shell.as_ref() == Some(target_operation_id)
@@ -297,6 +350,7 @@ async fn write(
                     return Err(conflict());
                 }
                 let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+                next.items.last_mut().unwrap().review_origin = caps.review_origin;
                 payload = bytes.map(|data| (id.clone(), data));
                 (QueueChange::Enqueue, id)
             } else if let QueueAction::Shell { command, .. } = action
@@ -333,6 +387,12 @@ async fn write(
             if target_operation_id != active {
                 return Err(conflict());
             }
+            if target_operation_id
+                .as_deref()
+                .is_some_and(|id| inner.session_hub(sid).is_compacting(id))
+            {
+                return Err(conflict());
+            }
             let selected = next.items.remove(index(&next, &item_id)?);
             if selected.info.shell && !gate.shells.iter().any(|(id, _)| id == &item_id) {
                 return Err(conflict());
@@ -349,6 +409,7 @@ async fn write(
                 return Err(conflict());
             }
             let (id, bytes) = next.add(Some(&prompt)).map_err(to_rpc)?;
+            next.items.last_mut().unwrap().review_origin = caps.review_origin;
             payload = bytes.map(|data| (id.clone(), data));
             next.items.rotate_right(1);
             interrupt = Some(target_operation_id);
@@ -368,7 +429,7 @@ async fn write(
         let predecessor = if immediate {
             None
         } else {
-            gate.completed.as_ref().map(|t| t.operation_id.as_str())
+            gate.completed.as_ref().map(Completed::operation_id)
         };
         let guard = inner.operations.admit_after(
             sid.to_owned(),

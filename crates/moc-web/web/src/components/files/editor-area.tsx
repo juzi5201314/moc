@@ -19,8 +19,10 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
+import type { Findings } from "@/components/ai-elements/widget-diagnostics";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
+import { appendWidgetPrompt, WidgetRepair } from "@/components/ai-elements/widget-repair";
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
@@ -42,7 +44,6 @@ import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
 import type { PlanAction, PlanInfo, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
-import { useComposer } from "@/store/composer";
 import {
   ensureFileLoaded,
   type FileRoot,
@@ -57,7 +58,6 @@ import {
 } from "@/store/files";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
-import { requestComposerFocus } from "@/store/ui";
 
 // CodeMirror、矢量画板预览与计划审阅（含 react-markdown）均按需懒加载，不进首屏主包。
 const CodeEditor = lazy(() =>
@@ -154,6 +154,7 @@ function FileView({
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
   const [widgetError, setWidgetError] = useState<string | null>(null);
+  const [widgetIssues, setWidgetIssues] = useState<Findings>([]);
   const isMarkdown = tabTitle(tab).toLowerCase().endsWith(".md");
   const isResource = tab.target.kind === "resource";
   // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
@@ -164,6 +165,11 @@ function FileView({
   const userArtifactKind = userArtifactUri ? artifactKindOf(userArtifactUri) : null;
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+  const widgetFence = useTranscript((state) =>
+    isWidgetHtml && tab.target.kind === "resource"
+      ? state.artifactTitles[sessionId]?.[tab.target.uri]
+      : undefined,
+  );
   const resourceTitle = useFiles((state) =>
     userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
   );
@@ -268,8 +274,8 @@ function FileView({
       dark,
       tokens: readWidgetTokens(dark),
       lang: locale === "zh" ? "zh-CN" : "en",
-      chrome: "flush",
-      tailwind: true,
+      chrome: widgetFence?.widgetChrome,
+      tailwind: widgetFence?.widgetTailwind,
     });
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -283,11 +289,7 @@ function FileView({
   };
   const fillPromptFromWidget = !readOnly
     ? (text: string): boolean => {
-        const composer = useComposer.getState();
-        const existing = composer.drafts[sessionId]?.text ?? "";
-        const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
-        composer.setText(sessionId, next);
-        requestComposerFocus();
+        appendWidgetPrompt(sessionId, text);
         toast.success(t("widget.prompt_filled"));
         return true;
       }
@@ -338,6 +340,13 @@ function FileView({
         )}
         {isWidgetHtml && (
           <>
+            {widgetPreview && tab.target.kind === "resource" && (
+              <WidgetRepair
+                issues={widgetIssues}
+                src={tab.target.uri}
+                fill={fillPromptFromWidget}
+              />
+            )}
             {widgetPreview && (
               <IconButton
                 label={t("widget.reset")}
@@ -414,12 +423,13 @@ function FileView({
                 code={tab.content ?? ""}
                 title={resolvedArtifactTitle ?? tabTitle(tab)}
                 reloadNonce={widgetReloadNonce}
-                chrome="flush"
-                tailwind
+                chrome={widgetFence?.widgetChrome}
+                tailwind={widgetFence?.widgetTailwind}
                 initialHeight={360}
                 fillHeight
                 onFillPrompt={fillPromptFromWidget}
                 onError={setWidgetError}
+                onDiagnostics={setWidgetIssues}
               />
             </div>
             {widgetError && (

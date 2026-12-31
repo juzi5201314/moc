@@ -298,6 +298,7 @@ pub(super) async fn commit_plans(
     delivery: String,
     next: Option<&PlanInfo>,
     supersede: bool,
+    contract: Option<&moc_protocol::PlanContract>,
 ) -> Result<(), PromptError> {
     let origin = ReviewOrigin {
         review_id: h.review_id.clone(),
@@ -329,6 +330,7 @@ pub(super) async fn commit_plans(
             status,
             previous_plan_id,
             review,
+            contract: stored,
             ..
         } = entry
         else {
@@ -342,12 +344,18 @@ pub(super) async fn commit_plans(
             || *status != *target
             || *previous_plan_id != plan.previous_plan_id
             || review.as_deref() != Some(&origin)
+            || (*target == PlanStatus::Submitted && stored.as_deref() != contract)
         {
             return Err(plan_error().into());
         }
     }
     for (plan, status) in expected.into_iter().skip(committed.len()) {
         let mut payload = EntryPayload::plan(plan, status);
+        if status == PlanStatus::Submitted
+            && let EntryPayload::Plan { contract: slot, .. } = &mut payload
+        {
+            *slot = contract.cloned().map(Box::new);
+        }
         let EntryPayload::Plan { review, .. } = &mut payload else {
             unreachable!()
         };

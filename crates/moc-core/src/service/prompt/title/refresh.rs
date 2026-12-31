@@ -51,6 +51,7 @@ pub(in crate::service::prompt) async fn schedule(
     let config = Arc::clone(config);
     let session_id = session_id.to_owned();
     moc_shared::task::spawn(async move {
+        let plan_execution = crate::session::stored::opening_plan(&entries).is_some();
         let material =
             moc_shared::task::spawn_blocking(move || recent(&entries, current, turn)).await;
         let Ok(Some(material)) = material else {
@@ -62,7 +63,13 @@ pub(in crate::service::prompt) async fn schedule(
             && !inner.shutdown.is_cancelled()
             && let Err(error) = inner
                 .sessions
-                .apply_generated_title(record, &session_id, snapshot, &title, false)
+                .apply_generated_title(
+                    record,
+                    &session_id,
+                    snapshot,
+                    &super::session_title(&title, plan_execution),
+                    false,
+                )
                 .await
         {
             tracing::warn!(%error, "更新会话标题失败");

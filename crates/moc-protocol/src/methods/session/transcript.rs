@@ -238,9 +238,12 @@ pub struct TranscriptEntry {
     /// 运行时提醒的来源标记；`None` 表示普通对话消息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder: Option<ReminderStamp>,
-    /// 批准计划时注入的正文或执行指令。保留模型上下文，不显示为用户输入。
+    /// 批准计划时注入的正文或执行指令，不属于手动输入。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_execution: bool,
+    /// 新会话以已批准计划开场时，执行指令显示为只读气泡；原地执行仍沿用计划卡。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_execution_start: bool,
     /// 已送达模型的任务通知的任务快照；`None` 表示非任务通知消息。
     ///
     /// 消息本身是 `Role::Custom` 的送达原文，参与模型上下文；这个字段只给
@@ -275,6 +278,11 @@ pub struct TranscriptEntry {
 
 impl TranscriptEntry {
     /// 用户气泡、实时输入通知和历史轮次共用的判定。
+    pub fn is_user_bubble(&self) -> bool {
+        self.is_plain_user() || self.plan_execution_start
+    }
+
+    /// 普通用户输入，排除计划执行指令等运行时消息。
     pub fn is_plain_user(&self) -> bool {
         self.message.role == crate::Role::User
             && self.bash.is_none()
@@ -326,11 +334,26 @@ impl TranscriptEntry {
     }
 }
 
+/// 一次执行权限裁决的摘要，不含请求、证据及模型自由文本。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalSummary {
+    pub model: String,
+    pub verdict: String,
+    pub fallback: Option<String>,
+    pub source: String,
+    pub duration_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
 /// 一次工具执行的终态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolExecution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalSummary>,
     /// 对应的 [`crate::ToolCall::id`]。
     pub tool_call_id: String,
     /// 终态。

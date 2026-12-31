@@ -12,7 +12,7 @@ use moc_protocol::features::{FEATURES, FeatureFlag, FlagToggle};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
-use crate::media::{CachePolicy, MediaServeOptions, serve_file};
+use crate::media::{CachePolicy, MediaServeOptions, serve_file_with_guard};
 
 #[derive(Deserialize)]
 pub(crate) struct SwarmScreenshotQuery {
@@ -27,6 +27,9 @@ pub(crate) async fn swarm_screenshot(
     Query(query): Query<SwarmScreenshotQuery>,
     headers: HeaderMap,
 ) -> Response {
+    let Ok(access) = state.core.read_access(&query.session_id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Ok(path) = state
         .core
         .swarm_screenshot_path(&query.session_id, &query.swarm_id, query.seq)
@@ -40,7 +43,7 @@ pub(crate) async fn swarm_screenshot(
         Some("gif") => "image/gif",
         _ => "image/png",
     };
-    match serve_file(
+    match serve_file_with_guard(
         &path,
         &headers,
         MediaServeOptions {
@@ -49,6 +52,7 @@ pub(crate) async fn swarm_screenshot(
             download: false,
             cache: CachePolicy::Immutable,
         },
+        access,
     )
     .await
     {

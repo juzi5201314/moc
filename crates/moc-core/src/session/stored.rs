@@ -19,6 +19,30 @@ pub enum StoredEntry {
     Other(Box<Entry>),
 }
 
+/// 新会话执行时，首条业务记录是从源会话复制的已批准计划。
+/// 只看日志开头，避免误认普通分叉里的原地审批，也不依赖插件改写后的指令。
+pub(crate) fn opening_plan(entries: &[StoredEntry]) -> Option<(&str, &str, &str)> {
+    let [StoredEntry::Other(header), StoredEntry::Other(plan), ..] = entries else {
+        return None;
+    };
+    match (header.as_ref(), plan.as_ref()) {
+        (
+            Entry::Header {
+                forked_from: Some(_),
+                ..
+            },
+            Entry::Plan {
+                plan_id,
+                title,
+                markdown,
+                status: moc_protocol::PlanStatus::Approved,
+                ..
+            },
+        ) => Some((plan_id, title, markdown)),
+        _ => None,
+    }
+}
+
 impl StoredEntry {
     pub(super) fn new(log: Entry, projected: Option<Arc<TranscriptEntry>>) -> Self {
         match log {

@@ -340,6 +340,7 @@ describe("slash 注册表语义", () => {
             session_id: sid,
             enter_plan: true,
           }),
+          false,
         ),
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
@@ -382,11 +383,15 @@ describe("slash 注册表语义", () => {
       call.mockClear();
       expect(runSlash(sid, "/goal 新目标", commands)).toBe(true);
       await vi.waitFor(() =>
-        expect(call).toHaveBeenCalledWith("session/prompt", {
-          session_id: sid,
-          input: [{ type: "text", text: "/goal 新目标" }],
-          enter_goal: true,
-        }),
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          {
+            session_id: sid,
+            input: [{ type: "text", text: "/goal 新目标" }],
+            enter_goal: true,
+          },
+          false,
+        ),
       );
       expect(call.mock.calls.some(([method]) => method === "session/goal")).toBe(false);
 
@@ -460,6 +465,23 @@ describe("slash 注册表语义", () => {
           params: [{ name: "question", kind: "text", required: true, description: "q" }],
         }),
       ),
+      fromMeta(
+        meta({
+          name: "boost",
+          usage: "<task>",
+          rejectNestedCommand: true,
+          availableDuringTask: false,
+          params: [{ name: "task", kind: "text", required: true, description: "task" }],
+        }),
+      ),
+      fromMeta(
+        meta({
+          name: "turbo",
+          usage: "[task | off]",
+          rejectNestedCommand: true,
+          availableDuringTask: true,
+        }),
+      ),
     ];
 
     const call = vi.spyOn(rpc, "call").mockResolvedValue({});
@@ -467,7 +489,15 @@ describe("slash 注册表语义", () => {
       useTranscript.getState().ensureView(baseInfo);
 
       // 1. 多余参数与缺失前提在清空草稿前拒绝，零 RPC 且保留草稿。
-      for (const bad of ["/debuginfo extra", "/swarm off", "/swarm off extra"]) {
+      for (const bad of [
+        "/debuginfo extra",
+        "/swarm off",
+        "/swarm off extra",
+        "/boost",
+        "/boost /ask test",
+        "/turbo /ask test",
+        "/turbo off extra",
+      ]) {
         useComposer.getState().setText(sid, bad);
         vi.mocked(toast).mockClear();
         call.mockClear();
@@ -508,6 +538,45 @@ describe("slash 注册表语义", () => {
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
 
+      // Boost 保留附件并走独立主操作，不能走普通提示或忙碌队列。
+      call.mockClear();
+      expect(runSlash(sid, "/boost", commands, undefined, fakeAttachments)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/boost 查证 #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/boost 查证 #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("boost/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("查证") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/prompt")).toBe(false);
+
+      call.mockClear();
+      expect(runSlash(sid, "/turbo", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(
+        runSlash(sid, "/turbo fix #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/turbo fix #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("turbo/start", {
+          session_id: sid,
+          input: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text: expect.stringContaining("fix") }),
+            expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+          ]),
+        }),
+      );
       // 4. `/ask` 与 `/swarm <task>` 透传附件至 `session/prompt`。
       call.mockClear();
       expect(
@@ -526,6 +595,7 @@ describe("slash 注册表语义", () => {
               expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
             ]),
           }),
+          false,
         ),
       );
     } finally {

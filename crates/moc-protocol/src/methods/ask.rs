@@ -144,6 +144,7 @@ mod tests {
                 custom: Some("看下 #1 和 #spec.md".into()),
                 attachments: vec![
                     InputPart::Image {
+                        number: None,
                         source: crate::ImageSource::Url("https://example.com/a.png".into()),
                         detail: None,
                     },

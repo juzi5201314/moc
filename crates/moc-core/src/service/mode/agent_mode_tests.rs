@@ -46,18 +46,17 @@ fn child_agent_controls_only_exist_in_full_engines() {
             .iter()
             .all(|tool| !allowed_tools(SessionEngine::Ptc).contains(tool))
     );
-    // 只读模式在引擎面之上收紧：spawn/stop 等控制工具被剔除。
-    for mode in [Mode::Ask, Mode::Plan] {
-        assert!(
-            agents.iter().all(|tool| !mode_allows(
-                SessionEngine::Standard,
-                mode,
-                tool,
-                Tier::Exec,
-                ToolOrigin::Builtin
-            )),
-            "{mode:?} 模式不能放行代理控制"
-        );
+    // Ask 不可委托，Plan 只允许派发和收集调研，不允许唤醒或控制原有代理。
+    for engine in [SessionEngine::Standard, SessionEngine::ClmExperimental] {
+        for mode in [Mode::Ask, Mode::Plan] {
+            for tool in agents {
+                assert_eq!(
+                    mode_allows(engine, mode, tool, Tier::Exec, ToolOrigin::Builtin),
+                    mode == Mode::Plan && matches!(tool, "spawn_agent" | "wait_agent"),
+                    "{engine:?} {mode:?} {tool}"
+                );
+            }
+        }
     }
 }
 

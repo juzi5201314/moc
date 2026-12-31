@@ -6,4 +6,5 @@
 pub mod browser_dto;
 pub mod host;
 
+pub use host::{FileAccess, UploadTicket};
 pub use host::{WebHost, WebImageModel, WebImageRequest};

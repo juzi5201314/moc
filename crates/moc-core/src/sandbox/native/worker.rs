@@ -65,7 +65,7 @@ pub(crate) fn spawn() -> Result<(tokio::process::Child, Lifetime), ToolError> {
     let mut policy = SandboxPolicy::full(scratch.tmp.clone());
     policy.mode = moc_protocol::SessionPermission::WorkspaceOnly;
     policy.scratch = Some(scratch.clone());
-    policy.network = false;
+    policy.network = crate::sandbox::ShellNetwork::Off;
     let args = vec!["--ptc-worker".to_owned(), "--ready".to_owned()];
     let (cmd, mut launch) = match isolation {
         WorkerIsolation::Enforced => restricted(&policy, args)?,

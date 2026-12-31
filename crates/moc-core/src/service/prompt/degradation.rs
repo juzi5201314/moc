@@ -14,11 +14,7 @@ use moc_protocol::{DegradationNoticeInfo, SessionUpdate};
 
 use crate::config::model::request_selector;
 use crate::service::CoreInner;
-use crate::session::{
-    entries::Entry,
-    state::SessionState,
-    stored::StoredEntry,
-};
+use crate::session::{entries::Entry, state::SessionState, stored::StoredEntry};
 
 pub(crate) const SIGNAL_UPSTREAM_TOKENS: &str = "upstream_tokens";
 pub(crate) const SIGNAL_BEHAVIOR_LOOP: &str = "behavior_loop";
@@ -121,9 +117,7 @@ impl EvalState {
 
 /// 实时查询目标模型是否开启了实验性降智检测开关。
 pub(crate) fn is_enabled_for(inner: &CoreInner, cwd: &Path, selector: &str) -> bool {
-    let config = inner
-        .project_config(cwd)
-        .unwrap_or_else(|_| inner.config());
+    let config = inner.project_config(cwd).unwrap_or_else(|_| inner.config());
     config
         .resolve_model(selector)
         .map(|model| model.detect_degradation)
@@ -232,7 +226,8 @@ pub(crate) fn evaluate_state(state: &SessionState) -> Option<DegradationNoticeIn
                     ..
                 } => {
                     // 仅评估完整摘要压缩；跳过 shake 局部裁剪（pruned_tokens = Some）与写折叠（full = false）。
-                    let is_full = full.unwrap_or(pruned_tokens.is_none()) && pruned_tokens.is_none();
+                    let is_full =
+                        full.unwrap_or(pruned_tokens.is_none()) && pruned_tokens.is_none();
                     if !is_full {
                         continue;
                     }
@@ -792,7 +787,14 @@ mod tests {
             let calls: Vec<_> = (0..4)
                 .map(|k| ("read", serde_json::json!({"path": files[(t * 4 + k) % 10]})))
                 .collect();
-            push_turn(&mut state, &format!("s1_t{t}"), "p/m", 40_000, 38_000, calls);
+            push_turn(
+                &mut state,
+                &format!("s1_t{t}"),
+                "p/m",
+                40_000,
+                38_000,
+                calls,
+            );
         }
         push_compaction(&mut state, "p/m");
         assert!(evaluate_state(&state).is_none());
@@ -802,7 +804,14 @@ mod tests {
             let calls: Vec<_> = (0..4)
                 .map(|k| ("read", serde_json::json!({"path": files[(t * 4 + k) % 10]})))
                 .collect();
-            push_turn(&mut state, &format!("s2_t{t}"), "p/m", 40_000, 38_000, calls);
+            push_turn(
+                &mut state,
+                &format!("s2_t{t}"),
+                "p/m",
+                40_000,
+                38_000,
+                calls,
+            );
         }
         let c2_id = push_compaction(&mut state, "p/m");
         let notice = evaluate_state(&state).expect("连续 2 个失忆空转周期应触发通道 B");

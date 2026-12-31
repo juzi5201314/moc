@@ -342,6 +342,7 @@ fn translate_pipe(simples: &[&Simple], scope: &Scope) -> Option<Vec<Suggestion>>
                     input = Some(match target {
                         Some(text) => operand(
                             &Arg {
+                                raw: String::new(),
                                 value: Some(text.clone()),
                                 glob: false,
                             },

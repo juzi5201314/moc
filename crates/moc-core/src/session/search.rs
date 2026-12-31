@@ -474,6 +474,8 @@ impl SessionTable {
         let total_len = all_sessions.len();
         let mut candidates = Vec::with_capacity(total_len.min(MAX_SCANNED_SESSIONS));
         let mut exceeded_scan_budget = false;
+        // 缓存命中同样需要持有权，覆盖整个扫描批次（最多 300 个候选）。
+        let mut guards = Vec::new();
 
         for (idx, info) in all_sessions.into_iter().enumerate() {
             if info.id.starts_with(crate::ids::REVIEW_PREFIX) {
@@ -486,11 +488,17 @@ impl SessionTable {
             if cwd.is_some_and(|cwd| info.cwd != cwd) {
                 continue;
             }
-            let path = self
-                .store
-                .find(&info.id)
-                .await?
-                .map(|paths| paths.transcript);
+            let Some(paths) = self.store.find(&info.id).await? else {
+                continue;
+            };
+            if self.locking {
+                match self.own(paths.lock_file(&info.id), "moc-search") {
+                    Ok(guard) => guards.push(guard),
+                    Err(error) if error.to_string().contains("SESSION_LOCKED") => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            let path = Some(paths.transcript);
             candidates.push(SearchCandidate {
                 info,
                 path,
@@ -506,6 +514,7 @@ impl SessionTable {
         let (mut hits, truncated) =
             search_candidates(candidates, exceeded_scan_budget, needle, limit, cache).await?;
 
+        drop(guards);
         self.populate_external_locks(&mut hits, |hit| &mut hit.session)
             .await?;
         Ok((hits, truncated))

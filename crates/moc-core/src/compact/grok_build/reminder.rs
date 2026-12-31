@@ -3,7 +3,9 @@
 //! 整体替换历史后只剩摘要，而 todos、后台任务、子代理和活动计划都是运行状态，既不在
 //! 摘要里也无法从 transcript 推导出来，必须在压缩时快照成一条 system reminder。
 
-use moc_protocol::methods::{AgentStatus, JobStatus, PlanInfo, PlanStatus};
+#[cfg(test)]
+use moc_protocol::methods::PlanStatus;
+use moc_protocol::methods::{AgentStatus, JobStatus, PlanInfo};
 
 use crate::service::CoreInner;
 use crate::session::state::SessionState;
@@ -142,8 +144,7 @@ fn active_plan(state: &SessionState, selected: Option<&PlanInfo>) -> Option<Stri
     let plan = selected.or_else(|| {
         let executing = state.executing_plan().map(|(plan, _)| &plan.plan_id);
         state.plans.iter().rev().find(|plan| {
-            matches!(plan.status, PlanStatus::Submitted | PlanStatus::Revised)
-                || Some(&plan.plan_id) == executing
+            (state.plan_active && plan.status.is_pending()) || Some(&plan.plan_id) == executing
         })
     })?;
     Some(format!(
@@ -305,6 +306,7 @@ mod tests {
         let mut initial = state();
         initial.apply_entry(Entry::from_payload(
             EntryPayload::Plan {
+                contract: None,
                 plan_id: "plan_b".into(),
                 title: "计划".into(),
                 path: uri.into(),
@@ -374,7 +376,7 @@ mod tests {
                 title: "旧".into(),
                 path: "/tmp/a.md".into(),
                 markdown: "# 旧计划".into(),
-                status: PlanStatus::Rejected,
+                status: PlanStatus::Archived,
                 version: 1,
                 previous_plan_id: None,
                 annotations: Vec::new(),
@@ -391,11 +393,13 @@ mod tests {
             },
         ]
         .into();
+        assert_eq!(active_plan(&state, None), None);
+        state.plan_active = true;
         assert_eq!(
             active_plan(&state, None).as_deref(),
             Some("## Active Plan\nRead local://plan_b.md for the full plan.")
         );
-        std::sync::Arc::make_mut(&mut state.plans)[1].status = PlanStatus::Rejected;
+        std::sync::Arc::make_mut(&mut state.plans)[1].status = PlanStatus::Archived;
         assert_eq!(active_plan(&state, None), None);
     }
 }

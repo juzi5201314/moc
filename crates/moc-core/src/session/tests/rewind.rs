@@ -81,6 +81,7 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
             &info.id,
             Message::tool_result("call_1", "结果", false),
             Some(ToolExecution {
+                approval: None,
                 tool_call_id: "call_1".into(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(1),
@@ -112,6 +113,7 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
     assert!(rewound.session.parent_session_id.is_none());
     assert!(rewound.session.forked_from.is_none());
     // 截断已写入磁盘：换一张表从磁盘重读，尾部确实不在了。
+    table.unload(&info.id).await.unwrap();
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await
@@ -396,6 +398,7 @@ async fn prepare_reask_keeps_call_drops_result_and_tail() {
     assert_eq!(last.message.role, Role::Assistant);
     assert!(last.message.tool_calls().any(|call| call.id == "call_ask"));
     // 截断已写入磁盘：换一张表重读，ask 之后的尾部确实不在。
+    table.unload(&info.id).await.unwrap();
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await
@@ -581,6 +584,7 @@ async fn redo_reattaches_rewound_tail_until_new_history_lands() {
             .is_empty()
     );
     // 接回的内容已写入磁盘：换一张表重读仍在。
+    table.unload(&info.id).await.unwrap();
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await

@@ -25,6 +25,7 @@ async fn plan_role_none_keeps_the_session_model_across_mode_changes() {
     let planned = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.clone(),
             active: true,
         })
@@ -35,6 +36,7 @@ async fn plan_role_none_keeps_the_session_model_across_mode_changes() {
     let exited = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session,
             active: false,
         })
@@ -75,12 +77,16 @@ async fn plan_approval_defaults_to_current_session_model() {
 
     let plan_arguments = json!({
         "title": "Build a small feature",
-        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.",
+        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n",
     });
     let responses = [
         support::tool_stream(vec![
             ("call_plan", "plan", plan_arguments),
-            ("call_exit", "exit_plan", json!({})),
+            (
+                "call_exit",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal",}),
+            ),
         ]),
         text_stream("Implementation started."),
     ];
@@ -134,6 +140,23 @@ async fn plan_approval_defaults_to_current_session_model() {
     let approved = harness
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                harness
+                    .client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: session.id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: session.id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::Execute,
@@ -175,6 +198,12 @@ async fn plan_approval_defaults_to_current_session_model() {
         .map(|entry| entry.context_message().expect("执行上下文"))
         .collect();
     assert_eq!(execution, [moc_llm::Message::user_text(prompt)]);
+    assert!(
+        history
+            .entries
+            .iter()
+            .all(|entry| !entry.plan_execution_start)
+    );
     let models: Vec<String> = upstream
         .received_requests()
         .await
@@ -210,9 +239,9 @@ async fn plan_new_session_inherits_current_model() {
                     (
                         "save",
                         "plan",
-                        json!({"title":"子会话方案", "markdown":"# 方案\n实现接口"}),
+                        json!({"title":"子会话方案", "markdown":"# 方案\n实现接口\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     ),
-                    ("exit", "exit_plan", json!({})),
+                    ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ])
             };
             ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
@@ -234,6 +263,22 @@ async fn plan_new_session_inherits_current_model() {
     let approved = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -248,12 +293,14 @@ async fn plan_new_session_inherits_current_model() {
     let child = h.load(&approved.session_id).await;
     assert_eq!(child.session.engine, SessionEngine::Standard);
     assert_eq!(child.session.model, "test/planner:off");
+    assert_eq!(child.session.title, "执行计划 - 子会话方案");
     assert_eq!(child.plans[0].status, PlanStatus::Approved);
     assert_eq!(child.plans[0].path, format!("local://{}.md", plan.plan_id));
     assert!(child.entries.is_empty(), "补发指令前不应写入计划正文");
     let parent = h.load(&id).await;
     assert!(parent.session.plan_active);
     assert_eq!(parent.session.model, "test/planner:off");
+    support::attach_control(&h.client, &approved.session_id).await;
     assert_eq!(
         h.prompt(
             &approved.session_id,
@@ -264,8 +311,42 @@ async fn plan_new_session_inherits_current_model() {
         .text(),
         "子会话执行"
     );
+    let child = h.load(&approved.session_id).await;
+    let trigger = &child.entries[0];
+    assert!(trigger.plan_execution && trigger.plan_execution_start);
+    assert_eq!(trigger.message.text(), approved.auto_prompt.unwrap());
+    assert!(!trigger.is_plain_user(), "执行指令不是手动输入");
+    let committed: Vec<_> = h
+        .updates
+        .lock()
+        .iter()
+        .filter_map(|update| match update {
+            SessionUpdate::UserMessageCommitted { entry } if entry.plan_execution => {
+                Some(entry.as_ref().clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, [trigger.clone()]);
+    assert!(h.updates.lock().iter().any(|update| matches!(
+        update, SessionUpdate::PromptStarted { user_entry_id: Some(id), .. } if id == &trigger.id
+    )));
     assert_eq!(parent.plans[0].status, PlanStatus::Approved);
     assert_eq!(h.load(&id).await.entries, parent.entries);
+    let h = h.restart().await;
+    let restored = h.load(&approved.session_id).await;
+    assert_eq!(restored.entries[0], *trigger);
+    assert_eq!(restored.session.title, child.session.title);
+    h.client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: approved.session_id.clone(),
+        })
+        .await
+        .expect("没有手动输入时也可以从计划重新生成标题");
+    assert_eq!(
+        h.load(&approved.session_id).await.session.title,
+        child.session.title
+    );
     h.close().await;
 }
 
@@ -277,6 +358,13 @@ async fn plan_new_session_uses_selected_execution_model() {
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: serde_json::Value = serde_json::from_slice(&request.body).expect("请求 JSON");
+            if body["model"] == "titler" {
+                let text = body["messages"][1]["content"].as_str().unwrap();
+                assert!(text.contains("子会话方案") && text.contains("实现接口"));
+                assert!(!text.contains("local://"));
+                return ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("实现子会话接口"), "text/event-stream");
+            }
             if body
                 .to_string()
                 .contains("Read the approved plan at local://")
@@ -291,9 +379,9 @@ async fn plan_new_session_uses_selected_execution_model() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"子会话方案", "markdown":"# 方案\n实现接口"}),
+                            json!({"title":"子会话方案", "markdown":"# 方案\n实现接口\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -307,17 +395,35 @@ async fn plan_new_session_uses_selected_execution_model() {
         "test/planner:off",
         "test/gpt-test:off",
         "[providers.test.models.planner]\ncontext_window=100000\nmax_output_tokens=4096\n\
-         [providers.test.models.executor]\ncontext_window=200000\nmax_output_tokens=4096\n",
+         [providers.test.models.executor]\ncontext_window=200000\nmax_output_tokens=4096\n\
+         [providers.test.models.titler]\ncontext_window=100000\nmax_output_tokens=4096\n",
     )
     .await;
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "设计子会话方案").await;
     let plan = h.load(&id).await.plans.pop().expect("待审计划");
+    set_title_role(&h, "test/titler:off").await;
 
     // 无效 selector：审批报错，不建会话、源会话计划仍待审。
     let rejected = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -339,6 +445,22 @@ async fn plan_new_session_uses_selected_execution_model() {
     let approved = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -351,6 +473,14 @@ async fn plan_new_session_uses_selected_execution_model() {
         .expect("新会话审批");
     let child = h.load(&approved.session_id).await;
     assert_eq!(child.session.model, "test/executor:off");
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h.load(&approved.session_id).await.session.title != "执行计划 - 实现子会话接口"
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("后台标题模型应根据获批计划生成带前缀的短标题");
     let parent = h.load(&id).await;
     assert_eq!(parent.session.model, "test/planner:off");
     assert!(parent.session.plan_active);
@@ -501,11 +631,37 @@ async fn truncated_context_files_emit_guard_notice_once_per_load() {
     h.close().await;
 }
 
+async fn set_title_role(h: &Harness, role: &str) {
+    let cwd = h.root.path().join("work").display().to_string();
+    let ConfigReply::Settings(document) = h
+        .client
+        .call::<ConfigManage>(ConfigAction::Read {
+            scope: ConfigScope::Global,
+            cwd: cwd.clone(),
+        })
+        .await
+        .expect("读取配置")
+    else {
+        panic!("预期配置文档");
+    };
+    let mut edited = document.document;
+    edited["models"]["roles"]["title"] = serde_json::json!(role);
+    h.client
+        .call::<ConfigManage>(ConfigAction::Save {
+            scope: ConfigScope::Global,
+            cwd,
+            document: edited,
+            revision: document.revision,
+        })
+        .await
+        .expect("保存 title 角色配置");
+}
+
 /// 两阶段会话标题生成：首条含图片（含纯图片与先图后换行正文）、指定语言注入模型提示词、
 /// 非多模态标题模型收到 `[image]` 占位、弱首轮补命名与用户手动 `/rename` 竞态保护。
 #[tokio::test]
 async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
-    use serde_json::{Value, json};
+    use serde_json::Value;
     let upstream = MockServer::builder().start().await;
     let title_requests = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     let captured = Arc::clone(&title_requests);
@@ -596,40 +752,13 @@ input=['text']\n";
     )
     .await;
     // 通过配置保存接口设置 models.roles.title，同时验证热更新生效。
-    let set_title_role = |h: &Harness, role: &str| {
-        let client = h.client.clone();
-        let cwd = h.root.path().join("work").display().to_string();
-        let role = role.to_owned();
-        async move {
-            let ConfigReply::Settings(document) = client
-                .call::<ConfigManage>(ConfigAction::Read {
-                    scope: ConfigScope::Global,
-                    cwd: cwd.clone(),
-                })
-                .await
-                .expect("读取配置")
-            else {
-                panic!("预期配置文档");
-            };
-            let mut edited = document.document.clone();
-            edited["models"]["roles"]["title"] = json!(role);
-            client
-                .call::<ConfigManage>(ConfigAction::Save {
-                    scope: ConfigScope::Global,
-                    cwd,
-                    document: edited,
-                    revision: document.revision,
-                })
-                .await
-                .expect("保存 title 角色配置");
-        }
-    };
     set_title_role(&h, "test/titler-vision").await;
     let id = h.session(SessionEngine::Standard).await;
     h.client
         .call::<SessionPrompt>(PromptParams {
             session_id: id.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -704,6 +833,7 @@ input=['text']\n";
         .call::<SessionPrompt>(PromptParams {
             session_id: id2.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -736,6 +866,7 @@ input=['text']\n";
             session_id: id3.clone(),
             input: vec![
                 InputPart::Image {
+                    number: None,
                     source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                     detail: None,
                 },

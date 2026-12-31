@@ -71,6 +71,16 @@ pub async fn serve_file(
     request_headers: &HeaderMap,
     options: MediaServeOptions<'_>,
 ) -> Result<Response, MediaFileError> {
+    serve_file_with_guard(path, request_headers, options, ()).await
+}
+
+/// 与 [`serve_file`] 相同，但在响应流传输结束前持续持有 `guard`（如共享 Core 读访问租约）。
+pub async fn serve_file_with_guard<G: Send + 'static>(
+    path: &Path,
+    request_headers: &HeaderMap,
+    options: MediaServeOptions<'_>,
+    guard: G,
+) -> Result<Response, MediaFileError> {
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|_| MediaFileError::NotFound)?;
@@ -121,7 +131,11 @@ pub async fn serve_file(
         }
     }
 
-    let stream = tokio_util::io::ReaderStream::new(file);
+    use futures_util::StreamExt;
+    let stream = tokio_util::io::ReaderStream::new(file).map(move |chunk| {
+        let _guard = &guard;
+        chunk
+    });
     Ok((headers, Body::from_stream(stream)).into_response())
 }
 

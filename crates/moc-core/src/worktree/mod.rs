@@ -1,6 +1,4 @@
-//! 受管 Git Worktree 核心引擎。
-//!
-//! 私有登记、合并判定、Git 变更、依赖复原和回收各自独立。所有破坏性操作都在仓库锁下进行。
+//! 受管 Git 工作树。删除目录和分支时须持有仓库锁。
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -9,12 +7,17 @@ mod cache;
 mod inspect;
 mod inventory;
 pub(crate) mod lifecycle;
+pub(crate) mod open;
 pub(crate) mod registry;
+
+pub(crate) use inventory::busy as session_busy;
 
 pub mod gc;
 pub mod git_ops;
 pub mod hydrate;
 pub mod reflink;
+pub(crate) mod swarm;
+pub(crate) mod turbo;
 
 /// 登记簿中的创建信息，不从检出目录恢复授权。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,7 +32,7 @@ pub struct WorktreeManifest {
     pub auto_branch: bool,
 }
 
-/// 由主仓库 canonical 路径生成人类可读且防碰撞的目录桶名：`<slug>-<hash8>`。
+/// 仓库目录名包含路径哈希，区分不同位置的同名仓库。
 pub fn repo_key(repo_root: &Path) -> String {
     let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let raw = canonical.to_string_lossy();

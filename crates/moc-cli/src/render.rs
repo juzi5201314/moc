@@ -110,7 +110,8 @@ impl Renderer {
             }
             SessionUpdate::ProviderWaiting { wait: None, .. } => {}
             SessionUpdate::PromptStarted { .. } => state.calls.clear(),
-            SessionUpdate::GenerationStarted { .. } => {}
+            SessionUpdate::GenerationStarted { .. } | SessionUpdate::GenerationDiscarded { .. } => {
+            }
             SessionUpdate::GenerationRetry { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.retry", message = message));
             }
@@ -321,7 +322,9 @@ impl Renderer {
             SessionUpdate::JobFinished { job } => {
                 let _ = writeln!(out, "{}", format_job_finished(&job));
             }
-            SessionUpdate::PersistentDeadline { deadline, local, .. } => {
+            SessionUpdate::PersistentDeadline {
+                deadline, local, ..
+            } => {
                 let source = if local { " · Local" } else { "" };
                 let _ = writeln!(out, "Persistent until {deadline}{source}");
             }
@@ -359,7 +362,8 @@ impl Renderer {
                     )
                 );
             }
-            SessionUpdate::DegradationNotice { .. } | SessionUpdate::DegradationDismissed { .. } => {}
+            SessionUpdate::DegradationNotice { .. }
+            | SessionUpdate::DegradationDismissed { .. } => {}
             SessionUpdate::Error { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.error", message = message));
             }
@@ -391,8 +395,7 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
-            SessionUpdate::GrillChanged { .. }
-            | SessionUpdate::GrillDecisionsUpdated { .. } => {}
+            SessionUpdate::GrillChanged { .. } | SessionUpdate::GrillDecisionsUpdated { .. } => {}
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(
                     out,
@@ -482,6 +485,8 @@ impl Renderer {
             | SessionUpdate::PromptRewound { .. }
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
+            | SessionUpdate::BoostChanged { .. }
+            | SessionUpdate::TurboChanged { .. }
             | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }
@@ -576,7 +581,7 @@ fn plan_status_label(status: moc_protocol::methods::PlanStatus) -> std::borrow::
         moc_protocol::methods::PlanStatus::Revised => t!("cli.render.plan.revised"),
         moc_protocol::methods::PlanStatus::Superseded => t!("cli.render.plan.superseded"),
         moc_protocol::methods::PlanStatus::Approved => t!("cli.render.plan.approved"),
-        moc_protocol::methods::PlanStatus::Rejected => t!("cli.render.plan.rejected"),
+        moc_protocol::methods::PlanStatus::Archived => t!("cli.render.plan.archived"),
     }
 }
 

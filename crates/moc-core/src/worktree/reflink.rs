@@ -1,9 +1,5 @@
-//! 跨平台零外部依赖的 CoW（Reflink）克隆与符号链接原语。
-//!
-//! - macOS APFS：`libc::clonefile` 实现 O(1) 目录级写时复制克隆；
-//! - Linux Btrfs / XFS / bcachefs：`ioctl(FICLONE)` 按文件写时复制克隆（不支持如 ext4 时
-//!   立即返回 `Ok(false)`，绝不退化为慢速全量字节拷贝）；
-//! - Windows：符号链接对目录使用免管理员权限的 Directory Junction，不支持 CoW 时返回 `Ok(false)`。
+//! 工作树的写时复制（CoW）和链接操作。macOS 用 `clonefile`，Linux 逐文件调用 `FICLONE`。
+//! 大目录无法克隆时交由调用方选择缓存策略，只有单个小文件才改用普通复制。
 
 use std::io;
 use std::path::Path;
@@ -13,26 +9,26 @@ pub fn probe_cow_support(dir: &Path) -> (bool, String) {
     #[cfg(target_os = "macos")]
     {
         if probe_cow_inner(dir) {
-            return (true, "APFS CoW".into());
+            return (true, "APFS".into());
         }
-        return (false, "Offline fallback (no CoW)".into());
+        return (false, "CoW unavailable".into());
     }
     #[cfg(target_os = "linux")]
     {
         if probe_cow_inner(dir) {
-            return (true, "Reflink CoW".into());
+            return (true, "Reflink".into());
         }
-        return (false, "Offline fallback (no CoW)".into());
+        return (false, "CoW unavailable".into());
     }
     #[cfg(target_os = "windows")]
     {
         let _ = dir;
-        return (false, "Offline fallback (no CoW)".into());
+        return (false, "CoW unavailable".into());
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = dir;
-        (false, "Offline fallback (no CoW)".into())
+        (false, "CoW unavailable".into())
     }
 }
 
@@ -52,10 +48,7 @@ fn probe_cow_inner(dir: &Path) -> bool {
     cow_clone_file(&src, &dst).unwrap_or(false)
 }
 
-/// 尝试以写时复制（Reflink）克隆文件或整棵目录。
-///
-/// 返回 `Ok(true)` 表示已通过 CoW 克隆完成；返回 `Ok(false)` 表示目标文件系统不支持
-/// CoW（此时已清理残留目标，调用方可无缝切换至离线装配或共享缓存策略）。
+/// 尝试克隆文件或目录。源路径不存在或无法使用 CoW 时返回 `Ok(false)`。
 pub fn cow_clone_path(src: &Path, dst: &Path) -> io::Result<bool> {
     if !src.exists() {
         return Ok(false);
@@ -97,7 +90,7 @@ pub fn cow_clone_path(src: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
-/// 复制单个本地忽略小文件（如 `.env`）：优先 CoW，不支持时降级为常规字节拷贝。
+/// 复制 `.env` 等小文件；无法使用 CoW 时改用普通复制。
 pub fn copy_file_prefer_cow(src: &Path, dst: &Path) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
@@ -157,11 +150,8 @@ fn macos_clonefile(src: &Path, dst: &Path) -> io::Result<bool> {
     use std::os::unix::ffi::OsStrExt;
 
     unsafe extern "C" {
-        fn clonefile(
-            src: *const libc::c_char,
-            dst: *const libc::c_char,
-            flags: u32,
-        ) -> libc::c_int;
+        fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32)
+        -> libc::c_int;
     }
 
     let c_src = CString::new(src.as_os_str().as_bytes())
@@ -195,10 +185,7 @@ fn cow_clone_file(src: &Path, dst: &Path) -> io::Result<bool> {
 
     let src_file = File::open(src)?;
     let meta = src_file.metadata()?;
-    let dst_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dst)?;
+    let dst_file = OpenOptions::new().write(true).create_new(true).open(dst)?;
     // SAFETY: `FICLONE` 接受源文件的 raw fd 整型参数，文件句柄在调用期保持打开。
     let rc = unsafe { libc::ioctl(dst_file.as_raw_fd(), FICLONE as _, src_file.as_raw_fd()) };
     if rc == 0 {

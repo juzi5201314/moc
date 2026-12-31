@@ -23,14 +23,15 @@ const WORKTREE_FIELDS: ConfigField[] = [
   },
   {
     path: ["worktree", "cargo_target"],
-    label: "Cargo target",
+    label: "Cargo Target",
     description: "Cargo target sharing strategy",
     kind: {
       type: "choice",
       options: [
-        { value: "shared", label: "Shared" },
+        { value: "shared_main", label: "Shared main target/" },
+        { value: "cow_or_shared", label: "CoW clone (or shared)" },
+        { value: "shared_pool", label: "Shared worktree pool" },
         { value: "isolated", label: "Isolated" },
-        { value: "off", label: "Off" },
       ],
     },
     advanced: false,
@@ -46,8 +47,8 @@ const WORKTREE_FIELDS: ConfigField[] = [
   },
   {
     path: ["worktree", "auto_gc_enabled"],
-    label: "Auto GC",
-    description: "Zero-risk auto cleanup",
+    label: "Automatic Cleanup",
+    description: "Automatically clean up eligible worktrees.",
     kind: { type: "bool" },
     advanced: false,
     tab: "worktree",
@@ -55,7 +56,7 @@ const WORKTREE_FIELDS: ConfigField[] = [
   {
     path: ["worktree", "setup"],
     label: "Setup commands",
-    description: "Post-hydration commands",
+    description: "Commands to run after dependencies are ready.",
     kind: { type: "strings" },
     advanced: true,
     tab: "worktree",
@@ -65,7 +66,7 @@ const WORKTREE_FIELDS: ConfigField[] = [
 function makeDoc(): SettingsDocument {
   const worktree = {
     base_dir: "~/.moc/worktrees",
-    cargo_target: "shared",
+    cargo_target: "shared_main",
     copy_ignored: [".env"],
     auto_gc_enabled: true,
     setup: [],
@@ -119,16 +120,16 @@ it("展示 Worktree 分组设置、CoW 探测徽章并支持直达工作树管�
   const view = render(<WorktreeSection doc={makeDoc()} fields={WORKTREE_FIELDS} />);
 
   await waitFor(() => {
-    expect(view.getByText(/支持 CoW Reflink \(btrfs\)/)).toBeTruthy();
+    expect(view.getByText("CoW supported (btrfs)")).toBeTruthy();
   });
 
-  expect(view.getByText("存储与命名")).toBeTruthy();
-  expect(view.getByText("编译与依赖缓存")).toBeTruthy();
-  expect(view.getByText("文件、链接与环境变量")).toBeTruthy();
-  expect(view.getByText("生命周期与自动回收")).toBeTruthy();
+  expect(view.getByText("Storage & Naming")).toBeTruthy();
+  expect(view.getByText("Build & Dependencies")).toBeTruthy();
+  expect(view.getByText("Files & Environment")).toBeTruthy();
+  expect(view.getByText("Cleanup & Alerts")).toBeTruthy();
   fireEvent.click(view.getByRole("button", { expanded: false }));
-  expect(view.getByText("初始化命令（高级）")).toBeTruthy();
+  expect(view.getByText("Setup Commands")).toBeTruthy();
 
-  fireEvent.click(view.getByRole("button", { name: "打开工作树管理器" }));
+  fireEvent.click(view.getByRole("button", { name: "Manage worktrees" }));
   expect(useUi.getState().worktrees).toEqual({ open: true, cwd: "/repo/moc" });
 });

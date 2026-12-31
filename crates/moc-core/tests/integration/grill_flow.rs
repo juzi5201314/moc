@@ -323,6 +323,7 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
     let exited = h
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: sid.clone(),
             active: false,
         })

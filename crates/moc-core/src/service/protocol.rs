@@ -9,7 +9,6 @@ use super::{
     usage, worktree_api,
 };
 use crate::compact;
-use crate::session::store::now_ms;
 use moc_protocol::methods::{
     AgentListParams, AgentListResult, AgentMessageParams, AgentMessageResult, AgentRetryParams,
     AgentRetryResult, AgentSpawnParams, AgentSpawnResult, AgentStopParams, AgentStopResult,
@@ -22,15 +21,14 @@ use moc_protocol::methods::{
     FsStatItem, FsStatParams, FsStatResult, FsWriteFileParams, FsWriteFileResult, GoalAction,
     InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
     JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
-    OperationKind, OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
-    PluginReloadParams, PluginReloadResult, PluginRunCommand, PluginRunCommandParams,
-    PluginRunCommandResult, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams, ResourceListBatchResult,
-    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
-    ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo, SessionAttachParams,
-    SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams, SessionCancelResult,
-    SessionCompact, SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
+    PluginListParams, PluginListResult, PluginReloadParams, PluginReloadResult, PluginRunCommand,
+    PluginRunCommandParams, PluginRunCommandResult, PromptResult, ResourceCompleteParams,
+    ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams,
+    ResourceListBatchResult, ResourceListParams, ResourceListResult, ResourceReadParams,
+    ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo,
+    SessionAttachParams, SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams,
+    SessionCancelResult, SessionCompact, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
     SessionDismissDegradationParams, SessionDismissDegradationResult, SessionForkParams,
     SessionForkResult, SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
@@ -43,15 +41,15 @@ use moc_protocol::methods::{
     SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
-    SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
-    SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
-    SwarmViewResult, UnsteerParams, UnsteerResult, WebSessionMetaDocument,
-    WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument, WebStateGetParams,
-    WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
-    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
-    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
-    WorkspaceWorktreeListResult, WorkspaceWorktreePrepareActionParams,
+    SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams, SwarmMessagesParams,
+    SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams, SwarmViewResult,
+    UnsteerParams, UnsteerResult, WebSessionMetaDocument, WebSessionMetaGetParams,
+    WebSessionMetaPatchParams, WebStateDocument, WebStateGetParams, WebStateSaveParams,
+    WorkspaceGitBranchParams, WorkspaceGitBranchResult, WorkspaceGitBranchesParams,
+    WorkspaceGitBranchesResult, WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
+    WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
+    WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
     WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
     WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
@@ -71,6 +69,20 @@ fn u64_field(params: Option<&Value>, key: &str) -> Option<u64> {
 }
 
 impl AgentService for Core {
+    fn scope_request(
+        &self,
+        _method: &str,
+        session: Option<&Value>,
+        task: ServiceFuture<'static, ()>,
+    ) -> ServiceFuture<'static, ()> {
+        if self.frontend.is_none() {
+            return task;
+        }
+        Box::pin(moc_shared::environment::run(
+            self.request_environment(session.and_then(Value::as_str)),
+            task,
+        ))
+    }
     fn alloc_connection_id(&self) -> Option<u64> {
         Some(self.inner.next_connection.fetch_add(1, Ordering::Relaxed))
     }
@@ -97,11 +109,24 @@ impl AgentService for Core {
         method: &str,
         params: Option<&Value>,
     ) -> Admission {
-        if str_field(params, "session_id")
-            .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
+        if self
+            .frontend
+            .as_ref()
+            .is_some_and(|reg| !reg.active.load(Ordering::Acquire))
+        {
+            return Admission::Busy;
+        }
+        let worker = str_field(params, "session_id")
+            .is_some_and(|id| id.starts_with(crate::ids::BOOST_PREFIX));
+        if worker
+            || str_field(params, "session_id")
+                .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
         {
             // 审查者允许前端跟随事件和翻阅历史，控制权始终归父操作。
             return match method {
+                <moc_protocol::SessionInteractionReply as Method>::NAME if worker => {
+                    Admission::NotOperation
+                }
                 <moc_protocol::SessionAttach as Method>::NAME
                     if str_field(params, "mode") == Some("observe") =>
                 {
@@ -129,6 +154,9 @@ impl AgentService for Core {
             method,
             <SessionPrompt as Method>::NAME
                 | <SwarmStart as Method>::NAME
+                | <moc_protocol::BoostStart as Method>::NAME
+                | <moc_protocol::TurboStart as Method>::NAME
+                | <moc_protocol::BoostAbandon as Method>::NAME
                 | <SessionRetry as Method>::NAME
                 | <SessionBash as Method>::NAME
                 | <SessionCompact as Method>::NAME
@@ -148,6 +176,18 @@ impl AgentService for Core {
                 .is_err()
             {
                 return Admission::NotOperation;
+            }
+            if self.frontend.is_some()
+                && self
+                    .inner
+                    .sessions
+                    .get_loaded(session_id)
+                    .is_none_or(|record| record.environment.read().is_none())
+            {
+                return Admission::Rejected(RpcError::new(
+                    RpcErrorCode::InvalidParams.code(),
+                    "请先执行 /session env，使用本端启动环境".to_owned(),
+                ));
             }
             return self
                 .inner
@@ -205,6 +245,10 @@ impl AgentService for Core {
         params: InitializeParams,
     ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>> {
         Box::pin(async move {
+            let mut params = params;
+            if let Some(reg) = &self.frontend {
+                params.client.frontend = reg.kind.to_owned();
+            }
             self.inner
                 .capabilities
                 .write()
@@ -1128,6 +1172,14 @@ impl AgentService for Core {
         Box::pin(async move { worktree_api::workspace_worktree_list(self, params).await })
     }
 
+    fn workspace_worktree_open(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreeOpenParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeOpenResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_open(self, ctx, params).await })
+    }
+
     fn workspace_worktree_prepare_action(
         &self,
         ctx: RequestContext,
@@ -1160,6 +1212,16 @@ impl AgentService for Core {
         params: WorkspaceWorktreeRemoveParams,
     ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRemoveResult, RpcError>> {
         Box::pin(async move { worktree_api::workspace_worktree_remove(self, params).await })
+    }
+
+    fn workspace_swarm_cleanup(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::WorkspaceSwarmCleanupParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::WorkspaceSwarmCleanupResult, RpcError>> {
+        Box::pin(
+            async move { crate::worktree::swarm::cleanup::run(&self.inner, ctx, params).await },
+        )
     }
 
     fn workspace_worktree_gc(
@@ -1259,6 +1321,7 @@ impl AgentService for Core {
                             state: moc_protocol::methods::SessionRunState::Idle,
                             active_operation_id: None,
                             active_operation_kind: None,
+                            active_operation_started_at_ms: None,
                             pending_interactions: 0,
                             pending_plans: session.pending_plans,
                             waiting_kind,
@@ -1422,6 +1485,77 @@ impl AgentService for Core {
         params: SessionUnlockParams,
     ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
         Box::pin(async move { session_api::session_unlock(self, _ctx, params).await })
+    }
+    fn session_environment(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::SessionEnvironmentParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionEnvironmentResult, RpcError>> {
+        Box::pin(async move {
+            let registration = self
+                .frontend
+                .as_ref()
+                .ok_or_else(|| RpcError::of(RpcErrorCode::NotSupported))?;
+            let sid = &params.session_id;
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(super::errors::to_rpc)?;
+            let hub = self
+                .inner
+                .session_hub_if_present(sid)
+                .ok_or_else(|| RpcError::of(RpcErrorCode::SessionLocked))?;
+            if !hub
+                .active_control_connections()
+                .contains(&ctx.connection_id())
+            {
+                return Err(RpcError::of(RpcErrorCode::SessionLocked));
+            }
+            if let Some(expected) = params.bind_generation {
+                let _prompt = record.try_prompt_lock().map_err(super::errors::to_rpc)?;
+                let _closing = self.inner.operations.close_idle(sid)?;
+                let gate = record.lease_gate.lock().await;
+                self.inner
+                    .sessions
+                    .check_record(sid, &record)
+                    .map_err(super::errors::to_rpc)?;
+                if gate.disk.claim.is_some()
+                    || hub.has_pending_interactions()
+                    || self.inner.live_agent_protected_ids().await.contains(sid)
+                    || self.inner.runtime(sid).await.jobs.running_count() != 0
+                {
+                    return Err(RpcError::of(RpcErrorCode::SessionBusy));
+                }
+                let mut binding = record.binding.lock();
+                let mut environment = record.environment.write();
+                if binding.0 != expected
+                    || (environment.is_some() && !gate.disk.items.is_empty())
+                    || !registration.active.load(Ordering::Acquire)
+                {
+                    return Err(RpcError::of(RpcErrorCode::SessionBusy));
+                }
+                *environment = Some(registration.environment.clone());
+                binding.0 += 1;
+                binding.1 = Some(crate::session::store::now_ms());
+                // 已订阅的旧环境诊断不再送达。刷新时按新代次重新订阅。
+                let mut sinks = self.inner.mcp_status_sinks.lock();
+                for id in hub.active_control_connections() {
+                    sinks.remove(&id);
+                }
+            }
+            let binding = record.binding.lock();
+            Ok(moc_protocol::SessionEnvironmentResult {
+                generation: binding.0,
+                source: record
+                    .environment
+                    .read()
+                    .as_ref()
+                    .map(|env| format!("local-{}", env.id)),
+                bound_at_ms: binding.1,
+            })
+        })
     }
 
     fn session_permission_options(
@@ -1698,7 +1832,23 @@ impl AgentService for Core {
             {
                 last.summary = *live;
             }
-            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
+            // 项目配置不可用时仍可查阅历史。
+            let reviewer_model = self
+                .inner
+                .project_config(std::path::Path::new(&state.session.cwd))
+                .ok()
+                .and_then(|config| {
+                    let role = &config.roles.plan_reviewer;
+                    if role == crate::config::ROLE_INHERIT {
+                        Some(role.clone())
+                    } else {
+                        Some(config.resolve_model(role).ok()?.selector)
+                    }
+                });
+            Ok(moc_protocol::SessionPlanReviewsResult {
+                reviews,
+                reviewer_model,
+            })
         })
     }
 
@@ -1708,6 +1858,13 @@ impl AgentService for Core {
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>> {
         Box::pin(async move { mode::plan_diff(&self.inner, params).await })
+    }
+    fn session_plan_contract(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::SessionPlanContractParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPlanContractResult, RpcError>> {
+        Box::pin(super::contract::query(&self.inner, params))
     }
 
     fn session_shake_media(
@@ -1735,13 +1892,7 @@ impl AgentService for Core {
                         .ensure_write_lease(id, &record, &op.capabilities.frontend)
                         .await
                         .map_err(|error| write_lease_error(&core, id, &record, error))?;
-                    let removed = compact::images::pending_media(&*record.state.lock().await);
-                    if removed > 0 {
-                        sessions
-                            .append(id, crate::session::entries::EntryPayload::MediaBoundary)
-                            .await
-                            .map_err(to_rpc)?;
-                    }
+                    let removed = prompt::boost::shake(&core.inner, &op, &record).await?;
                     Ok(moc_protocol::SessionShakeMediaResult { removed })
                 },
             )
@@ -1768,9 +1919,8 @@ impl AgentService for Core {
                     let inner = Arc::clone(&core_cloned.inner);
                     let session_id = params.session_id.clone();
                     let (result, should_continue) = {
-                        let _guard = guard;
                         let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-                        let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+                        let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
                         inner
                             .sessions
                             .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
@@ -1800,8 +1950,9 @@ impl AgentService for Core {
                             compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
                         }
                         if noop {
+                            drop(guard);
                             (
-                                Ok(CompactResult {
+                                CompactResult {
                                     entry_id: None,
                                     duration_ms: None,
                                     method: "noop".into(),
@@ -1811,46 +1962,20 @@ impl AgentService for Core {
                                     full: false,
                                     summary_chars: 0,
                                     stages: Vec::new(),
-                                }),
+                                },
                                 true,
                             )
                         } else {
-                            op.emit(SessionUpdate::OperationStarted {
-                                operation_id: op.operation_id.clone(),
-                                kind: OperationKind::Compact,
-                                prompt_id: None,
-                                started_at_ms: now_ms(),
-                            });
-                            let result = compact::manual(
+                            super::model::run_compact(
                                 &inner,
+                                &record,
                                 &op,
-                                &session_id,
-                                None,
+                                guard,
+                                prompt_lock,
+                                compact::CompactReason::Manual,
                                 requested_model,
-                                None,
                             )
-                            .await
-                            .map_err(to_rpc);
-                            let (phase, error) = match &result {
-                                Ok(_) => (OperationPhase::Completed, None),
-                                Err(err) if op.cancel.is_cancelled() => {
-                                    (OperationPhase::Cancelled, Some(err.message.clone()))
-                                }
-                                Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
-                            };
-                            op.emit(SessionUpdate::OperationFinished {
-                                outcome: OperationOutcomeSummary {
-                                    operation_id: op.operation_id.clone(),
-                                    kind: OperationKind::Compact,
-                                    phase,
-                                    prompt_id: None,
-                                    finish_reason: None,
-                                    error,
-                                    finished_at_ms: now_ms(),
-                                },
-                            });
-                            let should_continue = result.is_ok() && !op.cancel.is_cancelled();
-                            (result, should_continue)
+                            .await?
                         }
                     };
                     if should_continue {
@@ -1859,7 +1984,7 @@ impl AgentService for Core {
                             .await;
                         control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
                     }
-                    result
+                    Ok(result)
                 },
             )
             .await
@@ -1971,6 +2096,116 @@ impl AgentService for Core {
         })
     }
 
+    fn turbo_start(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboStartParams,
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
+            let sid = params.session_id.clone();
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &sid)?;
+            control::check_session_action(&self.inner, &sid, SessionAction::TurboStart).await?;
+            crate::turbo::validate_input(&params.input)?;
+            self.run_admitted_operation(&ctx, &sid, OperationAdmission::Main, |op, guard| {
+                prompt::run_prompt_entry(
+                    self.inner.clone(),
+                    op,
+                    guard,
+                    moc_protocol::PromptParams {
+                        session_id: params.session_id,
+                        input: params.input,
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        max_turns: None,
+                        agent_message: None,
+                        goal_round: None,
+                    },
+                    prompt::PromptRun::Turbo,
+                )
+            })
+            .await
+        })
+    }
+
+    fn turbo_view(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboViewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::TurboViewResult, RpcError>> {
+        Box::pin(async move { crate::turbo::view(&self.inner, &ctx, params).await })
+    }
+
+    fn turbo_control(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::TurboControlParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+            crate::turbo::control(&self.inner, params).await?;
+            Ok(Empty {})
+        })
+    }
+    fn boost_start(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::BoostStartParams,
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
+            let sid = params.session_id.clone();
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &sid)?;
+            control::check_session_action(&self.inner, &sid, SessionAction::BoostStart).await?;
+            prompt::boost::validate_input(&params.input)?;
+            self.run_admitted_operation(&ctx, &sid, OperationAdmission::Main, |op, guard| {
+                prompt::run_prompt_entry(
+                    self.inner.clone(),
+                    op,
+                    guard,
+                    moc_protocol::PromptParams {
+                        session_id: params.session_id,
+                        input: params.input,
+                        mode: None,
+                        enter_plan: false,
+                        enter_goal: false,
+                        grill: None,
+                        max_turns: None,
+                        agent_message: None,
+                        goal_round: None,
+                    },
+                    prompt::PromptRun::Boost,
+                )
+            })
+            .await
+        })
+    }
+
+    fn boost_abandon(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::BoostAbandonParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+            let inner = self.inner.clone();
+            self.run_admitted_operation(
+                &ctx,
+                &params.session_id,
+                OperationAdmission::Main,
+                |op, guard| async move {
+                    let _guard = guard;
+                    prompt::boost::abandon(&inner, &op, &params.task_id).await?;
+                    Ok(Empty {})
+                },
+            )
+            .await
+        })
+    }
     fn swarm_start(
         &self,
         ctx: RequestContext,

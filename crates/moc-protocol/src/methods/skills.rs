@@ -14,11 +14,23 @@ pub struct SkillsListParams {
     pub cwd: Option<String>,
 }
 
+/// 当前目录采用的触发摘要。按单条目录描述估算，未计入全局预算裁剪。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SkillCompression {
+    pub summary: String,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SkillInfo {
     pub name: String,
     pub description: String,
+    /// 只返回与当前触发信息匹配的摘要；description 始终为源文件描述。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<SkillCompression>,
     pub source: String,
     /// SKILL.md 的真实路径，草稿也可通过文件面板查看。
     pub path: String,

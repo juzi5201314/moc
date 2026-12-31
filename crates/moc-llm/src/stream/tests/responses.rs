@@ -1,5 +1,28 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn fallback_idle_timeout_restarts_on_complete_sse_events() {
+    let mut stream = stream_from_chunks(
+        &config(Protocol::OpenAiResponses),
+        &request(),
+        vec![
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"开头\"}\n\n",
+            "data: {",
+        ],
+    );
+    let idle = Duration::from_secs(300);
+    stream.set_idle_timeout(idle);
+    tokio::time::advance(idle / 2).await;
+    stream.prime().await.unwrap();
+    let start = tokio::time::Instant::now();
+    let error = stream.finish().await.unwrap_err();
+    assert_eq!(
+        error.api_error().unwrap().kind,
+        crate::ApiErrorKind::Timeout
+    );
+    assert_eq!(start.elapsed(), idle);
+}
+
 #[tokio::test]
 async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent() {
     use serde_json::json;
@@ -39,9 +62,11 @@ async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent
     let denied = stream_ending_after(
         &cfg,
         &req,
-        vec![r#"data: {"error":{"message":"clock unsupported","code":"invalid_request"}}
+        vec![
+            r#"data: {"error":{"message":"clock unsupported","code":"invalid_request"}}
 
-"#],
+"#,
+        ],
     )
     .finish()
     .await

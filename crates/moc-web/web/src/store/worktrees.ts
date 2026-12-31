@@ -1,13 +1,15 @@
-// 受管 Git Worktree 全局状态：列表、磁盘占用、CoW 探测、轻提醒与清理/重建/GC 动作。
-
 import { create } from "zustand";
 import { rpc } from "@/protocol/client";
 import type {
   GitWorktreeStatus,
   SessionInfo,
+  SwarmCleanupAction,
+  WorkspaceSwarmCleanupResult,
   WorkspaceWorktreeCleanResult,
   WorkspaceWorktreeGcResult,
   WorkspaceWorktreeListResult,
+  WorkspaceWorktreeOpenParams,
+  WorkspaceWorktreeOpenResult,
   WorkspaceWorktreePrepareActionResult,
   WorkspaceWorktreeRecreateResult,
   WorkspaceWorktreeRemoveResult,
@@ -15,10 +17,15 @@ import type {
   WorktreePrepareDecision,
   WorktreeWarnings,
 } from "@/protocol/types";
+import { switchWorktreeFiles } from "./files";
 import { useSessions } from "./sessions";
 import { useTranscript } from "./transcript";
 
 export type WorktreesState = {
+  sweep: { sessionId: string; ids: string[]; result: WorkspaceSwarmCleanupResult } | null;
+  sweeping: boolean;
+  dismissSweep: () => void;
+  swarmCleanup: (sessionId: string, action: SwarmCleanupAction, ids: string[]) => Promise<void>;
   overview: WorkspaceWorktreeListResult | null;
   checkOverview: () => Promise<void>;
   setKeep: (entry: WorktreeEntry, keep: boolean) => Promise<void>;
@@ -36,6 +43,10 @@ export type WorktreesState = {
 
   refresh: (cwd?: string, allRepos?: boolean) => Promise<WorkspaceWorktreeListResult | null>;
   setCreatingDraft: (creating: boolean) => void;
+  openSessionWorktree: (
+    params: WorkspaceWorktreeOpenParams,
+    sourceRoot: string,
+  ) => Promise<WorkspaceWorktreeOpenResult>;
   cleanSessionWorktree: (
     sessionId: string,
     force?: boolean,
@@ -62,6 +73,29 @@ export type WorktreesState = {
 
 let overviewVersion = 0;
 export const useWorktrees = create<WorktreesState>()((set, get) => ({
+  sweep: null,
+  sweeping: false,
+  dismissSweep: () => set({ sweep: null }),
+  swarmCleanup: async (sessionId, action, ids) => {
+    const previous = get().sweep;
+    if (get().sweeping || !sessionId || !ids.length) return;
+    const confirm = action === "confirm";
+    if (confirm && (previous?.sessionId !== sessionId || !previous.result.token)) return;
+    const selection = confirm && previous ? previous.ids : ids;
+    set({ sweeping: true, sweep: null });
+    try {
+      const result = await rpc.call<WorkspaceSwarmCleanupResult>("workspace/swarm_cleanup", {
+        action,
+        session_id: sessionId,
+        ids: selection,
+        token: confirm ? previous?.result.token : undefined,
+      });
+      set({ sweep: { sessionId, ids: selection, result } });
+      if (action !== "preview") await get().refresh(get().lastCwd, get().lastCwd === undefined);
+    } finally {
+      set({ sweeping: false });
+    }
+  },
   overview: null,
   checkOverview: async () => {
     const version = ++overviewVersion;
@@ -129,6 +163,16 @@ export const useWorktrees = create<WorktreesState>()((set, get) => ({
   },
 
   setCreatingDraft: (creating) => set({ creatingDraft: creating }),
+
+  openSessionWorktree: async (params, sourceRoot) => {
+    const result = await rpc.call<WorkspaceWorktreeOpenResult>("workspace/worktree_open", params);
+    if (result.outcome === "opened") {
+      switchWorktreeFiles(params.session_id, sourceRoot, result.session.cwd);
+      syncSessionInfo(result.session);
+      void get().checkOverview();
+    }
+    return result;
+  },
 
   cleanSessionWorktree: async (
     sessionId,

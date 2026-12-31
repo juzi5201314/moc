@@ -48,7 +48,7 @@ async fn native_shell_files_input_and_exit_status() {
         fs::write(work.join("secret"), "denied").unwrap();
         let mut policy = SandboxPolicy::full(work.clone());
         policy.mode = Mode::WorkspaceOnly;
-        policy.network = false;
+        policy.network = crate::sandbox::ShellNetwork::Off;
         policy.scratch = Some(Arc::new(SandboxScratch::new().unwrap()));
         policy.shell.push(ShellGrant {
             directory: Directory::capture(&approved).unwrap(),
@@ -86,7 +86,11 @@ async fn native_shell_files_input_and_exit_status() {
             None,
         )
         .await;
-        if pty && !support.pty_modes.contains(&(Mode::WorkspaceOnly, false)) {
+        if pty
+            && !support
+                .pty_modes
+                .contains(&(Mode::WorkspaceOnly, crate::sandbox::ShellNetwork::Off))
+        {
             assert!(result.is_err() && !work.join("copied").exists());
             continue;
         }

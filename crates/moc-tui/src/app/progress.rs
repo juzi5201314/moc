@@ -320,12 +320,12 @@ fn retry_note_parts(message: &str) -> Option<(String, String)> {
         "core.err.provider_cooldown_wait",
     ]
     .into_iter()
-        .find_map(|key| {
-            let template = moc_protocol::commands::try_translate(key)?;
-            let (before, after) = template.split_once("%{secs}")?;
-            let rest = message.strip_prefix(before)?;
-            let marker = after.split("%{").next()?;
-            let pos = rest.find(marker)?;
-            Some((before.to_owned(), rest[pos..].to_owned()))
-        })
+    .find_map(|key| {
+        let template = moc_protocol::commands::try_translate(key)?;
+        let (before, after) = template.split_once("%{secs}")?;
+        let rest = message.strip_prefix(before)?;
+        let marker = after.split("%{").next()?;
+        let pos = rest.find(marker)?;
+        Some((before.to_owned(), rest[pos..].to_owned()))
+    })
 }

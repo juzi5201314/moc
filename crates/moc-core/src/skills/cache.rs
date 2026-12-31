@@ -46,16 +46,56 @@ pub(crate) fn path(home: &Path) -> PathBuf {
     home.join("cache/skill-descriptions.json")
 }
 
-pub(crate) fn fingerprint(skill: &SkillMeta) -> String {
-    let input = serde_json::to_vec(&(
-        PROMPT,
-        &skill.name,
-        &skill.description,
-        &skill.when_to_use,
-        &skill.globs,
-    ))
-    .expect("技能元数据可以序列化");
-    format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&input))
+/// 请求、缓存命中和提交前复核共用同一组字段。正文和模型选择不参与路由。
+#[derive(Clone, Copy, PartialEq, Serialize)]
+pub(super) struct RoutingInput<'a> {
+    name: &'a str,
+    description: &'a str,
+    when_to_use: Option<&'a str>,
+    paths: &'a [String],
+}
+
+impl<'a> RoutingInput<'a> {
+    pub(super) fn new(skill: &'a SkillMeta) -> Self {
+        Self {
+            name: &skill.name,
+            description: skill.description.trim(),
+            when_to_use: skill.when_to_use.as_deref().map(str::trim),
+            paths: &skill.globs,
+        }
+    }
+
+    pub(super) fn fingerprint(self) -> String {
+        // v1 的元组顺序是磁盘格式的一部分。
+        let Self {
+            name,
+            description,
+            when_to_use,
+            paths,
+        } = self;
+        let bytes = serde_json::to_vec(&(PROMPT, name, description, when_to_use, paths))
+            .expect("技能元数据可以序列化");
+        format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes))
+    }
+}
+
+impl Entry {
+    fn matches(&self, skill: &SkillMeta) -> bool {
+        if self.name != skill.name {
+            return false;
+        }
+        let input = RoutingInput::new(skill);
+        if self.fingerprint == input.fingerprint() {
+            return true;
+        }
+        // 兼容 v1 中保留 YAML 块标量末尾换行的指纹，避免升级时整批重压。
+        let raw = RoutingInput {
+            description: &skill.description,
+            when_to_use: skill.when_to_use.as_deref(),
+            ..input
+        };
+        raw != input && self.fingerprint == raw.fingerprint()
+    }
 }
 
 pub(crate) fn valid_hint(hint: &str) -> bool {
@@ -82,16 +122,17 @@ impl Cache {
         Ok(cache)
     }
 
-    pub fn hint(&self, skill: &SkillMeta) -> Option<&str> {
+    fn hint(&self, skill: &SkillMeta) -> Option<&str> {
         self.entries
             .get(&skill.skill_file())
-            .filter(|entry| entry.fingerprint == fingerprint(skill))
+            .filter(|entry| entry.matches(skill))
             .map(|entry| entry.hint.as_str())
     }
 
     pub fn apply(&self, index: &mut SkillIndex) {
         index.hints = index
             .list()
+            .filter(|skill| skill.model_invocable)
             .filter_map(|skill| {
                 self.hint(skill)
                     .map(|hint| (skill.name.clone(), hint.to_owned()))
@@ -99,8 +140,22 @@ impl Cache {
             .collect();
     }
 
-    /// 仅淘汰可重新生成的路由摘要，不动技能源文件。
-    pub(super) fn trim(&mut self) -> Result<usize, CoreError> {
+    /// 发布后当前目录应能全部命中，不能靠反复淘汰同一批技能来满足容量限制。
+    pub(super) fn check_capacity(count: usize) -> Result<(), CoreError> {
+        if count > MAX_HINTS {
+            return Err(CoreError::Config(
+                t!(
+                    "core.err.skills_cache_count",
+                    count = count,
+                    limit = MAX_HINTS
+                )
+                .into_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn trim(&mut self, index: &SkillIndex) -> Result<usize, CoreError> {
         let mut by_age: Vec<_> = self
             .entries
             .iter()
@@ -122,8 +177,20 @@ impl Cache {
             if self.entries.len() - removed.len() <= MAX_HINTS && bytes <= MAX_CACHE_BYTES {
                 break;
             }
+            let entry = &self.entries[path];
+            if index.get(&entry.name).is_some_and(|skill| {
+                skill.model_invocable && path.parent() == Some(skill.base_dir.as_path())
+            }) {
+                continue;
+            }
             bytes -= size;
             removed.push(path.clone());
+        }
+        Self::check_capacity(self.entries.len() - removed.len())?;
+        if bytes > MAX_CACHE_BYTES {
+            return Err(CoreError::Config(
+                t!("core.err.skills_cache_size").into_owned(),
+            ));
         }
         for path in &removed {
             self.entries.remove(path);
@@ -131,13 +198,23 @@ impl Cache {
         Ok(removed.len())
     }
 
-    /// 仅删除明确不存在的来源；其它项目、禁用技能和无法确认的路径都保留。
-    pub fn cleanup(&mut self) -> (usize, Vec<String>) {
+    /// 当前目录可确认过期的摘要和已删除的来源可清理，保留其它项目与禁用技能。
+    pub(super) fn cleanup(&mut self, index: &SkillIndex) -> (usize, Vec<String>) {
         let before = self.entries.len();
+        for skill in index.list().filter(|skill| skill.model_invocable) {
+            let path = skill.skill_file();
+            if self
+                .entries
+                .get(&path)
+                .is_some_and(|entry| !entry.matches(skill))
+            {
+                self.entries.remove(&path);
+            }
+        }
         let mut warnings = Vec::new();
         self.entries
             .retain(|source, _| match std::fs::metadata(source) {
-                Ok(_) => true,
+                Ok(metadata) => metadata.is_file(),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => {
                     warnings.push(
@@ -238,7 +315,7 @@ mod tests {
             a.skill_file(),
             Entry {
                 name: a.name.clone(),
-                fingerprint: fingerprint(&a),
+                fingerprint: RoutingInput::new(&a).fingerprint(),
                 hint: "Review changes; not implementation.".into(),
                 model: "p/m".into(),
                 created_at_ms: 0,
@@ -249,6 +326,20 @@ mod tests {
         let mut changed = a.clone();
         changed.when_to_use = Some("Only staged changes".into());
         assert!(cache.hint(&changed).is_none());
+        changed = a.clone();
+        changed.description.push('\n');
+        assert!(cache.hint(&changed).is_some());
+        let raw = serde_json::to_vec(&(
+            PROMPT,
+            &changed.name,
+            &changed.description,
+            &changed.when_to_use,
+            &changed.globs,
+        ))
+        .unwrap();
+        cache.entries.get_mut(&a.skill_file()).unwrap().fingerprint =
+            format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&raw));
+        assert!(cache.hint(&changed).is_some());
     }
 
     #[test]
@@ -266,14 +357,29 @@ mod tests {
                 },
             );
         }
-        assert_eq!(cache.trim().unwrap(), 1);
+        let mut index = SkillIndex::empty();
+        assert_eq!(cache.trim(&index).unwrap(), 1);
         assert!(!cache.entries.contains_key(Path::new("project/0")));
         // 转义后的路径或字段字节数可能远大于字符数。
         cache.entries.get_mut(Path::new("project/1")).unwrap().name =
             "\0".repeat(MAX_CACHE_BYTES / 6);
-        assert_eq!(cache.trim().unwrap(), 1);
+        assert_eq!(cache.trim(&index).unwrap(), 1);
         assert!(!cache.entries.contains_key(Path::new("project/1")));
         assert!(serde_json::to_vec(&cache).unwrap().len() <= MAX_CACHE_BYTES);
+
+        // 新增摘要腾空间时不应淘汰当前项目刚命中的旧条目，否则下次还要重压。
+        let active = skill(Path::new("active"), "Review changes");
+        let path = active.skill_file();
+        let mut old = cache.entries[Path::new("project/2")].clone();
+        old.name = active.name.clone();
+        old.created_at_ms = 0;
+        old.fingerprint = RoutingInput::new(&active).fingerprint();
+        cache.entries.insert(path.clone(), old.clone());
+        cache.entries.insert("other/SKILL.md".into(), old);
+        index.insert(active);
+        assert_eq!(cache.trim(&index).unwrap(), 1);
+        assert!(cache.entries.contains_key(&path));
+        assert!(!cache.entries.contains_key(Path::new("other/SKILL.md")));
     }
 
     #[test]
@@ -289,7 +395,7 @@ mod tests {
                 skill.skill_file(),
                 Entry {
                     name: skill.name.clone(),
-                    fingerprint: fingerprint(&skill),
+                    fingerprint: RoutingInput::new(&skill).fingerprint(),
                     hint: "Review changes".into(),
                     model: "p/m".into(),
                     created_at_ms: 0,
@@ -300,7 +406,7 @@ mod tests {
         assert!(Writer::acquire(dir.path()).is_err());
         writer.commit(&cache).unwrap();
         let before = std::fs::read(path(dir.path())).unwrap();
-        let (removed, warnings) = cache.cleanup();
+        let (removed, warnings) = cache.cleanup(&SkillIndex::empty());
         assert_eq!(removed, 1);
         assert!(warnings.is_empty());
         assert_eq!(std::fs::read(path(dir.path())).unwrap(), before);

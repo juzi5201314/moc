@@ -10,7 +10,7 @@ use moc_protocol::{ChoiceOption, ConfigField, FieldKind, SessionPermission};
 use serde_json::{Value, json};
 
 pub fn provider_template() -> Value {
-    json!({"enabled":true, "api":"openai_chat", "base_url":"", "api_key":"", "headers":{}, "extra_body":{},
+    json!({"enabled":true, "api":"openai_chat", "decision_dialect":"system_one", "base_url":"", "api_key":"", "headers":{}, "extra_body":{},
         "timeout_secs":null, "connect_timeout_secs":20.0, "max_concurrency":0, "cache":"auto",
         "rate_limit_scope":"provider",
         "retry":{"max_attempts":10,"initial_backoff_secs":0.5,"max_backoff_secs":300.0,"jitter":true},
@@ -18,11 +18,11 @@ pub fn provider_template() -> Value {
 }
 
 pub fn model_template() -> Value {
-    json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
+    json!({"enabled":true,"image_gen":false,"decision":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
         "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"websocket":false,"detect_degradation":false,
-        "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
+        "compat":{"decision_dialect":"system_one","max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
             "reasoning_field_aliases":["reasoning_content","reasoning"],"tool_choice_dialect":"standard",
@@ -53,6 +53,8 @@ pub fn complete_view(value: &mut Value) {
             let provider_body = defaults["extra_body"].clone();
             let provider_headers = defaults["headers"].clone();
             let mut template = model_template();
+            let dedicated = defaults["api"] == "decisions";
+            template["compat"]["decision_dialect"] = defaults["decision_dialect"].clone();
             for key in ["timeout_secs", "cache", "retry"] {
                 template[key] = defaults[key].clone();
             }
@@ -60,7 +62,11 @@ pub fn complete_view(value: &mut Value) {
                 for model in models.values_mut() {
                     let mut defaults = template.clone();
                     merge_json(&mut defaults, std::mem::take(model));
-                    let mut body = provider_body.clone();
+                    let mut body = if !dedicated && defaults["decision"] == true {
+                        json!({})
+                    } else {
+                        provider_body.clone()
+                    };
                     merge_json(&mut body, defaults["compat"]["extra_body"].clone());
                     defaults["compat"]["extra_body"] = body;
                     let mut headers = provider_headers.clone();
@@ -98,7 +104,7 @@ pub fn complete_view(value: &mut Value) {
 
 pub fn fields(effective: &Value) -> Vec<ConfigField> {
     let mut output = Vec::new();
-    walk(effective, &mut Vec::new(), None, &mut output);
+    walk(effective, &mut Vec::new(), None, false, &mut output);
     crate::parameters::append_fields(effective, &mut output);
     output
 }
@@ -109,18 +115,19 @@ fn rank(key: &str) -> usize {
         // 沙盒：先模式与网络，再默认允许规则与精细路径
         "default_mode" => 0,
         "network" => 1,
-        "on_denied" => 2,
-        "allow_unsandboxed" => 3,
-        "share_host_tmp" => 4,
-        "share_tool_paths" => 5,
-        "overlay_home" => 6,
-        "allowed_dirs" => 7,
-        "allowed_read_dirs" => 8,
-        "allowed_commands" => 9,
-        "extra_read_paths" => 10,
-        "extra_write_paths" => 11,
-        "deny_read_paths" => 12,
-        "deny_write_paths" => 13,
+        "external_network" => 2,
+        "on_denied" => 3,
+        "allow_unsandboxed" => 4,
+        "share_host_tmp" => 5,
+        "share_tool_paths" => 6,
+        "overlay_home" => 7,
+        "allowed_dirs" => 8,
+        "allowed_read_dirs" => 9,
+        "allowed_commands" => 10,
+        "extra_read_paths" => 11,
+        "extra_write_paths" => 12,
+        "deny_read_paths" => 13,
+        "deny_write_paths" => 14,
         // 供应商：先地址与密钥，再协议与缓存
         "base_url" => 0,
         "api_key" => 1,
@@ -168,6 +175,9 @@ fn rank(key: &str) -> usize {
         "title_fallback_to_main" => 2,
         "browser" => 3,
         "plan_reviewer" => 4,
+        "boost_worker" => 5,
+        "boost_improver" => 6,
+        "approval" => 7,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具
@@ -326,6 +336,7 @@ fn walk(
     value: &Value,
     path: &mut Vec<String>,
     api: Option<Protocol>,
+    dedicated: bool,
     output: &mut Vec<ConfigField>,
 ) {
     // 动态插件配置由插件声明字段后补入；目录扫描阶段不猜测 api_key/provider 等语义。
@@ -336,10 +347,13 @@ fn walk(
     {
         return;
     }
-    let api = if path.len() == 2 && path[0] == "providers" {
-        value.get("api").and_then(crate::parameters::protocol)
+    let (api, dedicated) = if path.len() == 2 && path[0] == "providers" {
+        (
+            value.get("api").and_then(crate::parameters::protocol),
+            value["api"] == "decisions",
+        )
     } else {
-        api
+        (api, dedicated)
     };
     // 在兼容项的根部过滤整棵子树，不删除已存配置；无所属 API 的模型默认规则不受限。
     if path.len() == 6
@@ -367,10 +381,10 @@ fn walk(
     if let Value::Object(values) = value
         && !object_editor
     {
-        let image_gen_model = path.len() == 4
-            && path[0] == "providers"
-            && path[2] == "models"
-            && values.get("image_gen").and_then(Value::as_bool) == Some(true);
+        let provider = path.len() == 2 && path[0] == "providers";
+        let model = path.len() == 4 && path[0] == "providers" && path[2] == "models";
+        let image_gen_model = model && value["image_gen"] == true;
+        let decision_model = model && (value["decision"] == true || dedicated);
         // 对象键按配置顺序无关紧要，这里按展示顺序重排，同档保持原有字母序。
         let mut keys: Vec<&String> = values.keys().collect();
         if path.as_slice() == ["network"] {
@@ -391,7 +405,28 @@ fn walk(
             keys.sort_by_key(|key| rank(key));
         }
         for key in keys {
-            if image_gen_model
+            if provider
+                && ((dedicated && matches!(key.as_str(), "cache" | "endpoint"))
+                    || (key == "decision_dialect"
+                        && !dedicated
+                        && !value["models"]
+                            .as_object()
+                            .is_some_and(|models| models.values().any(|m| m["decision"] == true))))
+            {
+                continue;
+            }
+            if model && (key == "decision" || (key == "image_gen" && dedicated)) {
+                continue;
+            }
+            if path.len() == 5
+                && path[0] == "providers"
+                && path[4] == "compat"
+                && key == "decision_dialect"
+            {
+                continue;
+            }
+            if (image_gen_model || decision_model)
+                && !(decision_model && matches!(key.as_str(), "input" | "max_request_bytes"))
                 && !matches!(
                     key.as_str(),
                     "enabled"
@@ -404,13 +439,16 @@ fn walk(
             {
                 continue;
             }
-            if image_gen_model && key == "compat" {
+            if (image_gen_model || decision_model) && key == "compat" {
                 if let Some(compat) = values.get("compat").and_then(Value::as_object) {
                     path.push(key.clone());
-                    for sub in ["headers", "extra_body"] {
+                    for sub in ["headers", "extra_body", "decision_dialect"] {
+                        if sub == "decision_dialect" && !decision_model {
+                            continue;
+                        }
                         if let Some(sub_val) = compat.get(sub) {
                             path.push(sub.to_owned());
-                            walk(sub_val, path, api, output);
+                            walk(sub_val, path, api, dedicated, output);
                             path.pop();
                         }
                     }
@@ -419,7 +457,7 @@ fn walk(
                 continue;
             }
             path.push(key.clone());
-            walk(&values[key], path, api, output);
+            walk(&values[key], path, api, dedicated, output);
             path.pop();
         }
         return;
@@ -491,6 +529,16 @@ fn walk(
         }
     };
     let options: &[(&str, &str)] = match key {
+        "selection" if joined == "turbo.selection" => &[
+            ("best", "core.config.opt.turbo.best"),
+            ("first_verified", "core.config.opt.turbo.first_verified"),
+            ("manual", "core.config.opt.turbo.manual"),
+        ],
+        "strategy" if joined == "turbo.strategy" => &[
+            ("auto", "core.config.opt.turbo.auto"),
+            ("same_direction", "core.config.opt.turbo.same_direction"),
+            ("same_model", "core.config.opt.turbo.same_model"),
+        ],
         "default" if joined == "network.default" => &[
             ("system", "core.config.opt.network.system"),
             ("direct", "core.config.opt.network.direct"),
@@ -503,6 +551,13 @@ fn walk(
         "mode" if joined == "plan.review.mode" => &[
             ("manual", "core.config.opt.plan_review.manual"),
             ("auto", "core.config.opt.plan_review.auto"),
+        ],
+        "unattended_strategy" if joined == "plan.unattended_strategy" => &[
+            ("normal", "core.config.opt.plan_strategy.normal"),
+            ("recommended", "core.config.opt.plan_strategy.recommended"),
+            ("boost", "core.config.opt.plan_strategy.boost"),
+            ("swarm", "core.config.opt.plan_strategy.swarm"),
+            ("turbo", "core.config.opt.plan_strategy.turbo"),
         ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),
@@ -520,6 +575,15 @@ fn walk(
                 "gemini_generate_content",
                 "core.config.opt.api.gemini_generate_content",
             ),
+            ("decisions", "core.config.opt.api.decisions"),
+        ],
+        "decision_dialect" => &[
+            ("system_one", "core.config.opt.decision.system_one"),
+            ("openrouter", "core.config.opt.decision.openrouter"),
+            ("openai", "core.config.opt.decision.openai"),
+            ("google", "core.config.opt.decision.google"),
+            ("sensenova", "core.config.opt.decision.sensenova"),
+            ("vllm", "core.config.opt.decision.vllm"),
         ],
         "rate_limit_scope" => &[
             ("provider", "core.config.opt.rate_limit_scope.provider"),
@@ -598,8 +662,6 @@ fn walk(
                 "workspace_only",
                 "core.config.opt.sandbox_mode.workspace_only",
             ),
-            #[cfg(target_os = "linux")]
-            ("landlock", "core.config.opt.sandbox_mode.landlock"),
         ],
         "on_denied" if path.first().is_some_and(|part| part == "sandbox") => &[
             ("ask", "core.config.opt.on_denied.ask"),
@@ -607,7 +669,10 @@ fn walk(
         ],
         "cargo_target" if path.first().is_some_and(|part| part == "worktree") => &[
             ("shared_main", "core.config.opt.cargo_target.shared_main"),
-            ("cow_or_shared", "core.config.opt.cargo_target.cow_or_shared"),
+            (
+                "cow_or_shared",
+                "core.config.opt.cargo_target.cow_or_shared",
+            ),
             ("shared_pool", "core.config.opt.cargo_target.shared_pool"),
             ("isolated", "core.config.opt.cargo_target.isolated"),
         ],

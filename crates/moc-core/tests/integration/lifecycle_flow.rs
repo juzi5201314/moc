@@ -811,12 +811,12 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
                     tool_stream(vec![(
                         "call_plan_1",
                         "plan",
-                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行"}),
+                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     )]),
                     "text/event-stream",
                 ),
                 1 => ResponseTemplate::new(200).set_body_raw(
-                    tool_stream(vec![("call_exit_1", "exit_plan", json!({}))]),
+                    tool_stream(vec![("call_exit_1", "exit_plan", json!({"recommended_execution_strategy":"normal",}))]),
                     "text/event-stream",
                 ),
                 _ => ResponseTemplate::new(200)
@@ -887,6 +887,23 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
     let approved = client_a
         .handle
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                client_a
+                    .handle
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: sid.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: sid.clone(),
             plan_id,
             action: PlanAction::Execute,
@@ -952,7 +969,8 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
     )
     .await;
     let client = connect_client(&h, "client-status", true, 64 * 1024, None).await;
-    let sid = h.session(SessionEngine::Standard).await;
+    // 只让被测连接订阅，避免 Harness 的额外控制端阻止闲置卸载。
+    let sid = h.session_without_attach(SessionEngine::Standard).await;
     let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
 
     let send_prompt = |text: &str| PromptParams {

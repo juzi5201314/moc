@@ -152,6 +152,9 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::TitleChange { .. }
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
+            | Entry::PlanActivity { .. }
+            | Entry::Boost { .. }
+            | Entry::Turbo { .. }
             | Entry::AgentYield { .. }
             | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
@@ -416,6 +419,10 @@ impl SessionTable {
             self.store
                 .paths_for(Path::new(bucket_cwd), &new_session_id, created_at_ms)
         };
+        let ownership = self
+            .locking
+            .then(|| self.own(fork_paths.lock_file(&new_session_id), "moc-core"))
+            .transpose()?;
         let upload_replacements = upload_path_replacements(&source_paths, &fork_paths);
 
         let new_header = Entry::header_with_worktree(
@@ -454,7 +461,17 @@ impl SessionTable {
             if should_strip_on_fork(&entry) {
                 continue;
             }
-            if let Entry::Message { message, .. } = &mut entry {
+            if let Entry::MediaBoundary { boost, .. } = &mut entry {
+                *boost = None;
+            }
+            if let Entry::Message { message, turn, .. } = &mut entry {
+                if matches!(
+                    turn.as_deref(),
+                    Some(super::entries::TurnCommit::Boost { .. })
+                        | Some(super::entries::TurnCommit::Turbo { .. })
+                ) {
+                    *turn = None;
+                }
                 has_message = true;
                 rewrite_message_uploads(message, &upload_replacements, &mut uploads);
             }
@@ -547,6 +564,10 @@ impl SessionTable {
             header: new_header,
             paths: fork_paths,
             lease: parking_lot::Mutex::new(None),
+            environment: parking_lot::RwLock::new(moc_shared::environment::current()),
+            binding: parking_lot::Mutex::new((1, Some(now_ms()))),
+            files: Default::default(),
+            ownership: parking_lot::Mutex::new(ownership),
             lease_gate: Default::default(),
             rewind_stash: parking_lot::Mutex::new(Vec::new()),
             orphaned_agents: parking_lot::Mutex::new(BTreeSet::new()),

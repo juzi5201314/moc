@@ -2,9 +2,9 @@
 use super::MAX_THINKING_REDIRECTS;
 use super::attempt::Attempts;
 use crate::session::entries::FailurePhase;
+use moc_llm::retry::RetryWait;
 use moc_llm::{ApiErrorKind, LlmError, LoopChannel, LoopViolation, RetryPolicy};
 use moc_llm::{ImageLimits, LlmConfig};
-use std::time::Duration;
 
 /// 仅记住本会话最后一次成功降档的模型；切换供应商、端点或协议不能复用。
 #[derive(Default)]
@@ -48,14 +48,14 @@ pub(super) enum Action {
     Cancel,
     Stop(LoopViolation),
     Fail(LlmError),
-    Backoff { delay: Duration, reason: String },
+    Backoff { wait: RetryWait, reason: String },
     Compact(LlmError),
     ReduceImages(ImageLimits),
     StripReasoning(LlmError),
     Redirect(LoopViolation),
 }
 
-/// 恢复预算按轮计数，不随 HTTP / 流错误切换或输入重建重置。思考纠偏仍按整次提示计数。
+/// 恢复预算按轮计数。只有 Responses 从 WS 切到 HTTP 时重置流重试计数。
 pub(super) struct Recovery {
     pub compactions_left: u8,
     pub can_strip: bool,
@@ -77,7 +77,7 @@ impl Recovery {
         &self,
         phase: FailurePhase,
         error: LlmError,
-        attempts: &Attempts,
+        attempts: &mut Attempts,
         policy: &RetryPolicy,
         thinking_redirects: usize,
         cancelled: bool,
@@ -133,8 +133,8 @@ impl Recovery {
             };
         }
         let reason = error.retry_summary();
-        match attempts.retry.next_delay(policy, error) {
-            Ok(delay) => Action::Backoff { delay, reason },
+        match attempts.retry.next_retry(policy, error) {
+            Ok(wait) => Action::Backoff { wait, reason },
             Err(error) => Action::Fail(error),
         }
     }

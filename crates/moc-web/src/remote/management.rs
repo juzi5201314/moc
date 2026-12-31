@@ -44,8 +44,14 @@ enum Action {
     Inspect,
     StartQuick,
     StartStandard {
-        domain: String,
+        domain: Option<String>,
         token: Option<String>,
+        #[serde(default)]
+        auto_start: bool,
+    },
+    VerifyStandard {
+        id: u64,
+        domain: String,
         auto_start: bool,
     },
     Stop {
@@ -53,6 +59,10 @@ enum Action {
     },
     Pair {
         id: u64,
+    },
+    TunnelDecide {
+        id: String,
+        allow: bool,
     },
     Revoke {
         device: Option<String>,
@@ -131,6 +141,13 @@ async fn act(
                     .await?,
             );
         }
+        Action::VerifyStandard {
+            id,
+            domain,
+            auto_start,
+        } => {
+            remote.verify_standard(id, &domain, auto_start).await?;
+        }
         Action::Stop { id } => remote.stop(id).await?,
         Action::Pair { id } => reply.pairing = Some(remote.pair(id).await?),
         Action::Revoke { device } => remote.revoke(device.as_deref()).await?,
@@ -145,7 +162,18 @@ async fn act(
             .address(address.as_deref(), proxy)?,
         Action::DirectConfirm { address } => remote.direct.lock().await.confirm(&address)?,
         Action::DirectLink => reply.direct = Some(remote.direct.lock().await.credentials()?),
-        Action::DirectDecide { id, allow } => remote.direct.lock().await.decide(&id, allow)?,
+        Action::DirectDecide { id, allow } => {
+            remote.direct.lock().await.approvals.decide(&id, allow)?
+        }
+        Action::TunnelDecide { id, allow } => {
+            let mut inner = remote.inner.lock().await;
+            let active = inner
+                .active
+                .as_mut()
+                .filter(|a| !a.stop.is_cancelled())
+                .ok_or(Error::Busy)?;
+            active.approvals.decide(&id, allow)?;
+        }
         Action::DirectRevoke { device } => remote.direct.lock().await.revoke(device.as_deref())?,
         Action::DirectRename { device, name } => {
             remote.direct.lock().await.rename(&device, &name)?

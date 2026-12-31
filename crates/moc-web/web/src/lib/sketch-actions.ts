@@ -1,7 +1,9 @@
-// 画板跨组件快捷动作：编排 Agent 会话草稿、不可变历史版本保存与 Image Playground 的草图回填。
+// 画板跨组件快捷动作：编排 Agent 会话草稿、图片外置与不可变历史版本保存及 Image Playground 回填。
 
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
+import { compactSketchDocument } from "@/components/sketch/codec";
+import { externalizeDocumentFiles } from "@/components/sketch/image-files";
 import type { SketchDocument, SketchResult } from "@/components/sketch/types";
 import { t } from "@/lib/i18n";
 import { insertToken } from "@/lib/refs";
@@ -14,34 +16,41 @@ import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
 /**
- * 序列化待保存至 `artifact://sketches/<name>.json` 的文档：
- * 保留全部矢量元素与元信息，若底图是超大内联 `data:` Base64 则剔除以防污染模型上下文（视觉由 `#N` PNG 传递）。
+ * 同步生成紧凑版本 JSON（不触发网络上传）：
+ * 保留已具持久 `ref` 的图片条目，剥离未外置的 `data:` / `blob:` 内联数据防止污染上下文。
+ * 真实落盘请使用 `prepareSketchForArtifact`，先将新图片外置到会话 `/uploads` 再序列化。
  */
 export function serializeSketchForArtifact(doc: SketchDocument, title?: string): string {
-  const cleanedBg =
-    doc.backgroundImage && !doc.backgroundImage.src.startsWith("data:")
-      ? doc.backgroundImage
-      : null;
-  const cleanedElements = doc.elements.map((el) =>
-    el.kind === "image" && el.src.startsWith("data:") ? { ...el, src: "" } : el,
-  );
-  const payload: SketchDocument = {
-    ...doc,
-    title: doc.title?.trim() || title?.trim() || undefined,
-    backgroundImage: cleanedBg,
-    elements: cleanedElements,
-  };
-  return JSON.stringify(payload, null, 2);
+  const compact = compactSketchDocument(doc, { title, stripInlineDataUrls: true });
+  return JSON.stringify(compact, null, 2);
 }
 
-/** 将画板结果保存为不可变新版本（严格 `create_only`，不覆写历史版本）。 */
+/**
+ * 异步准备待写入 `artifact://sketches/<name>-vN.json` 的文档：
+ * 1. 先经 `externalizeDocumentFiles` 将存活的新内联图片按 SHA-256 去重存入会话 `/uploads`，替换为短 `ref`；
+ * 2. 再经 `compactSketchDocument` 剥离协同噪声与默认字段，控制 JSON 体积供 Agent 高效读写。
+ */
+export async function prepareSketchForArtifact(
+  sessionId: string,
+  doc: SketchDocument,
+  title?: string,
+): Promise<{ content: string; externalizedDoc: SketchDocument }> {
+  const externalized = await externalizeDocumentFiles(doc, sessionId);
+  const compact = compactSketchDocument(externalized, { title, stripInlineDataUrls: true });
+  return {
+    content: JSON.stringify(compact, null, 2),
+    externalizedDoc: externalized,
+  };
+}
+
+/** 将画板结果保存为不可变新版本（严格 `create_only`，不覆写历史版本；自动外置全部内联图片）。 */
 export async function persistSketchSnapshot(
   sessionId: string,
   doc: SketchDocument,
   options?: { sourceUri?: string; title?: string; defaultBase?: string },
 ): Promise<string | null> {
   if (!sessionId || sessionId === "draft-session") return null;
-  const content = serializeSketchForArtifact(doc, options?.title);
+  const { content } = await prepareSketchForArtifact(sessionId, doc, options?.title);
   const saved = await saveNextSketchVersion(sessionId, content, {
     baseUri: options?.sourceUri,
     title: doc.title ?? options?.title,
@@ -52,8 +61,8 @@ export async function persistSketchSnapshot(
 
 /**
  * 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，自动插入 `#N`；
- * 对可完整持久化的矢量画板同步保存不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
- * 让助手同时获得视觉画面（PNG）与精确矢量结构（JSON）。
+ * 同步外置全部内联图片并保存不可变新版本 `artifact://sketches/<base>-vN.json`，
+ * 让助手同时获得视觉画面（PNG）与紧凑矢量结构（JSON）。
  */
 export async function appendSketchToSession(
   sessionId: string,
@@ -82,14 +91,17 @@ export async function appendSketchToSession(
     }
   }
 
-  composer.addImage(sessionId, {
-    id: nanoid(),
-    name: result.file.name,
-    source: { Base64: { media_type: result.mediaType, data: result.base64 } },
-    sketch: result.document,
-    sketchUri: savedUri ?? undefined,
-  });
-  const index = useComposer.getState().drafts[sessionId]?.images.length ?? 1;
+  const index = composer.addImage(
+    sessionId,
+    {
+      id: nanoid(),
+      name: result.file.name,
+      source: { Base64: { media_type: result.mediaType, data: result.base64 } },
+      sketch: result.document,
+      sketchUri: savedUri ?? undefined,
+    },
+    useTranscript.getState().bySession[sessionId]?.userImageCount,
+  );
   let currentText = useComposer.getState().drafts[sessionId]?.text ?? "";
   let next = insertToken(currentText, currentText.length, `#${index}`);
   currentText = next.text;
@@ -117,7 +129,7 @@ export function openSessionSketch(
     onConfirm: async (result) => {
       await appendSketchToSession(sessionId, result, {
         title: options?.defaultName ?? options?.backgroundImage?.name,
-        autoPersist: !options?.backgroundImage,
+        autoPersist: true,
       });
     },
     onSaveVersion:
@@ -154,7 +166,7 @@ export function openSketchForEdit(
     },
     sourceUri: options?.sourceUri,
     title: resolvedTitle,
-    defaultCanvasMode: doc.backgroundImage ? "fixed" : "infinite",
+    defaultCanvasMode: "infinite",
     draftScope: "chat",
     defaultName: resolvedTitle,
     allowReplace: false,

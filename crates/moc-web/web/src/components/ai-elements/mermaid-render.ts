@@ -53,6 +53,18 @@ const cacheKey = (code: string, dark: boolean, fontFamily: string) =>
   `${dark ? "dark" : "light"}\n${fontFamily}\n${code}`;
 
 const VIEW_BOX = /<svg\b[^>]*?\sviewBox="([^"]+)"/;
+const ROOT_SVG_OPEN = /<svg\b[^>]*>/;
+const INLINE_MAX_WIDTH = /\bmax-width\s*:\s*[^;"']+;?/gi;
+
+/** 移除根 `<svg>` 上由 mermaid 写入的内联 max-width，让外层容器按 `--moc-font-scale` 控制缩放。 */
+function stripRootMaxWidth(svg: string): string {
+  return svg.replace(ROOT_SVG_OPEN, (open) =>
+    open.replace(/\sstyle="([^"]*)"/i, (_match, raw: string) => {
+      const rest = raw.replace(INLINE_MAX_WIDTH, "").trim();
+      return rest ? ` style="${rest}"` : "";
+    }),
+  );
+}
 
 function measure(id: string, svg: string): MermaidDiagram {
   const box = VIEW_BOX.exec(svg)?.[1].trim().split(/[\s,]+/).map(Number);
@@ -63,7 +75,7 @@ function measure(id: string, svg: string): MermaidDiagram {
   ) {
     throw new Error("mermaid output has no usable viewBox");
   }
-  return { id, svg, width: box[2], height: box[3] };
+  return { id, svg: stripRootMaxWidth(svg), width: box[2], height: box[3] };
 }
 
 function enqueue<T>(job: (mermaid: Mermaid) => Promise<T>): Promise<T> {
@@ -115,19 +127,21 @@ export function renderMermaid(
   code: string,
   dark: boolean,
   fontFamily: string = readDocumentFontSans(),
+  preview?: AbortSignal,
 ): Promise<MermaidDiagram | null> {
   const key = cacheKey(code, dark, fontFamily);
   const hit = cache.get(key);
   if (hit) return hit.task;
+  const task = enqueue(async (mermaid) => {
+    if (preview?.aborted || isDocumentDark() !== dark) return null;
+    await loadMermaidFont(fontFamily, code);
+    if (preview?.aborted || isDocumentDark() !== dark) return null;
+    return renderNow(mermaid, code, dark, true, fontFamily);
+  });
+  // 临时语句和半张图只用一次，不挤占完整图表的缓存。
+  if (preview) return task;
   const bytes = 2 * key.length + 512;
-  const entry: CacheEntry = {
-    task: enqueue(async (mermaid) => {
-      if (isDocumentDark() !== dark) return null;
-      await loadMermaidFont(fontFamily, code);
-      if (isDocumentDark() !== dark) return null;
-      return renderNow(mermaid, code, dark, true, fontFamily);
-    }),
-  };
+  const entry: CacheEntry = { task };
   entry.task.then(
     (diagram) => {
       if (cache.peek(key) !== entry) return;

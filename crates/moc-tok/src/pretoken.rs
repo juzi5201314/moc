@@ -33,7 +33,10 @@ fn scan_loop(bytes: &[u8], f: &mut impl FnMut(&[u8]), next: impl Fn(&[u8], usize
     let mut pos = 0;
     while pos < bytes.len() {
         let end = next(bytes, pos);
-        debug_assert!(pos < end && end <= bytes.len(), "moc-tok: scanner must advance");
+        debug_assert!(
+            pos < end && end <= bytes.len(),
+            "moc-tok: scanner must advance"
+        );
         f(&bytes[pos..end]);
         pos = end;
     }

@@ -6,6 +6,52 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
+/// 离线压缩一个会话及其子会话；先取得整棵树的租约，再开始改写。
+/// 只沿真实的会话日志进入同名附属目录，不跟随链接或遍历用户工件。
+pub fn pack_tree(transcript: &Path) -> Result<u64, CoreError> {
+    let mut pending = vec![transcript.to_owned()];
+    let mut locked = Vec::new();
+    while let Some(log) = pending.pop() {
+        let id = log
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| {
+                name.strip_suffix(".jsonl.zst")
+                    .or_else(|| name.strip_suffix(".jsonl"))
+            })
+            .and_then(|name| name.split_once('_'))
+            .map(|(_, id)| id)
+            .filter(|id| id.starts_with(crate::ids::SESSION_PREFIX))
+            .ok_or_else(|| CoreError::Session("请指定会话日志路径".into()))?;
+        if !log.symlink_metadata()?.is_file() {
+            return Err(CoreError::Session("需要普通会话日志文件".into()));
+        }
+        let dir = log.with_file_name(id);
+        if !dir.try_exists()? {
+            continue;
+        }
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(CoreError::Session("会话目录不能是链接".into()));
+        }
+        let guard =
+            SessionLockGuard::acquire(log.with_file_name(format!("{id}.lock")), "maintenance")
+                .map_err(|error| CoreError::Session(error.to_string()))?;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && let Some(path) = journal_path(&entry.path())
+            {
+                pending.push(path);
+            }
+        }
+        locked.push((dir, guard));
+    }
+    let mut saved = 0;
+    for (dir, _) in &locked {
+        saved += super::packed::migrate(dir)?;
+    }
+    Ok(saved)
+}
 pub(crate) fn journal_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")).then(|| path.to_owned())
@@ -28,7 +74,9 @@ struct Candidate {
 /// 任务序号仅在本会话内唯一。压缩前后的日志和恢复备份共享 `<时间>_<会话>.jsonl` 前缀。
 fn journal_jobs(path: &Path) -> Option<PathBuf> {
     let parent = path.parent()?;
-    if parent.ends_with("compaction") && path.extension()? == "md" {
+    if parent.ends_with("compaction")
+        && (path.extension()? == "md" || super::packed::is_packed(path))
+    {
         return Some(parent.parent()?.join("jobs"));
     }
     let (base, _) = path.file_name()?.to_str()?.split_once(".jsonl")?;
@@ -46,7 +94,12 @@ fn unreferenced(
     let keys: Vec<_> = files
         .iter()
         .map(|file| {
-            let path = file.path.to_string_lossy().into_owned();
+            let logical = if super::packed::is_packed(&file.path) {
+                file.path.with_extension("")
+            } else {
+                file.path.clone()
+            };
+            let path = logical.to_string_lossy().into_owned();
             let mut keys = vec![escaped_path_pattern(&path), path];
             if let Ok(uri) =
                 crate::resources::ArtifactStore::new(file.paths.clone()).uri_for_path(&file.path)
@@ -63,7 +116,7 @@ fn unreferenced(
     let mut referenced = HashSet::new();
     for path in journals {
         let jobs = journal_jobs(&path);
-        log::for_each_line(&path, &mut |line| {
+        let mut scan = |line: &[u8]| -> Result<(), CoreError> {
             for found in matcher.find_overlapping_iter(line) {
                 let key = patterns[found.pattern().as_usize()];
                 if let Some(name) = key.strip_prefix("artifact://jobs/")
@@ -76,7 +129,13 @@ fn unreferenced(
                 }
             }
             Ok(())
-        })?;
+        };
+        if super::packed::is_packed(&path) {
+            // 分段可能在一条消息中途切开，不能按带换行提交边界的 transcript 解码。
+            scan(&super::packed::decode(&path)?)?;
+        } else {
+            log::for_each_line(&path, &mut scan)?;
+        }
     }
     Ok(files
         .into_iter()
@@ -104,7 +163,7 @@ async fn private_directory(sidecar: &Path, dir: &Path) -> std::io::Result<bool> 
 }
 
 /// 下载只识别代理控制期间产生的文件和 Chromium 未完成传输，不猜测旧下载的来源。
-fn generated_file(dir: &Path, name: &str) -> bool {
+pub(super) fn generated_file(dir: &Path, name: &str) -> bool {
     let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let entry_id = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
     match dir.file_name().and_then(|s| s.to_str()) {
@@ -206,6 +265,20 @@ impl SessionTable {
                 })
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))?;
+                if paths.compressed() {
+                    let target = paths.clone();
+                    let id = session.id.clone();
+                    moc_shared::task::spawn_blocking(move || {
+                        if let Ok(_lease) =
+                            SessionLockGuard::acquire(target.lock_file(&id), "maintenance")
+                            && let Err(error) = super::packed::migrate(&target.sidecar)
+                        {
+                            tracing::warn!(%id, %error, "压缩会话过程文件失败");
+                        }
+                    })
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))?;
+                }
             }
             for (directory, days) in [
                 // 仅清理临时过程产物（`outputs/`、`browser/`、`jobs/`）；面向用户的 `artifacts/`、`plans/`、`widgets/`、`sketches/` 不自动删除。
@@ -239,7 +312,13 @@ impl SessionTable {
                         || directory.ends_with("uploads")
                         || directory.ends_with("plugins")
                         || directory.ends_with(".moc-staging"))
-                        && !generated_file(&directory, &entry.file_name().to_string_lossy())
+                        && !generated_file(
+                            &directory,
+                            super::packed::logical(
+                                &directory,
+                                &entry.file_name().to_string_lossy(),
+                            ),
+                        )
                     {
                         continue;
                     }
@@ -555,6 +634,21 @@ mod tests {
         .await
         .unwrap();
         kept.push(auto_kept);
+        let protected = super::super::packed::create(
+            &paths.outputs().join("0123abcd-output.txt"),
+            &vec![b'a'; 12000],
+        )
+        .unwrap();
+        let segment = super::super::packed::create(
+            &paths.compaction().join("segment-9998.md"),
+            "artifact://outputs/0123abcd-output.txt"
+                .repeat(300)
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(super::super::packed::is_packed(&protected));
+        assert!(super::super::packed::is_packed(&segment));
+        kept.push(protected);
         table.reclaim_runtime_files(&policy).await.unwrap();
         assert!(!agent_file.exists() && !staged.exists());
         assert!(!unused_job.exists());
