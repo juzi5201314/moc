@@ -116,7 +116,7 @@ afterEach(() => {
   invalidatePermissions();
   resetSubscriptionsForTest();
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
-  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [] });
+  useSessionMeta.setState({ orderByCwd: {}, todoOrderByCwd: {}, recentWorkspaces: [] });
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
@@ -389,45 +389,47 @@ it("同一连接的旧列表不能撤销发送，重连快照只撤回没有活�
   expect(allSessions(useSessions.getState())[1]).toEqual(a);
 });
 
-it.each([10, 25])("断线丢失回执，重连后按实际活动决定是否写入手动顺序（A=%i）", async (at) => {
-  useSessions.setState({ list: [b, a] });
-  const manual = { manual: true, ids: [b.id, a.id] };
-  useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
-  const list = Promise.withResolvers<unknown>();
-  const sent = Promise.withResolvers<void>();
-  const reply = Promise.withResolvers<unknown>();
-  vi.mocked(rpc.call).mockImplementation((method) => {
-    if (method === "session/list") return list.promise;
-    sent.resolve();
-    return reply.promise;
-  });
-  const stale = useSessions.getState().refresh();
-  const sending = runBash(a.id, "pwd", false);
-  await sent.promise;
-  list.resolve({ sessions: [b, a] });
-  await stale;
-  useSessions.getState().upsert(a);
-  expect(sidebarIds()).toEqual([a.id, b.id]);
-  // 暂时上提只影响本页，不能提前把未确认的顺序同步给其他端。
-  expect.soft(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
-  for (const listener of clientListeners.status) listener("offline");
-  reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
-  await sending;
-  // 工作树等局部补丁可能沿用旧视图的时间，不能替代重连后的列表或快照。
-  useSessions.getState().patch({ ...a, title: "更新标题" });
-  expect.soft(sidebarIds()).toEqual([a.id, b.id]);
-  vi.mocked(rpc.call).mockResolvedValueOnce({
-    sessions: [
-      { ...a, updated_at_ms: at },
-      { ...b, updated_at_ms: 30 },
-    ],
-  });
-  await useSessions.getState().refresh();
-  const expected = at === 10 ? [b.id, a.id] : [a.id, b.id];
-  expect(sidebarIds()).toEqual(expected);
-  expect(useSessionMeta.getState().orderByCwd[a.cwd].ids).toEqual(expected);
-  expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, at]);
-});
+it.each([10, 25])(
+  "断线丢失回执，重连后按实际活动更新时间戳且不改写手动已读顺序（A=%i）",
+  async (at) => {
+    useSessions.setState({ list: [b, a] });
+    const manual = { manual: true, ids: [b.id, a.id] };
+    useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
+    const list = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    vi.mocked(rpc.call).mockImplementation((method) => {
+      if (method === "session/list") return list.promise;
+      sent.resolve();
+      return reply.promise;
+    });
+    const stale = useSessions.getState().refresh();
+    const sending = runBash(a.id, "pwd", false);
+    await sent.promise;
+    list.resolve({ sessions: [b, a] });
+    await stale;
+    useSessions.getState().upsert(a);
+    expect(sidebarIds()).toEqual([a.id, b.id]);
+    // 暂时上提只影响本页，不改写已读区的手动顺序。
+    expect.soft(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+    for (const listener of clientListeners.status) listener("offline");
+    reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
+    await sending;
+    // 工作树等局部补丁可能沿用旧视图的时间，不能替代重连后的列表或快照。
+    useSessions.getState().patch({ ...a, title: "更新标题" });
+    expect.soft(sidebarIds()).toEqual([a.id, b.id]);
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      sessions: [
+        { ...a, updated_at_ms: at },
+        { ...b, updated_at_ms: 30 },
+      ],
+    });
+    await useSessions.getState().refresh();
+    expect(sidebarIds()).toEqual([b.id, a.id]);
+    expect(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+    expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, at]);
+  },
+);
 
 it("后续拖动和 Core 已确认的时间均不被迟到的发送失败撤回", async () => {
   useSessions.setState({ list: [b, a] });

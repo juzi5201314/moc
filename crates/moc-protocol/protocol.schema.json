@@ -18995,6 +18995,16 @@
           },
           "type": "array"
         },
+        "todo_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "各工作区 Todo 分区的手动顺序；独立于常规会话的 `order_by_cwd` / `manual_order_cwds`。",
+          "type": "object"
+        },
         "todos": {
           "items": {
             "type": "string"
@@ -19114,6 +19124,16 @@
             "type": "array"
           },
           "description": "迁入旧版会话顺序快照，不覆盖已确认的手动顺序。",
+          "type": "object"
+        },
+        "set_todo_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "保存指定工作区 Todo 分区的手动顺序；空数组或不足两条时清除该工作区的 Todo 手动顺序。",
           "type": "object"
         },
         "set_todos": {

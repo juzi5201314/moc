@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b6fde29dd75958cc
+// schema sha256: e51f1c38ee736e0a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10690,6 +10690,12 @@ export interface WebSessionMeta {
     [k: string]: string[];
   };
   recent_workspaces?: string[];
+  /**
+   * 各工作区 Todo 分区的手动顺序；独立于常规会话的 `order_by_cwd` / `manual_order_cwds`。
+   */
+  todo_order_by_cwd?: {
+    [k: string]: string[];
+  };
   todos?: string[];
   unread?: string[];
   workspace_order?: string[];
@@ -10765,6 +10771,12 @@ export interface WebSessionMetaPatchParams {
    * 迁入旧版会话顺序快照，不覆盖已确认的手动顺序。
    */
   set_order_by_cwd?: {
+    [k: string]: string[];
+  };
+  /**
+   * 保存指定工作区 Todo 分区的手动顺序；空数组或不足两条时清除该工作区的 Todo 手动顺序。
+   */
+  set_todo_order_by_cwd?: {
     [k: string]: string[];
   };
   /**
