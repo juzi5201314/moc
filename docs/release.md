@@ -94,18 +94,18 @@ moc update v0.1.0-rc.1      # 安装精确版本（允许降级）
 在 moc 仓库内向 agent 发送 `/skill:release 发布 moc`。需要 Git、Python 3.11+、Cargo 和已登录且有上游写权限的 `gh`。发布不跑本地构建或测试，也不等待普通测试 CI。
 
 1. **预检与选版**：有未提交或未跟踪文件时停止。同步上游分支与 tag 后，agent 对照上次已完成的 Release、提交记录和当前实现，给出版本建议、中文变更说明和待推送范围。选定版本即授权本次提交、推送和发布，取消则不写入。
-2. **提交与打标**：同步 `crates/moc-cli/Cargo.toml` 的包版本和 `Cargo.lock` 中的 `moc-cli` 版本，中文说明存入 `docs/releases/<tag>.md`。先提交，再给发布提交创建带附注的新 tag，原子推送分支和 tag。内部库不跟随升版。普通本地构建读取 CLI 包版本，发布构建读取同版本的 tag。
+2. **提交与打标**：同步 `crates/moc-cli/Cargo.toml` 的包版本和 `Cargo.lock` 中的 `moc-cli` 版本，中文说明存入 `docs/releases/<tag>.md`。先提交，再给发布提交创建带附注的新 tag，原子推送分支和 tag，随后从 `master` 触发发布工作流（`gh workflow run release.yml --ref master -f tag=<tag>`）。内部库不跟随升版。普通本地构建读取 CLI 包版本，发布构建读取同版本的 tag。
 3. **跟踪与验收**：构建期间将同一份中文说明写入 Actions 创建的 Release。等对应 tag 和提交的发布构建（含 `finalize`）以及本次触发的安装站点部署成功后，核对版本、正文、四平台共 16 个附件、Latest 和预发布标记，并逐字节比对两个线上安装脚本。安装与更新根据通道动态选版，无需逐版修改脚本。
 
-推送合法 `v<SemVer>` tag（非法格式如 `v1`、`v01.0.0`、`v1.0.0-beta.01` 在构建前被拦截）触发发布工作流：
+在 **Actions → 发布 → Run workflow**（分支保持 `master`）或执行 `gh workflow run release.yml --ref master -f tag=<tag>` 传入合法 `v<SemVer>` tag（非法格式如 `v1`、`v01.0.0`、`v1.0.0-beta.01` 在构建前被拦截）触发发布工作流（从 `master` 运行以跨版本复用并更新默认分支 `Swatinem/rust-cache`）：
 
 1. 校验 tag 并锁定提交 SHA，创建草稿 Release。
 2. `build-web` 单次构建并压缩 WebUI 静态资源（`web_assets.bin` + `web_assets.rs`），供四平台通过 `MOC_WEB_PREBUILT_ASSETS` 复用。
-3. 四平台并行构建（`macos-x86_64` 在 `macos-15` 交叉编译并经 Rosetta 2 运行 `--version` 校验，统一启用 `sccache`），仅由 `moc_cli::VERSION` 读取 `MOC_RELEASE_VERSION` 并注入 `moc_shared::version()`，避免版本号变动引发上游 crate 重编译。
+3. 四平台并行构建（均按 `rust-toolchain.toml` 钉住的 nightly 日期构建并复用 `master` 缓存；`macos-x86_64` 与 `macos-aarch64` 均在 `macos-latest` 以 `MACOSX_DEPLOYMENT_TARGET=13.0` 构建，其中 `macos-x86_64` 经 Rosetta 2 运行 `--version` 校验；Windows 构建前将工作目录与 Cargo 目录加入 Defender 排除列表），仅由 `moc_cli::VERSION` 读取 `MOC_RELEASE_VERSION` 并注入 `moc_shared::version()`，避免版本号变动引发上游 crate 重编译。
 4. 各平台独立校验版本号（Linux 额外验证静态链接无动态解释器段）与 SHA-256；首个平台上传成功即将 Release 转为公开。
 5. 四平台齐备后串行校验完整附件集合，仅将四平台齐全且最高稳定版设为 GitHub Latest（预发布自动标记 `prerelease`，补发低版本不覆盖 Latest）。
 
-部分平台失败时，已公开平台仍可正常使用；重跑失败任务或在 **Actions → 发布 → Run workflow** 指定原 tag 可补齐缺失平台，请勿删除既有公开 Release 或移动已发布 tag。
+部分平台失败时，已公开平台仍可正常使用；重跑失败任务或在 **Actions → 发布 → Run workflow**（分支选 `master`）指定原 tag 可补齐缺失平台，请勿删除既有公开 Release 或移动已发布 tag。
 
 ### 维护发布链路时的可选验证
 
