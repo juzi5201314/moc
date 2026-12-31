@@ -28,7 +28,12 @@ import {
   type StreamdownTranslations,
 } from "streamdown";
 
-import { readableCode, ReadingCode, TableReader } from "@/components/common/markdown-blocks";
+import {
+  MarkdownSvg,
+  readableCode,
+  ReadingCode,
+  TableReader,
+} from "@/components/common/markdown-blocks";
 import {
   ChatReadingArea,
   MarkdownReader,
@@ -524,6 +529,7 @@ MarkdownTable.displayName = "MarkdownTable";
 const messageComponents: Components = {
   a: MarkdownAnchor,
   img: MarkdownImage,
+  svg: MarkdownSvg,
   code: MarkdownCode,
   br: MarkdownBreak,
   table: MarkdownTable,

@@ -910,8 +910,8 @@
   user-select: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is([data-md-code], [data-streamdown="table-wrapper"]):not(:hover, :focus-within)
-    div[data-md-actions] {
+  :is([data-md-code], [data-streamdown="table-wrapper"], [data-md-svg]):not(:hover, :focus-within)
+    :is(div, span)[data-md-actions] {
     opacity: 0;
     pointer-events: none;
   }
@@ -953,11 +953,20 @@
   overflow-y: hidden;
 }
 
+.moc-prose [data-md-svg] {
+  position: relative;
+  display: block;
+  margin: 1em 0;
+}
+.moc-prose [data-md-svg]:has(> svg[width]:not([width$="%"])) {
+  width: fit-content;
+  min-width: 4rem;
+  max-width: 100%;
+}
 .moc-prose .moc-svg-figure {
   display: block;
   max-width: 100%;
   height: auto;
-  margin: 1em 0;
   border-radius: var(--radius-xl);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
 }

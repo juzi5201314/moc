@@ -42,6 +42,7 @@ import type { SketchDocument } from "@/components/sketch/types";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveArtifactTitle } from "@/lib/artifacts";
+import { downloadBlob } from "@/lib/download";
 import { useT } from "@/lib/i18n";
 import { openSketchForEdit } from "@/lib/sketch-actions";
 import { slugifySketchName } from "@/lib/sketch-uri";
@@ -69,17 +70,6 @@ const STYLE_CYCLE: readonly SketchStylePreset[] = ["hand-drawn", "clean", "bluep
 function nextStylePreset(current: SketchStylePreset): SketchStylePreset {
   const idx = STYLE_CYCLE.indexOf(current);
   return STYLE_CYCLE[(idx + 1) % STYLE_CYCLE.length];
-}
-
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 /** 独立编译结果缓存，防止虚拟列表滚动或主题切换时重复跑 ELK 布局。 */
