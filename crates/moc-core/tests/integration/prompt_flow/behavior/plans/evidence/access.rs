@@ -72,7 +72,7 @@ async fn plan_review_collects_independent_evidence_without_interactive_tools() {
     )
     .await;
     let config = format!(
-        "[plan.review]\nmode='auto'\n[tools.bash]\ndeny_patterns=['guard_probe']\n[mcp.servers.probe]\nurl='{}/mcp'",
+        "[sandbox]\ndefault_mode='full'\n[plan.review]\nmode='auto'\n[tools.bash]\ndeny_patterns=['guard_probe']\n[mcp.servers.probe]\nurl='{}/mcp'",
         mcp.uri()
     );
     let h = Harness::new(&upstream.uri(), "openai_chat", &config).await;
@@ -213,7 +213,11 @@ async fn plan_review_and_arbitration_obey_root_bash_permissions() {
                 h.root.path().join("work").join(actor).exists(),
                 permission.is_unsandboxed()
             );
-            assert_eq!(result("guard").is_error, permission != Yolo);
+            let guard = result("guard");
+            assert_eq!(guard.is_error, permission == Full, "{actor} {permission:?}");
+            if permission != Full {
+                assert!(guard.content.contains("guard_probe"));
+            }
             assert!(result("bg").is_error && result("request").is_error);
         }
         h.close().await;
