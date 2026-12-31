@@ -74,7 +74,7 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit fully shown lines using a read/grep/edit tag. In Plan mode, edit the active local:// plan without move; use the returned draft URI for subsequent reads and edits. Untouched lines stay addressable via older tags. On rejection, use current lines from the error (read omitted ranges before retrying)."
+        "Edit fully shown lines using a read/grep/edit tag; move requires a different file and its tag. In Plan mode, edit the active local:// plan without move; use the returned draft URI for subsequent reads and edits. Untouched lines stay addressable via older tags. On rejection, use current lines from the error (read omitted ranges before retrying)."
     }
 
     fn tier(&self) -> Tier {
