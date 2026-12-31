@@ -1019,6 +1019,8 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "clm_context",
             "plan",
             "exit_plan",
+            // 仍由 ToolScope 限于已批准计划的主执行轮，验收通过后才能派发队列。
+            "plan_check",
             "execute",
             "web_fetch",
             // 持久目标工具面（`get_goal` 另入只读模式白名单）。
