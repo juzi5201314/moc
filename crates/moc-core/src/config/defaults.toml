@@ -299,7 +299,7 @@ auto_continue = true
 
 [compaction.shake]
 enabled = true
-target = { mode = "net_percent", value = 17 }
+target = { mode = "net_percent", value = 35 }
 soft_trim_chars = 4000
 head_chars = 1500
 tail_chars = 1500

@@ -483,7 +483,7 @@ pub(super) fn validate_web_fetch(config: &WebFetchConfig) -> Result<(), CoreErro
     deny_unknown_fields
 )]
 pub enum ShakeTarget {
-    /// 扣除 `fixed_tokens` 后净可用容量的百分比（默认 `17%`，兼容小窗口并贴近 300k→60k / 500k→89k）。
+    /// 在固定开销之上，按触发线以内净可用容量的百分比计算。
     NetPercent(u64),
     /// 模型上下文窗口的百分比。
     Percent(u64),
@@ -493,7 +493,7 @@ pub enum ShakeTarget {
 
 impl Default for ShakeTarget {
     fn default() -> Self {
-        Self::NetPercent(17)
+        Self::NetPercent(35)
     }
 }
 

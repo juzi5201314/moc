@@ -2236,13 +2236,22 @@ async fn shake_archives_the_full_pre_compaction_history() {
         .expect("归档目录")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"segment-"))
+        })
         .collect();
     assert!(!segments.is_empty(), "压缩必须写出历史归档");
     segments.sort();
     let mut archive = String::new();
     for segment in segments {
-        archive.push_str(&std::fs::read_to_string(segment).expect("读取归档段"));
+        let data = std::fs::read(&segment).expect("读取归档段");
+        let data = if segment.extension().is_some_and(|ext| ext == "zst") {
+            zstd::decode_all(&data[..]).expect("解压归档段")
+        } else {
+            data
+        };
+        archive.push_str(std::str::from_utf8(&data).expect("归档段应为 UTF-8"));
     }
     assert!(
         archive.contains(support::PRUNE_MARKER),
