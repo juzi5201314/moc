@@ -446,16 +446,23 @@ export const SketchCard = memo(function SketchCard({
           </div>
         </div>
 
-        {/* 主画布：透明底自然融入主舞台，居中限高 70dvh，点击直接放大全屏查看。 */}
+        {/* 主画布：透明底自然融入主舞台；截图底图批注保留 70dvh 限高，纯矢量画板按自然尺寸跟随界面字号缩放，点击放大全屏查看。 */}
         <div
           className={cn(
             "mx-auto overflow-hidden",
             activeDoc.backgroundImage && "rounded-xl ring-1 ring-inset ring-border-subtle",
           )}
-          style={{
-            width: rendered.width,
-            maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${rendered.width / Math.max(1, rendered.height)})`,
-          }}
+          style={
+            activeDoc.backgroundImage
+              ? {
+                  width: rendered.width,
+                  maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${rendered.width / Math.max(1, rendered.height)})`,
+                }
+              : {
+                  width: `calc(${rendered.width}px * var(--moc-font-scale, 1))`,
+                  maxWidth: "100%",
+                }
+          }
         >
           <div
             className="cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"

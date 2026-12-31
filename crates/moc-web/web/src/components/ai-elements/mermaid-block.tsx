@@ -32,8 +32,6 @@ import {
   uniqueDiagramId,
 } from "./mermaid-render";
 
-// 内联图最高占视口的比例：再高的图也一屏看全，细节交给全屏预览。
-const INLINE_MAX_HEIGHT = "70dvh";
 // 预览初始视图占视口的比例，与图片预览的 92dvw × 86dvh 一致；小图不放大。
 const PREVIEW_VIEWPORT_WIDTH = 0.92;
 const PREVIEW_VIEWPORT_HEIGHT = 0.86;
@@ -128,10 +126,10 @@ export function MermaidBlock({
     <div
       data-streamdown="mermaid"
       className="moc-fade-in group/mermaid relative mx-auto my-[1em]"
-      // 宽度取图的原始宽度，再受栏宽与内联高度上限约束；外框始终贴合图，放大钮落在图的右上角。
+      // 按自然尺寸跟随界面字号比例缩放，仅受栏宽约束；不按视口高度强压，避免长时序图/纵向流程图字号缩成蚂蚁字。
       style={{
-        width: diagram.width,
-        maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${diagram.width / diagram.height})`,
+        width: `calc(${diagram.width}px * var(--moc-font-scale, 1))`,
+        maxWidth: "100%",
       }}
     >
       {/* 鼠标点图即开预览；键盘走下方放大钮，图本身不进 Tab 序列。 */}

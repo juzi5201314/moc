@@ -60,6 +60,31 @@ it("mermaid 内联出静态图，点击打开全屏预览，预览可复制源�
   expect(String(writeText.mock.calls[0]?.at(0)).trim()).toBe(SOURCE);
 });
 
+it("纵向长图按自然尺寸跟随 --moc-font-scale 自适应，不被视口高度压窄且剥离根 svg max-width", async () => {
+  const tallCode = "sequenceDiagram\n  A->>B: long";
+  renderMock.mockResolvedValueOnce({
+    svg: `<svg id="mmd-tall" width="100%" style="max-width: 600px; background: transparent;" viewBox="0 0 600 1200"><g /></svg>`,
+  });
+  const view = render(
+    <TooltipProvider>
+      <MessageResponse>{`\`\`\`mermaid\n${tallCode}\n\`\`\``}</MessageResponse>
+    </TooltipProvider>,
+  );
+
+  const wrapper = await waitFor(() => {
+    const el = view.container.querySelector<HTMLElement>('[data-streamdown="mermaid"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(wrapper.style.width).toBe("calc(600px * var(--moc-font-scale, 1))");
+  expect(wrapper.style.maxWidth).toBe("100%");
+
+  const svg = wrapper.querySelector<SVGSVGElement>("svg");
+  expect(svg?.getAttribute("style")).not.toContain("max-width");
+  expect(svg?.getAttribute("style")).toContain("background: transparent");
+  view.unmount();
+});
+
 it("计划审阅只渲染 Mermaid 围栏，保留块级批注行号和 Source 原文", async () => {
   const code = "flowchart TD\n  A[检查权限] -->|允许| B[执行]";
   const plan = {
