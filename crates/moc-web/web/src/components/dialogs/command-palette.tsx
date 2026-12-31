@@ -211,7 +211,7 @@ export function CommandPalette() {
       title={t("pal.title")}
       description={t("pal.desc")}
       showCloseButton={false}
-      className="top-[18%] translate-y-0 gap-0 rounded-2xl sm:max-w-[560px]"
+      className="top-[18%] bottom-auto my-0 gap-0 rounded-2xl sm:max-w-[560px]"
       commandProps={{ shouldFilter: false }}
     >
       <CommandInput placeholder={t("pal.ph")} value={query} onValueChange={setQuery} />
