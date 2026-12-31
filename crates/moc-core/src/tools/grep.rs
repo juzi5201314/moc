@@ -256,7 +256,7 @@ impl Tool for GrepTool {
                         search_resource_text(&resource.uri, &text, &args, &ctx.config.tools.grep)
                     }
                     ResourceBacking::Namespace { entries, .. } => {
-                        search_resource_namespace(&entries, &args, &ctx.config.tools.grep)
+                        search_namespace(&entries, &args, &ctx.config.tools.grep, &ctx.paths)
                     }
                 }
                 .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
@@ -439,10 +439,21 @@ fn single_resource(
 
 /// 在命名空间的各个目录里逐个文件匹配。命中行的前缀用「URI 前缀 + 相对路径」拼出，
 /// 模型看到的是与 read 一致的 URI，而不是 urlfs 或 sidecar 的真实路径。
+#[cfg(test)]
 fn search_resource_namespace(
     entries: &[(String, PathBuf)],
     args: &GrepArgs,
     config: &crate::config::GrepConfig,
+) -> Result<SearchOutput, ToolError> {
+    let paths = crate::session::store::SessionPaths::new(PathBuf::new(), PathBuf::new());
+    search_namespace(entries, args, config, &paths)
+}
+
+fn search_namespace(
+    entries: &[(String, PathBuf)],
+    args: &GrepArgs,
+    config: &crate::config::GrepConfig,
+    paths: &crate::session::store::SessionPaths,
 ) -> Result<SearchOutput, ToolError> {
     if args.offset.is_some() {
         return Err(ToolError::new(
@@ -475,7 +486,16 @@ fn search_resource_namespace(
         stopped |= truncated;
         for (relative, path) in files {
             scanned += 1;
+            let relative = crate::session::packed::logical(directory, &relative);
             let uri = format!("{prefix}{relative}");
+            let path = match crate::session::packed::view(paths, &path) {
+                Ok(path) => path,
+                Err(error) => {
+                    notices.push(format!("[skipped {uri}: {error}]"));
+                    output.incomplete = true;
+                    continue;
+                }
+            };
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
@@ -1760,6 +1780,29 @@ mod tests {
     }
 
     /// 命名空间可以无限大，扫描必须有上限：超大的文件跳过并说明，文件数超限就停止。
+    #[test]
+    fn packed_namespace_matches_original_uri() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::session::store::SessionPaths::new(
+            root.path().join("a.jsonl.zst"),
+            root.path().join("ses_a"),
+        );
+        std::fs::create_dir_all(paths.compaction()).unwrap();
+        let segment = paths.compaction().join("segment-0000.md");
+        let data = format!("needle\n{}", "内容\n".repeat(2000));
+        let source = crate::session::packed::create(&segment, data.as_bytes()).unwrap();
+        assert!(crate::session::packed::is_packed(&source));
+        let args = serde_json::from_value(serde_json::json!({"pattern":"needle"})).unwrap();
+        let entries = [("history://compaction/".to_owned(), paths.compaction())];
+        let output = search_namespace(&entries, &args, &Default::default(), &paths).unwrap();
+        assert!(
+            output
+                .content
+                .contains("history://compaction/segment-0000.md")
+        );
+        assert!(!output.content.contains(".zst"));
+    }
+
     #[test]
     fn namespace_scan_is_bounded_and_reports_what_it_skipped() {
         let root = tempfile::tempdir().unwrap();

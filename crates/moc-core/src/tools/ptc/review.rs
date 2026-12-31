@@ -52,7 +52,7 @@ pub(super) async fn snapshot(
     call: &moc_llm::ToolCall,
     result: &Value,
 ) -> Result<Option<Box<ReviewChild>>, crate::CoreError> {
-    if !matches!(call.name.as_str(), "plan" | "exit_plan") {
+    if !crate::tools::plan::review_call(&call.name, &call.arguments) {
         return Ok(None);
     }
     let state = ctx.state.lock().await;
@@ -158,7 +158,9 @@ pub(super) async fn replay(
     let Operation::Tool { name, arguments } = &request.operation else {
         return Ok((recorded, None));
     };
-    if !matches!(name.as_str(), "plan" | "exit_plan") {
+    if !matches!(name.as_str(), "plan" | "exit_plan")
+        && !crate::tools::plan::is_plan_edit(name, arguments)
+    {
         return Ok((recorded, None));
     }
     let state = ctx.state.lock().await;

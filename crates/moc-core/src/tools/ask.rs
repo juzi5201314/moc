@@ -137,6 +137,38 @@ impl Tool for AskTool {
     }
 }
 
+pub(crate) async fn confirm_roster(ctx: &ToolCtx, description: &str) -> Result<(), ToolError> {
+    confirm_choice(ctx, "plan_roster", description).await
+}
+
+pub(crate) async fn confirm_choice(
+    ctx: &ToolCtx,
+    id: &str,
+    description: &str,
+) -> Result<(), ToolError> {
+    let (questions, _) = normalize_ask_args(
+        serde_json::json!({"questions":[{"id":id,"question":description,"options":[{"label":"批准"},{"label":"退回"}]}]}),
+    )?;
+    let params = AskParams {
+        session_id: ctx.session_id.clone(),
+        prompt_id: ctx.prompt_id.clone(),
+        request_id: crate::ids::entry_id(),
+        questions: questions.clone(),
+    };
+    let (result, _) = record::settle(
+        &questions,
+        ctx.core.request_ask_interaction(&ctx.op, params).await,
+    )?;
+    if result
+        .answers
+        .iter()
+        .any(|a| a.id == id && a.selected == ["批准"])
+    {
+        Ok(())
+    } else {
+        Err(ToolError::new("E_MODE", "Request was not approved"))
+    }
+}
 /// ask 执行体：规范化 → 自主程度检查 → Core 交互协调器 → 格式化答案。
 /// `session/reask` 重放历史调用时复用同一入口；`prompt_id` 只是给前端
 /// 标记请求归属的展示字段，重放时传独立的 reask 标记。`force` 跳过
@@ -289,6 +321,7 @@ async fn format_ask_answers(
         parts.extend(answer.attachments.iter().cloned());
 
         match crate::service::prompt::request::project_input(
+            0,
             parts,
             crate::ModelCapabilities {
                 image: run_ctx.accepts_image,
@@ -963,6 +996,7 @@ mod tests {
                     selected: vec!["A".into()],
                     custom: Some("按 #1 与 @note.txt 调整".into()),
                     attachments: vec![InputPart::Image {
+                        number: None,
                         source: img1.clone(),
                         detail: None,
                     }],
@@ -973,6 +1007,7 @@ mod tests {
                     custom: Some("看 #1 和 #spec.md".into()),
                     attachments: vec![
                         InputPart::Image {
+                            number: None,
                             source: img2.clone(),
                             detail: None,
                         },

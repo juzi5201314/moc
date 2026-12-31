@@ -1,7 +1,7 @@
 //! 进程级浏览器实例管理器：
 //! - 按有效启动配置（`LaunchKey`）懒启动并复用托管 Chromium 实例（或附加外部 `cdp_url`），
 //!   同配置项目共享单进程，项目级覆盖（`ephemeral`、`headless`、`executable`、`cdp_url`、`deny_domains`）互不干扰；
-//! - `TargetRouter` 在浏览器级开启 `Target.setAutoAttach(waitForDebuggerOnStart: true)`，
+//! - 仅托管实例在浏览器级开启 `Target.setAutoAttach(waitForDebuggerOnStart: true)`，
 //!   在页面自建 popup / `noopener` 窗口 / worker 执行前安装 `Fetch.enable` 安全守卫；
 //! - 持久化 Profile 通过同进程生命周期锁与跨进程文件锁（`fs4`）保证重置与启动零竞争；
 //! - 空闲看门狗自动退出、主进程退出强制回收、支持配置热更新与安全重置 Profile。
@@ -29,11 +29,23 @@ use crate::page_session::{BrowserSession, ScreencastSubscription};
 use crate::transport::CdpTransport;
 use crate::{BrowserConfig, BrowserError, BrowserStateSnapshot, ManagerEvent, ProfileMode};
 
+mod borrow;
+#[cfg(test)]
+mod external_tests;
 mod startup;
+pub use borrow::{BorrowControl, BorrowTask};
 /// `open_new_tab` 通过 `TargetRouter` 串行创建页签并精确认领 auto-attach 会话的回调类型。
 pub(crate) type TabCreateFn = Arc<
     dyn Fn(Value) -> BoxFuture<'static, Result<(String, String, bool), BrowserError>> + Send + Sync,
 >;
+
+/// 外部 CDP 只创建、附加自己的页签，不能使用托管实例的全局路由。
+pub(crate) enum TabSource {
+    Managed(TabCreateFn),
+    External,
+    #[cfg(test)]
+    Direct,
+}
 
 type AttachWaiterMap = HashMap<String, oneshot::Sender<(String, bool)>>;
 
@@ -166,7 +178,6 @@ struct CreatingResetGuard {
     cdp: CdpClient,
     sessions: Arc<parking_lot::Mutex<Vec<Weak<BrowserSession>>>>,
     shared_guarded: Arc<parking_lot::Mutex<HashSet<String>>>,
-    is_external_cdp: bool,
 }
 
 struct CreateFinishOutcome {
@@ -218,9 +229,8 @@ impl Drop for CreatingResetGuard {
             let cdp = self.cdp.clone();
             let sessions = Arc::clone(&self.sessions);
             let shared = Arc::clone(&self.shared_guarded);
-            let is_external = self.is_external_cdp;
             handle.spawn(async move {
-                route_attached_target(cdp, &sessions, &shared, is_external, item).await;
+                route_attached_target(cdp, &sessions, &shared, item).await;
             });
         }
     }
@@ -231,7 +241,6 @@ impl Drop for CreatingResetGuard {
 /// 并对多会话共享子 target 与外部 CDP 运行期新建无主 target 施加联合 `UrlGuard` 拦截。
 struct TargetRouter {
     cdp: CdpClient,
-    is_external_cdp: bool,
     sessions: Arc<parking_lot::Mutex<Vec<Weak<BrowserSession>>>>,
     create_lock: Arc<Mutex<()>>,
     claim_state: Arc<parking_lot::Mutex<CreateClaimState>>,
@@ -241,7 +250,7 @@ struct TargetRouter {
 }
 
 impl TargetRouter {
-    fn start(cdp: CdpClient, is_external_cdp: bool) -> Arc<Self> {
+    fn start(cdp: CdpClient) -> Arc<Self> {
         let sessions: Arc<parking_lot::Mutex<Vec<Weak<BrowserSession>>>> =
             Arc::new(parking_lot::Mutex::new(Vec::new()));
         let create_lock = Arc::new(Mutex::new(()));
@@ -553,7 +562,6 @@ impl TargetRouter {
                                         route_cdp,
                                         &route_sessions,
                                         &route_shared,
-                                        is_external_cdp,
                                         item,
                                     )
                                     .await;
@@ -568,7 +576,6 @@ impl TargetRouter {
 
         Arc::new(Self {
             cdp,
-            is_external_cdp,
             sessions,
             create_lock,
             claim_state,
@@ -603,7 +610,6 @@ impl TargetRouter {
         let auto_attach_enabled = Arc::clone(&self.auto_attach_enabled);
         let sessions = Arc::clone(&self.sessions);
         let shared_guarded = Arc::clone(&self.shared_guarded_sessions);
-        let is_external_cdp = self.is_external_cdp;
 
         Arc::new(move |create_params: Value| {
             let cdp = cdp.clone();
@@ -623,7 +629,6 @@ impl TargetRouter {
                         cdp: cdp.clone(),
                         sessions: Arc::clone(&sessions),
                         shared_guarded: Arc::clone(&shared_guarded),
-                        is_external_cdp,
                     })
                 } else {
                     None
@@ -650,14 +655,8 @@ impl TargetRouter {
                         let route_sessions = Arc::clone(&sessions);
                         let route_shared = Arc::clone(&shared_guarded);
                         tokio::spawn(async move {
-                            route_attached_target(
-                                route_cdp,
-                                &route_sessions,
-                                &route_shared,
-                                is_external_cdp,
-                                extra,
-                            )
-                            .await;
+                            route_attached_target(route_cdp, &route_sessions, &route_shared, extra)
+                                .await;
                         });
                     }
                     if let Some(entry) = claimed {
@@ -803,7 +802,6 @@ async fn route_attached_target(
     cdp: CdpClient,
     sessions_lock: &parking_lot::Mutex<Vec<Weak<BrowserSession>>>,
     shared_guarded: &parking_lot::Mutex<HashSet<String>>,
-    is_external_cdp: bool,
     item: EarlyAttach,
 ) {
     let EarlyAttach {
@@ -880,74 +878,43 @@ async fn route_attached_target(
         .collect();
 
     // 2. 托管浏览器默认 context 下的无主 target（persistent 模式下的 `rel="noopener"` 弹窗与共享 worker）。
-    if !is_external_cdp {
-        if target_type == "page" && !target_id.is_empty() {
-            // 仅处理运行期新建并暂停的无主页面（如 `rel="noopener"` 弹窗）；启动占位页
-            //（waiting_for_debugger == false）与浏览器内置页必须直接分离，避免首会话误收编幽灵标签
-            // 或在关闭会话时连带关闭占位页导致托管浏览器提前退出。
-            if !waiting_for_debugger || is_browser_internal_url(&url) {
-                resume_and_detach(&cdp, &cdp_session_id, waiting_for_debugger).await;
-                return;
-            }
-            if persistent_sessions.len() == 1 {
-                persistent_sessions[0]
-                    .adopt_popup_tab(target_id, cdp_session_id, url, title, waiting_for_debugger)
-                    .await;
-                return;
-            }
-            if persistent_sessions.len() > 1 {
-                // 多会话共享同一 persistent 实例且出现无 openerId 弹窗：无法确认归属哪一个项目，
-                // 直接关闭以消除跨项目黑名单旁路。
-                let _ = cdp
-                    .call("Target.closeTarget", json!({"targetId": target_id}))
-                    .await;
-                return;
-            }
-        } else if persistent_sessions.len() == 1 {
+    if target_type == "page" && !target_id.is_empty() {
+        // 仅处理运行期新建并暂停的无主页面（如 `rel="noopener"` 弹窗）；启动占位页
+        //（waiting_for_debugger == false）与浏览器内置页必须直接分离，避免首会话误收编幽灵标签
+        // 或在关闭会话时连带关闭占位页导致托管浏览器提前退出。
+        if !waiting_for_debugger || is_browser_internal_url(&url) {
+            resume_and_detach(&cdp, &cdp_session_id, waiting_for_debugger).await;
+            return;
+        }
+        if persistent_sessions.len() == 1 {
             persistent_sessions[0]
-                .adopt_sub_target(
-                    cdp_session_id,
-                    target_id,
-                    &target_type,
-                    url,
-                    None,
-                    waiting_for_debugger,
-                )
+                .adopt_popup_tab(target_id, cdp_session_id, url, title, waiting_for_debugger)
                 .await;
             return;
-        } else if persistent_sessions.len() > 1 {
-            // 多会话共享 persistent 实例下的非 page 子 target（service_worker / shared_worker / iframe）：
-            // 由路由器级联合守卫安装 Fetch.enable，任一活跃会话的 deny_domains 均对其生效。
-            adopt_shared_guarded_target(
-                &cdp,
-                shared_guarded,
-                &cdp_session_id,
-                &target_id,
+        }
+        if persistent_sessions.len() > 1 {
+            // 多会话共享同一 persistent 实例且出现无 openerId 弹窗：无法确认归属哪一个项目，
+            // 直接关闭以消除跨项目黑名单旁路。
+            let _ = cdp
+                .call("Target.closeTarget", json!({"targetId": target_id}))
+                .await;
+            return;
+        }
+    } else if persistent_sessions.len() == 1 {
+        persistent_sessions[0]
+            .adopt_sub_target(
+                cdp_session_id,
+                target_id,
                 &target_type,
+                url,
+                None,
                 waiting_for_debugger,
             )
             .await;
-            return;
-        }
-    } else if !persistent_sessions.is_empty()
-        && waiting_for_debugger
-        && !is_browser_internal_url(&url)
-    {
-        // 3. 外部 cdp_url 下运行期新建且被暂停的无主 target（如受管页打开的 `noopener` 弹窗或 worker）：
-        //    不触碰连接时已有（waiting_for_debugger == false）的用户标签页或 chrome:// 内置页，
-        //    但对新建网页与子 target 安装联合 Fetch.enable 守卫，堵住 noopener 逃逸。
-        if target_type == "page" && !target_id.is_empty() && !url.is_empty() {
-            let guards: Vec<_> = persistent_sessions
-                .iter()
-                .map(|s| s.url_guard_handle())
-                .collect();
-            if !check_url_with_guards(&guards, &url).await {
-                let _ = cdp
-                    .call("Target.closeTarget", json!({"targetId": target_id}))
-                    .await;
-                return;
-            }
-        }
+        return;
+    } else if persistent_sessions.len() > 1 {
+        // 多会话共享 persistent 实例下的非 page 子 target（service_worker / shared_worker / iframe）：
+        // 由路由器级联合守卫安装 Fetch.enable，任一活跃会话的 deny_domains 均对其生效。
         adopt_shared_guarded_target(
             &cdp,
             shared_guarded,
@@ -960,11 +927,15 @@ async fn route_attached_target(
         return;
     }
 
-    // 4. 不属于任何受管会话的 target（外部 cdp_url 既有用户页、浏览器内置页或启动占位页）：立即放行并分离。
+    // 其余目标立即放行并分离。
     resume_and_detach(&cdp, &cdp_session_id, waiting_for_debugger).await;
 }
 
-async fn resume_and_detach(cdp: &CdpClient, cdp_session_id: &str, waiting_for_debugger: bool) {
+pub(crate) async fn resume_and_detach(
+    cdp: &CdpClient,
+    cdp_session_id: &str,
+    waiting_for_debugger: bool,
+) {
     if waiting_for_debugger {
         let _ = cdp
             .call_session_timeout(
@@ -996,8 +967,8 @@ struct ManagedBrowser {
     idle_timeout_secs: u64,
     /// 该实例上所有会话关闭后的空闲起始时间。
     idle_since: Option<Instant>,
-    /// 浏览器级 Target 自动附加路由器（生命周期随 `ManagedBrowser` 一起终止）。
-    router: Arc<TargetRouter>,
+    /// 只有托管实例可使用浏览器级路由。外部实例仅显式附加 moc 创建的标签页。
+    router: Option<Arc<TargetRouter>>,
     /// 持久化 Profile 跨进程共享文件锁（进程彻底停止后才释放）。
     _profile_lock: Option<ProfileFileLock>,
     /// `ephemeral` 模式的独立临时 `--user-data-dir`（停止后自动删除，绝不碰持久化 Profile）。
@@ -1008,9 +979,9 @@ struct ManagedBrowser {
 
 impl ManagedBrowser {
     async fn stop(mut self) {
-        self.router.shutdown();
-        // 托管子进程走 Browser.close + 等待/强杀；外部 cdp_url 绝不关用户浏览器，
-        // 但必须撤销浏览器级 Target.setAutoAttach 防止残留暂停钩子冻住用户新标签页，再断开客户端。
+        if let Some(router) = &self.router {
+            router.shutdown();
+        }
         if self.child.is_some() {
             self.cdp.close().await;
             if let Some(mut child) = self.child.take() {
@@ -1021,18 +992,20 @@ impl ManagedBrowser {
                 }
             }
         } else {
-            let _ = self
-                .cdp
-                .call_timeout(
-                    "Target.setAutoAttach",
-                    json!({
-                        "autoAttach": false,
-                        "waitForDebuggerOnStart": false,
-                        "flatten": true,
-                    }),
-                    Duration::from_secs(1),
-                )
-                .await;
+            if self.router.is_some() {
+                let _ = self
+                    .cdp
+                    .call_timeout(
+                        "Target.setAutoAttach",
+                        json!({
+                            "autoAttach": false,
+                            "waitForDebuggerOnStart": false,
+                            "flatten": true,
+                        }),
+                        Duration::from_secs(1),
+                    )
+                    .await;
+            }
             self.cdp.disconnect();
         }
         // 显式确保子进程退出后再释放文件锁与临时目录。
@@ -1059,6 +1032,7 @@ pub struct BrowserManager {
     lifecycle_lock: Mutex<()>,
     state: Mutex<RuntimeState>,
     events: broadcast::Sender<ManagerEvent>,
+    borrowed: RwLock<HashMap<String, Weak<borrow::Page>>>,
     watchdog: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1072,6 +1046,7 @@ impl BrowserManager {
                 browsers: HashMap::new(),
                 sessions: HashMap::new(),
             }),
+            borrowed: RwLock::new(HashMap::new()),
             events,
             watchdog: parking_lot::Mutex::new(None),
         });
@@ -1165,6 +1140,15 @@ impl BrowserManager {
 
     /// 热更新单个活跃会话的项目级动态策略（`deny_domains` / `idle_timeout_secs` 立即生效）。
     pub async fn update_session_config(&self, session_id: &str, cfg: BrowserConfig) {
+        if self
+            .borrowed
+            .read()
+            .get(session_id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|p| p.config != cfg)
+        {
+            self.end_borrow(session_id).await;
+        }
         let mut state = self.state.lock().await;
         let launch_key = if let Some(entry) = state.sessions.get(session_id) {
             entry.session.update_url_guard(&cfg.deny_domains);
@@ -1279,7 +1263,7 @@ impl BrowserManager {
             browsers_to_stop.extend(prune_dead_entries(&mut state));
 
             if let Some(b) = state.browsers.get(&launch_key) {
-                Some((b.cdp.clone(), b.is_windows_host, Arc::clone(&b.router)))
+                Some((b.cdp.clone(), b.is_windows_host, b.router.clone()))
             } else {
                 if let Some(ref want_dir) = target_persistent_dir {
                     let conflicting_keys: Vec<LaunchKey> = state
@@ -1335,7 +1319,7 @@ impl BrowserManager {
             let triple = (
                 launched.cdp.clone(),
                 launched.is_windows_host,
-                Arc::clone(&launched.router),
+                launched.router.clone(),
             );
             let mut state = self.state.lock().await;
             state.browsers.insert(launch_key.clone(), launched);
@@ -1357,7 +1341,10 @@ impl BrowserManager {
         };
 
         let url_guard = Arc::new(RwLock::new(UrlGuard::new(&cfg.deny_domains)));
-        let creator = router.tab_creator();
+        let source = match &router {
+            Some(router) => TabSource::Managed(router.tab_creator()),
+            None => TabSource::External,
+        };
         // 先注册会话到 TargetRouter，再打开首个页签，彻底消除首 tab 创建与路由器感知之间的窗口。
         let session = BrowserSession::new_unopened(
             session_id.to_owned(),
@@ -1369,9 +1356,11 @@ impl BrowserManager {
             cfg.viewport_width,
             cfg.viewport_height,
             self.events.clone(),
-            Some(creator),
+            source,
         );
-        router.register_session(&session);
+        if let Some(router) = router {
+            router.register_session(&session);
+        }
         if let Err(err) = session.open_new_tab().await {
             session.close_all().await;
             return Err(err);
@@ -1534,6 +1523,10 @@ impl BrowserManager {
     }
 
     async fn shutdown_inner(&self) {
+        let roots: Vec<_> = self.borrowed.read().keys().cloned().collect();
+        for root in roots {
+            self.end_borrow(&root).await;
+        }
         if let Some(task) = self.watchdog.lock().take() {
             task.abort();
         }
@@ -1668,8 +1661,8 @@ fn resolve_profile_dir_on_host(cfg: &BrowserConfig) -> PathBuf {
 }
 
 /// 在已连接的 `CdpClient` 上先订阅可靠事件队列，再开启目标发现与浏览器级暂停自动附加（覆盖所有 popup 与子 target）。
-async fn setup_cdp_router(cdp: &CdpClient, is_external_cdp: bool) -> Arc<TargetRouter> {
-    let router = TargetRouter::start(cdp.clone(), is_external_cdp);
+async fn setup_cdp_router(cdp: &CdpClient) -> Arc<TargetRouter> {
+    let router = TargetRouter::start(cdp.clone());
     let _ = cdp
         .call("Target.setDiscoverTargets", json!({"discover": true}))
         .await;
@@ -1699,7 +1692,6 @@ async fn launch_or_attach(
         let ws_url = resolve_cdp_ws_url(cdp_url).await?;
         let transport = CdpTransport::connect_websocket(&ws_url).await?;
         let cdp = CdpClient::new(transport);
-        let router = setup_cdp_router(&cdp, true).await;
         return Ok(ManagedBrowser {
             cdp,
             child: None,
@@ -1708,7 +1700,7 @@ async fn launch_or_attach(
             persistent_profile_dir: None,
             idle_timeout_secs: cfg.idle_timeout_secs.max(10),
             idle_since: None,
-            router,
+            router: None,
             _profile_lock: None,
             _ephemeral_dir: None,
             #[cfg(windows)]
@@ -1846,7 +1838,7 @@ async fn launch_or_attach(
                 ));
             }
         }
-        let router = setup_cdp_router(&cdp, false).await;
+        let router = setup_cdp_router(&cdp).await;
         return Ok(ManagedBrowser {
             cdp,
             child: Some(child),
@@ -1855,7 +1847,7 @@ async fn launch_or_attach(
             persistent_profile_dir,
             idle_timeout_secs: cfg.idle_timeout_secs.max(10),
             idle_since: None,
-            router,
+            router: Some(router),
             _profile_lock: profile_lock,
             _ephemeral_dir: ephemeral_dir,
         });
@@ -1915,7 +1907,7 @@ async fn launch_or_attach(
     };
 
     let cdp = CdpClient::new(transport);
-    let router = setup_cdp_router(&cdp, false).await;
+    let router = setup_cdp_router(&cdp).await;
     Ok(ManagedBrowser {
         cdp,
         child: Some(child),
@@ -1924,7 +1916,7 @@ async fn launch_or_attach(
         persistent_profile_dir,
         idle_timeout_secs: cfg.idle_timeout_secs.max(10),
         idle_since: None,
-        router,
+        router: Some(router),
         _profile_lock: profile_lock,
         _ephemeral_dir: ephemeral_dir,
         #[cfg(windows)]
@@ -1938,34 +1930,10 @@ async fn resolve_cdp_ws_url(raw: &str) -> Result<String, BrowserError> {
         return Ok(raw.to_owned());
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let endpoint = format!("{}/json/version", raw.trim_end_matches('/'));
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .no_proxy()
-            .build()
-            .map_err(|err| BrowserError::Transport(err.to_string()))?;
-        let json: Value = client
-            .get(&endpoint)
-            .send()
+        return crate::discovery::http_version(raw, Duration::from_secs(5))
             .await
-            .map_err(|err| BrowserError::Transport(format!("failed to query `{endpoint}`: {err}")))?
-            .error_for_status()
-            .map_err(|err| BrowserError::Transport(format!("`{endpoint}` returned error: {err}")))?
-            .json()
-            .await
-            .map_err(|err| {
-                BrowserError::Transport(format!("invalid JSON from `{endpoint}`: {err}"))
-            })?;
-        return json
-            .get("webSocketDebuggerUrl")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                BrowserError::Transport(
-                    "CDP /json/version response missing `webSocketDebuggerUrl`".into(),
-                )
-            });
+            .map(|info| info.ws_url)
+            .map_err(BrowserError::Transport);
     }
     Err(BrowserError::InvalidArgument(
         "cdp_url must start with http://, https://, ws://, or wss://".into(),
@@ -2202,7 +2170,7 @@ mod tests {
                 }
             });
 
-            let router = setup_cdp_router(&cdp, false).await;
+            let router = setup_cdp_router(&cdp).await;
             let (mgr_ev, _) = broadcast::channel(16);
 
             // 创建两个共享同一 persistent 浏览器的会话，各自设置不同黑名单
@@ -2216,7 +2184,7 @@ mod tests {
                 1280,
                 800,
                 mgr_ev.clone(),
-                Some(router.tab_creator()),
+                TabSource::Managed(router.tab_creator()),
             );
             router.register_session(&s1);
             assert_eq!(s1.open_new_tab().await.unwrap(), "page-1");
@@ -2263,7 +2231,7 @@ mod tests {
                 1280,
                 800,
                 mgr_ev,
-                Some(router.tab_creator()),
+                TabSource::Managed(router.tab_creator()),
             );
             router.register_session(&s2);
             assert_eq!(s2.open_new_tab().await.unwrap(), "page-2");
@@ -2416,7 +2384,7 @@ mod tests {
                 }
             }
 
-            // 验证外部 cdp_url 的 ManagedBrowser::stop 会先撤销 Target.setAutoAttach 且绝不发 Browser.close
+            // 模拟仍持有浏览器级自动附加的连接：断开前必须先撤销暂停钩子。
             let external_browser = ManagedBrowser {
                 cdp: cdp.clone(),
                 child: None,
@@ -2425,7 +2393,7 @@ mod tests {
                 persistent_profile_dir: None,
                 idle_timeout_secs: 60,
                 idle_since: None,
-                router,
+                router: Some(router),
                 _profile_lock: None,
                 _ephemeral_dir: None,
                 #[cfg(windows)]
@@ -2487,7 +2455,7 @@ mod tests {
         dead_cdp.disconnect();
         assert!(!dead_cdp.is_alive());
 
-        let router = TargetRouter::start(dead_cdp.clone(), false);
+        let router = TargetRouter::start(dead_cdp.clone());
         let (mgr_ev, _) = broadcast::channel(8);
         let dead_session = BrowserSession::new_unopened(
             "dead-s".into(),
@@ -2499,7 +2467,7 @@ mod tests {
             1280,
             800,
             mgr_ev,
-            None,
+            TabSource::Managed(router.tab_creator()),
         );
         let lock = ProfileFileLock::try_shared(&profile).unwrap();
         {
@@ -2514,7 +2482,7 @@ mod tests {
                     persistent_profile_dir: Some(profile.clone()),
                     idle_timeout_secs: 60,
                     idle_since: None,
-                    router,
+                    router: Some(router),
                     _profile_lock: Some(lock),
                     _ephemeral_dir: None,
                     #[cfg(windows)]

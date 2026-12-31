@@ -251,6 +251,7 @@ async fn connect_stdio(
     route: &moc_network::Route,
 ) -> Result<Connection, McpError> {
     let mut child = tokio::process::Command::new(command);
+    moc_env_types::environment::configure(child.as_std_mut());
     child.args(args);
     route.apply(child.as_std_mut());
     for (key, value) in env {

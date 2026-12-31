@@ -28,26 +28,31 @@ describe("imageSrc Blob URL 缓存与持久化地址还原", () => {
     expect(createSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("画板工件序列化同时剔除 data: 与 blob: 底图地址，保留常规资源引用", () => {
+  it("画板工件同步序列化剥离未外置的 data: / blob: 内联图片，完整保留持久 ref 引用", () => {
     const doc = createEmptyDocument();
-    doc.backgroundImage = {
-      src: "blob:http://127.0.0.1:7432/ephemeral",
-      naturalWidth: 800,
-      naturalHeight: 600,
-      rotate: 0,
-      crop: null,
+    doc.elements = [
+      { id: "img-1", type: "image", x: 0, y: 0, width: 800, height: 600, fileId: "f-inline" },
+      { id: "img-2", type: "image", x: 0, y: 0, width: 800, height: 600, fileId: "f-ref" },
+    ];
+    doc.files = {
+      "f-inline": {
+        id: "f-inline",
+        mimeType: "image/png",
+        dataURL: "blob:http://127.0.0.1:7432/ephemeral",
+      },
+      "f-ref": {
+        id: "f-ref",
+        mimeType: "image/png",
+        dataURL: "data:image/png;base64,AAAA",
+        ref: "artifact://browser/shot.png",
+      },
     };
     const parsed = JSON.parse(serializeSketchForArtifact(doc)) as typeof doc;
-    expect(parsed.backgroundImage).toBeNull();
-
-    doc.backgroundImage = {
-      src: "artifact://browser/shot.png",
-      naturalWidth: 800,
-      naturalHeight: 600,
-      rotate: 0,
-      crop: null,
-    };
-    const preserved = JSON.parse(serializeSketchForArtifact(doc)) as typeof doc;
-    expect(preserved.backgroundImage?.src).toBe("artifact://browser/shot.png");
+    expect(parsed.files?.["f-inline"]).toBeUndefined();
+    expect(parsed.files?.["f-ref"]).toEqual({
+      id: "f-ref",
+      mimeType: "image/png",
+      ref: "artifact://browser/shot.png",
+    });
   });
 });

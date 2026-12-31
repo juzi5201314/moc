@@ -43,7 +43,7 @@ pub(super) fn restricted(store: &Store, repo: &Repo, ctx: &ToolCtx) -> Result<St
     restrict_config(store, repo, &ctx.live_config())
 }
 
-pub(super) fn restrict_config(
+pub(crate) fn restrict_config(
     store: &Store,
     repo: &Repo,
     cfg: &crate::ResolvedConfig,
@@ -305,7 +305,7 @@ pub(super) async fn prepare_delivery(
     Ok((latest, output))
 }
 
-pub(super) fn authorize(ctx: &ToolCtx, repo: &Repo, patch: &Patch) -> Result<()> {
+pub(crate) fn authorize(ctx: &ToolCtx, repo: &Repo, patch: &Patch) -> Result<()> {
     if ctx.cancel.is_cancelled() || ctx.permission_epoch.changed.is_cancelled() {
         return Err(error("操作取消或授权已失效"));
     }
@@ -315,7 +315,7 @@ pub(super) fn authorize(ctx: &ToolCtx, repo: &Repo, patch: &Patch) -> Result<()>
     authorize_config(&config, repo, patch)
 }
 
-pub(super) fn authorize_config(
+pub(crate) fn authorize_config(
     config: &crate::ResolvedConfig,
     repo: &Repo,
     patch: &Patch,

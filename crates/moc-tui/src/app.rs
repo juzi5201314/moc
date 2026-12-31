@@ -172,6 +172,7 @@ pub struct App {
     pub events: UnboundedSender<AppEvent>,
     /// 当前会话信息（模型、模式、cwd 都从这里读）。
     pub session: Option<SessionInfo>,
+    pub personal: crate::personal::Personal,
     /// 当前会话是只读打开：另一个 core 进程持有写租约，本前端不能发提示或改状态。
     pub read_only: bool,
     /// 当前平台可用的沙盒模式；`/permission` 与设置页据此过滤。
@@ -633,6 +634,7 @@ impl App {
             theme,
             events,
             session: None,
+            personal:Default::default(),
             fusion_defaults: None,
             read_only: false,
             sandbox_modes: vec![SessionPermission::Full],

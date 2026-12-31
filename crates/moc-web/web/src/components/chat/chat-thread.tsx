@@ -1,7 +1,12 @@
 // 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权卡片。
 // 进行中只展开活跃工作段；回复结束后按用户消息划分自动折叠的范围。
 
-import { elementScroll, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  useVirtualizer,
+} from "@tanstack/react-virtual";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -108,6 +113,7 @@ import {
   type Block,
   finishLabel,
   incompleteNoticeInfo,
+  messageImageNumbers,
   messageImages,
   messageText,
   type SessionView,
@@ -125,7 +131,7 @@ import { historyWorkParts, type TurnPart, turnTimeline, type WorkRun } from "@/l
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { approvePlan, dismissDegradationNotice, retrySession } from "@/store/actions";
+import { dismissDegradationNotice, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
@@ -296,6 +302,7 @@ function useBodyExpansion(block: Extract<Block, { kind: "user" }>, sessionId: st
     toggle: () => setExpanded(!expanded),
     text: full ? messageText(full.message) : block.text,
     images: full ? messageImages(full.message) : block.images,
+    imageNumbers: full ? messageImageNumbers(full.message) : block.imageNumbers,
     imagesPending: full ? 0 : (block.omittedImages ?? 0),
     loading: expanded && Boolean(block.textOmitted) && !full,
     reader,
@@ -718,6 +725,14 @@ function TranscriptRows({
     state: stickState,
     isAtBottom,
   } = stick;
+  const sizeContainerRef = useRef<HTMLDivElement>(null);
+  const syncOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
+  const syncScrollListenersRef = useRef(new Set<() => void>());
+  const syncScrollPosition = useCallback((el: HTMLElement) => {
+    if (el.clientHeight <= 0 || el.scrollHeight <= 0) return;
+    syncOffsetRef.current?.(el.scrollTop, false);
+    for (const listener of syncScrollListenersRef.current) listener();
+  }, []);
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -725,6 +740,12 @@ function TranscriptRows({
       atBottom: () => stickState.isAtBottom && !stickState.escapedFromLock,
       adjust: (top: number) => {
         stickState.scrollTop = top;
+      },
+      subscribeSyncScroll: (listener: () => void) => {
+        syncScrollListenersRef.current.add(listener);
+        return () => {
+          syncScrollListenersRef.current.delete(listener);
+        };
       },
       memory: threadWindowMemory(sessionId, compact),
     }),
@@ -820,11 +841,24 @@ function TranscriptRows({
     paddingStart,
     paddingEnd,
     scrollToFn: (offset, options, instance) => {
+      // useFlushSync 关闭时，ResizeObserver 触发的 scrollTop 补偿先于 React 提交新高度；
+      // 同步更新外层高度避免浏览器按旧 totalSize 夹紧 scrollTop，导致内容短暂掉入 paddingEnd 再弹回。
+      if (options.adjustments && sizeContainerRef.current) {
+        sizeContainerRef.current.style.height = `${instance.getTotalSize()}px`;
+      }
       elementScroll(offset, options, instance);
       const el = instance.scrollElement;
       if (el && options.behavior !== "smooth") {
         stickState.ignoreScrollToTop = el.scrollTop;
       }
+    },
+    observeElementOffset: (instance, cb) => {
+      syncOffsetRef.current = cb;
+      const unobserve = observeElementOffset(instance, cb);
+      return () => {
+        if (syncOffsetRef.current === cb) syncOffsetRef.current = null;
+        unobserve?.();
+      };
     },
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时先给默认视口高度，真实尺寸到达后即被覆盖。
@@ -892,13 +926,18 @@ function TranscriptRows({
     if (Math.abs(el.scrollTop - initialOffset) > 1) {
       stickState.scrollTop = initialOffset;
     }
-  }, [startAtBottom, initialOffset, scrollRef, stickState]);
+    syncScrollPosition(el);
+  }, [startAtBottom, initialOffset, scrollRef, stickState, syncScrollPosition]);
 
-  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，不打断手动阅读。
+  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，并同步虚拟器与嵌套窗口的滚动位置，
+  // 防止 ResizeObserver 先于异步 scroll 事件回调时用过期 scrollOffset 往回拽动视口。
   // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时须在绘制前重新对齐
   useLayoutEffect(() => {
-    if (!settled) alignThreadBottom(stick);
-  }, [settled, totalSize, stick]);
+    if (settled) return;
+    alignThreadBottom(stick);
+    const el = scrollRef.current;
+    if (el) syncScrollPosition(el);
+  }, [settled, totalSize, stick, scrollRef, syncScrollPosition]);
 
   saveScrollRef.current = () => {
     const el = scrollRef.current;
@@ -1259,7 +1298,7 @@ function TranscriptRows({
               atBottom={viewport.atBottom}
               adjust={viewport.adjust}
             >
-              <div style={{ height: totalSize, position: "relative" }}>
+              <div ref={sizeContainerRef} style={{ height: totalSize, position: "relative" }}>
                 {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
                 {topLoader && nearHistory && (
                   <div
@@ -1491,6 +1530,7 @@ function InitialParentTask({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="mb-2"
       />
@@ -1569,12 +1609,14 @@ const ImageThumbs = memo(function ImageThumbs({
   sessionId,
   messageId,
   images,
+  imageNumbers,
   pending = 0,
   className,
 }: {
   sessionId: string;
   messageId: string;
   images: ImageSource[];
+  imageNumbers?: number[];
   /** 轻量历史里尚未补回的图片；先占位，避免补回后正文被推动。 */
   pending?: number;
   className?: string;
@@ -1585,7 +1627,7 @@ const ImageThumbs = memo(function ImageThumbs({
     <div className={cn("flex flex-wrap gap-2", className)}>
       {images.map((image, index) => {
         const src = imageSrc(image);
-        const target = messageImageTarget(sessionId, messageId, index);
+        const target = messageImageTarget(sessionId, messageId, index, imageNumbers?.[index]);
         return (
           <ImagePreview
             key={target.origin}
@@ -1609,7 +1651,7 @@ const ImageThumbs = memo(function ImageThumbs({
                 />
                 {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
                 <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                  #{index + 1}
+                  #{imageNumbers?.[index] ?? index + 1}
                 </span>
               </button>
             )}
@@ -1663,6 +1705,7 @@ function UserMessage({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="justify-end"
       />
@@ -1726,6 +1769,7 @@ function UserMessage({
               messageId={block.entryId ?? block.id}
               text={text}
               images={body.images}
+              imageNumbers={body.imageNumbers}
               attachments={block.attachments ?? []}
             />
           )}
@@ -2042,12 +2086,12 @@ function AssistantTurn({
 }) {
   const t = useT();
   const workCollapse = usePrefs((state) => state.workCollapse);
-  const expandWork =
-    !live && (workCollapse === "never" || (workCollapse === "previous" && inLatestTurn));
+  const expandWork = !live && workCollapse === "never";
+  const separateWork = workCollapse === "previous" && inLatestTurn;
   const segments = turn.segments;
   const { rows, active, errorNotice, hasProcess } = useMemo(
-    () => turnTimeline(turn, live),
-    [turn, live],
+    () => turnTimeline(turn, live, separateWork),
+    [turn, live, separateWork],
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
@@ -2135,14 +2179,15 @@ function AssistantTurn({
             key={segment.id}
             sessionId={context.sessionId}
             work={segment.block.work}
+            collapsed={body}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
-              const body = historyWorkParts(turn, blocks, offset, paged);
+              const parts = historyWorkParts(turn, blocks, offset, paged);
               const items =
-                body.length === 1 && body[0].kind === "work"
-                  ? activityOf(body[0])
-                  : body.map((part) =>
-                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+                !body && parts.length === 1 && parts[0].kind === "work"
+                  ? activityOf(parts[0])
+                  : parts.map((part) =>
+                      part.kind === "work" ? foldRun(part, !body) : renderSegment(part, { body }),
                     );
               return (
                 <ThreadWindow
@@ -2632,29 +2677,13 @@ function PlanCard({
   const plan = useTranscript((state) =>
     state.bySession[sessionId]?.plans.find((item) => item.plan_id === block.planId),
   );
-  const unavailable = useTranscript((state) => {
-    const view = state.bySession[sessionId];
-    return Boolean(view?.readOnly || view?.running);
-  });
   const review = useTranscript((state) =>
     state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
   );
   const reviewing = reviewRunning(review);
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
-  const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
   const pending = plan?.status === "submitted";
-  const toggleReview = async () => {
-    if (!plan || busy || unavailable) return;
-    setBusy(true);
-    try {
-      await approvePlan(sessionId, plan.plan_id, pending ? "reject" : "restore");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="flex items-center gap-3 rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset ring-border-subtle">
       <ListChecksIcon
@@ -2688,18 +2717,6 @@ function PlanCard({
           <p className="mt-1 text-xs text-muted-foreground">{t("pr.failure_next")}</p>
         )}
       </div>
-      {!reviewing && (pending || plan?.status === "rejected") && (
-        <Button
-          size="sm"
-          variant={pending ? "ghost" : "success"}
-          disabled={busy || unavailable}
-          onClick={() => void toggleReview()}
-          title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
-        >
-          {busy && <Loader2Icon className="animate-spin" />}
-          {t(pending ? "pr.dismiss" : "pr.restore")}
-        </Button>
-      )}
       <Button
         size="sm"
         variant={pending ? "default" : "secondary"}

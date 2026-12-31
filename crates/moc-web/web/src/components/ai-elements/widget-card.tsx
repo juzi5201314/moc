@@ -14,7 +14,6 @@ import {
   MousePointerClickIcon,
   PanelRightOpenIcon,
   RotateCcwIcon,
-  SparklesIcon,
   XIcon,
 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -35,12 +34,11 @@ import {
 import { useI18n, useT } from "@/lib/i18n";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
-import { useComposer } from "@/store/composer";
+import { WidgetRepair, appendWidgetPrompt,type WidgetPosition } from "./widget-repair";
 import { openFile } from "@/store/files";
 import { useUploadedFonts } from "@/store/fonts";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
-import { requestComposerFocus } from "@/store/ui";
 import {
   loadWidgetArtifact,
   useWidgetArtifacts,
@@ -54,6 +52,7 @@ import {
 import { WIDGET_INTERACTIVE_GROW_EVENT } from "./widget-events";
 import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
 import { useWidgetFontCss } from "./widget-fonts";
+import { useWidgetDiagnostics, type Findings } from "./widget-diagnostics";
 
 /** 轻度折中隔离策略：放行脚本、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
 const WIDGET_SANDBOX =
@@ -132,6 +131,7 @@ export type WidgetFrameProps = {
   onMeasuredHeight?: (height: number) => void;
   onFillPrompt?: (text: string) => boolean;
   onError: (message: string) => void;
+  onDiagnostics?: (issues:Findings)=>void;
 };
 
 /** 独立可复用的沙盒 iframe 运行时：行内 WidgetCard 与右侧 EditorArea 共用同一套隔离、主题热同步与桥接协议。 */
@@ -148,6 +148,7 @@ export function WidgetFrame({
   onMeasuredHeight,
   onFillPrompt,
   onError,
+  onDiagnostics,
 }: WidgetFrameProps) {
   const t = useT();
   const dark = useIsDark();
@@ -155,6 +156,7 @@ export function WidgetFrame({
   const codeFontFamily = usePrefs((state) => state.codeFontFamily);
   const fontSize = usePrefs((state) => state.fontSize);
   const uploadedFonts = useUploadedFonts((state) => state.fonts);
+  const codeSize = usePrefs((state) => state.codeFontSize);
   const locale = useI18n((state) => state.locale);
   const lang = locale === "zh" ? "zh-CN" : "en";
   const faces = useMemo(() => collectReferencedUploadedFonts([
@@ -170,8 +172,8 @@ export function WidgetFrame({
     codeRevRef.current += 1;
   }
   const instanceId = useMemo(
-    () => `w-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}-${reloadNonce}-${chrome}-${codeRevRef.current}`,
-    [rawId, reloadNonce, chrome, code],
+    () => `w-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}-${reloadNonce}-${chrome}-${Number(tailwind)}-${codeRevRef.current}`,
+    [rawId, reloadNonce, chrome, tailwind, code],
   );
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const renderedRef = useRef(false);
@@ -182,19 +184,22 @@ export function WidgetFrame({
   const [frameHeight, setFrameHeight] = useState(initialHeight);
   const [painted, setPainted] = useState(false);
   const renderedHeight = clampHeight(frameHeight, maxHeight);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
 
   useEffect(() => {
     setFrameHeight(initialHeight);
   }, [initialHeight]);
 
   // 保持最新回调与配置供 ready/bridge 握手读取，避免主题切换触发 iframe 重载。
-  const themeSig = `${dark ? 1 : 0}:${fontFamily}:${codeFontFamily}:${fontSize}:${lang}:${fontCss.length}:${uploadedFonts.map((f) => f.id).join(",")}`;
+  const themeSig = `${dark ? 1 : 0}:${fontFamily}:${codeFontFamily}:${fontSize}:${codeSize}:${lang}:${fontCss.length}:${uploadedFonts.map((f) => f.id).join(",")}`;
+  const diagnostics = useWidgetDiagnostics(iframeRef, instanceId, themeSig, inspectedId === instanceId && !suspended, onDiagnostics);
   const latestRef = useRef({
     code,
     dark,
     fontFamily,
     codeFontFamily,
     fontSize,
+    codeSize,
     uploadedFonts,
     fontCss,
     lang,
@@ -216,6 +221,7 @@ export function WidgetFrame({
     fontFamily,
     codeFontFamily,
     fontSize,
+    codeSize,
     uploadedFonts,
     fontCss,
     lang,
@@ -238,6 +244,7 @@ export function WidgetFrame({
     renderedRef.current = false;
     sentThemeSigRef.current = "";
     setPainted(false);
+    setInspectedId(null);
     const timer = window.setTimeout(() => setPainted(true), PAINT_FALLBACK_MS);
     return () => window.clearTimeout(timer);
   }, [instanceId, code]);
@@ -293,6 +300,7 @@ export function WidgetFrame({
         ),
         fontMono: resolveCodeFontStack(current.codeFontFamily, current.uploadedFonts),
         fontSize: `${current.fontSize}px`,
+        codeSize: `${current.codeSize}px`,
       };
       return { current, tokens };
     };
@@ -327,6 +335,7 @@ export function WidgetFrame({
           lang: current.lang,
           chrome: current.chrome,
           tailwind: current.tailwind,
+          fillHeight: current.fillHeight,
         });
         // opaque origin iframe 必须使用 "*"，安全靠 source === contentWindow 与随机 instanceId 保证。
         targetWindow.postMessage({ channel: "moc-widget", id: instanceId, type: "render", html }, "*");
@@ -362,9 +371,14 @@ export function WidgetFrame({
           latestRef.current.onMeasuredHeight?.(next);
         }
         setPainted(true);
+        setInspectedId(instanceId);
         return;
       }
 
+      if (data.type === "diagnostics" && renderedRef.current && !latestRef.current.suspended) {
+        diagnostics.current(data);
+        return;
+      }
       if (data.type === "pointer" && typeof data.inside === "boolean") {
         if (data.inside) enterPointer();
         else leavePointer();
@@ -422,7 +436,7 @@ export function WidgetFrame({
         return;
       }
 
-      if (data.type === "error" && typeof data.message === "string") {
+      if (data.type === "error" && typeof data.message === "string" && data.message.length <= 1024) {
         const loc =
           typeof data.line === "number" && data.line > 0
             ? typeof data.column === "number" && data.column > 0
@@ -446,7 +460,7 @@ export function WidgetFrame({
       pointerInsideRef.current = false;
       pendingShrinkRef.current = null;
     };
-  }, [instanceId]);
+  }, [instanceId,diagnostics]);
 
   // 宿主浅/深色、字号或字体切换时向已渲染 iframe 热推送变量与 @font-face，不丢当前交互状态。
   useEffect(() => {
@@ -459,6 +473,7 @@ export function WidgetFrame({
       fontSans: resolveUiFontStack(fontFamily, codeFontFamily, uploadedFonts, lang),
       fontMono: resolveCodeFontStack(codeFontFamily, uploadedFonts),
       fontSize: `${fontSize}px`,
+      codeSize: `${codeSize}px`,
     };
     sentThemeSigRef.current = themeSig;
     targetWindow.postMessage(
@@ -472,7 +487,7 @@ export function WidgetFrame({
       },
       "*",
     );
-  }, [dark, fontFamily, codeFontFamily, fontSize, uploadedFonts, instanceId, lang, themeSig, fontCss]);
+  }, [dark, fontFamily, codeFontFamily, fontSize, codeSize, uploadedFonts, instanceId, lang, themeSig, fontCss]);
 
   return (
     <iframe
@@ -502,6 +517,7 @@ type WidgetCardProps = {
   tailwind?: boolean;
   complete: boolean;
   sessionId?: string;
+  position?: WidgetPosition;
 };
 
 type WidgetMode = "preview" | "code";
@@ -534,6 +550,7 @@ export const WidgetCard = memo(function WidgetCard({
   tailwind = true,
   complete,
   sessionId,
+  position,
 }: WidgetCardProps) {
   const t = useT();
   const dark = useIsDark();
@@ -589,6 +606,7 @@ export const WidgetCard = memo(function WidgetCard({
   const [errorCopied, setErrorCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [issues,setIssues]=useState<Findings>([]);
 
   // 围栏闭合时自动从流式代码视图切入预览（尊重用户在流式期间主动点选「代码」）。
   useEffect(() => {
@@ -664,12 +682,8 @@ export const WidgetCard = memo(function WidgetCard({
   const handleFillPrompt =
     sessionId && !readOnly
       ? (text: string): boolean => {
-          const composer = useComposer.getState();
-          const existing = composer.drafts[sessionId]?.text ?? "";
-          const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
-          composer.setText(sessionId, next);
+          appendWidgetPrompt(sessionId,text);
           setFullscreen(false);
-          requestComposerFocus();
           toast.success(t("widget.prompt_filled"));
           return true;
         }
@@ -681,20 +695,7 @@ export const WidgetCard = memo(function WidgetCard({
     window.setTimeout(() => setErrorCopied(false), 1200);
   };
 
-  const handleFixWithAgent = () => {
-    if (!sessionId || readOnly || errors.length === 0) return;
-    const label = src ? `${resolvedTitle} (${src})` : resolvedTitle;
-    const prompt = t("widget.fix_prompt", {
-      title: label,
-      error: errors.join("\n"),
-    });
-    const composer = useComposer.getState();
-    const existing = composer.drafts[sessionId]?.text ?? "";
-    const next = existing.trim() ? `${existing.trimEnd()}\n\n${prompt}` : prompt;
-    composer.setText(sessionId, next);
-    setFullscreen(false);
-    requestComposerFocus();
-  };
+  const repair = readyToRender && effectiveMode === "preview" && <WidgetRepair issues={issues} src={src} position={position} fill={handleFillPrompt} />;
 
   const renderToolbar = (inDialog: boolean) => (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-panel/60 px-3">
@@ -734,6 +735,7 @@ export const WidgetCard = memo(function WidgetCard({
             );
           })}
         </div>
+        {inDialog===fullscreen && repair}
         {readyToRender && (
           <IconButton label={t("widget.reset")} size="xs" onClick={handleReset}>
             <RotateCcwIcon />
@@ -778,6 +780,7 @@ export const WidgetCard = memo(function WidgetCard({
       </Badge>
       {!fullscreen && (
         <div className="flex shrink-0 items-center gap-0.5 opacity-45 transition-opacity duration-150 group-hover/widget:opacity-100 group-focus-within/widget:opacity-100 pointer-coarse:opacity-100">
+          {repair}
           <IconButton
             label={effectiveMode === "preview" ? t("widget.code") : t("widget.preview")}
             size="xs"
@@ -840,18 +843,6 @@ export const WidgetCard = memo(function WidgetCard({
           >
             {errorCopied ? t("widget.error_copied") : t("widget.copy_error")}
           </Button>
-          {sessionId && !readOnly && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleFixWithAgent}
-              className="h-6 gap-1 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-            >
-              <SparklesIcon className="size-3" />
-              {t("widget.fix_with_agent")}
-            </Button>
-          )}
         </div>
       </div>
     );
@@ -922,6 +913,7 @@ export const WidgetCard = memo(function WidgetCard({
                 }}
                 onFillPrompt={handleFillPrompt}
                 onError={pushError}
+                onDiagnostics={setIssues}
               />
             )}
           </div>
@@ -956,6 +948,7 @@ export const WidgetCard = memo(function WidgetCard({
                   }}
                   onFillPrompt={handleFillPrompt}
                   onError={pushError}
+                onDiagnostics={setIssues}
                 />
               </div>
               {effectiveMode === "code" && renderCode(false)}
@@ -991,6 +984,7 @@ export const WidgetCard = memo(function WidgetCard({
                 suspended={effectiveMode !== "preview"}
                 onFillPrompt={handleFillPrompt}
                 onError={pushError}
+                onDiagnostics={setIssues}
               />
             </div>
             {effectiveMode === "code" && renderCode(true)}

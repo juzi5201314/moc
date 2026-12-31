@@ -110,6 +110,7 @@ pub(super) fn request_session_model(
                             .await;
                     let _ = events.send(AppEvent::Loaded(
                         session,
+                        0,
                         Vec::new(),
                         false,
                         None,

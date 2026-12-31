@@ -61,9 +61,9 @@ export const PLAN_STATUS_META: Record<PlanStatus, PlanStatusMeta> = {
     badgeVariant: "success",
     rank: 3,
   },
-  rejected: {
-    label: "planst.rejected",
-    shortLabel: "planst.rejected",
+  archived: {
+    label: "planst.archived",
+    shortLabel: "planst.archived",
     tone: "text-text-tertiary",
     badgeVariant: "secondary",
     rank: 4,

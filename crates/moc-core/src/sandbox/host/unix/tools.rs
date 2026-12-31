@@ -1,4 +1,5 @@
 //! 这里只列程序自己管理的数据；不从仓库中的脚本、配置或 PATH 推导授权。
+use super::super::cache::{CACHE_LEAVES, FIXED_LEAVES, HOME_LEAVES};
 use super::{Host, HostPaths, Source, runtime, uid};
 use std::path::{Path, PathBuf};
 
@@ -124,7 +125,7 @@ impl Host {
                 out.add(&prefix.join("lib/node_modules").join(module), Source::Entry);
             }
         }
-        out.env.insert("XDG_CACHE_HOME", cache.clone().into());
+        self.caches(home, &cache, out);
         #[cfg(target_os = "macos")]
         if installed("swift") {
             let swift = home.join("Library/Caches/org.swift.swiftpm");
@@ -208,6 +209,28 @@ impl Host {
         path.starts_with(home.join(".local/bin"))
             || path.starts_with(cargo.join("bin"))
             || self.safe(path)
+    }
+
+    fn caches(&self, home: &Path, cache: &Path, out: &mut HostPaths) {
+        // 直接校验候选路径，连 macOS 上的别名也不能改变授权落点。
+        let root = cache.join("moc/xdg");
+        if self.safe(&root) {
+            out.add(&root, Source::BuildCache);
+        }
+        for (base, leaves) in [(cache, CACHE_LEAVES), (home, HOME_LEAVES)] {
+            for &(key, leaf) in leaves {
+                let path = base.join(leaf);
+                if path.is_dir() && self.safe(&path) && out.add(&path, Source::Cache) {
+                    out.env.insert(key, path.into());
+                }
+            }
+        }
+        for leaf in FIXED_LEAVES {
+            let path = home.join(leaf);
+            if path.is_dir() && self.safe(&path) {
+                out.add(&path, Source::Cache);
+            }
+        }
     }
 
     fn pnpm(&self, out: &mut HostPaths, pnpm: &Path, cache: &Path) {

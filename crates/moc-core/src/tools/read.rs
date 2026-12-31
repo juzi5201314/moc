@@ -161,12 +161,7 @@ impl Tool for ReadTool {
                     }
                     let cap = page_cap(&ctx.config.tools.read, metadata.len());
                     if let Some(query) = &args.query {
-                        query.run(
-                            std::io::BufReader::new(file),
-                            max_bytes,
-                            cap,
-                            &ctx.cancel,
-                        )?
+                        query.run(std::io::BufReader::new(file), max_bytes, cap, &ctx.cancel)?
                     } else if args.byte_offset.is_some() {
                         stream::chunk(&ctx, &mut file, &metadata, &display, &args, cap)?
                     } else {

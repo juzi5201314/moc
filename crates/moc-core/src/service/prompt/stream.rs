@@ -50,9 +50,15 @@ impl DeltaBatcher {
         response_id: &str,
         event: StreamEvent,
     ) {
-        self.push_with(Instant::now(), event, |update| {
-            let _ = op.emit(update);
-        }, prompt_id, response_id);
+        self.push_with(
+            Instant::now(),
+            event,
+            |update| {
+                let _ = op.emit(update);
+            },
+            prompt_id,
+            response_id,
+        );
     }
 
     pub(super) fn flush(
@@ -99,7 +105,13 @@ impl DeltaBatcher {
         // 首包直接透传，保证首字延迟不受合批影响。
         if !self.emitted_any {
             self.emitted_any = true;
-            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            emit(build_delta_update(
+                prompt_id,
+                response_id,
+                kind,
+                index,
+                text,
+            ));
             return;
         }
         if let Some(pending) = &mut self.pending {
@@ -112,11 +124,23 @@ impl DeltaBatcher {
             }
             // 通道或块索引变化：先按序冲刷旧块，再立刻发出新块首片保持边界响应灵敏。
             self.flush_with(prompt_id, response_id, &mut emit);
-            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            emit(build_delta_update(
+                prompt_id,
+                response_id,
+                kind,
+                index,
+                text,
+            ));
             return;
         }
         if text.len() >= DELTA_BATCH_MAX_BYTES {
-            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            emit(build_delta_update(
+                prompt_id,
+                response_id,
+                kind,
+                index,
+                text,
+            ));
             return;
         }
         self.pending = Some(PendingDelta {

@@ -492,7 +492,7 @@ fn reset_field(panel: &mut SettingsPanel, app: &mut App, connection: &EmbeddedCo
     let label = t!("tui.form.reset_fmt", label = field.label).into_owned();
     let path = field.path.clone();
     let _ = panel.commit(&label, app, connection, |panel| {
-        panel.remove_value(&path);
+        panel.put(&path, None);
         Ok(Store::of(&path))
     });
 }

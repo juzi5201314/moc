@@ -361,7 +361,7 @@ it("补充和风险执行保留原提交标识，执行前必须二次确认", a
   expect(onExecute).toHaveBeenLastCalledWith("execute_compacted", undefined, undefined, action);
 });
 
-it("计划主按钮跨会话沿用上次成功的执行方式，失败、放弃和恢复不覆盖选择", async () => {
+it("计划主按钮跨会话沿用上次成功的执行方式，失败不覆盖选择", async () => {
   const call = vi.spyOn(rpc, "call").mockResolvedValue({ session_id: "new" });
   vi.spyOn(lifecycle, "openSession").mockResolvedValue();
   const menu = (id: string) => (
@@ -379,8 +379,6 @@ it("计划主按钮跨会话沿用上次成功的执行方式，失败、放弃�
   fireEvent.click(ui.getByRole("button", { name: t("pr.more_run") }));
   const compact = await ui.findByText(t("pr.compact_run"));
   await act(async () => fireEvent.click(compact));
-  await approvePlan("other", "plan", "reject");
-  await approvePlan("other", "plan", "restore");
   call.mockRejectedValueOnce(new Error("提交失败"));
   await expect(approvePlan("other", "plan", "execute")).rejects.toThrow("提交失败");
 

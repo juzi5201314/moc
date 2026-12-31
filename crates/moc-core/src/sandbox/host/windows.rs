@@ -16,8 +16,9 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 }
 
 fn add(host: &mut HostPaths, base: &Path, name: &str, source: Source) -> Option<PathBuf> {
-    let path = base.join(name).canonicalize().ok()?;
-    if !path.starts_with(base) || path == base {
+    let candidate = base.join(name);
+    let path = candidate.canonicalize().ok()?;
+    if !path.starts_with(base) || path == base || (source == Source::Cache && path != candidate) {
         return None;
     }
     let (dev, file, kind) = identity(&path).ok()?;
@@ -56,7 +57,7 @@ fn build_cache(host: &mut HostPaths, local: &Path) {
     host.cache_parent = Some(parent);
     host.items.push(Item {
         path,
-        source: Source::Cache,
+        source: Source::BuildCache,
         id,
     });
 }
@@ -99,16 +100,6 @@ pub(super) fn prepare(policy: &SandboxPolicy) -> Result<(), crate::tools::ToolEr
     Ok(())
 }
 
-pub(super) fn cache(policy: &SandboxPolicy) -> Option<PathBuf> {
-    let root = policy.host.cache_parent.as_ref()?.resolved.join(CACHE);
-    policy
-        .host
-        .roots(policy)
-        .any(|r| {
-            r.path == root && r.access == Access::Write && !policy.denied(r.path, Access::Write)
-        })
-        .then_some(root)
-}
 pub(super) fn discover(tmp: bool, tools: bool) -> HostPaths {
     let mut host = HostPaths {
         tools,
@@ -166,7 +157,10 @@ pub(super) fn discover(tmp: bool, tools: bool) -> HostPaths {
         ] {
             add(&mut host, &home, leaf, Source::Toolchain);
         }
-        for leaf in [".gradle/caches", "go/pkg/mod"] {
+        for leaf in [".gradle/caches", "go/pkg/mod"]
+            .into_iter()
+            .chain(super::cache::FIXED_LEAVES.iter().copied())
+        {
             add(&mut host, &home, leaf, Source::Cache);
         }
     }

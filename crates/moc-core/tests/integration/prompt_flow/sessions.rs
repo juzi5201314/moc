@@ -25,6 +25,7 @@ async fn plan_role_none_keeps_the_session_model_across_mode_changes() {
     let planned = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.clone(),
             active: true,
         })
@@ -35,6 +36,7 @@ async fn plan_role_none_keeps_the_session_model_across_mode_changes() {
     let exited = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session,
             active: false,
         })
@@ -75,12 +77,16 @@ async fn plan_approval_defaults_to_current_session_model() {
 
     let plan_arguments = json!({
         "title": "Build a small feature",
-        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.",
+        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n",
     });
     let responses = [
         support::tool_stream(vec![
             ("call_plan", "plan", plan_arguments),
-            ("call_exit", "exit_plan", json!({})),
+            (
+                "call_exit",
+                "exit_plan",
+                json!({"recommended_execution_strategy":"normal",}),
+            ),
         ]),
         text_stream("Implementation started."),
     ];
@@ -134,6 +140,23 @@ async fn plan_approval_defaults_to_current_session_model() {
     let approved = harness
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                harness
+                    .client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: session.id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: session.id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::Execute,
@@ -216,9 +239,9 @@ async fn plan_new_session_inherits_current_model() {
                     (
                         "save",
                         "plan",
-                        json!({"title":"子会话方案", "markdown":"# 方案\n实现接口"}),
+                        json!({"title":"子会话方案", "markdown":"# 方案\n实现接口\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     ),
-                    ("exit", "exit_plan", json!({})),
+                    ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ])
             };
             ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
@@ -240,6 +263,22 @@ async fn plan_new_session_inherits_current_model() {
     let approved = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -340,9 +379,9 @@ async fn plan_new_session_uses_selected_execution_model() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"子会话方案", "markdown":"# 方案\n实现接口"}),
+                            json!({"title":"子会话方案", "markdown":"# 方案\n实现接口\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -369,6 +408,22 @@ async fn plan_new_session_uses_selected_execution_model() {
     let rejected = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -390,6 +445,22 @@ async fn plan_new_session_uses_selected_execution_model() {
     let approved = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -687,6 +758,7 @@ input=['text']\n";
         .call::<SessionPrompt>(PromptParams {
             session_id: id.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -761,6 +833,7 @@ input=['text']\n";
         .call::<SessionPrompt>(PromptParams {
             session_id: id2.clone(),
             input: vec![InputPart::Image {
+                number: None,
                 source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                 detail: None,
             }],
@@ -793,6 +866,7 @@ input=['text']\n";
             session_id: id3.clone(),
             input: vec![
                 InputPart::Image {
+                    number: None,
                     source: moc_llm::ImageSource::Url("https://example.invalid/shot.png".into()),
                     detail: None,
                 },

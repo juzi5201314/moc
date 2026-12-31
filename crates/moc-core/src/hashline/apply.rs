@@ -39,7 +39,7 @@ pub struct EditRequest {
     pub move_lines: Option<MoveRequest>,
 }
 
-/// 按操作分桶的线格式编辑集合：`edit` 与 `plan` 的 `edits` 参数共用。
+/// 按操作分桶的线格式编辑集合。
 ///
 /// 在 hashline 语义下，非空区间禁止重叠，边界处插入恒排在替换/删除之前，
 /// 仅同一 `after` 的多次插入依赖桶内顺序，因此分桶与统一操作数组 100% 语义等价。
@@ -512,7 +512,7 @@ pub async fn apply_edit(
 }
 
 /// 提交一份已通过验证的编辑计划；到 rename 前才重读快照确认没有并发写入。
-async fn commit_plan(
+pub(crate) async fn commit_plan(
     plan: EditPlan,
     anchors: &AnchorStore,
     max_file_bytes: u64,

@@ -286,7 +286,14 @@ fn normalize_model_name(raw: &str) -> String {
             s = rest;
         }
     }
-    for vendor in ["anthropic.", "openai.", "deepseek.", "qwen.", "moonshot.", "zhipu."] {
+    for vendor in [
+        "anthropic.",
+        "openai.",
+        "deepseek.",
+        "qwen.",
+        "moonshot.",
+        "zhipu.",
+    ] {
         if let Some(rest) = s.strip_prefix(vendor) {
             s = rest;
         }
@@ -393,31 +400,70 @@ mod tests {
 
     #[test]
     fn model_resolution_covers_all_six_families() {
-        assert_eq!(Encoding::for_model("openai/gpt-5.4:high"), Encoding::O200kBase);
-        assert_eq!(Encoding::for_model("openai/gpt-4o-mini"), Encoding::O200kBase);
+        assert_eq!(
+            Encoding::for_model("openai/gpt-5.4:high"),
+            Encoding::O200kBase
+        );
+        assert_eq!(
+            Encoding::for_model("openai/gpt-4o-mini"),
+            Encoding::O200kBase
+        );
         assert_eq!(Encoding::for_model("openai/gpt-4.1"), Encoding::O200kBase);
-        assert_eq!(Encoding::for_model("openai/gpt-4-turbo"), Encoding::Cl100kBase);
+        assert_eq!(
+            Encoding::for_model("openai/gpt-4-turbo"),
+            Encoding::Cl100kBase
+        );
         assert_eq!(Encoding::for_model("gpt-3.5-turbo"), Encoding::Cl100kBase);
 
-        assert_eq!(Encoding::for_model("anthropic/claude-sonnet-4-6"), Encoding::ClaudeV3);
-        assert_eq!(Encoding::for_model("anthropic/claude-opus-4-6"), Encoding::ClaudeV3);
-        assert_eq!(Encoding::for_model("anthropic/claude-opus-4-7"), Encoding::ClaudeV47);
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-sonnet-4-6"),
+            Encoding::ClaudeV3
+        );
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-opus-4-6"),
+            Encoding::ClaudeV3
+        );
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-opus-4-7"),
+            Encoding::ClaudeV47
+        );
         assert_eq!(
             Encoding::for_model("us.anthropic.claude-opus-4-7-v1:0"),
             Encoding::ClaudeV47
         );
-        assert_eq!(Encoding::for_model("anthropic/claude-opus-5"), Encoding::ClaudeV5);
-        assert_eq!(Encoding::for_model("anthropic/claude-sonnet-5"), Encoding::ClaudeV5Sonnet);
-        assert_eq!(Encoding::for_model("anthropic/claude-haiku-5.5"), Encoding::ClaudeV5Sonnet);
-        assert_eq!(Encoding::for_model("anthropic/claude-haiku-4.5"), Encoding::ClaudeV3);
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-opus-5"),
+            Encoding::ClaudeV5
+        );
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-sonnet-5"),
+            Encoding::ClaudeV5Sonnet
+        );
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-haiku-5.5"),
+            Encoding::ClaudeV5Sonnet
+        );
+        assert_eq!(
+            Encoding::for_model("anthropic/claude-haiku-4.5"),
+            Encoding::ClaudeV3
+        );
 
-        assert_eq!(Encoding::for_model("deepseek/deepseek-reasoner"), Encoding::DeepSeekV3);
+        assert_eq!(
+            Encoding::for_model("deepseek/deepseek-reasoner"),
+            Encoding::DeepSeekV3
+        );
         assert_eq!(Encoding::for_model("qwen/qwen3.5-plus"), Encoding::Qwen3);
         assert_eq!(Encoding::for_model("ollama/qwen3:8b"), Encoding::Qwen3);
         assert_eq!(Encoding::for_model("moonshot/kimi-k2.5"), Encoding::KimiK2);
         assert_eq!(Encoding::for_model("zhipu/glm-5"), Encoding::Glm5);
-        assert_eq!(Encoding::for_model("fusion:deepseek/deepseek-chat+openai/gpt-5"), Encoding::DeepSeekV3);
-        assert_eq!(Encoding::for_model("google/gemini-2.5-pro"), Encoding::O200kBase);
+        assert_eq!(
+            Encoding::for_model("fusion:deepseek/deepseek-chat+openai/gpt-5"),
+            Encoding::DeepSeekV3
+        );
+        assert_eq!(
+            Encoding::for_model("google/gemini-2.5-pro"),
+            Encoding::O200kBase
+        );
     }
 
     #[test]
@@ -467,12 +513,18 @@ mod tests {
             let prefix = enc.prefix_within_tokens(&mixed, budget);
             assert!(!prefix.is_empty());
             assert!(prefix.len() < mixed.len());
-            assert!(enc.count(prefix) <= budget, "{enc:?} prefix exceeded budget");
+            assert!(
+                enc.count(prefix) <= budget,
+                "{enc:?} prefix exceeded budget"
+            );
 
             let suffix = enc.suffix_within_tokens(&mixed, budget);
             assert!(!suffix.is_empty());
             assert!(suffix.len() < mixed.len());
-            assert!(enc.count(suffix) <= budget, "{enc:?} suffix exceeded budget");
+            assert!(
+                enc.count(suffix) <= budget,
+                "{enc:?} suffix exceeded budget"
+            );
         }
     }
 }

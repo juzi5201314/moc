@@ -1,3 +1,6 @@
+import { usePersonal } from "@/store/personal-browser";
+import { sendPersonal } from "@/store/personal-send";
+import { BrowserSource, PersonalAttachments, PersonalDialog } from "./personal-browser";
 // 输入区：多行输入 + 斜杠命令 / 资源 URI 补全 + `!` 手动命令 + 图片与文件（选择 / 粘贴 / 拖放 /
 // 服务端选取）+ 权限、引擎、计划、模型与上下文占用；运行中回车按偏好插队或中断，Ctrl+Enter 排队。
 // 有效引用（命令、`@` 路径、资源 URI、`#N` 图片、`#name` 文件）在输入框里渲染成整体控件。
@@ -102,7 +105,7 @@ import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
-import { recoverableSwarm } from "@/lib/transcript-model";
+import { isCompacting, recoverableSwarm } from "@/lib/transcript-model";
 import { useTouchInput } from "@/lib/use-narrow";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
@@ -132,7 +135,9 @@ import {
   askDraftKey,
   type Attachment as ComposerAttachment,
   type ComposerFile,
+  imageBase,
   type PendingItem,
+  rebaseDraftImages,
   retainDraftImages,
   splitDraftImages,
   stashSubmittedDraft,
@@ -166,7 +171,6 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
-import { openTurbo } from "@/store/turbo";
 import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
@@ -289,7 +293,7 @@ function DraftImage({
               </button>
               {/* 正文用 `#N` 指代这张图 */}
               <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                #{index + 1}
+                #{image.number ?? index + 1}
               </span>
               {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
               <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
@@ -513,6 +517,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   )?.options;
   const draftPermission = effectivePermission(draftSession, permissionOptions);
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
+  const compacting = useTranscript((state) => isCompacting(state.bySession[sessionId]));
   const activeOperationId = useTranscript(
     (state) =>
       state.bySession[sessionId]?.mainOperationId ??
@@ -533,15 +538,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     worktreeStatus === "preparing" ||
     worktreeStatus === "prepare_failed" ||
     worktreeStatus === "cleaned";
-  const running = promptRunning || Boolean(activeOperationId) || skillsWorking;
+  const running = promptRunning || Boolean(activeOperationId) || compacting || skillsWorking;
   const queueState = useQueue((state) => state[sessionId]);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
-  const boost = useTranscript((state) => state.bySession[sessionId]?.boost);
-  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
+  const suspendedBoost = useTranscript((state) => {
+    const boost = state.bySession[sessionId]?.boost;
+    return boost?.suspended ? boost : null;
+  });
   const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
-  const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
+  const pausedBoost = boostDismissed ? null : suspendedBoost;
   const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
@@ -574,6 +581,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const text = draft?.text ?? "";
   const images = draft?.images ?? EMPTY_IMAGES;
+  const committedImages = useTranscript((state) => state.bySession[draftKey]?.userImageCount);
+  const historyImages = useTranscript((state) => state.bySession[draftKey]?.userImages);
+  const base = images.length ? imageBase(images) : (committedImages ?? 0);
+  const imageCount = base + images.length;
+  useLayoutEffect(() => {
+    if (committedImages === undefined || committedImages === base) return;
+    const composer = useComposer.getState();
+    const draft = composer.drafts[draftKey];
+    if (draft) composer.restore(draftKey, rebaseDraftImages(draft, committedImages));
+  }, [draftKey, base, committedImages]);
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const hasAttachments = images.length > 0 || files.length > 0;
@@ -790,10 +807,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     () =>
       bashMode
         ? []
-        : scanRefs(text, { command, imageCount: images.length, fileNames }).filter(
+        : scanRefs(text, { command, imageCount, fileNames }).filter(
             (span) => typingAt === null || typingAt < span.from || typingAt > span.to,
           ),
-    [bashMode, text, command, images.length, fileNames, typingAt],
+    [bashMode, text, command, imageCount, fileNames, typingAt],
   );
   const resourceTokens = useMemo(
     () => [...new Set(spans.filter((span) => span.kind === "resource").map((span) => span.token))],
@@ -838,16 +855,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         ];
       }
       if (span.kind === "image") {
-        const image = images[Number(span.token.slice(1)) - 1];
-        return image
+        const n = Number(span.token.slice(1));
+        const image = images[n - base - 1];
+        const source = image?.source ?? historyImages?.[n]?.source;
+        return source || n <= base
           ? [
               {
                 ...at,
                 chip: {
                   kind: "image",
                   label: span.token,
-                  detail: image.name,
-                  thumb: imageSrc(image.source),
+                  detail: image?.name,
+                  thumb: source && imageSrc(source),
                 },
               },
             ]
@@ -903,7 +922,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       to,
       chip: {
         kind: "paste",
-        label: `#${images.length + visiblePastes.indexOf(paste) + 1}`,
+        label: `#${imageCount + visiblePastes.indexOf(paste) + 1}`,
         detail: `${t("cb.pasted_text")} · ${t("cb.paste_stats", paste)}`,
       },
     });
@@ -1490,8 +1509,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const results = await Promise.allSettled(pictures.map(readImage));
       for (const result of results) {
         if (result.status !== "fulfilled") continue;
-        useComposer.getState().addImage(targetKey, result.value);
-        insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+        const number = useComposer
+          .getState()
+          .addImage(
+            targetKey,
+            result.value,
+            useTranscript.getState().bySession[targetKey]?.userImageCount,
+          );
+        insertRef(`#${number}`, targetKey);
       }
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed > 0) toast.error(t("cb.read_failed", { n: failed }));
@@ -1561,14 +1586,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
       }
     } else {
-      composer.addImage(targetKey, {
-        id: nanoid(),
-        name: result.file.name,
-        source,
-        sketch: result.document,
-        sketchUri: savedUri ?? undefined,
-      });
-      insertRef(`#${useComposer.getState().drafts[targetKey]?.images.length ?? 1}`, targetKey);
+      const number = composer.addImage(
+        targetKey,
+        {
+          id: nanoid(),
+          name: result.file.name,
+          source,
+          sketch: result.document,
+          sketchUri: savedUri ?? undefined,
+        },
+        useTranscript.getState().bySession[targetKey]?.userImageCount,
+      );
+      insertRef(`#${number}`, targetKey);
       if (savedUri) insertRef(savedUri, targetKey);
     }
     requestAnimationFrame(() => editorRef.current?.focus());
@@ -1641,7 +1670,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const payload = JSON.parse(raw) as RefsPayload;
       const composer = useComposer.getState();
       const current = composer.drafts[draftKey] ?? { text: "", images: [], files: [] };
-      const absorbed = absorbRefs(current, payload);
+      const absorbed = absorbRefs(current, payload, base);
       composer.restore(draftKey, {
         ...current,
         images: absorbed.images,
@@ -1680,7 +1709,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const onCopy = (event: ClipboardEvent, view: EditorView, cut: boolean): boolean => {
     const { from, to } = view.state.selection.main;
     const slice = view.state.sliceDoc(from, to);
-    const refs = scanRefs(slice, { imageCount: images.length, fileNames }).filter(
+    const refs = scanRefs(slice, { imageCount, fileNames }).filter(
       (span) => span.kind === "image" || span.kind === "file-ref",
     );
     const selectedPastes = [
@@ -1691,15 +1720,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const order = new Map<number, number>();
     for (const span of refs) {
       const n = Number(span.token.slice(1));
-      if (span.kind !== "image" || order.has(n)) continue;
-      picked.push(images[n - 1]);
-      order.set(n, picked.length);
+      if (span.kind !== "image" || n <= base || order.has(n)) continue;
+      const number = base + picked.length + 1;
+      picked.push({ ...images[n - base - 1], number });
+      order.set(n, number);
     }
     const names = new Set(
       refs.filter((span) => span.kind === "file-ref").map((span) => span.token.slice(1)),
     );
     const payload: RefsPayload = {
-      text: remapImageRefs(slice, images.length, (n) => order.get(n) ?? n),
+      text: remapImageRefs(slice, imageCount, (n) => order.get(n) ?? n),
       images: picked,
       pastes: selectedPastes,
       // 还没上传的浏览器文件无法跨输入框传递，只带有路径的文件。
@@ -1725,7 +1755,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   // ---------- 发送 ----------
 
-  const attached = images.length > 0 || files.length > 0;
+  const local = usePersonal(sessionId);
+  const attached =
+    images.length > 0 || files.length > 0 || (!askExpanded && local.items.length > 0);
   // 运行中投递的插队/排队项必须是完整输入：还在上传或尚未上传的文件先挡住。
   const canSend =
     (text.trim().length > 0 || attached) &&
@@ -1743,6 +1775,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
     if (!canSend) return;
+    if (!askExpanded && local.items.length) {
+      void sendPersonal(sessionId, draft, base, acceptsImages);
+      return;
+    }
     if ((running || draft?.prompt) && !acceptsImages && images.length) {
       toast.warning(t("cb.images_retained"));
       return;
@@ -1793,7 +1829,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
       if (
         !attached &&
-        !(invocation.command.name === "boost" && boost?.suspended) &&
+        !(invocation.command.name === "boost" && suspendedBoost) &&
         invocation.missingRequiredParam &&
         !invocation.gateFailure &&
         !invocation.invalidArgsMessage
@@ -1846,13 +1882,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       toast(t("q.unsynced"));
       return;
     }
-    if (mode === "queue" || runningEnter === "interrupt" || draft?.prompt) {
+    const queueOnly = compacting || mode === "queue";
+    if (queueOnly || runningEnter === "interrupt" || draft?.prompt) {
       void enqueue(
         sessionId,
         activeOperationId,
         { input, mode: draft?.prompt?.mode },
         draft,
-        mode === "active" && runningEnter === "interrupt",
+        !queueOnly && runningEnter === "interrupt",
       );
       return;
     }
@@ -2375,6 +2412,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     else placeholder = t(hasSelection ? "req.other_composer" : "req.custom_composer");
   } else if (skillsWorking) {
     placeholder = t("cb.skills_busy");
+  } else if (compacting) {
+    placeholder = t("cb.ph_compacting");
   } else if (running && touch) {
     placeholder = t(`cb.ph_touch_${runningEnter}`);
   } else if (running) {
@@ -2425,26 +2464,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               disabled={readOnly || blockedBySync || enteringPlan !== undefined}
             />
           )}
-          {!inline && !askExpanded && running && boost && (
-            <div className="truncate px-3 pb-1 text-xs text-muted-foreground" role="status">
-              {boostLabel(boost)}
-            </div>
-          )}
-          {!inline &&
-            !askExpanded &&
-            turbo &&
-            turbo.phase !== "delivered" &&
-            turbo.phase !== "abandoned" && (
-              <div
-                className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground"
-                role="status"
-              >
-                <Button size="sm" variant="ghost" onClick={() => openTurbo(sessionId)}>
-                  Turbo · {turbo.phase}
-                </Button>
-                <span className="truncate">{turbo.message}</span>
-              </div>
-            )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">
@@ -2536,7 +2555,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   items={displayPending}
                   onRemove={(item) => void removePending(item)}
                   onEdit={editPending}
-                  onSendNow={sendPendingNow}
+                  onSendNow={compacting ? undefined : sendPendingNow}
                   onMove={(key, toIndex) => move(sessionId, key, toIndex)}
                 />
               </div>
@@ -2595,13 +2614,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
                 <PastePreviews
                   pastes={visiblePastes}
-                  imageCount={images.length}
+                  imageCount={imageCount}
                   onChange={(id, content) =>
                     useComposer.getState().updatePaste(draftKey, id, content)
                   }
                   onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
                 />
 
+                {!askExpanded && (
+                  <PersonalAttachments sessionId={sessionId} base={base + images.length} />
+                )}
+                <PersonalDialog sessionId={sessionId} />
                 <FoldPanel open={images.length > 0 && !acceptsImages}>
                   <div className="px-3 pt-3">
                     <Tooltip>
@@ -2762,6 +2785,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     onInsertRef={(uri) => insertRef(uri)}
                     onClose={() => editorRef.current?.focus()}
                   />
+                  <BrowserSource sessionId={sessionId} />
                   {!askExpanded && (
                     <>
                       <SessionOptions sessionId={sessionId} />
@@ -2867,7 +2891,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     ) : (
                       <>
                         <ModelControls sessionId={sessionId} />
-                        {running && !canSend ? null : running && !bashMode ? (
+                        {running && !canSend ? null : running && !bashMode && !compacting ? (
                           // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">
                             <Tooltip>
@@ -2913,13 +2937,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 onClick={() => send()}
                                 disabled={!canSend}
                                 className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
-                                aria-label={t("cb.send")}
+                                aria-label={t(compacting ? "cb.queue_send" : "cb.send")}
                               >
-                                <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                {compacting ? (
+                                  <ListPlusIcon className="size-4" />
+                                ) : (
+                                  <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                )}
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="top">
-                              {t(touch ? "cb.send" : "cb.send_hint")}
+                              {t(compacting ? "cb.queue_send" : touch ? "cb.send" : "cb.send_hint")}
                             </TooltipContent>
                           </Tooltip>
                         )}

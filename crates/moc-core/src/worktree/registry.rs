@@ -91,6 +91,8 @@ pub(crate) struct Registration {
     pub error: Option<String>,
     #[serde(default)]
     pub caches: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<super::swarm::Ownership>,
 }
 
 impl Registration {
@@ -121,6 +123,7 @@ impl Registration {
     pub fn for_session(home: &Path, wt: &SessionWorktreeMeta) -> Result<Self, CoreError> {
         let row = Self::load(home, &wt.id)?;
         if !wt.managed
+            || row.swarm.is_some()
             || row.path != Path::new(&wt.path)
             || row.manifest.repo_root != wt.repo_root
             || row.manifest.branch != wt.branch
@@ -202,5 +205,6 @@ pub fn linked_roots(cwd: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
 pub fn managed_roots(home: &Path, cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let (root, repo, _) = linked_roots(cwd)?;
     let row = Registration::load(home, root.file_name()?.to_str()?).ok()?;
-    (row.path == root && row.repo() == repo && !row.removing).then_some((root, repo))
+    (row.swarm.is_none() && row.path == root && row.repo() == repo && !row.removing)
+        .then_some((root, repo))
 }

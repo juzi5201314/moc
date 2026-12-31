@@ -107,7 +107,7 @@ async function mount() {
   return { view, key, text, select, set, editor };
 }
 
-it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文件，不把附件带进历史", async () => {
+function setupQueue() {
   useConnection.setState({
     status: "online",
     server: {
@@ -132,6 +132,42 @@ it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文�
       receipt: { request_id: command.request_id, item_id: "q1", change: "enqueue", version: 1 },
     };
   });
+}
+
+it.each([
+  ["compact", "steer", false],
+  ["prompt", "interrupt", true],
+  ["prompt", "steer", false],
+] as const)("%s 压缩期间按 %s 快捷键只排队", async (kind, runningEnter, queueOnEnter) => {
+  setupQueue();
+  const prefs = usePrefs.getState();
+  usePrefs.setState({ runningEnter, queueOnEnter });
+  useTranscript.getState().mutate(id, (view) => {
+    view.running = kind === "prompt";
+    view.mainOperationId = "op1";
+    view.activeOperationId = "op1";
+    view.activeOperationKind = kind;
+    if (kind === "prompt") view.compactingId = "compact1";
+  });
+  const { key, set } = await mount();
+  set("压缩后发送");
+  key("Enter", { ctrlKey: queueOnEnter });
+  await waitFor(() => expect(useComposer.getState().pending[id]?.[0]?.text).toBe("压缩后发送"));
+  expect(rpc.call).toHaveBeenCalledWith("session/queue", {
+    session_id: id,
+    command: expect.objectContaining({
+      action: expect.objectContaining({ type: "enqueue", target_operation_id: "op1" }),
+    }),
+  });
+  expect(rpc.call).not.toHaveBeenCalledWith("session/steer", expect.anything());
+  expect(actions.sendPrompt).not.toHaveBeenCalled();
+  act(() =>
+    usePrefs.setState({ runningEnter: prefs.runningEnter, queueOnEnter: prefs.queueOnEnter }),
+  );
+});
+
+it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文件，不把附件带进历史", async () => {
+  setupQueue();
   const { key, text, select, set, editor } = await mount();
   const draft = {
     text: `解释 #a.txt ${pasteToken("x")}`,

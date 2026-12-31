@@ -14,6 +14,7 @@ use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::SessionDismissDegradationParams;
 use moc_protocol::methods::SessionDismissDegradationResult;
 use moc_protocol::methods::SessionInfo;
+use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
 use moc_protocol::methods::SessionSetFastModeParams;
@@ -410,7 +411,7 @@ pub(super) async fn session_set_model(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
     let (cwd, model_before, is_subagent) = {
         let state = record.state.lock().await;
         (
@@ -435,13 +436,20 @@ pub(super) async fn session_set_model(
         .inner
         .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
     let cancel = ctx.cancel();
-    let outcome = model::switch(
+    // 主会话先完成切换；确有容量缺口时用真实主操作压缩，供各端定向入队。
+    let compact_after_switch =
+        !is_subagent && params.overflow == SessionModelOverflowAction::Compact;
+    let mut outcome = model::switch(
         &core.inner,
         &caps,
         &cancel,
         &params.session_id,
         &model,
-        params.overflow,
+        if compact_after_switch {
+            SessionModelOverflowAction::Switch
+        } else {
+            params.overflow
+        },
         remember,
     )
     .await
@@ -455,7 +463,32 @@ pub(super) async fn session_set_model(
         .map_err(to_rpc)?;
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(&core.inner, &state, "model", &model_before, &session.model).await;
-    drop(_prompt);
+    if compact_after_switch && outcome.overflow.is_some() {
+        let inner = core.inner.clone();
+        outcome.compaction_error = core
+            .run_admitted_operation(
+                &ctx,
+                &params.session_id,
+                super::operation::OperationAdmission::Main,
+                |op, guard| async move {
+                    model::run_compact(
+                        &inner,
+                        &record,
+                        &op,
+                        guard,
+                        prompt_lock,
+                        crate::compact::CompactReason::Switch,
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+            .err()
+            .map(|error| error.message);
+    } else {
+        drop(prompt_lock);
+    }
     core.inner
         .flush_session_updates_for_connection(&params.session_id, ctx.connection_id())
         .await;

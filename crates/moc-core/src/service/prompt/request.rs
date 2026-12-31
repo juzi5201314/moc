@@ -12,6 +12,7 @@ use moc_protocol::methods::InputPart;
 use tokio::io::AsyncReadExt;
 
 pub(crate) async fn project_input(
+    image_base: usize,
     input: Vec<InputPart>,
     capabilities: crate::ModelCapabilities,
     cwd: &Path,
@@ -19,8 +20,8 @@ pub(crate) async fn project_input(
     config: &crate::ResolvedConfig,
 ) -> Result<Message, crate::CoreError> {
     let mut content = Vec::with_capacity(input.len());
-    // 图片按出现顺序编号，标签紧挨图片前面：正文里的 `#N` 由此对上第 N 张图。
-    let mut images = 0;
+    // 图片标签紧贴图片。队列中的草稿编号可能与最终提交顺序不同。
+    let mut images = image_base;
     for part in input {
         match part {
             InputPart::Text { text } => {
@@ -34,13 +35,17 @@ pub(crate) async fn project_input(
                 )
                 .await?;
             }
-            InputPart::Image { source, detail } => {
+            InputPart::Image {
+                source,
+                detail,
+                number,
+            } => {
                 if !capabilities.image {
                     return Err(crate::CoreError::UnsupportedImageInput);
                 }
                 images += 1;
                 content.push(ContentPart::Text(
-                    crate::resources::attach::wrap_image_label(images),
+                    crate::resources::attach::wrap_image_label(number.unwrap_or(images)),
                 ));
                 content.push(ContentPart::Image {
                     source: normalize_image_source(source, cwd).await?,
@@ -66,10 +71,12 @@ pub(crate) async fn project_input(
             }
         }
     }
-    Ok(Message {
+    let mut message = Message {
         role: Role::User,
         content: content.into(),
-    })
+    };
+    crate::session::images::number(&mut message, image_base);
+    Ok(message)
 }
 
 async fn append_file(
@@ -883,7 +890,7 @@ thinkingBudget = 0
                 audio: true,
                 ..Default::default()
             };
-            let msg = project_input(inputs.clone(), caps, &cwd, &anchors, &config)
+            let msg = project_input(0, inputs.clone(), caps, &cwd, &anchors, &config)
                 .await
                 .unwrap();
             let json = serde_json::to_string(&msg).unwrap();
@@ -903,21 +910,30 @@ thinkingBudget = 0
     #[tokio::test]
     async fn unsupported_images_are_rejected_and_local_paths_become_base64() {
         let image = || InputPart::Image {
+            number: None,
             source: ImageSource::Url("https://example.invalid/image.png".into()),
             detail: None,
         };
         let (dir, anchors, config) = attach_fixture();
         let cwd = dir.path().join("repo");
-        let unsupported = project_input(vec![image()], Default::default(), &cwd, &anchors, &config)
-            .await
-            .expect_err("不支持图片时应拒绝输入");
+        let unsupported = project_input(
+            0,
+            vec![image()],
+            Default::default(),
+            &cwd,
+            &anchors,
+            &config,
+        )
+        .await
+        .expect_err("不支持图片时应拒绝输入");
         assert!(matches!(
             unsupported,
             crate::CoreError::UnsupportedImageInput
         ));
         // 每张图前面紧挨一个 `#N` 标签块，正文里的 `#N` 由此对上第 N 张图。
-        let label = crate::resources::attach::wrap_image_label(1);
+        let label = crate::resources::attach::wrap_image_label(3);
         let supported = project_input(
+            2,
             vec![image(), image()],
             crate::ModelCapabilities {
                 image: true,
@@ -933,13 +949,14 @@ thinkingBudget = 0
         assert!(matches!(supported.content[1], ContentPart::Image { .. }));
         assert!(matches!(
             &supported.content[2],
-            ContentPart::Text(text) if *text == crate::resources::attach::wrap_image_label(2)
+            ContentPart::Text(text) if *text == crate::resources::attach::wrap_image_label(4)
         ));
 
         tokio::fs::write(cwd.join("shot.png"), b"png-bytes")
             .await
             .expect("写入图片");
         let local = project_input(
+            0,
             vec![InputPart::Text {
                 text: "请查看 @shot.png".into(),
             }],
@@ -958,7 +975,7 @@ thinkingBudget = 0
                 media_type, data, ..
             },
             ..
-        } = &local.content[1]
+        } = &local.content[2]
         else {
             panic!("本地图片应转换为 Base64");
         };
@@ -976,6 +993,7 @@ thinkingBudget = 0
             .expect("设置图片大小");
 
         let error = project_input(
+            0,
             vec![InputPart::Text {
                 text: "查看 @large.png".into(),
             }],
@@ -1006,6 +1024,7 @@ thinkingBudget = 0
         std::fs::write(cwd.join("pkg").join("mod.rs"), "pub mod x {}\n").expect("写子文件");
 
         let message = project_input(
+            0,
             vec![InputPart::Text {
                 text: "看 @note.txt 和 @pkg 还有 @missing 与 @@literal".into(),
             }],
@@ -1066,6 +1085,7 @@ thinkingBudget = 0
         std::fs::write(&upload, "secret body").expect("写文件");
 
         let message = project_input(
+            0,
             vec![InputPart::File {
                 path: upload.display().to_string(),
                 name: "report.pdf".into(),
@@ -1095,6 +1115,7 @@ thinkingBudget = 0
         assert!(!text.contains("secret body"), "内容不能内联：{text}");
 
         let missing = project_input(
+            0,
             vec![InputPart::File {
                 path: dir.path().join("gone.txt").display().to_string(),
                 name: "gone.txt".into(),
@@ -1118,6 +1139,7 @@ thinkingBudget = 0
         std::fs::write(cwd.join("design notes.md"), "# notes\n").expect("写文件");
 
         let message = project_input(
+            0,
             vec![InputPart::Text {
                 text: "看 @design notes.md 这一段".into(),
             }],
@@ -1160,6 +1182,7 @@ thinkingBudget = 0
         std::fs::write(cwd.join(filename), "many spaces\n").expect("写文件");
 
         let message = project_input(
+            0,
             vec![InputPart::Text {
                 text: format!("看 @{filename} 这一段"),
             }],

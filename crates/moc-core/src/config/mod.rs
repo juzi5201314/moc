@@ -116,6 +116,7 @@ pub struct ResolvedConfig {
     pub(crate) fetch_pool: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
     pub roles: ModelRoles,
     pub auto_plan_review: bool,
+    pub unattended_strategy: schema::UnattendedStrategy,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
     pub fusion: FusionDefaults,
     /// `[models.pricing]`：在线模型价格自动匹配与定时更新配置。
@@ -582,6 +583,15 @@ impl ResolvedConfig {
             fetch_pool: Default::default(),
             roles: document.models.roles,
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
+            // 项目配置不能授权额外模型用量。
+            unattended_strategy: base_raw
+                .get("plan")
+                .and_then(|p| p.get("unattended_strategy"))
+                .cloned()
+                .map(|x| x.try_into())
+                .transpose()
+                .map_err(|e| crate::CoreError::Config(e.to_string()))?
+                .unwrap_or_default(),
             swarm: document.swarm,
             boost: document.boost,
             turbo: document.turbo,

@@ -23,6 +23,7 @@ import {
   placeholder as placeholderText,
   WidgetType,
 } from "@codemirror/view";
+import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 import {
   type CSSProperties,
   type Ref,
@@ -35,6 +36,9 @@ import {
 import { createPortal } from "react-dom";
 import { KBD } from "@/components/common/icon-button";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
+import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
+import { useMobile } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { editorMaxHeight, observeEditorShrink } from "./composer-layout";
 
@@ -222,6 +226,8 @@ export function handleInputHistory(
 const placeholderConf = new Compartment();
 const attributesConf = new Compartment();
 
+const MOBILE_LINES = 3;
+
 // CodeMirror 每次创建主题都会注册新样式。高度由外层变量传入，所有草稿共用同一主题。
 const baseTheme = EditorView.theme({
   "&": {
@@ -238,7 +244,10 @@ const baseTheme = EditorView.theme({
     overflowY: "auto",
     maxHeight: "var(--composer-max-height)",
   },
-  ".cm-content": { padding: "16px 16px 6px", caretColor: "var(--foreground)" },
+  ".cm-content": {
+    padding: "var(--composer-content-padding, 16px 16px 6px)",
+    caretColor: "var(--foreground)",
+  },
   ".cm-line": { padding: "0" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--foreground)" },
   ".cm-placeholder": { color: "var(--text-tertiary)" },
@@ -313,6 +322,10 @@ export function ComposerEditor({
   onCopy,
   ref,
 }: ComposerEditorProps) {
+  const t = useT();
+  const mobile = useMobile();
+  const [overflowing, setOverflowing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const lastDraftKeyRef = useRef(draftKey);
@@ -411,6 +424,25 @@ export function ComposerEditor({
     };
   }, []);
 
+  // 观察内容而非限高后的滚动区，软换行、引用胶囊和旋转屏幕都会改变实际行数。
+  const measureLines = mobile && value.length > 0;
+  useLayoutEffect(() => {
+    const content = viewRef.current?.contentDOM;
+    if (!measureLines || !content || typeof ResizeObserver === "undefined") {
+      setOverflowing(false);
+      setExpanded(false);
+      return;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      const lineHeight = Number.parseFloat(getComputedStyle(content).lineHeight);
+      const overflow = entry.contentRect.height > MOBILE_LINES * lineHeight;
+      setOverflowing(overflow);
+      if (!overflow) setExpanded(false);
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [measureLines]);
+
   // 受控内容与控件装饰：草稿切换时重置 EditorState 以隔离撤销栈；同草稿只替换差异段以保住光标与撤销栈。
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -429,6 +461,7 @@ export function ComposerEditor({
     }
     if (changedDraft) {
       lastDraftKeyRef.current = draftKey;
+      setExpanded(false);
       // 先装好装饰再替换视图，避免先挂载纯文本又同步读取选区。
       view.setState(effects.length ? state.update({ effects }).state : state);
       return;
@@ -492,17 +525,34 @@ export function ComposerEditor({
     [],
   );
 
+  const limit = editorMaxHeight(maxHeight);
+  // 手机端将上下留白移到滚动区外，右边固定留出图标位置，显隐时文字不重新折行。
   return (
     <div
       ref={hostRef}
-      className={cn("moc-composer-input w-full", className)}
+      className={cn("moc-composer-input w-full", mobile && "relative pt-4 pb-1.5", className)}
       style={
         {
-          "--composer-min-height": `${minHeight}px`,
-          "--composer-max-height": editorMaxHeight(maxHeight),
+          "--composer-content-padding": mobile ? "0 44px 0 16px" : undefined,
+          "--composer-min-height": mobile ? "0px" : `${minHeight}px`,
+          "--composer-max-height": mobile && !expanded ? `min(${MOBILE_LINES}lh, ${limit})` : limit,
         } as CSSProperties
       }
     >
+      {mobile && overflowing && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-lg"
+          className="absolute top-1 right-1"
+          aria-label={t(expanded ? "cb.collapse_input" : "cb.expand_input")}
+          aria-expanded={expanded}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
+        </Button>
+      )}
       {[...slots].map(([element, entry]) =>
         createPortal(
           <RefChip

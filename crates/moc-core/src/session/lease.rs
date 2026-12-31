@@ -7,6 +7,22 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl SessionTable {
+    pub(super) fn own(
+        &self,
+        path: std::path::PathBuf,
+        frontend: &str,
+    ) -> Result<Arc<lock::SessionLockGuard>, CoreError> {
+        let mut owners = self.owners.lock();
+        if let Some(held) = owners.get(&path).and_then(std::sync::Weak::upgrade) {
+            return Ok(held);
+        }
+        if owners.len() >= 512 {
+            owners.retain(|_, owner| owner.strong_count() != 0);
+        }
+        let held = Arc::new(lock::SessionLockGuard::acquire(&path, frontend)?);
+        owners.insert(path, Arc::downgrade(&held));
+        Ok(held)
+    }
     /// 取会话写租约；已持有则直接返回。
     ///
     /// 只读打开过的会话升级为写模式时，先拿到租约再对齐磁盘：租约之前的写入可能来自
@@ -74,7 +90,7 @@ impl SessionTable {
         if let Some(directory) = record.paths.transcript.parent() {
             tokio::fs::create_dir_all(directory).await?;
         }
-        let lease = lock::SessionLockGuard::acquire(record.paths.lock_file(session_id), frontend)?;
+        let lease = self.own(record.paths.lock_file(session_id), frontend)?;
         let _append = record.append_lock.lock().await;
         let file_slot = record.file.lock().await;
         if let Some(file) = file_slot.as_ref() {
@@ -93,21 +109,40 @@ impl SessionTable {
         }
         drop(file_slot);
         self.check_record(session_id, record)?;
-        let lease = Arc::new(lease);
         if let Err(error) = gate.reload(record, Arc::clone(&lease)).await {
             tracing::error!(%error, %session_id, "无法核对待发队列，暂停派发");
             gate.fault = true;
         }
         self.check_record(session_id, record)?;
         *record.lease.lock() = Some(lease);
+        record.ownership.lock().take();
         record.pinned.store(true, Ordering::Release);
         Ok(())
     }
 
-    /// 释放本进程持有的写租约；返回是否确实持有。
-    ///
-    /// 不允许跨进程强夺：内核锁没有安全抢占方式，删掉别人正在用的锁文件只会让两个
-    /// 进程同时写。需要写入就请持有者卸载会话或退出进程。
+    /// 维护操作只回收自己临时载入且没有其他使用者的记录。
+    pub(crate) fn finish_temporary(&self, sid: &str, record: &Arc<SessionRecord>) {
+        let Ok(mut gate) = record.lease_gate.try_lock() else {
+            return;
+        };
+        let Ok(_prompt) = record.try_prompt_lock() else {
+            return;
+        };
+        let Ok(_files) = record.files.try_write() else {
+            return;
+        };
+        let mut records = self.records.write();
+        if Arc::strong_count(record) == 2
+            && records.get(sid).is_some_and(|r| Arc::ptr_eq(record, r))
+        {
+            record.active.store(false, Ordering::Release);
+            records.remove(sid);
+            self.release_locked(record, &mut gate);
+        }
+    }
+
+    /// 仅测试直接模拟降级和重放；生产路径必须先卸载。
+    #[cfg(test)]
     pub fn release_lease(&self, record: &SessionRecord) -> bool {
         let Ok(mut gate) = record.lease_gate.try_lock() else {
             return false;
@@ -121,7 +156,8 @@ impl SessionTable {
         gate: &mut super::queue::QueueState,
     ) -> bool {
         *gate = Default::default();
-        record.lease.lock().take().is_some()
+        let read = record.ownership.lock().take();
+        record.lease.lock().take().is_some() || read.is_some()
     }
 
     /// 会话当前写租约的持有者投影：本进程持有则直接给出，否则探测其它进程。
@@ -145,7 +181,7 @@ impl SessionTable {
         session_id: &str,
         record: &SessionRecord,
     ) -> Option<SessionLockInfo> {
-        if record.lease.lock().is_some() {
+        if record.lease.lock().is_some() || record.ownership.lock().is_some() {
             None
         } else {
             lock::read(record.paths.lock_file(session_id))

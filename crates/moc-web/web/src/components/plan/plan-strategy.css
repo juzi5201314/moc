@@ -1,0 +1,5 @@
+.plan-recommendation {
+  text-decoration: underline dotted color-mix(in srgb, var(--muted-foreground) 75%, transparent);
+  text-underline-offset: 0.3em;
+  text-decoration-skip-ink: none;
+}
