@@ -1,13 +1,11 @@
 name: 发布
+run-name: 发布 ${{ inputs.tag }}
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "需要构建和发布的已有版本 tag"
+        description: "需要构建和发布的已有版本 tag（从 master 分支触发以复用并更新默认分支缓存）"
         required: true
         type: string
 
@@ -16,7 +14,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
   queue: max
 
@@ -38,20 +36,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ inputs.tag }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: 校验 SemVer tag
         id: version
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: python scripts/release.py validate "$TAG"
       - name: 准备草稿 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: python scripts/release.py prepare "$TAG"
 
   build-web:
@@ -104,18 +102,22 @@ jobs:
             os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             jobs: "4"
+            deployment_target: ""
           - platform: macos-x86_64
-            os: macos-15
+            os: macos-latest
             target: x86_64-apple-darwin
             jobs: "3"
+            deployment_target: "13.0"
           - platform: macos-aarch64
-            os: macos-15
+            os: macos-latest
             target: aarch64-apple-darwin
             jobs: "3"
+            deployment_target: "13.0"
           - platform: windows-x86_64-msvc
             os: windows-latest
             target: x86_64-pc-windows-msvc
             jobs: "4"
+            deployment_target: ""
     env:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
@@ -123,26 +125,53 @@ jobs:
       MOC_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       CARGO_BUILD_JOBS: ${{ matrix.jobs }}
       CARGO_INCREMENTAL: "0"
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_ENABLED: "true"
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
       MOC_WEB_PREBUILT_ASSETS: ${{ github.workspace }}/web-assets
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+      - name: 将构建目录加入 Windows Defender 排除列表
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            $cargoHome,
+            $rustupHome,
+            $env:RUNNER_TEMP
+          ) | Where-Object { $_ } | Select-Object -Unique
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+            Write-Host "已将构建目录加入 Windows Defender 排除列表：$($paths -join ', ')"
+          } catch {
+            Write-Warning "配置 Windows Defender 排除列表失败（忽略并继续）：$_"
+          }
       - uses: actions/download-artifact@v8
         with:
           name: web-assets
           path: web-assets
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: 读取 Rust 工具链版本
+        id: toolchain
+        shell: bash
+        run: |
+          if [ -f rust-toolchain.toml ]; then
+            channel=$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
+          fi
+          channel=${channel:-nightly}
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           targets: ${{ matrix.target }}
-      - name: 启用 sccache（GitHub Actions 后端）
-        uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-v2-${{ matrix.target }}
-          save-if: true
+          shared-key: release-v3-${{ matrix.target }}
+          cache-workspace-crates: true
+          env-vars: MACOSX_DEPLOYMENT_TARGET
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -218,9 +247,6 @@ jobs:
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
         run: cargo build --release --locked --bin moc --target $env:TARGET
-      - name: 输出 sccache 统计
-        if: always()
-        run: sccache --show-stats
       - name: 校验版本并打包 Unix 分发文件
         if: runner.os != 'Windows'
         run: python scripts/release.py package "$TAG" --platform "$PLATFORM"

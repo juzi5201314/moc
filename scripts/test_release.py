@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -226,6 +227,45 @@ pathlib.Path(args[args.index("-o") + 1]).write_bytes(data)
                     capture_output=True, text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_windows_installer_selects_beta_across_release_pages(self):
+        pwsh = shutil.which("pwsh") or shutil.which("pwsh.exe")
+        if not pwsh:
+            self.skipTest("需要 PowerShell")
+        command = r'''
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+function Invoke-RestMethod($Uri) {
+    $numbers = switch -Wildcard ($Uri) {
+        '*&page=1' { 1..100 }
+        '*&page=2' { 102, 101 }
+        default { throw $Uri }
+    }
+    $releases = foreach ($n in $numbers) {
+        $tag = "v1.0.0-beta.$n"
+        $file = "moc-$tag-$platform.exe"
+        [pscustomobject]@{ tag_name = $tag; draft = $false; assets = @(@{name = $file}, @{name = "$file.sha256"}) }
+    }
+    # 与 Invoke-RestMethod 一致，整页数组作为单个管道对象返回。
+    return ,$releases
+}
+function Invoke-WebRequest($Uri) { throw [OperationCanceledException]::new($Uri) }
+$dir = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+try {
+    $installer = Get-Content -Raw -Encoding UTF8 ./distribution/install.ps1
+    & ([scriptblock]::Create($installer)) -InstallDir $dir
+} catch [OperationCanceledException] {
+    $_.Exception.Message
+} finally {
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
+'''
+        result = subprocess.run(
+            [pwsh, "-NoProfile", "-NonInteractive", "-Command", command],
+            cwd=ROOT, capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("/v1.0.0-beta.102/moc-v1.0.0-beta.102-windows-", result.stdout)
 
     @unittest.skipIf(os.name == "nt", "Unix 安装脚本测试")
     def test_installers_choose_highest_semver_with_current_platform_assets(self):
