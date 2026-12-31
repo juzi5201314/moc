@@ -90,10 +90,11 @@ moc update v0.1.0-rc.1      # 安装精确版本（允许降级）
 
 ### 发布一个新版本
 
-```bash
-git tag -a v0.2.0-beta.1 -m "发布 moc 0.2.0-beta.1"
-git push origin v0.2.0-beta.1
-```
+在 moc 仓库内向 agent 发送 `/skill:release 发布 moc`。需要 Git、Python 3.11+、Cargo 和已登录且有上游写权限的 `gh`。发布不跑本地构建或测试，也不等待普通测试 CI。
+
+1. **预检与选版**：有未提交或未跟踪文件时停止。同步上游分支与 tag 后，agent 对照上次已完成的 Release、提交记录和当前实现，给出版本建议、中文变更说明和待推送范围。选定版本即授权本次提交、推送和发布，取消则不写入。
+2. **提交与打标**：同步 `crates/moc-cli/Cargo.toml` 的包版本和 `Cargo.lock` 中的 `moc-cli` 版本，中文说明存入 `docs/releases/<tag>.md`。先提交，再给发布提交创建带附注的新 tag，原子推送分支和 tag。内部库不跟随升版。普通本地构建读取 CLI 包版本，发布构建读取同版本的 tag。
+3. **跟踪与验收**：构建期间将同一份中文说明写入 Actions 创建的 Release。等对应 tag 和提交的发布构建（含 `finalize`）以及本次触发的安装站点部署成功后，核对版本、正文、四平台共 16 个附件、Latest 和预发布标记，并逐字节比对两个线上安装脚本。安装与更新根据通道动态选版，无需逐版修改脚本。
 
 推送合法 `v<SemVer>` tag（非法格式如 `v1`、`v01.0.0`、`v1.0.0-beta.01` 在构建前被拦截）触发发布工作流：
 
@@ -105,7 +106,9 @@ git push origin v0.2.0-beta.1
 
 部分平台失败时，已公开平台仍可正常使用；重跑失败任务或在 **Actions → 发布 → Run workflow** 指定原 tag 可补齐缺失平台，请勿删除既有公开 Release 或移动已发布 tag。
 
-### 本地轻量验证
+### 维护发布链路时的可选验证
+
+以下命令用于开发时检查安装和更新逻辑，不是日常发布的前置条件。
 
 ```bash
 cargo test -p moc-cli --lib update:: --locked

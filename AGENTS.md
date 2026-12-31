@@ -32,7 +32,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **停止与恢复**：WebUI 点击 `Stop`，TUI 按 `Esc`；输入 `/retry` 或点击 Web `Resume` 继续。`Core::shutdown` 默认休眠当前工作树，重新打开会话时由 `SessionSnapshot.recoverable` 提供恢复摘要。
 - **媒体解困**：会话空闲时，`/shake media` 在本地从模型上下文移除已有图片与音视频，原始记录不变。若上一轮失败，随后用 `/retry` 继续（见 [docs/images.md](docs/images.md)）。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
-- **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。
+- **发布**：`/skill:release 发布 moc`（`.agents/skills/release/`）。先检查工作区干净，由用户选择版本；不以本地测试或普通测试 CI 为门槛。同步 `crates/moc-cli/Cargo.toml` 和 `Cargo.lock` 中的 CLI 版本，提交 `docs/releases/<tag>.md` 中文说明后打新 tag 并原子推送。Actions 通过 `MOC_RELEASE_VERSION` 注入版本，单次打包 WebUI，再并行构建四平台。等发布构建成功并核对 Release 正文、附件、Latest 和安装更新入口，详见 `docs/release.md`。
 
 ## 环境要求
 
