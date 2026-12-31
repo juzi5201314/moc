@@ -11,6 +11,47 @@ async fn wait(rx: &mut watch::Receiver<UpdateStatus>, phase: Phase) -> UpdateSta
 }
 
 #[tokio::test]
+async fn restart_checks_for_updates_despite_fresh_cache() {
+    let Some(name) = asset_file_name("v9.9.9") else {
+        return;
+    };
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = || {
+        let mut service = Service::new(dir.path().into(), dir.path().join("moc"), true);
+        Arc::get_mut(&mut service.settings).unwrap().api = Some(server.uri());
+        service
+    };
+    Mock::given(method("GET"))
+        .and(path("/releases"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let release = serde_json::json!({
+        "tag_name": "v9.9.9",
+        "assets": [
+            { "name": name, "browser_download_url": "" },
+            { "name": format!("{name}.sha256"), "browser_download_url": "" },
+        ]
+    });
+    Mock::given(method("GET"))
+        .and(path("/releases"))
+        .respond_with(ResponseTemplate::new(200).set_body_json([release]))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    service().query().await.unwrap();
+    let restarted = service();
+    assert!(restarted.cached().unwrap().0.notes.is_empty());
+    let mut rx = restarted.subscribe();
+    moc_shared::task::spawn(restarted.run_checks());
+    let offer = wait(&mut rx, Phase::Available).await;
+    assert_eq!(offer.target.as_deref(), Some("v9.9.9"));
+}
+
+#[tokio::test]
 async fn shared_install_requires_offered_version_and_preserves_original_on_failure() {
     let Some(name) = asset_file_name("v9.9.9") else {
         return;

@@ -75,39 +75,42 @@ impl Service {
             && asset_file_name(CURRENT_VERSION).is_some();
         let service = Self::new(home, exe, supported);
         if supported {
-            let scheduled = service.clone();
-            moc_shared::task::spawn(async move {
-                loop {
-                    let enabled = !scheduled.settings.disabled.exists();
-                    scheduled.state.send_if_modified(|s| {
-                        if s.auto_check == enabled {
-                            return false;
-                        }
-                        s.auto_check = enabled;
-                        true
-                    });
-                    let mut delay = INTERVAL;
-                    if enabled {
-                        if let Some((offer, remaining)) = scheduled.cached() {
-                            scheduled.state.send_if_modified(|s| {
-                                if !s.auto_check
-                                    || !matches!(s.phase, Phase::Idle | Phase::Available)
-                                {
-                                    return false;
-                                }
-                                Self::publish(s, offer);
-                                true
-                            });
-                            delay = remaining;
-                        } else {
-                            scheduled.start_check(false);
-                        }
-                    }
-                    tokio::time::sleep(delay).await;
-                }
-            });
+            moc_shared::task::spawn(service.clone().run_checks());
         }
         service
+    }
+
+    async fn run_checks(self) {
+        // 缓存只用于合并运行期间的定时检查，避免重启后错过新版本。
+        self.start_check(false);
+        let mut delay = INTERVAL;
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = INTERVAL;
+            let enabled = !self.settings.disabled.exists();
+            self.state.send_if_modified(|s| {
+                if s.auto_check == enabled {
+                    return false;
+                }
+                s.auto_check = enabled;
+                true
+            });
+            if !enabled {
+                continue;
+            }
+            if let Some((offer, remaining)) = self.cached() {
+                self.state.send_if_modified(|s| {
+                    if !s.auto_check || !matches!(s.phase, Phase::Idle | Phase::Available) {
+                        return false;
+                    }
+                    Self::publish(s, offer);
+                    true
+                });
+                delay = remaining;
+            } else {
+                self.start_check(false);
+            }
+        }
     }
 
     fn new(home: PathBuf, exe: PathBuf, supported: bool) -> Self {
