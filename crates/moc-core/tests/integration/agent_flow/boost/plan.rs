@@ -2,7 +2,7 @@
 use super::*;
 use moc_core::session::{entries::Entry, store::SessionStore};
 
-use super::super::plan::{contract, draft, execute};
+use super::super::plan::{contract, draft, execute, settled_run};
 
 #[tokio::test]
 async fn final_answer_ends_boost_but_keeps_blocked_plan_paused() {
@@ -15,10 +15,6 @@ async fn final_answer_ends_boost_but_keeps_blocked_plan_paused() {
             1 => call("yield", report("FIRST_REPORT")),
             2 => call("yield", report("IMPROVED_REPORT")),
             3 => call(
-                "plan_check",
-                json!({"item":1,"status":"blocked","observation":"等待用户授权检查接口"}),
-            ),
-            4 => call(
                 "boost",
                 json!({"action":"finish","outcome":"blocked","evidence":"缺少用户授权"}),
             ),
@@ -36,9 +32,9 @@ async fn final_answer_ends_boost_but_keeps_blocked_plan_paused() {
             .iter()
             .any(|update| matches!(update, SessionUpdate::BoostChanged { boost: None }))
     );
-    let run = contract(&h, &id).await.run.unwrap();
+    let run = settled_run(&h, &id).await;
     assert_eq!(run.status, PlanRunStatus::Paused);
-    assert_eq!(run.results[0].status, PlanItemStatus::Blocked);
+    assert!(run.results.is_empty());
     h.close().await;
 }
 
@@ -60,7 +56,7 @@ async fn approved_plan_reaches_both_workers_and_resumes_after_restart() {
 }
 
 #[tokio::test]
-async fn incomplete_verdict_keeps_plan_paused_even_with_all_checks_passed() {
+async fn incomplete_verdict_keeps_plan_paused_after_normal_answer() {
     resume_plan(WorkerLog::Header, "incomplete", PlanRunStatus::Paused).await;
 }
 
@@ -71,6 +67,7 @@ async fn resume_plan(log: WorkerLog, verdict: &'static str, expected: PlanRunSta
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
     mount_router(&upstream, move |body| {
+        assert!(!tool_names(body).contains(&"plan_check"));
         let mut seen = seen.lock();
         seen.push(body["messages"].clone());
         match seen.len() {
@@ -83,24 +80,7 @@ async fn resume_plan(log: WorkerLog, verdict: &'static str, expected: PlanRunSta
                 support::tool_stream(vec![("inspect", "read", json!({"path":uri}))]),
                 "text/event-stream",
             ),
-            8 => call("plan_check", json!({})),
-            9 => {
-                let proof = body["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find_map(|m| {
-                        let output: Value = serde_json::from_str(m["content"].as_str()?).ok()?;
-                        output["evidence"][0][0].as_str().map(str::to_owned)
-                    })
-                    .expect("主会话应取得验收证据");
-                call(
-                    "plan_check",
-                    json!({"item":1,"status":"passed","observation":"已读到接口标记","evidence":[proof]}),
-                )
-            }
-            10 => call(
+            8 => call(
                 "boost",
                 json!({"action":"finish","outcome":verdict,"evidence":"核对标记"}),
             ),
@@ -151,7 +131,7 @@ async fn resume_plan(log: WorkerLog, verdict: &'static str, expected: PlanRunSta
     assert_eq!(result.message.text(), "DONE");
     assert!(snapshot(&h, &id).await.boost.is_none());
     let run = contract(&h, &id).await.run.unwrap();
-    assert_eq!(run.results[0].status, PlanItemStatus::Passed);
+    assert!(run.results.is_empty());
     assert_eq!(run.status, expected);
     let first = h
         .updates

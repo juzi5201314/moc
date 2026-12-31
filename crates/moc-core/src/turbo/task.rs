@@ -50,8 +50,6 @@ pub(super) struct Task {
     pub writing: bool,
     pub root_tokens: u64,
     pub checks: Vec<Check>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepared: Option<(String, serde_json::Value)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

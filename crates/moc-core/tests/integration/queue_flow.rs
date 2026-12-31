@@ -210,14 +210,7 @@ async fn with_review_pause(
                 signal.notify_one();
                 response = response.set_delay(Duration::from_secs(3));
             }
-            let mut stream = responses.get(i).cloned().unwrap_or_else(|| text_stream("ok"));
-            if stream.contains("$EVIDENCE") {
-                let proof = body["messages"].as_array().unwrap().iter().rev().find_map(|message| {
-                    let output: serde_json::Value = serde_json::from_str(message["content"].as_str()?).ok()?;
-                    output["evidence"][0][0].as_str().map(str::to_owned)
-                }).expect("执行轮必须先取得真实验收证据");
-                stream = stream.replace("$EVIDENCE", &proof);
-            }
+            let stream = responses.get(i).cloned().unwrap_or_else(|| text_stream("ok"));
             response.set_body_string(stream)
         })
         .mount(&server)
@@ -496,7 +489,7 @@ async fn unattended_approval_needs_successful_execution_before_dispatch() {
             (
                 "save",
                 "plan",
-                json!({"title":"检查","markdown":"核对结果\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
+                json!({"title":"检查","markdown":"核对结果\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n- [ ] 检查权限 ⇒ 能访问接口\n"}),
             ),
             (
                 "submit",
@@ -510,26 +503,12 @@ async fn unattended_approval_needs_successful_execution_before_dispatch() {
             json!({"report":"已核实","result":{"summary":"通过","findings":[],"checks":[]}}),
         )]);
         let execution = if success {
-            text_stream("已执行")
+            text_stream("核对完成，接口权限尚未验证。")
         } else {
             text_stream("截断").replace("\"stop\"", "\"length\"")
         };
-        // 执行轮既要提交可核验的证据，也要正常结束，才能放行后继。
-        let inspect = tool_stream(vec![("inspect", "find", json!({"glob":["*.toml"]}))]);
-        let list = tool_stream(vec![("list", "plan_check", json!({}))]);
-        let check = tool_stream(vec![(
-            "check",
-            "plan_check",
-            json!({
-                "item":1, "status":"passed", "observation":"已核对工作区的配置文件列表", "evidence":["$EVIDENCE"]
-            }),
-        )]);
-        let (_server, h, sid, op, held) = with_responses(
-            "web",
-            vec![plan, report, inspect, list, check, execution],
-            true,
-        )
-        .await;
+        let (_server, h, sid, op, held) =
+            with_responses("web", vec![plan, report, execution], true).await;
         command(&h, &sid, enqueue(&op, "B", 0)).await;
         drop(held);
         let queue = wait_for(&h, &sid, |q| q.paused.is_some() || q.items.is_empty()).await;
@@ -546,6 +525,26 @@ async fn unattended_approval_needs_successful_execution_before_dispatch() {
             "{inputs:?}，{queue:?}"
         );
         assert_eq!(queue.items.is_empty(), success);
+        let run = h
+            .client
+            .call::<SessionPlanContract>(SessionPlanContractParams {
+                session_id: sid.clone(),
+                plan_ids: vec![],
+            })
+            .await
+            .unwrap()
+            .run
+            .unwrap();
+        assert_eq!(run.approval.contract.acceptance.len(), 2);
+        assert!(run.results.is_empty());
+        assert_eq!(
+            run.status,
+            if success {
+                PlanRunStatus::Completed
+            } else {
+                PlanRunStatus::Paused
+            }
+        );
         h.close().await;
     }
 }

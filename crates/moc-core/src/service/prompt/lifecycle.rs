@@ -660,19 +660,19 @@ async fn run_owned(
         crate::swarm::after_root(&inner, &op_ctx, finished_normally, interrupted, failure)
             .await
             .map_err(to_rpc)?;
-        let bound = crate::tools::acceptance::active(&*record.state.lock().await)
+        let bound = record
+            .state
+            .lock()
+            .await
+            .active_plan_run()
             .is_some_and(|r| r.strategy == moc_protocol::PlanStrategy::Swarm);
         if bound
             && crate::swarm::summary(&inner, &session_id)
                 .await
                 .is_some_and(|s| s.phase == moc_protocol::SwarmPhase::Complete)
         {
-            let ok = crate::tools::acceptance::settle(
-                &inner,
-                &record,
-                finished_normally && !op_ctx.cancel.is_cancelled(),
-            )
-            .await?;
+            let ok = finished_normally && !op_ctx.cancel.is_cancelled();
+            crate::service::contract::settle(&inner, &record, ok).await?;
             let _ = crate::service::queue::finish(
                 &inner,
                 &record,
@@ -708,7 +708,7 @@ async fn run_owned(
         && sequence_after != sequence_before
         && boost_allows_completion
         && !record.state.lock().await.turbo_active();
-    let queue_success = crate::tools::acceptance::settle(&inner, &record, queue_success).await?;
+    crate::service::contract::settle(&inner, &record, queue_success).await?;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended

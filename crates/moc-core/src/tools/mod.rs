@@ -1,6 +1,5 @@
 //! 工具的公共接口：执行上下文、结果类型，以及按模式筛选的注册表。
 
-pub(crate) mod acceptance;
 pub mod agent;
 pub mod ask;
 pub mod bash;
@@ -531,7 +530,6 @@ pub struct ToolScope {
     evidence_reviewer: bool,
     read_only_agent: bool,
     pub(crate) boost_root: bool,
-    pub(crate) plan_execution: bool,
     pub(crate) turbo_root: bool,
     pub(crate) turbo_worker: bool,
     pub(crate) boost_worker: bool,
@@ -564,7 +562,6 @@ impl ToolScope {
             evidence_reviewer: false,
             read_only_agent: false,
             boost_root: false,
-            plan_execution: false,
             turbo_root: false,
             turbo_worker: false,
             boost_worker: false,
@@ -618,7 +615,6 @@ impl ToolScope {
                 || state.session.id.starts_with(crate::ids::REVIEW_PREFIX),
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
-            plan_execution: state.plan_execution,
             planning_helper: state.session.agent_preset.as_deref()
                 == Some(crate::agents::planning::ROLE),
             turbo_root: state.turbo_root,
@@ -665,9 +661,6 @@ impl ToolScope {
     pub(crate) fn permits(&self, name: &str) -> bool {
         if name == "swarm_worktree" {
             return self.swarm_leftovers && !self.read_only_turn && !self.read_only_agent;
-        }
-        if name == "plan_check" {
-            return self.plan_execution && !self.subagent;
         }
         if self.planning_helper {
             return matches!(name, "read" | "grep" | "find" | "yield");
@@ -911,7 +904,6 @@ impl ToolRegistry {
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),
                 Arc::new(plan::PlanTool),
-                Arc::new(acceptance::Acceptance),
                 Arc::new(boost::BoostTool),
                 Arc::new(crate::turbo::TurboTool),
                 Arc::new(plan::ExitPlanTool),

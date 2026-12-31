@@ -140,8 +140,14 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
                 "Call plan with only research=scope and directions. Compare both reports before drafting; repeat if decisions change."
             };
             candidates.push(Reminder::durable("plan-contract",format!("Planning strategy: {strategy:?}. {research} End each new or revised plan with ## Acceptance or ## 验收 and one '- [ ] step ⇒ expected' per line. Use recommended_execution_strategy in exit_plan only, never in prose.")));
-        } else if let Some(run) = crate::tools::acceptance::active(&s) {
-            candidates.push(Reminder::durable("plan-contract",format!("Approved {:?} task. Follow the approved design, not a new plan. Use plan_check({{}}) for criteria and IDs, then plan_check once per item with observations before finishing. Decisions: {:?}",run.strategy,run.approval.contract.decisions)));
+        } else if let Some(run) = s.active_plan_run() {
+            candidates.push(Reminder::durable(
+                "plan-contract",
+                format!(
+                    "Approved {:?} task. Follow the approved plan and verify its acceptance criteria. Summarize results in the final answer, noting any failed or unverified checks. Decisions: {:?}",
+                    run.strategy, run.approval.contract.decisions
+                ),
+            ));
         } else {
             candidates.push(Reminder::retract(
                 "plan-contract",

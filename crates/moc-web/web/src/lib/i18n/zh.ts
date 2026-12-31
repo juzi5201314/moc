@@ -1758,6 +1758,7 @@ export const zh = {
   "pr.st_superseded": "Superseded",
   "pr.submit": "Submit",
   "pr.normal": "普通",
+  "pr.criteria": "验收清单",
   "pr.recommended": "推荐",
   "pr.turbo_git": "写入任务可能初始化 Git 并创建工作树。",
   "pr.submit_hint": "请先添加批注再提交。",

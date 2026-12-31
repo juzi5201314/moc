@@ -39,9 +39,8 @@ export function PlanStrategyBar({
     <div className="flex w-full flex-wrap items-center gap-2 px-4 pt-2 text-ui">
       <details className="group min-w-0 open:w-full">
         <summary className="cursor-pointer text-muted-foreground">
-          {run?.strategy} {run?.status} ·{" "}
-          {run ? run.results.filter((x) => x.status === "passed").length : 0}/
-          {contract.acceptance.length}
+          {run ? `${run.strategy} ${run.status} · ` : null}
+          {t("pr.criteria")} ({contract.acceptance.length})
         </summary>
         <div className="max-h-40 overflow-y-auto py-1">
           {contract.acceptance.map((a, i) => (
@@ -54,11 +53,11 @@ export function PlanStrategyBar({
               >
                 {a.step} ⇒ {a.expected}
               </Button>
-              {run && (
+              {run?.results[i] ? (
                 <div>
-                  {run.results[i]?.observation} {run.results[i]?.evidence.join(", ")}
+                  {run.results[i].observation} {run.results[i].evidence.join(", ")}
                 </div>
-              )}
+              ) : null}
             </div>
           ))}
         </div>

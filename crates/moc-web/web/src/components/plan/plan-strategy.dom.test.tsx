@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import type { PlanInfo, PlanStrategy, SessionPlanContractResult } from "@/protocol/types";
 import { approvalFields, useContracts } from "@/store/plan-contract";
@@ -43,6 +44,7 @@ it.each(strategies)("推荐 %s 时只标出对应按钮，手动选择与版本�
   vi.spyOn(rpc, "call").mockResolvedValue(data);
   const view = render(<PlanStrategyBar sessionId="s" plan={plan} busy={false} onJump={() => {}} />);
   await waitFor(() => expect(view.container.querySelectorAll(".plan-spark")).toHaveLength(1));
+  expect(view.container.querySelector("summary")?.textContent).toBe(`${t("pr.criteria")} (1)`);
   const buttons = view.container.querySelectorAll("fieldset button");
   const index = strategies.indexOf(recommended);
   expect(buttons[index].querySelector(".plan-spark")).not.toBeNull();

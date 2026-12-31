@@ -143,12 +143,6 @@ impl Tool for BoostTool {
             {
                 return Err(bad());
             }
-            if args["action"] == "finish"
-                && args["outcome"] == "passed"
-                && !crate::tools::acceptance::ready(&state, false)
-            {
-                return Err(ToolError::new("E_ACCEPTANCE", "Complete plan_check first."));
-            }
             decide(cp, args)?;
             Ok(ToolOutcome::success(ACCEPTED))
         })

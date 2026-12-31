@@ -6,8 +6,8 @@ use crate::session::{
     stored::StoredEntry,
 };
 use moc_protocol::{
-    PlanAcceptance, PlanApproval, PlanContract, PlanInfo, PlanStatus, PlanStrategy, RpcError,
-    SessionPlanContractParams, SessionPlanContractResult,
+    PlanAcceptance, PlanApproval, PlanContract, PlanInfo, PlanRunStatus, PlanStatus, PlanStrategy,
+    RpcError, SessionPlanContractParams, SessionPlanContractResult,
 };
 
 pub(crate) fn activity(activity: PlanActivity) -> EntryPayload {
@@ -193,6 +193,31 @@ pub(crate) fn approval(state: &SessionState, plan: &PlanInfo) -> Option<PlanAppr
         }
     }
     None
+}
+
+/// 记录执行结果。验收清单指导检查，队列是否继续由执行策略决定。
+pub(crate) async fn settle(
+    inner: &super::CoreInner,
+    record: &crate::session::SessionRecord,
+    success: bool,
+) -> Result<(), RpcError> {
+    let Some(mut run) = record.state.lock().await.active_plan_run().cloned() else {
+        return Ok(());
+    };
+    run.status = if success {
+        PlanRunStatus::Completed
+    } else {
+        PlanRunStatus::Paused
+    };
+    run.reason = (!success).then(|| "execution_incomplete".into());
+    run.results.clear();
+    let session_id = run.target_session_id.clone();
+    inner
+        .sessions
+        .append(&session_id, activity(PlanActivity::Run(run)))
+        .await
+        .map_err(super::to_rpc)?;
+    Ok(())
 }
 
 pub(crate) async fn query(

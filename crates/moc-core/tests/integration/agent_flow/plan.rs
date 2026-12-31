@@ -12,6 +12,21 @@ pub(super) async fn contract(h: &Harness, id: &str) -> SessionPlanContractResult
         .unwrap()
 }
 
+// OperationFinished 先于计划状态写入，不能直接拿事件到达时的快照断言。
+pub(super) async fn settled_run(h: &Harness, id: &str) -> PlanRun {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let run = contract(h, id).await.run.unwrap();
+            if run.status != PlanRunStatus::Starting {
+                return run;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("计划执行状态未更新")
+}
+
 pub(super) async fn draft(upstream: &MockServer) -> (Harness, String, PlanInfo) {
     let draft = support::tool_stream(vec![
         (
@@ -87,6 +102,26 @@ fn tool_output(body: &Value) -> Option<&Value> {
         .iter()
         .find(|m| m["role"] == "tool")
         .map(|m| &m["content"])
+}
+
+#[tokio::test]
+async fn swarm_can_finish_an_approved_plan_with_a_done_post() {
+    let upstream = MockServer::start().await;
+    let (h, id, plan) = draft(&upstream).await;
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        assert!(!body.to_string().contains("plan_check"));
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => call("read", json!({"path":plan.path})),
+            1 => call("post_message", json!({"text":"[done] 已核对接口标记"})),
+            _ => text_response("已核对接口标记"),
+        }
+    })
+    .await;
+    execute(&h, &id, PlanStrategy::Swarm).await;
+    let run = settled_run(&h, &id).await;
+    assert_eq!(run.status, PlanRunStatus::Completed);
+    h.close().await;
 }
 
 #[tokio::test]
@@ -175,6 +210,73 @@ async fn turbo_candidates_and_tester_can_read_the_approved_plan() {
             .iter()
             .all(|r| r.to_string().contains("PLAN_MARKER")),
         "{results:?}"
+    );
+    let run = settled_run(&h, &id).await;
+    assert_eq!(run.status, PlanRunStatus::Paused);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn turbo_delivers_an_approved_plan_with_one_verified_writeback() {
+    if !moc_core::sandbox::detect().supports(SessionPermission::WorkspaceOnly) {
+        return;
+    }
+    let upstream = MockServer::start().await;
+    let (h, id, _) = draft(&upstream).await;
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        let messages = body["messages"].to_string();
+        if tool_names(body).contains(&"yield") {
+            let tester = messages.contains("Direction: Independent acceptance");
+            if tool_output(body).is_none() {
+                let file = if tester {
+                    json!({"path":"check.sh","content":"test \"$(cat marker.txt)\" = PLAN_MARKER\n"})
+                } else {
+                    json!({"path":"marker.txt","content":"PLAN_MARKER\n"})
+                };
+                return call("write", file);
+            }
+            let checks = if tester { vec!["sh check.sh"] } else { vec![] };
+            return call(
+                "yield",
+                json!({"report":"已完成","result":{"status":"done","evidence":"marker.txt","commands":checks}}),
+            );
+        }
+        if !tool_names(body).contains(&"turbo") {
+            return text_response("已交付");
+        }
+        let task = messages
+            .split_once("task_id=")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => call(
+                "turbo",
+                json!({"task_id":task,"action":"plan","write":true,"groups":[
+                    {"id":"g","objective":"write marker","directions":["marker.txt"]}
+                ]}),
+            ),
+            1 => call(
+                "turbo",
+                json!({"task_id":task,"action":"select","candidate":"g.1","reason":"核对标记"}),
+            ),
+            2 => call(
+                "turbo",
+                json!({"task_id":task,"action":"deliver","reason":"已核对标记"}),
+            ),
+            _ => text_response("已交付"),
+        }
+    })
+    .await;
+    let outcome = execute(&h, &id, PlanStrategy::Turbo).await;
+    let run = settled_run(&h, &id).await;
+    assert_eq!(run.status, PlanRunStatus::Completed, "{outcome:?}");
+    assert_eq!(
+        std::fs::read_to_string(h.root.path().join("work/marker.txt")).unwrap(),
+        "PLAN_MARKER\n"
     );
     h.close().await;
 }

@@ -276,7 +276,7 @@ pub(crate) async fn swarm_wake(
     };
     {
         let s = record.state.lock().await;
-        let Some(run) = crate::tools::acceptance::active(&s) else {
+        let Some(run) = s.active_plan_run() else {
             return Ok(());
         };
         if run.strategy!=moc_protocol::PlanStrategy::Swarm || task.plan_id.as_ref()!=Some(&run.approval.contract.plan_id)||task.awaiting_execution||s.swarm.is_none()||!s.entries.iter().any(|e|e.id()==task.entry_id&&matches!(e,StoredEntry::Message{user_input:Some(UserInput::PlanExecution(id)),..} if Some(id)==task.plan_id.as_ref())){return Ok(())}

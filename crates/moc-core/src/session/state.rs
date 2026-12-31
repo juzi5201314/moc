@@ -190,7 +190,6 @@ pub(crate) struct SessionMetadata {
     pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub read_only_agent: bool,
     pub boost_root: bool,
-    pub plan_execution: bool,
     pub turbo_root: bool,
     pub yield_schema: Option<Arc<serde_json::Value>>,
     pub evidence_reviewer: bool,
@@ -489,6 +488,16 @@ impl SessionState {
         super::stored::opening_plan(&self.entries).is_some_and(|(plan_id, ..)| plan_id == id)
     }
 
+    pub(crate) fn active_plan_run(&self) -> Option<&moc_protocol::PlanRun> {
+        use moc_protocol::PlanRunStatus;
+        self.plan_run.as_ref().filter(|run| {
+            !matches!(
+                run.status,
+                PlanRunStatus::Completed | PlanRunStatus::Cancelled
+            )
+        })
+    }
+
     pub(crate) fn executing_plan(&self) -> Option<(&PlanInfo, usize)> {
         let (plan, index) = self.plan_execution?;
         debug_assert!(plan < self.plans.len() && self.transcript[index].plan_execution);
@@ -611,7 +620,6 @@ impl SessionState {
             isolated_swarm: self.swarm_member().is_some_and(|m| m.workspace.is_some()),
             read_only_agent: self.read_only_agent(),
             boost_root: self.boost.is_some(),
-            plan_execution: crate::tools::acceptance::active(self).is_some(),
             turbo_root: self.turbo_active(),
             evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
             review_revision: self.review_revision(),

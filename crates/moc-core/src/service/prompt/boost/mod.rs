@@ -216,7 +216,7 @@ async fn end(
     Ok(())
 }
 
-/// 正常答复即结束接力。返回值表示是否允许计划验收和队列继续结算为成功。
+/// 正常答复即结束接力；执行计划时，只有通过的结论才允许队列继续。
 pub(super) async fn settle(
     inner: &CoreInner,
     op: &OperationContext,
@@ -230,7 +230,7 @@ pub(super) async fn settle(
         let Some(cp) = state.boost.clone() else {
             return Ok(true);
         };
-        (cp, crate::tools::acceptance::active(&state).is_some())
+        (cp, state.active_plan_run().is_some())
     };
     let answered = cp.summary.phase == BoostPhase::Answer
         && matches!(reason, FinishReason::Stop | FinishReason::StopSequence)

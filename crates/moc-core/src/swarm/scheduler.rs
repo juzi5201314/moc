@@ -395,7 +395,7 @@ pub(crate) async fn begin(
         let plan = {
             let parent = tx.record.state.lock().await;
             parent.executing_plan().and_then(|(plan, at)| {
-                let run = crate::tools::acceptance::active(&parent)?;
+                let run = parent.active_plan_run()?;
                 (run.strategy == moc_protocol::PlanStrategy::Swarm
                     && run.approval.contract.plan_id == plan.plan_id
                     && parent.transcript[at].message.text() == tx.state.view.goal)

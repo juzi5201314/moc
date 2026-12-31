@@ -1832,6 +1832,7 @@ export const en: Record<MsgKey, string> = {
   "pr.st_superseded": "Superseded",
   "pr.submit": "Submit",
   "pr.normal": "Normal",
+  "pr.criteria": "Acceptance criteria",
   "pr.recommended": "Recommended",
   "pr.turbo_git": "Write tasks may initialize Git and create worktrees.",
   "pr.submit_hint": "Write annotations before submitting.",

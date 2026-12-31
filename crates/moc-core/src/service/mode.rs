@@ -260,7 +260,7 @@ pub(crate) async fn run_plan_approve_with_lock(
     let plan_id = params.plan_id.clone();
     let auto_execute = params.auto_execute;
     let source_session_id = params.session_id.clone();
-    use moc_protocol::{PlanCheckResult, PlanItemStatus, PlanRun, PlanRunStatus, PlanStrategy};
+    use moc_protocol::{PlanRun, PlanRunStatus, PlanStrategy};
     let strategy = params.execution_strategy.unwrap_or_default();
     let run = match strategy {
         PlanStrategy::Normal => super::prompt::PromptRun::Normal,
@@ -310,14 +310,8 @@ pub(crate) async fn run_plan_approve_with_lock(
             target_session_id: result.session_id.clone(),
             strategy,
             status: PlanRunStatus::Starting,
-            results: vec![
-                PlanCheckResult {
-                    status: PlanItemStatus::Pending,
-                    observation: String::new(),
-                    evidence: vec![]
-                };
-                approval.contract.acceptance.len()
-            ],
+            // 保留协议字段供历史记录回放，新执行只记录整体状态。
+            results: Vec::new(),
             approval: approval.clone(),
             reason: None,
         };
@@ -1038,8 +1032,6 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "clm_context",
             "plan",
             "exit_plan",
-            // 仍由 ToolScope 限于已批准计划的主执行轮，验收通过后才能派发队列。
-            "plan_check",
             "execute",
             "web_fetch",
             // 持久目标工具面（`get_goal` 另入只读模式白名单）。
