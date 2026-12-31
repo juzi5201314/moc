@@ -165,7 +165,7 @@ pub struct PlanCheckCounts {
     pub needs_input: u32,
 }
 
-/// 在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。
+/// 在用户打开确认时冻结；重新提交或重审后，原操作失效。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

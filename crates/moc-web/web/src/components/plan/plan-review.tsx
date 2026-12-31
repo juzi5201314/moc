@@ -470,7 +470,7 @@ export function PlanReview({
   const unmounted = notes.filter((item) => unmountedIds.includes(item.id));
 
   const showFooter =
-    annotatable || plan.status === "rejected" || plan.status === "revised" || Boolean(actionError);
+    annotatable || plan.status === "archived" || plan.status === "revised" || Boolean(actionError);
 
   return (
     <div className="@container flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-ui">

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 4ff5b8290763e517
+// schema sha256: 8692f5d6de11d8da
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1092,9 +1092,7 @@ export type PermissionOptionKind = "allow_once" | "allow_session" | "reject_once
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanAction".
  */
-export type PlanAction =
-  | ("execute" | "execute_compacted" | "execute_new_session" | "reject")
-  | "restore";
+export type PlanAction = "execute" | "execute_compacted" | "execute_new_session";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanCheckScope".
@@ -1125,17 +1123,12 @@ export type PlanSeverity = "P0" | "P1" | "P2" | "P3";
  *
  * 一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`
  * 提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版
- * （`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。
+ * （`superseded`）。退出计划模式后未执行的计划归档，仍可手动批准。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanStatus".
  */
-export type PlanStatus =
-  | ("approved" | "rejected")
-  | "draft"
-  | "submitted"
-  | "revised"
-  | "superseded";
+export type PlanStatus = "approved" | "draft" | "submitted" | "revised" | "superseded" | "archived";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReviewRecovery".
@@ -6258,7 +6251,7 @@ export interface PlanReview {
   summary: PlanReviewSummary;
 }
 /**
- * 在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。
+ * 在用户打开确认时冻结；重新提交或重审后，原操作失效。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReviewAction".

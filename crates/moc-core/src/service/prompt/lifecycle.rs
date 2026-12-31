@@ -693,7 +693,7 @@ async fn run_owned(
             state
                 .plans
                 .last()
-                .filter(|plan| plan.status == PlanStatus::Submitted)
+                .filter(|plan| state.plan_active && plan.status == PlanStatus::Submitted)
                 .filter(|plan| {
                     state
                         .reviews

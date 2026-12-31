@@ -796,11 +796,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             })
             .collect::<Vec<_>>()
     };
-    for action in [
-        PlanAction::Execute,
-        PlanAction::ExecuteCompacted,
-        PlanAction::Reject,
-    ] {
+    for action in [PlanAction::Execute, PlanAction::ExecuteCompacted] {
         let id = h.session_plan(SessionEngine::Standard).await;
         h.prompt(&id, "提交计划").await;
         let plan = h.load(&id).await.plans.pop().unwrap();
@@ -822,21 +818,15 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         if action == PlanAction::ExecuteCompacted {
             assert_eq!(approval_events(), ["已批准", "开始压缩"]);
         }
-        if action == PlanAction::Reject {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Rejected);
-            assert!(result.plan_active);
-            assert!(result.auto_prompt.is_none());
-        } else {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
-            assert_eq!(loaded.session.engine, SessionEngine::Standard);
-            assert_eq!(
-                result.auto_prompt,
-                Some(format!(
-                    "Read the approved plan at {} in full, then implement it.",
-                    plan.path
-                ))
-            );
-        }
+        assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
+        assert_eq!(loaded.session.engine, SessionEngine::Standard);
+        assert_eq!(
+            result.auto_prompt,
+            Some(format!(
+                "Read the approved plan at {} in full, then implement it.",
+                plan.path
+            ))
+        );
     }
     upstream.reset().await;
     Mock::given(method("POST"))

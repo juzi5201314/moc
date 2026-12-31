@@ -80,8 +80,6 @@ export type ResolvedSessionStatus = {
   isUnread: boolean;
   /** 右键菜单「标为已完成」是否会产生实际变化。 */
   canMarkDone: boolean;
-  /** 空闲待审计划可通过「标为已完成」转为不执行。 */
-  canDismissPlans?: boolean;
 } & (
   | { category: "idle" | "unread"; label?: never }
   | { category: Exclude<SessionStatusCategory, "idle" | "unread">; label: string }
@@ -456,7 +454,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
 
   // P0.5：一次性待审提醒（待审计划 / 蜂群规划草案，未读时高亮提示，访问会话后消隐）
   if (planAlertKey && !planDismissed) {
-    const canDismissPlans = !isRunning;
     return {
       kind: "waiting_plan",
       category: "waiting",
@@ -473,7 +470,6 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       isAbnormal: false,
       isUnread: unread,
       canMarkDone: true,
-      canDismissPlans,
     };
   }
 

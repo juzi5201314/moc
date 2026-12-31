@@ -1154,7 +1154,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
             SessionConflictTag::SwarmMember,
             SessionConflictTag::SwarmActive,
         ],
-        requires: &[SessionRequirementTag::PlanActive],
+        requires: &[],
         reject_nested_command: false,
         hidden: false,
         args: ArgCompletion::None,
@@ -1182,7 +1182,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         requires: &[],
         reject_nested_command: false,
         hidden: false,
-        args: ArgCompletion::Choices(&["execute", "compact", "new", "reject"]),
+        args: ArgCompletion::Choices(&["execute", "compact", "new"]),
         flag: None,
         frontends: &[FrontendCommandOverride::new(
             FrontendTarget::Cli,
@@ -2887,10 +2887,11 @@ mod tests {
                 .expect("命令应存在于投影中")
         };
 
-        // confirm-plan：TUI 要求 PlanActive，Web 要求 PlanPresent。
-        assert_eq!(
-            find(FrontendTarget::Tui, BuiltinCommandId::ConfirmPlan).requires,
-            &[SessionRequirementTag::PlanActive]
+        // TUI 通过历史分页查找可执行计划，Web 已有本地计划列表。
+        assert!(
+            find(FrontendTarget::Tui, BuiltinCommandId::ConfirmPlan)
+                .requires
+                .is_empty()
         );
         assert_eq!(
             find(FrontendTarget::Web, BuiltinCommandId::ConfirmPlan).requires,

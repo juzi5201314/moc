@@ -98,11 +98,7 @@ fn requirement_notice(cmd: &str, tag: moc_protocol::commands::SessionRequirement
             t!("tui.cmd.requires_goal_resumable_fmt", cmd = cmd).into_owned()
         }
         SessionRequirementTag::PlanActive => {
-            if cmd == "confirm-plan" {
-                t!("tui.plan.not_plan_mode").into_owned()
-            } else {
-                t!("tui.cmd.requires_plan_active_fmt", cmd = cmd).into_owned()
-            }
+            t!("tui.cmd.requires_plan_active_fmt", cmd = cmd).into_owned()
         }
         SessionRequirementTag::PlanPresent => {
             t!("tui.cmd.requires_plan_present_fmt", cmd = cmd).into_owned()

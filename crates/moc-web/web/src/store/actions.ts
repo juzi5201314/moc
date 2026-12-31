@@ -510,7 +510,6 @@ export async function approvePlan(
   executionModel?: string,
   acceptRisk?: PlanReviewAction,
 ): Promise<void> {
-  const execute = action !== "reject" && action !== "restore";
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
@@ -519,15 +518,12 @@ export async function approvePlan(
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),
-    auto_execute: execute,
+    auto_execute: true,
   });
-  if (execute) usePlanReview.getState().rememberExecution(action);
+  usePlanReview.getState().rememberExecution(action);
   useTranscript.getState().mutate(sessionId, (view) => {
     const current = view.plans.find((item) => item.plan_id === planId);
-    if (!current) return;
-    if (action === "restore") current.status = "submitted";
-    else if (action === "reject") current.status = "rejected";
-    else current.status = "approved";
+    if (current) current.status = "approved";
   });
   const view = useTranscript.getState().bySession[sessionId];
   if (view) {
@@ -544,18 +540,6 @@ export async function approvePlan(
       automatic: true,
       echo: false,
     });
-  }
-}
-
-/** 清除会话中全部待审计划，包括未打开或未分页加载的计划。 */
-export async function dismissPendingPlans(sessionId: string): Promise<void> {
-  const { plans } = await rpc.call<SessionLoadResult>("session/load", {
-    session_id: sessionId,
-    max_entries: 0,
-    read_only: true,
-  });
-  for (const plan of plans ?? []) {
-    if (plan.status === "submitted") await approvePlan(sessionId, plan.plan_id, "reject");
   }
 }
 

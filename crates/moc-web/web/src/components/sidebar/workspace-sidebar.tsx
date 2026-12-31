@@ -60,7 +60,6 @@ import { cn } from "@/lib/utils";
 import { ErrorCode, type RpcError } from "@/protocol/errors";
 import type { ConnectionStatus } from "@/protocol/rpc";
 import { type InitializeResult, PROTOCOL_VERSION, type SessionInfo } from "@/protocol/types";
-import { dismissPendingPlans } from "@/store/actions";
 import { useBrowser } from "@/store/browser";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
@@ -1285,7 +1284,6 @@ function SessionRow({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
   const [forking, setForking] = useState(false);
-  const [markingDone, setMarkingDone] = useState(false);
   const isRunning = runningInView || localCompacting || resolved.category === "running";
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
@@ -1317,25 +1315,8 @@ function SessionRow({
       key: "mark-done",
       icon: <CheckCircle2Icon />,
       label: translate("sb.mark_done"),
-      disabled: markingDone || !resolved.canMarkDone,
-      onSelect: () => {
-        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.dismissible);
-        if (!resolved.canDismissPlans) {
-          markDone();
-          return;
-        }
-        setMarkingDone(true);
-        dismissPendingPlans(session.id)
-          .then(markDone)
-          .catch((error: unknown) =>
-            toast.error(
-              translate("sb.mark_done_failed", {
-                error: error instanceof Error ? error.message : String(error),
-              }),
-            ),
-          )
-          .finally(() => setMarkingDone(false));
-      },
+      disabled: !resolved.canMarkDone,
+      onSelect: () => useSessionMeta.getState().markDone(session.id, resolved.dismissible),
     },
     {
       key: "fork",

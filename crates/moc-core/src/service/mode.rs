@@ -87,7 +87,7 @@ pub async fn plan_mode(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(to_rpc)?;
-    let (was_active, old_grill, had_decisions) = {
+    let was_active = {
         let state = record.state.lock().await;
         let snapshot = super::control::SessionControlSnapshot::from_state(&state);
         super::control::check_action(
@@ -97,27 +97,10 @@ pub async fn plan_mode(
             },
         )
         .map_err(super::control::ControlConflict::into_rpc)?;
-        (
-            state.plan_active,
-            state.grill,
-            !state.grill_decisions.is_empty(),
-        )
+        state.plan_active
     };
-    let mut info = inner
-        .sessions
-        .set_plan_active(&params.session_id, params.active)
-        .await
-        .map_err(to_rpc)?;
+    let mut info = change_plan_mode(inner, &record, &params.session_id, params.active).await?;
     info.lock = None;
-    emit_plan_change(inner, &params.session_id, params.active);
-    if !params.active {
-        if old_grill.is_active() {
-            emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
-        }
-        if had_decisions {
-            emit_grill_decisions(inner, &params.session_id, Vec::new());
-        }
-    }
     let state = record.state.lock().await.metadata();
     super::emit_session_config_changed(
         inner,
@@ -163,6 +146,50 @@ pub fn emit_grill_decisions(inner: &CoreInner, session_id: &str, decisions: Vec<
     );
 }
 
+async fn change_plan_mode(
+    inner: &CoreInner,
+    record: &crate::session::SessionRecord,
+    session_id: &str,
+    active: bool,
+) -> Result<moc_protocol::SessionInfo, RpcError> {
+    let (old_grill, had_decisions, pending) = {
+        let state = record.state.lock().await;
+        let pending = state
+            .plans
+            .iter()
+            .enumerate()
+            .filter_map(|(i, plan)| (!active && plan.status.is_pending()).then_some(i))
+            .collect::<Vec<_>>();
+        (state.grill, !state.grill_decisions.is_empty(), pending)
+    };
+    let info = inner
+        .sessions
+        .set_plan_active(session_id, active)
+        .await
+        .map_err(to_rpc)?;
+    emit_plan_change(inner, session_id, active);
+    if !active {
+        if !pending.is_empty() {
+            let state = record.state.lock().await;
+            for i in pending {
+                inner.publish_session_update(
+                    session_id,
+                    None,
+                    SessionUpdate::PlanUpdated {
+                        plan: state.plans[i].clone(),
+                    },
+                );
+            }
+        }
+        if old_grill.is_active() {
+            emit_grill_change(inner, session_id, GrillIntensity::Off);
+        }
+        if had_decisions {
+            emit_grill_decisions(inner, session_id, Vec::new());
+        }
+    }
+    Ok(info)
+}
 /// 写入计划状态并推送最新投影；前端按 `plan_id` 覆盖本地视图，不再自己推断迁移。
 async fn set_plan_status(
     inner: &CoreInner,
@@ -217,8 +244,6 @@ pub(crate) async fn run_plan_approve_with_lock(
         PlanAction::Execute => "execute",
         PlanAction::ExecuteCompacted => "execute_compacted",
         PlanAction::ExecuteNewSession => "execute_new_session",
-        PlanAction::Reject => "reject",
-        PlanAction::Restore => "restore",
     };
     let plan_id = params.plan_id.clone();
     let auto_execute = params.auto_execute;
@@ -394,41 +419,12 @@ async fn approve_plan_body(
         super::prompt::review::authorize(&state, &plan, &params)?;
         (state.metadata(), plan)
     };
-    let restoring = params.action == PlanAction::Restore;
-    let expected_status = if restoring {
-        PlanStatus::Rejected
-    } else {
-        PlanStatus::Submitted
-    };
-    if plan.status != expected_status {
+    if !plan.status.can_approve() {
         return Err(RpcError::new(
             RpcErrorCode::InvalidParams.code(),
-            if restoring {
-                t!("core.mode.plan_not_rejected")
-            } else {
-                t!("core.mode.plan_done")
-            },
+            t!("core.mode.plan_done"),
         ));
     }
-
-    if matches!(params.action, PlanAction::Reject | PlanAction::Restore) {
-        let status = if restoring {
-            PlanStatus::Submitted
-        } else {
-            PlanStatus::Rejected
-        };
-        set_plan_status(inner, op, &params.session_id, &plan, status).await?;
-        let info = record.state.lock().await.session_info();
-        return Ok(SessionPlanApproveResult {
-            session_id: params.session_id,
-            engine: info.engine,
-            plan_active: info.plan_active,
-            auto_prompt: None,
-            plan_markdown: None,
-            started_operation_id: None,
-        });
-    }
-
     let config = inner
         .project_config(std::path::Path::new(&state.session.cwd))
         .map_err(to_rpc)?;
@@ -547,7 +543,8 @@ async fn approve_plan_body(
         });
     }
 
-    // 先通知各端移除待审标记；压缩失败或取消时恢复待审，保留计划模式以便重试。
+    // 压缩失败或取消时还原审批前的状态，不把历史计划重新加入待审。
+    let previous_status = plan.status;
     let plan = set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
     if params.action == PlanAction::ExecuteCompacted
         && let Err(error) = compact::manual(
@@ -563,26 +560,11 @@ async fn approve_plan_body(
         )
         .await
     {
-        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Submitted).await?;
+        set_plan_status(inner, op, &params.session_id, &plan, previous_status).await?;
         return Err(to_rpc(error));
     }
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
-    let (old_grill, had_decisions) = {
-        let state = record.state.lock().await;
-        (state.grill, !state.grill_decisions.is_empty())
-    };
-    inner
-        .sessions
-        .set_plan_active(&params.session_id, false)
-        .await
-        .map_err(to_rpc)?;
-    emit_plan_change(inner, &params.session_id, false);
-    if old_grill.is_active() {
-        emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
-    }
-    if had_decisions {
-        emit_grill_decisions(inner, &params.session_id, Vec::new());
-    }
+    change_plan_mode(inner, record, &params.session_id, false).await?;
     Ok(SessionPlanApproveResult {
         session_id: params.session_id,
         engine: state.engine,

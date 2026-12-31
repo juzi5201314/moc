@@ -7770,22 +7770,12 @@
     },
     "PlanAction": {
       "description": "用户对计划的处理动作。",
-      "oneOf": [
-        {
-          "enum": [
-            "execute",
-            "execute_compacted",
-            "execute_new_session",
-            "reject"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "restore",
-          "description": "将不执行的计划恢复为待审；不启动执行，也不切换会话模式。",
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "execute",
+        "execute_compacted",
+        "execute_new_session"
+      ],
+      "type": "string"
     },
     "PlanAnnotation": {
       "additionalProperties": false,
@@ -8214,7 +8204,7 @@
     },
     "PlanReviewAction": {
       "additionalProperties": false,
-      "description": "在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。",
+      "description": "在用户打开确认时冻结；重新提交或重审后，原操作失效。",
       "properties": {
         "checkpoint": {
           "type": "string"
@@ -8509,12 +8499,11 @@
       "type": "string"
     },
     "PlanStatus": {
-      "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。",
+      "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。退出计划模式后未执行的计划归档，仍可手动批准。",
       "oneOf": [
         {
           "enum": [
-            "approved",
-            "rejected"
+            "approved"
           ],
           "type": "string"
         },
@@ -8536,6 +8525,11 @@
         {
           "const": "superseded",
           "description": "已有更新版本；保留用于回看与 diff。",
+          "type": "string"
+        },
+        {
+          "const": "archived",
+          "description": "仅供回看和手动执行。旧日志中的已忽略计划也按归档处理。",
           "type": "string"
         }
       ]
@@ -14731,7 +14725,7 @@
           "type": "object"
         },
         {
-          "description": "计划投影变化（收到批注、被新版取代、批准或拒绝）。\n\n前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。",
+          "description": "计划投影变化（收到批注、被新版取代、批准或归档）。\n\n前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。",
           "properties": {
             "plan": {
               "$ref": "#/$defs/PlanInfo"

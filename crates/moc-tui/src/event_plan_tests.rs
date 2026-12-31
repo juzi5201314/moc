@@ -1107,12 +1107,19 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
     .await
     .expect("PlanModeChanged(false) 应到达 TUI");
     execute_command(&mut h.app, &h.connection, "/confirm-plan".into());
-    assert!(h.app.modal.is_none());
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), h.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let AppEvent::PlanReview(result) = event {
+            let archived = result.expect("计划模式外仍能打开历史计划");
+            assert_eq!(archived.plan_id, plan.plan_id);
+            assert_eq!(archived.status, PlanStatus::Archived);
+            break;
+        }
+    }
     assert!(!h.app.session.as_ref().expect("标准会话").plan_active);
-    assert_eq!(
-        h.app.notice.as_deref().expect("状态门控提示"),
-        "仅在 plan 模式下可重新打开计划审阅。"
-    );
     let empty = h
         .connection
         .client
@@ -1149,7 +1156,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             .notice
             .as_deref()
             .expect("空计划提示")
-            .contains("没有待审阅的计划")
+            .contains("没有可执行的计划")
     );
     assert!(!h.app.prompt_running);
     assert!(h.app.inflight_prompts.is_empty());

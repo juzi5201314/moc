@@ -1028,7 +1028,7 @@ it("支持失败状态展示、右键菜单标记 Todo 与 Done，以及折叠�
   expect(sidebar.queryByText("Failed")).toBeNull();
 });
 
-it("待审计划可通过标为已完成清除，且新计划恢复待审提示", async () => {
+it("标为已完成只清除提醒，不加载或审批计划，新计划仍提示", async () => {
   const session: SessionInfo = {
     id: "s-plan",
     title: "待审会话",
@@ -1052,30 +1052,7 @@ it("待审计划可通过标为已完成清除，且新计划恢复待审提示"
     waiting_kind: "plan",
     pending_plans: 2,
   });
-  let pending = 2;
-  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
-    if (method === "session/load") {
-      return {
-        plans: [
-          { plan_id: "p1", status: "submitted" },
-          { plan_id: "p2", status: "submitted" },
-          { plan_id: "p3", status: "approved" },
-        ],
-      };
-    }
-    if (method === "session/plan_approve") {
-      pending -= 1;
-      useSessions.getState().applyStatus({
-        session_id: session.id,
-        version: 3 - pending,
-        state: "idle",
-        waiting_kind: pending ? "plan" : undefined,
-        pending_plans: pending,
-      });
-      return { session_id: session.id };
-    }
-    throw new Error(`Unexpected RPC: ${method}`);
-  });
+  const call = vi.spyOn(rpc, "call");
   try {
     const sidebar = render(
       <TooltipProvider>
@@ -1089,17 +1066,8 @@ it("待审计划可通过标为已完成清除，且新计划恢复待审提示"
     const done = sidebar.getByRole("menuitem", { name: "Mark as done" });
     expect(done.getAttribute("aria-disabled")).not.toBe("true");
     await act(async () => fireEvent.click(done));
-    expect(call.mock.calls).toEqual([
-      ["session/load", { session_id: session.id, max_entries: 0, read_only: true }],
-      [
-        "session/plan_approve",
-        { session_id: session.id, plan_id: "p1", action: "reject", auto_execute: false },
-      ],
-      [
-        "session/plan_approve",
-        { session_id: session.id, plan_id: "p2", action: "reject", auto_execute: false },
-      ],
-    ]);
+    expect(call.mock.calls.map(([method]) => method)).not.toContain("session/load");
+    expect(call.mock.calls.map(([method]) => method)).not.toContain("session/plan_approve");
     expect(row.parentElement?.querySelector('[data-indicator="idle"]')).toBeTruthy();
     expect(sidebar.queryByText("Plan ready")).toBeNull();
     act(() =>

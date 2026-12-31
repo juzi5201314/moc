@@ -193,12 +193,8 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                     .is_err()
             );
         }
-        for action in [PlanAction::Reject, PlanAction::Restore] {
-            h.client
-                .call::<SessionPlanApprove>(params(action, None))
-                .await
-                .unwrap();
-        }
+        let mut stale = token.clone();
+        stale.submission.push_str("-stale");
         let supplement = |action| SessionPlanReviewParams {
             session_id: id.clone(),
             plan_id: token.plan_id.clone(),
@@ -211,20 +207,32 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
         };
         assert!(
             h.client
-                .call::<SessionPlanReview>(supplement(token.clone()))
+                .call::<SessionPlanReview>(supplement(stale.clone()))
                 .await
                 .is_err()
         );
         assert!(
             h.client
-                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(token.clone())))
+                .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(stale)))
                 .await
                 .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
-        let fresh = reviews(&h, &id).await.pop().unwrap().action.unwrap();
-        assert_ne!(fresh.submission, token.submission);
         if accept {
+            h.client
+                .call::<SessionPlanMode>(SessionPlanModeParams {
+                    session_id: id.clone(),
+                    active: false,
+                })
+                .await
+                .unwrap();
+            assert!(
+                h.client
+                    .call::<SessionPlanApprove>(params(PlanAction::Execute, None))
+                    .await
+                    .is_err()
+            );
+            let fresh = reviews(&h, &id).await.pop().unwrap().action.unwrap();
             h.client
                 .call::<SessionPlanApprove>(params(PlanAction::Execute, Some(fresh)))
                 .await
@@ -235,6 +243,7 @@ async fn plan_review_external_input_and_acceptance_are_bound_to_submission() {
                 PlanReviewPhase::NeedsInput
             );
         } else {
+            let fresh = token.clone();
             let resumed = h
                 .client
                 .call::<SessionPlanReview>(supplement(fresh.clone()))

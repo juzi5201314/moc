@@ -16,7 +16,6 @@ import { useConnection } from "@/store/connection";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
-import { useSessions } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import {
   getThreadScroll,
@@ -49,7 +48,7 @@ const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const { toolDetail, widgets, workCollapse } = usePrefs.getState();
 const locale = useI18n.getState().locale;
 
-it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新计划提醒", async () => {
+it("计划卡只提供查看入口，归档后仅移除待审计数", () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -62,7 +61,7 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
   const view = createView(info);
   const plan = {
     plan_id: "plan-toggle",
-    title: "可恢复计划",
+    title: "历史计划",
     path: "local://plan-toggle.md",
     markdown: "# 计划正文",
     version: 1,
@@ -77,42 +76,20 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
       ],
     },
   });
-  const patchPending = vi.spyOn(useSessions.getState(), "patchPendingPlans");
-  const call = vi
-    .spyOn(rpc, "call")
-    .mockRejectedValueOnce(new Error("保存失败"))
-    .mockResolvedValue({ session_id: info.id, engine: "standard", plan_active: false });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
   expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
-  await waitFor(() =>
-    expect(thread.getByRole("button", { name: "Dismiss" }).hasAttribute("disabled")).toBe(false),
+  expect(thread.queryByRole("button", { name: /Dismiss|Restore/ })).toBeNull();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      applyUpdate(current, { type: "plan_updated", plan: { ...plan, status: "archived" } });
+    }),
   );
-  expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  expect(thread.queryByRole("button", { name: "Restore" })).toBeNull();
-
-  for (const [button, action, pending, nextButton] of [
-    ["Dismiss", "reject", 0, "Restore"],
-    ["Restore", "restore", 1, "Dismiss"],
-  ] as const) {
-    fireEvent.click(thread.getByRole("button", { name: button }));
-    await waitFor(() =>
-      expect(thread.getByRole("button", { name: nextButton }).hasAttribute("disabled")).toBe(false),
-    );
-    expect(call).toHaveBeenLastCalledWith("session/plan_approve", {
-      session_id: info.id,
-      plan_id: plan.plan_id,
-      action,
-      auto_execute: false,
-    });
-    expect(patchPending).toHaveBeenLastCalledWith(info.id, pending);
-    expect(attentionCount(useTranscript.getState(), info.id)).toBe(1 + pending);
-    expect(
-      useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "plan"),
-    ).toHaveLength(1);
-  }
-  expect(call).toHaveBeenCalledTimes(3);
-  expect(useTranscript.getState().bySession[info.id].plans).toEqual([plan]);
+  expect(thread.getByRole("button", { name: "View plan" })).toBeTruthy();
+  expect(thread.queryByRole("button", { name: /Dismiss|Restore/ })).toBeNull();
+  expect(attentionCount(useTranscript.getState(), info.id)).toBe(1);
+  expect(
+    useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "plan"),
+  ).toHaveLength(1);
   thread.unmount();
 });
 

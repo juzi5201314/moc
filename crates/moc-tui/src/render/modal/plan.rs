@@ -58,7 +58,7 @@ pub(super) fn plan_status_label(theme: &Theme, status: PlanStatus) -> (&'static 
         PlanStatus::Revised => (status::REVISING, theme.accent_warning),
         PlanStatus::Superseded => (status::SUPERSEDED, theme.gray),
         PlanStatus::Approved => (status::APPROVED, theme.accent_success),
-        PlanStatus::Rejected => (status::REJECTED, theme.accent_error),
+        PlanStatus::Archived => (status::ARCHIVED, theme.gray),
     }
 }
 
@@ -69,8 +69,7 @@ pub(super) fn plan_status_note(status: PlanStatus) -> std::borrow::Cow<'static, 
         PlanStatus::Revised => t!("tui.plan.note_revised"),
         PlanStatus::Superseded => t!("tui.plan.note_superseded"),
         PlanStatus::Approved => t!("tui.plan.note_approved"),
-        PlanStatus::Rejected => t!("tui.plan.note_rejected"),
-        PlanStatus::Submitted => "".into(),
+        PlanStatus::Submitted | PlanStatus::Archived => "".into(),
     }
 }
 
@@ -204,9 +203,9 @@ pub(crate) fn plan_fixed_rows(
     theme: &Theme,
 ) -> usize {
     let mut tail = 0;
-    if state.status == PlanStatus::Submitted {
-        // 选区条（可批注时总是占位）+ 动作区。
-        tail += 1 + plan_action_rows(app, state, width, theme);
+    if state.status.can_approve() {
+        tail += usize::from(state.status == PlanStatus::Submitted)
+            + plan_action_rows(app, state, width, theme);
     } else {
         tail += 1;
     }
@@ -598,7 +597,7 @@ pub(super) fn plan_lines(
     hits.body_rows = lines.len() - body_start;
 
     // 提示条从左丢项：引擎/模型等次要键先让位，滚动与确认/关闭恒在。
-    let submitted = state.can_annotate();
+    let executable = state.status.can_approve() && !state.review_busy;
     let mut items: Vec<(&str, std::borrow::Cow<'_, str>)> = Vec::with_capacity(8);
     match state.tab {
         PlanTab::Review => items.extend([
@@ -624,7 +623,7 @@ pub(super) fn plan_lines(
         ]),
         PlanTab::Plan | PlanTab::Diff => {
             items.push(("r", t!("tui.plan.tab_review")));
-            if submitted {
+            if executable {
                 items.extend([
                     ("m", t!("tui.hint.pick_model")),
                     ("n", t!("tui.hint.pick_new_model")),
@@ -645,7 +644,7 @@ pub(super) fn plan_lines(
                 items.push(("a", t!("tui.hint.annotate")));
             }
             items.push(("↑↓/pgup/pgdn", t!("tui.hint.scroll")));
-            if submitted {
+            if executable {
                 items.extend([
                     ("←→/tab", t!("tui.hint.choose")),
                     ("enter", t!("tui.hint.confirm")),
@@ -677,6 +676,8 @@ pub(super) fn plan_lines(
             .map(|(action, col, w)| (action, lines.len(), col, w))
             .collect();
         lines.push(selbar);
+    }
+    if state.status.can_approve() {
         // 动作区：细分隔线 → 芯片行 → 按钮行（放不下换行）。
         lines.push(Line::from(Span::styled(
             "─".repeat(width),

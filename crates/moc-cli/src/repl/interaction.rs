@@ -12,7 +12,6 @@ use moc_protocol::methods::InputPart;
 use moc_protocol::methods::PermissionRequestParams;
 use moc_protocol::methods::PermissionResult;
 use moc_protocol::methods::PlanAction;
-use moc_protocol::methods::PlanStatus;
 use moc_protocol::methods::SessionCancel;
 use moc_protocol::methods::SessionCancelParams;
 use moc_protocol::methods::SessionInfo;
@@ -43,7 +42,7 @@ pub(super) async fn approve_plan(
         .plans
         .iter()
         .rev()
-        .find(|plan| plan.status == PlanStatus::Submitted)
+        .find(|plan| plan.status.can_approve())
         .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.inter.no_plan")))?;
     // `new` 可带目标引擎：`/approve new ptc`；缺省使用当前会话引擎。
     let (verb, engine_arg) = command
@@ -60,7 +59,6 @@ pub(super) async fn approve_plan(
                 Some(parse_engine(engine_arg)?)
             },
         ),
-        "reject" if engine_arg.is_empty() => (PlanAction::Reject, None),
         _ => bail!("{}", t!("cli.cmd.usage_approve")),
     };
     let prev_id = session.id.clone();

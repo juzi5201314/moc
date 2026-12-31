@@ -1029,7 +1029,7 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionGoalParams,
     ) -> ServiceFuture<'_, Result<SessionGoalResult, RpcError>>;
 
-    /// 批准或拒绝已提交计划。
+    /// 批准待审或已归档的计划。
     fn session_plan_approve(
         &self,
         ctx: RequestContext,

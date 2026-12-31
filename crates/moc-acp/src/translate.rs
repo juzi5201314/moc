@@ -395,7 +395,7 @@ pub(crate) fn todo_plan(phases: &[TodoPhase]) -> Plan {
 fn plan_status_update(plan: &PlanInfo) -> Option<SessionUpdate> {
     let text = match plan.status {
         PlanStatus::Approved => t!("acp.plan.approved", title = plan.title).into_owned(),
-        PlanStatus::Rejected => t!("acp.plan.rejected", title = plan.title).into_owned(),
+        PlanStatus::Archived => t!("acp.plan.archived", title = plan.title).into_owned(),
         PlanStatus::Superseded => t!("acp.plan.superseded", title = plan.title).into_owned(),
         _ => return None,
     };

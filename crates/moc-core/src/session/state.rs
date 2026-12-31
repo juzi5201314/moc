@@ -489,6 +489,27 @@ impl SessionState {
         (plan.status == PlanStatus::Approved).then_some((plan, index))
     }
 
+    fn apply_plan_mode(&mut self, active: bool) {
+        self.plan_active = active;
+        self.session.plan_active = active;
+        if active {
+            return;
+        }
+        self.review = None;
+        self.grill = GrillIntensity::Off;
+        self.session.grill = GrillIntensity::Off;
+        self.grill_decisions.clear();
+        // 以模式切换为归档边界，重放旧日志时也不会复活上次待审的计划。
+        self.session.pending_plans = 0;
+        if self.plans.iter().any(|plan| plan.status.is_pending()) {
+            for plan in Arc::make_mut(&mut self.plans).iter_mut() {
+                if plan.status.is_pending() {
+                    plan.status = PlanStatus::Archived;
+                }
+            }
+        }
+    }
+
     /// 旧会话的计划正文只留在原始日志，回放时把它投影为只读引用。
     fn record_plan_execution(&mut self, entry: &Entry) -> Option<moc_llm::Message> {
         let Entry::Message {
@@ -1183,13 +1204,7 @@ impl SessionState {
                 let engine_changed = self.engine != next;
                 self.engine = next;
                 self.session.engine = next;
-                self.plan_active = plan;
-                self.session.plan_active = plan;
-                if !plan {
-                    self.grill = GrillIntensity::Off;
-                    self.session.grill = GrillIntensity::Off;
-                    self.grill_decisions.clear();
-                }
+                self.apply_plan_mode(plan);
                 if engine_changed || next != SessionEngine::ClmExperimental {
                     self.clm_context = None;
                 }
@@ -1207,18 +1222,7 @@ impl SessionState {
                 self.session.cwd = cwd.clone();
                 self.session.worktree = worktree.clone();
             }
-            Entry::PlanMode { active, .. } => {
-                self.plan_active = *active;
-                if !active {
-                    self.review = None;
-                }
-                self.session.plan_active = *active;
-                if !*active {
-                    self.grill = GrillIntensity::Off;
-                    self.session.grill = GrillIntensity::Off;
-                    self.grill_decisions.clear();
-                }
-            }
+            Entry::PlanMode { active, .. } => self.apply_plan_mode(*active),
             Entry::GrillChange { intensity, .. } => {
                 let effective = if self.plan_active {
                     *intensity
@@ -1318,7 +1322,7 @@ impl SessionState {
                 ..
             } => {
                 // 状态变更条目只带自己关心的字段：批注与「上一版」保留已有投影，
-                // 只有明确给出上一版时才覆盖，避免批准/拒绝之类的状态重写把它们冲掉。
+                // 只有明确给出上一版时才覆盖，避免批准时把它们冲掉。
                 let existing = self.plans.iter().find(|plan| plan.plan_id == *plan_id);
                 let touches_approved = *status == PlanStatus::Approved
                     || existing.is_some_and(|plan| plan.status == PlanStatus::Approved);
