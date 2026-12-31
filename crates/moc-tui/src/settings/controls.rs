@@ -161,7 +161,7 @@ pub fn control(field: &ConfigField) -> Control {
     if path == ["models", "roles", "image_gen"] {
         return Control::Select(vec![Pick::set(
             json!("none"),
-            t!("tui.settings.role_image_gen_none").into_owned(),
+            t!("tui.settings.role_none").into_owned(),
         )]);
     }
     if let Some(role) = model_role(path) {
@@ -360,7 +360,7 @@ pub fn control(field: &ConfigField) -> Control {
 pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
     let mut picks = vec![Pick::set(
         json!("none"),
-        t!("tui.settings.role_image_gen_none").into_owned(),
+        t!("tui.settings.role_none").into_owned(),
     )];
     let Some(providers) = effective.get("providers").and_then(Value::as_object) else {
         return picks;

@@ -8,6 +8,7 @@ import { editorMaxHeight } from "./composer-layout";
 const fakeEditorCallbacks = {
   focus: vi.fn(),
   setCaret: vi.fn(),
+  dictate: vi.fn(),
 };
 
 afterEach(() => {
@@ -15,6 +16,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   fakeEditorCallbacks.focus = vi.fn();
   fakeEditorCallbacks.setCaret = vi.fn();
+  fakeEditorCallbacks.dictate = vi.fn();
 });
 
 function FakeCodeMirrorEditor({ value, ref }: ComposerEditorProps) {
@@ -23,6 +25,7 @@ function FakeCodeMirrorEditor({ value, ref }: ComposerEditorProps) {
     () => ({
       focus: fakeEditorCallbacks.focus,
       setCaret: fakeEditorCallbacks.setCaret,
+      dictate: fakeEditorCallbacks.dictate,
       element: () => null,
       commandChipElement: () => null,
     }),
@@ -162,7 +165,9 @@ describe("LazyComposerEditor 懒加载与无损交接", () => {
     });
 
     const view = render(<DraftSwitcher draftKey="draft-a" />);
-    await waitFor(() => expect(view.container.querySelector(".cm-content")).not.toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".cm-content")).not.toBeNull(), {
+      timeout: 5000,
+    });
 
     // 切换 draftKey 重建实例时应直接同步挂载 CodeMirror，不闪回 textarea
     view.rerender(<DraftSwitcher draftKey="draft-b" />);

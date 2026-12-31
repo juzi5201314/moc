@@ -70,7 +70,7 @@ export function swarmRoleOptions() {
   ].map(([key, role]) => ({
     key,
     value: `role:${key}`,
-    label: t("sw.inherit_role", { role }),
+    label: t("ss.follow_role", { role }),
     keywords: ["inherit", "role", key],
   }));
 }

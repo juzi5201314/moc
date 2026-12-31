@@ -14,7 +14,8 @@ use windows_sys::Win32::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             SDDL_REVISION_1,
         },
-        GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer,
+        TokenUser,
     },
     Storage::FileSystem::CreateDirectoryW,
     System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -29,14 +30,20 @@ impl Drop for Local {
     }
 }
 
-fn user_sid() -> io::Result<String> {
-    // TOKEN_USER 内部的 SID 指向同一缓冲区，转换完成前必须保持其存活和对齐。
+fn process_token() -> io::Result<OwnedHandle> {
     unsafe {
         let mut raw = ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let token = OwnedHandle::from_raw_handle(raw);
+        Ok(OwnedHandle::from_raw_handle(raw))
+    }
+}
+
+fn user_sid() -> io::Result<String> {
+    let token = process_token()?;
+    // TOKEN_USER 内部的 SID 指向同一缓冲区，转换完成前必须保持其存活和对齐。
+    unsafe {
         let mut size = 0;
         GetTokenInformation(
             token.as_raw_handle(),
@@ -123,6 +130,61 @@ pub(in crate::sandbox) fn create_dir(path: &Path) -> io::Result<()> {
         Ok(())
     })
 }
+
+// MXC 将 LOCALAPPDATA 和 TEMP 重定向到私有 HOME 下的 Packages\sandbox.{…}\AC
+// 和 AC\Temp，但不保证目录存在。只补齐容器内的包目录，不修补宿主环境变量指向的路径。
+fn init_package_dirs(base: &Path) -> io::Result<()> {
+    let token = process_token()?;
+    let mut container = 0u32;
+    let mut len = 0;
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIsAppContainer,
+            (&raw mut container).cast(),
+            size_of::<u32>() as u32,
+            &mut len,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let Some(local) = base.ancestors().nth(3) else {
+        return Ok(());
+    };
+    let Some(package) = base
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+    else {
+        return Ok(());
+    };
+    if container == 0
+        || !local.ends_with("AppData/Local")
+        || !base.ends_with(Path::new("Packages").join(package).join("AC"))
+        || !package
+            .strip_prefix("sandbox.")
+            .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok())
+    {
+        return Ok(());
+    }
+    let mut current = local.canonicalize()?;
+    if !fixed(&current) {
+        return Err(io::Error::other("no private local directory"));
+    }
+    for name in ["Packages", package, "AC", "Temp"] {
+        current.push(name);
+        match create_dir(&current) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !current.is_dir() || current.canonicalize()? != current {
+                    return Err(io::Error::other("unexpected package directory"));
+                }
+            }
+            result => result?,
+        }
+    }
+    Ok(())
+}
 #[derive(Debug)]
 pub(in crate::sandbox) struct PrivateDir(PathBuf);
 
@@ -130,9 +192,13 @@ impl PrivateDir {
     pub(in crate::sandbox) fn new() -> io::Result<Self> {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?
-            .canonicalize()?;
-        let temp = std::env::temp_dir().canonicalize()?;
+            .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?;
+        let temp = std::env::temp_dir();
+        if !temp.try_exists()? && temp == base.join("Temp") && base.ends_with("AC") {
+            init_package_dirs(&base)?;
+        }
+        let base = base.canonicalize()?;
+        let temp = temp.canonicalize()?;
         if !fixed(&base) || base.starts_with(temp) {
             return Err(io::Error::other("no private local directory"));
         }

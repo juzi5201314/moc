@@ -213,6 +213,7 @@ impl Review {
         summary.duration_ms = start.elapsed().as_millis() as u64;
         summary.verdict = match decision {
             Verdict::Allow => "allow",
+            Verdict::AllowSession => "allow_session",
             Verdict::Deny => "deny",
             Verdict::Human => "human",
             Verdict::Limit => "limit",

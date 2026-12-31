@@ -55,6 +55,7 @@ type HandoffState = {
   caret: number | null;
   pendingFocus: boolean;
   pendingCaret: number | null;
+  pendingInterim: string;
 };
 
 type FallbackProps = {
@@ -210,7 +211,10 @@ export function LazyComposerEditor({ ref, editorLoader, ...props }: LazyComposer
     caret: null,
     pendingFocus: false,
     pendingCaret: null,
+    pendingInterim: "",
   });
+  const onChangeRef = useRef(props.onChange);
+  onChangeRef.current = props.onChange;
   const [composing, setComposing] = useState(false);
 
   // 模块已缓存时（如切换草稿 key 重建实例）首帧直接同步命中，杜绝回退闪烁；
@@ -239,6 +243,11 @@ export function LazyComposerEditor({ ref, editorLoader, ...props }: LazyComposer
     realRef.current = handle;
     if (!handle) return;
     const handoff = handoffRef.current;
+    if (handoff.pendingInterim) {
+      const preview = handoff.pendingInterim;
+      handoff.pendingInterim = "";
+      handle.dictate("", preview);
+    }
     if (handoff.pendingCaret !== null) {
       const target = handoff.pendingCaret;
       handoff.pendingCaret = null;
@@ -274,6 +283,27 @@ export function LazyComposerEditor({ ref, editorLoader, ...props }: LazyComposer
             textareaRef.current.selectionStart ?? textareaRef.current.value.length;
         } else {
           handoffRef.current.pendingFocus = true;
+        }
+      },
+      dictate: (text, interim) => {
+        if (realRef.current) {
+          realRef.current.dictate(text, interim);
+          return;
+        }
+        handoffRef.current.pendingInterim = interim;
+        if (text && textareaRef.current) {
+          const el = textareaRef.current;
+          const start = el.selectionStart ?? el.value.length;
+          const end = el.selectionEnd ?? start;
+          const next = `${el.value.slice(0, start)}${text}${el.value.slice(end)}`;
+          const caret = start + text.length;
+          handoffRef.current.caret = caret;
+          onChangeRef.current(next, caret, true, false);
+          requestAnimationFrame(() => {
+            if (textareaRef.current === el) {
+              el.setSelectionRange(caret, caret);
+            }
+          });
         }
       },
       setCaret: (position) => {

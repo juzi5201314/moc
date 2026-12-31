@@ -413,8 +413,9 @@ fn model_role_fields_carry_their_own_specials() {
         browser_specials.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
         ["inherit", "none"]
     );
-    assert!(browser_specials[1].1.contains("Browser"));
-    assert!(!browser_specials[1].1.contains("Explorer"));
+    assert_eq!(browser_specials[1].1, "Off");
+    assert_eq!(role_specials("explore"), browser_specials);
+    assert_eq!(role_specials("approval"), [("none", "Off".to_owned())]);
     let title_specials: Vec<&str> = role_specials("title").into_iter().map(|(k, _)| k).collect();
     assert_eq!(title_specials, ["inherit", "local"]);
     assert!(!TABS.contains(&"高级"));

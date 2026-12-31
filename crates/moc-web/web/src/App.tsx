@@ -8,6 +8,7 @@ import { WelcomeView } from "@/components/chat/welcome";
 import { WorktreeBanner } from "@/components/chat/worktree-banner";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
+import { ShellCheckDialog } from "@/components/dialogs/shell-check-dialog";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { RemoteNotice } from "@/components/remote-notice";
@@ -429,6 +430,7 @@ export function App() {
               <LazyModal active={featuresOpen}>
                 <FeaturesDialog />
               </LazyModal>
+              <ShellCheckDialog />
               <LazyModal active={doctorOpen}>
                 <DoctorDialog />
               </LazyModal>

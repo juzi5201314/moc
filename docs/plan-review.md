@@ -43,7 +43,7 @@
 
 ### 2. 自动审查与独立模型配置
 
-默认需要手动触发。可在设置的 **Session** 页开启自动审查，并在 **Roles** 页为 `plan-reviewer` 单独指定模型，或直接写入 `~/.moc/config.toml`：
+默认手动审查。可将 **Session → Plan Review** 设为 **Auto**，并在 **Roles → Plan Reviewer** 单独指定审查模型，或直接写入 `~/.moc/config.toml`：
 
 ```toml
 [plan.review]

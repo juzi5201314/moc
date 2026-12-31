@@ -435,7 +435,7 @@ pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
         ("role:title", "Session Title"),
     ]
     .map(|(selector, role)| {
-        let label = t!("tui.swarm.inherit_role", role = role).into_owned();
+        let label = t!("tui.settings.role_follow", role = role).into_owned();
         (selector, label)
     })
 }
@@ -448,23 +448,16 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             options.extend(swarm_role_options());
             options
         }
-        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
+        "approval" => vec![("none", t!("tui.settings.role_none").into_owned())],
         "plan_reviewer" | "boost_worker" | "boost_improver" => {
-            vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
+            vec![("inherit", t!("tui.settings.role_main").into_owned())]
         }
-        "explore" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
+        "explore" | "browser" => vec![
+            ("inherit", t!("tui.settings.role_parent").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),
         ],
-        "browser" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
-            ("none", t!("tui.settings.role_browser_none").into_owned()),
-        ],
         "title" => vec![
-            (
-                "inherit",
-                t!("tui.settings.role_title_inherit").into_owned(),
-            ),
+            ("inherit", t!("tui.settings.role_main").into_owned()),
             ("local", t!("tui.settings.role_title_local").into_owned()),
         ],
         _ => vec![],
