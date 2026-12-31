@@ -235,7 +235,9 @@ async fn cold_ask_retry_retains_constraints_and_delivers_after_lease_release() {
     }
     let is_report = |e: &Entry| matches!(e, Entry::Message { agent_result: Some(_), message, .. } if message.text() == "ASK_REPORT");
     assert!(!transcript_entries(&h, &parent).await.iter().any(is_report));
-    assert!(other.release_lease(&record));
+    assert!(other.holds_write_lease(&parent));
+    other.unload(&parent).await.unwrap();
+    assert!(!other.holds_write_lease(&parent));
     support::attach_control(&h.client, &parent).await;
     assert_eq!(
         transcript_entries(&h, &parent)
