@@ -105,25 +105,28 @@ Never force push or move/delete a published tag. If rejected or interrupted,
 read the remote refs before retrying. Reuse a partial release commit/tag only
 after verifying its SHA and content. Do not bypass branch protection.
 
-## 4. Write the notes during the build and wait for completion
+## 4. Trigger the release build on `master`, write the notes and wait
 
+Dispatch `release.yml` from `master` so all four platforms read and refresh the
+default-branch `Swatinem/rust-cache` instead of cold tag-scoped caches.
 `release.yml` creates the draft in `prepare`, builds WebUI once, builds four
 platforms in parallel and runs `finalize`. Never race it with `gh release create`.
 
 ```bash
-gh run list --workflow release.yml --event push --branch <tag> --limit 20 \
-  --json databaseId,headBranch,headSha,status,conclusion,url
+gh workflow run release.yml --ref master -f tag=<tag>
+gh run list --workflow release.yml --event workflow_dispatch --branch master --limit 20 \
+  --json databaseId,displayTitle,headBranch,headSha,status,conclusion,url
 python3 .agents/skills/release/scripts/release_tool.py publish-notes <tag> \
   --notes-file docs/releases/<tag>.md
 gh run watch <run-id> --exit-status --interval 15
 gh run view <run-id> --json status,conclusion,jobs,url
 ```
 
-Match both the exact tag and release SHA. Record the run ID and URL. Retry
-indexing delays and the notes write if `prepare` is queued. Watch in the
-background with bounded waits. Resume the same run on local timeout; check
-that the run **and** `finalize` succeeded. A draft, notes write, or first public
-platform is not completion.
+Match `displayTitle == "发布 <tag>"` (and verify `prepare` validated `<release-sha>`).
+Record the run ID and URL. Retry indexing delays and the notes write if `prepare`
+is queued. Watch in the background with bounded waits. Resume the same run on
+local timeout; check that the run **and** `finalize` succeeded. A draft, notes
+write, or first public platform is not completion.
 
 For `master`, compare the saved remote branch SHA to the release SHA against
 `.github/workflows/install-site.yml` path filters. If triggered, also follow
