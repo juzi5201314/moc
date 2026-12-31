@@ -164,9 +164,9 @@ async fn interactive_plan_approval_and_invalid_command_preserve_the_repl() {
         let response = match seen.fetch_add(1, Ordering::SeqCst) {
             0 => {
                 assert!(body["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "plan"));
-                call("plan", "plan", json!({"title":"实施方案","markdown":"# 可审阅计划\n保留公开接口。"}))
+                call("plan", "plan", json!({"title":"实施方案","markdown":"# 可审阅计划\n保留公开接口。\n\n## 验收\n- [ ] 运行接口兼容性测试 ⇒ 公开接口不变"}))
             }
-            1 => call("exit", "exit_plan", json!({})),
+            1 => call("exit", "exit_plan", json!({"recommended_execution_strategy":"normal"})),
             _ => {
                 let messages = body["messages"].to_string();
                 assert!(messages.contains("Read the approved plan at local://plan_"));
