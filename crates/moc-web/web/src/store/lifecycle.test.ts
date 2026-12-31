@@ -295,9 +295,14 @@ it.each(["session/prompt", "session/bash"])("%s 在写入前断线，不留下�
     }
     return offline.call(name, params);
   });
-  if (method === "session/bash") await runBash(a.id, "pwd", false);
-  else await sendPrompt(a.id, [{ type: "text", text: "未送达" }]);
-  expect(rpc.call).toHaveBeenCalledWith(method, expect.objectContaining({ session_id: a.id }));
+  const params = expect.objectContaining({ session_id: a.id });
+  if (method === "session/bash") {
+    await runBash(a.id, "pwd", false);
+    expect(rpc.call).toHaveBeenCalledWith(method, params);
+  } else {
+    await sendPrompt(a.id, [{ type: "text", text: "未送达" }]);
+    expect(rpc.call).toHaveBeenCalledWith(method, params, false);
+  }
   expect.soft(sidebarIds()).toEqual([b.id, a.id]);
   for (const listener of clientListeners.status) listener("offline");
   await useSessions.getState().refresh();
@@ -554,7 +559,7 @@ it("草稿首发不接受服务端以 Full 替换所选的工作区权限", asyn
       policy_version: permissionOptions.version,
     }),
   );
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
@@ -579,7 +584,7 @@ it("不可用的默认权限和过期响应不能创建或启动蜂群", async (
     expect.objectContaining({ permission: "workspace", policy_version: options.version }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("swarm/start", expect.anything());
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
@@ -734,7 +739,7 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
     loading: false,
   });
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useTabs.getState().active).toBe(draft.id);
 });
 

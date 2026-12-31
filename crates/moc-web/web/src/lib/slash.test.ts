@@ -340,6 +340,7 @@ describe("slash 注册表语义", () => {
             session_id: sid,
             enter_plan: true,
           }),
+          false,
         ),
       );
       expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
@@ -382,11 +383,15 @@ describe("slash 注册表语义", () => {
       call.mockClear();
       expect(runSlash(sid, "/goal 新目标", commands)).toBe(true);
       await vi.waitFor(() =>
-        expect(call).toHaveBeenCalledWith("session/prompt", {
-          session_id: sid,
-          input: [{ type: "text", text: "/goal 新目标" }],
-          enter_goal: true,
-        }),
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          {
+            session_id: sid,
+            input: [{ type: "text", text: "/goal 新目标" }],
+            enter_goal: true,
+          },
+          false,
+        ),
       );
       expect(call.mock.calls.some(([method]) => method === "session/goal")).toBe(false);
 
@@ -590,6 +595,7 @@ describe("slash 注册表语义", () => {
               expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
             ]),
           }),
+          false,
         ),
       );
     } finally {
