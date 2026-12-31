@@ -26,6 +26,7 @@ import {
   Streamdown,
   StreamdownContext,
   type StreamdownTranslations,
+  useIsCodeFenceIncomplete,
 } from "streamdown";
 
 import {
@@ -58,6 +59,7 @@ import { codePlugin } from "@/lib/streamdown-plugins";
 import { applyTableColumnMinWidths } from "@/lib/table-layout";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
+import { StreamingSvg } from "./diagram-preview";
 import { MermaidBlock } from "./mermaid-block";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
 import { WidgetCard } from "./widget-card";
@@ -383,12 +385,14 @@ const MarkdownAnchor = createMarkdownAnchor(BuiltinAnchor) as NonNullable<Compon
 
 const MarkdownCode: NonNullable<Components["code"]> = (props) => {
   const reading = useContext(MarkdownReading);
+  const incomplete = useIsCodeFenceIncomplete();
   if ("data-block" in props) {
-    const code = reading && readableCode(props.children, props.className);
-    if (code !== null) {
-      const language = /\blanguage-(\S+)/.exec(props.className ?? "")?.[1];
-      return <ReadingCode code={code} language={language} />;
+    const language = /\blanguage-(\S+)/.exec(props.className ?? "")?.[1];
+    if (incomplete && language?.toLowerCase() === "svg") {
+      return <StreamingSvg code={typeof props.children === "string" ? props.children : ""} />;
     }
+    const code = reading && readableCode(props.children, props.className);
+    if (code !== null) return <ReadingCode code={code} language={language} />;
     return BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;
   }
   const fallback = BuiltinCode ? <BuiltinCode {...props} /> : <code {...props} />;

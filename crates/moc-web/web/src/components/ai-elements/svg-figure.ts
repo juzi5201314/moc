@@ -257,6 +257,34 @@ function stripBareSvgRefs(text: string): string {
   return text.replace(/<\/?(?:image|use)\b[^>]*>/gi, "");
 }
 
+/** 只补齐已读到的起始标签。半个属性、注释或实体不送进 XML 解析器。 */
+export function previewSvg(source: string, tokens: FigureTokens): string | null {
+  const open: string[] = [];
+  // 从每个 < 精确匹配，不能越过没写完的注释或引号去找下一个标签。
+  const tag =
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+  let end = 0;
+  while (end < source.length) {
+    const start = source.indexOf("<", end);
+    if (start < 0) break;
+    tag.lastIndex = start;
+    const match = tag.exec(source);
+    if (!match) break;
+    end = tag.lastIndex;
+    const name = match[2];
+    if (!name) continue;
+    if (match[1]) {
+      if (open.pop() !== name) return null;
+    } else if (source[end - 2] !== "/") {
+      open.push(name);
+    }
+    if (open.length === 0) break;
+  }
+  let xml = source.slice(0, end);
+  for (let i = open.length - 1; i >= 0; i--) xml += `</${open[i]}>`;
+  return sanitizeSvg(xml, tokens);
+}
+
 export function sanitizeSvg(source: string, tokens: FigureTokens): string | null {
   if (!source.includes("<svg")) return null;
   const doc = new DOMParser().parseFromString(source, "image/svg+xml");

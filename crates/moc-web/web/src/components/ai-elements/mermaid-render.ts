@@ -127,19 +127,21 @@ export function renderMermaid(
   code: string,
   dark: boolean,
   fontFamily: string = readDocumentFontSans(),
+  preview?: AbortSignal,
 ): Promise<MermaidDiagram | null> {
   const key = cacheKey(code, dark, fontFamily);
   const hit = cache.get(key);
   if (hit) return hit.task;
+  const task = enqueue(async (mermaid) => {
+    if (preview?.aborted || isDocumentDark() !== dark) return null;
+    await loadMermaidFont(fontFamily, code);
+    if (preview?.aborted || isDocumentDark() !== dark) return null;
+    return renderNow(mermaid, code, dark, true, fontFamily);
+  });
+  // 临时语句和半张图只用一次，不挤占完整图表的缓存。
+  if (preview) return task;
   const bytes = 2 * key.length + 512;
-  const entry: CacheEntry = {
-    task: enqueue(async (mermaid) => {
-      if (isDocumentDark() !== dark) return null;
-      await loadMermaidFont(fontFamily, code);
-      if (isDocumentDark() !== dark) return null;
-      return renderNow(mermaid, code, dark, true, fontFamily);
-    }),
-  };
+  const entry: CacheEntry = { task };
   entry.task.then(
     (diagram) => {
       if (cache.peek(key) !== entry) return;
