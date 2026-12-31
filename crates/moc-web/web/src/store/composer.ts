@@ -407,7 +407,7 @@ export function toInput(text: string, images: Attachment[], files: ComposerFile[
   return parts;
 }
 
-function sameImage(left: ImageSource, right: ImageSource): boolean {
+export function sameImage(left: ImageSource, right: ImageSource): boolean {
   if ("Url" in left || "Url" in right)
     return "Url" in left && "Url" in right && left.Url === right.Url;
   return (

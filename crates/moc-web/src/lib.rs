@@ -381,6 +381,7 @@ fn business_routes() -> Router<AppState> {
         .route("/pty/{id}", delete(terminal::remove))
         .route("/pty/{id}/ws", get(terminal::attach))
         .route("/browser/{session_id}/ws", get(browser_ws::attach))
+        .route("/browser/{session_id}/personal", get(browser_ws::personal))
         .route(
             "/browser/{session_id}/downloads/{download_id}",
             get(browser_ws::download_file),

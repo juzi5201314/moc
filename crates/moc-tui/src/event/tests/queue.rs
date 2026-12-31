@@ -1,6 +1,63 @@
 use super::*;
 
 #[tokio::test]
+async fn personal_picker_uses_private_channel_and_never_starts_unconfigured_browser() {
+    let mut h = SlowCompactionHarness::new().await;
+    crate::personal::open(&mut h.app, &h.connection);
+    assert_eq!(h.app.personal.rows[0].1["type"], "list");
+    crate::personal::key(&mut h.app, crossterm::event::KeyCode::Enter);
+    let event = h
+        .next_event(|e| matches!(e, AppEvent::Personal(_, _)))
+        .await;
+    let AppEvent::Personal(tx, reply) = event else {
+        unreachable!()
+    };
+    assert_eq!(reply["type"], "error");
+    assert!(reply.get("tabs").is_none());
+    assert!(
+        h.core
+            .browser_manager()
+            .get_session(&h.session)
+            .await
+            .is_none()
+    );
+    let receive =
+        |app: &mut App, value| crate::personal::receive(app, &h.connection, tx.clone(), value);
+    receive(
+        &mut h.app,
+        serde_json::json!({"type":"source","write":false,"title":"fixture"}),
+    );
+    assert_eq!(
+        h.app.personal.rows[2].1,
+        serde_json::json!({"type":"grant","write":true})
+    );
+    receive(
+        &mut h.app,
+        serde_json::json!({"type":"source","write":true,"title":"fixture"}),
+    );
+    assert_eq!(
+        h.app.personal.rows[2].1,
+        serde_json::json!({"type":"grant","write":false})
+    );
+    receive(
+        &mut h.app,
+        serde_json::json!({"type":"picking","round":"active"}),
+    );
+    for round in ["obsolete", "active", "active"] {
+        receive(
+            &mut h.app,
+            serde_json::json!({"type":"picked","round":round,"items":[{"name":"first","ref":"p1"},{"name":"second","ref":"p2"}]}),
+        );
+    }
+    assert_eq!(h.app.personal.rows.len(), 6);
+    assert!(h.app.personal.rows[4].0.ends_with("first"));
+    assert!(h.app.personal.rows[5].0.ends_with("second"));
+    receive(&mut h.app, serde_json::json!({"type":"ended"}));
+    assert!(!h.app.personal.pending());
+    h.shutdown().await;
+}
+
+#[tokio::test]
 async fn compact_queues_enter_and_dispatches_only_after_success() {
     let mut h = SlowCompactionHarness::new().await;
     attach_queue(&mut h).await;

@@ -149,6 +149,7 @@ struct Ready {
 #[derive(Serialize, Deserialize, Clone, Copy)]
 enum Open {
     Rpc,
+    Personal,
     #[cfg(feature = "web")]
     Http(std::net::SocketAddr),
     #[cfg(feature = "web")]
@@ -169,6 +170,57 @@ async fn recv<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> any
     let mut buf = vec![0; len];
     stream.read_exact(&mut buf).await?;
     serde_json::from_slice(&buf).context("无效的本机登记帧")
+}
+
+/// 个人页是登记后另开的私有流，不暴露在可由其他前端调用的业务 RPC 中。
+async fn personal_stream(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut outgoing: tokio::sync::mpsc::Receiver<serde_json::Value>,
+    incoming: tokio::sync::mpsc::Sender<serde_json::Value>,
+) -> anyhow::Result<()> {
+    let (mut read, mut write) = tokio::io::split(stream);
+    tokio::select! {
+        result=async {
+            while let Some(value)=outgoing.recv().await {send(&mut write,&value).await?;}
+            Ok(())
+        }=>result,
+        result=async {
+            loop {let value=recv(&mut read).await?;if incoming.send(value).await.is_err(){return Ok(())}}
+        }=>result,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn personal_stream_closes_with_the_owning_terminal() {
+    use serde_json::json;
+    use tokio::sync::mpsc::channel;
+
+    let (local, host) = tokio::io::duplex(32);
+    let (commands, input) = channel(1);
+    let (output, mut replies) = channel(1);
+    let (reply, incoming) = channel(1);
+    let (request, mut received) = channel(1);
+    let client = tokio::spawn(personal_stream(local, input, output));
+    let server = tokio::spawn(personal_stream(host, incoming, request));
+    tokio::time::timeout(TIMEOUT, async {
+        for command in [
+            json!({"type":"list"}),
+            json!({"type":"grant","write":false}),
+        ] {
+            commands.send(command.clone()).await.unwrap();
+            assert_eq!(received.recv().await.unwrap(), command);
+        }
+        let screenshot = json!({"type":"capture","image":"a".repeat(4096)});
+        reply.send(screenshot.clone()).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), screenshot);
+        drop(commands);
+        assert!(received.recv().await.is_none());
+        client.await.unwrap().unwrap();
+        assert!(server.await.unwrap().is_err());
+    })
+    .await
+    .unwrap();
 }
 
 /// 启动入口只读取非敏感配置路径。完整环境在锁竞争结束、端点验证通过后经私有流登记。

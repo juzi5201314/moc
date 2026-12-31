@@ -178,6 +178,27 @@ impl TuiHost for Client {
     fn probe_browser(&self) -> moc_protocol::methods::BrowserProbeResult {
         self.ready.browser.clone()
     }
+    fn personal_browser(
+        &self,
+        session: String,
+        input: tokio::sync::mpsc::Receiver<serde_json::Value>,
+        output: tokio::sync::mpsc::Sender<serde_json::Value>,
+    ) -> bool {
+        let client = self.clone();
+        moc_shared::task::spawn(async move {
+            let Ok(Ok(mut stream)) = timeout(TIMEOUT, client.open(Open::Personal)).await else {
+                return;
+            };
+            if send(&mut stream, &session).await.is_err() {
+                return;
+            }
+            let _ = client
+                .closed
+                .run_until_cancelled(super::personal_stream(stream, input, output))
+                .await;
+        });
+        true
+    }
     fn server(&self, _: moc_protocol::ServerOptions) -> CoreServerHandle {
         CoreServerHandle::new(Arc::new(self.clone()))
     }

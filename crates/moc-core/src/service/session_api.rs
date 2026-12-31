@@ -1338,6 +1338,7 @@ pub(super) async fn unload_idle(
     runtime.jobs.kill_all().await;
     if !state.session.is_subagent() {
         core.inner.browser.close_session(&params.session_id).await;
+        core.inner.browser.end_borrow(&params.session_id).await;
     }
     core.inner.unload_session_hub(&params.session_id, false);
     core.inner.sessions.cache_record_listing(&record).await;
@@ -1530,6 +1531,7 @@ pub(super) async fn delete_session(
     runtime.jobs.kill_all().await;
     if !state.session.is_subagent() {
         core.inner.browser.close_session(&params.session_id).await;
+        core.inner.browser.end_borrow(&params.session_id).await;
     }
     if let (Some(guard), Some((row, policy))) = (&worktree_guard, &mut worktree_to_remove) {
         lifecycle::remove_for_session(&core.inner, guard, row, *policy, "worktree_delete_confirm")

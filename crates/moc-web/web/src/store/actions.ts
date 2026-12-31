@@ -44,6 +44,8 @@ import { useUi } from "./ui";
 import { useWorktrees } from "./worktrees";
 
 export type SendOptions = {
+  /** 含本机临时项的发送结果只通知发起者，不走草稿恢复或重试。 */
+  personal?: { target: (id: string) => boolean; sent: () => void };
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
@@ -256,7 +258,9 @@ export async function sendPrompt(
   }
   if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
-  const submittedDraft = takeSubmittedDraft(sessionId) ?? options.uploads?.draft;
+  const submittedDraft = options.personal
+    ? undefined
+    : (takeSubmittedDraft(sessionId) ?? options.uploads?.draft);
   const entering =
     options.enterPlan && !useTranscript.getState().bySession[sessionId]?.info.plan_active;
   if (entering) setEnteringPlan(sessionId, options.grill ?? "off");
@@ -264,6 +268,7 @@ export async function sendPrompt(
   let target: string;
   try {
     target = await materialize(sessionId);
+    if (options.personal && !options.personal.target(target)) return;
   } catch (error) {
     if (entering) setEnteringPlan(sessionId);
     if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
@@ -276,6 +281,7 @@ export async function sendPrompt(
   }
   // 工作树依赖复原或 setup 失败时，保留新建会话并恢复用户输入草稿，等待用户在横幅中选择忽略/重试/回滚。
   if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    if (options.personal) return;
     const fallbackText = input
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
@@ -342,18 +348,28 @@ export async function sendPrompt(
             active: true,
             planning_strategy: options.planningStrategy,
           });
-        await rpc.call<PromptResult>("session/prompt", {
-          session_id: target,
-          input,
-          ...(options.mode ? { mode: options.mode } : {}),
-          ...(options.enterPlan ? { enter_plan: true } : {}),
-          ...(options.enterGoal ? { enter_goal: true } : {}),
-          ...(options.grill ? { grill: options.grill } : {}),
-        });
+        await rpc.call<PromptResult>(
+          "session/prompt",
+          {
+            session_id: target,
+            input,
+            ...(options.mode ? { mode: options.mode } : {}),
+            ...(options.enterPlan ? { enter_plan: true } : {}),
+            ...(options.enterGoal ? { enter_goal: true } : {}),
+            ...(options.grill ? { grill: options.grill } : {}),
+          },
+          Boolean(options.personal),
+        );
       }
       settleSend?.("completed");
+      options.personal?.sent();
     } catch (error) {
       settleSend?.("failed");
+      if (options.personal) {
+        if (localUserId) useTranscript.getState().rollbackLocalUser(target, localUserId);
+        useTranscript.getState().failPrompt(target);
+        return;
+      }
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
       const rejectedBeforeStart = Boolean(

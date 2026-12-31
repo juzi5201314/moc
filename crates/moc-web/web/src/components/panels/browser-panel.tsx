@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { BrowserSource } from "@/components/chat/personal-browser";
 import { IconButton } from "@/components/common/icon-button";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -337,6 +338,7 @@ function BrowserPanelContent({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-background">
+      <BrowserSource sessionId={sessionId} />
       {/* 隐藏文件选择桥（响应受拦截的网页 <input type="file">） */}
       <input
         ref={fileInputRef}

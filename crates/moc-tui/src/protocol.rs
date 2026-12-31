@@ -29,6 +29,7 @@ pub enum UiUpdate {
 
 /// UI 事件队列承载的消息。
 pub enum AppEvent {
+    Personal(tokio::sync::mpsc::Sender<serde_json::Value>,serde_json::Value),
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
     Queue(Box<crate::queue::Reply>),

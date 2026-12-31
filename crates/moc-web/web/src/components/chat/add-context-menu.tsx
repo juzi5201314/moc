@@ -3,11 +3,14 @@
 
 import {
   BookOpenIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClipboardListIcon,
   CodeXmlIcon,
   DatabaseIcon,
   FileCode2Icon,
   FileTextIcon,
+  GlobeIcon,
   ImageIcon,
   ListChecksIcon,
   PackageIcon,
@@ -43,8 +46,10 @@ import {
 import { cn } from "@/lib/utils";
 import type { ResourceListEntry } from "@/protocol/types";
 import { rememberResourceTitles } from "@/store/files";
+import { personal } from "@/store/personal-browser";
 import { useTranscript } from "@/store/transcript";
 import { CHIP } from "./composer-layout";
+import { BrowserChoices } from "./personal-browser";
 
 function ArtifactMenuIcon({ item }: { item: SessionArtifactItem }) {
   if (item.kind === "plan") return <ListChecksIcon />;
@@ -99,6 +104,14 @@ export function AddContextMenu({
 }) {
   const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [drill, setDrill] = useState(false);
+  const key = sessionId ?? "draft-session";
+  const narrow = menuOpen && window.innerWidth < 560;
+  const drillItem = useRef<HTMLDivElement>(null);
+  const showDrill = (show: boolean) => {
+    setDrill(show);
+    requestAnimationFrame(() => drillItem.current?.focus());
+  };
   const plans = useTranscript((state) =>
     sessionId ? state.metaBySession[sessionId]?.plans : undefined,
   );
@@ -120,6 +133,7 @@ export function AddContextMenu({
   // 每次打开仅拉取面向用户的 Plans 与 4 类交付物，忽略迟到结果；同一会话重开保留上次列表高度。
   const onOpenChange = async (open: boolean) => {
     setMenuOpen(open);
+    if (!open) setDrill(false);
     const seq = ++request.current;
     if (!open || !sessionId) return;
     const { planFiles: nextPlanFiles, artifacts } = await fetchSessionArtifactsAndPlans(sessionId);
@@ -161,108 +175,167 @@ export function AddContextMenu({
         side="top"
         sideOffset={8}
         className="w-56 p-1"
+        onEscapeKeyDown={(event) => {
+          if (drill) {
+            event.preventDefault();
+            showDrill(false);
+          }
+        }}
         // 关闭后焦点交给输入框而不是「+」
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          onClose();
+          if (!personal(key).dialog) onClose();
           pending.current?.();
           pending.current = null;
         }}
       >
-        <DropdownMenuGroup>
-          <DropdownMenuItem onSelect={onUpload}>
-            <UploadIcon />
-            {t("ac.upload")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={defer(onBrowseServer)}>
-            <ServerIcon />
-            {t("ac.server")}
-          </DropdownMenuItem>
-          {onDrawSketch && (
-            <DropdownMenuItem onSelect={defer(onDrawSketch)}>
-              <PenToolIcon />
-              {t("ac.draw_sketch")}
+        {drill ? (
+          <DropdownMenuGroup>
+            <DropdownMenuItem
+              ref={drillItem}
+              onSelect={(e) => {
+                e.preventDefault();
+                showDrill(false);
+              }}
+            >
+              <ChevronLeftIcon />
+              {t("personal.back")}
             </DropdownMenuItem>
-          )}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          {!hideCommands && (
-            <DropdownMenuItem disabled={!canCommand} onSelect={insert("/")}>
-              <SquareSlashIcon />
-              {t("ac.commands")}
-              <DropdownMenuShortcut aria-hidden>/</DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem disabled={!canSkill} onSelect={insert("$")}>
-            <BookOpenIcon />
-            {t("ac.skills")}
-            <DropdownMenuShortcut aria-hidden>$</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-        {hasSessionDeliverables && (
+            <BrowserChoices sessionId={key} />
+          </DropdownMenuGroup>
+        ) : (
           <>
-            <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              {planItems.length > 0 && (
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <ClipboardListIcon />
-                    <span className="min-w-0 flex-1 truncate">{t("ac.plans")}</span>
-                    <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
-                      {planItems.length}
-                    </span>
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent
-                    sideOffset={6}
-                    className="max-h-72 w-72 overflow-y-auto p-1"
-                  >
-                    {planItems.map((item) => (
-                      <DropdownMenuItem
-                        key={item.key}
-                        onSelect={insertRef(item.uri)}
-                        title={item.uri}
-                      >
-                        <ArtifactMenuIcon item={item} />
-                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                        {item.meta && (
-                          <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
-                        )}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
+              <DropdownMenuItem onSelect={onUpload}>
+                <UploadIcon />
+                {t("ac.upload")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={defer(onBrowseServer)}>
+                <ServerIcon />
+                {t("ac.server")}
+              </DropdownMenuItem>
+              {onDrawSketch && (
+                <DropdownMenuItem onSelect={defer(onDrawSketch)}>
+                  <PenToolIcon />
+                  {t("ac.draw_sketch")}
+                </DropdownMenuItem>
               )}
-              {artifactItems.length > 0 && (
+              {narrow ? (
+                <DropdownMenuItem
+                  ref={drillItem}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      showDrill(true);
+                    }
+                  }}
+                  onSelect={(e) => {
+                    e.preventDefault();
+                    showDrill(true);
+                  }}
+                >
+                  <GlobeIcon />
+                  Browser
+                  <ChevronRightIcon className="ml-auto" />
+                </DropdownMenuItem>
+              ) : (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>
-                    <PackageIcon />
-                    <span className="min-w-0 flex-1 truncate">{t("ac.artifacts")}</span>
-                    <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
-                      {artifactItems.length}
-                    </span>
+                    <GlobeIcon />
+                    Browser
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent
-                    sideOffset={6}
-                    className="max-h-72 w-72 overflow-y-auto p-1"
-                  >
-                    {artifactItems.map((item) => (
-                      <DropdownMenuItem
-                        key={item.key}
-                        onSelect={insertRef(item.uri)}
-                        title={item.uri}
-                      >
-                        <ArtifactMenuIcon item={item} />
-                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                        {item.meta && (
-                          <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
-                        )}
-                      </DropdownMenuItem>
-                    ))}
+                  <DropdownMenuSubContent sideOffset={6} className="w-56 p-1">
+                    <DropdownMenuGroup>
+                      <BrowserChoices sessionId={key} />
+                    </DropdownMenuGroup>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               )}
             </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              {!hideCommands && (
+                <DropdownMenuItem disabled={!canCommand} onSelect={insert("/")}>
+                  <SquareSlashIcon />
+                  {t("ac.commands")}
+                  <DropdownMenuShortcut aria-hidden>/</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem disabled={!canSkill} onSelect={insert("$")}>
+                <BookOpenIcon />
+                {t("ac.skills")}
+                <DropdownMenuShortcut aria-hidden>$</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            {hasSessionDeliverables && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  {planItems.length > 0 && (
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>
+                        <ClipboardListIcon />
+                        <span className="min-w-0 flex-1 truncate">{t("ac.plans")}</span>
+                        <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
+                          {planItems.length}
+                        </span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent
+                        sideOffset={6}
+                        className="max-h-72 w-72 overflow-y-auto p-1"
+                      >
+                        {planItems.map((item) => (
+                          <DropdownMenuItem
+                            key={item.key}
+                            onSelect={insertRef(item.uri)}
+                            title={item.uri}
+                          >
+                            <ArtifactMenuIcon item={item} />
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {item.meta && (
+                              <span className="shrink-0 text-2xs text-text-tertiary">
+                                {item.meta}
+                              </span>
+                            )}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                  )}
+                  {artifactItems.length > 0 && (
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>
+                        <PackageIcon />
+                        <span className="min-w-0 flex-1 truncate">{t("ac.artifacts")}</span>
+                        <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
+                          {artifactItems.length}
+                        </span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent
+                        sideOffset={6}
+                        className="max-h-72 w-72 overflow-y-auto p-1"
+                      >
+                        {artifactItems.map((item) => (
+                          <DropdownMenuItem
+                            key={item.key}
+                            onSelect={insertRef(item.uri)}
+                            title={item.uri}
+                          >
+                            <ArtifactMenuIcon item={item} />
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {item.meta && (
+                              <span className="shrink-0 text-2xs text-text-tertiary">
+                                {item.meta}
+                              </span>
+                            )}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                  )}
+                </DropdownMenuGroup>
+              </>
+            )}
           </>
         )}
       </DropdownMenuContent>

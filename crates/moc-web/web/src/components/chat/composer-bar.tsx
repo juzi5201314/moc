@@ -1,3 +1,6 @@
+import { usePersonal } from "@/store/personal-browser";
+import { sendPersonal } from "@/store/personal-send";
+import { BrowserSource, PersonalAttachments, PersonalDialog } from "./personal-browser";
 // 输入区：多行输入 + 斜杠命令 / 资源 URI 补全 + `!` 手动命令 + 图片与文件（选择 / 粘贴 / 拖放 /
 // 服务端选取）+ 权限、引擎、计划、模型与上下文占用；运行中回车按偏好插队或中断，Ctrl+Enter 排队。
 // 有效引用（命令、`@` 路径、资源 URI、`#N` 图片、`#name` 文件）在输入框里渲染成整体控件。
@@ -1751,7 +1754,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   // ---------- 发送 ----------
 
-  const attached = images.length > 0 || files.length > 0;
+  const local = usePersonal(sessionId);
+  const attached =
+    images.length > 0 || files.length > 0 || (!askExpanded && local.items.length > 0);
   // 运行中投递的插队/排队项必须是完整输入：还在上传或尚未上传的文件先挡住。
   const canSend =
     (text.trim().length > 0 || attached) &&
@@ -1769,6 +1774,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
     if (!canSend) return;
+    if (!askExpanded && local.items.length) {
+      void sendPersonal(sessionId, draft, base, acceptsImages);
+      return;
+    }
     if ((running || draft?.prompt) && !acceptsImages && images.length) {
       toast.warning(t("cb.images_retained"));
       return;
@@ -2608,6 +2617,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
                 />
 
+                {!askExpanded && (
+                  <PersonalAttachments sessionId={sessionId} base={base + images.length} />
+                )}
+                <PersonalDialog sessionId={sessionId} />
                 <FoldPanel open={images.length > 0 && !acceptsImages}>
                   <div className="px-3 pt-3">
                     <Tooltip>
@@ -2768,6 +2781,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     onInsertRef={(uri) => insertRef(uri)}
                     onClose={() => editorRef.current?.focus()}
                   />
+                  <BrowserSource sessionId={sessionId} />
                   {!askExpanded && (
                     <>
                       <SessionOptions sessionId={sessionId} />

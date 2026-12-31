@@ -806,6 +806,7 @@ pub enum Modal {
     /// 进程资源监控（`/monitor`）：数据在渲染时从 `procstats` 环形缓冲现取，
     /// 模态本身无状态。
     Monitor,
+    Personal,
     /// 受管 Git Worktree 管理面板（`/worktree`）。
     Worktrees { state: Box<WorktreesModalState> },
 }
@@ -883,6 +884,7 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
             Modal::Monitor => t!("tui.title.monitor").into_owned(),
+            Modal::Personal => "Browser".into(),
             Modal::Worktrees { state } => {
                 if state.all_repos {
                     t!("tui.worktree.title_all").into_owned()
@@ -922,6 +924,7 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => 2,
             Modal::Swarm | Modal::Monitor => 0,
+            Modal::Personal => 0,
             Modal::Worktrees { state } => state.entries.len(),
         }
     }
@@ -974,6 +977,7 @@ impl Modal {
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Swarm
+            | Modal::Personal
             | Modal::Monitor => {}
             Modal::SwitchModel { option, .. } => {
                 *option = (*option as i32 + delta).clamp(0, count as i32 - 1) as usize;

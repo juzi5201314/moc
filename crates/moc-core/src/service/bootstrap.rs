@@ -89,6 +89,54 @@ impl moc_shared::host::TuiHost for Core {
         moc_web_host::browser_dto::probe_report()
     }
 
+    fn personal_browser(
+        &self,
+        session: String,
+        mut input: tokio::sync::mpsc::Receiver<serde_json::Value>,
+        output: tokio::sync::mpsc::Sender<serde_json::Value>,
+    ) -> bool {
+        let core = self.clone();
+        moc_shared::task::spawn(async move {
+            let root = core.inner.root_session_id(&session).await;
+            if root != session || core.inner.sessions.get(&root).await.is_err() {
+                return;
+            }
+            let cfg = core.session_browser_config(&root).await;
+            let mut control = core
+                .browser_manager()
+                .borrow_control(&root, cfg.clone(), None);
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(700));
+            // 终端关闭时即使还在等待 CDP，也立即失效；不能继续消费积压的授权命令。
+            let worker = async {
+                loop {
+                    let reply = tokio::select! {
+                        msg = input.recv() => {
+                            let Some(v) = msg else { break };
+                            if cfg != core.session_browser_config(&root).await
+                                || core.inner.sessions.get(&root).await.is_err()
+                            {
+                                break;
+                            }
+                            control.command(v).await.map(Some)
+                        },
+                        _ = tick.tick() => control.poll().await,
+                    };
+                    let value = match reply {
+                        Ok(Some(v)) => v,
+                        Ok(None) => continue,
+                        Err(e) => serde_json::json!({"type":"error","code":e.code()}),
+                    };
+                    if output.send(value).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::select! { biased; _ = output.closed() => {}, _ = worker => {} }
+            control.disconnect().await;
+        });
+        true
+    }
+
     fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
         Core::server(self, options).into_handle()
     }

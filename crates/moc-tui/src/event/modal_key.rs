@@ -40,6 +40,10 @@ pub(super) fn handle_modal_key(
     modifiers: KeyModifiers,
     code: KeyCode,
 ) {
+    if matches!(app.modal, Some(Modal::Personal)) {
+        crate::personal::key(app, code);
+        return;
+    }
     if let Some(Modal::Plan { state }) = app.modal.as_ref() {
         if state.submitting {
             return;
@@ -82,6 +86,7 @@ pub(super) fn handle_modal_key(
         Some(Modal::Help { .. })
         | Some(Modal::Tools { .. })
         | Some(Modal::Monitor)
+        | Some(Modal::Personal)
         | Some(Modal::ContextContent { .. })
         | Some(Modal::Jobs { .. })
         | Some(Modal::Subagents { .. }) => {

@@ -170,6 +170,94 @@ pub async fn attach(
     })
 }
 
+/// 中间件已核验令牌与 Origin；此处额外要求本机入口，不向画面订阅者发布任何消息。
+pub async fn personal(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    axum::Extension(entry): axum::Extension<crate::remote::gateway::Entry>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if !matches!(entry, crate::remote::gateway::Entry::Local(_)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let core = state.core;
+    let root = core.root_session_id(&id).await;
+    if root != id || core.read_access(&root).await.is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let origin = origin.to_owned();
+    ws.max_message_size(8192)
+        .on_upgrade(move |socket| serve_personal(socket, core, root, origin))
+}
+
+async fn serve_personal(
+    socket: WebSocket,
+    core: Arc<dyn moc_web_host::WebHost>,
+    root: String,
+    origin: String,
+) {
+    let cfg = core.session_browser_config(&root).await;
+    let mut control = core
+        .browser_manager()
+        .borrow_control(&root, cfg.clone(), Some(origin));
+    let (mut tx, mut rx) = socket.split();
+    let (commands, mut input) = tokio::sync::mpsc::channel(8);
+    // 即使 CDP 正在截图或等待页面响应，也要及时观察到控制端离开。原生 Pong 不依赖前台计时器。
+    let reader = async {
+        while let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), rx.next()).await
+        {
+            match msg {
+                Message::Text(raw) => {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                        break;
+                    };
+                    if commands.try_send(v).is_err() {
+                        break;
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => break,
+            }
+        }
+    };
+    let worker = async {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(700));
+        let mut ping = tokio::time::interval(std::time::Duration::from_secs(4));
+        loop {
+            let reply = tokio::select! {
+                Some(v)=input.recv()=>{
+                    if core.session_browser_config(&root).await!=cfg || core.read_access(&root).await.is_err(){break}
+                    control.command(v).await.map(Some)
+                },
+                _=ping.tick()=>{
+                    if tx.send(Message::Ping(Bytes::new())).await.is_err(){break}
+                    continue;
+                }
+                _=interval.tick()=>control.poll().await,
+            };
+            let value = match reply {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(e) => json!({"type":"error","code":e.code()}),
+            };
+            if tx
+                .send(Message::Text(value.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    };
+    tokio::select! {biased; _=reader=>{},_=worker=>{}}
+    control.disconnect().await;
+}
+
 /// 已完成浏览器下载产物安全回传端点（仅允许访问所属根会话 `browser/downloads/` 目录内文件）。
 pub async fn download_file(
     State(state): State<AppState>,

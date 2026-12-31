@@ -79,6 +79,16 @@ pub(super) async fn browser_host_facts_summary(
         return None;
     }
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+    if let Ok(Some(task)) = ctx.core.browser.borrow_task(&root_id) {
+        let access = if task.can_write() {
+            "Element click and fill allowed"
+        } else {
+            "Read-only. The user must explicitly allow actions"
+        };
+        return Some(format!(
+            "[BROWSER_HOST_FACTS] Personal tab. {access}. Use page.snapshot() and page.ref(id); never use coordinates, script evaluation or another tab."
+        ));
+    }
     let session = ctx.core.browser.get_session(&root_id).await?;
     let facts = session.host_facts_snapshot();
     let mut lines = vec!["[BROWSER_HOST_FACTS]".to_owned()];
@@ -354,6 +364,45 @@ fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
         .to_runtime_config(&ctx.config.home, &ctx.core.config().network.browser)
 }
 
+enum ToolPage {
+    Managed(Arc<BrowserSession>),
+    Personal(moc_browser::manager::BorrowTask),
+}
+impl ToolPage {
+    async fn select(ctx: &ToolCtx) -> Result<Self, ToolError> {
+        let root = ctx.core.root_session_id(&ctx.session_id).await;
+        if let Some(task) = ctx
+            .core
+            .browser
+            .borrow_task(&root)
+            .map_err(map_browser_err)?
+        {
+            return Ok(Self::Personal(task));
+        }
+        Ok(Self::Managed(ensure_browser_session(ctx).await?))
+    }
+    async fn snapshot(
+        &self,
+        selector: Option<&str>,
+        logs: bool,
+        mode: moc_browser::SnapshotRequestMode,
+    ) -> String {
+        match self {
+            Self::Managed(session) => format_snapshot_section(session, selector, logs, mode).await,
+            Self::Personal(task) => {
+                let params = selector
+                    .map(|s| json!({"chain":locator_chain_for_selector(s)}))
+                    .unwrap_or_else(|| json!({}));
+                match task.dispatch("snapshot", params, &mut vec![]).await {
+                    Ok(value) => format!(
+                        "[Personal tab] Use page.ref(id); never substitute coordinates.\n<untrusted_page_content>\n{value}\n</untrusted_page_content>"
+                    ),
+                    Err(e) => e.to_string(),
+                }
+            }
+        }
+    }
+}
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {
     ctx.core.ensure_browser_fanout();
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
@@ -695,12 +744,15 @@ impl Tool for BrowserRunTool {
                     "description must not be empty",
                 ));
             }
-            let session = ensure_browser_session(ctx).await?;
-            session
-                .wait_for_agent_control(&ctx.cancel)
-                .await
-                .map_err(|err| ToolError::new(err.code(), err.to_string()))?;
-            let _busy = session.begin_agent_operation();
+            let session = ToolPage::select(ctx).await?;
+            let _busy = if let ToolPage::Managed(page) = &session {
+                page.wait_for_agent_control(&ctx.cancel)
+                    .await
+                    .map_err(map_browser_err)?;
+                Some(page.begin_agent_operation())
+            } else {
+                None
+            };
             let timeout_secs = args
                 .timeout_secs
                 .unwrap_or(DEFAULT_RUN_TIMEOUT_SECS)
@@ -786,8 +838,14 @@ impl Tool for BrowserRunTool {
                                         .unwrap_or_else(|| json!({}));
                                     // 将取消令牌与总截止时间传入浏览器层，由引擎在取消/超时时
                                     // 完整执行浏览器端终止与清理收尾后再返回。
-                                    let op_res = session
-                                        .dispatch_script_op(
+                                    let op_res = match &session {
+                                        ToolPage::Personal(task) => tokio::select! {
+                                            biased;
+                                            _ = ctx.cancel.cancelled() => Err(BrowserError::Cancelled),
+                                            _ = tokio::time::sleep_until(deadline) => Err(BrowserError::Cancelled),
+                                            result = task.dispatch(&op,params,&mut screenshots) => result,
+                                        },
+                                        ToolPage::Managed(page) => page.dispatch_script_op(
                                             &op,
                                             params,
                                             &upload_guard,
@@ -795,7 +853,8 @@ impl Tool for BrowserRunTool {
                                             deadline,
                                             &mut screenshots,
                                         )
-                                        .await;
+                                        .await,
+                                    };
                                     match op_res {
                                         Ok(val) => Ok(val),
                                         Err(BrowserError::Cancelled) => {
@@ -862,14 +921,14 @@ impl Tool for BrowserRunTool {
                     if want_snapshot {
                         text.push_str("\n\n");
                         text.push_str(
-                            &format_snapshot_section(
-                                &session,
-                                None,
-                                want_logs,
-                                args.snapshot_mode
-                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-                            )
-                            .await,
+                            &session
+                                .snapshot(
+                                    None,
+                                    want_logs,
+                                    args.snapshot_mode
+                                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                                )
+                                .await,
                         );
                     }
                     let mut outcome = ToolOutcome::success(text);
@@ -887,14 +946,14 @@ impl Tool for BrowserRunTool {
                     if want_snapshot && error.code != "E_CANCELLED" {
                         text.push_str("\n\n");
                         text.push_str(
-                            &format_snapshot_section(
-                                &session,
-                                None,
-                                want_logs,
-                                args.snapshot_mode
-                                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-                            )
-                            .await,
+                            &session
+                                .snapshot(
+                                    None,
+                                    want_logs,
+                                    args.snapshot_mode
+                                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                                )
+                                .await,
                         );
                     }
                     let mut outcome = ToolOutcome::failure(&error.code, text);
@@ -969,15 +1028,15 @@ impl Tool for BrowserSnapshotTool {
         Box::pin(async move {
             let args: BrowserSnapshotArgs = serde_json::from_value(args)
                 .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
-            let session = ensure_browser_session(ctx).await?;
-            let text = format_snapshot_section(
-                &session,
-                args.selector.as_deref(),
-                args.include_logs.unwrap_or(true),
-                args.snapshot_mode
-                    .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
-            )
-            .await;
+            let session = ToolPage::select(ctx).await?;
+            let text = session
+                .snapshot(
+                    args.selector.as_deref(),
+                    args.include_logs.unwrap_or(true),
+                    args.snapshot_mode
+                        .unwrap_or(moc_browser::SnapshotRequestMode::Auto),
+                )
+                .await;
             Ok(ToolOutcome::success(text))
         })
     }
@@ -1050,29 +1109,43 @@ impl Tool for BrowserScreenshotTool {
                     "Preview requires image input. Omit preview to save the screenshot.",
                 ));
             }
-            let session = ensure_browser_session(ctx).await?;
-            let shot = if let Some(sel) = args
-                .selector
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let chain = locator_chain_for_selector(sel);
-                session
-                    .screenshot_element(chain)
-                    .await
-                    .map_err(map_browser_err)?
-            } else {
-                session
-                    .screenshot(None, None, args.full_page.unwrap_or(false))
-                    .await
-                    .map_err(map_browser_err)?
+            let session = ToolPage::select(ctx).await?;
+            let (shot, label) = match session {
+                ToolPage::Personal(task) => {
+                    let mut params =
+                        json!({"options":{"fullPage":args.full_page.unwrap_or(false)}});
+                    if let Some(sel) = args.selector.as_deref() {
+                        params["chain"] = locator_chain_for_selector(sel);
+                    }
+                    let mut shots = vec![];
+                    task.dispatch("screenshot", params, &mut shots)
+                        .await
+                        .map_err(map_browser_err)?;
+                    (shots.remove(0), "Personal tab".to_owned())
+                }
+                ToolPage::Managed(session) => {
+                    let shot = if let Some(sel) = args
+                        .selector
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let chain = locator_chain_for_selector(sel);
+                        session
+                            .screenshot_element(chain)
+                            .await
+                            .map_err(map_browser_err)?
+                    } else {
+                        session
+                            .screenshot(None, None, args.full_page.unwrap_or(false))
+                            .await
+                            .map_err(map_browser_err)?
+                    };
+                    let state = session.state_snapshot();
+                    (shot, format!("{} — {}", state.title, state.url))
+                }
             };
-            let state = session.state_snapshot();
-            let mut text = format!(
-                "[Screenshot] {} — {} ({}x{})",
-                state.title, state.url, shot.width, shot.height
-            );
+            let mut text = format!("[Screenshot] {label} ({}x{})", shot.width, shot.height);
             let mut images = Vec::new();
             if args.preview {
                 text.push_str(" (inline preview; no saved artifact)");
@@ -1088,6 +1161,9 @@ impl Tool for BrowserScreenshotTool {
 }
 
 fn is_ref_token(sel: &str) -> bool {
+    if sel.len() == 33 && sel.starts_with('p') && sel[1..].bytes().all(|c| c.is_ascii_hexdigit()) {
+        return true;
+    }
     let mut parts = sel.rsplit('.');
     let valid = |part: &str, prefix| {
         part.starts_with(prefix) && part.len() > 1 && part[1..].bytes().all(|b| b.is_ascii_digit())
@@ -1249,7 +1325,12 @@ impl Tool for BrowserPauseForUserTool {
                 .await;
             let confirm_in_frontend =
                 pause_uses_confirmation(&caps.frontend, &effective_cfg, caps.ask_requests)?;
-            let session = ensure_browser_session(ctx).await?;
+            let ToolPage::Managed(session) = ToolPage::select(ctx).await? else {
+                return Err(ToolError::new(
+                    "E_FORBIDDEN",
+                    "Ask the user to allow actions on the personal tab. Takeover cannot grant permission.",
+                ));
+            };
             let timeout_secs = args
                 .timeout_secs
                 .unwrap_or(DEFAULT_PAUSE_TIMEOUT_SECS)
@@ -1326,6 +1407,18 @@ impl Tool for BrowserCloseTool {
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
             let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+            if ctx
+                .core
+                .browser
+                .borrow_task(&root_id)
+                .map_err(map_browser_err)?
+                .is_some()
+            {
+                return Err(ToolError::new(
+                    "E_FORBIDDEN",
+                    "Only the user can disconnect a personal tab.",
+                ));
+            }
             ctx.core.browser.close_session(&root_id).await;
             Ok(ToolOutcome::success("Browser session closed."))
         })

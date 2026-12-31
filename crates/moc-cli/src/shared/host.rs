@@ -29,6 +29,21 @@ impl Frontend {
         let (mut bridge, end) = tokio::io::duplex(256 * 1024);
         let connection = match kind {
             Open::Rpc => Some(self.core.server(Default::default()).spawn(end)),
+            Open::Personal => {
+                stream.write_u8(1).await?;
+                let session: String = timeout(TIMEOUT, recv(&mut stream)).await??;
+                let (tx, input) = tokio::sync::mpsc::channel(4);
+                let (output, rx) = tokio::sync::mpsc::channel(4);
+                ensure!(
+                    self.core.personal_browser(session, input, output),
+                    "本机标签页控制不可用"
+                );
+                return self
+                    .stop
+                    .run_until_cancelled(super::personal_stream(stream, rx, tx))
+                    .await
+                    .unwrap_or(Ok(()));
+            }
             #[cfg(feature = "web")]
             Open::Restart => {
                 let mut rx = self.restart.subscribe();

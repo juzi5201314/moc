@@ -176,6 +176,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         ),
         AppEvent::Queue(reply) => crate::queue::apply(app, connection, *reply),
         AppEvent::PromptReturned { session, result } => {
+            app.personal.result(&session,result.is_ok());
             app.inflight_prompts.remove(&session);
             if let Some(draft) = app.boost_drafts.remove(&session)
                 && result.is_err()

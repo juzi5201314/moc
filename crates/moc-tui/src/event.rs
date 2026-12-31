@@ -227,6 +227,7 @@ async fn event_loop(
     let mut previous_session = None;
     let mut was_running = false;
     loop {
+        crate::personal::sync(app);
         crate::btw::flush_cancel(app, connection);
         if app.should_quit {
             return Ok(());
@@ -426,6 +427,7 @@ async fn event_loop(
                                 };
                                 app.push_note(text, NoteTone::from_error(error));
                             }
+                            Some(AppEvent::Personal(tx,v)) => crate::personal::receive(app,connection,tx,v),
                             Some(AppEvent::CommandNote { session_id, result }) => {
                                 if app.session.as_ref().is_some_and(|session| session.id == session_id) {
                                     match result {

@@ -29,9 +29,11 @@ use crate::page_session::{BrowserSession, ScreencastSubscription};
 use crate::transport::CdpTransport;
 use crate::{BrowserConfig, BrowserError, BrowserStateSnapshot, ManagerEvent, ProfileMode};
 
+mod borrow;
 #[cfg(test)]
 mod external_tests;
 mod startup;
+pub use borrow::{BorrowControl, BorrowTask};
 /// `open_new_tab` 通过 `TargetRouter` 串行创建页签并精确认领 auto-attach 会话的回调类型。
 pub(crate) type TabCreateFn = Arc<
     dyn Fn(Value) -> BoxFuture<'static, Result<(String, String, bool), BrowserError>> + Send + Sync,
@@ -1030,6 +1032,7 @@ pub struct BrowserManager {
     lifecycle_lock: Mutex<()>,
     state: Mutex<RuntimeState>,
     events: broadcast::Sender<ManagerEvent>,
+    borrowed: RwLock<HashMap<String, Weak<borrow::Page>>>,
     watchdog: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1043,6 +1046,7 @@ impl BrowserManager {
                 browsers: HashMap::new(),
                 sessions: HashMap::new(),
             }),
+            borrowed: RwLock::new(HashMap::new()),
             events,
             watchdog: parking_lot::Mutex::new(None),
         });
@@ -1136,6 +1140,15 @@ impl BrowserManager {
 
     /// 热更新单个活跃会话的项目级动态策略（`deny_domains` / `idle_timeout_secs` 立即生效）。
     pub async fn update_session_config(&self, session_id: &str, cfg: BrowserConfig) {
+        if self
+            .borrowed
+            .read()
+            .get(session_id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|p| p.config != cfg)
+        {
+            self.end_borrow(session_id).await;
+        }
         let mut state = self.state.lock().await;
         let launch_key = if let Some(entry) = state.sessions.get(session_id) {
             entry.session.update_url_guard(&cfg.deny_domains);
@@ -1510,6 +1523,10 @@ impl BrowserManager {
     }
 
     async fn shutdown_inner(&self) {
+        let roots: Vec<_> = self.borrowed.read().keys().cloned().collect();
+        for root in roots {
+            self.end_borrow(&root).await;
+        }
         if let Some(task) = self.watchdog.lock().take() {
             task.abort();
         }

@@ -909,6 +909,27 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 ),
             )
         }
+        Modal::Personal => {
+            let p = &app.personal;
+            let lines = p
+                .rows
+                .iter()
+                .enumerate()
+                .skip((p.index + 1).saturating_sub(max_lines))
+                .take(max_lines)
+                .map(|(i, (s, _))| {
+                    Line::from(format!("{} {}", if i == p.index { "›" } else { " " }, s))
+                })
+                .collect();
+            (
+                lines,
+                overlay::footer(
+                    &[("↑↓ Enter", "选择".into()), ("esc", t!("tui.hint.close"))],
+                    width,
+                    theme,
+                ),
+            )
+        }
         Modal::Monitor => {
             let lines = monitor_lines(width, theme);
             (

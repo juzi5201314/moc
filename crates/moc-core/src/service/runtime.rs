@@ -1211,6 +1211,7 @@ impl CoreInner {
         }
         let is_subagent = record.state.lock().await.session.is_subagent();
         if !is_subagent {
+            self.browser.end_borrow(session_id).await;
             self.browser.close_session(session_id).await;
         }
         self.sessions.cache_record_listing(record).await;

@@ -75,6 +75,7 @@ import { historyTurnPageTarget, historyWorkTarget, readHistoryView } from "./his
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
 import { invalidatePermissions, permissionOptions, requireAvailable } from "./permissions";
+import { discardPersonal } from "./personal-browser";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { attachQueue } from "./queue";
@@ -138,6 +139,7 @@ function touchCachedSession(sessionId: string): void {
 
 /** 释放指定会话在前端各 store 中的全部附属状态（用于主动关闭或删除会话）。 */
 function dropAuxiliarySessionStores(sessionId: string): void {
+  discardPersonal(sessionId);
   sessionTouchOrder.delete(sessionId);
   dropSessionPlanDrafts(sessionId);
   useBtw.getState().dropSession(sessionId);
@@ -224,6 +226,7 @@ export function detachInactiveSession(sessionId: string): void {
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
   reviewObservers.delete(sessionId);
   if (sessionId !== "draft-session") {
+    discardPersonal("draft-session");
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop("draft-session");
     useTabs.getState().close("draft-session");
@@ -1057,6 +1060,7 @@ async function finishClose(sessionId: string): Promise<void> {
   const loading = opening.get(sessionId);
   if (loading) await loading.task.catch(() => undefined);
   if (sessionId === "draft-session") {
+    discardPersonal(sessionId);
     dropSessionFiles(sessionId);
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop(sessionId);
@@ -1198,6 +1202,7 @@ export function createQuickSession(
     updated_at_ms: now,
   };
 
+  discardPersonal("draft-session");
   useSessions.getState().setDraftSession({
     cwd,
     engine: "standard",
