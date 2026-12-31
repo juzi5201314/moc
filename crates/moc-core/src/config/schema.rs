@@ -129,6 +129,7 @@ pub enum ReviewMode {
 #[serde(default, deny_unknown_fields)]
 pub struct SwarmConfig {
     pub max_members: usize,
+    pub max_worktrees: usize,
     pub require_approval: bool,
     pub models: BTreeMap<moc_protocol::methods::SwarmKind, String>,
 }
@@ -137,6 +138,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             max_members: 16,
+            max_worktrees: 3,
             require_approval: false,
             models: BTreeMap::new(),
         }

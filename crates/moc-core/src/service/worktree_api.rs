@@ -53,6 +53,7 @@ pub(super) async fn workspace_worktree_open(
         .ensure_write_lease(id, &record, &ctx.client().frontend)
         .await
         .map_err(|err| write_lease_error(core, id, &record, err))?;
+    crate::worktree::swarm::transfer::guard_migration(inner, id).await?;
     let info = {
         let state = record.state.lock().await;
         if state.turbo_active() || state.boost.is_some() {
@@ -356,6 +357,7 @@ pub(super) async fn workspace_worktree_recreate(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|err| write_lease_error(core, &params.session_id, &record, err))?;
+    crate::worktree::swarm::transfer::guard_migration(&core.inner, &params.session_id).await?;
 
     let info = record.state.lock().await.session_info();
     let Some(mut wt) = info.worktree.clone() else {

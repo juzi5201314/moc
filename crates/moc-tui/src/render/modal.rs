@@ -1029,13 +1029,95 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 && let Some(entry) = state.entries.get(idx)
             {
                 lines.extend(wrapped_lines(
-                    &t!("tui.worktree.confirm_remove_fmt", branch = entry.branch.as_str()),
+                    &t!(
+                        "tui.worktree.confirm_remove_fmt",
+                        branch = entry.branch.as_str()
+                    ),
                     width,
-                    Style::new().fg(theme.accent_error).add_modifier(Modifier::BOLD),
+                    Style::new()
+                        .fg(theme.accent_error)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
+            let swarm_label = |value: &str| match value {
+                "preparing" => t!("tui.worktree.swarm_preparing").into_owned(),
+                "active" => t!("tui.worktree.swarm_active").into_owned(),
+                "resumable" => t!("tui.worktree.swarm_resumable").into_owned(),
+                "checking" => t!("tui.worktree.swarm_checking").into_owned(),
+                "claimed" => t!("tui.worktree.swarm_claimed").into_owned(),
+                "closing" => t!("tui.worktree.swarm_closing").into_owned(),
+                "leftover" => t!("tui.worktree.swarm_leftover").into_owned(),
+                "removing" => t!("tui.worktree.swarm_removing").into_owned(),
+                "ready" => t!("tui.worktree.swarm_ready").into_owned(),
+                "skipped" => t!("tui.worktree.swarm_skipped").into_owned(),
+                "failed" => t!("tui.worktree.swarm_failed").into_owned(),
+                "success" => t!("tui.worktree.swarm_success").into_owned(),
+                other => other.to_owned(),
+            };
+            if let Some(sweep) = &state.sweep {
+                let mut details = Vec::new();
+                for item in &sweep.items {
+                    let style = if item.status == "failed" {
+                        Style::new().fg(theme.accent_error)
+                    } else {
+                        Style::new().fg(theme.text_primary)
+                    };
+                    let branch = if item.branch.is_empty() {
+                        "detached"
+                    } else {
+                        &item.branch
+                    };
+                    let row = format!(
+                        "{} · {} · {} · {} · {} {}",
+                        if item.task.is_empty() {
+                            &item.id
+                        } else {
+                            &item.task
+                        },
+                        swarm_label(&item.status),
+                        branch,
+                        crate::modal::format_worktree_bytes(item.disk_bytes),
+                        item.path,
+                        item.reason
+                    );
+                    details.extend(wrapped_lines(&row, width, style));
+                    for changed in &item.changes {
+                        details.extend(wrapped_lines(changed, width, Style::new().fg(theme.gray)));
+                    }
+                }
+                let heading = if sweep.token.is_some() {
+                    t!("tui.worktree.swarm_confirm")
+                } else {
+                    t!("tui.worktree.swarm_result")
+                };
+                lines.extend(wrapped_lines(
+                    &heading,
+                    width,
+                    Style::new().fg(theme.accent_warning),
+                ));
+                let visible = max_lines.saturating_sub(lines.len()).max(1);
+                let offset = state
+                    .sweep_offset
+                    .min(details.len().saturating_sub(visible));
+                lines.extend(details.into_iter().skip(offset).take(visible));
+            } else if let Some(entry) = state.selected_entry().filter(|e| e.swarm.is_some()) {
+                lines.extend(wrapped_lines(
+                    &entry.path,
+                    width,
+                    Style::new().fg(theme.gray),
+                ));
+                if let Some(err) = &entry.cleanup_error {
+                    lines.extend(wrapped_lines(
+                        err,
+                        width,
+                        Style::new().fg(theme.accent_warning),
+                    ));
+                }
+            }
 
-            if state.loading && state.entries.is_empty() {
+            if state.sweep.is_some() {
+                // 预览及逐项结果占用整个列表区域。
+            } else if state.loading && state.entries.is_empty() {
                 lines.push(Line::from(Span::styled(
                     t!("tui.worktree.loading"),
                     Style::new().fg(theme.accent_running),
@@ -1064,6 +1146,31 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 for (index, entry) in state.entries.iter().skip(offset).take(visible).enumerate() {
                     let actual = offset + index;
                     hits.push((actual, lines.len()));
+                    if let Some(swarm) = &entry.swarm {
+                        let branch = if entry.branch.is_empty() {
+                            "detached"
+                        } else {
+                            &entry.branch
+                        };
+                        let kept = if entry.kept {
+                            t!("tui.worktree.kept").into_owned()
+                        } else {
+                            String::new()
+                        };
+                        let row = format!(
+                            "Swarm · {} · {} · {branch} · {} {kept}",
+                            swarm.task,
+                            swarm_label(&swarm.state),
+                            crate::modal::format_worktree_bytes(entry.disk_bytes)
+                        );
+                        lines.push(overlay::list_row(
+                            &row,
+                            actual == state.selected,
+                            width,
+                            theme,
+                        ));
+                        continue;
+                    }
                     let dirty = crate::modal::dirty_file_count(&entry.status);
                     let mut tags = Vec::new();
                     if entry.locked {
@@ -1112,9 +1219,13 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 ("c", t!("tui.worktree.hint_clean")),
                 ("d", t!("tui.worktree.hint_remove")),
                 ("g", t!("tui.worktree.hint_gc")),
-            ("p", t!("tui.worktree.hint_keep")),
-            ("b", t!("tui.worktree.hint_release")),
+                ("p", t!("tui.worktree.hint_keep")),
+                ("b", t!("tui.worktree.hint_release")),
             ];
+            if state.entries.iter().any(|e| e.swarm.is_some()) {
+                hints.insert(1, ("a", t!("tui.worktree.swarm_all")));
+                hints.insert(2, ("x", t!("tui.worktree.swarm_recheck")));
+            }
             match current_wt.map(|wt| wt.status) {
                 Some(SessionWorktreeStatus::PrepareFailed) => {
                     hints.push(("", t!("tui.worktree.hint_recover")));

@@ -138,8 +138,16 @@ impl Tool for AskTool {
 }
 
 pub(crate) async fn confirm_roster(ctx: &ToolCtx, description: &str) -> Result<(), ToolError> {
+    confirm_choice(ctx, "plan_roster", description).await
+}
+
+pub(crate) async fn confirm_choice(
+    ctx: &ToolCtx,
+    id: &str,
+    description: &str,
+) -> Result<(), ToolError> {
     let (questions, _) = normalize_ask_args(
-        serde_json::json!({"questions":[{"id":"plan_roster","question":description,"options":[{"label":"批准"},{"label":"退回"}]}]}),
+        serde_json::json!({"questions":[{"id":id,"question":description,"options":[{"label":"批准"},{"label":"退回"}]}]}),
     )?;
     let params = AskParams {
         session_id: ctx.session_id.clone(),
@@ -154,11 +162,11 @@ pub(crate) async fn confirm_roster(ctx: &ToolCtx, description: &str) -> Result<(
     if result
         .answers
         .iter()
-        .any(|a| a.id == "plan_roster" && a.selected == ["批准"])
+        .any(|a| a.id == id && a.selected == ["批准"])
     {
         Ok(())
     } else {
-        Err(ToolError::new("E_MODE", "Research roster was not approved"))
+        Err(ToolError::new("E_MODE", "Request was not approved"))
     }
 }
 /// ask 执行体：规范化 → 自主程度检查 → Core 交互协调器 → 格式化答案。

@@ -537,6 +537,7 @@ pub struct ToolScope {
     pub(crate) read_only_turn: bool,
     review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
+    pub(crate) swarm_leftovers: bool,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
     /// 是否在子代理里（`yield` 只对子代理开放）。
@@ -570,6 +571,7 @@ impl ToolScope {
             review_revision: false,
             control_agents: true,
             swarm: None,
+            swarm_leftovers: false,
             subagent: false,
             fusion: false,
             policy: None,
@@ -600,10 +602,16 @@ impl ToolScope {
         if state.plan_active {
             roles.retain(|name, _| crate::agents::roles::plan_role(name));
         }
-        let turbo_worker =
-            state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE);
+        let turbo_worker = state.session.agent_preset.as_deref()
+            == Some(crate::agents::turbo::ROLE)
+            || state.isolated_swarm;
         Self {
             swarm: state.swarm,
+            swarm_leftovers: !state.session.is_subagent()
+                && !state.plan_active
+                && !state.turbo_root
+                && !state.boost_root
+                && crate::worktree::swarm::leftover::available(&config.home, &state.session.id),
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER)
                 || state.session.id.starts_with(crate::ids::REVIEW_PREFIX),
@@ -644,6 +652,9 @@ impl ToolScope {
         match tool.origin() {
             // MCP 服务不受本地目录能力约束；插件只能经只读桥调用本地工具。
             ToolOrigin::Mcp | ToolOrigin::Plugin if self.planning_helper => false,
+            ToolOrigin::Mcp | ToolOrigin::Plugin if self.turbo_worker && self.swarm.is_some() => {
+                false
+            }
             ToolOrigin::Mcp if self.turbo_root || self.turbo_worker => false,
             ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
             ToolOrigin::Plugin if self.plan_reviewer => false,
@@ -651,6 +662,9 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "swarm_worktree" {
+            return self.swarm_leftovers && !self.read_only_turn && !self.read_only_agent;
+        }
         if name == "plan_check" {
             return self.plan_execution && !self.subagent;
         }
@@ -891,6 +905,7 @@ impl ToolRegistry {
                 Arc::new(agent::YieldTool),
                 Arc::new(agent::SidekickTool),
                 Arc::new(crate::swarm::BoardTool("swarm")),
+                Arc::new(crate::swarm::BoardTool("swarm_worktree")),
                 Arc::new(crate::swarm::BoardTool("post_message")),
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),

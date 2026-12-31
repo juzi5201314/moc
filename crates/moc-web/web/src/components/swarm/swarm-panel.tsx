@@ -23,6 +23,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { SwarmTreeNotice } from "@/components/worktrees/swarm-worktrees";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmMember } from "@/protocol/types";
@@ -663,6 +664,7 @@ export default function SwarmPanel({ sessionId }: { sessionId: string }) {
       aria-label={t("sw.title")}
       className="@container/swarm flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
+      <SwarmTreeNotice sessionId={sessionId} />
       {error && (
         <div className="mx-auto w-full max-w-3xl px-4 pt-3">
           <Alert variant="destructive">

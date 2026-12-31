@@ -380,6 +380,10 @@ mod tests {
                 "workspace/worktree_remove",
             ),
             (
+                <WorkspaceSwarmCleanup as Method>::NAME,
+                "workspace/swarm_cleanup",
+            ),
+            (
                 <WorkspaceWorktreeGc as Method>::NAME,
                 "workspace/worktree_gc",
             ),

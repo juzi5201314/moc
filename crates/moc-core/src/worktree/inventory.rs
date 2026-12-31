@@ -141,6 +141,10 @@ pub(crate) async fn list_worktrees(
         references(inner).await?
     };
     let mut worktrees = Vec::new();
+    let protected: std::collections::HashSet<_> = rows
+        .iter()
+        .filter_map(|row| row.swarm.as_ref().map(|o| o.repo.root.clone()))
+        .collect();
     let mut total_disk_bytes = 0u64;
     let mut repo_count = 0;
     for row in rows {
@@ -149,6 +153,17 @@ pub(crate) async fn list_worktrees(
         } else {
             disk_bytes(&row.path).await
         };
+        let mut swarm = super::swarm::cleanup::projection(&row);
+        let size = if let Some(o) = &mut swarm {
+            if o.state == "active" && !busy(inner, &o.session_id).await {
+                o.state = "resumable".into();
+            }
+            size.saturating_add(
+                disk_bytes(&super::swarm::data(&config.home, &row.manifest.id)).await,
+            )
+        } else {
+            size
+        };
         total_disk_bytes = total_disk_bytes.saturating_add(size);
         if repo.as_deref() == Some(row.repo()) {
             repo_count += 1;
@@ -156,7 +171,9 @@ pub(crate) async fn list_worktrees(
             continue;
         }
         let refs = sessions.remove(&row.manifest.id).unwrap_or_default();
-        let locked = foreign_creator(inner, &row)
+        let locked = row.swarm.is_some()
+            || protected.contains(&row.path)
+            || foreign_creator(inner, &row)
             || refs
                 .iter()
                 .any(|r| super::lifecycle::occupied(inner, r, false));
@@ -165,35 +182,40 @@ pub(crate) async fn list_worktrees(
             .map(|r| r.updated_at_ms)
             .max()
             .unwrap_or(row.manifest.created_at_ms);
-        let state = inspect(&row, false).await;
-        let error = state
-            .as_ref()
-            .err()
-            .map(ToString::to_string)
-            .or(row.error.clone());
-        let can_release = state.as_ref().is_ok_and(|s| !s.dirty()) && !row.removing;
+        let (state, error) = if swarm.is_some() {
+            (None, row.error.clone())
+        } else {
+            match inspect(&row, false).await {
+                Ok(status) => (Some(status), row.error.clone()),
+                Err(e) => (None, Some(e.to_string())),
+            }
+        };
+        let can_release = state.as_ref().is_some_and(|s| !s.dirty())
+            && !row.removing
+            && !protected.contains(&row.path);
         let eligible =
-            !locked && !row.keep && can_release && state.as_ref().is_ok_and(|s| s.reclaimable());
+            !locked && !row.keep && can_release && state.as_ref().is_some_and(|s| s.reclaimable());
         let auto_gc = inner
             .project_config(row.repo())
             .is_ok_and(|cfg| cfg.worktree.auto_gc_enabled);
         worktrees.push(WorktreeEntry {
+            swarm,
             id: row.manifest.id,
             repo_root: row.manifest.repo_root,
             path: row.path.to_string_lossy().into_owned(),
             base_branch: row.manifest.base_branch,
             branch: row.manifest.branch,
             exists: row.path.is_dir(),
-            orphan: refs.is_empty(),
+            orphan: row.swarm.is_none() && refs.is_empty(),
             locked,
             ahead: state.as_ref().map_or(0, |s| s.ahead),
             behind: state.as_ref().map_or(0, |s| s.behind),
-            merged: state.as_ref().is_ok_and(|s| s.landed),
+            merged: state.as_ref().is_some_and(|s| s.landed),
             status: state.map(|s| s.status).unwrap_or_default(),
             auto_clean_eligible: eligible,
             kept: row.keep,
             can_release,
-            auto_gc,
+            auto_gc: row.swarm.is_none() && auto_gc,
             cleanup_error: error,
             disk_bytes: size,
             created_at_ms: row.manifest.created_at_ms,

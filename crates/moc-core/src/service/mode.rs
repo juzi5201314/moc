@@ -1020,6 +1020,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "boost",
             "turbo",
             "swarm",
+            "swarm_worktree",
             "post_message",
             "read_board",
             "swarm_wait",

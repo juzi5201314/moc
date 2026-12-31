@@ -211,6 +211,11 @@ pub enum AppEvent {
     WorktreeOverview(Box<moc_protocol::WorkspaceWorktreeListResult>),
     WorktreeGcCompleted(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeGcResult>),
     WorktreeRemoved(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeRemoveResult>),
+    SwarmCleanup {
+        session_id: String,
+        action: moc_protocol::SwarmCleanupAction,
+        result: anyhow::Result<moc_protocol::WorkspaceSwarmCleanupResult>,
+    },
     /// 历史展示页；`prepend=true` 时插入当前转写之前。
     HistoryPageLoaded {
         prepend: bool,

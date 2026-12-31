@@ -66,12 +66,12 @@ use crate::methods::{
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
     WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
-    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
-    WorkspaceWorktreeListResult, WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult,
-    WorkspaceWorktreePrepareActionParams, WorkspaceWorktreePrepareActionResult,
-    WorkspaceWorktreeRecreateParams, WorkspaceWorktreeRecreateResult,
-    WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
+    WorkspaceGitSwitchResult, WorkspaceSwarmCleanupParams, WorkspaceSwarmCleanupResult,
+    WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult, WorkspaceWorktreeGcParams,
+    WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams, WorkspaceWorktreeListResult,
+    WorkspaceWorktreeOpenParams, WorkspaceWorktreeOpenResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -812,6 +812,14 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: WorkspaceWorktreeRemoveParams,
     ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRemoveResult, RpcError>> {
+        not_supported()
+    }
+
+    fn workspace_swarm_cleanup(
+        &self,
+        _ctx: RequestContext,
+        _params: WorkspaceSwarmCleanupParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceSwarmCleanupResult, RpcError>> {
         not_supported()
     }
 

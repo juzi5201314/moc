@@ -114,6 +114,9 @@ async fn sweep(
             let Ok(mut row) = Registration::load(&cfg.home, &original.manifest.id) else {
                 continue;
             };
+            if super::swarm::check_unowned(&cfg.home, &row).is_err() {
+                continue;
+            }
             if row.keep || row.repo() != repo || foreign_creator(inner, &row) {
                 continue;
             }
@@ -220,6 +223,7 @@ async fn automatic(inner: &CoreInner, repo: Option<&str>, trigger: Trigger) {
 }
 
 pub(crate) async fn maintain(inner: &CoreInner) {
+    crate::swarm::reconcile::maintain(inner).await;
     automatic(inner, None, Trigger::Automatic).await;
     if let Err(err) = super::cache::collect(inner).await {
         tracing::warn!(%err,"独立缓存池回收失败，保留登记等待重试");
@@ -230,6 +234,7 @@ pub(crate) async fn reconcile_on_startup(inner: &CoreInner) {
     maintain(inner).await;
 }
 pub(crate) async fn cleanup_on_shutdown(inner: &CoreInner) {
+    crate::swarm::reconcile::maintain(inner).await;
     automatic(inner, None, Trigger::Shutdown).await;
 }
 pub(crate) async fn revisit(inner: &CoreInner, repo: &str) {

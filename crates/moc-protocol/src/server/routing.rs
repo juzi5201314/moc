@@ -363,6 +363,12 @@ define_routes![
         workspace_worktree_remove
     ),
     (
+        WorkspaceSwarmCleanup,
+        WorkspaceSwarmCleanup,
+        handle_workspace_swarm_cleanup,
+        workspace_swarm_cleanup
+    ),
+    (
         WorkspaceWorktreeGc,
         WorkspaceWorktreeGc,
         handle_workspace_worktree_gc,

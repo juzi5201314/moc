@@ -143,7 +143,13 @@ pub(super) async fn create_child(
     let reviewer = matches!(profile, SpawnProfile::PlanReviewer { .. });
     let turbo = match &profile {
         SpawnProfile::Turbo { boundary, .. }
-            if parent.turbo_active() && !parent.session.is_subagent() =>
+            if !parent.session.is_subagent()
+                && (parent.turbo_active()
+                    || crate::worktree::swarm::leftover::claimed(
+                        &inner.config().home,
+                        session_id,
+                        boundary,
+                    )) =>
         {
             Some(boundary.clone())
         }
@@ -151,7 +157,7 @@ pub(super) async fn create_child(
         _ => None,
     };
     let permission = inner.sessions.permission(session_id).await?.mode;
-    if parent.swarm_role().is_some() {
+    if parent.swarm_role().is_some() && turbo.is_none() {
         return Err(invalid("Use the board to recruit swarm members."));
     }
     let config = inner.project_config(Path::new(&parent.session.cwd))?;

@@ -603,6 +603,7 @@ impl Core {
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
             last_worktree_gc_ms: std::sync::atomic::AtomicU64::new(0),
             worktree_report: Default::default(),
+            swarm_cleanup: Default::default(),
             worktree_departures: Default::default(),
         });
         let _ = inner.operations.core.set(Arc::downgrade(&inner));

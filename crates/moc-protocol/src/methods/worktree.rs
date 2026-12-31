@@ -79,6 +79,8 @@ pub enum WorktreeDeleteAction {
     Default,
     /// 仅删除会话，保留工作树（无关联会话后转入孤儿清单高亮）。
     Keep,
+    /// 确认保留原工作树，将蜂群遗留项移交同仓库管理器。
+    TransferSwarm,
     /// 强制移除工作树目录，但保留未合并的本地分支。
     ForceRemove,
     /// 强制移除工作树目录，同时强制删除未合并的本地分支。
@@ -99,12 +101,23 @@ pub struct WorktreeSessionRef {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SwarmWorktreeOwner {
+    pub session_id: String,
+    pub swarm_id: String,
+    pub task: String,
+    pub state: String,
+    pub transferred: bool,
+}
 /// 全域管理面板中的一条受管工作树状态快照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeEntry {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<SwarmWorktreeOwner>,
     pub repo_root: String,
     pub path: String,
     pub base_branch: String,
@@ -451,6 +464,60 @@ impl Method for WorkspaceWorktreeRemove {
 }
 
 impl ClientRequest for WorkspaceWorktreeRemove {}
+
+/// 蜂群遗留清理只接受控制连接的显式操作，普通工作树删除不处理这些目录。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkspaceSwarmCleanup;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmCleanupAction {
+    Preview,
+    Confirm,
+    Recheck,
+    Keep,
+    Unkeep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSwarmCleanupParams {
+    pub session_id: String,
+    pub action: SwarmCleanupAction,
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SwarmCleanupItem {
+    pub id: String,
+    pub task: String,
+    pub path: String,
+    pub branch: String,
+    pub changes: Vec<String>,
+    pub disk_bytes: u64,
+    pub status: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WorkspaceSwarmCleanupResult {
+    pub token: Option<String>,
+    pub items: Vec<SwarmCleanupItem>,
+}
+
+impl Method for WorkspaceSwarmCleanup {
+    const NAME: &'static str = "workspace/swarm_cleanup";
+    type Params = WorkspaceSwarmCleanupParams;
+    type Result = WorkspaceSwarmCleanupResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for WorkspaceSwarmCleanup {}
 
 // ---------- workspace/worktree_gc ----------
 

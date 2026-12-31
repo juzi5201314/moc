@@ -1177,6 +1177,16 @@ impl AgentService for Core {
         Box::pin(async move { worktree_api::workspace_worktree_remove(self, params).await })
     }
 
+    fn workspace_swarm_cleanup(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::WorkspaceSwarmCleanupParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::WorkspaceSwarmCleanupResult, RpcError>> {
+        Box::pin(
+            async move { crate::worktree::swarm::cleanup::run(&self.inner, ctx, params).await },
+        )
+    }
+
     fn workspace_worktree_gc(
         &self,
         _ctx: RequestContext,

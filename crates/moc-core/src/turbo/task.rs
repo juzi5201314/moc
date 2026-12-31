@@ -115,7 +115,7 @@ impl Version {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Check {
+pub(crate) struct Check {
     pub command: String,
     pub code: i32,
     pub output: String,

@@ -18,14 +18,15 @@ pub(crate) struct BoardTool(pub &'static str);
 impl Role {
     fn actions(self) -> &'static [&'static str] {
         match self {
-            Self::Coordinator(SwarmPhase::Planning) => {
-                &["status", "models", "title", "add", "kill", "submit", "channel"]
-            }
+            Self::Coordinator(SwarmPhase::Planning) => &[
+                "status", "models", "title", "add", "kill", "submit", "channel",
+            ],
             Self::Coordinator(SwarmPhase::Pending) | Self::Member(SwarmKind::Monitor) => {
                 &["status", "models"]
             }
             Self::Coordinator(_) => &[
                 "status", "models", "title", "add", "model", "kill", "resume", "channel",
+                "deliver", "commit",
             ],
             Self::Member(_) => &["status", "models", "add", "model", "kill", "channel"],
         }
@@ -51,6 +52,9 @@ impl Role {
                 "model" => actions.contains(&"add") || actions.contains(&"model"),
                 "group_summaries" => actions.contains(&"title"),
                 "summary" => actions.contains(&"title") || actions.contains(&"add"),
+                "workspace" => actions.contains(&"add") && matches!(self, Self::Coordinator(_)),
+                "workspaces" | "checks" => actions.contains(&"deliver"),
+                "files" | "message" => actions.contains(&"commit"),
                 _ => actions.contains(&"add"),
             });
             if !actions.contains(&"title")
@@ -69,6 +73,9 @@ impl Tool for BoardTool {
     }
     fn description(&self) -> &'static str {
         match self.0 {
+            "swarm_worktree" => {
+                "Manage retained task worktrees of this root session only. List ids, assign a focused follow-up, or explicitly deliver verified changes or request a branch commit. Never discard files or restart a swarm."
+            }
             "swarm" => {
                 "Manage this swarm. add creates a worker for an independent parallel slice or an unblocked distinct domain, kind, or role (do not pre-add workers blocked on earlier steps, and do not repurpose finished workers for unrelated domains/kinds); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and omit model unless the user explicitly requested a model:// selector (any non-default model not explicitly given as model:// in the user's latest message is held for user confirmation). title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model proposes or applies a user-requested model change (never use it to work around upstream failures); resume is for explicit user recovery requests (kernel handles automatic retries); channel manages channels."
             }
@@ -96,6 +103,14 @@ impl Tool for BoardTool {
         let num_prop = |desc: &str| json!({"type":"integer","minimum":0,"description":desc});
         let bool_prop = |desc: &str| json!({"type":"boolean","description":desc});
         let (properties, required) = match self.0 {
+            "swarm_worktree" => (
+                json!({
+                    "action":{"type":"string","enum":["list","assign","deliver","commit"]},
+                    "id":str_prop("Exact worktree id from list."),"task":str_prop("Follow-up instructions for assign."),
+                    "checks":strs_prop("Acceptance commands for deliver."),"files":strs_prop("Exact paths for commit."),"message":str_prop("Commit message.")
+                }),
+                vec!["action"],
+            ),
             "swarm" => (
                 json!({
                     "action": str_prop("Swarm action to perform."),
@@ -121,6 +136,13 @@ impl Tool for BoardTool {
                     "n": num_prop("Homogeneous worker count (<name>-1..n) sharing task; mutually exclusive with tasks."),
                     "group": str_prop("Deliverable-oriented thread name for Overview grouping (not an agent name)."),
                     "writes": strs_prop("Optional workspace paths owned by this worker (omit or empty for read-only roles)."),
+                    "workspaces": strs_prop("For deliver: distinct development task ids. Wait for all selected members to finish first. Verified changes return unstaged; selected members retire."),
+                    "checks": strs_prop("For deliver: required acceptance commands. Run on the exact merged copy, not on the source."),
+                    "files": strs_prop("For commit: exact changed relative paths on one independent task branch. Set name to its workspace id. Requires user confirmation."),
+                    "message": str_prop("Commit message for the independent branch. Never pushes or merges."),
+                    "workspace": {"type":"object", "additionalProperties":false,
+                        "description":"Coordinator only. Omit to share (helpers inherit). Use new with a unique task id for one isolated tree, also shared by a batch; each creates id-1, id-2, ...; join reuses an existing id. Omit base for uncommitted batch delivery; set base to HEAD, a local ref or full SHA for an independent branch.",
+                        "properties":{"mode":{"type":"string","enum":["shared","new","each","join"]},"id":{"type":"string"},"base":{"type":"string"}},"required":["mode"]},
                     "dependencies": str_prop("Optional ordering dependency on a member or #seq (omit when none)."),
                     "acceptance": str_prop("Optional acceptance check when not already clear in task (omit when redundant)."),
                     "channels": strs_prop("Optional non-main channels to subscribe on add (array of names; first is home channel; do not use `channel`)."),
@@ -364,6 +386,15 @@ pub(super) fn extract_explicit_user_models(
 }
 
 async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, CoreError> {
+    if tool == "swarm_worktree" {
+        let result = moc_shared::task::spawn_result(crate::worktree::swarm::leftover::run(
+            ctx.clone(),
+            args,
+        ))
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
+        return Ok(output(result, false));
+    }
     let (root, group, actor) = {
         let state = ctx.state.lock().await;
         if let Some(m) = state.swarm_member() {
@@ -428,6 +459,31 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
         !matches!(tool, "read_board" | "swarm_wait") && !matches!(action, "status" | "models");
     if cacheable && tx.duplicate(format!("{}:{}", ctx.session_id, ctx.tool_call_id)) {
         return Ok(output(json!({"committed":true}), action == "submit"));
+    }
+    if tool == "swarm" && action == "commit" {
+        let files = serde_json::from_value::<Vec<String>>(args["files"].clone())
+            .map_err(|_| invalid("Provide exact file paths."))?;
+        let result = super::delivery::commit(
+            tx,
+            ctx,
+            string("name")?,
+            &files,
+            string("message")?.to_owned(),
+        )
+        .await?;
+        return Ok(output(result, false));
+    }
+    if tool == "swarm" && action == "deliver" {
+        let strings = |field: &str| {
+            serde_json::from_value::<Vec<String>>(args[field].clone())
+                .map_err(|_| invalid(format!("Provide {field} as an array of strings.")))
+        };
+        let delivery =
+            super::delivery::deliver(tx, ctx.clone(), strings("workspaces")?, strings("checks")?);
+        let result = moc_shared::task::spawn_result(delivery)
+            .await
+            .map_err(|e| invalid(e.to_string()))??;
+        return Ok(output(result, false));
     }
     let value = match tool {
         "read_board" if args["members"] == true => {

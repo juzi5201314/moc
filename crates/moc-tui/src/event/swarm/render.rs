@@ -249,9 +249,13 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             i,
             selected,
             format!(
-                "{} {check}{} · {}  {}  {}  ({})",
+                "{} {check}{}{} · {}  {}  {}  ({})",
                 if selected { "›" } else { " " },
                 member.name,
+                member
+                    .workspace
+                    .as_ref()
+                    .map_or_else(String::new, |task| format!(" [⎇ {task}]")),
                 kind(member),
                 status(member),
                 member.model,
@@ -765,6 +769,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             )
         },
     );
+    let title = app
+        .worktree_reminder
+        .as_ref()
+        .map_or_else(|| title.clone(), |note| format!("{note} · {title}"));
     let panel = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(t.border_active))

@@ -518,20 +518,16 @@ async fn event_loop(
                                 }));
                             }
                             Some(AppEvent::WorktreeOverview(list)) => worktrees::overview(app,*list),
+                            Some(AppEvent::SwarmCleanup { session_id, action, result }) => {
+                                worktrees::sweep_result(app, connection, &session_id, action, result);
+                            }
                             Some(AppEvent::WorktreesLoaded { all_repos, result }) => {
                                 if let Some(Modal::Worktrees { state }) = app.modal.as_mut()
                                     && state.all_repos == all_repos
                                 {
                                     state.loading = false;
                                     match result {
-                                        Ok(list) => {
-                                            state.error = None;
-                                            state.cow_supported = list.cow_supported;
-                                            state.fs_label = list.fs_label;
-                                            state.entries = list.worktrees;
-                                            state.warnings = Some(list.warnings);
-                                            state.clamp_selection();
-                                        }
+                                        Ok(list) => state.apply_list(list),
                                         Err(error) => {
                                             state.error = Some(error.to_string());
                                         }

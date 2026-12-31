@@ -828,6 +828,7 @@ impl Tx {
             "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
             "total":view.members.len(),
             "slots": {"used": self.state.count(), "max": view.max_members},
+            "workspaces": self.state.workspace_status(),
             "warnings":view.warnings, "error":view.error,
             "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
     }

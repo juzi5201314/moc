@@ -230,6 +230,7 @@ fn register_all(
     client::<WorkspaceWorktreeRecreate>(generator, client_map);
     client::<WorkspaceWorktreeRemove>(generator, client_map);
     client::<WorkspaceWorktreeGc>(generator, client_map);
+    client::<WorkspaceSwarmCleanup>(generator, client_map);
 }
 
 // ---------- 源码预处理（独立扫描器，与注册表/schema 双向核对） ----------

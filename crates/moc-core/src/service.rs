@@ -196,6 +196,7 @@ pub(crate) struct CoreInner {
     /// 上次后台检查工作树回收条件的时间（Unix 毫秒）。
     pub last_worktree_gc_ms: AtomicU64,
     pub worktree_report: parking_lot::Mutex<(u64, u32, u64)>,
+    pub swarm_cleanup: parking_lot::Mutex<HashMap<u64, crate::worktree::swarm::cleanup::Ticket>>,
     pub worktree_departures: parking_lot::Mutex<std::collections::HashSet<String>>,
 }
 

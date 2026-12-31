@@ -31,6 +31,64 @@ pub(super) fn handle(
     let Some(Modal::Worktrees { state }) = app.modal.as_mut() else {
         return false;
     };
+    use moc_protocol::SwarmCleanupAction as Sweep;
+    if let Some(result) = &state.sweep {
+        match code {
+            KeyCode::Esc => state.sweep = None,
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.sweep_offset = state.sweep_offset.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.sweep_offset = state.sweep_offset.saturating_add(1)
+            }
+            KeyCode::Char('Y') if !state.loading && result.token.is_some() => {
+                let Some(root) = &app.session else {
+                    return true;
+                };
+                let params = moc_protocol::WorkspaceSwarmCleanupParams {
+                    session_id: root.id.clone(),
+                    action: Sweep::Confirm,
+                    ids: result.items.iter().map(|i| i.id.clone()).collect(),
+                    token: result.token.clone(),
+                };
+                state.sweep = None;
+                state.loading = true;
+                crate::event::worktrees::sweep(app, connection, params);
+            }
+            _ => (),
+        }
+        return true;
+    }
+    if state.pending_remove.is_none()
+        && let Some(root) = app.session.as_ref()
+        && modifiers.is_empty()
+    {
+        let selected = state.selected_entry().filter(|entry| entry.swarm.is_some());
+        let request = match (code, selected) {
+            (KeyCode::Char('a'), _) => Some((Sweep::Preview, state.swarm_ids(&root.id))),
+            (KeyCode::Char('d'), Some(e)) => Some((Sweep::Preview, vec![e.id.clone()])),
+            (KeyCode::Char('x'), Some(e)) => Some((Sweep::Recheck, vec![e.id.clone()])),
+            (KeyCode::Char('p'), Some(e)) => Some((
+                if e.kept { Sweep::Unkeep } else { Sweep::Keep },
+                vec![e.id.clone()],
+            )),
+            (KeyCode::Char('b'), Some(_)) => return true,
+            _ => None,
+        };
+        if let Some((action, ids)) = request {
+            if !ids.is_empty() && !state.loading {
+                state.loading = true;
+                let params = moc_protocol::WorkspaceSwarmCleanupParams {
+                    session_id: root.id.clone(),
+                    action,
+                    ids,
+                    token: None,
+                };
+                crate::event::worktrees::sweep(app, connection, params);
+            }
+            return true;
+        }
+    }
 
     // 处于待确认强制删除状态时，优先响应 d / D / Esc。
     if let Some(idx) = state.pending_remove {

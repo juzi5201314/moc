@@ -431,6 +431,7 @@ pub(super) async fn session_rewind(
         }
         state.pending_sidekick.is_some()
     };
+    crate::worktree::swarm::transfer::guard_history(&core.inner, &params.session_id).await?;
     let fusion_locks = core
         .inner
         .sessions
@@ -439,6 +440,7 @@ pub(super) async fn session_rewind(
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let change = record.permission_change.lock().await;
+    crate::worktree::swarm::transfer::guard_history(&core.inner, &params.session_id).await?;
     let mut loaded = core
         .inner
         .sessions
@@ -994,6 +996,7 @@ pub(super) async fn session_reask(
                 .map_err(|error| {
                     write_lease_error(&core_cloned, &params.session_id, &record, error)
                 })?;
+            crate::worktree::swarm::transfer::guard_history(&inner, &params.session_id).await?;
             crate::agents::before_reask(&inner, &record)
                 .await
                 .map_err(to_rpc)?;
@@ -1017,6 +1020,7 @@ pub(super) async fn session_reask(
                     .await
                     .map_err(to_rpc)?;
                 let change = record.permission_change.lock().await;
+                crate::worktree::swarm::transfer::guard_history(&inner, &params.session_id).await?;
                 let call = inner
                     .sessions
                     .prepare_reask(&params.session_id, &params.tool_call_id)
@@ -1182,6 +1186,7 @@ pub(super) async fn session_redo(
         .preview_redo_refs(&params.session_id, &entry_id)
         .await
         .map_err(to_rpc)?;
+    crate::worktree::swarm::transfer::guard_history(&core.inner, &params.session_id).await?;
     let fusion_locks = core
         .inner
         .sessions
@@ -1196,6 +1201,7 @@ pub(super) async fn session_redo(
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let change = record.permission_change.lock().await;
+    crate::worktree::swarm::transfer::guard_history(&core.inner, &params.session_id).await?;
     let mut loaded = core
         .inner
         .sessions
@@ -1431,6 +1437,14 @@ pub(super) async fn delete_session(
     {
         return Err(RpcError::of(RpcErrorCode::InvalidRequest));
     }
+    crate::worktree::swarm::transfer::begin(
+        &core.inner,
+        &ctx,
+        &params.session_id,
+        &record.paths.transcript,
+        params.worktree_action == moc_protocol::WorktreeDeleteAction::TransferSwarm,
+    )
+    .await?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let mut worktree_to_remove = None;
     let mut worktree_guard = None;
@@ -1446,6 +1460,7 @@ pub(super) async fn delete_session(
         if matches!(
             params.worktree_action,
             moc_protocol::WorktreeDeleteAction::Keep
+                | moc_protocol::WorktreeDeleteAction::TransferSwarm
         ) {
             row.keep = true;
             row.save(home, &guard).map_err(to_rpc)?;
@@ -1506,6 +1521,9 @@ pub(super) async fn delete_session(
         .lock()
         .remove(&params.session_id);
     drop(worktree_guard);
+    crate::worktree::swarm::transfer::finish(&core.inner, &params.session_id)
+        .await
+        .map_err(to_rpc)?;
     if let Some(wt) = managed {
         gc::schedule(&core.inner, wt.repo_root.clone());
     }

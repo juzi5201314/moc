@@ -24,7 +24,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **WebUI 远程访问**：本机 `Remote` 面板管理 Direct 与 Cloudflare，共用工作台端口，保留外部 Host。Direct 按启动目录恢复，默认走回环转发，显式选局域网并重启才监听 `0.0.0.0`。手机可在电脑确认或用 Direct Token 登录。Quick / Standard 使用 `cloudflared`（PATH 或 `CLOUDFLARED_PATH`），回源地址不带凭据。Quick 临时配对；Standard 使用私人链接，可按目录自动连接。
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）或工作区（限制外部读取对应 `workspace-only`）。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。Linux 工作区依赖 bwrap，Landlock 仅作可选加固。工作区不可用时不自动切换到 Full（见 `docs/sandbox.md`）。
-- **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
+- **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史。协调者可共享目录或按任务分配工作树，分批验收后写回；用 `/worktree` 管理遗留项（见 `docs/swarm.md`）。
 - **Boost（TUI / WebUI）**：`/boost <任务>` 在同一工作目录依次派两名直接子代理初做和改进，由主代理验收。默认不限轮数；配置、权限和恢复见 `docs/boost.md`。
 - **Turbo（TUI / WebUI）**：`/turbo <任务>` 在独立工作树并行实现，按同一组验收条件择优回写。`/turbo` 查看候选，`/turbo off` 终止并保留历史；并发和模型池配置见 [Turbo](docs/turbo.md)。
 - **Git 工作树**：从 WebUI 分支选择器、`moc -w [base]` 或 `/new --worktree [base]` 创建。WebUI 会话顶栏可让空闲会话在新工作树中继续，按文件确认复制改动，原目录不变。用 `/worktree` 管理，`/worktree gc --dry-run` 预览可清理项。缓存与自动清理见 [工作树说明](docs/worktree.md)（WebUI `Settings → Worktrees`、TUI `/config → Worktrees`）。

@@ -196,6 +196,7 @@ pub(crate) struct SessionMetadata {
     pub evidence_reviewer: bool,
     pub review_revision: bool,
     pub swarm: Option<crate::swarm::Role>,
+    pub isolated_swarm: bool,
 }
 
 /// 上游实测上下文锚点：来自最近一次有效主对话响应，可从日志无损恢复并支持 `shake` 影子扣减。
@@ -605,6 +606,7 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            isolated_swarm: self.swarm_member().is_some_and(|m| m.workspace.is_some()),
             read_only_agent: self.read_only_agent(),
             boost_root: self.boost.is_some(),
             plan_execution: crate::tools::acceptance::active(self).is_some(),

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 9891f6d6689aa124
+// schema sha256: e2af57a713cf5242
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2192,6 +2192,11 @@ export type SwarmKind =
 export type SwarmStatus = "working" | "waiting" | "stopped" | "killed";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmCleanupAction".
+ */
+export type SwarmCleanupAction = "preview" | "confirm" | "recheck" | "keep" | "unkeep";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TurboAction".
  */
 export type TurboAction =
@@ -2342,7 +2347,12 @@ export type WorktreePrepareDecision = "retry" | "ignore_and_continue" | "rollbac
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorktreeDeleteAction".
  */
-export type WorktreeDeleteAction = "default" | "keep" | "force_remove" | "force_remove_with_branch";
+export type WorktreeDeleteAction =
+  | "default"
+  | "keep"
+  | "transfer_swarm"
+  | "force_remove"
+  | "force_remove_with_branch";
 
 /**
  * wait_agent 返回给主代理的当前工具活动。
@@ -7620,7 +7630,12 @@ export interface SessionDeleteParams {
   /**
    * 目标会话关联受管工作树时的处置策略；缺省为 `Default`。
    */
-  worktree_action?: "default" | "keep" | "force_remove" | "force_remove_with_branch";
+  worktree_action?:
+    | "default"
+    | "keep"
+    | "transfer_swarm"
+    | "force_remove"
+    | "force_remove_with_branch";
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10337,7 +10352,25 @@ export interface SwarmMember {
   tokens: number;
   unread: number;
   waiting_since: number;
+  /**
+   * 群内稳定任务标识；缺省沿用共享检出。
+   */
+  workspace?: string | null;
   writes: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmCleanupItem".
+ */
+export interface SwarmCleanupItem {
+  branch: string;
+  changes: string[];
+  disk_bytes: number;
+  id: string;
+  path: string;
+  reason: string;
+  status: string;
+  task: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10449,6 +10482,17 @@ export interface SwarmViewParams {
 export interface SwarmViewResult {
   board?: SwarmBoard | null;
   read_only: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmWorktreeOwner".
+ */
+export interface SwarmWorktreeOwner {
+  session_id: string;
+  state: string;
+  swarm_id: string;
+  task: string;
+  transferred: boolean;
 }
 /**
  * 工具定义。
@@ -10973,6 +11017,24 @@ export interface WorkspaceGitSwitchParams {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceSwarmCleanupParams".
+ */
+export interface WorkspaceSwarmCleanupParams {
+  action: SwarmCleanupAction;
+  ids: string[];
+  session_id: string;
+  token?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceSwarmCleanupResult".
+ */
+export interface WorkspaceSwarmCleanupResult {
+  items: SwarmCleanupItem[];
+  token?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkspaceWorktreeCleanParams".
  */
 export interface WorkspaceWorktreeCleanParams {
@@ -11133,6 +11195,7 @@ export interface WorktreeEntry {
   repo_root: string;
   sessions?: WorktreeSessionRef[];
   status: GitWorktreeStatus2;
+  swarm?: SwarmWorktreeOwner | null;
 }
 /**
  * 关联到某个受管工作树的会话引用摘要。

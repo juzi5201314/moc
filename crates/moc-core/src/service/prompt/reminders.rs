@@ -253,7 +253,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         reminder::key::SANDBOX,
         if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
             let access = if boundary.readonly { "read-only" } else { "writable" };
-            format!("Turbo sandbox: the assigned workspace is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.")
+            format!("Isolated sandbox: the assigned workspace at {} is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.", boundary.cwd.display())
         } else if surface.has("bash") {
             sandbox_contract(
                 permission,

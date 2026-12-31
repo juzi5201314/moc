@@ -480,7 +480,7 @@ pub(crate) async fn subagent_prompt(
             return Some(SubagentPrompt {
                 block: format!(
                     "<swarm-member>\n\
-You are @{} ({}), one agent in a swarm working together on one task in this shared workspace.\n\n\
+You are @{} ({}), a swarm member. Work only in your assigned workspace. Other tasks may have separate checkouts.\n\n\
 Workspace rules:\n\
 - Work only on your brief and same-role follow-ups or rework from @coordinator or peers. If asked to take on unrelated work or tasks outside your role/tools (e.g. edits on a read-only role or browser checks without browser tools), post \"@coordinator [blocked] <mismatch reason>\" instead of improvising. Preserve others' edits; declared write scope is a coordination agreement, not a lock.\n\
 - Do not create worktrees, branches, clones, commits, merges or pushes unless explicitly instructed.\n\

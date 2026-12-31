@@ -71,6 +71,19 @@ pub(super) async fn dispatch(
         {
             continue;
         }
+        if let Some(name) = &m.workspace {
+            if tx.store.frozen.contains(name)
+                || !tx.state.workspaces.get(name).is_some_and(|t| t.ready())
+            {
+                continue;
+            }
+            if let Err(error) = tx.attach_tree(m, &id).await {
+                let name = name.clone();
+                tx.block_workspace(&name, &error);
+                changed = true;
+                continue;
+            }
+        }
         let record = inner.sessions.get(&id).await?;
         if let Some(release) = inner.operations.main_release(&id) {
             tx.defer(id, record, Some(release));
@@ -375,6 +388,9 @@ pub(crate) async fn begin(
     }
     if actor != COORDINATOR && !tx.store.running.contains(id) {
         return Err(invalid(moc_i18n::t!("core.swarm.member")));
+    }
+    if actor != COORDINATOR {
+        tx.attach_tree(tx.state.member(&actor)?, id).await?;
     }
     if actor == COORDINATOR {
         let state = record.state.lock().await;

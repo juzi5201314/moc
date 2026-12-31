@@ -1576,6 +1576,23 @@ warn_orphans_fmt = { zh = "⚠ 有 %{n} 个工作树未关联会话", en = "⚠ 
 prepare_failed_banner_fmt = { zh = "工作树准备失败：%{err}（[r] 重试 / [i] 忽略 / [x] 删除会话和工作树）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] delete session and worktree)" }
 cleaned_banner = { zh = "会话历史只读：[r] 重建工作树 / [m] 切回主仓库", en = "Read-only session: [r] recreate worktree / [m] switch to main repo" }
 confirm_remove_fmt = { zh = "强制移除 %{branch} 会丢弃未提交的改动。[d] 仅删目录 / [D] 同时删除分支 / [esc] 取消", en = "Force removal of %{branch} discards uncommitted changes. [d] remove directory / [D] also delete branch / [esc] cancel" }
+swarm_left_fmt = { zh = "遗留 %{n} 个蜂群工作树 · 约 %{size} · /worktree", en = "%{n} retained Swarm worktrees · about %{size} · /worktree" }
+swarm_all = { zh = "本会话遗留", en = "Session leftovers" }
+swarm_recheck = { zh = "重新核对", en = "Recheck" }
+swarm_confirm = { zh = "确认丢弃下列可清理项的未交付改动？保留已有提交的分支。[Y] 确认 / [Esc] 取消", en = "Discard undelivered changes for eligible items? Committed branches are kept. [Y] confirm / [Esc] cancel" }
+swarm_result = { zh = "逐项清理结果 · [Esc] 返回工作树列表", en = "Cleanup results · [Esc] back to worktrees" }
+swarm_preparing = { zh = "准备中", en = "Preparing" }
+swarm_active = { zh = "使用中", en = "In use" }
+swarm_resumable = { zh = "可续跑", en = "Resumable" }
+swarm_checking = { zh = "验收中", en = "Checking" }
+swarm_claimed = { zh = "已接管", en = "Assigned" }
+swarm_closing = { zh = "收尾中", en = "Closing" }
+swarm_leftover = { zh = "遗留", en = "Retained" }
+swarm_removing = { zh = "移除中", en = "Removing" }
+swarm_ready = { zh = "可清理", en = "Ready" }
+swarm_skipped = { zh = "已跳过", en = "Skipped" }
+swarm_failed = { zh = "失败", en = "Failed" }
+swarm_success = { zh = "成功", en = "Succeeded" }
 blocked_prepare_failed = { zh = "工作树准备失败。输入 /worktree 重试、忽略错误或回滚。", en = "Worktree preparation failed. Use /worktree to retry, ignore the error, or roll back." }
 blocked_cleaned = { zh = "当前会话只读。输入 /worktree 重建工作树或切回主仓库。", en = "This session is read-only. Use /worktree to recreate the worktree or switch to the main repo." }
 blocked_preparing = { zh = "正在准备工作树，请稍候。", en = "Preparing the worktree. Please wait." }

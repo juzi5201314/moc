@@ -16715,6 +16715,60 @@
       ],
       "type": "object"
     },
+    "SwarmCleanupAction": {
+      "enum": [
+        "preview",
+        "confirm",
+        "recheck",
+        "keep",
+        "unkeep"
+      ],
+      "type": "string"
+    },
+    "SwarmCleanupItem": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "disk_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task",
+        "path",
+        "branch",
+        "changes",
+        "disk_bytes",
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    },
     "SwarmControlParams": {
       "additionalProperties": false,
       "properties": {
@@ -16914,6 +16968,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "workspace": {
+          "description": "群内稳定任务标识；缺省沿用共享检出。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "writes": {
           "items": {
@@ -17420,6 +17481,33 @@
       "required": [
         "swarm_id",
         "kind"
+      ],
+      "type": "object"
+    },
+    "SwarmWorktreeOwner": {
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "transferred": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "swarm_id",
+        "task",
+        "state",
+        "transferred"
       ],
       "type": "object"
     },
@@ -19457,6 +19545,55 @@
         }
       ]
     },
+    "WorkspaceSwarmCleanupParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/SwarmCleanupAction"
+        },
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "action",
+        "ids"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSwarmCleanupResult": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SwarmCleanupItem"
+          },
+          "type": "array"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
     "WorkspaceWorktreeCleanParams": {
       "additionalProperties": false,
       "properties": {
@@ -19856,6 +19993,11 @@
           "type": "string"
         },
         {
+          "const": "transfer_swarm",
+          "description": "确认保留原工作树，将蜂群遗留项移交同仓库管理器。",
+          "type": "string"
+        },
+        {
           "const": "force_remove",
           "description": "强制移除工作树目录，但保留未合并的本地分支。",
           "type": "string"
@@ -19963,6 +20105,16 @@
         "status": {
           "$ref": "#/$defs/GitWorktreeStatus",
           "description": "按 Git 状态统计的文件改动数。"
+        },
+        "swarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmWorktreeOwner"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21214,6 +21366,15 @@
           "$ref": "#/$defs/WorkspaceGitSwitchResult"
         },
         "type": "WorkspaceGitSwitch"
+      },
+      "workspace/swarm_cleanup": {
+        "params": {
+          "$ref": "#/$defs/WorkspaceSwarmCleanupParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WorkspaceSwarmCleanupResult"
+        },
+        "type": "WorkspaceSwarmCleanup"
       },
       "workspace/worktree_clean": {
         "params": {
