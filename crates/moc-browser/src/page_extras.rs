@@ -512,6 +512,10 @@ impl BrowserSession {
     }
 
     async fn set_download_dir_inner(&self, dir: PathBuf) -> Result<(), BrowserError> {
+        // 下载策略按浏览器上下文生效，不能改写外部浏览器的目录或取消用户下载。
+        if self.is_external() {
+            return Ok(());
+        }
         if self.downloads.lock().dir.as_ref() == Some(&dir) {
             return Ok(());
         }

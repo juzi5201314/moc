@@ -518,6 +518,9 @@ async fn format_snapshot_section(
     mode: moc_browser::SnapshotRequestMode,
 ) -> String {
     let mut out = String::new();
+    if session.is_external() {
+        out.push_str("[External CDP] Tab selection is local to moc. Use browser_pause_for_user for foreground steps or downloads; downloads stay in the user's browser.\n");
+    }
     let opts = snapshot_options_for_selector(selector);
     match session.snapshot_output(opts, mode).await {
         Ok(val) => {
