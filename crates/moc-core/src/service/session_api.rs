@@ -601,6 +601,9 @@ async fn attach_snapshot(
                 .await
             {
                 Ok(()) => (SessionAttachMode::Control, false),
+                Err(crate::CoreError::ArchivedActor) if params.fallback_observe => {
+                    (SessionAttachMode::Observe, true)
+                }
                 Err(error) => {
                     return Err(write_lease_error(core, &params.session_id, &record, error));
                 }
