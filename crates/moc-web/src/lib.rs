@@ -134,24 +134,22 @@ pub async fn run_private(
     incoming: tokio::sync::mpsc::Receiver<Incoming>,
 ) -> anyhow::Result<Option<u16>> {
     let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    let remote = remote::Remote::new(core.config_home(), addr, options.cwd.clone());
     serve(
         core,
         options,
         service,
         shutdown,
         PrivateListener(incoming, addr),
-        addr,
+        remote,
     )
     .await
 }
-pub async fn run(
-    core: Arc<dyn WebHost>,
-    options: WebOptions,
-    service: Arc<dyn moc_shared::update::UpdateService>,
-    shutdown: impl Future<Output = ()>,
-) -> anyhow::Result<Option<u16>> {
-    anyhow::ensure!(!options.token.is_empty(), "{}", t!("web.err.unauthorized"));
-    let home = core.config_home();
+
+async fn bind_standalone(
+    home: std::path::PathBuf,
+    options: &mut WebOptions,
+) -> anyhow::Result<(TcpListener, remote::Remote)> {
     let direct = remote::Direct::prepare(&home, &options.cwd);
     let (listener, fell_back) = bind(direct.bind_ip(), options.port, options.fallback)
         .await
@@ -166,18 +164,28 @@ pub async fn run(
         );
     }
     tracing::info!(addr = %bound, "moc web 已启动");
+    options.port = addr.port();
+    // 选定监听地址时已取得目录锁，必须把同一个 Direct 交给服务。
+    let remote = remote::Remote::bound(home, addr, options.cwd.clone(), direct);
+    Ok((listener, remote))
+}
 
-    announce(&WebOptions {
-        port: addr.port(),
-        ..options.clone()
-    });
+pub async fn run(
+    core: Arc<dyn WebHost>,
+    mut options: WebOptions,
+    service: Arc<dyn moc_shared::update::UpdateService>,
+    shutdown: impl Future<Output = ()>,
+) -> anyhow::Result<Option<u16>> {
+    anyhow::ensure!(!options.token.is_empty(), "{}", t!("web.err.unauthorized"));
+    let (listener, remote) = bind_standalone(core.config_home(), &mut options).await?;
+    announce(&options);
     serve(
         core,
         options,
         service,
         shutdown,
         PrivateListenerProxy(listener),
-        addr,
+        remote,
     )
     .await
 }
@@ -207,17 +215,14 @@ async fn serve<L: axum::serve::Listener<Addr = std::net::SocketAddr>>(
     service: Arc<dyn moc_shared::update::UpdateService>,
     shutdown: impl Future<Output = ()>,
     listener: L,
-    addr: std::net::SocketAddr,
+    remote: remote::Remote,
 ) -> anyhow::Result<Option<u16>>
 where
     for<'a> Peer: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
 {
-    let home = core.config_home();
-    let direct = remote::Direct::prepare(&home, &options.cwd);
     let server = core.server(bridge::options());
     let activity = Arc::new(tokio::sync::Notify::new());
     let restart = CancellationToken::new();
-    let remote = remote::Remote::bound(home, addr, options.cwd, direct);
     let _remote_guard = remote.shutdown.clone().drop_guard();
     remote.resume().await;
     let terminals = terminal::Terminals::default();
@@ -259,8 +264,8 @@ where
     let result = tokio::select! {
         biased;
         _ = shutdown => Ok(None),
-        result = std::future::IntoFuture::into_future(serving) => result.map(|_| restart.is_cancelled().then_some(addr.port())),
-        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => Ok(Some(addr.port())),
+        result = std::future::IntoFuture::into_future(serving) => result.map(|_| restart.is_cancelled().then_some(options.port)),
+        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => Ok(Some(options.port)),
     };
     remote.close().await;
     reclaim_task.abort();
