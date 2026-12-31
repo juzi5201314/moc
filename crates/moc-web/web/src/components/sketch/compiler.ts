@@ -348,6 +348,88 @@ function makeBoundTextElement(opts: {
   });
 }
 
+/** 按弧长求折线的几何中点（避免两点直线取到终点，也让多段正交线标签精准居中）。 */
+function polylineMidpoint(points: readonly Point[]): Point {
+  if (points.length === 0) return { x: 0, y: 0 };
+  if (points.length === 1) return points[0];
+  let total = 0;
+  const lengths: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const seg = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    lengths.push(seg);
+    total += seg;
+  }
+  if (total <= 1e-6) return points[0];
+  let half = total / 2;
+  for (let i = 0; i < lengths.length; i++) {
+    const seg = lengths[i];
+    if (half <= seg || i === lengths.length - 1) {
+      const t = seg > 1e-6 ? Math.max(0, Math.min(1, half / seg)) : 0;
+      const a = points[i];
+      const b = points[i + 1];
+      return {
+        x: Math.round(a.x + (b.x - a.x) * t),
+        y: Math.round(a.y + (b.y - a.y) * t),
+      };
+    }
+    half -= seg;
+  }
+  return points[Math.floor(points.length / 2)];
+}
+
+/** Excalidraw 仅支持将箭头绑定到容器形状，不支持直接绑定裸 text 元素。 */
+function isBindableShape(el: SketchElement | undefined): boolean {
+  return el?.type === "rectangle" || el?.type === "ellipse" || el?.type === "diamond";
+}
+
+/** 计算从元素中心射向目标点的边界交点（含留白 gap），防止静态 SVG 下箭头刺穿文字或框体中心。 */
+function clipLineEndpointToElement(el: SketchElement, target: Point, gap = 6): Point {
+  const x = Number(el.x ?? 0);
+  const y = Number(el.y ?? 0);
+  const w = Math.max(1, Number(el.width ?? 0));
+  const h = Math.max(1, Number(el.height ?? 0));
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const dx = target.x - cx;
+  const dy = target.y - cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-3) return { x: cx, y: cy };
+
+  const rx = w / 2 + gap;
+  const ry = h / 2 + gap;
+  let t: number;
+  if (el.type === "ellipse") {
+    const denom = Math.hypot(dx / rx, dy / ry);
+    t = denom > 1e-6 ? 1 / denom : 0;
+  } else if (el.type === "diamond") {
+    const denom = Math.abs(dx) / rx + Math.abs(dy) / ry;
+    t = denom > 1e-6 ? 1 / denom : 0;
+  } else {
+    const tx = Math.abs(dx) > 1e-6 ? rx / Math.abs(dx) : Number.POSITIVE_INFINITY;
+    const ty = Math.abs(dy) > 1e-6 ? ry / Math.abs(dy) : Number.POSITIVE_INFINITY;
+    t = Math.min(tx, ty);
+  }
+  // 两元素重叠时避免反向越界，退回不超过半程
+  const clamped = Math.min(t, 0.45);
+  return {
+    x: Math.round(cx + dx * clamped),
+    y: Math.round(cy + dy * clamped),
+  };
+}
+
+/** 为仅含首尾两点的斜向正交箭头合成中折点，保证静态 exportToSvg 直接渲染清晰直角折线。 */
+function synthesizeElbowPoints(p1: Point, p2: Point): Point[] {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  if (Math.abs(dx) < 6 || Math.abs(dy) < 6) return [p1, p2];
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const midX = Math.round((p1.x + p2.x) / 2);
+    return [p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2];
+  }
+  const midY = Math.round((p1.y + p2.y) / 2);
+  return [p1, { x: p1.x, y: midY }, { x: p2.x, y: midY }, p2];
+}
+
 function makeLinearElement(opts: {
   id: string;
   type: "arrow" | "line";
@@ -386,7 +468,7 @@ function makeLinearElement(opts: {
     boundElements.push({ id: labelId, type: "text" });
     const fs = 14;
     const measured = measureTextBlock(labelText, fs);
-    const mid = opts.labelPosition ?? opts.points[Math.floor(opts.points.length / 2)];
+    const mid = opts.labelPosition ?? polylineMidpoint(opts.points);
     labelEl = expandCompactElement({
       id: labelId,
       type: "text",
@@ -593,24 +675,24 @@ async function layoutGraphSpec(
       const width = Math.max(80, Math.round(node.width ?? 160));
       const height = Math.max(60, Math.round(node.height ?? 100));
       const titleText = (g.label ?? g.title)?.trim();
-      groupEls.push(
-        expandCompactElement({
-          id: g.id,
-          type: "rectangle",
-          x: absX,
-          y: absY,
-          width,
-          height,
-          strokeColor: g.color ?? tc.frameStroke,
-          backgroundColor: g.fillColor ?? tc.frameFill,
-          strokeWidth: 1.5,
-          strokeStyle: g.dashed === false ? "solid" : "dashed",
-          roughness,
-          roundness: { type: 3 },
-          seed: hashElementSeed(g.id),
-          customData: { mocRole: "group", ...(titleText ? { title: titleText } : {}) },
-        }),
-      );
+      const groupBox = expandCompactElement({
+        id: g.id,
+        type: "rectangle",
+        x: absX,
+        y: absY,
+        width,
+        height,
+        strokeColor: g.color ?? tc.frameStroke,
+        backgroundColor: g.fillColor ?? tc.frameFill,
+        strokeWidth: 1.5,
+        strokeStyle: g.dashed === false ? "solid" : "dashed",
+        roughness,
+        roundness: { type: 3 },
+        seed: hashElementSeed(g.id),
+        customData: { mocRole: "group", ...(titleText ? { title: titleText } : {}) },
+      });
+      groupEls.push(groupBox);
+      boxMap.set(groupBox.id, groupBox);
       if (titleText) {
         const measured = measureTextBlock(titleText, 14);
         groupEls.push(
@@ -897,8 +979,13 @@ function compileFreeformElements(
       }
       const x = sx(num(raw.x, 0));
       const y = sy(num(raw.y, 0));
+      // 带底图时：空框默认透明描边以高亮区域，含文案的框默认实心淡底卡片以保证在复杂截图上清晰可读
       const fillMode =
-        typeof raw.fillMode === "string" ? raw.fillMode : hasBackgroundImage ? "none" : "solid";
+        typeof raw.fillMode === "string"
+          ? raw.fillMode
+          : hasBackgroundImage && !textStr
+            ? "none"
+            : "solid";
       const bound: { id: string; type: string }[] = [];
       let textEl: SketchElement | null = null;
       if (textStr) {
@@ -1093,18 +1180,20 @@ function compileFreeformElements(
         })
         .filter((p): p is Point => p !== null);
     } else {
-      const p1 = fromEl
+      const c1 = fromEl
         ? {
             x: Number(fromEl.x ?? 0) + Number(fromEl.width ?? 0) / 2,
             y: Number(fromEl.y ?? 0) + Number(fromEl.height ?? 0) / 2,
           }
         : { x: sx(num(raw.x1, 0)), y: sy(num(raw.y1, 0)) };
-      const p2 = toEl
+      const c2 = toEl
         ? {
             x: Number(toEl.x ?? 0) + Number(toEl.width ?? 0) / 2,
             y: Number(toEl.y ?? 0) + Number(toEl.height ?? 0) / 2,
           }
         : { x: sx(num(raw.x2, 120)), y: sy(num(raw.y2, 0)) };
+      const p1 = fromEl ? clipLineEndpointToElement(fromEl, c2) : c1;
+      const p2 = toEl ? clipLineEndpointToElement(toEl, c1) : c2;
       pts = [p1, p2];
     }
     if (pts.length < 2) continue;
@@ -1113,12 +1202,16 @@ function compileFreeformElements(
     const endHead = parseArrowhead(raw.endArrowhead ?? raw.endArrow, isArrow ? "arrow" : null);
     const startHead = parseArrowhead(raw.startArrowhead ?? raw.startArrow, null);
     const rawArrowType = raw.arrowType ?? raw.arrow;
+    const bothBindable = isBindableShape(fromEl) && isBindableShape(toEl);
     const arrowType: "sharp" | "curved" | "elbow" =
       rawArrowType === "curved" || rawArrowType === "elbow" || rawArrowType === "sharp"
         ? rawArrowType
-        : fromEl || toEl
+        : !hasBackgroundImage && bothBindable
           ? "elbow"
           : "sharp";
+    if (arrowType === "elbow" && pts.length === 2) {
+      pts = synthesizeElbowPoints(pts[0], pts[1]);
+    }
     const labelStr =
       typeof raw.label === "string"
         ? raw.label
@@ -1126,6 +1219,8 @@ function compileFreeformElements(
           ? String((raw.label as { text: string }).text)
           : undefined;
 
+    const bindStart = isBindableShape(fromEl) ? fromEl?.id : undefined;
+    const bindEnd = isBindableShape(toEl) ? toEl?.id : undefined;
     const { line, labelEl } = makeLinearElement({
       id,
       type: endHead || startHead ? "arrow" : "line",
@@ -1137,15 +1232,15 @@ function compileFreeformElements(
       arrowType,
       startArrowhead: startHead,
       endArrowhead: endHead,
-      startElementId: fromEl?.id,
-      endElementId: toEl?.id,
+      startElementId: bindStart,
+      endElementId: bindEnd,
       label: labelStr,
       fontFamily: defaultFont,
     });
-    if (fromEl && Array.isArray(fromEl.boundElements)) {
+    if (bindStart && fromEl && Array.isArray(fromEl.boundElements)) {
       fromEl.boundElements.push({ id: line.id, type: "arrow" });
     }
-    if (toEl && Array.isArray(toEl.boundElements)) {
+    if (bindEnd && toEl && Array.isArray(toEl.boundElements)) {
       toEl.boundElements.push({ id: line.id, type: "arrow" });
     }
     created.push(line);

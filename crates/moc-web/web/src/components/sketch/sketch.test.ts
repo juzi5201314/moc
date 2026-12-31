@@ -11,6 +11,7 @@ import {
   parseNativeOrLegacySketchJson,
 } from "./codec";
 import { autoLayoutDocument, compileSketchSource } from "./compiler";
+import { resolveRenderSurface } from "./excalidraw-runtime";
 import { externalizeDocumentFiles, extractPersistentRefFromUrl } from "./image-files";
 import {
   BACKGROUND_IMAGE_ELEMENT_ID,
@@ -169,6 +170,7 @@ describe("sketch codec, compiler & image externalization", () => {
     );
     expect(extractPersistentRefFromUrl("data:image/png;base64,AA==")).toBeUndefined();
     expect(extractPersistentRefFromUrl("/image-playground/api/images/1/file")).toBeUndefined();
+    expect(extractPersistentRefFromUrl("#1")).toBeUndefined();
   });
 
   it("兼容迁移旧版自研 SketchDocument v1 为标准 Excalidraw v2", () => {
@@ -351,5 +353,132 @@ describe("sketch codec, compiler & image externalization", () => {
     );
     expect(hasDrawableContent(emptyFixed)).toBe(true);
     expect(shouldAutoPersistSketch(emptyFixed)).toBe(true);
+  });
+
+  it("自由模式连线按边界裁剪、标签居中、正交折线自动补中折点，且不向裸 text 写入非法绑定", async () => {
+    const spec = {
+      title: "Freeform Connectors",
+      elements: [
+        { kind: "box", id: "a", x: 100, y: 100, w: 120, h: 60, text: "Source" },
+        { kind: "box", id: "b", x: 400, y: 260, w: 120, h: 60, text: "Target" },
+        { kind: "line", id: "e1", from: "a", to: "b", label: "HTTP" },
+        { kind: "text", id: "note", x: 100, y: 320, text: "Callout note" },
+        { kind: "line", id: "e2", from: "note", to: "b", label: "check" },
+      ],
+    };
+    const { document } = await compileSketchSource(spec);
+
+    // 盒到盒默认 elbow，且自动合成 4 点正交折线，起点不在盒中心 (160, 130)
+    const e1 = document.elements.find((el) => el.id === "e1");
+    expect(e1?.elbowed).toBe(true);
+    expect((e1?.points as number[][] | undefined)?.length).toBe(4);
+    expect(Number(e1?.x)).toBeGreaterThan(220);
+    expect((e1?.startBinding as { elementId?: string } | null)?.elementId).toBe("a");
+    expect((e1?.endBinding as { elementId?: string } | null)?.elementId).toBe("b");
+
+    // 文本到盒默认 sharp 直线，不绑定裸 text，标签位于中点附近而非终点
+    const e2 = document.elements.find((el) => el.id === "e2");
+    expect(e2?.elbowed).toBe(false);
+    expect(e2?.startBinding).toBeNull();
+    expect((e2?.endBinding as { elementId?: string } | null)?.elementId).toBe("b");
+    const e2Label = document.elements.find((el) => el.id === "e2-label");
+    expect(e2Label).toBeTruthy();
+    expect(Number(e2Label?.x)).toBeLessThan(380);
+    expect(Number(e2Label?.x)).toBeGreaterThan(150);
+  });
+
+  it("底图标注空框保持透明描边，含文字卡片默认实心淡底；ELK 连到分组保持绑定", async () => {
+    const annotated = await compileSketchSource(
+      {
+        title: "Annotated",
+        backgroundImage: "artifact://browser/shot.png",
+        coords: "normalized",
+        elements: [
+          { kind: "box", id: "hl", x: 0.7, y: 0.1, w: 0.2, h: 0.1, tone: "rose" },
+          {
+            kind: "box",
+            id: "cap",
+            x: 0.1,
+            y: 0.1,
+            w: 0.3,
+            h: 0.08,
+            text: "Bug here",
+            tone: "rose",
+          },
+        ],
+      },
+      {
+        resolveImage: async (ref) => ({
+          dataURL: "data:image/png;base64,AA==",
+          mimeType: "image/png",
+          naturalWidth: 1000,
+          naturalHeight: 800,
+          persistentRef: ref,
+        }),
+      },
+    );
+    const hl = annotated.document.elements.find((e) => e.id === "hl");
+    const cap = annotated.document.elements.find((e) => e.id === "cap");
+    expect(hl?.backgroundColor).toBe("transparent");
+    expect(cap?.backgroundColor).not.toBe("transparent");
+
+    const grouped = await compileSketchSource({
+      title: "Group Edge",
+      layout: "LR",
+      groups: [{ id: "svc", label: "Backend" }],
+      nodes: [
+        { id: "client", label: "Client" },
+        { id: "api", label: "API", group: "svc" },
+      ],
+      edges: [{ from: "client", to: "svc", label: "HTTPS" }],
+    });
+    const svcRect = grouped.document.elements.find((e) => e.id === "svc");
+    const edge = grouped.document.elements.find((e) => e.type === "arrow");
+    expect((edge?.endBinding as { elementId?: string } | null)?.elementId).toBe("svc");
+    expect(
+      (svcRect?.boundElements as { id: string; type: string }[] | undefined)?.some(
+        (b) => b.id === edge?.id,
+      ),
+    ).toBe(true);
+  });
+
+  it("resolveRenderSurface 正确协调透明底、显式浅/深背景与底图导出主题", () => {
+    const transparentDoc = createEmptyDocument();
+    expect(resolveRenderSurface(transparentDoc, { hostDark: true })).toEqual({
+      dark: true,
+      includeBg: false,
+      viewBg: "#ffffff",
+      hasBg: false,
+    });
+    expect(
+      resolveRenderSurface(transparentDoc, { hostDark: true, includeBackground: true }),
+    ).toEqual({
+      dark: true,
+      includeBg: true,
+      viewBg: "#ffffff",
+      hasBg: false,
+    });
+
+    const darkDoc = {
+      ...createEmptyDocument(),
+      appState: { viewBackgroundColor: "#18181b", gridSize: null },
+    };
+    expect(resolveRenderSurface(darkDoc, { hostDark: false })).toEqual({
+      dark: true,
+      includeBg: true,
+      viewBg: "#ffffff",
+      hasBg: false,
+    });
+
+    const whiteDoc = {
+      ...createEmptyDocument(),
+      appState: { viewBackgroundColor: "#ffffff", gridSize: null },
+    };
+    expect(resolveRenderSurface(whiteDoc, { hostDark: true })).toEqual({
+      dark: false,
+      includeBg: true,
+      viewBg: "#ffffff",
+      hasBg: false,
+    });
   });
 });

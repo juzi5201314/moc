@@ -186,6 +186,34 @@ export function hasBackgroundImageElement(doc: Pick<SketchDocument, "elements">)
   );
 }
 
+/** 判断文档是否显式声明了非透明画布底色（如 `background: "white" | "dark"` 或自定义色值）。 */
+export function hasExplicitBackgroundColor(doc: Pick<SketchDocument, "appState">): boolean {
+  const bg = doc.appState?.viewBackgroundColor?.trim().toLowerCase();
+  return Boolean(bg && bg !== "transparent");
+}
+
+/** 判断十六进制背景色是否为深色（用于协调 Excalidraw 滤镜反转逻辑，避免深底被反成白底）。 */
+export function isDarkHexColor(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const hex = raw.trim().replace(/^#/, "");
+  let r: number;
+  let g: number;
+  let b: number;
+  if (hex.length === 3 && /^[0-9a-f]{3}$/i.test(hex)) {
+    r = Number.parseInt(hex[0] + hex[0], 16);
+    g = Number.parseInt(hex[1] + hex[1], 16);
+    b = Number.parseInt(hex[2] + hex[2], 16);
+  } else if ((hex.length === 6 || hex.length === 8) && /^[0-9a-f]+$/i.test(hex)) {
+    r = Number.parseInt(hex.slice(0, 2), 16);
+    g = Number.parseInt(hex.slice(2, 4), 16);
+    b = Number.parseInt(hex.slice(4, 6), 16);
+  } else {
+    return false;
+  }
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return luminance < 0.35;
+}
+
 /** 判断文档是否包含可绘制/可提交的实质内容（忽略空固定画幅框本身）。 */
 export function hasDrawableContent(doc: Pick<SketchDocument, "elements">): boolean {
   return doc.elements.some(

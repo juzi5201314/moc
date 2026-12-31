@@ -33,7 +33,11 @@ import {
   renderDocumentToSvg,
 } from "@/components/sketch/excalidraw-runtime";
 import { fromWebSketchStyle, type SketchStylePreset } from "@/components/sketch/theme";
-import { hasBackgroundImageElement, type SketchDocument } from "@/components/sketch/types";
+import {
+  hasBackgroundImageElement,
+  hasExplicitBackgroundColor,
+  type SketchDocument,
+} from "@/components/sketch/types";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveArtifactTitle } from "@/lib/artifacts";
@@ -206,11 +210,12 @@ function useRenderedSvg(
     let cancelled = false;
     setRenderError(null);
     const hasBg = hasBackgroundImageElement(doc);
+    const hasBackdrop = hasBg || hasExplicitBackgroundColor(doc);
     renderDocumentToSvg(doc, {
       sessionId,
       stylePreset,
       hostDark,
-      includeBackground: hasBg,
+      includeBackground: hasBackdrop,
       exportPadding: hasBg ? 0 : padding,
     }).then(
       (res) => {
@@ -438,6 +443,7 @@ export const SketchCard = memo(function SketchCard({
 
   const styleLabel = effectiveStyle === "hand-drawn" ? t("sk.style_hand") : t("sk.style_clean");
   const hasBg = hasBackgroundImageElement(activeDoc);
+  const hasBackdrop = hasBg || hasExplicitBackgroundColor(activeDoc);
 
   if (showSource) {
     return (
@@ -517,7 +523,7 @@ export const SketchCard = memo(function SketchCard({
         <div
           className={cn(
             "mx-auto overflow-hidden",
-            hasBg && "rounded-xl ring-1 ring-inset ring-border-subtle",
+            hasBackdrop && "rounded-xl ring-1 ring-inset ring-border-subtle",
           )}
           style={
             hasBg

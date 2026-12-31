@@ -12,10 +12,21 @@ pub const GENERATIVE_UI_DESCRIPTION: &str = "Render rich interactive HTML/CSS/JS
 pub const GENERATIVE_UI_WHEN_TO_USE: &str = "when an interactive control, UI mockup/comparison, live simulation, calculator, or data visualization communicates better than prose/tables/mermaid, or when the user asks for an interactive visual preview";
 
 pub const VECTOR_SKETCH_NAME: &str = "vector-sketch";
-pub const VECTOR_SKETCH_DESCRIPTION: &str = "Draw editable vector architecture diagrams, flowcharts, module/data flows, wireframes, and screenshot callout annotations inline in WebUI";
-pub const VECTOR_SKETCH_WHEN_TO_USE: &str = "when drawing architectures, flowcharts, module/data flows, concept diagrams, wireframes, or screenshot callout annotations (prefer over mermaid/svg for these; reserve mermaid for sequence/gantt/git graphs and svg for exact geometry)";
 
 pub const IMAGE_GEN_NAME: &str = "image-gen";
+
+const VECTOR_SKETCH_SKILL_MD: &str = include_str!("builtin/vector-sketch/SKILL.md");
+const VECTOR_SKETCH_BUNDLE: &[(&str, &str)] = &[
+    ("SKILL.md", VECTOR_SKETCH_SKILL_MD),
+    (
+        "references/patterns.md",
+        include_str!("builtin/vector-sketch/references/patterns.md"),
+    ),
+    (
+        "references/excalidraw-v2.md",
+        include_str!("builtin/vector-sketch/references/excalidraw-v2.md"),
+    ),
+];
 
 const IMAGE_GEN_SKILL_MD: &str = include_str!("builtin/image-gen/SKILL.md");
 const IMAGE_GEN_BUNDLE: &[(&str, &str)] = &[
@@ -31,76 +42,6 @@ const IMAGE_GEN_BUNDLE: &[(&str, &str)] = &[
 ];
 
 pub const GENERATIVE_UI_BODY: &str = include_str!("builtin/generative-ui/guide.md");
-
-/// `vector-sketch` 完整编写规范（模型可见，英文）。
-pub const VECTOR_SKETCH_BODY: &str = concat!(
-    "# vector-sketch\n\n",
-    "WebUI renders editable Excalidraw vector diagrams and annotated screenshots inside the chat stream (default hand-drawn style, user-configurable, one-click editable with version history).\n\n",
-    "## When to use\n\n",
-    "- Prefer `sketch` over `mermaid`/`svg` for architectures, flowcharts, module/data flows, concept diagrams, wireframes, and screenshot annotations.\n",
-    "- Reserve `mermaid` for sequence/gantt/git graphs, `svg` for exact math geometry, and `generative-ui` for interactive Web controls.\n\n",
-    "## Two authoring modes\n\n",
-    "1. Inline fence (quick one-off diagram): emit a top-level fenced block:\n",
-    "   ```sketch title=\"...\" [style=hand-drawn|clean]\n",
-    "   { ...JSON... }\n",
-    "   ```\n",
-    "2. Session artifact (preferred for architecture diagrams, multi-turn collaboration, or large drawings): write `artifact://sketches/<name>.json` ",
-    "(single ASCII filename ending in `.json`, allowed even in Ask/Plan mode; always include top-level `\"title\"` in the user's language because WebUI displays it in the activity stream, tab bar, and preview header), then embed:\n",
-    "   ```sketch src=\"artifact://sketches/<name>.json\" title=\"...\"\n",
-    "   ```\n\n",
-    "## Version preservation (critical)\n\n",
-    "- NEVER overwrite an existing `artifact://sketches/<name>.json` that was already shown in an earlier message — earlier messages keep immutable history snapshots.\n",
-    "- Always write revisions to a new versioned file (e.g. `auth-flow-v1.json` -> `auth-flow-v2.json`) and embed the new URI.\n",
-    "- When the user edits a sketch in WebUI and sends back a new `artifact://sketches/<name>-vN.json` (often with `#1` PNG), `read` that compact Excalidraw v2 JSON first so you preserve their manual layout/edits and existing `files[id].ref` image references, then write the next version.\n\n",
-    "## Declarative SketchSpec JSON\n\n",
-    "- Top-level fields:\n",
-    "  - `title?: string`: concise diagram title in the user's language.\n",
-    "  - `style?: \"hand-drawn\" | \"clean\"`: omit to follow user's global preset (default hand-drawn).\n",
-    "  - `background?: \"transparent\" | \"auto\" | \"white\" | \"dark\" | \"grid\"`: omit for seamless transparent stage.\n",
-    "  - `layout?: \"TB\" | \"LR\" | \"RL\" | \"BT\"`: enables ELK layered auto-layout with nested groups and orthogonal routing (recommended for architectures, flowcharts, module/data flows).\n",
-    "  - `spacing?: { node?: number, layer?: number }`: optional layout spacing overrides.\n",
-    "  - `backgroundImage?: string`: workspace path or session URI (e.g. `artifact://browser/shot.png`) for screenshot/UI annotation.\n",
-    "  - `coords?: \"pixel\" | \"normalized\"`: use `\"normalized\"` (`0..1` relative to backgroundImage width/height) when annotating screenshots.\n",
-    "- Semantic `tone` palette (prefer `tone` over raw hex colors):\n",
-    "  `\"neutral\" | \"blue\" | \"green\" | \"amber\" | \"violet\" | \"rose\" | \"cyan\"`\n\n",
-    "## Auto-layout mode (`layout` set)\n\n",
-    "- `groups?: [{ id, label, tone?, parent?, dashed? }]` — nested container regions.\n",
-    "- `nodes: [{ id, label, sublabel?, shape?: \"rect\"|\"ellipse\"|\"diamond\", tone?, group?, width?, height?, fillMode?: \"solid\"|\"hachure\"|\"cross-hatch\"|\"none\", strokeStyle?: \"solid\"|\"dashed\"|\"dotted\" }]`\n",
-    "- `edges?: [{ from, to, label?, tone?, arrow?: \"elbow\"|\"curved\"|\"sharp\", style?: \"solid\"|\"dashed\"|\"dotted\", startArrow?: \"none\"|\"arrow\"|\"triangle\"|\"dot\"|\"diamond\"|\"bar\", endArrow?: \"arrow\"|\"triangle\"|\"none\"|\"dot\"|\"diamond\"|\"bar\" }]`\n",
-    "- Node boxes auto-grow to fit text; do not invent pixel coordinates when `layout` is set.\n",
-    "- Keep edge labels brief (1-4 words; place detailed notes in node `sublabel` instead of stacking multi-line paragraphs on edges) and prefer `\"TB\"` for dense or multi-stage flows so diagrams stay legible in chat columns.\n\n",
-    "## Freeform / Wireframe / Screenshot annotation mode (`elements` array)\n\n",
-    "- Can also overlay an auto-layout diagram or `backgroundImage`:\n",
-    "- `box`: `{ kind: \"box\", id?, shape?: \"rect\"|\"ellipse\"|\"diamond\", x, y, w, h, text?, tone?, color?, fillColor?, fillMode?, strokeStyle?, cornerStyle? }`\n",
-    "- `frame`: `{ kind: \"frame\", id?, x, y, w, h, title?, tone?, dashed? }`\n",
-    "- `line`: `{ kind: \"line\", shape?: \"arrow\"|\"line\", from?, to?, x1?, y1?, x2?, y2?, points?, label?, arrowType?, startArrowhead?, endArrowhead?, tone?, strokeStyle? }`\n",
-    "- `text`: `{ kind: \"text\", x, y, text, fontSize?, tone?, align?, width? }`\n",
-    "- You may also write/edit compact Excalidraw v2 JSON (`\"type\": \"excalidraw\", \"version\": 2, \"elements\": [...], \"files\": { \"id\": { \"id\", \"mimeType\", \"ref\" } }`) directly when iterating on user-edited snapshots; preserve `files[id].ref` entries so embedded images stay intact.\n\n",
-    "## Examples\n\n",
-    "Auto-layout architecture:\n",
-    "```json\n",
-    "{\"title\":\"Auth Flow\",\"layout\":\"LR\",\"groups\":[{\"id\":\"backend\",\"label\":\"Backend\",\"tone\":\"neutral\",\"dashed\":true}],\"nodes\":[{\"id\":\"ui\",\"label\":\"WebUI\",\"shape\":\"rect\",\"tone\":\"blue\"},{\"id\":\"api\",\"label\":\"API Gateway\",\"group\":\"backend\",\"tone\":\"violet\"},{\"id\":\"db\",\"label\":\"PostgreSQL\",\"sublabel\":\"Primary DB\",\"shape\":\"rect\",\"group\":\"backend\",\"tone\":\"green\"}],\"edges\":[{\"from\":\"ui\",\"to\":\"api\",\"label\":\"JWT\"},{\"from\":\"api\",\"to\":\"db\",\"label\":\"SQL\"}]}\n",
-    "```\n\n",
-    "Screenshot annotation:\n",
-    "```json\n",
-    "{\"title\":\"Header Review\",\"backgroundImage\":\"artifact://browser/page.png\",\"coords\":\"normalized\",\"elements\":[{\"kind\":\"box\",\"id\":\"btn\",\"x\":0.82,\"y\":0.03,\"w\":0.14,\"h\":0.08,\"tone\":\"rose\"},{\"kind\":\"text\",\"id\":\"note\",\"x\":0.52,\"y\":0.2,\"text\":\"Action button overflows\",\"tone\":\"rose\"},{\"kind\":\"line\",\"shape\":\"arrow\",\"from\":\"note\",\"to\":\"btn\",\"tone\":\"rose\"}]}\n",
-    "```\n",
-);
-
-/// 幂等物化内置 skill 到 `<home>/builtin-skills/<name>/SKILL.md`；内容未变时不重复写盘。
-fn materialize(
-    home: &Path,
-    name: &str,
-    description: &str,
-    when_to_use: &str,
-    body: &str,
-) -> PathBuf {
-    materialize_markdown(
-        home,
-        name,
-        &skill_markdown(name, description, when_to_use, body),
-    )
-}
 
 fn skill_markdown(name: &str, description: &str, when_to_use: &str, body: &str) -> String {
     format!(
@@ -195,21 +136,20 @@ pub fn inject_generative_ui(index: &mut SkillIndex, home: &Path) {
     });
 }
 
-/// 注入 `vector-sketch` 内置 skill。
+/// 注入 `vector-sketch` 内置 skill，并物化 `references/patterns.md` 与 `references/excalidraw-v2.md` 供按需读取。
 pub fn inject_vector_sketch(index: &mut SkillIndex, home: &Path) {
+    let parsed =
+        super::frontmatter::parse(VECTOR_SKETCH_SKILL_MD).expect("内置 vector-sketch 技能格式有效");
     index.insert_builtin(SkillMeta {
         name: VECTOR_SKETCH_NAME.into(),
-        description: VECTOR_SKETCH_DESCRIPTION.into(),
-        when_to_use: Some(VECTOR_SKETCH_WHEN_TO_USE.into()),
+        description: parsed
+            .frontmatter
+            .description
+            .expect("内置 vector-sketch 技能有描述"),
+        when_to_use: parsed.frontmatter.when_to_use,
         globs: Vec::new(),
-        model_invocable: true,
-        base_dir: materialize(
-            home,
-            VECTOR_SKETCH_NAME,
-            VECTOR_SKETCH_DESCRIPTION,
-            VECTOR_SKETCH_WHEN_TO_USE,
-            VECTOR_SKETCH_BODY,
-        ),
+        model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+        base_dir: materialize_bundle(home, VECTOR_SKETCH_NAME, VECTOR_SKETCH_BUNDLE),
         source: "builtin".into(),
     });
 }

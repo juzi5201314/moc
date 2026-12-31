@@ -355,13 +355,20 @@ async fn apply_one(
         limit,
     ) {
         Ok(plan) => {
-            if !plan.no_changes
-                && display_uri
+            if !plan.no_changes {
+                if display_uri
                     .as_deref()
                     .is_some_and(crate::resources::is_widget_artifact_uri)
-            {
-                let bytes = encode_file(&plan.snapshot, &plan.lines);
-                diagnostics = super::widget_check::check(&String::from_utf8_lossy(&bytes));
+                {
+                    let bytes = encode_file(&plan.snapshot, &plan.lines);
+                    diagnostics = super::widget_check::check(&String::from_utf8_lossy(&bytes));
+                } else if display_uri
+                    .as_deref()
+                    .is_some_and(crate::resources::is_sketch_artifact_uri)
+                {
+                    let bytes = encode_file(&plan.snapshot, &plan.lines);
+                    diagnostics = super::sketch_check::check(&String::from_utf8_lossy(&bytes));
+                }
             }
             commit_plan(plan, &ctx.anchors, limit).await
         }

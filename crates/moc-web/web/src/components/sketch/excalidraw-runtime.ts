@@ -9,6 +9,8 @@ import { EXCALIDRAW_FONT_FAMILY, type SketchStylePreset, stylePresetDefaults } f
 import {
   CANVAS_FRAME_ID,
   hasBackgroundImageElement,
+  hasExplicitBackgroundColor,
+  isDarkHexColor,
   type SketchDocument,
   type SketchElement,
   type SketchFileEntry,
@@ -128,6 +130,50 @@ function resolveExportingFrame(
   return frame ?? null;
 }
 
+/**
+ * 统一解析 Excalidraw 渲染/导出的明暗模式与背景色：
+ * Excalidraw 暗色模式对整张 SVG 施加 `invert(93%) hue-rotate(180deg)`，因此传给 Excalidraw 的
+ * `viewBackgroundColor` 必须处于浅色色域（如 `#ffffff` 经反转后成为 `#121212` 深色底），避免深色 hex 被反成白底。
+ */
+export function resolveRenderSurface(
+  doc: Pick<SketchDocument, "elements" | "appState">,
+  options?: Pick<RenderExportOptions, "hostDark" | "includeBackground">,
+): { dark: boolean; includeBg: boolean; viewBg: string; hasBg: boolean } {
+  const hasBg = hasBackgroundImageElement(doc);
+  const rawBg = doc.appState?.viewBackgroundColor?.trim();
+  const explicitBg = hasExplicitBackgroundColor(doc);
+  if (hasBg) {
+    return {
+      dark: false,
+      includeBg: options?.includeBackground ?? true,
+      viewBg: "#ffffff",
+      hasBg: true,
+    };
+  }
+  if (explicitBg && rawBg) {
+    if (isDarkHexColor(rawBg)) {
+      return {
+        dark: true,
+        includeBg: options?.includeBackground ?? true,
+        viewBg: "#ffffff",
+        hasBg: false,
+      };
+    }
+    return {
+      dark: false,
+      includeBg: options?.includeBackground ?? true,
+      viewBg: rawBg,
+      hasBg: false,
+    };
+  }
+  return {
+    dark: Boolean(options?.hostDark),
+    includeBg: options?.includeBackground ?? false,
+    viewBg: "#ffffff",
+    hasBg: false,
+  };
+}
+
 /** 渲染文档为内联纯矢量 SVG 字符串（跳过 WASM 字体子集化，严格满足零 WASM CSP）。 */
 export async function renderDocumentToSvg(
   doc: SketchDocument,
@@ -138,20 +184,11 @@ export async function renderDocumentToSvg(
   const styled = applyStylePresetToElements(hydrated.elements, options?.stylePreset);
   const restored = mod.restoreElements(styled as never, null);
   const active = restored.filter((el) => !el.isDeleted);
-  const hasBg = hasBackgroundImageElement(hydrated);
-  const dark = !hasBg && Boolean(options?.hostDark);
+  const { dark, includeBg, viewBg, hasBg } = resolveRenderSurface(hydrated, options);
   const exportingFrame = resolveExportingFrame(
     hydrated,
     active as unknown as Record<string, unknown>[],
   );
-  const includeBg = options?.includeBackground ?? false;
-  const viewBg =
-    hydrated.appState?.viewBackgroundColor &&
-    hydrated.appState.viewBackgroundColor !== "transparent"
-      ? hydrated.appState.viewBackgroundColor
-      : dark
-        ? "#18181b"
-        : "#ffffff";
 
   const svgEl = await mod.exportToSvg({
     elements: active,
@@ -193,20 +230,14 @@ export async function exportDocumentToPng(
   const styled = applyStylePresetToElements(hydrated.elements, options?.stylePreset);
   const restored = mod.restoreElements(styled as never, null);
   const active = restored.filter((el) => !el.isDeleted);
-  const hasBg = hasBackgroundImageElement(hydrated);
-  const dark = !hasBg && Boolean(options?.hostDark);
+  const { dark, includeBg, viewBg, hasBg } = resolveRenderSurface(hydrated, {
+    ...options,
+    includeBackground: options?.includeBackground ?? true,
+  });
   const exportingFrame = resolveExportingFrame(
     hydrated,
     active as unknown as Record<string, unknown>[],
   );
-  const includeBg = options?.includeBackground ?? true;
-  const viewBg =
-    hydrated.appState?.viewBackgroundColor &&
-    hydrated.appState.viewBackgroundColor !== "transparent"
-      ? hydrated.appState.viewBackgroundColor
-      : dark
-        ? "#18181b"
-        : "#ffffff";
 
   const blob = await mod.exportToBlob({
     elements: active,

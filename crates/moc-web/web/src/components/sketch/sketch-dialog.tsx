@@ -45,6 +45,7 @@ import {
   createEmptyDocument,
   hasBackgroundImageElement,
   hasDrawableContent,
+  isDarkHexColor,
   type SketchConfirmMode,
   type SketchDocument,
   type SketchElement,
@@ -168,8 +169,16 @@ export default function SketchDialog({
     document: SketchDocument;
   } | null>(() => (isNewBlankFlow ? loadSketchDraft(draftScope) : null));
 
+  const explicitDarkDoc = !hasBgImage && isDarkHexColor(readyDoc?.appState?.viewBackgroundColor);
   const effectiveTheme: "light" | "dark" =
-    themeOverride ?? (hasBgImage || isFixedCanvas ? "light" : hostDark ? "dark" : "light");
+    themeOverride ??
+    (hasBgImage || isFixedCanvas
+      ? "light"
+      : explicitDarkDoc
+        ? "dark"
+        : hostDark
+          ? "dark"
+          : "light");
 
   // 异步水合初始文档或底图，保证 Excalidraw 首次挂载即拥有完整场景与图片缓存
   useEffect(() => {
@@ -292,11 +301,8 @@ export default function SketchDialog({
     if (!readyDoc) return null;
     const { roughness, fontFamily } = stylePresetDefaults(readyDoc.style ?? globalStyle);
     const restored = restoreElements(readyDoc.elements as never, null);
-    const bgHex =
-      readyDoc.appState?.viewBackgroundColor &&
-      readyDoc.appState.viewBackgroundColor !== "transparent"
-        ? readyDoc.appState.viewBackgroundColor
-        : "#ffffff";
+    const rawBg = readyDoc.appState?.viewBackgroundColor;
+    const bgHex = rawBg && rawBg !== "transparent" && !isDarkHexColor(rawBg) ? rawBg : "#ffffff";
     return {
       elements: restored,
       files: toBinaryFiles(readyDoc.files),

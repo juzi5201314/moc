@@ -893,6 +893,36 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             .unwrap_or_default()
             .contains("SketchSpec")
     );
+    let sketch_patterns = web_client
+        .call::<ResourceRead>(ResourceReadParams {
+            session_id: web_session.id.clone(),
+            uri: "skill://vector-sketch/references/patterns.md".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("read vector-sketch patterns reference in webui");
+    assert!(
+        sketch_patterns
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Settings Page Wireframe")
+    );
+    let sketch_v2 = web_client
+        .call::<ResourceRead>(ResourceReadParams {
+            session_id: web_session.id.clone(),
+            uri: "skill://vector-sketch/references/excalidraw-v2.md".into(),
+            max_bytes: None,
+        })
+        .await
+        .expect("read vector-sketch excalidraw-v2 reference in webui");
+    assert!(
+        sketch_v2
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("containerId")
+    );
     web_client
         .call::<SessionPrompt>(PromptParams {
             session_id: web_session.id.clone(),

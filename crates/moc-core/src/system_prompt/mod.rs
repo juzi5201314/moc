@@ -42,16 +42,16 @@ pub const WEBUI_MEDIA_PIECE: &str = "WebUI renders local and session images inli
 /// WebUI 正文交互组件启发式入口，仅在启用了组件与技能的顶层 webui 会话追加到 `webui render` 片段。
 /// 完整编写契约、沙盒与主题令牌按需由内置 `generative-ui` skill 渐进披露，不在系统提示常驻。
 pub const WEB_WIDGET_PIECE: &str = "WebUI supports interactive HTML widgets and UI mockups; load skill `generative-ui` before authoring one.";
-/// TUI 不支持 WebUI 交互组件围栏。
-const TUI_RENDER_PIECE: &str = "Do not use `widget` fences.";
+/// TUI 不支持 WebUI 交互组件与矢量画板围栏。
+const TUI_RENDER_PIECE: &str = "Do not use `widget` or `sketch` fences.";
 /// WebUI 矢量画板启发式入口，仅在启用了画板与技能的顶层 webui 会话追加到 `webui render` 片段。
-/// 完整声明式 DSL、ELK 自动布局、底图归一化标注与版本保留规范按需由内置 `vector-sketch` skill 渐进披露。
-pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector diagrams and screenshot annotations (prefer over mermaid/svg for architectures, flowcharts, wireframes, and callouts); load skill `vector-sketch` before authoring one.";
+/// 完整声明式 DSL、设计规范、ELK 自动布局、底图归一化标注与 Excalidraw v2 编辑契约按需由内置 `vector-sketch` skill 渐进披露。
+pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector canvases (prefer over mermaid/svg for architectures, flows, wireframes, and image annotations); load skill `vector-sketch` before authoring or editing one.";
 /// WebUI 可视化倾向增强的头部说明，仅在 `web.toml` 的 `visual_boost = true` 且处于顶层 WebUI 会话时注入。
 pub const WEB_VISUAL_BOOST_HEADER: &str = "Default to visual output whenever any part of your response can be expressed visually; use visuals as much as possible instead of plain text or tables, and keep surrounding prose brief. Pick the lightest format that fits, ordered from lowest to highest generation and expressive complexity:";
 const WEB_VISUAL_BOOST_MERMAID: &str = "Mermaid (```mermaid): lowest cost; compact flows, sequences, states, dependencies, and quick graphs.";
 const WEB_VISUAL_BOOST_SVG: &str = "Inline SVG (```svg): higher expressive control; custom layouts, geometry, and visuals Mermaid cannot express.";
-const WEB_VISUAL_BOOST_SKETCH: &str = "Vector sketch (load skill `vector-sketch`): richer editable canvas; architectures, layered flows, wireframes, concept maps, and screenshot callouts.";
+const WEB_VISUAL_BOOST_SKETCH: &str = "Vector sketch (`vector-sketch`): editable canvas; architectures, flows, wireframes, concept maps, and image annotations.";
 const WEB_VISUAL_BOOST_WIDGET: &str = "HTML widget (load skill `generative-ui`): highest expressiveness; interactive UI, mockups/comparisons, live simulations, calculators, and rich charts.";
 
 /// WebUI 会话的可视化渲染与提示词增强开关（仅顶层 WebUI 会话生效）。

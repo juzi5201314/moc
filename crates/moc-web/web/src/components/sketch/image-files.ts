@@ -17,6 +17,8 @@ import {
 } from "./types";
 
 const INLINE_URL_RE = /^(?:data:|blob:)/i;
+/** 会话内用户上传图片的编号引用（如 `#1`、`#2`），按会话消息顺序从 1 递增。 */
+const USER_IMAGE_REF_RE = /^#([1-9]\d*)$/;
 const MIME_EXT: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -112,7 +114,7 @@ function measureImageDimensions(
 /** 从带临时鉴权参数的 `/fs/raw?path=...&token=...` 提取持久化安全的原始文件系统路径。 */
 export function extractPersistentRefFromUrl(src: string): string | undefined {
   const trimmed = src.trim();
-  if (!trimmed || INLINE_URL_RE.test(trimmed)) return undefined;
+  if (!trimmed || INLINE_URL_RE.test(trimmed) || USER_IMAGE_REF_RE.test(trimmed)) return undefined;
   if (trimmed.startsWith("/fs/raw")) {
     try {
       const parsed = new URL(trimmed, "http://127.0.0.1");
@@ -127,13 +129,36 @@ export function extractPersistentRefFromUrl(src: string): string | undefined {
   return trimmed;
 }
 
-/** 将外部图片引用（`artifact://`、工作区路径、会话上传路径、`/fs/raw`、`blob:`、`data:`、`http(s):`）解析为 `dataURL` 与尺寸。 */
+/** 将外部图片引用（`#N`、`artifact://`、工作区路径、会话上传路径、`/fs/raw`、`blob:`、`data:`、`http(s):`）解析为 `dataURL` 与尺寸。 */
 export async function resolveImageRefToDataUrl(
   rawRef: string,
   sessionId?: string | null,
 ): Promise<ResolvedImageAsset | null> {
   const ref = rawRef.trim();
   if (!ref) return null;
+
+  // 0. 会话内用户图片编号引用（`#1`、`#2`…）：从 transcript 索引还原，保存版本时再自动外置落盘
+  const userImgMatch = USER_IMAGE_REF_RE.exec(ref);
+  if (userImgMatch) {
+    if (!sessionId || sessionId === "draft-session") return null;
+    const imgNum = Number.parseInt(userImgMatch[1], 10);
+    const [{ useTranscript }, { imageDataUrl }] = await Promise.all([
+      import("@/store/transcript"),
+      import("@/lib/image-attachments"),
+    ]);
+    const entry = useTranscript.getState().bySession[sessionId]?.userImages?.[imgNum];
+    if (!entry?.source) return null;
+    const resolvedSrc = imageDataUrl(entry.source);
+    const asset = await resolveImageRefToDataUrl(resolvedSrc, sessionId);
+    if (!asset) return null;
+    // 不回传 `#N` 作为磁盘 ref，确保用户编辑保存版本时经 `/uploads` 持久化，翻页或分叉不丢图
+    return {
+      dataURL: asset.dataURL,
+      mimeType: asset.mimeType,
+      naturalWidth: asset.naturalWidth,
+      naturalHeight: asset.naturalHeight,
+    };
+  }
 
   // 1. 内存 Blob URL 优先还原已缓存的 data: 原文
   const persistentSrc = ref.startsWith("blob:") ? resolvePersistentImageSrc(ref) : ref;
@@ -291,8 +316,8 @@ export async function externalizeDocumentFiles(
       const entry = doc.files?.[fileId];
       if (!entry) return;
 
-      // 已有持久化引用直接保留，零重复上传
-      if (entry.ref && !INLINE_URL_RE.test(entry.ref)) {
+      // 已有持久化磁盘/URI 引用直接保留，零重复上传；`#N` 等会话内引用需外置到 `/uploads`
+      if (entry.ref && !INLINE_URL_RE.test(entry.ref) && !USER_IMAGE_REF_RE.test(entry.ref)) {
         nextFiles[fileId] = {
           id: entry.id || fileId,
           mimeType: entry.mimeType || "image/png",

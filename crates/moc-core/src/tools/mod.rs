@@ -27,6 +27,7 @@ pub mod plugin;
 pub mod ptc;
 pub mod read;
 pub mod report;
+mod sketch_check;
 pub(crate) mod terminal;
 pub mod todo;
 pub mod webfetch;
