@@ -116,6 +116,11 @@ verified = { zh = "已验证", en = "verified" }
 unchecked = { zh = "未检查", en = "not checked" }
 failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
 nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
+nested_private = { zh = "无法初始化内层沙盒的私有目录，外层工作区仍可用", en = "Cannot initialize the inner sandbox's private directories. The outer workspace is still available." }
+nested_endpoint = { zh = "Windows 在外层容器内没有提供创建第二层沙盒所需的 RPC 终结点（CreateProcessSecurityEnvironment 0x800706D9）。外层工作区仍可用", en = "Windows did not expose the RPC endpoint needed to create a second sandbox inside this container (CreateProcessSecurityEnvironment 0x800706D9). The outer workspace is still available." }
+nested_volumes = { zh = "内层沙盒无法查询卷路径以验证文件隔离，外层工作区仍可用", en = "The inner sandbox cannot query volume paths to verify file isolation. The outer workspace is still available." }
+nested_boundary = { zh = "内层沙盒未通过文件隔离自检，外层工作区仍可用", en = "The inner sandbox failed its file isolation check. The outer workspace is still available." }
+nested_launch = { zh = "内层工作区启动或隔离测试失败，外层工作区仍可用", en = "The inner workspace failed its launch or isolation test. The outer workspace is still available." }
 terminal = { zh = "已验证的终端：%{modes}", en = "Verified PTY: %{modes}" }
 terminal_unchecked = { zh = "终端：未检查", en = "PTY: not checked" }
 net_open = { zh = "联网", en = "online" }
