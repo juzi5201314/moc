@@ -652,6 +652,7 @@ export const MessageResponse = memo(
           ) : (
             <WidgetCard
               key={`widget-${part.index}`}
+              position={readingId ? {message: readingId, fence:part.index+1} : undefined}
               code={part.code}
               title={part.title}
               height={part.height}

@@ -2661,8 +2661,18 @@ export const zh = {
   "widget.error_more": "(+{n} more)",
   "widget.copy_error": "Copy error",
   "widget.error_copied": "Copied",
-  "widget.fix_with_agent": "Fix in chat",
-  "widget.fix_prompt": "交互组件「{title}」运行报错：\n{error}\n请排查并修复。",
+  "widget.fix_with_agent": "修复显示",
+  "widget.inline_target": "消息 {message} 的第 {fence} 个 Widget 围栏",
+  "widget.fix_prompt":
+    "请修复 {target} 的显示问题，保留原有设计和交互。请核查以下问题（编号为采样元素序号）：{findings}。",
+  "widget.rule.script": "排查脚本异常",
+  "widget.rule.overflow": "处理横向溢出",
+  "widget.rule.variable": "补全缺失的 CSS 变量",
+  "widget.rule.state": "修正选中状态冲突",
+  "widget.rule.selection": "让选中项可辨认",
+  "widget.rule.clip": "避免文字被裁剪",
+  "widget.rule.contrast": "提高文字对比度",
+  "widget.rule.svg": "修正 SVG 视区和内容边界",
 
   // ---------- Browser Use ----------
   "sd.browser": "Browser",

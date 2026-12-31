@@ -2776,9 +2776,18 @@ export const en: Record<MsgKey, string> = {
   "widget.error_more": "(+{n} more)",
   "widget.copy_error": "Copy error",
   "widget.error_copied": "Copied",
-  "widget.fix_with_agent": "Fix in chat",
+  "widget.fix_with_agent": "Fix display",
+  "widget.inline_target": "message {message}, widget fence {fence}",
   "widget.fix_prompt":
-    'The interactive widget "{title}" threw a runtime error:\n{error}\nPlease investigate and fix it.',
+    "Please fix the display of {target} while preserving its design and interactions. Check these findings (numbers are sampled elements): {findings}.",
+  "widget.rule.script": "resolve the script exception",
+  "widget.rule.overflow": "contain horizontal overflow",
+  "widget.rule.variable": "resolve missing CSS variables",
+  "widget.rule.state": "correct inconsistent selection state",
+  "widget.rule.selection": "distinguish the selected option",
+  "widget.rule.clip": "unclip the text",
+  "widget.rule.contrast": "improve text contrast",
+  "widget.rule.svg": "fit SVG content inside a valid viewBox",
 
   // ---------- Browser Use ----------
   "sd.browser": "Browser",

@@ -10,7 +10,8 @@ use serde_json::Value;
 use super::output::Page;
 use super::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, resolve_tool_path};
 use crate::hashline::apply::{
-    EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit,
+    EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, commit_plan, encode_file,
+    plan_edit,
 };
 use crate::hashline::{content_hash, numbered_line, parse_tag};
 use crate::resources::ResourceRouter;
@@ -343,17 +344,30 @@ async fn apply_one(
     let target_served = target_path
         .as_ref()
         .and_then(|path| ctx.anchors.served(path));
-    match apply_edit(
+    let limit = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
+    let mut diagnostics = String::new();
+    let result = match plan_edit(
         &ctx.cwd,
         &request,
         &source_served,
         target_served.as_ref(),
-        &ctx.anchors,
         ctx.config.tools.edit.max_edits,
-        ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024),
-    )
-    .await
-    {
+        limit,
+    ) {
+        Ok(plan) => {
+            if !plan.no_changes
+                && display_uri
+                    .as_deref()
+                    .is_some_and(crate::resources::is_widget_artifact_uri)
+            {
+                let bytes = encode_file(&plan.snapshot, &plan.lines);
+                diagnostics = super::widget_check::check(&String::from_utf8_lossy(&bytes));
+            }
+            commit_plan(plan, &ctx.anchors, limit).await
+        }
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(mut output) => {
             if let Some(uri) = &display_uri {
                 redirect_output(&mut output, &source_path, uri);
@@ -363,6 +377,7 @@ async fn apply_one(
             } else {
                 track_diff(ctx, &output, &[&source_path]);
             }
+            output.content.push_str(&diagnostics);
             if let Some(delivery) = &ctx.delivery
                 && let Some(diff) = &output.diff
                 && (output.content.len() > super::output::budget(&ctx.config.tools.output)
@@ -387,6 +402,7 @@ async fn apply_one(
                         let _ = write!(receipt, " read offset={}", hunk.new_start.max(1));
                     }
                 }
+                receipt.push_str(&diagnostics);
                 delivery.stage(Page {
                     visible: Some(receipt),
                     ..Default::default()

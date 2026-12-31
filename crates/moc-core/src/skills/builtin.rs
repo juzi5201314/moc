@@ -30,44 +30,7 @@ const IMAGE_GEN_BUNDLE: &[(&str, &str)] = &[
     ),
 ];
 
-/// `generative-ui` 完整编写规范（模型可见，英文）。
-pub const GENERATIVE_UI_BODY: &str = concat!(
-    "# generative-ui\n\n",
-    "Keep the full widget inline, including tall widgets.\n\n",
-    "## Two authoring modes\n\n",
-    "1. Inline fence (small, one-shot widgets): emit a top-level fenced block:\n",
-    "   ```widget title=\"...\" [height=N] [chrome=flush|card] [tailwind=true|false]\n",
-    "   ...HTML/CSS/JS...\n",
-    "   ```\n",
-    "   Use a 4-backtick fence (````widget ...) if the body contains triple backticks.\n",
-    "2. Session artifact (substantial or iteratively refined widgets): write or edit `artifact://widgets/<name>.html` ",
-    "(single ASCII filename ending in `.html`, allowed even in Ask/Plan mode; always include a clear natural-language `<title>` in the user's language because WebUI displays it in the activity stream, tab bar, and preview header), then embed it with an empty top-level fence:\n",
-    "   ```widget src=\"artifact://widgets/<name>.html\" title=\"...\"\n",
-    "   ```\n\n",
-    "## When to use\n\n",
-    "- Use when interactivity, live simulation, visual UI mockup/comparison, calculation, data exploration, or a runnable UI demo adds clear value over text, tables, mermaid, or svg (or when requested).\n",
-    "- Never wrap static diagrams or plain code examples.\n\n",
-    "## Layout & visual craft\n\n",
-    "- Default `chrome=\"flush\"` mounts on a subtle padded host stage with a transparent iframe background, `margin: 0; padding: 0`, and `14px` body typography. Do NOT wrap the whole widget in an outer card border or duplicate surrounding prose; separate sections with `border-[var(--border-subtle)]` hairlines and keep controls compact.\n",
-    "- Let the host auto-size the frame and scroll tall content (up to 800px on desktop / 480px on narrow viewports by default). Optional `height` is clamped to 120-900px. Never size a top-level container with `100vh`, `h-screen`, `min-h-screen`, or `height: 100%` (breaks auto-sizing). Minimum text size `12px` (`text-xs`).\n",
-    "- Keep layouts responsive down to narrow viewports (~360px): use `w-full`/`min-w-0`, `flex-wrap` or `overflow-x-auto` for wide strips/tables, and avoid nested fixed-height scroll boxes inside inline widgets.\n",
-    "- Use `chrome=\"card\"` only when a visible titled frame is explicitly desirable.\n\n",
-    "## Tailwind v4 & theme tokens (preloaded locally, zero CDN needed)\n\n",
-    "- Host preloads local `@tailwindcss/browser` v4 with semantic utilities (`bg-card`, `bg-code`, `text-foreground`, `text-muted-foreground`, `border-border-subtle`, etc.) and `dark:` variants tracking `html[data-theme=\"dark\"]` automatically (omit external Tailwind `<script>` tags). External CDN scripts remain allowed only when specialized libraries (e.g. Chart.js, D3) are truly needed.\n",
-    "- Host injects live CSS variables on `:root` (use semantic vars instead of hardcoded light/dark colors; never declare local fallback overrides on `:root`):\n",
-    "  - Surfaces: `--background`, `--card`, `--panel`, `--popover`, `--code-bg`, `--muted-bg`, `--hover-bg`, `--accent-bg` (legacy aliases: `--bg`, `--surface`)\n",
-    "  - Borders & elevation: `--border-subtle`, `--border`, `--border-strong`, `--elevation-ring`, `--elevation-popover`\n",
-    "  - Text: `--foreground`, `--muted-foreground`, `--text-tertiary` (legacy aliases: `--fg`, `--muted`)\n",
-    "  - Brand & controls: `--primary`, `--primary-foreground`, `--secondary`, `--secondary-foreground`, `--brand`, `--brand-foreground` (legacy alias: `--accent`)\n",
-    "  - Status & charts: `--success`, `--warn`, `--error`, `--destructive`, `--chart-1`..`--chart-7`\n",
-    "  - Typography: `--font-sans`, `--font-mono`\n",
-    "- On live theme switch, host updates CSS vars and `html[data-theme=\"dark\"|\"light\"]` (never sets `.dark`/`.light` classes on `<html>`), and dispatches `window` CustomEvent `moc-theme-change` with `detail: { dark, tokens }` (redraw `<canvas>` on this event without resetting state).\n\n",
-    "## Sandbox & host bridge (`window.moc`)\n\n",
-    "- Runs in an opaque sandboxed iframe (`null` origin; scripts/forms/downloads/popups/modals/pointer-lock allowed, no same-origin): no `localStorage`, `sessionStorage`, or cookies; keep state in memory.\n",
-    "- Use `await window.moc.copy(text)` to copy to the clipboard reliably (instead of `navigator.clipboard`, which opaque origins block).\n",
-    "- Use `await window.moc.fillPrompt(text)` to place a follow-up prompt into the user's composer draft for review (never auto-sends).\n",
-    "- Use `window.moc.isDark()` and `window.moc.getTokens()` to read current theme state synchronously.\n",
-);
+pub const GENERATIVE_UI_BODY: &str = include_str!("builtin/generative-ui/guide.md");
 
 /// `vector-sketch` 完整编写规范（模型可见，英文）。
 pub const VECTOR_SKETCH_BODY: &str = concat!(
@@ -135,10 +98,17 @@ fn materialize(
     when_to_use: &str,
     body: &str,
 ) -> PathBuf {
-    let skill_md = format!(
+    materialize_markdown(
+        home,
+        name,
+        &skill_markdown(name, description, when_to_use, body),
+    )
+}
+
+fn skill_markdown(name: &str, description: &str, when_to_use: &str, body: &str) -> String {
+    format!(
         "---\nname: {name}\ndescription: |\n  {description}\nwhen-to-use: |\n  {when_to_use}\n---\n{body}"
-    );
-    materialize_markdown(home, name, &skill_md)
+    )
 }
 
 fn materialize_markdown(home: &Path, name: &str, skill_md: &str) -> PathBuf {
@@ -205,12 +175,24 @@ pub fn inject_generative_ui(index: &mut SkillIndex, home: &Path) {
         when_to_use: Some(GENERATIVE_UI_WHEN_TO_USE.into()),
         globs: Vec::new(),
         model_invocable: true,
-        base_dir: materialize(
+        base_dir: materialize_bundle(
             home,
             GENERATIVE_UI_NAME,
-            GENERATIVE_UI_DESCRIPTION,
-            GENERATIVE_UI_WHEN_TO_USE,
-            GENERATIVE_UI_BODY,
+            &[
+                (
+                    "SKILL.md",
+                    &skill_markdown(
+                        GENERATIVE_UI_NAME,
+                        GENERATIVE_UI_DESCRIPTION,
+                        GENERATIVE_UI_WHEN_TO_USE,
+                        GENERATIVE_UI_BODY,
+                    ),
+                ),
+                (
+                    "references/controls.md",
+                    include_str!("builtin/generative-ui/controls.md"),
+                ),
+            ],
         ),
         source: "builtin".into(),
     });

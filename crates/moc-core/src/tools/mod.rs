@@ -31,6 +31,7 @@ pub(crate) mod terminal;
 pub mod todo;
 pub mod webfetch;
 pub mod write;
+mod widget_check;
 pub use job::JobManager;
 pub use output::ToolOutput;
 
