@@ -78,6 +78,11 @@ pub(crate) fn terminal(command: &Command) -> portable_pty::CommandBuilder {
     builder
 }
 
+/// portable-pty 的 ConPTY 继承光标位置，收到 DSR 回复之前不会运行子进程。
+pub(crate) fn initialize_terminal(input: &mut dyn io::Write) -> io::Result<()> {
+    input.write_all(b"\x1b[1;1R")?;
+    input.flush()
+}
 fn network(mode: super::ShellNetwork) -> NetworkPolicy {
     let action = if mode.external() {
         NetworkAction::Allow
@@ -102,22 +107,33 @@ fn network(mode: super::ShellNetwork) -> NetworkPolicy {
     }
 }
 
+/// moc 和 PowerShell 在进入 main 前就会初始化 USER32。允许 Win32k 调用，仍隔离
+/// 容器外的桌面对象，并禁止剪贴板、输入注入、桌面切换及系统设置变更。
+fn container(command: String) -> ContainerRequest {
+    let mut request = ContainerRequest::new(command);
+    request.containment = Containment::ProcessContainer(Default::default());
+    request.ui = Some(v1::UiPolicy {
+        disable: false,
+        ..Default::default()
+    });
+    request.inherit_default_environment = Some(false);
+    request
+}
+
 pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerRequest> {
-    let mut target = ContainerRequest::new(shell::command_line(
+    let mut target = container(shell::command_line(
         &request.program,
         &request.args,
         request.cmd,
     )?);
-    target.containment = Containment::ProcessContainer(Default::default());
     target.working_directory = Some(path::dos(&request.cwd)?);
-    target.inherit_default_environment = Some(false);
     target.environment = Some(request.env.into_iter().collect());
     target.network = Some(network(if request.worker {
         super::ShellNetwork::Off
     } else {
         request.rules.network
     }));
-    target.filesystem = Some(request.rules.filesystem());
+    target.filesystem = Some(request.rules.filesystem(request.worker)?);
     let probe = v1::probe(Some(&target))
         .map_err(|_| io::Error::other("workspace policy validation failed"))?;
     anyhow::ensure!(

@@ -237,6 +237,14 @@ fn execute(
         if launch.is_some() {
             group.track_descendants()?;
         }
+        #[cfg(windows)]
+        let _input = if let Some(pair) = &pair {
+            let mut input = pair.master.take_writer()?;
+            platform::initialize_terminal(&mut input)?;
+            Some(input)
+        } else {
+            None
+        };
         if let Some(setup) = &mut launch {
             setup.confirm(policy, &Default::default(), pid)?;
         }
@@ -251,10 +259,13 @@ fn execute(
                 &policy.workspace
             };
             while !cwd.join("probe-ready").is_file() {
-                anyhow::ensure!(
-                    child.try_wait()?.is_none() && Instant::now() < end,
-                    "file test did not start"
-                );
+                if let Some(status) = child.try_wait()? {
+                    anyhow::bail!(
+                        "file test exited before ready (0x{:08X})",
+                        status.exit_code()
+                    );
+                }
+                anyhow::ensure!(Instant::now() < end, "file test did not start");
                 std::thread::sleep(Duration::from_millis(10));
             }
             platform::boundary::fixture(parent, "new")?;

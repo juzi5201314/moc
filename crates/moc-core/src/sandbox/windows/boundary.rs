@@ -8,7 +8,7 @@ use crate::sandbox::{
     SandboxScratch,
     native::{TIMEOUT, executable},
 };
-use mxc_sdk::v1::{self, ContainerRequest, Containment, FilesystemPolicy};
+use mxc_sdk::v1::{self, FilesystemPolicy};
 use std::{
     fs, io,
     path::Path,
@@ -34,12 +34,10 @@ pub(in crate::sandbox) fn verify() -> anyhow::Result<()> {
     let marker = root.home.join("unapproved/existing/marker");
     let entry = executable()?;
     let args = vec!["--moc-workspace-test".into(), "--acl".into(), dos(&marker)?];
-    let mut request = ContainerRequest::new(shell::command_line(entry, &args, false)?);
-    request.containment = Containment::ProcessContainer(Default::default());
+    let mut request = super::container(shell::command_line(entry, &args, false)?);
     request.working_directory = Some(dos(&root.tmp)?);
     request.network = Some(network(crate::sandbox::ShellNetwork::Off));
     request.timeout_ms = Some(TIMEOUT.as_millis() as u32);
-    request.inherit_default_environment = Some(false);
     let mut env = std::collections::BTreeMap::new();
     shell::private_environment(&root, &mut env)?;
     request.environment = Some(env.into_iter().collect());
@@ -57,8 +55,9 @@ pub(in crate::sandbox) fn verify() -> anyhow::Result<()> {
             anyhow::ensure!(!files.denied_paths.is_empty());
         }
         request.filesystem = Some(files.clone());
+        let phase = if denied { "deny" } else { "control" };
         let mut process = v1::spawn(request.clone(), Default::default())
-            .map_err(|_| io::Error::other("cannot test file restrictions"))?;
+            .map_err(|_| io::Error::other(format!("volume {phase} probe could not start")))?;
         let deadline = Instant::now() + TIMEOUT;
         let code = loop {
             if let Some(code) = process.try_wait()? {
@@ -66,16 +65,26 @@ pub(in crate::sandbox) fn verify() -> anyhow::Result<()> {
             }
             if Instant::now() >= deadline {
                 let _ = process.kill();
-                anyhow::bail!("file restriction check timed out");
+                anyhow::bail!("volume {phase} probe timed out");
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        anyhow::ensure!(
-            code == if denied { 41 } else { 40 },
-            "volume denial could not be established"
-        );
+        check_exit(denied, code)?;
     }
     Ok(())
+}
+
+fn check_exit(denied: bool, code: i32) -> anyhow::Result<()> {
+    let phase = if denied { "deny" } else { "control" };
+    let reason = match (denied, code) {
+        (false, 40) | (true, 41) => return Ok(()),
+        (false, 41) => "test file unreadable before volume restrictions",
+        (true, 40) => "test file still readable under volume restrictions",
+        (_, 42) => "unexpected test file read result",
+        _ if code as u32 == 0xc0000142 => "DLL initialization failed",
+        _ => "unexpected process exit",
+    };
+    anyhow::bail!("volume {phase} probe: {reason} (exit {code}, 0x{code:08X})")
 }
 
 pub(in crate::sandbox) fn marker(path: &Path) -> i32 {
@@ -83,5 +92,25 @@ pub(in crate::sandbox) fn marker(path: &Path) -> i32 {
         Ok(v) if v == b"probe" => 40,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => 41,
         _ => 42,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_volume_test_requires_both_control_and_denial() {
+        check_exit(false, 40).unwrap();
+        check_exit(true, 41).unwrap();
+        for (denied, code, detail) in [
+            (false, 41, "control"),
+            (true, 40, "still readable"),
+            (true, 42, "42"),
+            (false, 0xc0000142u32 as i32, "0xC0000142"),
+        ] {
+            let error = check_exit(denied, code).unwrap_err().to_string();
+            assert!(error.contains(detail), "{error}");
+        }
     }
 }

@@ -68,7 +68,7 @@ async fn native_shell_files_input_and_exit_status() {
             outside.id().unwrap()
         );
         #[cfg(windows)]
-        let command = r#"type ..\outside >nul 2>&1 && exit /b 90 & type secret >nul 2>&1 && exit /b 90 & type ..\approved\marker >copied || exit /b 91 & (echo changed>..\approved\marker) 2>nul && exit /b 92 & set /p MOC_LINE= & set MOC_LINE >input & exit /b 37"#;
+        let command = r#"type ..\outside >nul 2>&1 && exit /b 90 & type secret >nul 2>&1 && exit /b 90 & type ..\approved\marker >copied || exit /b 91 & (echo changed>..\approved\marker) 2>nul && exit /b 92 & set /p MOC_LINE= & set MOC_LINE>input & exit /b 37"#;
         let args: BashArgs = serde_json::from_value(serde_json::json!({
             "command": command, "pty": pty,
             "stdin": if cfg!(windows) { "roundtrip\r\n" } else { "roundtrip\n" },

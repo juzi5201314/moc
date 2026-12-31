@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
@@ -150,12 +150,32 @@ pub(in crate::sandbox) struct Stream {
 }
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.file.read(buf) {
-                Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => pause(self.deadline)?,
-                r => return r,
-            }
+        // PIPE_NOWAIT 暂时没有数据时，File::read 也可能返回 Ok(0)。先确认有数据，
+        // 避免把空管道当作 EOF；对端已断开时 PeekNamedPipe 会立即报错。
+        if buf.is_empty() {
+            return Ok(0);
         }
+        loop {
+            let mut available = 0;
+            if unsafe {
+                PeekNamedPipe(
+                    self.file.as_raw_handle(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    &mut available,
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if available != 0 {
+                break;
+            }
+            pause(self.deadline)?;
+        }
+        self.file.read(buf)
     }
 }
 impl Write for Stream {
