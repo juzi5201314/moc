@@ -166,7 +166,6 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
-import { openTurbo } from "@/store/turbo";
 import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
@@ -540,10 +539,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
-  const boost = useTranscript((state) => state.bySession[sessionId]?.boost);
-  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
+  const suspendedBoost = useTranscript((state) => {
+    const boost = state.bySession[sessionId]?.boost;
+    return boost?.suspended ? boost : null;
+  });
   const boostDismissed = useTranscript((state) => state.bySession[sessionId]?.boostDismissed);
-  const pausedBoost = boost?.suspended && !boostDismissed ? boost : null;
+  const pausedBoost = boostDismissed ? null : suspendedBoost;
   const canResume = !readOnly && Boolean(recoverable || swarmRecovery || pausedBoost);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
@@ -1818,7 +1819,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
       if (
         !attached &&
-        !(invocation.command.name === "boost" && boost?.suspended) &&
+        !(invocation.command.name === "boost" && suspendedBoost) &&
         invocation.missingRequiredParam &&
         !invocation.gateFailure &&
         !invocation.invalidArgsMessage
@@ -2452,26 +2453,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               disabled={readOnly || blockedBySync || enteringPlan !== undefined}
             />
           )}
-          {!inline && !askExpanded && running && boost && (
-            <div className="truncate px-3 pb-1 text-xs text-muted-foreground" role="status">
-              {boostLabel(boost)}
-            </div>
-          )}
-          {!inline &&
-            !askExpanded &&
-            turbo &&
-            turbo.phase !== "delivered" &&
-            turbo.phase !== "abandoned" && (
-              <div
-                className="flex items-center gap-2 px-2 pb-1 text-xs text-muted-foreground"
-                role="status"
-              >
-                <Button size="sm" variant="ghost" onClick={() => openTurbo(sessionId)}>
-                  Turbo · {turbo.phase}
-                </Button>
-                <span className="truncate">{turbo.message}</span>
-              </div>
-            )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">

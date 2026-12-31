@@ -1,10 +1,14 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { t } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
+import { resetGitBranchCache } from "@/lib/use-git-branch";
+import { rpc } from "@/protocol/client";
 import type { AgentInfo, SessionInfo } from "@/protocol/types";
+import { getActiveTab, selectSessionPanel, usePanel } from "@/store/panel";
 import { useTranscript } from "@/store/transcript";
-import { HeaderTooltip, SubagentFocusHeader } from "./session-header";
+import { HeaderTooltip, SessionHeader, SubagentFocusHeader } from "./session-header";
 
 const LONG_MODEL =
   "openrouter/enterprise-custom-gateway-us-east/deepseek-v4.1-flash-1214-flex-extended-context-preview-20261221:max";
@@ -97,6 +101,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  resetGitBranchCache();
   useTranscript.setState({ bySession: {} });
   vi.unstubAllGlobals();
 });
@@ -239,4 +245,92 @@ it("蜂群顶栏胶囊在空闲、完成与存在中断成员时展示准确状�
     </TooltipProvider>,
   );
   expect(warnUi.getByRole("button", { name: /Swarm · 1 interrupted/ })).toBeTruthy();
+});
+
+const { id } = ROOT_SESSION;
+
+it("主会话的蜂群进度在操作菜单前，提示说明成员人数与中断情况", async () => {
+  vi.spyOn(rpc, "call").mockResolvedValue({});
+  const ui = render(<SessionHeader sessionId={id} />, { wrapper: TooltipProvider });
+  const button = ui.getByRole("button", { name: /Swarm · 2\/11 working/ });
+  const more = ui.getByRole("button", { name: t("hd.more") });
+  expect(button.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.focus(button);
+  const tooltip = await ui.findByRole("tooltip");
+  expect(tooltip.textContent).toContain(
+    t("sw.progress_tip", { members: 11, working: 2, interrupted: 0 }),
+  );
+});
+
+it("Boost 紧随分支，悬停说明阶段和轮次，点击可查看实时进度，挂起时移除", async () => {
+  vi.spyOn(rpc, "call").mockResolvedValue({ branch: "master" });
+  const root = createView(ROOT_SESSION);
+  root.running = true;
+  root.boost = { task_id: "b", kind: "code", phase: "work", round: 1, max_rounds: 0 };
+  useTranscript.setState({ bySession: { [id]: root } });
+  const ui = render(<SessionHeader sessionId={id} />, { wrapper: TooltipProvider });
+  const branch = await ui.findByText("master");
+  const button = ui.getByRole("button", { name: "Boost · Coding · Round 1" });
+  expect(branch.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.pointerMove(button);
+  const tooltip = await ui.findByRole("tooltip");
+  expect(tooltip.textContent).toContain(t("boost.unlimited", { n: 1 }));
+  expect(tooltip.textContent).toContain(t("boost.work_code"));
+  fireEvent.click(button);
+  const details = await ui.findByRole("dialog");
+  expect(ui.queryByRole("tooltip")).toBeNull();
+  act(() => {
+    useTranscript.getState().mutate(id, (view) => {
+      view.boost = { task_id: "b", kind: "code", phase: "improve", round: 2, max_rounds: 3 };
+    });
+  });
+  expect(details.textContent).toContain(t("boost.round", { n: 2, max: 3 }));
+  expect(details.textContent).toContain(t("boost.improve"));
+  act(() => {
+    useTranscript.getState().mutate(id, (view) => {
+      if (view.boost) view.boost.suspended = "interrupted";
+    });
+  });
+  expect(ui.queryByRole("button", { name: /Boost/ })).toBeNull();
+  expect(ui.queryByRole("dialog")).toBeNull();
+});
+
+it("Turbo 聚焦可读消息，暂停时仍可打开对比面板，交付后隐藏", async () => {
+  vi.spyOn(rpc, "call").mockResolvedValue({});
+  const root = createView(ROOT_SESSION);
+  root.turbo = {
+    task_id: "t",
+    phase: "paused",
+    selection: "manual",
+    message: "Waiting for approval",
+    candidates: [],
+    version: 1,
+    revision: 1,
+    tokens: 0,
+    elapsed_ms: 0,
+    verification_ms: 0,
+    wait_ms: 0,
+    started_ms: 0,
+  };
+  useTranscript.setState({ bySession: { [id]: root } });
+  const ui = render(<SessionHeader sessionId={id} />, { wrapper: TooltipProvider });
+  const button = ui.getByRole("button", { name: /Turbo · Paused/ });
+  expect(button.textContent).not.toContain(root.turbo.message);
+  fireEvent.focus(button);
+  const tooltip = await ui.findByRole("tooltip");
+  expect(tooltip.textContent).toContain(t("turbo.paused"));
+  expect(tooltip.textContent).toContain(root.turbo.message);
+  const initialPanel = usePanel.getState();
+  try {
+    fireEvent.click(button);
+    expect(getActiveTab(selectSessionPanel(usePanel.getState(), id))?.ref.kind).toBe("turbo");
+  } finally {
+    act(() => usePanel.setState(initialPanel));
+  }
+  act(() => {
+    useTranscript.getState().mutate(id, (view) => {
+      if (view.turbo) view.turbo.phase = "delivered";
+    });
+  });
+  expect(ui.queryByRole("button", { name: /Turbo/ })).toBeNull();
 });
