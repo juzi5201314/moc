@@ -353,6 +353,8 @@ export function findArtifactContextTitle(
 /** 单个会话工件 URI 在 transcript 中提取出的可读标题切片。 */
 export type ArtifactTitleEntry = {
   widgetFenceTitle?: string;
+  widgetChrome?: "flush" | "card";
+  widgetTailwind?: boolean;
   linkLabel?: string;
   writeTitle?: string;
 };
@@ -379,6 +381,8 @@ function sameTitleEntry(
   if (!a || !b) return false;
   return (
     a.widgetFenceTitle === b.widgetFenceTitle &&
+    a.widgetChrome === b.widgetChrome &&
+    a.widgetTailwind === b.widgetTailwind &&
     a.linkLabel === b.linkLabel &&
     a.writeTitle === b.writeTitle
   );
@@ -435,7 +439,11 @@ export function extractBlockArtifactTitles(block: Block): SessionArtifactTitleMa
   if (cached !== undefined) return cached;
 
   let result: SessionArtifactTitleMap | null = null;
-  const recordField = (uri: string, field: keyof ArtifactTitleEntry, value: string): void => {
+  const recordField = <K extends keyof ArtifactTitleEntry>(
+    uri: string,
+    field: K,
+    value: ArtifactTitleEntry[K],
+  ): void => {
     if (!result) result = {};
     const existing = result[uri];
     if (existing) {
@@ -455,6 +463,15 @@ export function extractBlockArtifactTitles(block: Block): SessionArtifactTitleMa
           allowWidgets: hasWidget,
           allowSketches: hasSketch,
         })) {
+          if (part.kind === "widget" && part.src) {
+            // 只记录非默认值；后续围栏恢复默认时用 undefined 覆盖旧设置。
+            recordField(
+              part.src,
+              "widgetChrome",
+              part.chrome === "flush" ? undefined : part.chrome,
+            );
+            recordField(part.src, "widgetTailwind", part.tailwind ? undefined : false);
+          }
           if (
             ((part.kind === "widget" && part.src && artifactKindOf(part.src) === "widget") ||
               (part.kind === "sketch" && part.src && artifactKindOf(part.src) === "sketch")) &&
@@ -503,25 +520,12 @@ function applyBlockContrib(
   let cloned = false;
   for (const [uri, incoming] of Object.entries(contrib)) {
     const prev = next[uri];
-    const widgetFenceTitle = incoming.widgetFenceTitle ?? prev?.widgetFenceTitle;
-    const linkLabel = incoming.linkLabel ?? prev?.linkLabel;
-    const writeTitle = incoming.writeTitle ?? prev?.writeTitle;
-    if (
-      prev &&
-      prev.widgetFenceTitle === widgetFenceTitle &&
-      prev.linkLabel === linkLabel &&
-      prev.writeTitle === writeTitle
-    ) {
-      continue;
-    }
+    const merged = { ...prev, ...incoming };
+    if (sameTitleEntry(prev, merged)) continue;
     if (!cloned) {
       next = { ...next };
       cloned = true;
     }
-    const merged: ArtifactTitleEntry = {};
-    if (widgetFenceTitle !== undefined) merged.widgetFenceTitle = widgetFenceTitle;
-    if (linkLabel !== undefined) merged.linkLabel = linkLabel;
-    if (writeTitle !== undefined) merged.writeTitle = writeTitle;
     next[uri] = merged;
   }
   return next;
@@ -537,15 +541,7 @@ function retainsAllFields(
   for (const [uri, prevEntry] of Object.entries(prevContrib)) {
     const nextEntry = nextContrib[uri];
     if (!nextEntry) return false;
-    if (prevEntry.widgetFenceTitle !== undefined && nextEntry.widgetFenceTitle === undefined) {
-      return false;
-    }
-    if (prevEntry.linkLabel !== undefined && nextEntry.linkLabel === undefined) {
-      return false;
-    }
-    if (prevEntry.writeTitle !== undefined && nextEntry.writeTitle === undefined) {
-      return false;
-    }
+    if (Object.keys(prevEntry).some((key) => !(key in nextEntry))) return false;
   }
   return true;
 }
@@ -567,11 +563,7 @@ export function buildSessionArtifactTitles(
     for (const [uri, incoming] of Object.entries(contrib)) {
       const existing = built[uri];
       if (existing) {
-        if (incoming.widgetFenceTitle !== undefined) {
-          existing.widgetFenceTitle = incoming.widgetFenceTitle;
-        }
-        if (incoming.linkLabel !== undefined) existing.linkLabel = incoming.linkLabel;
-        if (incoming.writeTitle !== undefined) existing.writeTitle = incoming.writeTitle;
+        Object.assign(existing, incoming);
       } else {
         built[uri] = { ...incoming };
       }

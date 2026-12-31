@@ -18,6 +18,7 @@ fn pictures(id: &str, names: &[&str]) -> PromptParams {
         text: "看图".into(),
     }];
     input.extend(names.iter().map(|name| InputPart::Image {
+        number: None,
         source: moc_llm::ImageSource::Url(format!("https://example.invalid/{name}.png")),
         detail: None,
     }));
@@ -45,6 +46,45 @@ fn sent(req: &Request) -> String {
     body["messages"].to_string()
 }
 
+#[tokio::test]
+async fn user_image_numbers_span_turns_and_follow_commit_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("收到"), "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let h = vision(&server).await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<SessionPrompt>(pictures(&id, &["a", "b"]))
+        .await
+        .unwrap();
+    // 编辑第二批时已引用 #1，原本排在 #3、#4 的两张图被插队的消息推后。
+    let mut queued = pictures(&id, &["c", "d"]);
+    queued.input[0] = InputPart::Text {
+        text: "比较 #1、#3 和 #4，保留 C#3".into(),
+    };
+    for (index, part) in queued.input.iter_mut().enumerate() {
+        if let InputPart::Image { number, .. } = part {
+            *number = Some(index + 2);
+        }
+    }
+    h.client
+        .call::<SessionPrompt>(pictures(&id, &["earlier"]))
+        .await
+        .unwrap();
+    h.client.call::<SessionPrompt>(queued).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let wire = sent(requests.last().unwrap());
+    for number in 1..=5 {
+        assert_eq!(wire.matches(&format!("[Image #{number}]")).count(), 1);
+    }
+    assert!(wire.contains("比较 #1、#4 和 #5，保留 C#3"));
+    assert_eq!(h.load(&id).await.user_image_count, 5);
+    h.close().await;
+}
 #[tokio::test]
 async fn image_limit_rebuilds_wire_request_and_reuses_success_only_in_same_session() {
     let server = MockServer::start().await;

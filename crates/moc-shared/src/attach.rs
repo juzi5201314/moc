@@ -11,7 +11,7 @@ pub struct Attachment<'a> {
     pub path: Option<&'a str>,
     /// `file` / `dir` / `image`。
     pub kind: &'a str,
-    /// 本条消息内的 `#` 引用名：按路径引用的文件是 `#<name>`，图片标签是 `#<序号>`。
+    /// 文件名 `#<name>` 属于本条消息；用户图片的 `#<序号>` 属于整个会话。
     pub reference: Option<&'a str>,
     pub body: &'a str,
 }
@@ -54,6 +54,48 @@ pub fn parse_attachment(text: &str) -> Option<Attachment<'_>> {
         reference: attr(header, "ref"),
         body,
     })
+}
+
+/// 图片标签的会话编号。历史预览可能只保留外壳，不能依赖正文。
+pub fn image_number(text: &str) -> Option<usize> {
+    let attachment = parse_attachment(text)?;
+    if attachment.kind != "image" {
+        return None;
+    }
+    attachment.reference?.strip_prefix('#')?.parse().ok()
+}
+
+/// 只改写独立的 `#N`，不碰 `C#1`、`##1`、`#1a` 或资源路径里的片段。
+pub fn remap_image_refs(text: &str, map: impl Fn(usize) -> Option<usize>) -> String {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut result = String::with_capacity(text.len());
+    for token in text.split_inclusive(char::is_whitespace) {
+        if token.starts_with('@') || token.contains("://") {
+            result.push_str(token);
+            continue;
+        }
+        let mut cursor = 0;
+        for (start, _) in token.match_indices('#') {
+            if start > 0
+                && (word(token.as_bytes()[start - 1]) || token.as_bytes()[start - 1] == b'#')
+            {
+                continue;
+            }
+            let digits = &token[start + 1..];
+            let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+            if len == 0 || digits.as_bytes().get(len).is_some_and(|b| word(*b)) {
+                continue;
+            }
+            let Some(number) = digits[..len].parse().ok().and_then(&map) else {
+                continue;
+            };
+            result.push_str(&token[cursor..=start]);
+            result.push_str(&number.to_string());
+            cursor = start + 1 + len;
+        }
+        result.push_str(&token[cursor..]);
+    }
+    result
 }
 
 /// 是不是注入块（不要求内容完整可解析）。

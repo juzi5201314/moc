@@ -78,7 +78,14 @@ pub fn analyze(pattern: &str, domain: RuleDomain, zh: bool) -> RegexPreview {
 
     let mut steps = Vec::new();
     if parser.case_insensitive {
-        steps.push(if zh { "忽略大小写" } else { "case-insensitive" }.to_owned());
+        steps.push(
+            if zh {
+                "忽略大小写"
+            } else {
+                "case-insensitive"
+            }
+            .to_owned(),
+        );
     }
     if branches.len() == 1 {
         for node in &branches[0] {
@@ -275,7 +282,9 @@ fn synthesize_seq(seq: &[Node], variant: usize) -> String {
             }
             Node::Repeat { inner, min, max } => {
                 let count = if variant == 0 {
-                    (*min).max(usize::from(*min == 0 && matches!(inner.as_ref(), Node::AnyChar)))
+                    (*min).max(usize::from(
+                        *min == 0 && matches!(inner.as_ref(), Node::AnyChar),
+                    ))
                 } else {
                     let target = (*min).saturating_add(2);
                     max.map_or(target, |hi| target.min(hi))
@@ -376,10 +385,7 @@ impl Parser {
                     push_or_merge(&mut nodes, atom);
                 }
                 '*' | '+' | '?' => {
-                    return Err(self.err(
-                        "量词前缺少匹配项",
-                        "Quantifier has nothing to repeat",
-                    ));
+                    return Err(self.err("量词前缺少匹配项", "Quantifier has nothing to repeat"));
                 }
                 _ => {
                     self.pos += 1;
@@ -616,10 +622,9 @@ impl Parser {
                         return Err(self.err("重复次数超出范围", "Repetition count out of range"));
                     };
                     if max < min {
-                        return Err(self.err(
-                            "重复次数上限小于下限",
-                            "Repetition max is less than min",
-                        ));
+                        return Err(
+                            self.err("重复次数上限小于下限", "Repetition max is less than min")
+                        );
                     }
                     self.pos += 1;
                     Ok(Some((min, Some(max))))

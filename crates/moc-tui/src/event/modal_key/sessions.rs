@@ -114,6 +114,7 @@ pub(super) fn handle(
                                     loaded.entries.first().map(|entry| entry.id.clone());
                                 let _ = events.send(AppEvent::Loaded(
                                     loaded.session,
+                                    loaded.user_image_count,
                                     crate::transcript_restore::blocks_from_entries_with_children(
                                         &loaded.entries,
                                         &loaded.child_calls,

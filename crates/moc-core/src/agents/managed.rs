@@ -10,7 +10,8 @@ use moc_protocol::{PromptResult, RpcError, SessionInfo};
 use std::sync::Arc;
 
 pub(crate) fn managed(preset: Option<&str>) -> bool {
-    super::boost::managed(preset) || preset == Some(super::turbo::ROLE)
+    super::boost::managed(preset)
+        || matches!(preset, Some(super::turbo::ROLE | super::planning::ROLE))
 }
 
 /// 以根会话的媒体边界投影原始用户输入，保留正文，不重新解析附件或技能。

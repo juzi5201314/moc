@@ -432,14 +432,40 @@ export function writeField(
   return writeSettings((doc) => setPath(doc, path, value), undefined, targetScope);
 }
 
+const executablePath = ["tools", "browser", "executable"];
+const cdpPath = ["tools", "browser", "cdp_url"];
+
+/** 两种来源共用一个选择器；切回本地时不能让继承的 CDP 地址继续生效。 */
+export function selectBrowser(target?: string, scope = useSettings.getState().scope) {
+  const inherited = useSettings.getState().docs[scope]?.inherited;
+  if (target && /^(https?|wss?):\/\//i.test(target)) {
+    return writeField(cdpPath, target, scope);
+  }
+  const auto = target === "auto" && (getPath(inherited, executablePath) ?? "auto") === "auto";
+  const clear = target !== undefined && getPath(inherited, cdpPath) ? "" : undefined;
+  return writeSettings(
+    (doc) => {
+      const next = setPath(doc, executablePath, auto ? undefined : target);
+      return setPath(next, cdpPath, clear);
+    },
+    undefined,
+    scope,
+  );
+}
 /** 校验通过后只写发起时的范围；切换目录或该路径已被修改时，丢弃过期结果。 */
 export function captureExecutableWrite(path: string[]) {
   const { cwd, scope, docs } = useSettings.getState();
   const original = getPath(docs[scope]?.document, path);
+  const browser = path.join(".") === "tools.browser.executable";
+  const originalCdp = getPath(docs[scope]?.document, cdpPath);
   return async (value: string) => {
     const current = useSettings.getState();
     if (current.cwd !== cwd || getPath(current.docs[scope]?.document, path) !== original) {
       return false;
+    }
+    if (browser) {
+      if (getPath(current.docs[scope]?.document, cdpPath) !== originalCdp) return false;
+      return selectBrowser(value, scope);
     }
     return writeField(path, value, scope);
   };

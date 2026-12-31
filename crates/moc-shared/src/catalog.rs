@@ -552,6 +552,13 @@ fn walk(
             ("manual", "core.config.opt.plan_review.manual"),
             ("auto", "core.config.opt.plan_review.auto"),
         ],
+        "unattended_strategy" if joined == "plan.unattended_strategy" => &[
+            ("normal", "core.config.opt.plan_strategy.normal"),
+            ("recommended", "core.config.opt.plan_strategy.recommended"),
+            ("boost", "core.config.opt.plan_strategy.boost"),
+            ("swarm", "core.config.opt.plan_strategy.swarm"),
+            ("turbo", "core.config.opt.plan_strategy.turbo"),
+        ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),
             ("zh", "core.config.opt.language.zh"),

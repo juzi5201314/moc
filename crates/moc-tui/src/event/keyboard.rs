@@ -428,6 +428,7 @@ pub(crate) fn handle_key(
             );
         }
         (KeyCode::Char('v'), KeyModifiers::CONTROL) => spawn_clipboard_paste(app.events.clone()),
+        (KeyCode::Char('y'), KeyModifiers::ALT) => crate::personal::open(app, connection),
         (KeyCode::Char('p'), KeyModifiers::CONTROL) => app.open_model_picker(),
         (KeyCode::Char('r'), KeyModifiers::CONTROL) => open_session_picker(app, connection),
         (KeyCode::Char('s'), KeyModifiers::CONTROL) if app.focused.is_some() => {

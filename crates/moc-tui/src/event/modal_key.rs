@@ -1,6 +1,5 @@
 //! 模态键盘分派。
 
-
 use super::model::request_session_model;
 use super::model::set_fast_mode;
 use super::plan::plan_modal_key;
@@ -40,6 +39,10 @@ pub(crate) fn handle_modal_key(
     modifiers: KeyModifiers,
     code: KeyCode,
 ) {
+    if matches!(app.modal, Some(Modal::Personal)) {
+        crate::personal::key(app, code);
+        return;
+    }
     if let Some(Modal::Plan { state }) = app.modal.as_ref() {
         if state.submitting {
             return;
@@ -51,10 +54,9 @@ pub(crate) fn handle_modal_key(
     let mut actions = Actions::default();
     // 键盘接管：丢掉悬停坐标，不与选中高亮抢视觉（模型选择器在其分支内自处理）。
     match app.modal.as_mut() {
-        Some(
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. },
-        ) => picker.pointer = None,
+        Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
+            picker.pointer = None
+        }
         Some(Modal::Jobs { pointer, .. }) => *pointer = None,
         Some(Modal::Worktrees { state }) => state.pointer = None,
         Some(Modal::Rewind { state }) => state.pointer = None,
@@ -82,6 +84,7 @@ pub(crate) fn handle_modal_key(
         Some(Modal::Help { .. })
         | Some(Modal::Tools { .. })
         | Some(Modal::Monitor)
+        | Some(Modal::Personal)
         | Some(Modal::ContextContent { .. })
         | Some(Modal::Jobs { .. })
         | Some(Modal::Subagents { .. }) => {

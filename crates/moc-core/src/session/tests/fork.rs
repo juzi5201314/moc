@@ -304,7 +304,7 @@ async fn fork_at_assistant_and_user_messages_handles_cut_boundaries_and_empty_fi
 }
 
 #[tokio::test]
-async fn fork_rejects_subagent_and_reads_fresh_disk_entries_when_readonly() {
+async fn fork_rejects_subagent_and_reads_fresh_disk_entries_after_owner_unloads() {
     let directory = tempfile::tempdir().expect("临时目录");
     let root = directory.path().join("sessions");
     let writer = SessionTable::new(&root, true);
@@ -337,8 +337,7 @@ async fn fork_rejects_subagent_and_reads_fresh_disk_entries_when_readonly() {
         "子代理会话必须拒绝分叉"
     );
 
-    // 写者持锁写入第一条，读者不持写租约加载，随后写者再追加第二条；
-    // 读者直接分叉时应从磁盘读到最新两条记录且不触碰写者锁。
+    // 写者独占时另一个 Core 不得加载或分叉，卸载后应读到最后一次追加。
     let parent_rec = writer.get(&parent.id).await.unwrap();
     writer
         .ensure_write_lease(&parent.id, &parent_rec, "tui")
@@ -350,7 +349,8 @@ async fn fork_rejects_subagent_and_reads_fresh_disk_entries_when_readonly() {
         .unwrap();
 
     let reader = SessionTable::new(&root, true);
-    let _ = reader.load(&parent.id, None).await.expect("只读加载");
+    let error = reader.load(&parent.id, None).await.unwrap_err();
+    assert!(error.to_string().contains("SESSION_LOCKED"));
     writer
         .append_message(
             &parent.id,
@@ -360,15 +360,18 @@ async fn fork_rejects_subagent_and_reads_fresh_disk_entries_when_readonly() {
         )
         .await
         .unwrap();
-
+    let error = reader
+        .fork(&parent.id, None, None, false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("SESSION_LOCKED"));
+    assert!(writer.holds_write_lease(&parent.id));
+    writer.unload(&parent.id).await.unwrap();
     let (forked, _) = reader
         .fork(&parent.id, None, None, false)
         .await
-        .expect("只读会话允许分叉");
+        .expect("写者卸载后允许分叉");
     let loaded = reader.load(&forked.id, None).await.expect("加载分叉");
-    assert_eq!(loaded.entries.len(), 2, "只读分叉必须同步磁盘最新写入");
-    assert!(
-        writer.holds_write_lease(&parent.id),
-        "源会话写租约必须保持不受影响"
-    );
+    assert_eq!(loaded.entries.len(), 2, "分叉必须包含磁盘最新写入");
+    assert_eq!(loaded.entries[1].message.text(), "新落盘回复");
 }

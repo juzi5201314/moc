@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { PlanAction, PlanAnnotation } from "@/protocol/types";
 
-export type PlanExecutionAction = Exclude<PlanAction, "reject" | "restore">;
+export type PlanExecutionAction = PlanAction;
 const LAST_EXECUTION_KEY = "moc-web-last-plan-execution";
 
 function lastExecution(): PlanExecutionAction {

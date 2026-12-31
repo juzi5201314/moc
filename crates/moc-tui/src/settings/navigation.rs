@@ -584,7 +584,7 @@ impl SettingsPanel {
     }
 
     pub fn value(&self, path: &[String]) -> Option<&Value> {
-        get(&self.effective, path)
+        super::editing::field_value(&self.effective, path)
     }
 
     /// 字段是否由当前配置文件显式设置（界面偏好没有继承概念）。

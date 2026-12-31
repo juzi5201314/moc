@@ -129,13 +129,25 @@ async fn wait_for_steering_applied(harness: &Harness, id: u64) -> SessionUpdate 
 async fn active_operation(h: &Harness) -> String {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(id) = h.updates.lock().iter().rev().find_map(|update| match update {
-                SessionUpdate::OperationStarted { operation_id, .. } => Some(operation_id.clone()),
-                _ => None,
-            }) { return id; }
+            if let Some(id) = h
+                .updates
+                .lock()
+                .iter()
+                .rev()
+                .find_map(|update| match update {
+                    SessionUpdate::OperationStarted { operation_id, .. } => {
+                        Some(operation_id.clone())
+                    }
+                    _ => None,
+                })
+            {
+                return id;
+            }
             tokio::task::yield_now().await;
         }
-    }).await.expect("应已开始主提示")
+    })
+    .await
+    .expect("应已开始主提示")
 }
 
 #[tokio::test]

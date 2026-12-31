@@ -208,6 +208,7 @@ impl AgentService for MockAgentService {
             child_calls: Vec::new(),
             goal: None,
             grill_decisions: Vec::new(),
+            user_image_count: 0,
         });
         Box::pin(std::future::ready(result))
     }
@@ -235,6 +236,7 @@ impl AgentService for MockAgentService {
                 goal: None,
                 grill_decisions: Vec::new(),
                 partial_user: None,
+                user_image_count: 0,
             });
         Box::pin(std::future::ready(result))
     }

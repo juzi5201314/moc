@@ -222,7 +222,11 @@ mod tests {
         assert_eq!(moc_llm::image_dimensions(&source), Some((1024, 1024)));
         // OpenAI high: 1024×1024 缩至短边 768 → 768×768 → 2×2 tiles → 85 + 170*4 = 765。
         assert_eq!(
-            image_tokens(&source, Some(ImageDetail::High), Some(Protocol::OpenAiResponses)),
+            image_tokens(
+                &source,
+                Some(ImageDetail::High),
+                Some(Protocol::OpenAiResponses)
+            ),
             765
         );
         // OpenAI low 固定 85。

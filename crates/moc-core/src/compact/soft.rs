@@ -138,14 +138,12 @@ pub(crate) async fn compact(
         .as_ref()
         .map(|(_, summary)| digest::Evidence::without_sources(summary));
     // 批准后压缩时，选中计划的 URI 已在 instructions 中，不再提示其他计划待审。
-    let pending_plan = if plan.is_none() {
-        state.plans.iter().rev().find(|plan| {
-            matches!(
-                plan.status,
-                moc_protocol::methods::PlanStatus::Submitted
-                    | moc_protocol::methods::PlanStatus::Revised
-            )
-        })
+    let pending_plan = if plan.is_none() && state.plan_active {
+        state
+            .plans
+            .iter()
+            .rev()
+            .find(|plan| plan.status.is_pending())
     } else {
         None
     };

@@ -78,6 +78,8 @@ pub struct PromptState {
     pub cursor: usize,
     pastes: Vec<PasteChip>,
     pub images: Vec<ImageChip>,
+    /// 本会话已提交的图片数；内部 chip id 只用于还原载荷，粘贴文本不占图片编号。
+    pub(crate) image_base: usize,
     /// 取回的独立提示不能再次解释为命令、Shell 或 Steer。
     pub independent: bool,
     pub mode: Option<moc_protocol::PromptMode>,
@@ -119,6 +121,15 @@ impl PromptState {
         let mut draft = Self {
             independent: true,
             mode: prompt.mode,
+            image_base: prompt
+                .input
+                .iter()
+                .find_map(|part| match part {
+                    InputPart::Image { number, .. } => *number,
+                    _ => None,
+                })
+                .unwrap_or(1)
+                .saturating_sub(1),
             ..Self::default()
         };
         for part in &prompt.input {
@@ -136,6 +147,34 @@ impl PromptState {
         }
         draft.cursor = draft.text.len();
         (draft.preview_parts() == prompt.input).then_some(draft)
+    }
+
+    /// 排队或编辑草稿时如果另有图片先提交，只平移当前草稿中的图片引用。
+    pub(crate) fn set_image_base(&mut self, base: usize) {
+        let old = std::mem::replace(&mut self.image_base, base);
+        if old == base || !self.text.contains("[image#") {
+            return;
+        }
+        let count = crate::refs::placeholders(&self.text)
+            .into_iter()
+            .filter(|(_, kind, id)| {
+                *kind == crate::refs::RefKind::Image && self.has_image_marker(*id)
+            })
+            .count();
+        let moved = |n: usize| (n > old && n - old <= count).then(|| base + (n - old));
+        let before = moc_shared::attach::remap_image_refs(&self.text[..self.cursor], moved);
+        self.text = moc_shared::attach::remap_image_refs(&self.text, moved);
+        self.cursor = self.text.floor_char_boundary(before.len());
+        for (_, part) in &mut self.references {
+            if let InputPart::Image {
+                number: Some(n), ..
+            } = part
+                && let Some(next) = moved(*n)
+            {
+                *n = next;
+            }
+        }
+        self.break_history_browse();
     }
 
     /// 与引用控件一致：只认行首完整命令，仍在键入的命令名不算胶囊。
@@ -168,9 +207,28 @@ impl PromptState {
 
     /// 只读展开文本粘贴；命令分流必须早于任何输入历史写入。
     ///
-    /// 图片占位保留 `[image#N]` 原样：历史、转写展示与发送拆分的共用形态。
+    /// 转写展示使用会话图片序号，不暴露输入框内部的占位 ID。
     pub fn expanded_text(&self) -> String {
-        self.expand_all_chips(&self.text)
+        let mut text = self.text.clone();
+        let mut number = self.image_base;
+        let mut replacements = Vec::new();
+        for (range, kind, id) in crate::refs::placeholders(&text) {
+            if kind == crate::refs::RefKind::Image && self.has_image_marker(id) {
+                number += 1;
+                replacements.push((range, number));
+            }
+        }
+        for (range, number) in replacements.into_iter().rev() {
+            text.replace_range(range, &format!("[image#{number}]"));
+        }
+        self.expand_all_chips(&text)
+    }
+
+    pub(crate) fn has_image_marker(&self, id: u32) -> bool {
+        self.images.iter().any(|chip| chip.id == id)
+            || self.references.iter().any(|(marker, part)| {
+                matches!(part, InputPart::Image { .. }) && *marker == format!("[image#{id}]")
+            })
     }
 
     /// 移出当前草稿而不复制图片，也不带走输入历史。
@@ -187,6 +245,7 @@ impl PromptState {
             recovery: self.recovery.take(),
             references: std::mem::take(&mut self.references),
             next_chip_id: self.next_chip_id,
+            image_base: self.image_base,
             history_disabled: self.history_disabled,
             ..Default::default()
         }
@@ -209,6 +268,7 @@ impl PromptState {
         // 草稿挂出期间本框可能又发过新 chip：计数器取大者，保证 chip id 全局不回放，
         // 否则历史占位会还原到同号的另一张图上。
         draft.next_chip_id = draft.next_chip_id.max(self.next_chip_id);
+        draft.set_image_base(self.image_base);
         *self = draft;
     }
 
@@ -223,6 +283,7 @@ impl PromptState {
             mode: self.mode,
             references: self.references.clone(),
             next_chip_id: self.next_chip_id,
+            image_base: self.image_base,
             history_disabled: true,
             ..Default::default()
         }
@@ -782,7 +843,7 @@ impl PromptState {
         if self.history_disabled || self.independent {
             return None;
         }
-        let text = self.expanded_text();
+        let text = self.expand_all_chips(&self.text);
         self.archive_images_for(&text);
         if text.trim().is_empty()
             || self
@@ -866,6 +927,7 @@ impl PromptState {
         self.cursor = 0;
         self.break_history_browse();
         let mut parts = Vec::new();
+        let mut image_number = self.image_base;
         let mut plain = String::new();
         let mut rest = text.as_str();
         while let Some(index) = rest.find("[image#") {
@@ -887,7 +949,9 @@ impl PromptState {
                         text: self.expand_all_chips(&std::mem::take(&mut plain)),
                     });
                 }
+                image_number += 1;
                 parts.push(InputPart::Image {
+                    number: Some(image_number),
                     source: ImageSource::Base64 {
                         media_type: chip.media_type.clone(),
                         data: chip.data.clone(),
@@ -1046,6 +1110,7 @@ mod tests {
                     text: "\n图：".into(),
                 },
                 InputPart::Image {
+                    number: None,
                     source: ImageSource::Url("https://example.com/image.png".into()),
                     detail: Some(ImageDetail::High),
                 },
@@ -1055,6 +1120,39 @@ mod tests {
         assert!(!draft.is_bash_command());
         assert_eq!(draft.mode, prompt.mode);
         assert_eq!(draft.build_input_parts(), prompt.input);
+    }
+    #[test]
+    fn image_numbers_follow_the_session_not_paste_chips() {
+        let mut prompt = PromptState {
+            image_base: 2,
+            ..Default::default()
+        };
+        prompt.insert_text("甲\n乙\n丙\n丁");
+        prompt.insert_image("image/png".into(), "AAAA".into());
+        prompt.insert_image("image/png".into(), "BBBB".into());
+        assert!(prompt.expanded_text().ends_with("[image#3][image#4]"));
+        prompt.insert_str_raw("比较 #1 和 #4");
+        prompt.set_image_base(9);
+        assert!(
+            prompt
+                .expanded_text()
+                .ends_with("[image#10][image#11]比较 #1 和 #11")
+        );
+        assert!(matches!(
+            prompt.preview_parts().as_slice(),
+            [
+                _,
+                moc_protocol::InputPart::Image {
+                    number: Some(10),
+                    ..
+                },
+                moc_protocol::InputPart::Image {
+                    number: Some(11),
+                    ..
+                },
+                moc_protocol::InputPart::Text { .. }
+            ]
+        ));
     }
     #[test]
     fn large_pastes_preserve_original_text_and_do_not_expand_nested_markers() {

@@ -4,18 +4,37 @@ import { t } from "@/lib/i18n";
 import type { BoostSummary } from "@/protocol/types.gen";
 import { abandonBoost } from "@/store/actions";
 
+function boostRound(boost: BoostSummary) {
+  return boost.max_rounds ? `${boost.round}/${boost.max_rounds}` : boost.round;
+}
+
+export function boostProgress(boost: BoostSummary) {
+  const { kind, phase, round, max_rounds: max } = boost;
+  const stage = {
+    route: "Routing",
+    work: kind === "code" ? "Coding" : "Investigating",
+    improve: "Improving",
+    verify: "Verifying",
+    answer: "Answering",
+  }[phase];
+  return {
+    stage,
+    round: kind ? `Round ${boostRound(boost)}` : null,
+    title: kind
+      ? `${t(`boost.${kind}`)} · ${t(max ? "boost.round" : "boost.unlimited", { n: round, max })}`
+      : "Boost",
+    description:
+      phase === "work"
+        ? t(kind === "code" ? "boost.work_code" : "boost.work_investigate")
+        : t(`boost.${phase}`),
+  };
+}
+
 export function boostLabel(boost: BoostSummary): string {
-  const phase = {
-    route: "Route",
-    work: "Work",
-    improve: "Improve",
-    verify: "Verify",
-    answer: "Answer",
-  }[boost.phase];
+  const phase = boost.phase[0].toUpperCase() + boost.phase.slice(1);
   if (!boost.kind) return `Boost · ${phase}`;
   const kind = boost.kind === "code" ? "Code" : "Investigate";
-  const round = boost.max_rounds ? `${boost.round}/${boost.max_rounds}` : boost.round;
-  return `Boost · ${kind} · ${round} · ${phase}`;
+  return `Boost · ${kind} · ${boostRound(boost)} · ${phase}`;
 }
 
 type BoostAbandonProps = { sessionId: string; taskId: string; disabled: boolean };

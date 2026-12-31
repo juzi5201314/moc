@@ -337,7 +337,7 @@ custom_level = { zh = "Custom", en = "Custom" }
 title_lang_auto = { zh = "Auto（跟随首条消息语言）", en = "Auto (match first message)" }
 title_lang_custom = { zh = "Custom…", en = "Custom…" }
 shell_custom = { zh = "自定义路径…", en = "Custom path…" }
-browser_custom = { zh = "自定义路径…", en = "Custom path…" }
+browser_custom = { zh = "自定义路径或 CDP 地址…", en = "Custom path or CDP URL…" }
 unset = { zh = "Unset", en = "Unset" }
 none = { zh = "None", en = "None" }
 default_list = { zh = "Default (%{items})", en = "Default (%{items})" }
@@ -801,7 +801,7 @@ grill.usage = { zh = "[quick|balanced|deep|off] [prompt]", en = "[quick|balanced
 grill.desc = { zh = "以交互式访谈对齐方案并产出计划；支持随时热切强度", en = "Interview to align on a plan before drafting; hot-switch intensity anytime" }
 goal.desc = { zh = "查看或设定会话目标，启用后自动续跑", en = "Show or set the session goal; auto-continues while active" }
 swarm.desc = { zh = "规划蜂群任务、打开共享看板或退出蜂群", en = "Plan a swarm task, open the shared board or exit" }
-confirm_plan.desc = { zh = "重新打开当前待审计划", en = "Re-review the pending plan" }
+confirm_plan.desc = { zh = "打开最近可执行的计划", en = "Open the latest eligible plan" }
 model.desc = { zh = "切换当前模型与思考强度", en = "Switch model and effort" }
 engine.desc = { zh = "切换会话引擎（仅空白会话可用）", en = "Switch session engine (empty sessions only)" }
 clm.desc = { zh = "切换至 CLM 实验引擎（启用后锁定）", en = "Switch to the experimental CLM engine (locked once enabled)" }
@@ -961,8 +961,8 @@ proxy_hint = { zh = "输入不含凭据的代理 URL，如 http://127.0.0.1:7890
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
-browser_custom_hint = { zh = "输入 Chromium 系浏览器可执行文件路径，确认后将当场检测可用性", en = "Enter a Chromium-based browser executable path; availability is verified on submit" }
-browser_custom_invalid = { zh = "浏览器路径须为非空单行，不含控制字符。", en = "Browser path must be a non-empty single line without control characters." }
+browser_custom_hint = { zh = "输入 Chromium 可执行文件路径或 CDP 地址，确认后检测可用性", en = "Enter a Chromium executable path or CDP URL to test on submit" }
+browser_custom_invalid = { zh = "浏览器路径或地址须为非空单行，不含控制字符。", en = "Browser path or URL must be a non-empty single line without control characters." }
 browser_testing = { zh = "正在检测浏览器可用性：%{path}…", en = "Checking browser availability: %{path}…" }
 browser_test_failed = { zh = "浏览器可执行文件不可用或不是受支持的 Chromium 浏览器。", en = "Browser executable is unavailable or not a supported Chromium browser." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
@@ -1131,7 +1131,6 @@ note_draft = { zh = "计划仍在起草中。", en = "The plan is still being dr
 note_revised = { zh = "已提交修改意见，等待模型修订。", en = "Feedback submitted; waiting for the model to revise." }
 note_superseded = { zh = "该版本已被新计划取代。", en = "Superseded by a newer version." }
 note_approved = { zh = "计划已批准。", en = "Plan approved." }
-note_rejected = { zh = "计划已拒绝。", en = "Plan rejected." }
 diff_ver_fmt = { zh = " · vs v%{ver}", en = " · vs v%{ver}" }
 annot_count_fmt = { zh = "%{drafts} pending · %{submitted} submitted", en = "%{drafts} pending · %{submitted} submitted" }
 diff_load_failed_fmt = { zh = "加载改动失败：%{err}", en = "Failed to load changes: %{err}" }
@@ -1144,10 +1143,8 @@ editor_suggest = { zh = "Insert suggestion", en = "Insert suggestion" }
 editor_delete = { zh = "Delete", en = "Delete" }
 editor_cancel = { zh = "Cancel", en = "Cancel" }
 editor_save = { zh = "Save", en = "Save" }
-not_plan_mode = { zh = "仅在 plan 模式下可重新打开计划审阅。", en = "Only a session in plan mode can reopen plan review." }
-left_plan_mode = { zh = "当前会话已退出 plan 模式。", en = "The session has left plan mode." }
-no_pending_plan = { zh = "当前会话没有待审阅的计划。", en = "This session has no submitted plan to review." }
-invalid_entity = { zh = "待审计划的正文或实体 URI 无效。", en = "The submitted plan's body or entity URI is invalid." }
+no_pending_plan = { zh = "当前会话没有可执行的计划。", en = "This session has no plan to run." }
+invalid_entity = { zh = "计划的正文或实体 URI 无效。", en = "The plan's body or entity URI is invalid." }
 session_changed = { zh = "当前会话已切换，无法打开该计划。", en = "The session changed; cannot open that plan." }
 review_failed_fmt = { zh = "打开计划审阅失败：%{err}", en = "Failed to review plan: %{err}" }
 approve_failed_fmt = { zh = "计划审批失败：%{err}", en = "Plan approval failed: %{err}" }
@@ -1579,6 +1576,23 @@ warn_orphans_fmt = { zh = "⚠ 有 %{n} 个工作树未关联会话", en = "⚠ 
 prepare_failed_banner_fmt = { zh = "工作树准备失败：%{err}（[r] 重试 / [i] 忽略 / [x] 删除会话和工作树）", en = "Worktree preparation failed: %{err} ([r] retry / [i] ignore / [x] delete session and worktree)" }
 cleaned_banner = { zh = "会话历史只读：[r] 重建工作树 / [m] 切回主仓库", en = "Read-only session: [r] recreate worktree / [m] switch to main repo" }
 confirm_remove_fmt = { zh = "强制移除 %{branch} 会丢弃未提交的改动。[d] 仅删目录 / [D] 同时删除分支 / [esc] 取消", en = "Force removal of %{branch} discards uncommitted changes. [d] remove directory / [D] also delete branch / [esc] cancel" }
+swarm_left_fmt = { zh = "遗留 %{n} 个蜂群工作树 · 约 %{size} · /worktree", en = "%{n} retained Swarm worktrees · about %{size} · /worktree" }
+swarm_all = { zh = "本会话遗留", en = "Session leftovers" }
+swarm_recheck = { zh = "重新核对", en = "Recheck" }
+swarm_confirm = { zh = "确认丢弃下列可清理项的未交付改动？保留已有提交的分支。[Y] 确认 / [Esc] 取消", en = "Discard undelivered changes for eligible items? Committed branches are kept. [Y] confirm / [Esc] cancel" }
+swarm_result = { zh = "逐项清理结果 · [Esc] 返回工作树列表", en = "Cleanup results · [Esc] back to worktrees" }
+swarm_preparing = { zh = "准备中", en = "Preparing" }
+swarm_active = { zh = "使用中", en = "In use" }
+swarm_resumable = { zh = "可续跑", en = "Resumable" }
+swarm_checking = { zh = "验收中", en = "Checking" }
+swarm_claimed = { zh = "已接管", en = "Assigned" }
+swarm_closing = { zh = "收尾中", en = "Closing" }
+swarm_leftover = { zh = "遗留", en = "Retained" }
+swarm_removing = { zh = "移除中", en = "Removing" }
+swarm_ready = { zh = "可清理", en = "Ready" }
+swarm_skipped = { zh = "已跳过", en = "Skipped" }
+swarm_failed = { zh = "失败", en = "Failed" }
+swarm_success = { zh = "成功", en = "Succeeded" }
 blocked_prepare_failed = { zh = "工作树准备失败。输入 /worktree 重试、忽略错误或回滚。", en = "Worktree preparation failed. Use /worktree to retry, ignore the error, or roll back." }
 blocked_cleaned = { zh = "当前会话只读。输入 /worktree 重建工作树或切回主仓库。", en = "This session is read-only. Use /worktree to recreate the worktree or switch to the main repo." }
 blocked_preparing = { zh = "正在准备工作树，请稍候。", en = "Preparing the worktree. Please wait." }

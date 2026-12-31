@@ -203,6 +203,7 @@ export function AppFrame({
   return (
     <div
       ref={followVisualViewport}
+      data-moc-app-frame=""
       className="relative flex h-(--moc-viewport-height) w-screen overflow-hidden bg-chrome text-foreground pt-[env(safe-area-inset-top)] md:py-1.5 md:pr-1.5"
     >
       {!mobile && <AppRail hasSidebar={Boolean(sidebar)} />}

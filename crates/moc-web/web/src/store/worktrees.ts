@@ -3,6 +3,8 @@ import { rpc } from "@/protocol/client";
 import type {
   GitWorktreeStatus,
   SessionInfo,
+  SwarmCleanupAction,
+  WorkspaceSwarmCleanupResult,
   WorkspaceWorktreeCleanResult,
   WorkspaceWorktreeGcResult,
   WorkspaceWorktreeListResult,
@@ -20,6 +22,10 @@ import { useSessions } from "./sessions";
 import { useTranscript } from "./transcript";
 
 export type WorktreesState = {
+  sweep: { sessionId: string; ids: string[]; result: WorkspaceSwarmCleanupResult } | null;
+  sweeping: boolean;
+  dismissSweep: () => void;
+  swarmCleanup: (sessionId: string, action: SwarmCleanupAction, ids: string[]) => Promise<void>;
   overview: WorkspaceWorktreeListResult | null;
   checkOverview: () => Promise<void>;
   setKeep: (entry: WorktreeEntry, keep: boolean) => Promise<void>;
@@ -67,6 +73,29 @@ export type WorktreesState = {
 
 let overviewVersion = 0;
 export const useWorktrees = create<WorktreesState>()((set, get) => ({
+  sweep: null,
+  sweeping: false,
+  dismissSweep: () => set({ sweep: null }),
+  swarmCleanup: async (sessionId, action, ids) => {
+    const previous = get().sweep;
+    if (get().sweeping || !sessionId || !ids.length) return;
+    const confirm = action === "confirm";
+    if (confirm && (previous?.sessionId !== sessionId || !previous.result.token)) return;
+    const selection = confirm && previous ? previous.ids : ids;
+    set({ sweeping: true, sweep: null });
+    try {
+      const result = await rpc.call<WorkspaceSwarmCleanupResult>("workspace/swarm_cleanup", {
+        action,
+        session_id: sessionId,
+        ids: selection,
+        token: confirm ? previous?.result.token : undefined,
+      });
+      set({ sweep: { sessionId, ids: selection, result } });
+      if (action !== "preview") await get().refresh(get().lastCwd, get().lastCwd === undefined);
+    } finally {
+      set({ sweeping: false });
+    }
+  },
   overview: null,
   checkOverview: async () => {
     const version = ++overviewVersion;

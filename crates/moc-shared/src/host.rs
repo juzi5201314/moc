@@ -52,5 +52,14 @@ pub trait TuiHost: Send + Sync + 'static {
     fn config_home(&self) -> PathBuf;
     fn sandbox_support(&self) -> SandboxSupport;
     fn probe_browser(&self) -> moc_protocol::methods::BrowserProbeResult;
+    /// 只在本机内嵌宿主提供。前端关闭发送端即交还借用页。
+    fn personal_browser(
+        &self,
+        _session: String,
+        _input: tokio::sync::mpsc::Receiver<serde_json::Value>,
+        _output: tokio::sync::mpsc::Sender<serde_json::Value>,
+    ) -> bool {
+        false
+    }
     fn server(&self, options: ServerOptions) -> CoreServerHandle;
 }

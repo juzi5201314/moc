@@ -124,6 +124,37 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         first_turn,
     } = scope;
     let mut candidates = Vec::new();
+    {
+        let s = record.state.lock().await;
+        if s.plan_active
+            && !s.session.is_subagent()
+            && s.planning_strategy != moc_protocol::PlanStrategy::Normal
+            && s.review_turn.is_none()
+        {
+            let strategy = s.planning_strategy;
+            let research = if strategy == moc_protocol::PlanStrategy::Normal
+                || s.review_turn.is_some()
+            {
+                ""
+            } else {
+                "Call plan with only research=scope and directions. Compare both reports before drafting; repeat if decisions change."
+            };
+            candidates.push(Reminder::durable("plan-contract",format!("Planning strategy: {strategy:?}. {research} End each new or revised plan with ## Acceptance or ## 验收 and one '- [ ] step ⇒ expected' per line. Use recommended_execution_strategy in exit_plan only, never in prose.")));
+        } else if let Some(run) = s.active_plan_run() {
+            candidates.push(Reminder::durable(
+                "plan-contract",
+                format!(
+                    "Approved {:?} task. Follow the approved plan and verify its acceptance criteria. Summarize results in the final answer, noting any failed or unverified checks. Decisions: {:?}",
+                    run.strategy, run.approval.contract.decisions
+                ),
+            ));
+        } else {
+            candidates.push(Reminder::retract(
+                "plan-contract",
+                "The previous plan contract is no longer active.",
+            ));
+        }
+    }
     let boost = record.state.lock().await.boost.clone();
     if let Some(cp) = boost {
         let text = super::boost::reminder(inner, record, &cp).await?;
@@ -190,7 +221,10 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         _ => mode_reminder(mode),
     };
     match mode_text {
-        Some(text) => {
+        Some(mut text) => {
+            if mode == crate::service::mode::Mode::Plan && surface.has("spawn_agent") {
+                text.push_str(" Delegate only research to listed explorer or browser roles. Collect evidence with wait_agent before exit_plan. Do not change remote data.");
+            }
             candidates.push(Reminder::durable(reminder::key::MODE, text));
         }
         None => candidates.push(Reminder::retract(
@@ -225,7 +259,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         reminder::key::SANDBOX,
         if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
             let access = if boundary.readonly { "read-only" } else { "writable" };
-            format!("Turbo sandbox: the assigned workspace is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.")
+            format!("Isolated sandbox: the assigned workspace at {} is {access}. Temporary files are private. Use foreground commands only; no additional directories or permission escalation.", boundary.cwd.display())
         } else if surface.has("bash") {
             sandbox_contract(
                 permission,

@@ -229,7 +229,7 @@ pub fn browser_test_response(
             let value = executable.clone();
             if panel
                 .commit(&label, app, connection, |panel| {
-                    panel.set_value(&target, json!(value));
+                    panel.put(&target, Some(json!(value)));
                     Ok(Store::of(&target))
                 })
                 .is_ok()

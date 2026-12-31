@@ -68,8 +68,8 @@ impl PlanHarness {
                 serde_json::json!({"role":"assistant", "content":"执行完成"})
             } else {
                 serde_json::json!({"role":"assistant", "tool_calls":[
-                    {"index":0,"id":"save","type":"function","function":{"name":"plan","arguments":serde_json::json!({"title":"审阅计划","markdown":"# 实施方案\n保持接口\n完成实现"}).to_string()}},
-                    {"index":1,"id":"exit","type":"function","function":{"name":"exit_plan","arguments":"{}"}}
+                    {"index":0,"id":"save","type":"function","function":{"name":"plan","arguments":serde_json::json!({"title":"审阅计划","markdown":"# 实施方案\n保持接口\n完成实现\n## 验收\n- [ ] 调用接口 ⇒ 返回成功"}).to_string()}},
+                    {"index":1,"id":"exit","type":"function","function":{"name":"exit_plan","arguments":serde_json::json!({"recommended_execution_strategy":"turbo"}).to_string()}}
                 ]})
             };
             let response = format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"id":"response", "model":body["model"], "choices":[{"index":0,"delta":delta,"finish_reason":if delta.get("tool_calls").is_some(){"tool_calls"}else{"stop"}}]}));
@@ -161,6 +161,19 @@ impl PlanHarness {
             .await
             .expect("计划轮次");
         self.updates();
+        if matches!(&self.app.modal,Some(Modal::Plan{state}) if state.status.can_approve()) {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while matches!(&self.app.modal,Some(Modal::Plan{state}) if state.contract.is_none())
+                {
+                    let event = self.events.recv().await.expect("契约事件");
+                    if matches!(&event, AppEvent::PlanContract(..)) {
+                        moc_tui::interaction::handle_event(&mut self.app, &self.connection, event);
+                    }
+                }
+            })
+            .await
+            .expect("审批快照");
+        }
         self.connection
             .client
             .call::<SessionLoad>(SessionLoadParams {
@@ -222,6 +235,7 @@ async fn plan_command_submits_arguments_and_bare_command_only_toggles() {
         h.connection
             .client
             .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+                planning_strategy: None,
                 session_id: session_id.clone(),
                 active: false,
             })
@@ -705,6 +719,62 @@ fn first_index(app: &App, block: (usize, usize)) -> usize {
         .unwrap_or(0)
 }
 
+#[tokio::test]
+async fn plan_strategy_recommendation_stays_on_label_when_selection_changes() {
+    use moc_protocol::PlanStrategy;
+    use moc_tui::modal::PlanControl::Strategy;
+    use ratatui::style::Modifier;
+
+    let mut h = PlanHarness::new().await;
+    h.write_and_review().await;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 32)).unwrap();
+    let mut view = render::ScrollbackView::new();
+    for selected in [
+        PlanStrategy::Normal,
+        PlanStrategy::Turbo,
+        PlanStrategy::Boost,
+    ] {
+        let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+            panic!("缺少计划审阅窗口");
+        };
+        state.execution_strategy = selected;
+        state.focus = Strategy(PlanStrategy::Swarm);
+        let frame = terminal
+            .draw(|frame| render::draw(frame, &mut h.app, &mut view))
+            .unwrap();
+        for strategy in PlanStrategy::ALL {
+            let (_, area) = h
+                .app
+                .plan_control_hits
+                .iter()
+                .find(|(c, _)| *c == Strategy(strategy))
+                .unwrap();
+            let marker = &frame.buffer[(area.x + 1, area.y)];
+            assert_eq!(
+                marker.symbol(),
+                if strategy == selected { "●" } else { "○" }
+            );
+            assert!(!marker.modifier.contains(Modifier::UNDERLINED));
+            let name = &frame.buffer[(area.x + 3, area.y)];
+            assert_eq!(
+                name.modifier.contains(Modifier::UNDERLINED),
+                strategy == PlanStrategy::Turbo
+            );
+            if strategy == PlanStrategy::Turbo {
+                assert_eq!(name.underline_color, h.app.theme.accent_user);
+            }
+            if strategy != PlanStrategy::Swarm {
+                assert_eq!(name.bg == h.app.theme.bg_highlight, strategy == selected);
+            }
+        }
+        let mut bytes = Vec::new();
+        moc_tui::test_support::emit_plan_recommendation(&h.app, frame.buffer, &mut bytes).unwrap();
+        let output = String::from_utf8(bytes).unwrap();
+        assert!(output.contains("\x1b[4:4m") && output.contains("Turbo"));
+    }
+    h.close().await;
+}
+
 /// 悬停动作区按钮即移动焦点；单击「执行」走审批路径。
 #[tokio::test]
 async fn plan_button_hover_focuses_and_click_approves() {
@@ -1102,6 +1172,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
     h.connection
         .client
         .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.id,
             active: false,
         })
@@ -1116,12 +1187,19 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
     .await
     .expect("PlanModeChanged(false) 应到达 TUI");
     execute_command(&mut h.app, &h.connection, "/confirm-plan".into());
-    assert!(h.app.modal.is_none());
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), h.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let AppEvent::PlanReview(result) = event {
+            let archived = result.expect("计划模式外仍能打开历史计划");
+            assert_eq!(archived.plan_id, plan.plan_id);
+            assert_eq!(archived.status, PlanStatus::Archived);
+            break;
+        }
+    }
     assert!(!h.app.session.as_ref().expect("标准会话").plan_active);
-    assert_eq!(
-        h.app.notice.as_deref().expect("状态门控提示"),
-        "仅在 plan 模式下可重新打开计划审阅。"
-    );
     let empty = h
         .connection
         .client
@@ -1158,7 +1236,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             .notice
             .as_deref()
             .expect("空计划提示")
-            .contains("没有待审阅的计划")
+            .contains("没有可执行的计划")
     );
     assert!(!h.app.prompt_running);
     assert!(h.app.inflight_prompts.is_empty());

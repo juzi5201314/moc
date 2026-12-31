@@ -184,10 +184,15 @@ pub(super) fn resolve_history(
         }
         ("compaction", []) => return Ok(history_namespace(input, Vec::new(), &compaction)),
         ("compaction", [name]) if name == "INDEX.md" || name.starts_with("segment-") => {
-            let candidate =
-                checked_child(&compaction, name, "E_HISTORY_URI", "E_HISTORY_NOT_FOUND")?;
-            fs::canonicalize(candidate)
-                .map_err(|error| ResourceError::new("E_HISTORY_NOT_FOUND", error.to_string()))?
+            let source = crate::session::packed::physical(&compaction, name);
+            let candidate = checked_child(
+                &compaction,
+                source.file_name().expect("分段有文件名"),
+                "E_HISTORY_URI",
+                "E_HISTORY_NOT_FOUND",
+            )?;
+            crate::session::packed::view(context.paths, &candidate)
+                .map_err(|error| ResourceError::new("E_HISTORY_READ", error.to_string()))?
         }
         _ => {
             return Err(ResourceError::new(

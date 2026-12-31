@@ -1,5 +1,5 @@
-// 阅读区域内的代码和表格操作。弹窗只渲染内容，不再次注册正文、批注或操作入口。
-import { CopyIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
+// 正文里的 SVG、代码和表格操作。弹窗只渲染内容，不再次注册正文、批注或操作入口。
+import { CopyIcon, DownloadIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
 import {
   type ReactNode,
   type RefObject,
@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import {
   CodeBlock,
+  type Components,
   extractTableDataFromElement,
   tableDataToMarkdown,
   tableDataToTSV,
@@ -22,6 +23,8 @@ import { IconButton } from "@/components/common/icon-button";
 import { MarkdownReading } from "@/components/common/markdown-reader";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { downloadBlob } from "@/lib/download";
 import { resolveLang } from "@/lib/highlight";
 import { t, useT } from "@/lib/i18n";
 import { applyTableColumnMinWidths } from "@/lib/table-layout";
@@ -36,6 +39,46 @@ export async function copyReadingText(text: string) {
     toast.error(t("md.copy_failed"));
   }
 }
+
+export const MarkdownSvg: NonNullable<Components["svg"]> = ({ node: _node, ...props }) => {
+  const t = useT();
+  const ref = useRef<SVGSVGElement>(null);
+  const svg = <svg {...props} ref={ref} />;
+  if (props.className !== "moc-svg-figure") return svg;
+
+  function exportSvg(action: "copy" | "download") {
+    if (!ref.current) return;
+    // 只导出经过两轮清理、已替换主题色的图。序列化器会自动补上 SVG 命名空间。
+    const figure = ref.current.cloneNode(true) as SVGSVGElement;
+    figure.removeAttribute("class");
+    figure.removeAttribute("xmlns");
+    const source = new XMLSerializer().serializeToString(figure);
+    if (action === "copy") {
+      void copyReadingText(source);
+    } else {
+      downloadBlob(new Blob([source], { type: "image/svg+xml;charset=utf-8" }), "figure.svg");
+    }
+  }
+
+  return (
+    <span data-md-svg="">
+      {svg}
+      <TooltipProvider>
+        <span
+          data-md-actions=""
+          className="absolute top-1 right-1 flex rounded-lg bg-background/90 p-0.5"
+        >
+          <IconButton label={t("sk.copy_svg")} size="xs" onClick={() => exportSvg("copy")}>
+            <CopyIcon />
+          </IconButton>
+          <IconButton label={t("sk.download_svg")} size="xs" onClick={() => exportSvg("download")}>
+            <DownloadIcon />
+          </IconButton>
+        </span>
+      </TooltipProvider>
+    </span>
+  );
+};
 
 function ExpandBlock({
   label,

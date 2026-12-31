@@ -95,9 +95,7 @@ impl Batch {
     }
 
     pub fn can_kill(&self, b: &SwarmBoard) -> bool {
-        !b.summary.paused
-            && !self.selected.is_empty()
-            && self.targets(b).all(|m| m.kind.is_some())
+        !b.summary.paused && !self.selected.is_empty() && self.targets(b).all(|m| m.kind.is_some())
     }
 
     pub fn can_resume(&self, b: &SwarmBoard) -> bool {

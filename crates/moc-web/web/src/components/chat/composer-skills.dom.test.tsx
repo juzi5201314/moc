@@ -209,7 +209,30 @@ it("已有会话菜单隐藏 Session history，通过 Artifacts 子菜单直接�
   const artifactsTrigger = await view.findByRole("menuitem", { name: /Artifacts/ });
   expect(view.queryByRole("menuitem", { name: /Session history/i })).toBeNull();
   expect(view.queryByRole("menuitem", { name: /Plans/ })).toBeNull();
-  expect(view.getAllByRole("menuitem")).toHaveLength(6);
+  const expectMainMenu = (...sessionItems: HTMLElement[]) => {
+    const browser = view.getByRole("menuitem", { name: "Browser", expanded: false });
+    const commands = view.getByRole("menuitem", { name: "Commands" });
+    const [divider] = view.getAllByRole("separator");
+    expect(view.getAllByRole("menuitem")).toEqual([
+      view.getByRole("menuitem", { name: "Upload files" }),
+      view.getByRole("menuitem", { name: "Server files" }),
+      view.getByRole("menuitem", { name: "Draw sketch" }),
+      browser,
+      commands,
+      view.getByRole("menuitem", { name: "Skills" }),
+      ...sessionItems,
+    ]);
+    expect(
+      browser.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      divider.compareDocumentPosition(commands) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    for (const name of ["Use tab…", "Share screen…", "Open browser"]) {
+      expect(view.queryByRole("menuitem", { name })).toBeNull();
+    }
+  };
+  expectMainMenu(artifactsTrigger);
 
   // 打开 Artifacts 子菜单并点选自然语言标题项：直接插入具体 URI 并成形为胶囊，不裸露 artifact:// 前缀。
   fireEvent.keyDown(artifactsTrigger, { key: "ArrowRight" });
@@ -230,7 +253,7 @@ it("已有会话菜单隐藏 Session history，通过 Artifacts 子菜单直接�
   vi.mocked(rpc.call).mockClear();
   open();
   await view.findByRole("menuitem", { name: "Server files" });
-  expect(view.getAllByRole("menuitem")).toHaveLength(5);
+  expectMainMenu();
   expect(view.getAllByRole("separator")).toHaveLength(1);
   expect(rpc.call).not.toHaveBeenCalledWith("resource/list_batch", expect.anything());
 });

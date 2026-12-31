@@ -28,6 +28,8 @@ export const ThreadViewport = createContext<{
   content: () => HTMLElement | null;
   atBottom: () => boolean;
   adjust: (top: number) => void;
+  /** 外层在 useLayoutEffect 同步写入 scrollTop 后主动通知嵌套窗口，避免首帧等下一帧 scroll 事件。 */
+  subscribeSyncScroll?: (listener: () => void) => () => void;
   memory: ThreadWindowMemory;
 } | null>(null);
 
@@ -148,6 +150,10 @@ function WindowRows<T>({
         wasNear = isNear;
       };
       const unobserve = observeElementOffset(instance, update);
+      const unsubSync = viewport.subscribeSyncScroll?.(() => {
+        measureGeometry(scroller.scrollTop);
+        update(scroller.scrollTop, false);
+      });
       let resizeFrame: number | null = null;
       const scheduleResize = () => {
         if (resizeFrame !== null) return;
@@ -165,6 +171,7 @@ function WindowRows<T>({
       update(scroller.scrollTop, false);
       return () => {
         if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+        unsubSync?.();
         unobserve?.();
         resize.disconnect();
       };

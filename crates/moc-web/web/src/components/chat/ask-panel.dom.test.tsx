@@ -529,11 +529,37 @@ it.each([
     SESSION_ID,
     [
       ...(sent ? [{ type: "text", text: sent }] : []),
-      { type: "image", source: { Url: "data:image/png;base64,AAAA" } },
+      { type: "image", number: 1, source: { Url: "data:image/png;base64,AAAA" } },
     ],
     {},
   );
   expect(useComposer.getState().drafts[SESSION_ID]?.text).toBe("");
+});
+
+it("已有两张历史图片时，下一条消息从 #3 开始，历史引用不变", () => {
+  const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
+  useTranscript.getState().mutate(SESSION_ID, (view) => {
+    view.userImageCount = 2;
+  });
+  const composer = useComposer.getState();
+  const source = { Url: "data:image/png;base64,AAAA" };
+  composer.addImage(SESSION_ID, { id: "next", name: "next.png", source }, 2);
+  composer.setText(SESSION_ID, "比较 #1 和 #3");
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+  expect(view.getAllByText("#3").length).toBeGreaterThan(1);
+  fireEvent.click(view.getByRole("button", { name: t("cb.send") }));
+  expect(send).toHaveBeenCalledWith(
+    SESSION_ID,
+    [
+      { type: "text", text: "比较 #1 和 #3" },
+      { type: "image", number: 3, source },
+    ],
+    {},
+  );
 });
 
 it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
@@ -634,7 +660,7 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
     SESSION_ID,
     [
       { type: "text", text: "#1" },
-      { type: "image", source: image.source },
+      { type: "image", number: 1, source: image.source },
     ],
     {},
   );
@@ -729,4 +755,46 @@ it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留
   expect(useComposer.getState().drafts[SESSION_ID].images).toMatchObject([
     { source: image.source },
   ]);
+});
+
+it("Ask 预览同格叠放稳住高度且不重挂，键盘与指针高亮互斥同步", () => {
+  const request = multiAsk();
+  useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
+  const view = render(
+    <TooltipProvider>
+      <ComposerBar sessionId={SESSION_ID} />
+    </TooltipProvider>,
+  );
+
+  const stack = view.container.querySelector('[data-slot="ask-preview-stack"]') as HTMLElement;
+  expect(stack).toBeTruthy();
+  const cards = Array.from(stack.children) as HTMLElement[];
+  expect(cards).toHaveLength(2);
+  expect(cards.every((card) => card.className.includes("col-start-1 row-start-1"))).toBe(true);
+  expect(cards[0].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[0].getAttribute("aria-hidden")).toBeNull();
+  expect(cards[0].hasAttribute("inert")).toBe(false);
+  expect(cards[1].getAttribute("data-slot")).toBeNull();
+  expect(cards[1].getAttribute("aria-hidden")).toBe("true");
+  expect(cards[1].hasAttribute("inert")).toBe(true);
+
+  const firstOption = view.getByRole("button", { name: /按任务自动录制/ });
+  const secondOption = view.getByRole("button", { name: /每次脚本独立视频/ });
+  // 悬停高亮只由受控状态驱动，避免与 CSS :hover 叠出双高亮。
+  expect(firstOption.className).not.toContain("hover:bg-surface-hover");
+  expect(secondOption.className).not.toContain("hover:bg-surface-hover");
+
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+  expect(Array.from(stack.children)).toEqual(cards);
+  expect(cards[0].getAttribute("data-slot")).toBeNull();
+  expect(cards[0].getAttribute("aria-hidden")).toBe("true");
+  expect(cards[0].hasAttribute("inert")).toBe(true);
+  expect(cards[1].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[1].getAttribute("aria-hidden")).toBeNull();
+  expect(cards[1].hasAttribute("inert")).toBe(false);
+
+  // 键盘切走后，在原选项内移动指针立即同步回该选项，不要求先移出再移入。
+  fireEvent.mouseMove(firstOption);
+  expect(cards[0].getAttribute("data-slot")).toBe("ask-preview");
+  expect(cards[1].getAttribute("data-slot")).toBeNull();
 });

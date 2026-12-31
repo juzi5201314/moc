@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+mod personal;
 pub mod btw;
 pub mod clipboard;
 pub mod commands;

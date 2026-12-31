@@ -62,9 +62,8 @@ pub(super) fn handle(
                     if let Some(option_id) = selected_option_id(params, scope_indices, *selected)
                         && let Some(reply) = reply.take()
                     {
-                        let _ = reply.send(Ok(moc_protocol::methods::PermissionResult {
-                            option_id,
-                        }));
+                        let _ =
+                            reply.send(Ok(moc_protocol::methods::PermissionResult { option_id }));
                         actions.close = true;
                         app.notice = None;
                     }
@@ -76,9 +75,8 @@ pub(super) fn handle(
                     if let Some(option_id) = selected_option_id(params, scope_indices, index)
                         && let Some(reply) = reply.take()
                     {
-                        let _ = reply.send(Ok(moc_protocol::methods::PermissionResult {
-                            option_id,
-                        }));
+                        let _ =
+                            reply.send(Ok(moc_protocol::methods::PermissionResult { option_id }));
                         actions.close = true;
                     }
                 }
@@ -201,19 +199,14 @@ mod tests {
             .expect("绘制多档权限弹窗");
         let buffer = terminal.backend().buffer();
         let rendered: String = (0..24u16)
-            .flat_map(|y| {
-                (0..100u16).filter_map(move |x| buffer.cell((x, y)).map(|c| c.symbol()))
-            })
+            .flat_map(|y| (0..100u16).filter_map(move |x| buffer.cell((x, y)).map(|c| c.symbol())))
             .collect();
         assert!(rendered.contains("Allow deleting in /tmp/* for session"));
         assert!(rendered.contains("2/2"));
 
         handle(&mut app, KeyModifiers::NONE, KeyCode::Enter, &mut actions);
         assert!(actions.close);
-        let result = reply_rx
-            .try_recv()
-            .expect("应收到回复")
-            .expect("应为 Ok");
+        let result = reply_rx.try_recv().expect("应收到回复").expect("应为 Ok");
         assert_eq!(result.option_id, "allow_session_dir:1");
     }
 }

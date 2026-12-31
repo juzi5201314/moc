@@ -1502,8 +1502,8 @@
   }
 
   function suggestLocator(el) {
-    const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id");
-    if (testId) return `page.getByTestId(${JSON.stringify(testId)})`;
+    const test = testLocator(el);
+    if (test) return test;
     const role = implicitRole(el);
     const name = accessibleName(el);
     if (role && name) {
@@ -1572,24 +1572,8 @@
     if (!el || el === document.documentElement) {
       return { found: false };
     }
-    const rect = el.getBoundingClientRect();
-    const role = implicitRole(el) || "";
-    const name = accessibleName(el) || "";
-    const text = sanitizeText(el.innerText || el.textContent || "", 160);
-    return {
-      found: true,
-      tag: el.tagName.toLowerCase(),
-      role,
-      name,
-      text,
-      locator: suggestLocator(el),
-      rect: {
-        x: Math.round(rect.left * 10) / 10,
-        y: Math.round(rect.top * 10) / 10,
-        width: Math.round(rect.width * 10) / 10,
-        height: Math.round(rect.height * 10) / 10,
-      },
-    };
+    return inspectElement(el, implicitRole(el) || "", accessibleName(el) || "",
+      sanitizeText(el.innerText || el.textContent || "", 160), suggestLocator(el));
   }
 
   let findState = { query: "", matchCase: false, ranges: [], index: -1 };

@@ -101,7 +101,6 @@ describe("resolveSessionStatus", () => {
       category: "waiting",
       isBlocking: false,
       canMarkDone: true,
-      canDismissPlans: true,
     });
     expect(
       resolve(
@@ -113,7 +112,6 @@ describe("resolveSessionStatus", () => {
       kind: "waiting_plan",
       isBlocking: false,
       canMarkDone: true,
-      canDismissPlans: false,
     });
   });
 

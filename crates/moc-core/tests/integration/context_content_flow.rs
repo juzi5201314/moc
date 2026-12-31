@@ -477,7 +477,10 @@ async fn anchored_context_usage_survives_reload_and_matches_sections_sum() {
         })
         .await
         .unwrap();
-    assert_eq!(live.total_tokens, 12_801, "session/context 应直接采用上游实测锚点");
+    assert_eq!(
+        live.total_tokens, 12_801,
+        "session/context 应直接采用上游实测锚点"
+    );
     assert_eq!(
         live.sections.iter().map(|s| s.tokens).sum::<u64>(),
         live.total_tokens,
@@ -499,7 +502,10 @@ async fn anchored_context_usage_survives_reload_and_matches_sections_sum() {
         })
         .await
         .unwrap();
-    assert_eq!(reloaded.total_tokens, 12_801, "冷重载后必须恢复上游实测锚点");
+    assert_eq!(
+        reloaded.total_tokens, 12_801,
+        "冷重载后必须恢复上游实测锚点"
+    );
     assert_eq!(
         reloaded.sections.iter().map(|s| s.tokens).sum::<u64>(),
         reloaded.total_tokens

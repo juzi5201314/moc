@@ -158,3 +158,28 @@ pub fn settings_panel_select_path(panel: &mut SettingsPanel, path: &[String]) {
 pub fn settings_panel_snapshot(panel: &SettingsPanel, label: &str) -> Snapshot {
     panel.snapshot_for_test(label)
 }
+
+pub fn personal_open(app: &mut App, connection: &EmbeddedConnection) {
+    crate::personal::open(app, connection);
+}
+
+pub fn personal_key(app: &mut App, key: KeyCode) {
+    crate::personal::key(app, key);
+}
+
+pub fn personal_receive(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    tx: tokio::sync::mpsc::Sender<Value>,
+    value: Value,
+) {
+    crate::personal::receive(app, connection, tx, value);
+}
+
+pub fn emit_plan_recommendation(
+    app: &App,
+    buffer: &ratatui::buffer::Buffer,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    crate::render::modal::emit_plan_recommendation(app, buffer, out)
+}

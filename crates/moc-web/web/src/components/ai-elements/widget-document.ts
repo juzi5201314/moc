@@ -5,255 +5,26 @@ import tailwindBrowserUrl from "@tailwindcss/browser?url";
 import {
   buildBundledFontFaceCss,
   buildUploadedFontFacesCss,
-  DEFAULT_FONT_MONO,
-  DEFAULT_FONT_SANS,
   NOTO_SANS_SC_URL,
   type UploadedFontFaceRef,
 } from "@/lib/fonts";
+import controlsCss from "./widget-controls.css?raw";
+import controlsJs from "./widget-controls.js?raw";
+import { widgetDesign } from "./widget-design";
 import type { WidgetChrome } from "./widget-fence";
+import inspectSource from "./widget-inspect.js?raw";
+import monitorSource from "./widget-monitor.js?raw";
+import { WIDGET_THEME } from "./widget-theme";
 
-export type WidgetTokens = {
-  // 兼容旧版短名
-  bg: string;
-  surface: string;
-  fg: string;
-  muted: string;
-  border: string;
-  accent: string;
-  success: string;
-  warn: string;
-  error: string;
-  fontSans: string;
-  fontMono: string;
-  fontSize: string;
-  // 完整语义令牌（与 index.css 对齐）
-  background: string;
-  card: string;
-  panel: string;
-  popover: string;
-  codeBg: string;
-  mutedBg: string;
-  hoverBg: string;
-  accentBg: string;
-  borderSubtle: string;
-  borderStrong: string;
-  foreground: string;
-  mutedForeground: string;
-  textTertiary: string;
-  primary: string;
-  primaryForeground: string;
-  secondary: string;
-  secondaryForeground: string;
-  brand: string;
-  brandForeground: string;
-  destructive: string;
-  elevationRing: string;
-  elevationPopover: string;
-  chart1: string;
-  chart2: string;
-  chart3: string;
-  chart4: string;
-  chart5: string;
-  chart6: string;
-  chart7: string;
-};
+const palettes = [2, 3].map((i) =>
+  Object.fromEntries(Object.values(WIDGET_THEME).map((row) => [row[1], row[i]])),
+);
+
+import { TAILWIND_COLORS, TOKEN_CSS_VARS, type WidgetTokens } from "./widget-theme";
+
+export { readWidgetTokens, type WidgetTokens } from "./widget-theme";
 
 const STANDALONE_TAILWIND_CDN = "https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4";
-
-const LIGHT_FALLBACK: WidgetTokens = {
-  bg: "#ffffff",
-  surface: "#fcfcfc",
-  fg: "#191919",
-  muted: "#616161",
-  border: "rgba(0, 0, 0, 0.08)",
-  accent: "#3b6ff5",
-  success: "#16a34a",
-  warn: "#d97706",
-  error: "#dc2626",
-  fontSans: DEFAULT_FONT_SANS,
-  fontMono: DEFAULT_FONT_MONO,
-  fontSize: "14px",
-  background: "#fcfcfc",
-  card: "#ffffff",
-  panel: "#f8f8f8",
-  popover: "#ffffff",
-  codeBg: "#f4f4f4",
-  mutedBg: "#f0f0f0",
-  hoverBg: "rgba(0, 0, 0, 0.04)",
-  accentBg: "rgba(0, 0, 0, 0.06)",
-  borderSubtle: "rgba(0, 0, 0, 0.06)",
-  borderStrong: "rgba(0, 0, 0, 0.13)",
-  foreground: "#191919",
-  mutedForeground: "#616161",
-  textTertiary: "#707070",
-  primary: "#171717",
-  primaryForeground: "#fafafa",
-  secondary: "#f0f0f0",
-  secondaryForeground: "#171717",
-  brand: "#3b6ff5",
-  brandForeground: "#ffffff",
-  destructive: "#dc2626",
-  elevationRing: "0 0 0 1px rgba(23, 23, 23, 0.08)",
-  elevationPopover:
-    "0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.05)",
-  chart1: "#3b6ff5",
-  chart2: "#6b6b70",
-  chart3: "#a1a1a8",
-  chart4: "#d4d4d8",
-  chart5: "#16a34a",
-  chart6: "#d97706",
-  chart7: "#8b5cf6",
-};
-
-const DARK_FALLBACK: WidgetTokens = {
-  bg: "#1f1f1f",
-  surface: "#141414",
-  fg: "#e6e6e6",
-  muted: "#a3a3a3",
-  border: "rgba(255, 255, 255, 0.08)",
-  accent: "#6d97ff",
-  success: "#3fc56f",
-  warn: "#f0a33a",
-  error: "#f26161",
-  fontSans: DEFAULT_FONT_SANS,
-  fontMono: DEFAULT_FONT_MONO,
-  fontSize: "14px",
-  background: "#141414",
-  card: "#1f1f1f",
-  panel: "#141414",
-  popover: "#1f1f1f",
-  codeBg: "#1a1a1a",
-  mutedBg: "#1f1f1f",
-  hoverBg: "rgba(255, 255, 255, 0.045)",
-  accentBg: "rgba(255, 255, 255, 0.06)",
-  borderSubtle: "rgba(255, 255, 255, 0.05)",
-  borderStrong: "rgba(255, 255, 255, 0.15)",
-  foreground: "#e6e6e6",
-  mutedForeground: "#a3a3a3",
-  textTertiary: "#8c8c8c",
-  primary: "#e6e6e6",
-  primaryForeground: "#141414",
-  secondary: "#262626",
-  secondaryForeground: "#e6e6e6",
-  brand: "#6d97ff",
-  brandForeground: "#0b0b0c",
-  destructive: "#f26161",
-  elevationRing: "0 0 0 1px rgba(255, 255, 255, 0.08)",
-  elevationPopover:
-    "0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.64), 0 4px 6px -4px rgba(0, 0, 0, 0.3)",
-  chart1: "#6d97ff",
-  chart2: "#a0a0a8",
-  chart3: "#6e6e76",
-  chart4: "#3a3a40",
-  chart5: "#3fc56f",
-  chart6: "#f0a33a",
-  chart7: "#a78bfa",
-};
-
-const TOKEN_CSS_VARS: readonly [keyof WidgetTokens, string][] = [
-  ["bg", "--bg"],
-  ["surface", "--surface"],
-  ["fg", "--fg"],
-  ["muted", "--muted"],
-  ["border", "--border"],
-  ["accent", "--accent"],
-  ["success", "--success"],
-  ["warn", "--warn"],
-  ["error", "--error"],
-  ["fontSans", "--font-sans"],
-  ["fontMono", "--font-mono"],
-  ["fontSize", "--moc-font-size"],
-  ["background", "--background"],
-  ["card", "--card"],
-  ["panel", "--panel"],
-  ["popover", "--popover"],
-  ["codeBg", "--code-bg"],
-  ["mutedBg", "--muted-bg"],
-  ["hoverBg", "--hover-bg"],
-  ["accentBg", "--accent-bg"],
-  ["borderSubtle", "--border-subtle"],
-  ["borderStrong", "--border-strong"],
-  ["foreground", "--foreground"],
-  ["mutedForeground", "--muted-foreground"],
-  ["textTertiary", "--text-tertiary"],
-  ["primary", "--primary"],
-  ["primaryForeground", "--primary-foreground"],
-  ["secondary", "--secondary"],
-  ["secondaryForeground", "--secondary-foreground"],
-  ["brand", "--brand"],
-  ["brandForeground", "--brand-foreground"],
-  ["destructive", "--destructive"],
-  ["elevationRing", "--elevation-ring"],
-  ["elevationPopover", "--elevation-popover"],
-  ["chart1", "--chart-1"],
-  ["chart2", "--chart-2"],
-  ["chart3", "--chart-3"],
-  ["chart4", "--chart-4"],
-  ["chart5", "--chart-5"],
-  ["chart6", "--chart-6"],
-  ["chart7", "--chart-7"],
-];
-
-/** 从当前宿主根元素读取实时主题令牌，保证与 index.css 浅/深色完全一致。 */
-export function readWidgetTokens(dark: boolean): WidgetTokens {
-  const fallback = dark ? DARK_FALLBACK : LIGHT_FALLBACK;
-  const style =
-    typeof document === "undefined" ? null : getComputedStyle(document.documentElement);
-  const pick = (cssVar: string, fb: string) => {
-    const value = style?.getPropertyValue(cssVar).trim();
-    return value ? value : fb;
-  };
-  const background = pick("--background", fallback.background);
-  const card = pick("--card", fallback.card);
-  const foreground = pick("--foreground", fallback.foreground);
-  const mutedForeground = pick("--muted-foreground", fallback.mutedForeground);
-  const border = pick("--border", fallback.border);
-  const brand = pick("--brand", fallback.brand);
-  const destructive = pick("--destructive", fallback.destructive);
-  return {
-    bg: card,
-    surface: background,
-    fg: foreground,
-    muted: mutedForeground,
-    border,
-    accent: brand,
-    success: pick("--success", fallback.success),
-    warn: pick("--warn", fallback.warn),
-    error: destructive,
-    fontSans: pick("--moc-font-sans", pick("--font-sans", fallback.fontSans)),
-    fontMono: pick("--moc-font-mono", pick("--font-mono", fallback.fontMono)),
-    fontSize: pick("--moc-font-size", fallback.fontSize),
-    background,
-    card,
-    panel: pick("--panel", fallback.panel),
-    popover: pick("--popover", fallback.popover),
-    codeBg: pick("--code-bg", fallback.codeBg),
-    mutedBg: pick("--muted", fallback.mutedBg),
-    hoverBg: pick("--surface-hover", fallback.hoverBg),
-    accentBg: pick("--accent", fallback.accentBg),
-    borderSubtle: pick("--border-subtle", fallback.borderSubtle),
-    borderStrong: pick("--border-strong", fallback.borderStrong),
-    foreground,
-    mutedForeground,
-    textTertiary: pick("--text-tertiary", fallback.textTertiary),
-    primary: pick("--primary", fallback.primary),
-    primaryForeground: pick("--primary-foreground", fallback.primaryForeground),
-    secondary: pick("--secondary", fallback.secondary),
-    secondaryForeground: pick("--secondary-foreground", fallback.secondaryForeground),
-    brand,
-    brandForeground: pick("--brand-foreground", fallback.brandForeground),
-    destructive,
-    elevationRing: pick("--elevation-ring", fallback.elevationRing),
-    elevationPopover: pick("--elevation-popover", fallback.elevationPopover),
-    chart1: pick("--chart-1", fallback.chart1),
-    chart2: pick("--chart-2", fallback.chart2),
-    chart3: pick("--chart-3", fallback.chart3),
-    chart4: pick("--chart-4", fallback.chart4),
-    chart5: pick("--chart-5", fallback.chart5),
-    chart6: pick("--chart-6", fallback.chart6),
-    chart7: pick("--chart-7", fallback.chart7),
-  };
-}
 
 function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -265,10 +36,6 @@ function escapeHtmlText(value: string): string {
 
 function safeJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
-}
-
-function hasExplicitTailwindScript(code: string): boolean {
-  return /<script\b[^>]*\bsrc\s*=\s*["'][^"']*tailwind/i.test(code);
 }
 
 function resolveLocalAssetUrl(assetUrl: string): string {
@@ -302,30 +69,7 @@ function tailwindHeadBlock(src: string): string {
 @theme inline {
   --font-sans: var(--moc-font-sans);
   --font-mono: var(--moc-font-mono);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-panel: var(--panel);
-  --color-popover: var(--popover);
-  --color-code: var(--code-bg);
-  --color-muted: var(--muted-bg);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-text-tertiary: var(--text-tertiary);
-  --color-accent: var(--accent-bg);
-  --color-surface-hover: var(--hover-bg);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-brand: var(--brand);
-  --color-brand-foreground: var(--brand-foreground);
-  --color-success: var(--success);
-  --color-warn: var(--warn);
-  --color-error: var(--error);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-border-subtle: var(--border-subtle);
-  --color-border-strong: var(--border-strong);
+${TAILWIND_COLORS}
 }</style>
 <script id="moc-widget-tailwind" src="${escapeHtmlAttr(src)}"></script>`;
 }
@@ -408,7 +152,8 @@ function bridgeScriptBlock(
   id: string,
   dark: boolean,
   tokens: WidgetTokens,
-  expectTailwind: boolean,
+  design: ReturnType<typeof widgetDesign>,
+  surface: "stage" | "background" | "card",
 ): string {
   const safeId = safeJson(id);
   const varMap = safeJson(Object.fromEntries(TOKEN_CSS_VARS));
@@ -416,10 +161,14 @@ function bridgeScriptBlock(
   return `<script id="moc-widget-bridge">
 (function () {
   var ID = ${safeId};
-  var INITIAL_DARK = ${dark ? "true" : "false"};
-  var EXPECT_TAILWIND = ${expectTailwind ? "true" : "false"};
+  var HOST_DARK = ${dark};
+  var CREATIVE = ${design.creative};
+  var EXPECT_TAILWIND = ${design.expectTailwind};
   var VAR_MAP = ${varMap};
   var CURRENT_TOKENS = ${initialTokens};
+  ${inspectSource}
+  ${monitorSource}
+  var checks = monitorWidget(inspectWidget, post, function(){return CURRENT_TOKENS;}, ${safeJson({ mode: design.mode, custom: design.custom, surface, palettes })});
   var nextReqId = 1;
   var pending = Object.create(null);
 
@@ -456,13 +205,15 @@ function bridgeScriptBlock(
 
   function applyTheme(isDark, nextTokens, nextFontCss) {
     var root = document.documentElement;
-    syncThemeMarks(isDark);
-    if (typeof nextFontCss === "string") {
+    HOST_DARK = Boolean(isDark);
+    if (!CREATIVE) syncThemeMarks(isDark);
+    if (!CREATIVE && typeof nextFontCss === "string") {
       var fontStyle = document.getElementById("moc-widget-fonts");
       if (fontStyle) fontStyle.textContent = nextFontCss;
     }
     if (nextTokens && typeof nextTokens === "object") {
       CURRENT_TOKENS = Object.assign({}, CURRENT_TOKENS, nextTokens);
+      if (!CREATIVE) {
       for (var k in VAR_MAP) {
         if (typeof nextTokens[k] === "string") {
           root.style.setProperty(VAR_MAP[k], nextTokens[k]);
@@ -474,6 +225,7 @@ function bridgeScriptBlock(
       if (typeof nextTokens.fontMono === "string") {
         root.style.setProperty("--moc-font-mono", nextTokens.fontMono);
       }
+      }
     }
     try {
       window.dispatchEvent(new CustomEvent("moc-theme-change", {
@@ -482,7 +234,7 @@ function bridgeScriptBlock(
     } catch (_) {}
   }
 
-  syncThemeMarks(INITIAL_DARK);
+  if (!CREATIVE) syncThemeMarks(HOST_DARK);
 
   try {
     Object.defineProperty(window, "moc", {
@@ -496,7 +248,7 @@ function bridgeScriptBlock(
           return requestHost("fill-prompt", { text: text });
         },
         isDark: function () {
-          return document.documentElement.dataset.theme === "dark";
+          return CREATIVE ? HOST_DARK : document.documentElement.dataset.theme === "dark";
         },
         getTokens: function () {
           return Object.assign({}, CURRENT_TOKENS);
@@ -513,6 +265,11 @@ function bridgeScriptBlock(
     if (!data || data.channel !== "moc-widget" || data.id !== ID) return;
     if (data.type === "theme") {
       applyTheme(data.dark, data.tokens, data.fontCss);
+      checks.schedule();
+      return;
+    }
+    if (data.type === "inspect" && Number.isSafeInteger(data.version) && data.version > 0) {
+      checks.set(data.active === true, data.version);
       return;
     }
     if (data.type === "ack" && typeof data.reqId === "number" && pending[data.reqId]) {
@@ -565,6 +322,7 @@ function bridgeScriptBlock(
 
   window.addEventListener("error", function (event) {
     if (isExtensionError(event.error, event.filename)) return;
+    checks.error();
     var message = (event.error && event.error.message) ? event.error.message : (event.message || "Script error");
     post({
       type: "error",
@@ -577,6 +335,7 @@ function bridgeScriptBlock(
   window.addEventListener("unhandledrejection", function (event) {
     var reason = event.reason;
     if (isExtensionError(reason, "")) return;
+    checks.error();
     var message = reason && reason.message ? reason.message : String(reason || "Unhandled promise rejection");
     post({ type: "error", message: String(message) });
   });
@@ -676,6 +435,7 @@ function bridgeScriptBlock(
   }
 
   function scheduleMeasure() {
+    checks.schedule();
     if (!rafId) rafId = requestAnimationFrame(function () { reportHeight(false); });
   }
 
@@ -685,8 +445,8 @@ function bridgeScriptBlock(
     var styles = head.getElementsByTagName("style");
     for (var i = 0; i < styles.length; i++) {
       var s = styles[i];
-      if (s.id === "moc-widget-theme" || s.id === "moc-widget-fonts" || s.id === "moc-widget-tailwind-config") continue;
-      if (s.type === "text/tailwindcss") continue;
+      if (s.type === "text/tailwindcss" || s.id === "moc-widget-controls") continue;
+      if (s.id === "moc-widget-theme" || s.id === "moc-widget-fonts") continue;
       var text = s.textContent || "";
       // 仅认出 Tailwind 编译产物，避免被组件作者自定义 <style> 误触发提前显影。
       if (text.indexOf("@layer utilities") !== -1 || text.indexOf("@layer theme") !== -1 || text.indexOf("--tw-") !== -1) {
@@ -733,7 +493,7 @@ function bridgeScriptBlock(
       new MutationObserver(scheduleMeasure).observe(document.body, {
         childList: true,
         subtree: true,
-        attributes: true
+        attributes: true, characterData: true
       });
     }
     if (document.fonts && document.fonts.ready) {
@@ -783,7 +543,13 @@ function themeHtmlAttrs(attrs: string, dark: boolean): string {
   if (classRe.test(next)) {
     next = next.replace(
       classRe,
-      (_match, lead: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+      (
+        _match,
+        lead: string,
+        quote: string | undefined,
+        quoted: string | undefined,
+        bare: string | undefined,
+      ) => {
         const raw = quoted ?? bare ?? "";
         const tokens = raw
           .split(/\s+/)
@@ -797,77 +563,66 @@ function themeHtmlAttrs(attrs: string, dark: boolean): string {
   return next;
 }
 
-function injectIntoFullHtml(
-  source: string,
-  dark: boolean,
-  injectedHead: string,
-  titleFallback?: string,
-): string {
-  let html = source;
-  // 统一覆写 <html> 主题标记；省略 <html> 时补齐根标签，保证初始深浅色一致。
-  const htmlMatch = /<html\b([^>]*)>/i.exec(html);
-  if (htmlMatch) {
-    html = html.replace(htmlMatch[0], () => `<html${themeHtmlAttrs(htmlMatch[1], dark)}>`);
-  } else {
-    const root = `<html${themeHtmlAttrs("", dark)}>`;
-    const doctypeRe = /^\s*<!doctype[^>]*>/i;
-    html = doctypeRe.test(html)
-      ? html.replace(doctypeRe, (doctype) => `${doctype}\n${root}`)
-      : `${root}\n${html}`;
-  }
+type Options = {
+  dark: boolean;
+  tokens: WidgetTokens;
+  lang: string;
+  chrome?: WidgetChrome;
+  tailwind?: boolean;
+};
+type Preview = Options & {
+  id: string;
+  fillHeight?: boolean;
+  uploadedFaces?: readonly UploadedFontFaceRef[];
+  fontCss?: string;
+};
 
-  const titleTag =
-    titleFallback && !/<title\b/i.test(html) ? `<title>${escapeHtmlText(titleFallback)}</title>` : "";
-
-  const headMatch = /<head\b[^>]*>/i.exec(html);
-  if (headMatch) {
-    const pos = headMatch.index + headMatch[0].length;
-    return `${html.slice(0, pos)}\n${titleTag}${injectedHead}\n${html.slice(pos)}`;
-  }
-
-  const updatedHtmlMatch = /<html\b[^>]*>/i.exec(html);
-  if (updatedHtmlMatch) {
-    const pos = updatedHtmlMatch.index + updatedHtmlMatch[0].length;
-    return `${html.slice(0, pos)}\n<head>${titleTag}${injectedHead}</head>\n${html.slice(pos)}`;
-  }
-
-  return `${injectedHead}\n${html}`;
-}
-
-function isFullHtmlDocument(code: string): boolean {
-  return /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(code);
-}
-
-/** 构造送入 `/widget-host` iframe 执行的完整 HTML（含本地 Tailwind、主题令牌与双向通信桥）。 */
-export function buildWidgetDocument(
-  code: string,
-  options: {
-    id: string;
-    dark: boolean;
-    tokens: WidgetTokens;
-    lang: string;
-    chrome?: WidgetChrome;
-    tailwind?: boolean;
-    uploadedFaces?: readonly UploadedFontFaceRef[];
-    fontCss?: string;
-  },
-): string {
-  const chrome = options.chrome ?? "flush";
-  const injectTailwind = options.tailwind !== false && !hasExplicitTailwindScript(code);
-  const expectTailwind = injectTailwind || hasExplicitTailwindScript(code);
-  const fontCss = options.fontCss ?? buildWidgetFontCss(options.uploadedFaces);
-  const parts = [
-    fontStyleBlock(fontCss),
-    themeStyleBlock(options.dark, options.tokens, chrome, false),
-    injectTailwind ? tailwindHeadBlock(resolveLocalAssetUrl(tailwindBrowserUrl)) : "",
-    bridgeScriptBlock(options.id, options.dark, options.tokens, expectTailwind),
-  ].filter(Boolean);
-  const injected = parts.join("\n");
-  if (isFullHtmlDocument(code)) {
-    return injectIntoFullHtml(code, options.dark, injected);
+function assemble(code: string, options: Preview | (Options & { title: string })) {
+  const design = widgetDesign(code, options.tailwind);
+  const { creative, html, head, doctype } = design;
+  const standalone = !("id" in options);
+  const src = standalone ? STANDALONE_TAILWIND_CDN : resolveLocalAssetUrl(tailwindBrowserUrl);
+  const injected = [
+    standalone && !design.title ? `<title>${escapeHtmlText(options.title)}</title>` : "",
+    !creative &&
+      !standalone &&
+      fontStyleBlock(options.fontCss ?? buildWidgetFontCss(options.uploadedFaces)),
+    !creative &&
+      themeStyleBlock(options.dark, options.tokens, options.chrome ?? "flush", standalone),
+    design.controls &&
+      `<style id="moc-widget-controls">${creative ? "@layer theme, base, components, utilities;" : ""}${controlsCss}</style>`,
+    design.controls &&
+      design.behavior &&
+      `<script id="moc-widget-interactions">${controlsJs}</script>`,
+    design.inject &&
+      (creative
+        ? `<script id="moc-widget-tailwind" src="${escapeHtmlAttr(src)}"></script>`
+        : tailwindHeadBlock(src)),
+    !standalone &&
+      bridgeScriptBlock(
+        options.id,
+        options.dark,
+        options.tokens,
+        design,
+        options.chrome === "card" ? "card" : options.fillHeight ? "background" : "stage",
+      ),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const attrs = creative ? "" : themeHtmlAttrs("", options.dark);
+  if (html || doctype) {
+    const pos = html?.end ?? doctype;
+    const prefix = !html
+      ? `${code.slice(0, pos)}\n<html${attrs}>`
+      : creative
+        ? code.slice(0, pos)
+        : `${code.slice(0, html.start)}<html${themeHtmlAttrs(code.slice(html.start + 5, pos - 1), options.dark)}>`;
+    if (head && head.start >= pos)
+      return `${prefix}${code.slice(pos, head.end)}\n${injected}\n${code.slice(head.end)}`;
+    return `${prefix}\n<head>${injected}</head>\n${code.slice(pos)}`;
   }
   return `<!doctype html>
-<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}">
+<html lang="${escapeHtmlAttr(options.lang)}"${attrs}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -879,39 +634,11 @@ ${code}
 </html>`;
 }
 
-/** 构造可离线双击打开的干净独立 `.html` 文件（含当前主题令牌，不含通信桥脚本）。 */
-export function buildStandaloneHtml(
-  code: string,
-  options: {
-    title: string;
-    dark: boolean;
-    tokens: WidgetTokens;
-    lang: string;
-    chrome?: WidgetChrome;
-    tailwind?: boolean;
-  },
-): string {
-  const chrome = options.chrome ?? "flush";
-  const injectTailwind = options.tailwind !== false && !hasExplicitTailwindScript(code);
-  const head = [
-    themeStyleBlock(options.dark, options.tokens, chrome, true),
-    injectTailwind ? tailwindHeadBlock(STANDALONE_TAILWIND_CDN) : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
-  if (isFullHtmlDocument(code)) {
-    return injectIntoFullHtml(code, options.dark, head, options.title);
-  }
-  return `<!doctype html>
-<html lang="${escapeHtmlAttr(options.lang)}" data-theme="${options.dark ? "dark" : "light"}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtmlText(options.title)}</title>
-${head}
-</head>
-<body>
-${code}
-</body>
-</html>`;
+export function buildWidgetDocument(code: string, options: Preview): string {
+  return assemble(code, options);
+}
+
+export function buildStandaloneHtml(code: string, options: Options & { title: string }): string {
+  const { title, dark, tokens, lang, chrome, tailwind } = options;
+  return assemble(code, { title, dark, tokens, lang, chrome, tailwind });
 }
