@@ -276,6 +276,10 @@ pub(crate) async fn run_plan_approve_with_lock(
             .and_then(|p| super::contract::approval(&s, p))
     };
 
+    let compacted = params.action == PlanAction::ExecuteCompacted;
+    if compacted {
+        super::queue::begin_compact(&record, &op).await;
+    }
     let approve_result = approve_plan_body(&inner, &op, &record, params).await;
     let mut result = match approve_result {
         Ok(res) => res,
@@ -455,6 +459,8 @@ pub(crate) async fn run_plan_approve_with_lock(
                 result.started_operation_id = Some(next_op_id);
             }
         }
+    } else if compacted {
+        super::queue::finish_compact(&inner, &record, &op, &mut guard, prompt_lock, true).await?;
     } else {
         super::queue::failed(&inner, &record, &op).await;
     }

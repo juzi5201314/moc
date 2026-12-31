@@ -591,6 +591,176 @@ async fn wait_idle(h: &Harness) {
 }
 
 #[tokio::test]
+async fn compaction_defers_steering_and_interrupts_without_reordering() {
+    use CompactCase::*;
+    #[derive(Clone, Copy)]
+    enum CompactCase {
+        Manual,
+        Overflow,
+        Switch,
+        Cancel,
+    }
+    for case in [Manual, Overflow, Switch, Cancel] {
+        let server = MockServer::start().await;
+        let held = Held(Gate::new());
+        let wait = held.0.clone();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                if body["stream"] != true {
+                    wait.wait();
+                    let summary = crate::support::soft_checkpoint("保留历史任务要求");
+                    return ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id":"summary","choices":[{"index":0,"message":{"role":"assistant","content":summary},"finish_reason":"stop"}]
+                    }));
+                }
+                let overflow = matches!(case, Overflow) && calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+                let response = if overflow {
+                    "data: {\"error\":{\"message\":\"maximum context length exceeded\",\"code\":\"context_length_exceeded\",\"type\":\"invalid_request_error\"}}\n\n".into()
+                } else {
+                    text_stream("ok")
+                };
+                ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+            })
+            .mount(&server)
+            .await;
+        let h = Harness::new(&server.uri(), "openai_chat",
+            "[providers.test.models.small]\ncontext_window=32000\nmax_output_tokens=4096\n\
+             [compaction]\nmethod='moc'\nkeep_recent_tokens=100\nthreshold={mode='tokens',value=900000}").await;
+        let sid = h.session(SessionEngine::Standard).await;
+        let repeats = if matches!(case, Switch) { 8000 } else { 300 };
+        h.prompt(&sid, &"上下文填充".repeat(repeats)).await;
+        let client = h.client.clone();
+        let session_id = sid.clone();
+        let running = tokio::spawn(async move {
+            match case {
+                Manual | Cancel => {
+                    let res = client
+                        .call::<SessionCompact>(SessionCompactParams {
+                            session_id,
+                            model: None,
+                        })
+                        .await;
+                    assert_eq!(res.is_err(), matches!(case, Cancel), "{res:?}");
+                }
+                Switch => {
+                    let res = client
+                        .call::<SessionSetModel>(SessionSetModelParams {
+                            session_id,
+                            selector: "test/small:off".into(),
+                            overflow: SessionModelOverflowAction::Compact,
+                        })
+                        .await
+                        .unwrap();
+                    assert!(res.compaction_error.is_none(), "{res:?}");
+                }
+                Overflow => {
+                    client
+                        .call::<SessionPrompt>(PromptParams {
+                            session_id,
+                            input: input("继续"),
+                            mode: None,
+                            enter_plan: false,
+                            enter_goal: false,
+                            grill: None,
+                            agent_message: None,
+                            goal_round: None,
+                            max_turns: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let target = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(op) = {
+                    let updates = h.updates.lock();
+                    updates
+                        .iter()
+                        .any(|e| matches!(e, SessionUpdate::ContextCompactionStarted))
+                        .then(|| {
+                            updates
+                                .iter()
+                                .rev()
+                                .find_map(|e| match e {
+                                    SessionUpdate::OperationStarted { operation_id, .. } => {
+                                        Some(operation_id.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap()
+                        })
+                } {
+                    break op;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("未收到压缩开始事件");
+        command(&h, &sid, enqueue(&target, "B", 0)).await;
+        let result = h
+            .client
+            .call::<SessionSteer>(SteerParams {
+                session_id: sid.clone(),
+                target_operation_id: target.clone(),
+                input: input("C"),
+            })
+            .await
+            .unwrap();
+        assert!(!result.accepted, "拒绝补充，客户端改用排队");
+        command(&h, &sid, enqueue(&target, "C", 1)).await;
+        let queued = write_action(
+            &h,
+            &sid,
+            2,
+            QueueAction::Interrupt {
+                target_operation_id: target.clone(),
+                prompt: QueuePrompt {
+                    input: input("D"),
+                    mode: None,
+                },
+            },
+        )
+        .await;
+        assert_eq!(queued.receipt.unwrap().change, QueueChange::Enqueue);
+        assert_eq!(
+            command(&h, &sid, QueueCommand::List).await.previews,
+            ["B", "C", "D"]
+        );
+        assert!(!running.is_finished());
+        if matches!(case, Cancel) {
+            let stopped = h
+                .client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: sid.clone(),
+                    operation_id: Some(target),
+                })
+                .await
+                .unwrap();
+            assert!(stopped.cancelled);
+        }
+        drop(held);
+        running.await.unwrap();
+        wait_idle(&h).await;
+        if matches!(case, Cancel) {
+            let queue = command(&h, &sid, QueueCommand::List).await.queue;
+            assert_eq!(queue.paused, Some(QueuePause::Interrupted));
+            assert_eq!(queue.items.len(), 3);
+        } else {
+            assert!(
+                users(&h, &sid)
+                    .await
+                    .ends_with(&["B".into(), "C".into(), "D".into()])
+            );
+        }
+        h.close().await;
+    }
+}
+#[tokio::test]
 async fn interrupt_rebinds_remaining_items_and_rejects_stale_mutations() {
     let (_server, h, sid, op, held) = setup().await;
     let first = command(&h, &sid, enqueue(&op, "B", 0))

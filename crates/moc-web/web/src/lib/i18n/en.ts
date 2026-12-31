@@ -274,6 +274,7 @@ export const en: Record<MsgKey, string> = {
     "Skill summary maintenance is in progress; send after it finishes or is cancelled.",
   "cb.ph_interrupt": "Interrupt and send, or press `{key}` to queue",
   "cb.ph_steer": "Steer the current turn, or press `{key}` to queue",
+  "cb.ph_compacting": "Compacting context. New messages will be queued.",
   "cb.ph_queue_interrupt": "Send to the queue, or press `{key}` to interrupt and send",
   "cb.ph_queue_steer": "Send to the queue, or press `{key}` to steer",
   "cb.ph_touch_interrupt": "Enter for a new line. Tap ↑ to interrupt and send.",

@@ -473,7 +473,7 @@ export function PendingList({
   items: PendingItem[];
   onRemove: (item: PendingItem) => void;
   onEdit: (item: PendingItem) => void;
-  onSendNow: (item: PendingItem) => void;
+  onSendNow?: (item: PendingItem) => void;
   onMove: (key: string, toIndex: number) => void;
 }) {
   const t = useT();
@@ -581,7 +581,7 @@ export function PendingList({
                       >
                         <PencilIcon className="size-4" />
                       </IconButton>
-                      {!item.local && (
+                      {!item.local && onSendNow && (
                         <IconButton
                           size="xs"
                           side="top"

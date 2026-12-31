@@ -304,6 +304,12 @@ impl SessionEventHub {
         &self.session_id
     }
 
+    pub(crate) fn is_compacting(&self, operation_id: &str) -> bool {
+        self.state.lock().active_operation.as_ref().is_some_and(|op| {
+            op.operation_id == operation_id && (op.compacting || op.kind == OperationKind::Compact)
+        })
+    }
+
     pub(crate) fn live_review(&self) -> Option<Box<moc_protocol::PlanReviewSummary>> {
         self.state.lock().live_review.clone()
     }

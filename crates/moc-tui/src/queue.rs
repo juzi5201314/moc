@@ -205,6 +205,7 @@ fn enqueue(
         app.set_notice(t!("tui.queue.unsynced"));
         return;
     };
+    let queued = queued || app.compaction_progress.is_some();
     let manual = prompt.draft.is_bash_command();
     if manual
         || queued

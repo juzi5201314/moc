@@ -9,7 +9,6 @@ use super::{
     usage, worktree_api,
 };
 use crate::compact;
-use crate::session::store::now_ms;
 use moc_protocol::methods::{
     AgentListParams, AgentListResult, AgentMessageParams, AgentMessageResult, AgentRetryParams,
     AgentRetryResult, AgentSpawnParams, AgentSpawnResult, AgentStopParams, AgentStopResult,
@@ -22,15 +21,14 @@ use moc_protocol::methods::{
     FsStatItem, FsStatParams, FsStatResult, FsWriteFileParams, FsWriteFileResult, GoalAction,
     InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
     JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
-    OperationKind, OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
-    PluginReloadParams, PluginReloadResult, PluginRunCommand, PluginRunCommandParams,
-    PluginRunCommandResult, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams, ResourceListBatchResult,
-    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
-    ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo, SessionAttachParams,
-    SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams, SessionCancelResult,
-    SessionCompact, SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
+    PluginListParams, PluginListResult, PluginReloadParams, PluginReloadResult, PluginRunCommand,
+    PluginRunCommandParams, PluginRunCommandResult, PromptResult, ResourceCompleteParams,
+    ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams,
+    ResourceListBatchResult, ResourceListParams, ResourceListResult, ResourceReadParams,
+    ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo,
+    SessionAttachParams, SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams,
+    SessionCancelResult, SessionCompact, SessionCompactParams, SessionContextContentParams,
+    SessionContextParams, SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
     SessionDismissDegradationParams, SessionDismissDegradationResult, SessionForkParams,
     SessionForkResult, SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
@@ -43,9 +41,9 @@ use moc_protocol::methods::{
     SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
-    SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
-    SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
-    SwarmViewResult, UnsteerParams, UnsteerResult, WebSessionMetaDocument, WebSessionMetaGetParams,
+    SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams, SwarmMessagesParams,
+    SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams, SwarmViewResult,
+    UnsteerParams, UnsteerResult, WebSessionMetaDocument, WebSessionMetaGetParams,
     WebSessionMetaPatchParams, WebStateDocument, WebStateGetParams, WebStateSaveParams,
     WorkspaceGitBranchParams, WorkspaceGitBranchResult, WorkspaceGitBranchesParams,
     WorkspaceGitBranchesResult, WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
@@ -1803,9 +1801,8 @@ impl AgentService for Core {
                     let inner = Arc::clone(&core_cloned.inner);
                     let session_id = params.session_id.clone();
                     let (result, should_continue) = {
-                        let _guard = guard;
                         let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-                        let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+                        let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
                         inner
                             .sessions
                             .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
@@ -1835,8 +1832,9 @@ impl AgentService for Core {
                             compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
                         }
                         if noop {
+                            drop(guard);
                             (
-                                Ok(CompactResult {
+                                CompactResult {
                                     entry_id: None,
                                     duration_ms: None,
                                     method: "noop".into(),
@@ -1846,46 +1844,20 @@ impl AgentService for Core {
                                     full: false,
                                     summary_chars: 0,
                                     stages: Vec::new(),
-                                }),
+                                },
                                 true,
                             )
                         } else {
-                            op.emit(SessionUpdate::OperationStarted {
-                                operation_id: op.operation_id.clone(),
-                                kind: OperationKind::Compact,
-                                prompt_id: None,
-                                started_at_ms: now_ms(),
-                            });
-                            let result = compact::manual(
+                            super::model::run_compact(
                                 &inner,
+                                &record,
                                 &op,
-                                &session_id,
-                                None,
+                                guard,
+                                prompt_lock,
+                                compact::CompactReason::Manual,
                                 requested_model,
-                                None,
                             )
-                            .await
-                            .map_err(to_rpc);
-                            let (phase, error) = match &result {
-                                Ok(_) => (OperationPhase::Completed, None),
-                                Err(err) if op.cancel.is_cancelled() => {
-                                    (OperationPhase::Cancelled, Some(err.message.clone()))
-                                }
-                                Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
-                            };
-                            op.emit(SessionUpdate::OperationFinished {
-                                outcome: OperationOutcomeSummary {
-                                    operation_id: op.operation_id.clone(),
-                                    kind: OperationKind::Compact,
-                                    phase,
-                                    prompt_id: None,
-                                    finish_reason: None,
-                                    error,
-                                    finished_at_ms: now_ms(),
-                                },
-                            });
-                            let should_continue = result.is_ok() && !op.cancel.is_cancelled();
-                            (result, should_continue)
+                            .await?
                         }
                     };
                     if should_continue {
@@ -1894,7 +1866,7 @@ impl AgentService for Core {
                             .await;
                         control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
                     }
-                    result
+                    Ok(result)
                 },
             )
             .await

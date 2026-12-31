@@ -1,6 +1,27 @@
 use super::*;
 
 #[tokio::test]
+async fn compact_queues_enter_and_dispatches_only_after_success() {
+    let mut h = SlowCompactionHarness::new().await;
+    attach_queue(&mut h).await;
+    execute_command(&mut h.app, &h.connection, "/compact".into());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.app.compaction_progress.is_none() {
+            let crate::protocol::UiUpdate::Session(update) =
+                h.connection.updates.recv().await.unwrap();
+            apply_update_and_refresh(&mut h.app, &h.connection, h.session.clone(), update.update);
+        }
+    })
+    .await
+    .expect("未收到压缩开始事件");
+    assert!(!h.submit_message("压缩后发送"));
+    receipt(&mut h).await;
+    assert!(!h.transcript_contains("压缩后发送").await);
+    wait_for_message(&mut h, "压缩后发送").await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
 async fn authentication_failure_does_not_leave_tui_prompt_running() {
     use wiremock::{Mock, ResponseTemplate, matchers::method};
     let mut h = SlowCompactionHarness::new().await;
@@ -36,9 +57,7 @@ async fn authentication_failure_does_not_leave_tui_prompt_running() {
     h.core.shutdown().await;
 }
 
-// 等到真实的 PromptStarted：既有可定向的主槽，也已经提交了原用户输入。
-pub(super) async fn running() -> SlowCompactionHarness {
-    let mut h = SlowCompactionHarness::new().await;
+async fn attach_queue(h: &mut SlowCompactionHarness) {
     let attached = super::bootstrap::attach_session(&h.connection.client, &h.session, false)
         .await
         .unwrap();
@@ -52,6 +71,12 @@ pub(super) async fn running() -> SlowCompactionHarness {
         snapshot.queue,
         snapshot.main_operation_id,
     );
+}
+
+// 等到真实的 PromptStarted：既有可定向的主槽，也已经提交了原用户输入。
+pub(super) async fn running() -> SlowCompactionHarness {
+    let mut h = SlowCompactionHarness::new().await;
+    attach_queue(&mut h).await;
     h.submit_message("阻塞第一轮");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

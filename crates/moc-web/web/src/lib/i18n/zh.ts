@@ -266,6 +266,7 @@ export const zh = {
   "cb.skills_busy": "正在更新 skills 摘要，完成后或取消后再发送。",
   "cb.ph_interrupt": "中断并发送，或按 `{key}` 排入队列",
   "cb.ph_steer": "补充到当前轮次，或按 `{key}` 排入队列",
+  "cb.ph_compacting": "正在压缩上下文，新消息将排队发送",
   "cb.ph_queue_interrupt": "排入队列，或按 `{key}` 中断并发送",
   "cb.ph_queue_steer": "排入队列，或按 `{key}` 补充到当前轮次",
   "cb.ph_touch_interrupt": "回车换行，点 ↑ 中断并发送",

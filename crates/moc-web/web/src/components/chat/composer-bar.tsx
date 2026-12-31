@@ -100,7 +100,7 @@ import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
-import { recoverableSwarm } from "@/lib/transcript-model";
+import { isCompacting, recoverableSwarm } from "@/lib/transcript-model";
 import { useTouchInput } from "@/lib/use-narrow";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
@@ -512,6 +512,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   )?.options;
   const draftPermission = effectivePermission(draftSession, permissionOptions);
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
+  const compacting = useTranscript((state) => isCompacting(state.bySession[sessionId]));
   const activeOperationId = useTranscript(
     (state) =>
       state.bySession[sessionId]?.mainOperationId ??
@@ -532,7 +533,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     worktreeStatus === "preparing" ||
     worktreeStatus === "prepare_failed" ||
     worktreeStatus === "cleaned";
-  const running = promptRunning || Boolean(activeOperationId) || skillsWorking;
+  const running = promptRunning || Boolean(activeOperationId) || compacting || skillsWorking;
   const queueState = useQueue((state) => state[sessionId]);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
@@ -1845,13 +1846,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       toast(t("q.unsynced"));
       return;
     }
-    if (mode === "queue" || runningEnter === "interrupt" || draft?.prompt) {
+    const queueOnly = compacting || mode === "queue";
+    if (queueOnly || runningEnter === "interrupt" || draft?.prompt) {
       void enqueue(
         sessionId,
         activeOperationId,
         { input, mode: draft?.prompt?.mode },
         draft,
-        mode === "active" && runningEnter === "interrupt",
+        !queueOnly && runningEnter === "interrupt",
       );
       return;
     }
@@ -2373,6 +2375,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     else placeholder = t(hasSelection ? "req.other_composer" : "req.custom_composer");
   } else if (skillsWorking) {
     placeholder = t("cb.skills_busy");
+  } else if (compacting) {
+    placeholder = t("cb.ph_compacting");
   } else if (running && touch) {
     placeholder = t(`cb.ph_touch_${runningEnter}`);
   } else if (running) {
@@ -2534,7 +2538,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   items={displayPending}
                   onRemove={(item) => void removePending(item)}
                   onEdit={editPending}
-                  onSendNow={sendPendingNow}
+                  onSendNow={compacting ? undefined : sendPendingNow}
                   onMove={(key, toIndex) => move(sessionId, key, toIndex)}
                 />
               </div>
@@ -2863,7 +2867,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     ) : (
                       <>
                         <ModelControls sessionId={sessionId} />
-                        {running && !canSend ? null : running && !bashMode ? (
+                        {running && !canSend ? null : running && !bashMode && !compacting ? (
                           // 运行中有草稿：左半排队，右半按偏好补充或中断。
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1 shrink-0">
                             <Tooltip>
@@ -2909,13 +2913,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                                 onClick={() => send()}
                                 disabled={!canSend}
                                 className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
-                                aria-label={t("cb.send")}
+                                aria-label={t(compacting ? "cb.queue_send" : "cb.send")}
                               >
-                                <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                {compacting ? (
+                                  <ListPlusIcon className="size-4" />
+                                ) : (
+                                  <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                )}
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="top">
-                              {t(touch ? "cb.send" : "cb.send_hint")}
+                              {t(compacting ? "cb.queue_send" : touch ? "cb.send" : "cb.send_hint")}
                             </TooltipContent>
                           </Tooltip>
                         )}
