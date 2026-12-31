@@ -279,7 +279,7 @@ desc = { zh = "复核并改进初步结果。所选供应商会收到任务、�
 
 [core.config.fields.models_roles_approval]
 label = { zh = "Permission Review", en = "Permission Review" }
-desc = { zh = "由模型审批权限请求，仅限全局。所选供应商会收到操作、用户需求和部分上下文，可能收费。模型无法判断时，即使无人值守也可能需要你确认。", en = "Use a model to review permission requests globally. The selected provider receives the action, user request, and limited context. Charges may apply. Inconclusive reviews may prompt you even in unattended mode." }
+desc = { zh = "仅限全局。模型可批准一次，或在本会话内允许重复的常规请求。所选供应商会收到操作、用户需求和部分上下文，可能收费。模型无法判断时仍可能需要你确认。", en = "Global only. The model can approve once or allow routine requests for this session. The provider receives the action, user request, and limited context. Charges may apply. Inconclusive reviews may still prompt you." }
 [core.config.fields.boost_max_rounds]
 label = { zh = "Boost Round Limit", en = "Boost Round Limit" }
 desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
