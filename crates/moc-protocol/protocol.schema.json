@@ -16070,6 +16070,91 @@
       ],
       "type": "object"
     },
+    "ShellCheckParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notify": {
+          "default": false,
+          "description": "只有准备展示提示的交互前端才领取一次提醒。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ShellCheckResult": {
+      "properties": {
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ShellCheckStatus": {
+      "enum": [
+        "ready",
+        "incompatible_msys",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ShellReport": {
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "runtime_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shell": {
+          "type": "string"
+        },
+        "show_prompt": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ShellCheckStatus"
+        }
+      },
+      "required": [
+        "shell",
+        "path",
+        "status",
+        "show_prompt"
+      ],
+      "type": "object"
+    },
     "ShellTestResult": {
       "description": "Shell 可用性检测结果。",
       "properties": {
@@ -20545,6 +20630,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "ClientUpdateCapabilities"
+      },
+      "config/check_shell": {
+        "params": {
+          "$ref": "#/$defs/ShellCheckParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ShellCheckResult"
+        },
+        "type": "ShellCheck"
       },
       "config/get": {
         "params": {

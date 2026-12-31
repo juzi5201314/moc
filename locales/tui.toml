@@ -1,5 +1,14 @@
 _version = 2
 
+[tui.shell_check]
+title = { zh = "当前 Shell 与 Windows 工作区不兼容", en = "Shell incompatible with Windows workspaces" }
+message = { zh = "这个版本的 MSYS2 无法在工作区沙盒中启动。请选择支持 AppContainer 的 Git for Windows，或切换到其他 Shell。", en = "This MSYS2 runtime cannot start in the workspace sandbox. Choose a Git for Windows build with AppContainer support or switch shells." }
+version = { zh = "查看兼容版本", en = "View build" }
+preview = { zh = "已验证的 Git for Windows 预发布版。解压 PortableGit 后，在工具设置中选择其 bin\\bash.exe：", en = "Tested Git for Windows prerelease. Extract PortableGit and select its bin\\bash.exe in Tools settings:" }
+switch = { zh = "切换 Shell", en = "Switch shell" }
+later = { zh = "稍后处理", en = "Later" }
+ready = { zh = "工作区启动检查通过", en = "Workspace startup check passed" }
+failed = { zh = "工作区启动检查失败", en = "Workspace startup check failed" }
 [tui.notify]
 format = { zh = "MOC：%{message}", en = "MOC: %{message}" }
 

@@ -16,6 +16,7 @@ mod path;
 mod policy;
 mod private;
 mod shell;
+pub(crate) mod shell_check;
 mod volumes;
 
 pub(super) use channel::{Channel, accept, verify_peer};

@@ -20,6 +20,7 @@ import type { PingResult, WorkspaceGitBranchResult } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { permissionKey, permissionOptions, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
+import { useShellCheck } from "@/store/shell-check";
 import { useTabs } from "@/store/tabs";
 import { useUi } from "@/store/ui";
 
@@ -49,6 +50,7 @@ export function DoctorDialog() {
   const [error, setError] = useState<string | null>(null);
   const online = status === "online";
   const sandbox = useSandboxRow(info, open && online, config?.cwd);
+  const shell = useShellCheck((state) => state.report);
 
   useEffect(() => {
     if (!open) return;
@@ -128,6 +130,18 @@ export function DoctorDialog() {
       details: branch && config?.cwd ? [config.cwd] : undefined,
     },
     sandbox,
+    shell && {
+      label: "Shell",
+      status: shell.status === "ready" ? "ok" : "warn",
+      text: shell.runtime_version ? `${shell.shell} · MSYS2 ${shell.runtime_version}` : shell.shell,
+      warning:
+        shell.status === "incompatible_msys"
+          ? t("shellCheck.message")
+          : shell.status === "failed"
+            ? t("shellCheck.failed")
+            : undefined,
+      details: shell.detail ? [shell.path, shell.detail] : [shell.path],
+    },
     browser
       ? {
           label: t("dr.browser_engine"),
