@@ -130,7 +130,7 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
   const first = panel();
   expect((await first.findAllByText(author.brief)).length).toBeGreaterThan(0);
   const byKind = first.getByRole("button", { name: "Set by kind · Execute" });
-  expect(byKind.textContent).toContain("继承全局 Explore");
+  expect(byKind.textContent).toContain("Follow Explore");
   expect(first.getByRole("button", { name: "Model · author" })).toBeTruthy();
   first.unmount();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);

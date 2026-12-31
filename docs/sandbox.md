@@ -15,7 +15,7 @@
 
 ## 模式对比
 
-输入 `/permission` 或打开权限菜单。工作区只有一行，打开「限制外部读取」即为 `workspace-only`（配置和协议值 `workspace_only`）。TUI 用空格切换；设置页只保存一个 `default_mode`。选项取决于运行 moc 的主机和当前项目。旧配置和历史会话的 `landlock` 按 `workspace` 读取；工作区不可用时须手动选择其他模式。
+输入 `/permission` 或打开权限菜单。在 Workspace 下打开 Restrict External Reads 即为 `workspace-only`（配置和协议值 `workspace_only`）。TUI 用空格切换；设置页只保存一个 `default_mode`。选项取决于运行 moc 的主机和当前项目。旧配置和历史会话的 `landlock` 按 `workspace` 读取；工作区不可用时须手动选择其他模式。
 
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
@@ -27,7 +27,7 @@
 
 ### 仅允许本机连接
 
-本地和外网默认都开启。在 Sandbox 设置中只关闭「允许外网」（`network = true`、`external_network = false`），即可运行本地服务和测试。网络总开关 `network = false` 优先，仍按原有禁网策略执行。两项只约束受限 Shell，不改变网页工具、MCP 或 Full 的网络。
+本地和外网默认都开启。在 Sandbox 设置中只关闭 **Allow External Network**（`network = true`、`external_network = false`），即可运行本地服务和测试。网络总开关 `network = false` 优先，仍按原有禁网策略执行。两项只约束受限 Shell，不改变网页工具、MCP 或 Full 的网络。
 
 - Linux 以每条命令的私有网络命名空间隔离外网与宿主。回环只在同一命令及其子进程间可用，服务与客户端应在一条命令中启动。原有禁网也使用独立命名空间，不保证关闭命名空间内部的回环。
 - macOS 和原生 Windows 的回环可能连接到宿主的数据库或代理等本地服务。仅回环模式不注入 HTTP(S) 或 SOCKS 代理，但不阻止本地服务自行转发。
@@ -94,7 +94,7 @@ Full 和 YOLO 下，模型仍收到禁止修改文件的指令，但 Bash 可写
 
 ### 用模型审批提权
 
-在全局 Settings → Roles → 权限审批中选择一个对话模型，或在全局配置中指定已配置的模型：
+在全局 **Settings → Roles → Permission Review** 中选择对话模型（Off 表示关闭），或在全局配置中指定模型：
 
 ```toml
 [models.roles]

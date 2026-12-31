@@ -45,10 +45,10 @@ zh = { zh = "中文", en = "中文" }
 en = { zh = "English", en = "English" }
 
 [core.config.opt.network]
-inherit = { zh = "继承全局", en = "Inherit default" }
-system = { zh = "系统代理", en = "System proxy" }
-direct = { zh = "直连", en = "Direct" }
-fixed = { zh = "固定代理…", en = "Fixed proxy…" }
+inherit = { zh = "Inherit Default", en = "Inherit Default" }
+system = { zh = "System Proxy", en = "System Proxy" }
+direct = { zh = "Direct", en = "Direct" }
+fixed = { zh = "Fixed Proxy…", en = "Fixed Proxy…" }
 
 [core.config.opt.api]
 openai_chat = { zh = "OpenAI Chat", en = "OpenAI Chat" }
@@ -142,7 +142,7 @@ both = { zh = "抽象型与路径型", en = "abstract and pathname" }
 [core.config.opt.sandbox_mode]
 full = { zh = "Full", en = "Full" }
 workspace = { zh = "Workspace", en = "Workspace" }
-workspace_only = { zh = "工作区 · 限制外部读取", en = "Workspace · restrict external reads" }
+workspace_only = { zh = "Workspace · Restrict External Reads", en = "Workspace · Restrict External Reads" }
 full_unsupported = { zh = "Full (No Sandbox)", en = "Full (No Sandbox)" }
 
 [core.config.opt.on_denied]
@@ -179,7 +179,7 @@ desc = { zh = "新会话默认使用的模型。", en = "Default model for new s
 
 [core.config.fields.models_roles_explore]
 label = { zh = "Explore", en = "Explore" }
-desc = { zh = "Explore 子代理使用的模型。", en = "Model used by the Explore subagent." }
+desc = { zh = "Explore 子代理使用的模型。选择 Off 可停用该子代理。", en = "Model for the Explore subagent. Select Off to disable it." }
 
 [core.config.fields.swarm_max_members]
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
@@ -219,15 +219,15 @@ desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）
 
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
-desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }
+desc = { zh = "自动生成会话标题。选择 Local Rules 只用本地规则，不调用模型。", en = "Generate session titles automatically. Local Rules uses no model." }
 
 [core.config.fields.models_roles_title_fallback_to_main]
 label = { zh = "Title Fallback", en = "Title Fallback" }
 desc = { zh = "标题模型重试后仍失败时，改用当前会话的主模型生成标题。", en = "Use the session’s main model if the title model still fails after retries." }
 
 [core.config.fields.models_roles_plan_reviewer]
-label = { zh = "plan-reviewer", en = "plan-reviewer" }
-desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承主模型。", en = "Model for independent plan review and arbitration. Inherits the lead model by default." }
+label = { zh = "Plan Reviewer", en = "Plan Reviewer" }
+desc = { zh = "独立审查计划并裁决争议。", en = "Review plans independently and resolve disputes." }
 
 [core.boost]
 conflict = { zh = "Boost 需要空闲的主会话。请先结束冲突的任务，或继续、放弃已挂起的 Boost。", en = "Boost requires an idle root session. Finish conflicting work or resume or abandon the suspended Boost first." }
@@ -245,57 +245,57 @@ limits = { zh = "Turbo 并发数应为 1–64，模型池不能为空。", en = 
 models = { zh = "同方向竞争需要至少两个不同的可用模型。", en = "Same-direction competition requires at least two distinct available models." }
 stale = { zh = "Turbo 任务已变化，请刷新面板。", en = "The Turbo task changed. Refresh the panel." }
 [core.config.opt.turbo]
-best = { zh = "等齐后择优", en = "Best after all finish" }
-first_verified = { zh = "首个通过", en = "First verified" }
-manual = { zh = "人工选择", en = "Manual" }
-auto = { zh = "按任务安排", en = "Automatic" }
-same_direction = { zh = "不同模型，相同方向", en = "Different models, one direction" }
-same_model = { zh = "相同模型，不同方向", en = "One model, different directions" }
+best = { zh = "Best After All Finish", en = "Best After All Finish" }
+first_verified = { zh = "First Verified", en = "First Verified" }
+manual = { zh = "Manual", en = "Manual" }
+auto = { zh = "Auto", en = "Auto" }
+same_direction = { zh = "Different Models, Same Approach", en = "Different Models, Same Approach" }
+same_model = { zh = "Same Model, Different Approaches", en = "Same Model, Different Approaches" }
 [core.config.fields.turbo_max_helpers]
-label = { zh = "助手并发", en = "Helper concurrency" }
+label = { zh = "Concurrent Helpers", en = "Concurrent Helpers" }
 desc = { zh = "包括验收者。等待前置任务不占用名额。", en = "Includes the tester. Blocked groups take no slots." }
 [core.config.fields.turbo_max_worktrees]
-label = { zh = "工作树并发", en = "Worktree concurrency" }
+label = { zh = "Concurrent Worktrees", en = "Concurrent Worktrees" }
 desc = { zh = "同时可写的临时工作树上限。", en = "Maximum number of writable temporary checkouts." }
 [core.config.fields.turbo_max_verifications]
-label = { zh = "命令并发", en = "Command concurrency" }
+label = { zh = "Concurrent Commands", en = "Concurrent Commands" }
 desc = { zh = "候选命令、依赖安装和验收共用。", en = "Shared by helper commands, installs and acceptance checks." }
 [core.config.fields.turbo_models]
-label = { zh = "候选模型池", en = "Candidate models" }
+label = { zh = "Candidate Models", en = "Candidate Models" }
 desc = { zh = "每行一个模型选择器；inherit 继承主模型。选定的供应商会收到任务与附件。", en = "One model selector per line. Inherit uses the lead model. Each chosen provider receives the task and attachments." }
 [core.config.fields.turbo_selection]
-label = { zh = "选用方式", en = "Selection" }
+label = { zh = "Selection", en = "Selection" }
 desc = { zh = "同组只选一个通过验收的实现。", en = "Choose one verified implementation per group." }
 [core.config.fields.turbo_strategy]
-label = { zh = "模型分配", en = "Model assignment" }
+label = { zh = "Model Assignment", en = "Model Assignment" }
 desc = { zh = "控制同组候选的模型和实现方向。", en = "Assign models and directions within a group." }
 [core.config.fields.models_roles_boost_worker]
-label = { zh = "Boost 初做者", en = "Boost worker" }
-desc = { zh = "每轮先执行任务。默认继承主模型；切换供应商会发送任务和附件。", en = "Starts each round. Inherits the lead by default. The chosen provider receives the task and attachments." }
+label = { zh = "Boost Worker", en = "Boost Worker" }
+desc = { zh = "每轮先执行任务。所选供应商会收到任务和附件。", en = "Start each round. The selected provider receives the task and attachments." }
 
 [core.config.fields.models_roles_boost_improver]
-label = { zh = "Boost 改进者", en = "Boost improver" }
-desc = { zh = "复核并修正初稿。默认继承主模型；所选供应商会收到任务、附件和交接报告。", en = "Checks and corrects the first attempt. Inherits the lead by default. The provider receives the task, attachments and report." }
+label = { zh = "Boost Improver", en = "Boost Improver" }
+desc = { zh = "复核并改进初步结果。所选供应商会收到任务、附件和交接报告。", en = "Review and improve the initial result. The selected provider receives the task, attachments, and handoff report." }
 
 [core.config.fields.models_roles_approval]
-label = { zh = "权限审批", en = "Permission review" }
-desc = { zh = "仅限全局。向所选供应商发送操作、用户需求和受限上下文，可能产生费用。无人值守时由模型裁决；无结论则按原规则处理，可能弹窗。", en = "Global only. Sends actions, user requests and limited context to this provider. Charges may apply. Unattended decisions are automatic; inconclusive reviews may still prompt." }
+label = { zh = "Permission Review", en = "Permission Review" }
+desc = { zh = "由模型审批权限请求，仅限全局。所选供应商会收到操作、用户需求和部分上下文，可能收费。模型无法判断时，即使无人值守也可能需要你确认。", en = "Use a model to review permission requests globally. The selected provider receives the action, user request, and limited context. Charges may apply. Inconclusive reviews may prompt you even in unattended mode." }
 [core.config.fields.boost_max_rounds]
-label = { zh = "Boost 轮数上限", en = "Boost round limit" }
+label = { zh = "Boost Round Limit", en = "Boost Round Limit" }
 desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
 [core.config.fields.plan_review_mode]
-label = { zh = "计划审查", en = "Plan review" }
+label = { zh = "Plan Review", en = "Plan Review" }
 desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
 
 [core.config.opt.plan_review]
-manual = { zh = "手动", en = "Manual" }
-auto = { zh = "自动", en = "Automatic" }
+manual = { zh = "Manual", en = "Manual" }
+auto = { zh = "Auto", en = "Auto" }
 [core.config.fields.plan_unattended_strategy]
-label = { zh = "无人值守执行策略", en = "Unattended plan strategy" }
+label = { zh = "Unattended Plan Strategy", en = "Unattended Plan Strategy" }
 desc = { zh = "仅限全局。多代理会增加模型用量。人工审批时自行选择。", en = "Global only. Multi-agent strategies incur extra usage. Manual approval uses your selection." }
 [core.config.opt.plan_strategy]
-normal = { zh = "普通", en = "Normal" }
-recommended = { zh = "跟随推荐", en = "Follow recommendation" }
+normal = { zh = "Normal", en = "Normal" }
+recommended = { zh = "Follow Recommendation", en = "Follow Recommendation" }
 boost = { zh = "Boost", en = "Boost" }
 swarm = { zh = "Swarm", en = "Swarm" }
 turbo = { zh = "Turbo", en = "Turbo" }
@@ -303,11 +303,11 @@ turbo_git = { zh = "写入任务可能初始化 Git 并创建工作树。", en =
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Browser 子代理使用的模型。", en = "Model used by the Browser subagent." }
+desc = { zh = "Browser 子代理使用的模型。选择 Off 可停用该子代理。", en = "Model for the Browser subagent. Select Off to disable it." }
 
 [core.config.fields.models_roles_image_gen]
 label = { zh = "Image Generation", en = "Image Generation" }
-desc = { zh = "Agent 生图工具默认使用的图片生成模型（none 表示禁用）。", en = "Default image generation model used by the Agent image_gen tool (none disables)." }
+desc = { zh = "生图工具使用的模型。选择 Off 可停用该工具。", en = "Model for the image generation tool. Select Off to disable it." }
 
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
@@ -486,7 +486,7 @@ label = { zh = "Allow Network", en = "Allow Network" }
 desc = { zh = "沙盒 Shell 网络总开关，默认允许本地与外部网络。关闭时外网设置不生效。", en = "Master switch for sandboxed Shell networking. Local and external access are on by default. Overrides external access when off." }
 
 [core.config.fields.sandbox_external_network]
-label = { zh = "允许外网", en = "Allow external network" }
+label = { zh = "Allow External Network", en = "Allow External Network" }
 desc = { zh = "关闭后只允许回环。Linux 限同一命令及其子进程；macOS 和 Windows 可连接宿主本地服务。", en = "Turn off for loopback only. Linux limits this to the command tree. macOS and Windows may reach host services." }
 
 [core.config.fields.sandbox_on_denied]
@@ -502,15 +502,15 @@ label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
 desc = { zh = "Linux 普通工作区可选。共享目录写回宿主，HOME 其余改动随会话清理。", en = "Optional for Linux workspaces. Shared paths persist; other HOME changes are discarded after the session." }
 
 [core.config.fields.sandbox_share_host_tmp]
-label = { zh = "共享宿主临时目录", en = "Share host temp" }
+label = { zh = "Share Host Temp", en = "Share Host Temp" }
 desc = { zh = "允许受限命令读写已识别的宿主临时目录，文件跨会话保留。", en = "Let restricted commands read and write recognized host temporary directories. Files persist across sessions." }
 
 [core.config.fields.sandbox_share_tool_paths]
-label = { zh = "共享开发工具路径", en = "Share development tool paths" }
+label = { zh = "Share Tool Paths", en = "Share Tool Paths" }
 desc = { zh = "允许脚本改写已共享的缓存和依赖库，部分系统也共享可写工具链。限制外部读取时，仅允许读取工具入口及运行文件。", en = "Scripts can modify shared caches and dependency stores, and on some systems toolchains. Restricted reads expose only read-only tool entries and runtime files." }
 
 [core.config.fields.sandbox_allowed_read_dirs]
-label = { zh = "只读目录批准", en = "Read-only folders" }
+label = { zh = "Read-Only Folders", en = "Read-Only Folders" }
 desc = { zh = "供 Shell 与文件工具读取。目录缺失或被替换后停用；移除对应记录可撤销批准。", en = "Readable by Shell and file tools. Missing or replaced folders become inactive. Remove a record to revoke access." }
 
 [core.config.fields.sandbox_allowed_dirs]

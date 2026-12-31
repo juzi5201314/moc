@@ -630,7 +630,7 @@ function ImageRoleSelectorRow({
   const rowLabel = label ?? field.label;
 
   const currentValue = explicitText || (scope === "project" ? UNSET_SELECT_VALUE : fallbackText);
-  const fallbackLabel = fallbackText === "none" ? t("ss.disable_image_gen") : fallbackText;
+  const fallbackLabel = fallbackText === "none" ? t("common.off") : fallbackText;
 
   const missingExplicit =
     explicitText && explicitText !== "none" && !imageModels.includes(explicitText);
@@ -666,7 +666,7 @@ function ImageRoleSelectorRow({
               {t("common.default")} ({fallbackLabel})
             </SelectItem>
           )}
-          <SelectItem value="none">{t("ss.disable_image_gen")}</SelectItem>
+          <SelectItem value="none">{t("common.off")}</SelectItem>
           {missingExplicit && (
             <SelectItem value={explicitText}>{t("ss.not_found", { id: explicitText })}</SelectItem>
           )}
@@ -754,14 +754,10 @@ function ChatModelSelectorRow({
   const selector = typeof explicit === "string" ? explicit : "";
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
-  const explorer = field.path[1] === "roles" && field.path[2] === "explore";
-  const approval = field.path[1] === "roles" && field.path[2] === "approval";
-  if (approval && scope === "project") return null;
-  const inheritOnly =
-    field.path[1] === "roles" &&
-    ["plan_reviewer", "boost_worker", "boost_improver"].includes(field.path[2]);
-  const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
-  const titleRole = field.path[1] === "roles" && field.path[2] === "title";
+  const role = field.path[1] === "roles" ? field.path[2] : undefined;
+  if (role === "approval" && scope === "project") return null;
+  const subagent = role === "explore" || role === "browser";
+  const titleRole = role === "title";
   const isFusion = field.path[1] === "fusion";
   const swarm = field.path[0] === "swarm";
   const source = swarm ? "swarm" : field.path[2];
@@ -776,87 +772,62 @@ function ChatModelSelectorRow({
           label: t("ss.follow_role", { role: label }),
           keywords: ["role", path[2]],
         }));
-  // 项目覆盖不能掩盖全局配置自身的循环。
-  const roleOptions: SpecialModelOption[] = isFusion
-    ? []
-    : references.filter(
-        ({ value }) =>
-          canFollowRole(doc, source, value) &&
-          (scope !== "global" || canFollowRole(doc, source, value, true)),
-      );
-  if (swarm) {
-    roleOptions.unshift({
+  // 默认值、当前值和菜单共用同一组选项，避免同一个角色状态出现不同标签。
+  const roleOptions: SpecialModelOption[] = [];
+  if (subagent) {
+    roleOptions.push({
+      value: "inherit",
+      label: t("ss.use_parent"),
+      keywords: ["inherit", "parent"],
+    });
+  } else if (
+    titleRole ||
+    role === "plan_reviewer" ||
+    role === "boost_worker" ||
+    role === "boost_improver"
+  ) {
+    roleOptions.push({ value: "inherit", label: t("ss.use_main"), keywords: ["inherit", "main"] });
+  } else if (swarm) {
+    roleOptions.push({
       value: "inherit",
       label: t("sw.inherit_coordinator"),
       keywords: ["inherit", "coordinator"],
     });
+  }
+  if (subagent || role === "approval") {
+    roleOptions.push({ value: "none", label: t("common.off"), keywords: ["none", "disable"] });
+  } else if (titleRole) {
+    roleOptions.push({
+      value: "local",
+      label: t("ss.title_local"),
+      keywords: ["local", "heuristic"],
+    });
+  }
+  // 项目覆盖不能掩盖全局配置自身的循环。
+  if (!isFusion) {
+    for (const option of references) {
+      if (
+        canFollowRole(doc, source, option.value) &&
+        (scope !== "global" || canFollowRole(doc, source, option.value, true))
+      ) {
+        roleOptions.push(option);
+      }
+    }
   }
   const roleFallback = roleOptions.find((option) => option.value === fallbackText);
   const roleSelection = roleOptions.find((option) => option.value === selector);
   const canReset =
     !fallbackText.startsWith("role:") || fallbackText.includes("/") || !!roleFallback;
 
-  let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if (roleFallback) fallbackLabel = roleFallback.label;
-  else if ((explorer || browserRole || inheritOnly) && fallbackText === "inherit")
-    fallbackLabel = t("ss.use_parent");
-  else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
-  else if (approval && fallbackText === "none") fallbackLabel = t("common.off");
-  else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
-  else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
-  else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
-  else if (fallbackText) fallbackLabel = modelName(fallbackText);
+  const defaultLabel = t(isFusion ? "sf.unset" : "common.default");
+  const fallbackLabel =
+    roleFallback?.label ?? (fallbackText ? modelName(fallbackText) : defaultLabel);
 
   const specials: SpecialModelOption[] = [];
   if (canReset) {
     specials.push({ value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] });
   }
-  if (explorer || inheritOnly) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.use_parent"),
-        keywords: ["inherit", "parent"],
-      });
-    }
-    if (explorer && fallbackText !== "none") {
-      specials.push({
-        value: "none",
-        label: t("ss.disable_explorer"),
-        keywords: ["none", "disable"],
-      });
-    }
-  } else if (browserRole) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.use_parent"),
-        keywords: ["inherit", "parent"],
-      });
-    }
-    if (fallbackText !== "none") {
-      specials.push({
-        value: "none",
-        label: t("ss.disable_browser"),
-        keywords: ["none", "disable"],
-      });
-    }
-  } else if (titleRole) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.title_inherit"),
-        keywords: ["inherit", "main"],
-      });
-    }
-    if (fallbackText !== "local") {
-      specials.push({
-        value: "local",
-        label: t("ss.title_local"),
-        keywords: ["local", "heuristic"],
-      });
-    }
-  }
+
   specials.push(...roleOptions.filter((option) => option !== roleFallback));
 
   let displayLabel: string;
@@ -865,18 +836,6 @@ function ChatModelSelectorRow({
     displayLabel = fallbackLabel;
   } else if (roleSelection) {
     displayLabel = roleSelection.label;
-  } else if (approval && selector === "none") {
-    displayLabel = t("common.off");
-  } else if ((explorer || browserRole || inheritOnly) && selector === "inherit") {
-    displayLabel = t("ss.use_parent");
-  } else if (explorer && selector === "none") {
-    displayLabel = t("ss.disable_explorer");
-  } else if (browserRole && selector === "none") {
-    displayLabel = t("ss.disable_browser");
-  } else if (titleRole && selector === "inherit") {
-    displayLabel = t("ss.title_inherit");
-  } else if (titleRole && selector === "local") {
-    displayLabel = t("ss.title_local");
   } else if (parsed.model) {
     displayLabel = modelName(parsed.id);
     displayLevel = parsed.level;
