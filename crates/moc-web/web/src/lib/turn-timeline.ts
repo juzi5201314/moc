@@ -22,7 +22,8 @@ export type WorkRun = {
 };
 
 type ProcessPart = WorkRun | TextSegment;
-export type TurnPart = ProcessPart | Pinned;
+type HistorySegment = Extract<Segment, { kind: "history-work" }>;
+export type TurnPart = ProcessPart | Pinned | HistorySegment;
 type WorkGroup = {
   kind: "group";
   id: string;
@@ -97,7 +98,7 @@ export function pinnedSegment(segment: Segment): segment is Pinned {
   return segment.kind === "yield" || segment.kind === "plan" || segment.kind === "note";
 }
 
-function boundaryTime(part: Pinned | TextSegment): number | undefined {
+function boundaryTime(part: Pinned | TextSegment | HistorySegment): number | undefined {
   if (part.kind === "text") return part.block.startMs;
   if (part.kind === "yield" && part.block.atMs !== undefined) {
     return part.block.atMs + (part.block.durationMs ?? 0);
@@ -105,10 +106,11 @@ function boundaryTime(part: Pinned | TextSegment): number | undefined {
   return part.block.atMs;
 }
 
-function resumeTime(part: Pinned | TextSegment): number | undefined {
+function resumeTime(part: Pinned | TextSegment | HistorySegment): number | undefined {
   switch (part.kind) {
     case "plan":
       return part.block.resumeMs;
+    case "history-work":
     case "yield":
       return undefined;
     case "text":
@@ -123,7 +125,7 @@ function duration(from?: number, to?: number): number | undefined {
 }
 
 /** 第一层只合并连续活动。正文和独立行始终切段，时间戳缺失也不会改变顺序。 */
-export function workParts(turn: Turn): TurnPart[] {
+export function workParts(turn: Turn, separateHistory = false): TurnPart[] {
   const parts: TurnPart[] = [];
   let from = turnStartMs(turn);
   let run: WorkRun | undefined;
@@ -135,7 +137,11 @@ export function workParts(turn: Turn): TurnPart[] {
   }
   for (const segment of turn.segments) {
     if (segment === turn.delivery) pastDelivery = true;
-    if (segment.kind === "text" || pinnedSegment(segment)) {
+    if (
+      segment.kind === "text" ||
+      pinnedSegment(segment) ||
+      (separateHistory && segment.kind === "history-work" && segment.block.work.has_text)
+    ) {
       close(boundaryTime(segment));
       parts.push(segment);
       from = resumeTime(segment);
@@ -220,18 +226,23 @@ function foldDelivered(turn: Turn, parts: TurnPart[], delivery: Segment | undefi
   return rows;
 }
 
-export function turnTimeline(turn: Turn, live = false) {
+export function turnTimeline(turn: Turn, live = false, separateWork = false) {
   const errorNotice = turn.segments.findLast(
     (part) => part.kind === "notice" && !part.inline && part.block.tone === "error",
   );
   const delivery = live || errorNotice ? undefined : turn.delivery;
-  const parts = workParts(turn);
+  const parts = workParts(turn, separateWork);
   const shell = turn.activity[0]?.kind === "bash" && !turn.user;
-  const rows = shell ? turn.segments : foldDelivered(turn, parts, delivery);
+  const folded = shell ? turn.segments : foldDelivered(turn, parts, delivery);
+  const rows = separateWork
+    ? folded.flatMap<WorkRow>((row) => (row.kind === "group" ? row.inner : [row]))
+    : folded;
   return {
     rows,
     active: live ? parts.at(-1) : undefined,
-    hasProcess: rows.some((row) => row.kind === "work" || row.kind === "group"),
+    hasProcess: rows.some(
+      (row) => row.kind === "work" || row.kind === "group" || row.kind === "history-work",
+    ),
     errorNotice,
   };
 }

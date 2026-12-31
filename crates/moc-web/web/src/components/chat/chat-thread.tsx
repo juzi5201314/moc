@@ -2042,12 +2042,12 @@ function AssistantTurn({
 }) {
   const t = useT();
   const workCollapse = usePrefs((state) => state.workCollapse);
-  const expandWork =
-    !live && (workCollapse === "never" || (workCollapse === "previous" && inLatestTurn));
+  const expandWork = !live && workCollapse === "never";
+  const separateWork = workCollapse === "previous" && inLatestTurn;
   const segments = turn.segments;
   const { rows, active, errorNotice, hasProcess } = useMemo(
-    () => turnTimeline(turn, live),
-    [turn, live],
+    () => turnTimeline(turn, live, separateWork),
+    [turn, live, separateWork],
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
@@ -2137,12 +2137,12 @@ function AssistantTurn({
             work={segment.block.work}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
-              const body = historyWorkParts(turn, blocks, offset, paged);
+              const parts = historyWorkParts(turn, blocks, offset, paged);
               const items =
-                body.length === 1 && body[0].kind === "work"
-                  ? activityOf(body[0])
-                  : body.map((part) =>
-                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+                !body && parts.length === 1 && parts[0].kind === "work"
+                  ? activityOf(parts[0])
+                  : parts.map((part) =>
+                      part.kind === "work" ? foldRun(part, !body) : renderSegment(part, { body }),
                     );
               return (
                 <ThreadWindow

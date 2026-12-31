@@ -1655,7 +1655,8 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
   }
 });
 
-it("默认展开最新提问的全部工作段，下一条用户消息才触发折叠", () => {
+it("最新轮次分段折叠工作并常显模型消息，下一条用户消息才合并工作段", () => {
+  usePrefs.setState({ workCollapse: "previous" });
   mockThreadResize();
   const view = createView(info);
   view.blocks = [
@@ -1670,6 +1671,7 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
   const mutate = (run: (current: typeof view) => void) =>
     act(() => useTranscript.getState().mutate(info.id, run));
   expect(thread.getByRole("button", { name: "Worked 1s", expanded: false })).toBeTruthy();
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
   mutate((current) => {
     current.running = false;
     current.blocks.push(
@@ -1677,8 +1679,21 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
       { kind: "footer", id: "f1", atMs: 5000, finishReason: "Stop" },
     );
   });
-  const first = thread.getByRole("button", { name: "Worked 4s", expanded: true });
-  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: true })).toHaveLength(3);
+  const first = thread.getByRole("button", { name: "Worked 1s", expanded: false });
+  const last = thread.getByRole("button", { name: "Worked 2s", expanded: false });
+  expect(thread.getAllByRole("button", { name: /^Worked/ })).toHaveLength(2);
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  fireEvent.click(first);
+  expect(thread.getByText("检查依赖")).toBeTruthy();
+  expect(last.getAttribute("aria-expanded")).toBe("false");
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  fireEvent.click(first);
+  thread.rerender(<ChatThread sessionId="other" />);
+  thread.rerender(<ChatThread sessionId={info.id} />);
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(2);
   expect(thread.getByText("开始构建")).toBeTruthy();
   mutate((current) => {
     current.blocks.push(
@@ -1686,11 +1701,13 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
       { kind: "bash", id: "b", command: "pwd", output: "/tmp", atMs: 5200 },
     );
   });
-  expect(first.getAttribute("aria-expanded")).toBe("true");
+  expect(thread.getByRole("button", { name: "Worked 2s", expanded: false })).toBeTruthy();
+  expect(thread.getByText("开始构建")).toBeTruthy();
   mutate((current) => {
     current.blocks.push({ kind: "user", id: "u2", text: "测试", images: [], atMs: 6000 });
   });
-  expect(first.getAttribute("aria-expanded")).toBe("false");
+  const previous = thread.getByRole("button", { name: "Worked 4s", expanded: false });
+  expect(thread.queryByText("开始构建")).toBeNull();
   expect(thread.getByText("构建成功")).toBeTruthy();
   mutate((current) => {
     current.blocks.push(
@@ -1698,7 +1715,7 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
       { kind: "footer", id: "f2", atMs: 9000, finishReason: "Stop" },
     );
   });
-  const second = thread.getByRole("button", { name: "Worked 3s", expanded: true });
+  const second = thread.getByRole("button", { name: "Worked 3s", expanded: false });
   act(() => usePrefs.setState({ workCollapse: "never" }));
   expect(thread.getAllByRole("button", { name: /^Worked/, expanded: true })).toHaveLength(4);
   fireEvent.click(second);
@@ -1706,12 +1723,100 @@ it("默认展开最新提问的全部工作段，下一条用户消息才触发�
   fireEvent.click(second);
   expect(second.getAttribute("aria-expanded")).toBe("true");
   act(() => usePrefs.setState({ workCollapse: "all" }));
-  expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(previous.getAttribute("aria-expanded")).toBe("false");
   expect(second.getAttribute("aria-expanded")).toBe("false");
   thread.unmount();
 });
 
+it.each([false, true])("恢复最新轮次后按段折叠工作并显示中间正文（分页：%s）", async (paged) => {
+  usePrefs.setState({ workCollapse: "previous" });
+  mockThreadResize();
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(1200);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1200);
+  useTranscript.getState().ensureView(info);
+  const entries: TranscriptEntry[] = [
+    {
+      id: "work-1",
+      at_ms: 1000,
+      message: { role: "Assistant", content: [{ Reasoning: { Text: { text: "检查依赖" } } }] },
+    },
+    {
+      id: "progress",
+      at_ms: 2000,
+      message: { role: "Assistant", content: [{ Text: "开始构建" }] },
+      response: { model: "m", text_spans: [{ start_ms: 1000, end_ms: 2000 }] },
+    },
+    {
+      id: "work-2",
+      at_ms: 3000,
+      message: { role: "Assistant", content: [{ Reasoning: { Text: { text: "检查构建结果" } } }] },
+    },
+  ];
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const { target } = params as { target: { offset: number; end_offset?: number } };
+    return {
+      type: "view",
+      payload: {
+        kind: "work",
+        entries: entries.slice(target.offset, target.end_offset),
+        chat: {},
+      },
+    };
+  });
+  const view = createView(info);
+  view.blocks = entriesToBlocks(
+    [
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "检查" }] } },
+      {
+        id: "answer",
+        at_ms: 5000,
+        message: { role: "Assistant", content: [{ Text: "构建成功" }] },
+        finish_reason: "Stop",
+        response: { model: "m", text_spans: [{ start_ms: 4000, end_ms: 5000 }] },
+      },
+    ],
+    [],
+    "history:",
+    {
+      folded_work: {
+        answer: {
+          first_id: "work-1",
+          last_id: "answer",
+          at_ms: 1000,
+          has_text: true,
+          ...(paged ? { page_starts: [2] } : {}),
+        },
+      },
+    },
+  );
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  await thread.findByText("开始构建");
+  await waitFor(() => {
+    expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(2);
+  });
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  expect(call).toHaveBeenCalledTimes(paged ? 2 : 1);
+  const folds = thread.getAllByRole("button", { name: /^Worked/ });
+  fireEvent.click(folds[1]);
+  expect(thread.getByText("检查构建结果")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.blocks.push({ kind: "user", id: "next", text: "测试", images: [], atMs: 6000 });
+    }),
+  );
+  expect(thread.queryByText("开始构建")).toBeNull();
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(1);
+  thread.unmount();
+});
+
 it("手动收起 Worked 后续跑，Working 无需切换会话就能展开", () => {
+  usePrefs.setState({ workCollapse: "never" });
   mockThreadResize();
   const view = createView(info);
   view.blocks = [

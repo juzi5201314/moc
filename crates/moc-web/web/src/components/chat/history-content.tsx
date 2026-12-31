@@ -69,7 +69,7 @@ type WorkProps = {
 const pageKey = (offset: number) => String(offset);
 const estimateWorkPage = () => 480;
 
-/** 只有展开后的折叠面板挂载此组件，读回的活动不进入消息列表和分页游标。 */
+/** 展开工作详情或显示最新一轮的中间正文时按页读取，不改动消息列表和分页游标。 */
 export function HistoryWorkContent(props: WorkProps) {
   const { work } = props;
   const offsets = useMemo(() => [0, ...(work.page_starts ?? [])], [work]);
