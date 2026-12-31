@@ -20,7 +20,7 @@ use moc_tui::test_support::{
     execute_command, handle_modal_key, handle_mouse_with_connection, load_display_session,
     restore_parked_plan,
 };
-use moc_tui::theme::Theme;
+use moc_tui::theme::{ColorLevel, Theme};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -121,7 +121,9 @@ impl PlanHarness {
         let attached = attach_session(&connection.client, &session.id, false)
             .await
             .expect("订阅计划会话");
-        let mut app = App::new(Theme::global(), tx);
+        static TEST_THEME: std::sync::LazyLock<Theme> =
+            std::sync::LazyLock::new(|| Theme::resolved(ColorLevel::TrueColor));
+        let mut app = App::new(&TEST_THEME, tx);
         app.attached_sessions
             .insert(session.id.clone(), attached.subscription_id);
         app.models = connection
