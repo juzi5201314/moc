@@ -125,7 +125,9 @@ impl ArtifactStore {
                 && let Some(name) = relative.file_name()
             {
                 if relative.parent() == Some(Path::new("")) {
-                    return Ok(format!("artifact://{kind}/{}", name.to_string_lossy()));
+                    let name = name.to_string_lossy();
+                    let name = crate::session::packed::logical(&root, &name);
+                    return Ok(format!("artifact://{kind}/{name}"));
                 }
                 if kind == "browser" && relative.parent() == Some(Path::new("downloads")) {
                     return Ok(format!(
@@ -215,7 +217,17 @@ impl ArtifactStore {
                         "artifact hidden files are not allowed",
                     ));
                 }
-                let path = checked_child(&root, name, "E_ARTIFACT_PATH", "E_ARTIFACT_NOT_FOUND")?;
+                let source = crate::session::packed::physical(&root, name);
+                let path = checked_child(
+                    &root,
+                    source
+                        .file_name()
+                        .ok_or_else(|| ResourceError::new("E_ARTIFACT_PATH", artifact_shape()))?,
+                    "E_ARTIFACT_PATH",
+                    "E_ARTIFACT_NOT_FOUND",
+                )?;
+                let path = crate::session::packed::view(&self.paths, &path)
+                    .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
                 Ok(ResolvedResource {
                     uri: input.to_owned(),
                     backing: ResourceBacking::File(path),
@@ -332,9 +344,12 @@ impl ArtifactStore {
             .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
         let name = format!("{}-output.txt", crate::ids::entry_id());
         let path = directory.join(name);
-        tokio::fs::write(&path, text.as_bytes())
-            .await
-            .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
+        let bytes = text.as_bytes().to_vec();
+        let path =
+            moc_shared::task::spawn_blocking(move || crate::session::packed::create(&path, &bytes))
+                .await
+                .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?
+                .map_err(|error| ResourceError::new("E_ARTIFACT_PATH", error.to_string()))?;
         self.uri_for_path(&path)
     }
 
@@ -376,7 +391,11 @@ impl ArtifactStore {
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = crate::session::packed::logical(
+                Path::new(kind),
+                &entry.file_name().to_string_lossy(),
+            )
+            .to_owned();
             let uri = format!("artifact://{kind}/{name}");
             let extracted = matches!(kind, "artifacts" | "widgets" | "sketches")
                 .then(|| title::extract_file_title(&entry.path()))
@@ -603,7 +622,8 @@ impl ResourceRouter {
                     ("raw", []) => true,
                     ("compaction", [name]) => {
                         (name == "INDEX.md" || name.starts_with("segment-"))
-                            && context.paths.compaction().join(name).is_file()
+                            && crate::session::packed::physical(&context.paths.compaction(), name)
+                                .is_file()
                     }
                     _ => false,
                 };

@@ -1242,7 +1242,7 @@ fn journals_under_sync(
                     || (directory
                         .file_name()
                         .is_some_and(|name| name == "compaction")
-                        && name.ends_with(".md")));
+                        && (name.ends_with(".md") || super::packed::is_packed(&path))));
             if super::maintenance::journal_path(&path).is_some() || archive {
                 found.push(path);
             }

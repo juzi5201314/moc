@@ -15,6 +15,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
+- **离线压缩会话树**：关闭目标会话及其子会话后运行 `cargo run --locked -p moc-core --example pack_session -- --apply <主会话日志路径>`。迁移后需使用支持压缩分段的新版（见 [存储说明](docs/limits.md)）。
 - **Agent 效果评测**：`cargo test --locked -p moc-core --example agent_lab` 跑离线测试。`cargo run --locked -p moc-core --example agent_lab -- offline --case all --output <仓库外新目录>` 校验四题全链路；`run` 须显式指定 `--model`，会消耗真实用量。复算与对照见 [docs/agent-lab.md](docs/agent-lab.md)。
 
 ## 运行与发布要点

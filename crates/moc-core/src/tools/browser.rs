@@ -447,6 +447,13 @@ async fn write_screenshot_artifact(
     Ok((uri, png_bytes.len()))
 }
 
+fn inline_screenshot(shot: &CapturedScreenshot) -> moc_llm::ImageSource {
+    moc_llm::ImageSource::Base64 {
+        media_type: "image/png".to_owned(),
+        data: base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes),
+    }
+}
+
 async fn save_screenshot_artifact(
     ctx: &ToolCtx,
     shot: &CapturedScreenshot,
@@ -472,10 +479,7 @@ async fn attach_screenshots(
             shot.width, shot.height
         ));
         if ctx.accepts_image && idx < MAX_INLINE_IMAGES {
-            images.push(moc_llm::ImageSource::Base64 {
-                media_type: "image/png".to_owned(),
-                data: base64::engine::general_purpose::STANDARD.encode(&shot.png_bytes),
-            });
+            images.push(inline_screenshot(shot));
         }
     }
     if !ctx.accepts_image {
@@ -983,6 +987,8 @@ impl Tool for BrowserSnapshotTool {
 struct BrowserScreenshotArgs {
     full_page: Option<bool>,
     selector: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
 pub struct BrowserScreenshotTool;
@@ -1009,6 +1015,10 @@ impl Tool for BrowserScreenshotTool {
             "browser_screenshot",
             schema(
                 json!({
+                    "preview": {
+                        "type": "boolean",
+                        "description": "Use true for intermediate visual checks: return the image inline without a persistent PNG artifact. Omit for final evidence or sharing."
+                    },
                     "full_page": {
                         "type": "boolean",
                         "description": "Capture the full scrollable page instead of only the visible viewport (default false)."
@@ -1031,6 +1041,12 @@ impl Tool for BrowserScreenshotTool {
         Box::pin(async move {
             let args: BrowserScreenshotArgs = serde_json::from_value(args)
                 .map_err(|err| ToolError::new("E_BAD_PAYLOAD", err.to_string()))?;
+            if args.preview && !ctx.accepts_image {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "Preview requires image input. Omit preview to save the screenshot.",
+                ));
+            }
             let session = ensure_browser_session(ctx).await?;
             let shot = if let Some(sel) = args
                 .selector
@@ -1055,7 +1071,12 @@ impl Tool for BrowserScreenshotTool {
                 state.title, state.url, shot.width, shot.height
             );
             let mut images = Vec::new();
-            attach_screenshots(ctx, &[shot], &mut text, &mut images).await?;
+            if args.preview {
+                text.push_str(" (inline preview; no saved artifact)");
+                images.push(inline_screenshot(&shot));
+            } else {
+                attach_screenshots(ctx, &[shot], &mut text, &mut images).await?;
+            }
             let mut outcome = ToolOutcome::success(text);
             outcome.images = images;
             Ok(outcome)

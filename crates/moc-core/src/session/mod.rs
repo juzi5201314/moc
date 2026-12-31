@@ -7,6 +7,7 @@ mod history_cache;
 pub use moc_shared::lock;
 pub(crate) mod log;
 pub mod maintenance;
+pub(crate) mod packed;
 pub(crate) mod search;
 pub mod state;
 pub mod store;
