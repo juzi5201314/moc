@@ -332,7 +332,13 @@ pub(crate) async fn compact(
     let role = &config.roles.compaction_evidence;
     if role != "none"
         && let Ok(model) = config.resolve_decision_model(role)
-        && let Some(contest) = quotes.contest(state, context_start, session_counter, &inner.tools)
+        && let Some(contest) = quotes.contest(
+            state,
+            context_start,
+            session_counter,
+            &inner.tools,
+            &summary[..prefix],
+        )
         && let Some(response) = inner
             .score_evidence(&state.session.id, &model, &contest.request, &op.cancel)
             .await?
