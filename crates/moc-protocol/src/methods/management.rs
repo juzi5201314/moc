@@ -323,6 +323,17 @@ pub struct StorageReport {
     pub samples: Vec<StorageSample>,
 }
 
+/// 仅发给发起统计的连接。占用已统计完毕，可清理分组随原请求的最终响应返回。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StorageUsage;
+impl Method for StorageUsage {
+    const NAME: &'static str = "storage/usage";
+    type Params = StorageReport;
+    type Result = Empty;
+    crate::method::json_codec!();
+}
+impl ServerNotification for StorageUsage {}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StorageSample {

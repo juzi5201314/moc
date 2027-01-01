@@ -1,5 +1,5 @@
-import { ArrowDownIcon, ArrowUpIcon, ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { ArrowDownIcon, ArrowUpIcon, ChevronRightIcon, XIcon } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -16,8 +16,10 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SessionStorage, StorageReport } from "@/protocol/types";
 import { SegmentedControl } from "../settings-controls";
+import { Confirmation } from "./confirm";
 import {
   available,
+  type ConfirmationRequest,
   type Filter,
   filters,
   listSessions,
@@ -27,25 +29,24 @@ import {
   summarize,
 } from "./model";
 import { Breakdown, Overview, UsageBar } from "./overview";
-
-export type Request =
-  | { type: "delete" | "review"; items: SessionStorage[] }
-  | { type: "protect"; item: SessionStorage };
-const pageSize = 6;
+import { applyStorage } from "./storage-store";
+import { VirtualRows } from "./virtual-rows";
 
 export function StorageList({
   report,
-  request,
+  scanning,
+  updating,
 }: {
   report: StorageReport;
-  request: (action: Request) => void;
+  scanning: boolean;
+  updating: boolean;
 }) {
   const t = useT();
   const [grouped, setGrouped] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const [page, setPage] = useState(0);
+  const [confirmation, request] = useState<ConfirmationRequest>();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [selection, setSelection] = useState(new Set<string>());
   const [sort, setSort] = useState<SortKey>("total");
@@ -53,20 +54,18 @@ export function StorageList({
   const active = parts.find((key) => key === sort);
   const found = useMemo(
     () => listSessions(report.sessions, search, cwd, filter, Date.now()),
-    [report, search, cwd, filter],
+    [report.sessions, search, cwd, filter],
   );
   const rows = useMemo(() => rowsFor(found, grouped, sort, dir), [found, grouped, sort, dir]);
-  const scope = useMemo(
-    () => summarize(selection.size ? found.filter((s) => selection.has(s.id)) : found),
-    [found, selection],
+  const selectable = useMemo(() => (grouped ? [] : found.filter(available)), [grouped, found]);
+  const selected = useMemo(
+    () => (selection.size ? selectable.filter((s) => selection.has(s.id)) : []),
+    [selectable, selection],
   );
-  const pages = Math.ceil(rows.length / pageSize);
-  const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
-  const selectable = visible.map((r) => r.items[0]).filter(available);
-  const selected = selectable.filter((item) => selection.has(item.id)).length;
+  const scope = useMemo(() => summarize(selected.length ? selected : found), [found, selected]);
+  const checking = scanning && report.enabled;
   function reset() {
     setSelection(new Set());
-    setPage(0);
     setExpanded(null);
   }
   function pick(items: SessionStorage[], checked: boolean) {
@@ -79,7 +78,6 @@ export function StorageList({
     setExpanded(null);
   }
   function sortBy(key: SortKey) {
-    setPage(0);
     setExpanded(null);
     setSort(key);
     setDir(sort === key ? -dir : -1);
@@ -113,8 +111,10 @@ export function StorageList({
       />
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-code p-3">
         <div className="min-w-44 flex-1">
-          <div className="font-medium">
-            {t("storage.available", { bytes: formatBytes(scope.free) })}
+          <div className="font-medium" role="status">
+            {checking
+              ? t("storage.checking")
+              : t("storage.available", { bytes: formatBytes(scope.free) })}
           </div>
           <div className="mt-1 text-xs text-muted-foreground">
             {t(report.enabled ? "storage.hint" : "storage.off")}
@@ -122,17 +122,17 @@ export function StorageList({
         </div>
         <Button
           size="sm"
-          disabled={!report.enabled || !scope.free}
+          disabled={scanning || updating || !report.enabled || !scope.free}
           onClick={() => request({ type: "review", items: scope.items })}
         >
           {t("storage.review")}
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {selection.size > 0 ? (
+        {selected.length > 0 ? (
           <>
             <span className="mr-auto text-ui">
-              {t("storage.selected", { n: selection.size, bytes: formatBytes(scope.total) })}
+              {t("storage.selected", { n: selected.length, bytes: formatBytes(scope.total) })}
             </span>
             <Button size="xs" variant="ghost" onClick={() => setSelection(new Set())}>
               {t("storage.clear")}
@@ -140,6 +140,7 @@ export function StorageList({
             <Button
               size="xs"
               variant="destructive"
+              disabled={updating}
               onClick={() => request({ type: "delete", items: scope.items })}
             >
               {t("storage.remove")}
@@ -183,7 +184,7 @@ export function StorageList({
               <SelectContent>
                 <SelectGroup>
                   {filters.map((key) => (
-                    <SelectItem key={key} value={key}>
+                    <SelectItem key={key} value={key} disabled={checking && key === "cleanable"}>
                       {key === "30" || key === "90"
                         ? t("storage.inactive", { days: key })
                         : t(`storage.${key}`)}
@@ -209,14 +210,18 @@ export function StorageList({
           </>
         )}
       </div>
-      <div className="min-w-0 divide-y divide-border-subtle text-xs">
+      <div className="flex min-h-0 min-w-0 flex-col text-xs">
         <div className="flex items-center gap-2 pb-2 text-muted-foreground">
           {!grouped && (
             <Checkbox
-              disabled={!selectable.length}
-              aria-label={t("storage.page")}
+              disabled={updating || !selectable.length}
+              aria-label={t("storage.select_all")}
               checked={
-                selected === 0 ? false : selected === selectable.length ? true : "indeterminate"
+                selected.length === 0
+                  ? false
+                  : selected.length === selectable.length
+                    ? true
+                    : "indeterminate"
               }
               onCheckedChange={(v) => pick(selectable, v === true)}
             />
@@ -228,137 +233,135 @@ export function StorageList({
             {column(active ?? "total")}
           </div>
         </div>
-        {visible.map((row) => {
-          const item = row.items[0];
-          const title = grouped ? item.cwd : item.title || t("session.new_title");
-          const locked = !grouped && !available(item);
-          const open = !grouped && expanded === item.id;
-          const all = [item];
-          return (
-            <Fragment key={grouped ? item.cwd : item.id}>
-              <div
-                className={cn(
-                  "flex items-center gap-2 hover:bg-surface-hover",
-                  selection.has(item.id) && "bg-accent",
-                )}
-              >
-                {!grouped && (
-                  <Checkbox
-                    aria-label={title}
-                    disabled={locked}
-                    checked={selection.has(item.id)}
-                    onCheckedChange={(v) => pick(all, v === true)}
-                  />
-                )}
-                <button
-                  className={cn(cols, "min-w-0 flex-1 py-2 text-right")}
-                  type="button"
-                  aria-expanded={grouped ? undefined : open}
-                  onClick={() => {
-                    if (grouped) {
-                      setCwd(item.cwd);
-                      setGrouped(false);
-                      reset();
-                    } else setExpanded(open ? null : item.id);
-                  }}
-                >
-                  <span className="min-w-0 text-left">
-                    <span className="block truncate text-ui font-medium" title={title}>
-                      {title}
-                    </span>
-                    <span className="block truncate text-text-tertiary" title={item.cwd}>
-                      {grouped ? t("storage.count", { n: row.items.length }) : item.cwd}
-                      <span className="sm:hidden"> · {relativeTime(row.updated_at_ms)}</span>
-                    </span>
-                  </span>
-                  <span
-                    className="hidden text-muted-foreground sm:block"
-                    title={localDateTime(row.updated_at_ms)}
+        {rows.length > 0 ? (
+          <VirtualRows
+            key={JSON.stringify([grouped, cwd, search, filter, sort, dir])}
+            items={rows}
+            itemKey={(row) => (grouped ? row.items[0].cwd : row.items[0].id)}
+            label={t(grouped ? "storage.workspaces" : "storage.sessions")}
+            estimate={54}
+            className="max-h-[55dvh] min-h-[min(10rem,30dvh)]"
+          >
+            {(row) => {
+              const item = row.items[0];
+              const title = grouped ? item.cwd : item.title || t("session.new_title");
+              const locked = !grouped && !available(item);
+              const open = !grouped && expanded === item.id;
+              const all = [item];
+              let free = row.free ? formatBytes(row.free) : "—";
+              if (checking) free = "…";
+              if (locked) free = t(item.protected ? "storage.protected" : "storage.busy");
+              return (
+                <div className="border-t border-border-subtle">
+                  <div
+                    className={cn(
+                      "flex items-center gap-2 hover:bg-surface-hover",
+                      !locked && selection.has(item.id) && "bg-accent",
+                    )}
                   >
-                    {relativeTime(row.updated_at_ms)}
-                  </span>
-                  <span className="text-muted-foreground">
-                    {locked
-                      ? t(item.protected ? "storage.protected" : "storage.busy")
-                      : row.free
-                        ? formatBytes(row.free)
-                        : "—"}
-                  </span>
-                  <span className="flex flex-col gap-1 font-medium">
-                    {formatBytes(active ? row[active] : row.total)}
-                    <UsageBar size={row} small />
-                  </span>
-                  <ChevronRightIcon
-                    className={cn("size-3.5 text-text-tertiary", open && "rotate-90")}
-                  />
-                </button>
-              </div>
-              {open && (
-                <div className="flex flex-col gap-3 rounded-lg bg-code p-3">
-                  <Breakdown size={row} />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mr-auto text-muted-foreground">
-                      {localDateTime(row.updated_at_ms)} · {formatBytes(row.total)}
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => request({ type: "protect", item })}
+                    {!grouped && (
+                      <Checkbox
+                        aria-label={title}
+                        disabled={locked || updating}
+                        checked={!locked && selection.has(item.id)}
+                        onCheckedChange={(v) => pick(all, v === true)}
+                      />
+                    )}
+                    <button
+                      className={cn(cols, "min-w-0 flex-1 py-2 text-right")}
+                      type="button"
+                      aria-expanded={grouped ? undefined : open}
+                      onClick={() => {
+                        if (grouped) {
+                          setCwd(item.cwd);
+                          setGrouped(false);
+                          reset();
+                        } else setExpanded(open ? null : item.id);
+                      }}
                     >
-                      {t(item.protected ? "storage.unprotect" : "storage.protect")}
-                    </Button>
-                    {!locked && (
-                      <>
+                      <span className="min-w-0 text-left">
+                        <span className="block truncate text-ui font-medium" title={title}>
+                          {title}
+                        </span>
+                        <span className="block truncate text-text-tertiary" title={item.cwd}>
+                          {grouped ? t("storage.count", { n: row.items.length }) : item.cwd}
+                          <span className="sm:hidden"> · {relativeTime(row.updated_at_ms)}</span>
+                        </span>
+                      </span>
+                      <span
+                        className="hidden text-muted-foreground sm:block"
+                        title={localDateTime(row.updated_at_ms)}
+                      >
+                        {relativeTime(row.updated_at_ms)}
+                      </span>
+                      <span className="text-muted-foreground">{free}</span>
+                      <span className="flex flex-col gap-1 font-medium">
+                        {formatBytes(active ? row[active] : row.total)}
+                        <UsageBar size={row} small />
+                      </span>
+                      <ChevronRightIcon
+                        className={cn("size-3.5 text-text-tertiary", open && "rotate-90")}
+                      />
+                    </button>
+                  </div>
+                  {open && (
+                    <div className="flex flex-col gap-3 rounded-lg bg-code p-3">
+                      <Breakdown size={row} />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="mr-auto text-muted-foreground">
+                          {localDateTime(row.updated_at_ms)} · {formatBytes(row.total)}
+                        </span>
                         <Button
                           size="xs"
                           variant="secondary"
-                          disabled={!row.free}
-                          onClick={() => request({ type: "review", items: all })}
+                          disabled={scanning || updating}
+                          onClick={() => void applyStorage({ type: "protect", item })}
                         >
-                          {t("storage.review")}
+                          {t(item.protected ? "storage.unprotect" : "storage.protect")}
                         </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          onClick={() => request({ type: "delete", items: all })}
-                        >
-                          {t("storage.remove")}
-                        </Button>
-                      </>
-                    )}
-                  </div>
+                        {!locked && (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              disabled={scanning || updating || !row.free}
+                              onClick={() => request({ type: "review", items: all })}
+                            >
+                              {t("storage.review")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="destructive"
+                              onClick={() => request({ type: "delete", items: all })}
+                              disabled={updating}
+                            >
+                              {t("storage.remove")}
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </Fragment>
-          );
-        })}
-        {!rows.length && (
+              );
+            }}
+          </VirtualRows>
+        ) : (
           <p className="py-6 text-center text-muted-foreground">{t("storage.none")}</p>
         )}
-        {pages > 1 && (
-          <div className="flex items-center justify-end gap-2 pt-2 text-muted-foreground">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t("storage.previous")}
-              disabled={!page}
-              onClick={() => setPage(page - 1)}
-            >
-              <ChevronLeftIcon />
-            </Button>
-            {page + 1} / {pages}
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t("storage.next")}
-              disabled={page + 1 >= pages}
-              onClick={() => setPage(page + 1)}
-            >
-              <ChevronRightIcon />
-            </Button>
-          </div>
-        )}
       </div>
+      {confirmation && (
+        <Confirmation
+          request={confirmation}
+          report={report}
+          cancel={() => request(undefined)}
+          apply={(op) => {
+            request(undefined);
+            if (op.type === "clean") setSelection(new Set());
+            void applyStorage(op);
+          }}
+        />
+      )}
     </>
   );
 }

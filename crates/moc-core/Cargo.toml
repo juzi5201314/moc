@@ -41,6 +41,7 @@ memmap2.workspace = true
 parking_lot.workspace = true
 fs4.workspace = true
 portable-pty.workspace = true
+rayon = "1.12"
 regex-syntax = "0.8"
 ryu = "1"
 serde.workspace = true

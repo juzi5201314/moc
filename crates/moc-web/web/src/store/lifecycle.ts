@@ -1702,8 +1702,8 @@ export async function compactSkills(sessionId: string, action: SkillsCompactActi
   }
 }
 
-/** 删除成功后的统一收尾：关标签页、清订阅、丢 transcript、从列表移除并重列。 */
-function finalizeDeleted(sessionIds: string[]): void {
+/** 删除成功后的统一收尾：关标签页、清订阅、丢 transcript、从列表移除。 */
+function finalizeDeleted(sessionIds: string[], refresh = true): void {
   for (const id of sessionIds) {
     clearSubagentFocus(id);
     cancelViewReads(id);
@@ -1712,8 +1712,11 @@ function finalizeDeleted(sessionIds: string[]): void {
     useTabs.getState().close(id);
     usePanel.getState().dropSession(id);
     useTranscript.getState().drop(id);
-    useSessions.getState().remove(id);
+    const sessions = useSessions.getState();
+    // 已收到服务端删除通知时保留删除版本，避免在途列表响应重新插入该会话。
+    if (sessions.statuses[id]?.state !== "deleted") sessions.remove(id);
   }
+  if (!refresh) return;
   void useSessions
     .getState()
     .refresh()
@@ -1731,25 +1734,30 @@ export async function deleteSession(
   finalizeDeleted([sessionId]);
 }
 
-/**
- * 批量删除工作区下的会话。被锁（运行中 / 其他前端持有）的会话会失败，
- * 返回失败数量；成功的已从本地移除。
- */
+/** 限制并发删除数，返回成功的 ID，保留未删除的会话。 */
 export async function deleteSessions(
   sessionIds: string[],
-  worktreeAction?: WorktreeDeleteAction,
-): Promise<number> {
-  const results = await Promise.allSettled(
-    sessionIds.map((id) =>
-      rpc.call("session/delete", {
-        session_id: id,
-        ...(worktreeAction ? { worktree_action: worktreeAction } : {}),
-      }),
-    ),
-  );
-  const removed = sessionIds.filter((_, index) => results[index].status === "fulfilled");
-  if (removed.length > 0) finalizeDeleted(removed);
-  return results.length - removed.length;
+  {
+    worktreeAction,
+    refresh = true,
+  }: { worktreeAction?: WorktreeDeleteAction; refresh?: boolean } = {},
+): Promise<string[]> {
+  const removed: string[] = [];
+  const concurrency = 6;
+  for (let i = 0; i < sessionIds.length; i += concurrency) {
+    const batch = sessionIds.slice(i, i + concurrency);
+    const results = await Promise.allSettled(
+      batch.map((id) =>
+        rpc.call("session/delete", {
+          session_id: id,
+          ...(worktreeAction ? { worktree_action: worktreeAction } : {}),
+        }),
+      ),
+    );
+    removed.push(...batch.filter((_, index) => results[index].status === "fulfilled"));
+  }
+  if (removed.length > 0) finalizeDeleted(removed, refresh);
+  return removed;
 }
 
 export async function renameSession(sessionId: string, title: string): Promise<void> {

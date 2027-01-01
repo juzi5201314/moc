@@ -6,6 +6,11 @@ export type Size = Pick<SessionStorage, Part>;
 export type SortKey = Part | "total" | "free" | "updated_at_ms";
 export const filters = ["all", "large", "30", "90", "cleanable", "protected"] as const;
 export type Filter = (typeof filters)[number];
+export type ConfirmationRequest = { type: "delete" | "review"; items: SessionStorage[] };
+export type Operation =
+  | { type: "clean"; groups: StorageGroup[] }
+  | { type: "delete"; items: SessionStorage[] }
+  | { type: "protect"; item: SessionStorage };
 
 export function bytes(groups: StorageGroup[]) {
   return groups.reduce((sum, group) => sum + group.bytes, 0);

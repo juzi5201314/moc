@@ -11,7 +11,8 @@
 //! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
 //!   以及权限确认/提问事件，后者由 [`lifecycle::SessionInteractionReply`] 结算）、
 //!   [`lifecycle::SessionSubscriptionLagged`]、[`lifecycle::SessionStatusUpdated`]、
-//!   [`management::PricingUpdated`]、[`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`] / [`skills::SkillsChanged`]、
+//!   [`management::PricingUpdated`]、[`management::StorageUsage`]、[`mcp::McpStatusUpdated`]、
+//!   [`skills::SkillsProgress`] / [`skills::SkillsChanged`]、
 //!   [`web::WebStateUpdated`]。
 //!
 //! 方向隔离是强制的：服务端收到非客户端请求方法（如 `session/update`）或未知方法名，
@@ -140,7 +141,7 @@ pub use management::{
     PricingCandidate, PricingCatalogStatus, PricingSourceStatus, PricingUpdated,
     ProviderTestResult, SessionSteer, SessionStorage, SessionUnsteer, SettingsDocument,
     ShellTestResult, SteerParams, SteerResult, StorageGroup, StorageKind, StorageReport,
-    StorageSample, UnpricedModelInfo, UnsteerParams, UnsteerResult,
+    StorageSample, StorageUsage, UnpricedModelInfo, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,
@@ -439,6 +440,7 @@ mod tests {
             ),
             (<McpStatusUpdated as Method>::NAME, "mcp/status_updated"),
             (<PricingUpdated as Method>::NAME, "pricing/updated"),
+            (<StorageUsage as Method>::NAME, "storage/usage"),
         ];
         for (actual, expected) in server_methods {
             assert_eq!(actual, expected);
@@ -499,6 +501,7 @@ mod tests {
         client::<WebSessionMetaPatch>();
         server_notification::<WebSessionMetaUpdated>();
         server_notification::<PricingUpdated>();
+        server_notification::<StorageUsage>();
         client::<McpList>();
         client::<McpReconnect>();
         server_notification::<McpStatusUpdated>();

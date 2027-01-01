@@ -824,7 +824,12 @@ pub(super) async fn manage(
         }
         ConfigAction::SessionStorage => inner
             .sessions
-            .session_storage(&inner.config().session.retention)
+            .session_storage(&inner.config().session.retention, async |usage| {
+                let _ = ctx
+                    .updates()
+                    .notify::<moc_protocol::StorageUsage>(usage.clone())
+                    .await;
+            })
             .await
             .map(ConfigReply::Maintenance),
         ConfigAction::CleanStorage { tokens } => {

@@ -21930,6 +21930,15 @@
         },
         "type": "SkillsProgress"
       },
+      "storage/usage": {
+        "params": {
+          "$ref": "#/$defs/StorageReport"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "StorageUsage"
+      },
       "web/session_meta_updated": {
         "params": {
           "$ref": "#/$defs/WebSessionMetaDocument"

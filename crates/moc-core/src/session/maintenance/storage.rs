@@ -1,10 +1,14 @@
 //! 会话空间：目录树按根会话计量，清理以检查时的文件集合为界。
-use super::{Candidate, Mode, SessionLockGuard, SessionPaths, SessionTable};
-use crate::session::store::{PersistedSessionSummary, now_ms};
-use crate::{CoreError, config::RetentionConfig};
+use super::{
+    Candidate, Mode, SessionLockGuard, SessionPaths, SessionTable, Target, directories, expired,
+    generated_file, parallel, references,
+};
+use crate::session::{packed, store::now_ms};
+use crate::{CoreError, config::RetentionConfig, hashline::SnapshotId};
 use moc_protocol::{
     MaintenanceReport, SessionStorage, StorageGroup, StorageKind, StorageReport, StorageSample,
 };
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -20,8 +24,30 @@ impl SessionTable {
     pub(crate) async fn session_storage(
         &self,
         policy: &RetentionConfig,
+        on_usage: impl AsyncFnOnce(&StorageReport),
     ) -> Result<MaintenanceReport, CoreError> {
-        self.maintain(policy, Mode::Inspect).await
+        let targets = self.maintenance_targets(true).await?;
+        let root = self.store.root().to_owned();
+        let policy = policy.clone();
+        let (mut report, files, mut protected) =
+            parallel(move || inventory(&root, &targets, &policy)).await?;
+        if !files.is_empty() {
+            // 占用和忙闲已确定，无需等待全部历史解压，前端即可浏览、筛选和删除。
+            on_usage(&report).await;
+            let mut cache = self.storage_references.clone().lock_owned().await;
+            let journals = self.store.journals(true).await?;
+            let count = files.len();
+            let files =
+                parallel(move || references::unreferenced(files, journals, Some(&mut cache)))
+                    .await?;
+            protected += count - files.len();
+            attach(&mut report, files);
+        }
+        Ok(MaintenanceReport {
+            storage: Some(report),
+            protected,
+            ..Default::default()
+        })
     }
 
     pub(crate) async fn clean_storage(
@@ -94,59 +120,77 @@ impl SessionTable {
             other => other.map_err(Into::into),
         }
     }
+}
 
-    pub(super) async fn inventory(
-        &self,
-        summaries: &[PersistedSessionSummary],
-        busy: &HashSet<PathBuf>,
-        policy: &RetentionConfig,
-    ) -> Result<StorageReport, CoreError> {
-        let mut roots = Vec::new();
-        for summary in summaries {
-            let info = &summary.info;
-            if info.is_subagent() {
-                continue;
+// 只索引真实会话的清理目录。任意工件中的同名目录只计入占用，不参与清理。
+type Directories<'a> = HashMap<PathBuf, (&'a Target, u64)>;
+
+fn inventory(
+    root: &Path,
+    targets: &[Target],
+    policy: &RetentionConfig,
+) -> Result<(StorageReport, Vec<Candidate>, usize), CoreError> {
+    let mut dirs = Directories::new();
+    if policy.enabled {
+        for target in targets.iter().filter(|target| !target.busy) {
+            for (dir, days) in directories(&target.paths, policy) {
+                dirs.insert(dir, (target, days));
             }
-            let Some(paths) = self.store.find(&info.id).await? else {
-                continue;
-            };
-            if paths.root_sidecar() != paths.sidecar {
-                continue;
-            }
-            let item = SessionStorage {
+        }
+    }
+    let roots = targets
+        .par_iter()
+        .filter(|target| {
+            !target.info.is_subagent() && target.paths.root_sidecar() == target.paths.sidecar
+        })
+        .map(|target| {
+            let info = &target.info;
+            let mut item = SessionStorage {
                 id: info.id.clone(),
                 title: info.title.clone(),
                 cwd: info.cwd.clone(),
                 updated_at_ms: info.updated_at_ms,
-                busy: busy.contains(&paths.sidecar),
+                busy: target.busy,
                 ..Default::default()
             };
-            roots.push((item, paths));
+            let mut files = Vec::new();
+            measure(&target.paths, &mut item, &dirs, &mut files)?;
+            Ok((item, files))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut total = 0;
+    let mut files = Vec::new();
+    let mut sessions = Vec::with_capacity(roots.len());
+    let mut protected = 0;
+    for (item, candidates) in roots {
+        total += item.history + item.attachments + item.outputs + item.logs;
+        if item.protected || item.busy {
+            protected += 1;
+        } else {
+            files.extend(candidates);
         }
-        let root = self.store.root().to_owned();
-        let mut report = StorageReport {
+        sessions.push(item);
+    }
+    Ok((
+        StorageReport {
             enabled: policy.enabled,
             artifacts_days: policy.artifacts_days,
             logs_days: policy.logs_days,
-            ..Default::default()
-        };
-        moc_shared::task::spawn_blocking(move || {
-            let mut total = 0;
-            for (mut item, paths) in roots {
-                measure(&paths, &mut item)?;
-                total += item.history + item.attachments + item.outputs + item.logs;
-                report.sessions.push(item);
-            }
-            report.samples = samples(&root, total);
-            Ok(report)
-        })
-        .await
-        .map_err(|e| CoreError::Session(e.to_string()))?
-    }
+            sessions,
+            samples: samples(root, total),
+        },
+        files,
+        protected,
+    ))
 }
 
 // 子代理的日志和目录已在父目录内，遍历一次即可。会话活动期间临时文件可能随时消失。
-fn measure(paths: &SessionPaths, item: &mut SessionStorage) -> io::Result<()> {
+fn measure(
+    paths: &SessionPaths,
+    item: &mut SessionStorage,
+    dirs: &Directories<'_>,
+    files: &mut Vec<Candidate>,
+) -> io::Result<()> {
     match paths.transcript.symlink_metadata() {
         Ok(meta) if meta.is_file() => item.history = meta.len(),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -157,12 +201,14 @@ fn measure(paths: &SessionPaths, item: &mut SessionStorage) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => return Ok(()),
     }
+    item.protected = paths.sidecar.join(MARKER).try_exists()?;
     let mut pending = vec![(paths.sidecar.clone(), "history")];
     while let Some((dir, category)) = pending.pop() {
         let entries = match fs::read_dir(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             result => result?,
         };
+        let cleanup = if item.protected { None } else { dirs.get(&dir) };
         for entry in entries {
             let entry = entry?;
             let meta = match entry.metadata() {
@@ -185,8 +231,21 @@ fn measure(paths: &SessionPaths, item: &mut SessionStorage) -> io::Result<()> {
                 };
                 pending.push((entry.path(), kind));
             } else if meta.is_file() {
-                if dir == paths.sidecar && entry.file_name() == MARKER {
-                    item.protected = true;
+                if let Some((target, days)) = cleanup
+                    && generated_file(
+                        &dir,
+                        packed::logical(&dir, &entry.file_name().to_string_lossy()),
+                    )
+                    && expired(&meta, *days)?
+                    && (!dir.ends_with(".moc-staging") || upload_idle(&entry.path())?)
+                {
+                    files.push(Candidate {
+                        session: target.info.id.clone(),
+                        paths: target.paths.clone(),
+                        path: entry.path(),
+                        revision: SnapshotId::from_metadata(&meta),
+                        bytes: meta.len(),
+                    });
                 }
                 match category {
                     "outputs" => item.outputs += meta.len(),
@@ -200,6 +259,14 @@ fn measure(paths: &SessionPaths, item: &mut SessionStorage) -> io::Result<()> {
     Ok(())
 }
 
+// 预览不创建或改写会话锁；执行时仍逐项取得写租约并重新核对文件版本。
+fn upload_idle(path: &Path) -> io::Result<bool> {
+    match fs::File::options().read(true).write(true).open(path) {
+        Ok(file) => Ok(file.try_lock().is_ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 // 每天只保留最近一次实测总量。首次检查没有历史样本，不从文件修改时间推测增长。
 fn samples(root: &Path, bytes: u64) -> Vec<StorageSample> {
     const DAY: u64 = 86_400_000;
@@ -267,7 +334,7 @@ fn groups(files: Vec<Candidate>) -> impl Iterator<Item = (String, StorageGroup, 
     })
 }
 
-pub(super) fn attach(report: &mut StorageReport, files: Vec<Candidate>) {
+fn attach(report: &mut StorageReport, files: Vec<Candidate>) {
     let mut entries: HashMap<_, _> = report
         .sessions
         .iter_mut()

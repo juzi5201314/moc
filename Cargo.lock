@@ -3147,6 +3147,7 @@ dependencies = [
  "nucleo-matcher",
  "parking_lot",
  "portable-pty",
+ "rayon",
  "regex-syntax",
  "reqwest",
  "roxmltree 0.21.1",

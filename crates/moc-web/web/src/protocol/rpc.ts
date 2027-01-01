@@ -18,6 +18,7 @@ import {
   type SessionSubscriptionLaggedParams,
   type SessionUpdateParams,
   type SkillsCompactSnapshot,
+  type StorageReport,
   type WebSessionMetaDocument,
   type WebStateDocument,
 } from "./types";
@@ -52,6 +53,7 @@ type NotificationMap = {
   "web/session_meta_updated": WebSessionMetaDocument;
   "mcp/status_updated": McpStatusSnapshot;
   "pricing/updated": PricingCatalogStatus;
+  "storage/usage": StorageReport;
 };
 
 // 服务端不向前端发起反向请求；保留空索引签名供 `schema.test.ts` 双向对账。

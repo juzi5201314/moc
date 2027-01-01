@@ -130,6 +130,7 @@ fn register_all(
     // management.rs
     client::<ConfigManage>(generator, client_map);
     server_notification::<PricingUpdated>(generator, server_ntf);
+    server_notification::<StorageUsage>(generator, server_ntf);
     // mcp.rs
     client::<McpList>(generator, client_map);
     client::<McpReconnect>(generator, client_map);

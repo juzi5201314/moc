@@ -10,14 +10,17 @@ import {
 } from "@/components/ui/dialog";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n";
-import type { SessionStorage, StorageGroup, StorageKind, StorageReport } from "@/protocol/types";
-import type { Request } from "./list";
-import { available, bytes, summarize, total } from "./model";
+import type { StorageKind, StorageReport } from "@/protocol/types";
+import {
+  available,
+  bytes,
+  type ConfirmationRequest,
+  type Operation,
+  summarize,
+  total,
+} from "./model";
+import { VirtualRows } from "./virtual-rows";
 
-export type Operation =
-  | { type: "clean"; groups: StorageGroup[] }
-  | { type: "delete"; items: SessionStorage[] }
-  | { type: "protect"; item: SessionStorage };
 const kinds: StorageKind[] = ["outputs", "logs", "downloads", "staging"];
 
 export function Confirmation({
@@ -26,7 +29,7 @@ export function Confirmation({
   cancel,
   apply,
 }: {
-  request: Exclude<Request, { type: "protect" }>;
+  request: ConfirmationRequest;
   report: StorageReport;
   cancel: () => void;
   apply: (op: Operation) => void;
@@ -95,9 +98,15 @@ export function Confirmation({
         )}
         <div className="rounded-xl bg-code p-3 text-xs">
           <p className="mb-1 font-medium">{t("storage.scope", { n: selected.length })}</p>
-          <div className="max-h-40 overflow-y-auto overscroll-contain">
-            {selected.map(({ item, groups }) => (
-              <div key={item.id} className="flex items-center justify-between gap-3 py-1.5">
+          <VirtualRows
+            items={selected}
+            itemKey={({ item }) => item.id}
+            estimate={48}
+            label={t("storage.scope", { n: selected.length })}
+            className="max-h-40"
+          >
+            {({ item, groups }) => (
+              <div className="flex items-center justify-between gap-3 py-1.5">
                 <div className="min-w-0">
                   <div className="truncate" title={item.title}>
                     {item.title || t("session.new_title")}
@@ -110,8 +119,8 @@ export function Confirmation({
                   {formatBytes(deleting ? total(item) : bytes(groups))}
                 </span>
               </div>
-            ))}
-          </div>
+            )}
+          </VirtualRows>
         </div>
         {deleting ? (
           <label htmlFor={id} className="flex items-center gap-2">
