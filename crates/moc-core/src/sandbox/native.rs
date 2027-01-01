@@ -1,5 +1,5 @@
 //! macOS 和 Windows 的两阶段启动。仅受信入口接收控制帧，标准流始终留给目标程序。
-use super::{SandboxPolicy, SandboxScratch, WrappedCommand};
+use super::{SandboxPolicy, SandboxScratch, ShellNetwork, WrappedCommand};
 use crate::{limits::BashLimits, tools::ToolError};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,6 +25,11 @@ pub(super) use probe::support;
 pub(super) const ENTRY: &str = "--moc-workspace";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) const NETWORKS: [ShellNetwork; 3] = [
+    ShellNetwork::Open,
+    ShellNetwork::Off,
+    ShellNetwork::Loopback,
+];
 
 #[cfg(windows)]
 pub(super) fn authorize_terminal(
@@ -131,6 +136,8 @@ pub(super) struct Request {
     pub cwd: PathBuf,
     pub worker: bool,
     #[cfg(windows)]
+    pub limits: Option<BashLimits>,
+    #[cfg(windows)]
     pub rules: platform::Plan,
     #[cfg(windows)]
     pub cmd: bool,
@@ -150,7 +157,7 @@ impl Launch {
         wrapped: WrappedCommand,
         cwd: &Path,
         policy: &SandboxPolicy,
-        _limits: Option<BashLimits>,
+        limits: Option<BashLimits>,
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
@@ -160,7 +167,15 @@ impl Launch {
             .into_iter()
             .map(text)
             .collect::<Result<_, _>>()?;
-        Self::build(policy, Path::new(&wrapped.program), args, env, cwd, false)
+        Self::build(
+            policy,
+            Path::new(&wrapped.program),
+            args,
+            env,
+            cwd,
+            false,
+            limits,
+        )
     }
 
     pub(super) fn build(
@@ -170,6 +185,7 @@ impl Launch {
         env: BTreeMap<String, String>,
         cwd: &Path,
         worker: bool,
+        _limits: Option<BashLimits>,
     ) -> Result<(Command, Self), ToolError> {
         let entry = executable().map_err(unavailable)?;
         let image = Image::open(program).map_err(unavailable)?;
@@ -198,6 +214,8 @@ impl Launch {
             env,
             cwd: cwd.resolved.clone(),
             worker,
+            #[cfg(windows)]
+            limits: _limits,
             #[cfg(windows)]
             rules,
             #[cfg(windows)]

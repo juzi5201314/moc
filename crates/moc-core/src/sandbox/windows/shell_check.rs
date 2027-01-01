@@ -82,6 +82,15 @@ fn classify(msys: bool, code: i32, stderr: &[u8]) -> (Status, Option<String>) {
     (Status::Failed, Some(format!("exit 0x{code:08X}")))
 }
 
+// 诊断只保留开头，仍须读到 EOF，以免错误输出塞满管道阻塞启动器。
+fn read_diagnostic(mut stderr: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+    let mut bytes = Vec::new();
+    stderr.by_ref().take(64 * 1024).read_to_end(&mut bytes)?;
+    io::copy(&mut stderr, &mut io::sink())?;
+    Ok(bytes)
+}
+
 fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status, Option<String>)> {
     let scratch = Arc::new(SandboxScratch::new()?);
     let mut sandbox = SandboxPolicy::full(scratch.tmp.clone());
@@ -114,22 +123,27 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
             time::{Duration, Instant},
         };
         let (mut cmd, mut launch) =
-            Launch::build(&sandbox, program, args, env, &scratch.tmp, false)?;
+            Launch::build(&sandbox, program, args, env, &scratch.tmp, false, None)?;
         let group = ProcessGroup::new_windows(None)?;
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         if let Err(error) = group.assign_running_process(child.as_raw_handle()) {
             let _ = child.kill();
             return Err(error.into());
         }
+        let stderr = child.stderr.take().expect("已配置 stderr 管道");
+        let diagnostic = std::thread::Builder::new().spawn(move || read_diagnostic(stderr))?;
         launch.confirm(&sandbox, &Default::default(), Some(child.id()))?;
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             if let Some(status) = child.try_wait()? {
-                return Ok(classify(msys, status.code().unwrap_or(-1), &[]));
+                let stderr = diagnostic
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("读取 Shell 自检输出失败"))??;
+                return Ok(classify(msys, status.code().unwrap_or(-1), &stderr));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -270,6 +284,15 @@ mod tests {
     fn native_shell_warning_needs_msys_namespace_denial() {
         let stderr = br"fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-1234): 0xC0000022";
         let code = 0xc0000142u32 as i32;
+        let mut noisy = stderr.to_vec();
+        noisy.resize(128 * 1024, b' ');
+        let mut input = noisy.as_slice();
+        let diagnostic = read_diagnostic(&mut input).unwrap();
+        assert!(input.is_empty() && diagnostic.len() < noisy.len());
+        assert_eq!(
+            classify(true, code, &diagnostic).0,
+            Status::IncompatibleMsys
+        );
         assert_eq!(classify(true, code, stderr).0, Status::IncompatibleMsys);
         assert_eq!(classify(false, code, stderr).0, Status::Failed);
         assert_eq!(classify(true, code, b"0xC0000022").0, Status::Failed);

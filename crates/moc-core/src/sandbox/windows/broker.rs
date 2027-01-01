@@ -1,7 +1,10 @@
 //! 每个普通工作区启动器拥有一个端点。宿主只接受同一作业、同一 AppContainer 内的 moc。
 use super::{Rules, channel::Stream, path::wide, private};
 use crate::{
-    sandbox::native::{MAX_REQUEST, Request, TIMEOUT},
+    sandbox::{
+        ShellNetwork,
+        native::{MAX_REQUEST, NETWORKS, Request, TIMEOUT},
+    },
     tools::bash::ProcessGroup,
 };
 use std::{
@@ -86,24 +89,70 @@ fn connect() -> anyhow::Result<Stream> {
     Ok(pipe)
 }
 
-pub(in crate::sandbox) fn probe() -> anyhow::Result<()> {
+pub(in crate::sandbox) fn probe() -> anyhow::Result<ShellNetwork> {
     let mut pipe = connect()?;
     pipe.write_all(&[PROBE])?;
-    let mut answer = [0];
+    let mut answer = [0; 2];
     pipe.read_exact(&mut answer)?;
-    anyhow::ensure!(answer == [ACCEPTED]);
-    Ok(())
+    anyhow::ensure!(answer[0] == ACCEPTED);
+    NETWORKS
+        .into_iter()
+        .find(|&n| n as u8 == answer[1])
+        .ok_or_else(|| anyhow::anyhow!("无效的外层网络策略"))
 }
 
-// 网络自检必须同时检查宿主和外层进程；回环地址相同不表示访问策略相同。
-pub(in crate::sandbox) fn listener() -> anyhow::Result<(Stream, u16)> {
-    let mut pipe = connect()?;
-    pipe.write_all(&[LISTEN])?;
-    let mut port = [0; 2];
-    pipe.read_exact(&mut port)?;
-    Ok((pipe, u16::from_le_bytes(port)))
-}
 const LISTEN: u8 = 5;
+const FINISH: u8 = 6;
+
+pub(in crate::sandbox) struct Listener {
+    pipe: Stream,
+    pub(in crate::sandbox) port: u16,
+}
+
+impl Listener {
+    pub(in crate::sandbox) fn start() -> anyhow::Result<Self> {
+        let mut pipe = connect()?;
+        pipe.write_all(&[LISTEN])?;
+        Self::receive(pipe)
+    }
+
+    fn receive(mut pipe: Stream) -> anyhow::Result<Self> {
+        let mut port = [0; 2];
+        pipe.read_exact(&mut port)?;
+        Ok(Self {
+            pipe,
+            port: u16::from_le_bytes(port),
+        })
+    }
+
+    pub(in crate::sandbox) fn finish(mut self) -> anyhow::Result<()> {
+        self.pipe.renew();
+        self.pipe.write_all(&[FINISH])?;
+        let mut ack = [0];
+        self.pipe.read_exact(&mut ack)?;
+        anyhow::ensure!(ack == [ACCEPTED]);
+        Ok(())
+    }
+}
+
+fn serve_listener(pipe: &mut Stream, peer: &OwnedHandle) -> anyhow::Result<()> {
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = listener.local_addr()?;
+    // 外层可能已禁网，正向对照由宿主自己完成。探针结束前不能按握手超时关闭监听器。
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    pipe.write_all(&addr.port().to_le_bytes())?;
+    while pipe.available()? == 0 {
+        anyhow::ensure!(unsafe { WaitForSingleObject(peer.as_raw_handle(), 10) } == WAIT_TIMEOUT);
+    }
+    pipe.renew();
+    let mut op = [0];
+    pipe.read_exact(&mut op)?;
+    anyhow::ensure!(op == [FINISH]);
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    pipe.write_all(&[ACCEPTED])?;
+    Ok(())
+}
 
 fn process(pid: u32) -> io::Result<OwnedHandle> {
     let handle = unsafe {
@@ -261,14 +310,11 @@ fn handle(
     let mut op = [0];
     pipe.read_exact(&mut op)?;
     if op == [PROBE] {
-        pipe.write_all(&[ACCEPTED])?;
+        pipe.write_all(&[ACCEPTED, ceiling.network as u8])?;
         return Ok(());
     }
     if op == [LISTEN] {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-        pipe.write_all(&listener.local_addr()?.port().to_le_bytes())?;
-        let _ = pipe.read_exact(&mut op);
-        return Ok(());
+        return serve_listener(&mut pipe, &peer);
     }
     anyhow::ensure!(op == [SPAWN]);
     let mut size = [0; 4];
@@ -284,7 +330,8 @@ fn handle(
     let group = if request.worker {
         ProcessGroup::new_worker()?
     } else {
-        ProcessGroup::new_windows(None)?
+        // 代理进程所在的内层作业不包含宿主创建的目标，须在目标作业上再施加命令配额。
+        ProcessGroup::new_windows(request.limits)?
     };
     let mut command = super::command(&std::env::current_exe()?, &request.rules)?;
     // 宿主重新编码已裁剪的策略。受信进程只从匿名 stdin 读取它，不从双工管道接收策略。
@@ -308,4 +355,31 @@ fn handle(
     // 关闭最后一个 Job 句柄同时终止目标及其派生进程。
     drop(group);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listener_requires_live_host_confirmation() -> anyhow::Result<()> {
+        let name = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+        let server = listen(&name, true)?;
+        let client = File::options().read(true).write(true).open(&name)?;
+        let peer = process(std::process::id())?;
+        let host = thread::spawn(move || serve_listener(&mut Stream::new(server), &peer));
+        let probe = Listener::receive(Stream::new(client))?;
+        std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, probe.port))?;
+        probe.finish()?;
+        host.join().unwrap()?;
+
+        let server = listen(&name, true)?;
+        let client = File::options().read(true).write(true).open(&name)?;
+        let mut pipe = Stream::new(server);
+        pipe.write_all(&1234u16.to_le_bytes())?;
+        let probe = Listener::receive(Stream::new(client))?;
+        drop(pipe);
+        assert!(probe.finish().is_err());
+        Ok(())
+    }
 }

@@ -19,7 +19,7 @@ use std::{
 };
 
 mod nested;
-pub(in crate::sandbox) use nested::Plan;
+pub(in crate::sandbox) use nested::{Plan, permits};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +77,12 @@ impl Table {
         let k = key(&path);
         let current = self.0.entry(k).or_insert((path, right));
         current.1 = current.1.max(right);
+    }
+
+    // 普通只读授权不能削弱可写父目录。显式拒绝仍由 restrict 单独处理。
+    fn grant_root(&mut self, path: PathBuf, right: Right) {
+        let effective = right.max(self.access(&path));
+        self.grant(path, effective);
     }
 
     fn access(&self, path: &Path) -> Right {
@@ -256,8 +262,7 @@ pub(in crate::sandbox) fn compile(
                 Right::Read
             };
             for alias in expand(&volumes, root.path)? {
-                // 工作区可写父目录中的普通只读授权不应降低已有写权限。
-                table.grant(alias.clone(), right.max(table.access(&alias)));
+                table.grant_root(alias, right);
             }
         }
     }

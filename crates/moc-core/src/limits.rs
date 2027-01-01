@@ -86,6 +86,11 @@ impl BashLimitsConfig {
 
 /// 已解析的资源上限；0 表示该项不限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    windows,
+    derive(serde::Serialize, Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct BashLimits {
     pub cpu_cores: u32,
     pub memory_high_bytes: u64,

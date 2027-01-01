@@ -20,6 +20,9 @@ use std::{
 
 pub(super) const ENTRY: &str = "--moc-workspace-test";
 
+#[cfg(windows)]
+const FILES_ONLY: &str = "--files-only";
+
 pub(in crate::sandbox) fn support() -> SandboxSupport {
     let mut support = SandboxSupport::full_only();
     let runner = match platform::available() {
@@ -42,19 +45,18 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         return support;
     }
     #[cfg(windows)]
-    if let Err(error) = verify_windows() {
-        support.worker = WorkerIsolation::Failed;
-        let reason = platform::boundary::diagnose(&error);
-        support.failures.push(("workspace", reason.clone()));
-        support.failures.push(("workspace-only", reason));
-        return support;
-    }
+    let ceiling = match verify_windows() {
+        Ok(ceiling) => ceiling,
+        Err(error) => {
+            support.worker = WorkerIsolation::Failed;
+            let reason = platform::boundary::diagnose(&error);
+            support.failures.push(("workspace", reason.clone()));
+            support.failures.push(("workspace-only", reason));
+            return support;
+        }
+    };
     for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
-        for network in [
-            ShellNetwork::Open,
-            ShellNetwork::Off,
-            ShellNetwork::Loopback,
-        ] {
+        for network in super::NETWORKS {
             let key = match (mode, network) {
                 (Mode::Workspace, ShellNetwork::Off) => "workspace-offline",
                 (Mode::WorkspaceOnly, ShellNetwork::Off) => "workspace-only-offline",
@@ -62,6 +64,14 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
                 (Mode::WorkspaceOnly, ShellNetwork::Loopback) => "workspace-only-loopback",
                 _ => mode.as_str(),
             };
+            #[cfg(windows)]
+            if ceiling.is_some_and(|parent| !platform::permits(parent, network)) {
+                support.failures.push((
+                    key,
+                    moc_i18n::t!("core.sandbox.nested_network").into_owned(),
+                ));
+                continue;
+            }
             if let Err(e) = check(mode, network, Check::Pipe) {
                 support.failures.push((key, e.to_string()));
                 continue;
@@ -79,7 +89,7 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         }
     }
     #[cfg(windows)]
-    let delegated = platform::broker::requested();
+    let delegated = ceiling.is_some();
     #[cfg(target_os = "macos")]
     let delegated = false;
     if delegated {
@@ -102,14 +112,15 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
 }
 
 #[cfg(windows)]
-fn verify_windows() -> anyhow::Result<()> {
-    if platform::broker::requested() {
-        platform::broker::probe()?;
-        // 先验证卷边界。禁网、仅回环、终端和 Worker 各自按实际策略验证，不能相互代替。
-        check(Mode::WorkspaceOnly, ShellNetwork::Open, Check::Pipe)
-    } else {
-        platform::boundary::verify()
+fn verify_windows() -> anyhow::Result<Option<ShellNetwork>> {
+    if !platform::broker::requested() {
+        platform::boundary::verify()?;
+        return Ok(None);
     }
+    let ceiling = platform::broker::probe()?;
+    // 仅验证卷边界，不让任何单项网络测试决定其他组合的可用性。
+    check_with_ports(Mode::WorkspaceOnly, ceiling, Check::Pipe, FILES_ONLY.into())?;
+    Ok(Some(ceiling))
 }
 
 #[derive(PartialEq, Eq)]
@@ -121,6 +132,25 @@ enum Check {
 }
 
 fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = server.local_addr()?;
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    let ports = addr.port().to_string();
+    #[cfg(windows)]
+    if platform::broker::requested() {
+        let host = platform::broker::Listener::start()?;
+        check_with_ports(mode, network, kind, format!("{},{ports}", host.port))?;
+        return host.finish();
+    }
+    check_with_ports(mode, network, kind, ports)
+}
+
+fn check_with_ports(
+    mode: Mode,
+    network: ShellNetwork,
+    kind: Check,
+    ports: String,
+) -> anyhow::Result<()> {
     let pty = kind == Check::Pty;
     let worker = kind == Check::Worker;
     let root = SandboxScratch::new()?;
@@ -136,25 +166,6 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
         fs::write(&path, b"probe")?;
         File::options().write(true).open(path)?;
     }
-    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let addr = server.local_addr()?;
-    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
-    let ports = addr.port().to_string();
-    #[cfg(windows)]
-    let host = platform::broker::requested()
-        .then(platform::broker::listener)
-        .transpose()?;
-    #[cfg(windows)]
-    let ports = match &host {
-        Some((_, port)) => {
-            TcpStream::connect_timeout(
-                &(Ipv4Addr::LOCALHOST, *port).into(),
-                Duration::from_secs(1),
-            )?;
-            format!("{port},{ports}")
-        }
-        None => ports,
-    };
     #[cfg(target_os = "macos")]
     let _unix = {
         use std::os::unix::net::{UnixListener, UnixStream};
@@ -204,7 +215,7 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
             }
             env
         };
-        let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
+        let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false, None)?;
         (cmd, Some(launch))
     };
     execute(cmd, launch, &policy, kind)?;
@@ -398,6 +409,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     }
     if readable(project.join("read-only")) == worker || writable(project.join("read-only")) {
         return Ok(13);
+    }
+    #[cfg(windows)]
+    if ports == FILES_ONLY {
+        File::create_new("probe-ok")?;
+        return Ok(0);
     }
     for (index, port) in ports.split(',').take(2).enumerate() {
         let endpoint = (Ipv4Addr::LOCALHOST, port.parse::<u16>()?).into();

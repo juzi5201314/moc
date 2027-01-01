@@ -68,7 +68,7 @@ impl Table {
     }
 }
 
-fn permits(parent: ShellNetwork, child: ShellNetwork) -> bool {
+pub(in crate::sandbox) fn permits(parent: ShellNetwork, child: ShellNetwork) -> bool {
     parent == ShellNetwork::Open || child == ShellNetwork::Off || parent == child
 }
 
@@ -172,9 +172,11 @@ impl Rules {
                 },
             ));
         }
+        // 先合并可写根，避免程序、运行库或只读子项遮住父级授权。
+        required.sort_unstable_by_key(|(_, right)| *right == Right::Read);
         for (p, right) in &required {
             for alias in volumes::aliases(&mounts, p)? {
-                child.grant(alias, *right);
+                child.grant_root(alias, *right);
             }
         }
         for (paths, right) in [(deny_write, Right::Read), (deny_read, Right::Deny)] {
@@ -207,6 +209,54 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_request_keeps_command_cpu_limit() {
+        let request = Request {
+            program: r"C:\tools\shell.exe".into(),
+            cwd: r"C:\work".into(),
+            args: vec![],
+            env: Default::default(),
+            worker: false,
+            cmd: false,
+            limits: crate::limits::BashLimitsConfig {
+                enabled: true,
+                cpu_cores: 1,
+                ..Default::default()
+            }
+            .resolve(),
+            rules: Plan::Nested {
+                strict: true,
+                network: ShellNetwork::Off,
+                roots: vec![],
+                deny_read: vec![],
+                deny_write: vec![],
+            },
+        };
+        let payload = serde_json::to_vec(&request).unwrap();
+        let received: Request = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(received.limits.unwrap().cpu_cores, 1);
+    }
+
+    #[test]
+    fn nested_read_grant_does_not_downgrade_writable_workspace() {
+        let mut parent = Table::default();
+        parent.grant(r"C:\work".into(), Right::Write);
+        parent.restrict(Path::new(r"C:\work\src\locked"), Right::Read);
+        let mut child = Table::default();
+        child.grant_root(r"C:\work".into(), Right::Write);
+        child.grant_root(r"C:\work\src".into(), Right::Read);
+        let bounded = child.cap(&parent);
+        assert_eq!(
+            bounded.access(Path::new(r"C:\work\src\lib.rs")),
+            Right::Write
+        );
+        assert_eq!(
+            bounded.access(Path::new(r"C:\work\src\locked")),
+            Right::Read
+        );
+    }
+
     #[test]
     fn broker_preserves_deny_islands_and_network_ceiling() {
         let mut parent = Table::default();
@@ -228,7 +278,16 @@ mod tests {
             assert_eq!(result.access(Path::new(p)), right);
         }
         use ShellNetwork::*;
-        assert!(!permits(Off, Loopback) && !permits(Loopback, Open));
-        assert!(permits(Loopback, Off) && permits(Open, Loopback));
+        for (parent, expected) in [
+            (Off, vec![Off]),
+            (Loopback, vec![Off, Loopback]),
+            (Open, vec![Open, Off, Loopback]),
+        ] {
+            let allowed = crate::sandbox::native::NETWORKS
+                .into_iter()
+                .filter(|&child| permits(parent, child))
+                .collect::<Vec<_>>();
+            assert_eq!(allowed, expected);
+        }
     }
 }

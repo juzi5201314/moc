@@ -23,16 +23,15 @@ mod volumes;
 pub(super) use channel::{Channel, accept, verify_peer};
 pub(super) use path::{file_id, fixed};
 pub(crate) use path::{identity, landing};
-pub(super) use policy::{Plan, Rules, runtime_read, validate};
+pub(super) use policy::{Plan, Rules, permits, runtime_read, validate};
 pub(super) use private::{PrivateDir, create_dir};
 pub(crate) use shell::{Bound, resolve, system_cmd};
 pub(super) use shell::{local_app_data, private_environment, wrap};
 
 pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
     if broker::requested() {
-        return broker::probe()
-            .map(|_| Some(SandboxRunner::ProcessContainer))
-            .map_err(|_| moc_i18n::t!("core.sandbox.broker_failed").into_owned());
+        // 委托端点和卷边界由 verify_windows 一并验证。
+        return Ok(Some(SandboxRunner::ProcessContainer));
     }
     let support = v1::platform_support();
     let reports = support

@@ -54,7 +54,7 @@ pub(super) fn restricted(
     }
     #[cfg(windows)]
     {
-        let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true)?;
+        let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true, None)?;
         Ok((command, Some(launch)))
     }
 }
