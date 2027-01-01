@@ -1484,9 +1484,12 @@ export const en: Record<MsgKey, string> = {
   "dr.runtime": "Runtime",
   "dr.sandbox": "Sandbox",
   "shellCheck.title": "This shell is incompatible with Windows workspaces",
-  "shellCheck.message": "Use a Git for Windows build with AppContainer support or switch shells.",
+  "shellCheck.message":
+    "This shell lacks AppContainer support. Both workspace modes are disabled. Extract a compatible PortableGit build and select bin\\bash.exe in Tools, or switch to PowerShell.",
   "shellCheck.failed": "Shell startup check failed. Expand for details.",
-  "shellCheck.preview": "View tested prerelease",
+  "shellCheck.incompatible":
+    "This shell failed the workspace check. See details or select a different shell in Tools.",
+  "shellCheck.preview": "Download PortableGit (prerelease)",
   "shellCheck.switch": "Switch shell",
   "shellCheck.later": "Later",
   "shellCheck.details": "Technical details",

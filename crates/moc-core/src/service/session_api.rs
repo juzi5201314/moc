@@ -271,7 +271,12 @@ pub(super) async fn session_load(
     if !params.read_only {
         core.inner
             .sessions
-            .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+            .open_control(
+                &params.session_id,
+                &record,
+                &ctx.client().frontend,
+                |cwd, mode| core.inner.opening_permission(cwd, mode),
+            )
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
         crate::agents::delivery::recover(&core.inner, &params.session_id)
@@ -597,7 +602,12 @@ async fn attach_snapshot(
             match core
                 .inner
                 .sessions
-                .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+                .open_control(
+                    &params.session_id,
+                    &record,
+                    &ctx.client().frontend,
+                    |cwd, mode| core.inner.opening_permission(cwd, mode),
+                )
                 .await
             {
                 Ok(()) => (SessionAttachMode::Control, false),

@@ -1,4 +1,4 @@
-//! 交互式 Shell 自检。只运行固定命令，不加载项目配置脚本，不接触真实工作区。
+//! 工作区权限和交互诊断共用的 Shell 自检。只运行固定命令，不接触真实工作区。
 use super::{container, network, path, policy, shell};
 use crate::{
     config::ResolvedConfig,
@@ -18,14 +18,16 @@ use std::{
     sync::Arc,
 };
 
-fn msys_runtime(choice: &ShellChoice) -> Option<PathBuf> {
+fn runtime_dll(choice: &ShellChoice) -> Option<PathBuf> {
     let bin = choice.program.parent()?;
-    let dll = match choice.kind {
-        ShellKind::GitBash => bin.parent()?.join("usr/bin/msys-2.0.dll"),
-        ShellKind::Bash | ShellKind::Sh => bin.join("msys-2.0.dll"),
-        _ => return None,
+    let bin = if choice.kind == ShellKind::GitBash {
+        bin.parent()?.join("usr/bin")
+    } else {
+        bin.to_owned()
     };
-    dll.canonicalize().ok()
+    ["msys-2.0.dll", "cygwin1.dll"]
+        .into_iter()
+        .find_map(|name| bin.join(name).canonicalize().ok())
 }
 
 // 只读 PE 版本资源，不为获取版本号执行宿主上的 git 或加载 DLL。
@@ -60,27 +62,7 @@ fn version(file: &Path) -> Option<String> {
     }
 }
 
-fn classify(msys: bool, code: i32, stderr: &[u8]) -> (Status, Option<String>) {
-    if code == 0 {
-        return (Status::Ready, None);
-    }
-    let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    // 同一退出码也可能是其他 DLL 初始化失败，只有 MSYS 命名对象拒绝才建议更新。
-    if msys
-        && message.lines().any(|line| {
-            line.contains(r"ntcreatedirectoryobject(\basenamedobjects\msys-")
-                && line.contains("0xc0000022")
-        })
-    {
-        return (
-            Status::IncompatibleMsys,
-            Some(format!(
-                "NtCreateDirectoryObject: 0xC0000022 · exit 0x{code:08X}"
-            )),
-        );
-    }
-    (Status::Failed, Some(format!("exit 0x{code:08X}")))
-}
+use crate::sandbox::shell_probe::{classify, script};
 
 // 诊断只保留开头，仍须读到 EOF，以免错误输出塞满管道阻塞启动器。
 fn read_diagnostic(mut stderr: impl std::io::Read) -> std::io::Result<Vec<u8>> {
@@ -98,7 +80,7 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
     sandbox.network = ShellNetwork::Off;
     sandbox.scratch = Some(scratch.clone());
     let program = &choice.program;
-    let (_, args) = crate::shell::command_line(choice, "exit 0");
+    let (_, args) = crate::shell::command_line(choice, script(choice.kind));
     let args = args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -127,7 +109,7 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
         let group = ProcessGroup::new_windows(None)?;
         let mut child = cmd
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         if let Err(error) = group.assign_running_process(child.as_raw_handle()) {
@@ -135,15 +117,28 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
             return Err(error.into());
         }
         let stderr = child.stderr.take().expect("已配置 stderr 管道");
+        let stdout = child.stdout.take().expect("已配置 stdout 管道");
+        let output = std::thread::Builder::new().spawn(move || read_diagnostic(stdout))?;
         let diagnostic = std::thread::Builder::new().spawn(move || read_diagnostic(stderr))?;
         launch.confirm(&sandbox, &Default::default(), Some(child.id()))?;
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = child.try_wait()?
+                && output.is_finished()
+                && diagnostic.is_finished()
+            {
+                let stdout = output
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("读取 Shell 自检输出失败"))??;
                 let stderr = diagnostic
                     .join()
                     .map_err(|_| anyhow::anyhow!("读取 Shell 自检输出失败"))??;
-                return Ok(classify(msys, status.code().unwrap_or(-1), &stderr));
+                return Ok(classify(
+                    msys,
+                    status.code().unwrap_or(-1),
+                    &stdout,
+                    &stderr,
+                ));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -156,13 +151,24 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
     request.timeout_ms = Some(4000);
     let result = v1::run(request, Default::default())?;
     Ok(match result.outcome {
-        WaitResult::Exited(code) => classify(msys, code, &result.stderr),
+        WaitResult::Exited(code) => classify(msys, code, &result.stdout, &result.stderr),
         WaitResult::TimedOut => (Status::Failed, Some("timeout (4 s)".into())),
     })
 }
 
 fn fingerprint(choice: &ShellChoice, runtime: Option<&Path>) -> std::io::Result<u64> {
     let mut hash = DefaultHasher::new();
+    // 探针、后端构建、系统更新和嵌套执行环境任一变化均使旧结果失效。
+    script(choice.kind).hash(&mut hash);
+    super::broker::requested().hash(&mut hash);
+    for file in [
+        std::env::current_exe()?,
+        path::system_dir()?.join("ntdll.dll"),
+    ] {
+        let meta = fs::metadata(file)?;
+        meta.len().hash(&mut hash);
+        meta.modified()?.hash(&mut hash);
+    }
     for file in std::iter::once(choice.program.as_path()).chain(runtime) {
         let f = fs::File::open(file)?;
         file.hash(&mut hash);
@@ -186,38 +192,124 @@ pub(crate) fn check(
     let cwd = params.cwd.as_deref().map(Path::new).unwrap_or(&config.cwd);
     let (sandbox, policy, _) = config.preview_policy(cwd).ok()?;
     let mode = params.mode.unwrap_or(sandbox.default_mode);
+    let selected = if mode.is_unsandboxed() {
+        Mode::Workspace
+    } else {
+        mode
+    };
+    let mut report = None;
+    for candidate in [
+        selected,
+        if selected == Mode::Workspace {
+            Mode::WorkspaceOnly
+        } else {
+            Mode::Workspace
+        },
+    ] {
+        let Some((key, mut item)) = inspect(
+            policy.trusted_shell()?,
+            support,
+            candidate,
+            &config.home,
+            params.refresh,
+        ) else {
+            continue;
+        };
+        if item.status != Status::Ready {
+            item.show_prompt = params.notify
+                && item.status != Status::Failed
+                && std::env::var_os("CI").is_none()
+                && claim(&config.home, key);
+            if !params.refresh {
+                return Some(item);
+            }
+        }
+        if report
+            .as_ref()
+            .is_none_or(|r: &ShellReport| r.status == Status::Ready)
+        {
+            report = Some(item);
+        }
+    }
+    report
+}
+
+/// 权限检查不领取交互提醒，也不依赖前端是否已调用过自检。
+pub(crate) fn workspace_status(
+    support: &SandboxSupport,
+    trusted: &str,
+    mode: Mode,
+    home: &Path,
+) -> Option<Status> {
+    inspect(trusted, support, mode, home, false).map(|(_, report)| report.status)
+}
+
+fn inspect(
+    configured: &str,
+    support: &SandboxSupport,
+    mode: Mode,
+    home: &Path,
+    refresh: bool,
+) -> Option<(u64, ShellReport)> {
     if mode.is_unsandboxed() || !support.offline_modes.contains(&mode) {
         return None;
     }
-    let configured = policy.trusted_shell()?;
     let failed = |detail: String| {
-        Some(ShellReport {
-            shell: "Shell".into(),
-            path: configured.into(),
-            runtime_version: None,
-            status: Status::Failed,
-            detail: Some(detail),
-            show_prompt: false,
-        })
+        Some((
+            0,
+            ShellReport {
+                shell: "Shell".into(),
+                path: configured.into(),
+                runtime_version: None,
+                status: Status::Failed,
+                detail: Some(detail),
+                show_prompt: false,
+            },
+        ))
     };
     let choice = match shell::resolve(configured) {
         Ok(choice) => choice,
         Err(error) => return failed(error.to_string()),
     };
-    let runtime = msys_runtime(&choice);
+    let runtime = runtime_dll(&choice);
+    let msys = runtime
+        .as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.eq_ignore_ascii_case("msys-2.0.dll"));
     let key = match fingerprint(&choice, runtime.as_deref()) {
         Ok(key) => key,
         Err(error) => return failed(format!("Shell fingerprint: {error}")),
     };
-    // 只保留最近一项；并发打开多个窗口也只启动一次。更换 EXE 或原地升级 DLL 会重新验证。
-    static LAST: Mutex<Option<(u64, Mode, ShellReport)>> = Mutex::new(None);
-    let mut last = LAST.lock();
-    if !matches!(&*last, Some((id, m, _)) if *id == key && *m == mode) {
+    // 普通和严格工作区各保留最近一次结果。超时和未知错误仅短暂合并并发请求。
+    type Entry = (u64, std::time::Instant, ShellReport);
+    static LAST: [Mutex<Option<Entry>>; 2] = [const { Mutex::new(None) }; 2];
+    let mut last = LAST[usize::from(mode == Mode::WorkspaceOnly)].lock();
+    let cache = home
+        .join("shell-check")
+        .join(format!("{}.json", mode.as_str()));
+    if !refresh {
+        if let Some((id, at, report)) = &*last
+            && *id == key
+            && (report.status != Status::Failed || at.elapsed().as_secs() < 10)
+        {
+            return Some((key, report.clone()));
+        }
+        if let Ok(bytes) = fs::read(&cache)
+            && let Ok((id, report)) = serde_json::from_slice::<(u64, ShellReport)>(&bytes)
+            && id == key
+            && report.status != Status::Failed
+            && !report.show_prompt
+        {
+            *last = Some((id, std::time::Instant::now(), report.clone()));
+            return Some((id, report));
+        }
+    }
+    {
         let _image = match Image::open(&choice.program) {
             Ok(image) => image,
             Err(error) => return failed(format!("Shell image: {error}")),
         };
-        let (status, detail) = probe(&choice, mode, runtime.is_some()).unwrap_or_else(|error| {
+        let (status, detail) = probe(&choice, mode, msys).unwrap_or_else(|error| {
             let reason = match error.downcast_ref::<v1::Error>() {
                 Some(error) => super::sdk_error(error),
                 None => format!("{error:#}"),
@@ -230,19 +322,21 @@ pub(crate) fn check(
                 Ok(path) => path,
                 Err(error) => return failed(format!("Shell path: {error}")),
             },
-            runtime_version: runtime.as_deref().and_then(version),
+            runtime_version: runtime.as_deref().filter(|_| msys).and_then(version),
             status,
             detail,
             show_prompt: false,
         };
-        *last = Some((key, mode, report));
+        if status == Status::Failed {
+            let _ = fs::remove_file(cache);
+        } else if let Ok(text) = serde_json::to_string(&(key, &report))
+            && fs::create_dir_all(home.join("shell-check")).is_ok()
+        {
+            let _ = crate::config::editor::write_atomic(&cache, &text);
+        }
+        *last = Some((key, std::time::Instant::now(), report.clone()));
+        Some((key, report))
     }
-    let mut report = last.as_ref()?.2.clone();
-    report.show_prompt = params.notify
-        && report.status == Status::IncompatibleMsys
-        && std::env::var_os("CI").is_none()
-        && claim(&config.home, key);
-    Some(report)
 }
 
 #[cfg(test)]
@@ -276,12 +370,17 @@ mod tests {
                     cwd: None,
                     mode: Some(mode),
                     notify,
+                    refresh: false,
                 },
             )
         };
-        assert!(run(Mode::Full, true).is_none());
+        assert!(!run(Mode::Full, false).unwrap().show_prompt);
+        let configured = config.policy.trusted_shell().unwrap();
+        let status = workspace_status(&support, configured, Mode::Workspace, &config.home);
         let result = run(Mode::Workspace, false).unwrap();
         assert_eq!(format!("{:?}", result.status), expected, "{result:?}");
+        assert_eq!(status, Some(result.status));
+        assert_eq!(run(Mode::Full, false).unwrap(), result);
         assert!(result.runtime_version.is_some());
         assert!(!result.show_prompt);
         let prompt = run(Mode::Workspace, true).unwrap();
@@ -305,13 +404,15 @@ mod tests {
         let diagnostic = read_diagnostic(&mut input).unwrap();
         assert!(input.is_empty() && diagnostic.len() < noisy.len());
         assert_eq!(
-            classify(true, code, &diagnostic).0,
+            classify(true, code, b"", &diagnostic).0,
             Status::IncompatibleMsys
         );
-        assert_eq!(classify(true, code, stderr).0, Status::IncompatibleMsys);
-        assert_eq!(classify(false, code, stderr).0, Status::Failed);
-        assert_eq!(classify(true, code, b"0xC0000022").0, Status::Failed);
-        assert_eq!(classify(true, 0, stderr).0, Status::Ready);
+        assert_eq!(
+            classify(true, code, b"", stderr).0,
+            Status::IncompatibleMsys
+        );
+        assert_eq!(classify(false, code, b"", stderr).0, Status::Failed);
+        assert_eq!(classify(true, 0, b"MOC_SHELL_OK", stderr).0, Status::Ready);
         let home = tempfile::tempdir().unwrap();
         assert!(claim(home.path(), 1));
         assert!(!claim(home.path(), 1));

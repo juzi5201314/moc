@@ -93,7 +93,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                         },
                     )
                     .await?;
-                let default = options.default_mode;
+                let default = options.opening_mode();
                 let mut params = SessionNewParams {
                     cwd: opts.cwd.clone(),
                     model: opts.model.clone(),
@@ -108,7 +108,9 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     app.choose_initial_permission(params, options);
                     return Ok(None);
                 }
-                if default == moc_protocol::SessionPermission::Full && app.preferences.yolo {
+                if options.default_mode == moc_protocol::SessionPermission::Full
+                    && app.preferences.yolo
+                {
                     params.permission = Some(moc_protocol::SessionPermission::Yolo);
                 }
                 let info =
@@ -163,8 +165,11 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     }
     .await;
     match outcome {
-        Ok(Some((info, blocks, _has_more, _before_entry_id, user_image_count))) => {
+        Ok(Some((mut info, blocks, _has_more, _before_entry_id, user_image_count))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
+                if let SessionAttachSnapshotPayload::Inline { snapshot } = &attached.snapshot {
+                    info.permission = snapshot.session.permission;
+                }
                 let (
                     pending,
                     recoverable,

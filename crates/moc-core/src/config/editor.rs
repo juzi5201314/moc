@@ -274,6 +274,7 @@ fn build_view(
     document: toml::Value,
     mut inherited: toml::Value,
     mut effective: toml::Value,
+    #[cfg(windows)] policy: (&Layers, &Path),
 ) -> Result<SettingsDocument, CoreError> {
     // 设置页面展示完整默认值，但运行时需要区分默认规则与显式配置。
     for layer in [&mut inherited, &mut effective] {
@@ -320,12 +321,25 @@ fn build_view(
             .pointer("/tools/bash/limits/enabled")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        #[cfg(windows)]
+        let shell = effective
+            .pointer("/tools/bash/shell")
+            .and_then(Json::as_str)
+            .filter(|shell| *shell == policy.0.global_shell());
         options.retain(|item| {
             serde_json::from_value::<moc_protocol::SessionPermission>(Json::String(
                 item.value.clone(),
             ))
             .is_ok_and(|mode| {
-                crate::sandbox::option(&support, mode, cwd, &config, limits).available
+                #[cfg(windows)]
+                let shell = shell.and_then(|shell| {
+                    crate::sandbox::windows::shell_check::workspace_status(
+                        &support, shell, mode, policy.1,
+                    )
+                });
+                #[cfg(not(windows))]
+                let shell = None;
+                crate::sandbox::option(&support, mode, cwd, &config, limits, shell).available
             })
         });
         if let Some(field) = fields
@@ -382,6 +396,8 @@ pub fn inspect<'a>(
         document,
         layers.inherited,
         layers.effective,
+        #[cfg(windows)]
+        (&layers.policy, &super::expand_home_path(&source.boot.home)),
     )
 }
 
@@ -557,6 +573,8 @@ fn save_inner(
             round_tripped,
             layers.inherited,
             layers.effective,
+            #[cfg(windows)]
+            (&layers.policy, &resolved.home),
         )?)
     } else {
         None

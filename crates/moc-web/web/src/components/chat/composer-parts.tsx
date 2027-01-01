@@ -745,6 +745,10 @@ export const SessionOptions = memo(function SessionOptions({
     (options && !active?.available ? (active?.reason ?? t("perm.unavailable")) : undefined);
   const normal = mode("workspace");
   const restricted = mode("workspace_only");
+  const workspaceReason =
+    !normal?.available && !restricted?.available
+      ? (normal?.reason ?? restricted?.reason)
+      : undefined;
   const yolo = permission === "yolo";
   const current = active?.available
     ? PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission))
@@ -803,7 +807,9 @@ export const SessionOptions = memo(function SessionOptions({
             <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
               {t("cp.perm_title")}
             </DropdownMenuLabel>
-            {unavailable && <p className="px-2 py-1 text-xs text-warn">{unavailable}</p>}
+            {(unavailable || workspaceReason) && (
+              <p className="px-2 py-1 text-xs text-warn">{unavailable ?? workspaceReason}</p>
+            )}
             <DropdownMenuGroup>
               {PERMISSIONS.map((item) => {
                 const workspace = item.id === "workspace";

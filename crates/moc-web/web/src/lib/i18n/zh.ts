@@ -1448,9 +1448,12 @@ export const zh = {
   "dr.runtime": "Runtime",
   "dr.sandbox": "Sandbox",
   "shellCheck.title": "当前 Shell 与 Windows 工作区不兼容",
-  "shellCheck.message": "请改用支持 AppContainer 的 Git for Windows 或其他 Shell。",
+  "shellCheck.message":
+    "当前 Shell 不支持 AppContainer，普通和严格工作区均已禁用。请解压兼容版 PortableGit，在工具设置中选择 bin\\bash.exe，或切换到 PowerShell。",
   "shellCheck.failed": "Shell 启动检查失败，请展开查看详情。",
-  "shellCheck.preview": "查看已验证的预发布版",
+  "shellCheck.incompatible":
+    "当前 Shell 未通过工作区功能检查。请查看详情或在工具设置中切换 Shell。",
+  "shellCheck.preview": "下载兼容版 PortableGit",
   "shellCheck.switch": "切换 Shell",
   "shellCheck.later": "稍后处理",
   "shellCheck.details": "技术详情",

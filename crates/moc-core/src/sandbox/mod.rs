@@ -26,6 +26,8 @@ pub(crate) use paths::{Directory, ShellGrant, Source};
 mod options;
 pub(crate) mod rules;
 mod scratch;
+#[cfg(any(windows, test))]
+mod shell_probe;
 pub(crate) use options::option;
 
 #[cfg(target_os = "linux")]

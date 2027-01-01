@@ -54,6 +54,9 @@ pub struct ShellCheckParams {
     /// 只有准备展示提示的交互前端才领取一次提醒。
     #[serde(default)]
     pub notify: bool,
+    /// 用户主动复检时跳过内存与磁盘缓存。
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,7 @@ pub struct ShellCheckParams {
 pub enum ShellCheckStatus {
     Ready,
     IncompatibleMsys,
+    Incompatible,
     Failed,
 }
 

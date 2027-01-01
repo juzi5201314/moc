@@ -2,8 +2,8 @@ _version = 2
 
 [tui.shell_check]
 title = { zh = "当前 Shell 与 Windows 工作区不兼容", en = "Shell incompatible with Windows workspaces" }
-message = { zh = "请改用支持 AppContainer 的 Git for Windows 或其他 Shell。", en = "Use a Git for Windows build with AppContainer support or switch shells." }
-version = { zh = "查看兼容版本", en = "View build" }
+message = { zh = "MSYS2 不支持 AppContainer，工作区不可用。请更换兼容版本或切换 Shell。", en = "MSYS2 lacks AppContainer support. Use a compatible build or switch shells." }
+version = { zh = "下载兼容版", en = "Download build" }
 preview = { zh = "解压此预发布版 PortableGit，在工具设置中选择 bin\\bash.exe：", en = "Extract this PortableGit prerelease and select bin\\bash.exe in Tools settings:" }
 switch = { zh = "切换 Shell", en = "Switch shell" }
 later = { zh = "稍后处理", en = "Later" }

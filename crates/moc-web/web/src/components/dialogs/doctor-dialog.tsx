@@ -20,7 +20,7 @@ import type { PingResult, WorkspaceGitBranchResult } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { permissionKey, permissionOptions, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
-import { useShellCheck } from "@/store/shell-check";
+import { testedGitRelease, useShellCheck } from "@/store/shell-check";
 import { useTabs } from "@/store/tabs";
 import { useUi } from "@/store/ui";
 
@@ -31,6 +31,7 @@ type Row = {
   text: string;
   warning?: string;
   details?: string[];
+  link?: { href: string; label: string };
 };
 
 function errorText(error: unknown): string {
@@ -137,10 +138,16 @@ export function DoctorDialog() {
       warning:
         shell.status === "incompatible_msys"
           ? t("shellCheck.message")
-          : shell.status === "failed"
-            ? t("shellCheck.failed")
-            : undefined,
+          : shell.status === "incompatible"
+            ? t("shellCheck.incompatible")
+            : shell.status === "failed"
+              ? t("shellCheck.failed")
+              : undefined,
       details: shell.detail ? [shell.path, shell.detail] : [shell.path],
+      link:
+        shell.status === "incompatible_msys"
+          ? { href: testedGitRelease, label: t("shellCheck.preview") }
+          : undefined,
     },
     browser
       ? {
@@ -253,6 +260,16 @@ function CheckRow({ row }: { row: Row }) {
         <div className="min-w-0 whitespace-pre-wrap leading-6">
           {row.text}
           {row.warning && <p className="text-xs text-muted-foreground">{row.warning}</p>}
+          {row.link && (
+            <a
+              href={row.link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-brand hover:underline"
+            >
+              {row.link.label}
+            </a>
+          )}
         </div>
         {!!row.details?.length && (
           <Button

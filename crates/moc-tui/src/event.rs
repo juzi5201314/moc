@@ -356,7 +356,12 @@ async fn event_loop(
                             Some(AppEvent::SessionClosed { session_id }) => {
                                 apply_session_closed(app, &session_id);
                             }
-                            Some(AppEvent::ShellChecked { generation, report }) => shell_checks.accept(app, generation, report),
+                            Some(AppEvent::ShellChecked { generation, report, refresh }) => {
+                                if shell_checks.accept(app, generation, report) && refresh {
+                                    app.push_note(crate::doctor::report(app, &connection.host.probe_browser()), crate::transcript::NoteTone::Info);
+                                    commands::refresh_permissions(app, connection, false);
+                                }
+                            }
                             Some(event @ (AppEvent::SettingsResponse {..} | AppEvent::BrowserTested {..} | AppEvent::ConfigurationLoaded(_)
                                 | AppEvent::PromptReturned {..} | AppEvent::SteerReturned {..}
                                 | AppEvent::Queue(_)
@@ -774,7 +779,8 @@ async fn event_loop(
                                 if app.permission_generation == generation && session.as_ref() == app.session.as_ref().map(|s| &s.id) {
                                     match result {
                                         Ok(options) => {
-                                            app.notice_unavailable_permission(&options, options.current);
+                                            let show_workspace = open && options.current.is_unsandboxed() && !options.available(moc_protocol::SessionPermission::Workspace) && !options.available(moc_protocol::SessionPermission::WorkspaceOnly);
+                                            app.notice_unavailable_permission(&options, if show_workspace { moc_protocol::SessionPermission::Workspace } else { options.current });
                                             app.install_permission_options(options);
                                             if open { app.open_permission_menu(); }
                                         }

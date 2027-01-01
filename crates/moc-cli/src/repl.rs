@@ -684,7 +684,7 @@ async fn run_repl(
             .await?;
         let created = client
             .call::<SessionNew>(SessionNewParams {
-                permission: Some(options.default_mode),
+                permission: Some(options.opening_mode()),
                 policy_version: Some(options.version),
                 cwd: Some(cwd.to_string_lossy().into_owned()),
                 model: args.model.clone(),

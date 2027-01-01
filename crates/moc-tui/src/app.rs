@@ -180,6 +180,7 @@ pub struct App {
     pub sandbox_diagnostics: Vec<String>,
     pub permission_options: Option<moc_protocol::SessionPermissionOptionsResult>,
     pub shell_report: Option<moc_protocol::ShellReport>,
+    pub doctor_requested: bool,
     pub permission_generation: u64,
     pub pending_permission: Option<moc_protocol::SessionNewParams>,
     /// 可选模型集合（`config/get` 拉取，/model 菜单与 statusline 用）。
@@ -642,6 +643,7 @@ impl App {
             sandbox_diagnostics: Vec::new(),
             permission_options: None,
             shell_report: None,
+            doctor_requested: false,
             permission_generation: 0,
             pending_permission: None,
             models: Vec::new(),

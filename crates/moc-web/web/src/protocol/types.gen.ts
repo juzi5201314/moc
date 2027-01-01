@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: acb7032176045c41
+// schema sha256: fb42e15a87594d4b
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2147,7 +2147,7 @@ export type SessionWorktreeStatus =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ShellCheckStatus".
  */
-export type ShellCheckStatus = "ready" | "incompatible_msys" | "failed";
+export type ShellCheckStatus = "ready" | "incompatible_msys" | "incompatible" | "failed";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmAction".
@@ -8455,6 +8455,10 @@ export interface SessionPermissionOptionsParams {
 export interface SessionPermissionOptionsResult {
   current: SessionPermission;
   default_mode: SessionPermission;
+  /**
+   * 打开交互会话时的初始选择，不用于更新已打开会话的权限。
+   */
+  initial_mode?: SessionPermission | null;
   modes: SandboxModeOption[];
   version: string;
 }
@@ -10275,6 +10279,10 @@ export interface ShellCheckParams {
    * 只有准备展示提示的交互前端才领取一次提醒。
    */
   notify?: boolean;
+  /**
+   * 用户主动复检时跳过内存与磁盘缓存。
+   */
+  refresh?: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

@@ -31,6 +31,7 @@ pub enum UiUpdate {
 pub enum AppEvent {
     ShellChecked {
         generation: u64,
+        refresh: bool,
         report: Option<moc_protocol::ShellReport>,
     },
     Personal(
@@ -387,13 +388,14 @@ pub(crate) async fn new_session(
                 },
             )
             .await?;
+        let initial = opts.opening_mode();
         params.policy_version = Some(opts.version);
         params
             .permission
             .get_or_insert(if yolo && opts.default_mode == Full {
                 Yolo
             } else {
-                opts.default_mode
+                initial
             });
     }
     client.call::<moc_protocol::SessionNew>(params).await

@@ -2,7 +2,9 @@
 use super::{SandboxSupport, ShellNetwork};
 use crate::config::ResolvedSandboxConfig;
 use moc_i18n::t;
-use moc_protocol::{SandboxModeOption as PermissionOption, SessionPermission as Mode};
+use moc_protocol::{
+    SandboxModeOption as PermissionOption, SessionPermission as Mode, ShellCheckStatus,
+};
 use std::path::Path;
 
 pub(crate) fn option(
@@ -11,8 +13,16 @@ pub(crate) fn option(
     cwd: &Path,
     config: &ResolvedSandboxConfig,
     limits: bool,
+    shell: Option<ShellCheckStatus>,
 ) -> PermissionOption {
-    let result = protections(support, mode, cwd, config, limits);
+    let result = match shell.filter(|_| !mode.is_unsandboxed()) {
+        Some(ShellCheckStatus::IncompatibleMsys) => {
+            Err(t!("core.err.msys_incompatible").into_owned())
+        }
+        Some(ShellCheckStatus::Incompatible) => Err(t!("core.err.shell_incompatible").into_owned()),
+        Some(ShellCheckStatus::Failed) => Err(t!("core.err.shell_check_failed").into_owned()),
+        _ => protections(support, mode, cwd, config, limits),
+    };
     let (protections, reason) = match result {
         Ok(items) => (items.into_iter().map(str::to_owned).collect(), None),
         Err(reason) => (Vec::new(), Some(reason)),
@@ -126,11 +136,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_confirmed_msys_denial_blocks_both_workspaces() {
+        let mut support = SandboxSupport::full_only();
+        support.modes.extend([Mode::Workspace, Mode::WorkspaceOnly]);
+        let cfg = crate::sandbox::tests::config();
+        let workspace = tempfile::tempdir().unwrap();
+        let check = |mode, status| option(&support, mode, workspace.path(), &cfg, false, status);
+        for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+            let blocked = check(mode, Some(ShellCheckStatus::IncompatibleMsys));
+            assert!(!check(mode, Some(ShellCheckStatus::Failed)).available);
+            assert!(!check(mode, Some(ShellCheckStatus::Incompatible)).available);
+            assert!(!blocked.available && blocked.protections.is_empty());
+            assert!(blocked.reason.unwrap().contains("/doctor"));
+            for status in [None, Some(ShellCheckStatus::Ready)] {
+                let restored = check(mode, status);
+                assert!(restored.available, "{restored:?}");
+            }
+        }
+        for mode in [Mode::Full, Mode::Yolo] {
+            assert_eq!(
+                check(mode, Some(ShellCheckStatus::IncompatibleMsys)),
+                check(mode, None)
+            );
+        }
+    }
+
+    #[test]
     fn network_failures_prefer_the_exact_probe_then_its_prerequisites() {
         let mut support = SandboxSupport::full_only();
         let mut cfg = crate::sandbox::tests::config();
         let check = |s: &SandboxSupport, c: &ResolvedSandboxConfig, mode| {
-            option(s, mode, Path::new("/work"), c, false)
+            option(s, mode, Path::new("/work"), c, false, None)
                 .reason
                 .unwrap()
         };
@@ -166,7 +202,7 @@ mod tests {
         let mut cfg = crate::sandbox::tests::config();
         let workspace = tempfile::tempdir().unwrap();
         let check = |s: &SandboxSupport, c: &ResolvedSandboxConfig| {
-            option(s, Mode::Workspace, workspace.path(), c, false)
+            option(s, Mode::Workspace, workspace.path(), c, false, None)
         };
         assert!(!check(&support, &cfg).available);
         cfg.network = false;
@@ -205,7 +241,7 @@ mod tests {
     fn optional_filters_never_replace_the_workspace() {
         let mut support = SandboxSupport::full_only();
         let cfg = crate::sandbox::tests::config();
-        let check = |s: &SandboxSupport, m| option(s, m, Path::new("/work"), &cfg, false);
+        let check = |s: &SandboxSupport, m| option(s, m, Path::new("/work"), &cfg, false, None);
         support.landlock_abi = 9;
         assert!(!check(&support, Mode::Workspace).available);
         support.modes.extend([Mode::Workspace, Mode::WorkspaceOnly]);

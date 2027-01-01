@@ -9,25 +9,30 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n";
-import { dismissShellPrompt, useShellCheck, useShellCheckSync } from "@/store/shell-check";
+import {
+  dismissShellPrompt,
+  testedGitRelease,
+  useShellCheck,
+  useShellCheckSync,
+} from "@/store/shell-check";
 import { openSettings, useUi } from "@/store/ui";
-
-// 固定到已验证过工作区隔离、子进程和管道的上游快照，不把用户引向尚未合入修复的稳定版。
-const testedRelease =
-  "https://github.com/git-for-windows/git-snapshots/releases/tag/prerelease-2.98.0-rc2.windows.1-8-gbc7d710cfd-20261217105111";
 
 export function ShellCheckDialog() {
   useShellCheckSync();
   const t = useT();
   const report = useShellCheck((state) => state.report);
   const busy = useUi((state) => state.settings.open || state.doctor);
-  if (busy || !report?.show_prompt || report.status !== "incompatible_msys") return null;
+  if (busy || !report?.show_prompt) return null;
+  const msys = report.status === "incompatible_msys";
+  if (!msys && report.status !== "incompatible") return null;
   return (
     <Dialog open onOpenChange={(open) => !open && dismissShellPrompt()}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("shellCheck.title")}</DialogTitle>
-          <DialogDescription>{t("shellCheck.message")}</DialogDescription>
+          <DialogDescription>
+            {t(msys ? "shellCheck.message" : "shellCheck.incompatible")}
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-1 text-sm">
           <span>
@@ -55,17 +60,19 @@ export function ShellCheckDialog() {
           >
             {t("shellCheck.switch")}
           </Button>
-          <Button asChild>
-            <a
-              href={testedRelease}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={dismissShellPrompt}
-            >
-              {t("shellCheck.preview")}
-              <ExternalLinkIcon />
-            </a>
-          </Button>
+          {msys && (
+            <Button asChild>
+              <a
+                href={testedGitRelease}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={dismissShellPrompt}
+              >
+                {t("shellCheck.preview")}
+                <ExternalLinkIcon />
+              </a>
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

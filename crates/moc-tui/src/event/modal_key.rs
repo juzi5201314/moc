@@ -81,11 +81,14 @@ pub(super) fn handle_modal_key(
                             .unwrap();
                     }
                 }
-                KeyCode::Char('v') => {
+                KeyCode::Char('v')
+                    if app.shell_report.as_ref().is_some_and(|r| {
+                        r.status == moc_protocol::ShellCheckStatus::IncompatibleMsys
+                    }) =>
+                {
                     app.set_modal(None);
                     app.push_note(
-                        format!("{}\n{}", moc_i18n::t!("tui.shell_check.preview"),
-                            "https://github.com/git-for-windows/git-snapshots/releases/tag/prerelease-2.98.0-rc2.windows.1-8-gbc7d710cfd-20261217105111"),
+                        crate::doctor::shell_download(),
                         crate::transcript::NoteTone::Info,
                     );
                 }

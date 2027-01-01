@@ -1723,6 +1723,9 @@ sandbox_global_memory = { zh = "全局配置由嵌入方提供，不能通过文
 sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，无法只为项目保存授权", en = "Project and global settings share a file. A project-only grant cannot be saved." }
 sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
 sandbox_missing = { zh = "没有 %{probe} 的沙盒检测结果", en = "No sandbox probe result for %{probe}" }
+msys_incompatible = { zh = "当前 Shell 的 MSYS2 不支持 Windows 沙盒。请在 /doctor 查看兼容版本或在工具设置中切换 Shell", en = "This shell's MSYS2 runtime does not support the Windows sandbox. See /doctor for a compatible build or switch shells in Tools" }
+shell_incompatible = { zh = "当前 Shell 未通过工作区功能检查。请用 /doctor 查看详情或在工具设置中切换 Shell", en = "This shell failed the workspace probe. See /doctor or switch shells in Tools" }
+shell_check_failed = { zh = "无法确认 Shell 兼容性，请在 /doctor 重新检测", en = "Shell compatibility check inconclusive. Run it again in /doctor" }
 permission_unavailable = { zh = "当前权限不可用，请重新选择", en = "Current permission unavailable. Choose another mode." }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }

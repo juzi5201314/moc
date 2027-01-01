@@ -472,6 +472,19 @@ async fn set_permission_rejects_modes_without_a_runner() {
 async fn unavailable_initial_permission_never_creates_a_host_session() {
     use moc_protocol::methods::{SessionNew, SessionNewParams};
     let harness = harness_with(SandboxSupport::full_only()).await;
+    let options = harness
+        .client
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(options.opening_mode(), SessionPermission::Full);
+    assert!(!options.available(options.default_mode));
+    assert!(
+        options
+            .modes
+            .iter()
+            .any(|item| item.mode == options.default_mode && item.reason.is_some())
+    );
     let error = harness
         .client
         .call::<SessionNew>(SessionNewParams::default())

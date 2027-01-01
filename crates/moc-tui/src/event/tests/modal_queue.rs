@@ -171,6 +171,11 @@ async fn shell_warning_defers_to_modal_and_opens_tools_without_changing_permissi
     assert_eq!(app.session.as_ref().unwrap().permission, before);
     app.settings = None;
     assert!(!super::super::shell_check::show_pending(&mut app));
+    let browser = connection.host.probe_browser();
+    let diagnosis = crate::doctor::report(&app, &browser);
+    assert!(diagnosis.contains("git-for-windows/git-snapshots"));
+    app.shell_report.as_mut().unwrap().status = moc_protocol::ShellCheckStatus::Ready;
+    assert!(!crate::doctor::report(&app, &browser).contains("git-for-windows/git-snapshots"));
     connection.shutdown().await;
     core.shutdown().await;
 }

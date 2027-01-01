@@ -12506,6 +12506,17 @@
         "default_mode": {
           "$ref": "#/$defs/SessionPermission"
         },
+        "initial_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "打开交互会话时的初始选择，不用于更新已打开会话的权限。"
+        },
         "modes": {
           "items": {
             "$ref": "#/$defs/SandboxModeOption"
@@ -16224,6 +16235,11 @@
           "default": false,
           "description": "只有准备展示提示的交互前端才领取一次提醒。",
           "type": "boolean"
+        },
+        "refresh": {
+          "default": false,
+          "description": "用户主动复检时跳过内存与磁盘缓存。",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -16247,6 +16263,7 @@
       "enum": [
         "ready",
         "incompatible_msys",
+        "incompatible",
         "failed"
       ],
       "type": "string"
