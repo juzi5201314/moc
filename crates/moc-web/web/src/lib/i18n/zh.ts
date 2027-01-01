@@ -2478,6 +2478,9 @@ export const zh = {
   "ss.history_clear_confirm": "清除本浏览器所有工作区的输入历史？草稿和会话不受影响。",
   "ss.history_cleared": "已清除输入历史。",
   "ss.history_clear_failed": "无法清除本浏览器的输入历史。",
+  "ss.auto_sort_workspaces": "Auto-sort Workspaces",
+  "ss.auto_sort_workspaces_desc":
+    "按最近活动排列工作区，有进行中或未读会话的排在前面。关闭后恢复手动顺序。",
   "ss.roles_fusion": "Fusion",
   "ss.roles_picker": "Model Picker",
   "ss.roles_subagents": "Subagents & Automation",

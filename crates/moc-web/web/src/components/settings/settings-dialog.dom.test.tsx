@@ -101,6 +101,15 @@ it("输入历史默认按工作区，允许切换范围和确认清空本浏览�
   expect(browseInputHistory("test", "global", "/repo", "up", 0)).toBeUndefined();
 });
 
+it("工作区自动排序默认关闭，可从设置搜索结果开启", () => {
+  const view = openDialog();
+  fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "自动排序" } });
+  fireEvent.click(view.getByRole("button", { name: /Auto-sort Workspaces/ }));
+  const toggle = view.getByRole("switch", { name: "Auto-sort Workspaces", checked: false });
+  fireEvent.click(toggle);
+  expect(usePrefs.getState().autoSortWorkspaces).toBe(true);
+});
+
 it("搜索工作流可调整自动折叠范围，默认仅收起之前的轮次", () => {
   const view = openDialog();
   fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "工作流" } });

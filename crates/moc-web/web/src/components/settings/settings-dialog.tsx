@@ -378,6 +378,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.auto_sort_workspaces",
+    descKey: "ss.auto_sort_workspaces_desc",
+    keywords: "sidebar workspace order activity 会话栏 侧栏 工作区 自动排序 最近活动",
+  },
+  {
+    section: "general",
     labelKey: "ss.notify",
     descKey: "ss.notify_desc",
     keywords: "desktop notification alert 桌面通知",

@@ -2572,6 +2572,9 @@ export const en: Record<MsgKey, string> = {
     "Clear input history for all workspaces in this browser? Drafts and conversations won't change.",
   "ss.history_cleared": "Input history cleared.",
   "ss.history_clear_failed": "Couldn't clear input history in this browser.",
+  "ss.auto_sort_workspaces": "Auto-sort Workspaces",
+  "ss.auto_sort_workspaces_desc":
+    "Sort by recent activity, with active or unread sessions first. Turn off to restore manual order.",
   "ss.roles_fusion": "Fusion",
   "ss.roles_picker": "Model Picker",
   "ss.roles_subagents": "Subagents & Automation",

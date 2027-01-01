@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1c0b0a23f60a92e1
+// schema sha256: acb7032176045c41
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -10909,6 +10909,10 @@ export interface WebState {
    * 会话运行中按 Enter：`steering` 并入当前提示，`interrupt` 先停下再提问。
    */
   active_submit?: "steering" | "interrupt";
+  /**
+   * 会话栏按会话活动自动排列工作区，不覆盖手动顺序。
+   */
+  auto_sort_workspaces?: boolean;
   /**
    * 对话正文与输入框的最大列宽档位。
    */

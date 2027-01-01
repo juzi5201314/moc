@@ -584,6 +584,24 @@ function isActiveSession(
   return Boolean(session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread);
 }
 
+/** 组内已按 compareSidebar 排序。在 Todo 置顶和手动排序前，取各组最新的活跃会话或最近更新的会话。 */
+export function orderWorkspacesByActivity(
+  groups: readonly Workspace[],
+  statuses: ReadonlyMap<string, ResolvedSessionStatus>,
+): Workspace[] {
+  return groups
+    .map((group) => {
+      const active = group.sessions.find((session) => isActiveSession(session, statuses));
+      return { group, active: Boolean(active), latest: active ?? group.sessions[0] };
+    })
+    .sort((a, b) => {
+      if (!a.latest) return b.latest ? 1 : 0;
+      if (!b.latest) return -1;
+      return Number(b.active) - Number(a.active) || compareSidebar(a.latest, b.latest);
+    })
+    .map(({ group }) => group);
+}
+
 export function prioritizeActiveSessions(
   sessions: SessionInfo[],
   statuses: ReadonlyMap<string, ResolvedSessionStatus>,

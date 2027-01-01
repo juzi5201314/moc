@@ -462,6 +462,17 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               )}
             </div>
           </SettingRow>
+          <SettingRow
+            label={t("ss.auto_sort_workspaces")}
+            description={t("ss.auto_sort_workspaces_desc")}
+            compactControl
+          >
+            <Switch
+              aria-label={t("ss.auto_sort_workspaces")}
+              checked={prefs.autoSortWorkspaces}
+              onCheckedChange={(autoSortWorkspaces) => prefs.set({ autoSortWorkspaces })}
+            />
+          </SettingRow>
           <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")} compactControl>
             <Switch
               aria-label={t("ss.notify")}

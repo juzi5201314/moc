@@ -810,6 +810,61 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   expect(useSessionMeta.getState().orderByCwd).toEqual({});
 });
 
+it("工作区可按会话活动自动排序，关闭后恢复手动顺序", () => {
+  const [newest, pinned, result, running] = sidebarSessions(4);
+  const manual = ["/repo/empty", "/repo/b", "/repo/a", "/repo/c"];
+  usePrefs.setState({ workspaces: ["/repo/empty"] });
+  useSessionMeta.setState({ workspaceOrder: manual, todos: { [pinned.id]: true } });
+  useSessions.setState({
+    list: [
+      { ...newest, cwd: "/repo/c" },
+      { ...pinned, cwd: "/repo/a" },
+      { ...result, cwd: "/repo/b" },
+      { ...running, cwd: "/repo/a" },
+    ],
+  });
+  useSessions.getState().applyStatus({
+    session_id: running.id,
+    version: 1,
+    state: "running",
+    active_operation_kind: "prompt",
+    active_operation_started_at_ms: running.updated_at_ms,
+    updated_at_ms: 2000,
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const names = () =>
+    sidebar
+      .getAllByRole("button", { expanded: false })
+      .map((button) => button.textContent)
+      .filter(Boolean);
+  const header = sidebar.getByRole("button", { name: "a" });
+  expect(names()).toEqual(["empty", "b", "a", "c"]);
+
+  act(() => usePrefs.setState({ autoSortWorkspaces: true }));
+  expect(names()).toEqual(["a", "c", "b", "empty"]);
+  expect(header.draggable).toBe(false);
+  expect(sidebar.queryByRole("button", { name: "Reset workspace order" })).toBeNull();
+
+  // b 的未读结果晚于 a 的开工时间。a 中置顶的 Todo 和后续进度更新都不应改变这个顺序。
+  act(() => useSessionMeta.getState().markUnread(result.id));
+  expect(names()).toEqual(["b", "a", "c", "empty"]);
+  act(() => useSessionMeta.getState().markRead(result.id));
+  expect(names()).toEqual(["a", "c", "b", "empty"]);
+  act(() => {
+    useSessions.getState().bumpSession(newest.id);
+  });
+  expect(names()).toEqual(["c", "a", "b", "empty"]);
+
+  act(() => usePrefs.setState({ autoSortWorkspaces: false }));
+  expect(names()).toEqual(["empty", "b", "a", "c"]);
+  expect(header.draggable).toBe(true);
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(manual);
+});
+
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
   usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c"] });
   const sidebar = render(

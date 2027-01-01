@@ -71,6 +71,7 @@ export type Prefs = {
   /** 运行中互换 Enter 与 Ctrl+Enter：Enter 排队，Ctrl+Enter 按 runningEnter 发送。 */
   queueOnEnter: boolean;
   historyScope: WebHistoryScope;
+  autoSortWorkspaces: boolean;
   notify: boolean;
   /** 仅原样保留旧版 web.toml 的权限字段，不能作为新会话的默认值。 */
   permission: SessionPermission;
@@ -165,6 +166,7 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     active_submit: prefs.runningEnter === "steer" ? "steering" : "interrupt",
     queue_on_enter: prefs.queueOnEnter,
     history_scope: prefs.historyScope,
+    auto_sort_workspaces: prefs.autoSortWorkspaces,
     notify: prefs.notify,
     permission: prefs.permission,
     thinking_detail: prefs.thinkingDetail,
@@ -197,6 +199,7 @@ function fromWire(state: WebState): Prefs {
     runningEnter: state.active_submit === "interrupt" ? "interrupt" : "steer",
     queueOnEnter: state.queue_on_enter ?? false,
     historyScope: state.history_scope ?? "workspace",
+    autoSortWorkspaces: state.auto_sort_workspaces ?? false,
     notify: state.notify ?? false,
     permission: state.permission ?? "full",
     thinkingDetail: state.thinking_detail ?? "brief",
@@ -262,6 +265,7 @@ async function sync(): Promise<void> {
     runningEnter,
     queueOnEnter,
     historyScope,
+    autoSortWorkspaces,
     notify,
     permission,
     thinkingDetail,
@@ -287,6 +291,7 @@ async function sync(): Promise<void> {
           runningEnter,
           queueOnEnter,
           historyScope,
+          autoSortWorkspaces,
           notify,
           permission,
           thinkingDetail,
@@ -393,6 +398,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   runningEnter: "steer",
   queueOnEnter: false,
   historyScope: "workspace",
+  autoSortWorkspaces: false,
   notify: false,
   permission: "full",
   thinkingDetail: "brief",
