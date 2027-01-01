@@ -63,7 +63,7 @@ export function ImageLightbox() {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && setLightbox(null)}>
       {image && (
-        <DialogContent className="flex h-[min(88vh,860px)] w-[min(94vw,1180px)] max-w-none flex-col gap-0 overflow-hidden rounded-2xl border-0 bg-popover p-0 shadow-[var(--elevation-dialog)] sm:max-w-none md:flex-row">
+        <DialogContent className="flex h-[min(88dvh,860px)] w-[min(94vw,1180px)] max-w-none flex-col gap-0 overflow-hidden rounded-2xl border-0 bg-popover p-0 shadow-[var(--elevation-dialog)] sm:max-w-none md:flex-row">
           <DialogTitle className="sr-only">{image.filename}</DialogTitle>
           <DialogDescription className="sr-only">
             {image.prompt || image.filename}
@@ -100,8 +100,8 @@ export function ImageLightbox() {
           </div>
 
           {/* 右侧信息与操作区 */}
-          <aside className="flex w-full shrink-0 flex-col border-t border-border-subtle bg-card md:w-80 md:border-t-0 md:border-l">
-            <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border-subtle px-3 pr-12">
+          <aside className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-border-subtle bg-card md:max-h-none md:w-80 md:border-t-0 md:border-l">
+            <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border-subtle px-3 md:pr-12">
               <IconButton
                 label={image.favorite ? t("ip.unfavorite") : t("ip.favorite")}
                 onClick={() =>

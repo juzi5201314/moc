@@ -1810,3 +1810,35 @@ it("高级选项在按钮正下方原地展开，Advanced 分区直接展示，�
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
 });
+
+it("移动端与触屏打开设置时不自动聚焦搜索框，且可通过全部分区目录直达任意分区", async () => {
+  const prevMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === "(pointer: coarse)" || query.includes("max-width"),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  try {
+    const view = openDialog();
+    const searchInput = view.getByPlaceholderText("搜索设置");
+    expect(document.activeElement).not.toBe(searchInput);
+
+    const nav = view.getByRole("navigation");
+    const scroller = nav.querySelector(".overflow-x-auto");
+    expect(scroller?.className).toContain("overflow-y-hidden");
+    expect(scroller?.className).toContain("touch-pan-x");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "全部分区" }));
+    const popover = document.querySelector('[data-slot="popover-content"]') as HTMLElement;
+    expect(popover).not.toBeNull();
+    fireEvent.click(within(popover).getByRole("button", { name: "Keybindings" }));
+    expect(view.getByRole("heading", { name: "Keybindings" })).toBeTruthy();
+  } finally {
+    window.matchMedia = prevMatchMedia;
+  }
+});

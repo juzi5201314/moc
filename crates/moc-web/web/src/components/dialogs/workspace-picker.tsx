@@ -146,18 +146,21 @@ export function WorkspacePicker() {
 
   return (
     <Dialog open={picker.open} onOpenChange={(open) => !open && close()}>
-      <DialogContent className="gap-3 sm:max-w-xl">
-        <DialogHeader>
+      <DialogContent className="max-h-[90dvh] gap-3 overflow-y-auto max-sm:p-4 sm:max-w-xl">
+        <DialogHeader className="pr-8">
           <DialogTitle>{fileMode ? t("wsp.files_title") : t("wsp.title")}</DialogTitle>
         </DialogHeader>
 
         {/* 当前目录：常驻显示，点铅笔改成手输路径 */}
-        <div className="flex h-9 items-center gap-1 rounded-md px-1">
+        <div className="flex h-9 min-w-0 items-center gap-1.5 rounded-md px-1">
           {pathDraft === null ? (
             <>
               <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
               <span className="shrink-0 text-ui font-medium text-foreground">{label}</span>
-              <span className="truncate text-2xs text-muted-foreground" title={listing?.path}>
+              <span
+                className="min-w-0 truncate text-2xs text-muted-foreground"
+                title={listing?.path}
+              >
                 {listing?.path}
               </span>
             </>
@@ -174,7 +177,7 @@ export function WorkspacePicker() {
                 if (event.key === "Escape") setPathDraft(null);
               }}
               placeholder={t("wsp.path_ph")}
-              className="h-7 font-mono text-xs"
+              className="h-7 min-w-0 flex-1 font-mono text-xs"
             />
           )}
 
@@ -183,6 +186,7 @@ export function WorkspacePicker() {
               type="button"
               variant="ghost"
               size="icon-xs"
+              className="max-md:size-8 pointer-coarse:size-8"
               aria-label={t("wsp.up")}
               title={t("wsp.up")}
               disabled={!listing?.parent}
@@ -194,6 +198,7 @@ export function WorkspacePicker() {
               type="button"
               variant="ghost"
               size="icon-xs"
+              className="max-md:size-8 pointer-coarse:size-8"
               aria-label={pathDraft === null ? t("wsp.manual") : t("wsp.manual_off")}
               title={pathDraft === null ? t("wsp.manual") : t("wsp.manual_off")}
               onClick={() =>
@@ -206,7 +211,7 @@ export function WorkspacePicker() {
         </div>
 
         {/* 子目录列表 */}
-        <div className="h-72 overflow-y-auto rounded-lg bg-background p-1 ring-1 ring-inset ring-border-subtle">
+        <div className="h-[min(18rem,44dvh)] overflow-y-auto rounded-lg bg-background p-1 ring-1 ring-inset ring-border-subtle">
           {newName !== null && (
             <div className="flex items-center gap-2.5 rounded-md bg-accent px-2.5 py-1.5">
               <FolderPlusIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -285,8 +290,8 @@ export function WorkspacePicker() {
           </p>
         )}
 
-        <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
-          <div className="flex items-center gap-1">
+        <DialogFooter className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1">
             {!fileMode && (
               <Button
                 type="button"
@@ -311,7 +316,7 @@ export function WorkspacePicker() {
               {t("wsp.hidden")}
             </Button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" className="text-xs" onClick={close}>
               {t("common.cancel")}
             </Button>

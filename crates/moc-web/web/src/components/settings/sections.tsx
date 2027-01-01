@@ -555,9 +555,11 @@ export function ShortcutsSection() {
   return (
     <Card className="py-1">
       {SHORTCUTS.map((item) => (
-        <div key={item.keys} className="flex items-center justify-between py-2.5 text-ui">
-          <span className="text-foreground">{t(shortcutLabel(item.label, queueOnEnter))}</span>
-          <span className="flex gap-1">
+        <div key={item.keys} className="flex items-center justify-between gap-3 py-2.5 text-ui">
+          <span className="min-w-0 text-foreground">
+            {t(shortcutLabel(item.label, queueOnEnter))}
+          </span>
+          <span className="flex shrink-0 gap-1">
             {item.keys.split(" ").map((key) => (
               <Kbd key={key} className="h-5 min-w-5 px-1.5 text-2xs">
                 {key}
@@ -649,7 +651,10 @@ function SpecializedRoleSelectorRow({
         <SelectTrigger
           size="sm"
           aria-label={rowLabel}
-          className={cn("min-w-[11rem] max-w-[18rem]", !overridden && "text-muted-foreground")}
+          className={cn(
+            "w-full md:min-w-[11rem] md:max-w-[18rem]",
+            !overridden && "text-muted-foreground",
+          )}
         >
           <SelectValue />
         </SelectTrigger>
