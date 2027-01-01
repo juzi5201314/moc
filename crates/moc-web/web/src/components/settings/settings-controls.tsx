@@ -151,7 +151,7 @@ export function SlidingTabs<T extends string>({
               if (!active) onChange(item.id);
             }}
             className={cn(
-              "relative inline-flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
+              "relative inline-flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors max-sm:h-8 max-sm:px-1.5",
               active
                 ? "font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -537,7 +537,7 @@ export function InlineEditableTitle({
 
   if (editing) {
     return (
-      <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1.5 max-md:basis-full">
         <div className="flex flex-wrap items-center gap-1.5">
           <Input
             value={draft}
@@ -557,7 +557,7 @@ export function InlineEditableTitle({
             aria-label={ariaLabel}
             spellCheck={false}
             autoFocus
-            className="h-7.5 min-w-44 flex-1 rounded-lg font-mono text-xs font-medium shadow-none"
+            className="h-7.5 min-w-0 flex-1 rounded-lg font-mono text-xs font-medium shadow-none md:min-w-44"
           />
           <Button
             type="button"
@@ -593,7 +593,7 @@ export function InlineEditableTitle({
   }
 
   return (
-    <div className="min-w-0 flex-1">
+    <div className="min-w-0 flex-1 max-md:basis-28">
       <div className="flex flex-wrap items-center gap-1.5">
         {canEdit ? (
           <div className="group/title -ml-1.5 inline-flex max-w-full items-center gap-1 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-accent">

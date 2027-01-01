@@ -323,7 +323,7 @@ export function ModelEditor({
     <DrillView viewKey={`model:${basePath.join("/")}`} direction={1} className="space-y-5">
       {/* 顶栏：返回 + 原地点击编辑 ID + 启用/克隆/删除 */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2">
+        <div className="flex min-w-0 flex-1 items-start gap-2 max-md:basis-60">
           <Button
             type="button"
             size="xs"
@@ -355,7 +355,7 @@ export function ModelEditor({
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
           {isProviderModel && (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span>{t("sp.enabled")}</span>

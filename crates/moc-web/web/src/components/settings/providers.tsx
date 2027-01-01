@@ -221,8 +221,8 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
-        <div className="flex max-h-24 min-w-0 flex-1 flex-wrap items-center gap-1 overflow-y-auto">
+      <div className="flex flex-col gap-2 border-b border-border-subtle pb-3 lg:flex-row lg:items-start">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden lg:max-h-24 lg:flex-1 lg:overflow-y-auto">
           {providers.map((id) => {
             const provider = getPath(doc.effective, ["providers", id]);
             const enabled = !isObject(provider) || provider.enabled !== false;
@@ -244,7 +244,7 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
                   setEditingModel(null);
                 }}
                 className={cn(
-                  "relative flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ui transition-colors",
+                  "relative flex h-8 max-w-full shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ui transition-colors",
                   active
                     ? "font-medium text-foreground"
                     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -265,14 +265,14 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
                       className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
                     />
                   ))}
-                <span className="relative z-10 inline-flex items-center gap-1.5">
+                <span className="relative z-10 inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
                   <span
                     className={cn(
                       "size-1.5 shrink-0 rounded-full",
                       enabled ? "bg-success" : "bg-text-tertiary",
                     )}
                   />
-                  <span className="max-w-36 truncate">{id}</span>
+                  <span className="truncate lg:max-w-36">{id}</span>
                   <span className="font-mono text-2xs text-text-tertiary tabular-nums">
                     {count}
                   </span>
@@ -283,7 +283,7 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 lg:ml-auto lg:shrink-0">
           <button
             type="button"
             aria-pressed={mode === "defaults"}
@@ -310,6 +310,7 @@ export function ProvidersSection({ doc }: { doc: SettingsDocument }) {
             type="button"
             size="xs"
             variant="secondary"
+            className="max-lg:h-8"
             onClick={() => {
               setMode("add");
               setEditingModel(null);
@@ -1080,7 +1081,7 @@ function ProviderDetail({
           }
         />
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>{t("sp.enabled")}</span>
             <Switch
@@ -1166,7 +1167,7 @@ function ProviderDetail({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               {models.length > 0 ? (
-                <label className="flex h-8 min-w-44 flex-1 items-center gap-2 rounded-lg bg-accent/55 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
+                <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-accent/55 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
                   <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
                   <input
                     value={modelQuery}
@@ -1193,6 +1194,7 @@ function ProviderDetail({
               <Button
                 size="xs"
                 variant="secondary"
+                className="max-md:h-8"
                 disabled={discovered.busy}
                 onClick={() => void runDiscover()}
               >
@@ -1514,7 +1516,7 @@ function ModelRow({
   return (
     <div
       className={cn(
-        "group/model flex min-h-11 items-center gap-2.5 px-3 py-1.5 transition-colors hover:bg-surface-hover",
+        "group/model flex min-h-11 flex-wrap items-center gap-2.5 px-3 py-1.5 transition-colors hover:bg-surface-hover",
         !enabled && "opacity-60",
       )}
     >
@@ -1524,12 +1526,12 @@ function ModelRow({
         onClick={onOpen}
         className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-left"
       >
-        <span className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
+        <span className="min-w-0 truncate font-mono text-xs font-medium text-foreground max-md:basis-full">
           {modelId}
         </span>
         {inherited && <Badge variant="secondary">Global</Badge>}
         {!enabled && <Badge variant="secondary">{t("sp.disabled")}</Badge>}
-        <span className="ml-auto flex shrink-0 items-center gap-2 text-text-tertiary">
+        <span className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-text-tertiary empty:hidden md:ml-auto">
           {imageGen && <Badge variant="brand">Image</Badge>}
           {decision && <Badge variant="brand">Decision</Badge>}
           {noThinking && <Badge variant="secondary">{t("sp.no_thinking")}</Badge>}
@@ -1548,7 +1550,7 @@ function ModelRow({
       </button>
 
       {confirmDelete ? (
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 max-md:w-full max-md:justify-end">
           <Button size="xs" variant="ghost" onClick={() => setConfirmDelete(false)}>
             {t("common.cancel")}
           </Button>
