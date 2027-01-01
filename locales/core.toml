@@ -647,7 +647,7 @@ label = { zh = "Memory Hard Limit (bytes)", en = "Memory Hard Limit (bytes)" }
 desc = { zh = "超过按 OOM 终止，0 表示不设，非 0 时须 ≥ 软限（仅 Linux）。", en = "Kills the process as OOM when exceeded; 0 means unset, and non-zero must be >= soft limit (Linux only)." }
 
 [core.config.fields.tools_bash_limits_memory_total_bytes]
-label = { zh = "共享内存总上限（字节）", en = "Shared Memory Cap (bytes)" }
+label = { zh = "Shared Memory Cap (bytes)", en = "Shared Memory Cap (bytes)" }
 desc = { zh = "同一 moc 进程内所有受限 Bash 命令合计可用的内存。仅 Linux 生效，0 表示关闭，非零时至少 64 MiB。", en = "Total memory for all limited Bash commands in this moc process. Linux only. Set to 0 to disable or at least 64 MiB to enable." }
 [core.config.fields.tools_bash_limits_memory_swap_bytes]
 label = { zh = "Swap Budget (bytes)", en = "Swap Budget (bytes)" }
