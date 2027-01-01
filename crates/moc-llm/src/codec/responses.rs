@@ -65,8 +65,8 @@ pub(super) fn encode_inspected(
         text.remove("format");
     }
     body.insert("model".into(), Value::String(cfg.model.clone()));
-    // WS 和降级后的 HTTP 使用同一个完整请求，只有 WS 帧会裁掉可续接的前缀。
-    let codex = stream && cfg.uses_websocket();
+    // 同一模型的主请求和非流式摘要必须把系统指令放在同一位置，才能复用缓存前缀。
+    let codex = cfg.uses_websocket();
     let system = req
         .messages
         .first()
@@ -191,7 +191,7 @@ pub(super) fn encode_inspected(
     if stream {
         body.insert("stream".into(), Value::Bool(true));
     }
-    if codex {
+    if stream && codex {
         for key in [
             "type",
             "previous_response_id",
