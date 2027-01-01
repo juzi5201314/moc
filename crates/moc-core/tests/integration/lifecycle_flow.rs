@@ -811,12 +811,12 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
                     tool_stream(vec![(
                         "call_plan_1",
                         "plan",
-                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行"}),
+                        json!({"title": "审阅计划", "markdown": "# 方案\n1. 执行\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     )]),
                     "text/event-stream",
                 ),
                 1 => ResponseTemplate::new(200).set_body_raw(
-                    tool_stream(vec![("call_exit_1", "exit_plan", json!({}))]),
+                    tool_stream(vec![("call_exit_1", "exit_plan", json!({"recommended_execution_strategy":"normal",}))]),
                     "text/event-stream",
                 ),
                 _ => ResponseTemplate::new(200)
@@ -844,6 +844,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("创建计划会话")
@@ -886,6 +887,23 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
     let approved = client_a
         .handle
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                client_a
+                    .handle
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: sid.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: sid.clone(),
             plan_id,
             action: PlanAction::Execute,
@@ -951,7 +969,8 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
     )
     .await;
     let client = connect_client(&h, "client-status", true, 64 * 1024, None).await;
-    let sid = h.session(SessionEngine::Standard).await;
+    // 只让被测连接订阅，避免 Harness 的额外控制端阻止闲置卸载。
+    let sid = h.session_without_attach(SessionEngine::Standard).await;
     let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
 
     let send_prompt = |text: &str| PromptParams {
@@ -1024,6 +1043,71 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
 
     client.handle.close().await;
     client.conn.wait().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn another_web_client_receives_status_and_cold_session_changes_without_attach() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("ok"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let other = connect_client(&h, "web-other", true, 64 * 1024, None).await;
+    let sid = h.session(SessionEngine::Standard).await;
+    h.prompt(&sid, "同步").await;
+    let unload = || SessionUnloadParams {
+        session_id: sid.clone(),
+    };
+    h.client.call::<SessionUnload>(unload()).await.unwrap();
+    h.client
+        .call::<SessionRename>(SessionRenameParams {
+            session_id: sid.clone(),
+            title: "改名后".into(),
+        })
+        .await
+        .unwrap();
+    h.client.call::<SessionUnload>(unload()).await.unwrap();
+    h.client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: sid.clone(),
+            worktree_action: Default::default(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if other
+                .statuses
+                .lock()
+                .iter()
+                .any(|status| status.session_id == sid && status.state == SessionRunState::Deleted)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("未附着的另一端也应收到删除通知");
+    {
+        let statuses = other.statuses.lock();
+        let mut changes = statuses.iter().filter(|s| s.session_id == sid);
+        assert!(changes.any(|s| s.state == SessionRunState::Running));
+        assert!(changes.any(|s| s.state == SessionRunState::Idle));
+        assert!(changes.any(|s| s.title.as_deref() == Some("改名后")));
+    }
+    other.handle.close().await;
+    other.conn.wait().await;
     h.close().await;
 }
 

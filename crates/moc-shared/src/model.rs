@@ -10,6 +10,58 @@ use serde::Deserialize;
 /// Fusion 组合选择器的规范前缀。
 pub const FUSION_PREFIX: &str = "fusion:";
 
+/// 可互相引用的对话角色。生图、Fusion 配对和布尔开关不属于这个集合。
+pub const CHAT_ROLES: [(&str, &str); 7] = [
+    ("explore", "role:explore"),
+    ("browser", "role:browser"),
+    ("title", "role:title"),
+    ("plan_reviewer", "role:plan_reviewer"),
+    ("boost_worker", "role:boost_worker"),
+    ("boost_improver", "role:boost_improver"),
+    ("approval", "role:approval"),
+];
+
+/// 只沿候选引用往下走，不读取来源角色的旧值。配置校验和选择器使用同一条规则。
+pub fn resolve_role_reference<'a>(
+    source: &str,
+    reference: &'a str,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+) -> Result<&'a str, String> {
+    // 每个角色至多进入一次，另留一个位置给蜂群等集合外的来源。
+    let mut path = [source; CHAT_ROLES.len() + 1];
+    let mut len = 1;
+    let mut selector = reference;
+    let invalid = || {
+        t!(
+            "core.config.invalid_role_reference",
+            source = source,
+            role = reference
+        )
+        .into_owned()
+    };
+    while selector.starts_with("role:") && !selector.contains('/') {
+        let (key, _) = CHAT_ROLES
+            .iter()
+            .find(|(_, value)| *value == selector)
+            .ok_or_else(invalid)?;
+        if path[..len].contains(key) {
+            let chain = format!("{} -> {key}", path[..len].join(" -> "));
+            return Err(t!("core.config.role_cycle", chain = chain).into_owned());
+        }
+        debug_assert!(len < path.len());
+        path[len] = key;
+        len += 1;
+        selector = lookup(key).ok_or_else(invalid)?;
+    }
+    if matches!(selector, "none" | "local" | "fusion")
+        || selector.starts_with(FUSION_PREFIX)
+        || (source == "approval" && selector == "inherit")
+    {
+        return Err(invalid());
+    }
+    Ok(selector)
+}
+
 /// 日常对话只显示组合名；配置和用量明细继续使用完整选择器。
 pub fn conversation_label(selector: &str) -> &str {
     if selector.starts_with(FUSION_PREFIX) {
@@ -56,8 +108,23 @@ pub fn model_cost(
         / 1e6
 }
 
+// 聊天选择器的供应商不能为空，故前导斜杠与所有合法选择器不相交。
+const DECISION_USAGE: &str = "/decision/";
+
+pub fn decision_usage_key(id: &str) -> String {
+    format!("{DECISION_USAGE}{id}")
+}
+
+pub fn decision_usage_model(key: &str) -> Option<&str> {
+    key.strip_prefix(DECISION_USAGE)
+}
+
+pub fn decision_usage_label(key: &str) -> Option<String> {
+    decision_usage_model(key).map(|id| format!("Decision · {id}"))
+}
+
 pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
-    if row.calls == 0 {
+    if row.calls == 0 || decision_usage_model(&row.model).is_some() {
         return None;
     }
     let pricing = row

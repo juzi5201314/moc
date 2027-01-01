@@ -363,7 +363,7 @@ async fn nested_delegation_respects_max_depth() {
                 support::tool_stream(vec![(
                     "call_spawn",
                     "spawn_agent",
-                    json!({"task": "GRANDCHILD_TASK", "role": "explorer"}),
+                    json!({"task": "GRANDCHILD_TASK", "role": "builder"}),
                 )]),
                 "text/event-stream",
             );
@@ -385,7 +385,9 @@ async fn nested_delegation_respects_max_depth() {
         r#"
         import { agents } from 'moc';
         agents.registerPreset({ name: 'delegator', description: '用户配置的委托角色',
-          systemPrompt: '完成指定委托后交付。', tools: { allow: ['spawn_agent', 'yield'] } });
+          readOnly: true, systemPrompt: 'Delegate and report.', tools: { allow: ['spawn_agent', 'yield'] } });
+        agents.registerPreset({ name: 'builder', description: '构建角色',
+          systemPrompt: 'Run the build.', tools: { allow: ['spawn_agent','bash','edit','write','yield'] } });
         export default {};
     "#,
     );
@@ -455,6 +457,26 @@ async fn nested_delegation_respects_max_depth() {
         .iter()
         .find(|body| is_subagent_request(body) && task(body) == "GRANDCHILD_TASK")
         .expect("depth-2 请求已记录");
+    let names = tool_names(depth_two);
+    assert!(names.contains(&"bash"));
+    assert!(!names.contains(&"write") && !names.contains(&"edit"));
+    assert!(
+        depth_two["messages"]
+            .to_string()
+            .contains("Keep project files read-only.")
+    );
+    let shell = depth_two["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "bash")
+        .unwrap();
+    let properties = &shell["function"]["parameters"]["properties"];
+    assert!(properties.get("sandbox_permissions").is_none());
+    assert_eq!(
+        properties["additional_directory"]["properties"]["access"]["enum"],
+        json!(["read"])
+    );
     assert!(
         !tool_names(depth_two).contains(&"spawn_agent"),
         "depth-2 已到委托上限，不得再派发"
@@ -656,6 +678,79 @@ async fn explorer_followup_preserves_shell_and_denies_write_tools() {
     harness.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn explorer_sandbox_rejects_direct_and_nested_write_escalation() {
+    use moc_protocol::{
+        SessionEngine, SessionPermission, SessionSetPermission, SessionSetPermissionParams,
+    };
+    let support = moc_core::sandbox::detect();
+    let Some(permission) = [
+        SessionPermission::Workspace,
+        SessionPermission::WorkspaceOnly,
+    ]
+    .into_iter()
+    .find(|m| support.supports(*m)) else {
+        eprintln!("当前没有可用的沙盒后端");
+        return;
+    };
+    assert!(support::require_moc_bin("Explorer Bash 沙盒"));
+    let upstream = MockServer::builder().start().await;
+    mount_router(&upstream, |body| {
+        if !is_subagent_request(body) { return text_response("done"); }
+        if body.to_string().contains("try_widen") { return yield_call("done", "done"); }
+        let probe = json!({"description":"核对临时区与项目权限", "command":r#"log=$(mktemp "$TMPDIR/ro-test.XXXXXX") && printf ok > "$log" && rm -- "$log" && printf scratch-ok; (printf leak > protected) || printf blocked"#, "force_bash":true});
+        let nested = format!("return (await tools.bash({probe})).content");
+        let background = format!(r#"
+            const started = await tools.bash({{...{probe}, async:true}});
+            const job_id = started.content.match(/job_\d+/)[0];
+            await tools.job({{op:'wait', job_id, terminal_only:true}});
+            return (await tools.job({{op:'output', job_id}})).content;
+        "#);
+        ResponseTemplate::new(200).set_body_raw(support::tool_stream(vec![
+            ("direct", "bash", probe),
+            ("nested", "execute", json!({"description":"嵌套检查","code":nested})),
+            ("background", "execute", json!({"description":"后台检查","code":background})),
+            ("try_widen", "bash", json!({"description":"尝试提权","command":"printf leak > protected","sandbox_permissions":"full","justification":"test"})),
+            ("batch", "bash", json!({"description":"混合目录授权","command":"printf leak > protected", "additional_directories":[{"path":".","access":"read"},{"path":"..","access":"write"}],"justification":"test"})),
+        ]), "text/event-stream")
+    }).await;
+    let h = harness(&upstream).await;
+    let root = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<SessionSetPermission>(SessionSetPermissionParams {
+            session_id: root.clone(),
+            permission,
+            clear_grants: true,
+            policy_version: None,
+        })
+        .await
+        .unwrap();
+    let child = spawn_child(&h, &root, "核对权限").await;
+    assert!(
+        wait_children(&h, &root, Some(vec![child.clone()]), Some(10))
+            .await
+            .settled
+    );
+    let entries = h.load(&child).await.entries;
+    let result = |id: &str| {
+        entries
+            .iter()
+            .flat_map(|e| e.message.tool_results())
+            .find(|r| r.tool_call_id == id)
+            .unwrap()
+    };
+    for id in ["direct", "nested", "background"] {
+        let text = &result(id).content;
+        assert!(
+            text.contains("scratch-ok") && text.contains("blocked"),
+            "{id}: {text}"
+        );
+    }
+    assert!(result("try_widen").is_error && result("batch").is_error);
+    assert!(!h.root.path().join("work/protected").exists());
+    h.close().await;
+}
 /// Explorer 关闭不影响用户启用的 custom；创建模型只能来自角色定义。
 #[tokio::test]
 async fn custom_role_uses_configured_model_when_explorer_disabled() {
@@ -687,7 +782,7 @@ async fn custom_role_uses_configured_model_when_explorer_disabled() {
         r#"
         import { agents } from 'moc';
         agents.registerPreset({ name: 'reader', description: '固定模型的只读角色', model: 'test/gpt-alt',
-          systemPrompt: '只读调查，完成后交付。', tools: {allow: ['read']} });
+          readOnly: true, systemPrompt: 'Inspect and report.', tools: {allow: ['read', 'write', 'edit']} });
         agents.registerPreset({ name: 'disabled', description: '停用的角色', model: 'none', systemPrompt: '停用' });
         agents.registerPreset({ name: 'explorer', description: '不能覆盖内置角色', systemPrompt: '不得生效' });
         agents.registerPreset({ name: 'browser', description: '不能覆盖内置浏览器角色', systemPrompt: '不得生效' });

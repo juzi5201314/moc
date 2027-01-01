@@ -2,15 +2,6 @@ use super::*;
 use axum::extract::ConnectInfo;
 use serde_json::{Value, json};
 
-fn cookie_pair(response: &reqwest::Response) -> &str {
-    response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-}
-
 #[tokio::test]
 async fn direct_approval_is_single_use_bound_to_origin_and_independent_of_tunnel() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,8 +217,6 @@ async fn non_loopback_peer_cannot_choose_local_tunnel_or_trusted_proxy_by_header
     let remote = fixture(dir.path(), false, 7432).await;
     {
         let mut direct = remote.direct.lock().await;
-        direct.enable(true).unwrap();
-        direct.listen_lan(true).unwrap();
         direct
             .address(
                 Some("https://private.example.org"),
@@ -235,8 +224,6 @@ async fn non_loopback_peer_cannot_choose_local_tunnel_or_trusted_proxy_by_header
             )
             .unwrap();
     }
-    drop(remote);
-    let remote = fixture(dir.path(), false, 7432).await;
     let client = moc_network::Route::direct()
         .client_builder()
         .build()
@@ -247,14 +234,16 @@ async fn non_loopback_peer_cannot_choose_local_tunnel_or_trusted_proxy_by_header
         "100.64.1.2:9000",
         "203.0.113.9:9000",
     ] {
-        remote.direct.lock().await.enable(true).unwrap();
         let (listener, _) = crate::listen(0, false).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (listener, changes) = crate::LocalListener::new(listener).unwrap();
+        remote.direct.lock().await.attach(changes);
         let app = test_app(remote.clone()).layer(axum::Extension(ConnectInfo(
             peer.parse::<SocketAddr>().unwrap(),
         )));
         let server =
             moc_shared::task::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        remote.set_network(Some(true), Some(true)).await.unwrap();
         let request = |host: &str, path: &str| {
             client
                 .get(format!("http://{addr}{path}"))
@@ -293,7 +282,7 @@ async fn non_loopback_peer_cannot_choose_local_tunnel_or_trusted_proxy_by_header
             status(proxy().header("x-forwarded-proto", "http")).await,
             denied
         );
-        remote.direct.lock().await.enable(false).unwrap();
+        remote.set_network(Some(false), None).await.unwrap();
         assert_eq!(status(direct()).await, denied);
         assert_eq!(status(tunnel(gateway::CHECK_PATH)).await, denied);
         server.abort();

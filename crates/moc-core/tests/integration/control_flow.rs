@@ -39,6 +39,7 @@ async fn set_plan_mode(
 ) -> Result<SessionInfo, RpcCallError> {
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session_id.into(),
             active,
         })
@@ -485,6 +486,7 @@ async fn continuation_hold_yields_to_queued_prompt_and_releases_on_disconnect() 
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap()

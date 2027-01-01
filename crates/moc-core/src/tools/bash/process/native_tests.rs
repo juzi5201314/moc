@@ -48,7 +48,7 @@ async fn native_shell_files_input_and_exit_status() {
         fs::write(work.join("secret"), "denied").unwrap();
         let mut policy = SandboxPolicy::full(work.clone());
         policy.mode = Mode::WorkspaceOnly;
-        policy.network = false;
+        policy.network = crate::sandbox::ShellNetwork::Off;
         policy.scratch = Some(Arc::new(SandboxScratch::new().unwrap()));
         policy.shell.push(ShellGrant {
             directory: Directory::capture(&approved).unwrap(),
@@ -68,7 +68,7 @@ async fn native_shell_files_input_and_exit_status() {
             outside.id().unwrap()
         );
         #[cfg(windows)]
-        let command = r#"type ..\outside >nul 2>&1 && exit /b 90 & type secret >nul 2>&1 && exit /b 90 & type ..\approved\marker >copied || exit /b 91 & (echo changed>..\approved\marker) 2>nul && exit /b 92 & set /p MOC_LINE= & set MOC_LINE >input & exit /b 37"#;
+        let command = r#"type ..\outside >nul 2>&1 && exit /b 90 & type secret >nul 2>&1 && exit /b 90 & type ..\approved\marker >copied || exit /b 91 & (echo changed>..\approved\marker) 2>nul && exit /b 92 & set /p MOC_LINE= & set MOC_LINE>input & exit /b 37"#;
         let args: BashArgs = serde_json::from_value(serde_json::json!({
             "command": command, "pty": pty,
             "stdin": if cfg!(windows) { "roundtrip\r\n" } else { "roundtrip\n" },
@@ -86,7 +86,11 @@ async fn native_shell_files_input_and_exit_status() {
             None,
         )
         .await;
-        if pty && !support.pty_modes.contains(&(Mode::WorkspaceOnly, false)) {
+        if pty
+            && !support
+                .pty_modes
+                .contains(&(Mode::WorkspaceOnly, crate::sandbox::ShellNetwork::Off))
+        {
             assert!(result.is_err() && !work.join("copied").exists());
             continue;
         }
@@ -159,4 +163,50 @@ async fn native_windows_installed_shells_preserve_quotes_and_stdin() {
             b"hello world"
         );
     }
+}
+
+/// 用指定的原生 Bash 独立验证 MSYS2，不让机器上的其他 Git 安装干扰结果。
+#[cfg(windows)]
+#[tokio::test]
+async fn native_windows_msys2_pipeline() {
+    let Ok(bash) = std::env::var("MOC_GIT_BASH_PATH") else {
+        return;
+    };
+    if std::env::var_os("MOC_TEST_LAUNCHER").is_none() {
+        return;
+    }
+    let shell = crate::sandbox::windows::resolve(&bash).unwrap();
+    let fixture = SandboxScratch::new().unwrap();
+    let work = fixture.home.join("project");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("secret"), "private").unwrap();
+    let mut policy = SandboxPolicy::full(work.clone());
+    policy.mode = Mode::Workspace;
+    policy.network = crate::sandbox::ShellNetwork::Off;
+    policy.deny_read.push(work.join("secret"));
+    policy.scratch = Some(Arc::new(SandboxScratch::new().unwrap()));
+    let args = serde_json::from_value(serde_json::json!({
+        "command": r#"set -eo pipefail
+            test -n "$BASH_VERSION"
+            if { : <secret; } 2>/dev/null; then exit 91; fi
+            read -r line
+            printf '%s' "$line" | tr a-z A-Z > 'round trip'"#,
+        "stdin": "hello world\n"
+    }))
+    .unwrap();
+    let log = JobLog::create(fixture.tmp.join("log"), 4096).unwrap();
+    let process = Process::spawn(
+        args,
+        shell,
+        work.clone(),
+        Some(Duration::from_secs(10)),
+        log.clone(),
+        policy,
+        None,
+    )
+    .await
+    .unwrap();
+    let status = process.completion.await.unwrap();
+    assert_eq!(status.code(), Some(0), "{:?}", log.diagnostic_tail(false).0);
+    assert_eq!(fs::read(work.join("round trip")).unwrap(), b"HELLO WORLD");
 }

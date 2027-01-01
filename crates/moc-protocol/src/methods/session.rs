@@ -1,17 +1,7 @@
 //! 会话生命周期方法：`session/new` / `list` / `load` / `unload` / `rename` / `delete` / `unlock` / `set_engine` / `set_autonomy` / `compact`。
 //!
-//! 会话状态、持久化与锁的实际持有全在 core；协议层只搬运 [`SessionInfo::lock`] 这类
-//! 投影。锁语义只有一条：**某进程正在该会话里跑一次提示 agent 工作时上锁；其它 core
-//! 可读不可写**。
-//!
-//! | 操作 | 被他人持锁时 |
-//! |---|---|
-//! | `session/list`、`session/load`、`config/get` | 始终允许 |
-//! | `session/prompt`、`session/rename`、`session/delete`、`session/set_engine`、`session/set_autonomy` | [`crate::RpcErrorCode::SessionLocked`] |
-//! | `session/unlock{force:true}` | 无条件清除锁记录（强夺） |
-//!
-//! `force=false` 的 `session/unlock` 只释放**本进程**持有的锁；对他人持有的锁，
-//! core 返回 [`crate::RpcErrorCode::SessionLocked`]，`force=true` 则无条件清除。
+//! Core 在打开会话前取得存储独占权。同一 Core 的多个连接可以控制或观察；
+//! 其他 Core 只能列出摘要，打开会话返回 SessionLocked。解锁等价于安全卸载，不能强夺。
 
 use super::{
     plan::{GrillDecision, GrillIntensity, PlanInfo},
@@ -169,6 +159,27 @@ pub struct SessionDelete;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionUnlock;
 
+/// 查询绑定，或以当前连接的可信启动环境替换指定代次。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionEnvironment;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionEnvironmentParams {
+    pub session_id: String,
+    #[serde(default)]
+    pub bind_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SessionEnvironmentResult {
+    pub generation: u64,
+    pub source: Option<String>,
+    pub bound_at_ms: Option<u64>,
+}
+
 /// 会话引擎：模型与工具的交互形态。
 ///
 /// 引擎是会话级属性：`session/new` 或空白期（没有任何用户提示）的
@@ -217,11 +228,11 @@ pub enum SessionPermission {
     Full,
     /// 与 `full` 使用同一宿主环境，但跳过 Bash 安全护栏。只可由用户选择，不能按命令申请。
     Yolo,
+    // 旧配置与会话中的独立写保护迁移到工作区，绝不解析成 Full。
+    #[serde(alias = "landlock")]
     Workspace,
     /// 工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。
     WorkspaceOnly,
-    /// Linux 文件写保护，不提供挂载视图或网络隔离。
-    Landlock,
 }
 
 impl SessionPermission {
@@ -232,7 +243,6 @@ impl SessionPermission {
             Self::Yolo => "yolo",
             Self::Workspace => "workspace",
             Self::WorkspaceOnly => "workspace-only",
-            Self::Landlock => "landlock",
         }
     }
 
@@ -248,7 +258,7 @@ impl SessionPermission {
         matches!(self.sandbox_mode(), Self::Full)
     }
 
-    /// 按执行边界比较；Landlock 与两种工作区都不可比。
+    /// 按执行边界比较，普通工作区覆盖严格工作区。
     pub fn covers(self, other: Self) -> bool {
         self.is_unsandboxed()
             || self == other
@@ -339,6 +349,7 @@ pub use usage::SessionUsageParams;
 pub use usage::SessionUsageResult;
 pub use usage::UsageSource;
 mod transcript;
+pub use transcript::ApprovalSummary;
 pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
 pub use transcript::DegradationNoticeInfo;
@@ -429,6 +440,9 @@ pub struct SessionNewParams {
     /// 新会话初始 Fast Mode 开关（通常继承上一会话）。
     #[serde(default)]
     pub fast_mode: bool,
+    /// 在新的受管 Git Worktree 中创建会话；`None` 表示直接使用 `cwd`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionNewWorktreeSpec>,
 }
 
 /// 一条会话的元信息。
@@ -482,6 +496,9 @@ pub struct SessionInfo {
     pub delegation_depth: u32,
     /// 工作目录。
     pub cwd: String,
+    /// 受管工作树元信息；普通目录会话为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionWorktreeMeta>,
     /// 创建时间的 UNIX 毫秒时间戳。
     pub created_at_ms: u64,
     /// 最近一次更新的 UNIX 毫秒时间戳。
@@ -681,6 +698,9 @@ pub struct SessionLoadPageParams {
 #[serde(deny_unknown_fields)]
 pub struct SessionLoadPageResult {
     pub session: SessionInfo,
+    /// 整个会话已提交的用户图片数，不随历史分页或图片预览省略而变化。
+    #[serde(default)]
+    pub user_image_count: usize,
     pub entries: Vec<TranscriptEntry>,
     /// 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,6 +741,9 @@ pub struct SessionLoadPageResult {
 pub struct SessionLoadResult {
     /// 会话元信息（含锁投影）。
     pub session: SessionInfo,
+    /// 整个会话已提交的用户图片数，不受 `max_entries` 影响。
+    #[serde(default)]
+    pub user_image_count: usize,
     /// transcript 条目；`truncated` 为真时只含最新的 `max_entries` 条。
     pub entries: Vec<TranscriptEntry>,
     /// 是否因 `max_entries` 截断。
@@ -777,6 +800,9 @@ pub struct SessionRegenerateTitleParams {
 pub struct SessionDeleteParams {
     /// 目标会话。
     pub session_id: String,
+    /// 目标会话关联受管工作树时的处置策略；缺省为 `Default`。
+    #[serde(default)]
+    pub worktree_action: super::worktree::WorktreeDeleteAction,
 }
 
 /// `session/unlock` 的参数。
@@ -1093,6 +1119,13 @@ impl Method for SessionUnlock {
 }
 
 impl ClientRequest for SessionUnlock {}
+impl Method for SessionEnvironment {
+    const NAME: &'static str = "session/environment";
+    type Params = SessionEnvironmentParams;
+    type Result = SessionEnvironmentResult;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionEnvironment {}
 impl Method for SessionUsage {
     const NAME: &'static str = "session/usage";
     type Params = SessionUsageParams;
@@ -1161,10 +1194,16 @@ pub struct SessionPermissionOptionsResult {
     pub version: String,
     pub current: SessionPermission,
     pub default_mode: SessionPermission,
+    /// 打开交互会话时的初始选择，不用于更新已打开会话的权限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_mode: Option<SessionPermission>,
     pub modes: Vec<SandboxModeOption>,
 }
 
 impl SessionPermissionOptionsResult {
+    pub fn opening_mode(&self) -> SessionPermission {
+        self.initial_mode.unwrap_or(self.default_mode)
+    }
     pub fn available(&self, mode: SessionPermission) -> bool {
         self.modes
             .iter()

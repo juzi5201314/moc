@@ -374,16 +374,6 @@ pub(super) fn inspect_sandbox(
         }
         let snippet = &source[cmd.start..cmd.end];
         let span = byte_span_to_char_span(source, cmd.start, cmd.end);
-        if (ps && PS_DESTRUCTIVE_CMDLETS.contains(&name.as_str()))
-            || matches!(name.as_str(), "format" | "diskpart" | "shutdown")
-        {
-            return Some(DangerFinding::destructive(
-                snippet.to_owned(),
-                span,
-                name,
-                "safety_guard:win_system",
-            ));
-        }
         let recursive = if ps {
             PS_REMOVE_VERBS.contains(&name.as_str())
                 && args.iter().any(|arg| {
@@ -406,9 +396,6 @@ pub(super) fn inspect_sandbox(
         }
         let mut literal = false;
         for word in args {
-            if word.dynamic {
-                continue;
-            }
             if ps && word.text.starts_with('-') {
                 literal = word.text.eq_ignore_ascii_case("-literalpath");
                 continue;
@@ -976,7 +963,10 @@ fn resolve_ps_text(
     while i < bytes.len() {
         if bytes[i] == b'$' {
             // 保留 `$env:...` 供路径器直接识别系统环境根
-            if text[i..].len() >= 5 && text[i..i + 5].eq_ignore_ascii_case("$env:") {
+            if bytes[i..]
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"$env:"))
+            {
                 let start = i;
                 i += 5;
                 while i < bytes.len()
@@ -1023,7 +1013,11 @@ fn resolve_ps_text(
                 i = end;
                 continue;
             }
-            if bytes.get(i + 1) == Some(&b'(') {
+            // 非 ASCII 变量名不能按上面的标识符规则静态解析。
+            if bytes
+                .get(i + 1)
+                .is_some_and(|c| *c == b'(' || !c.is_ascii())
+            {
                 still_dynamic = true;
             }
         }
@@ -1125,13 +1119,9 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                      cur_trap: &mut bool,
                      cur_pipe_prev: &mut Option<usize>|
      -> Option<usize> {
-        // 剥掉前导 PowerShell 调用运算符 `&` 或 `.`
-        while cur_words
-            .first()
-            .is_some_and(|w| matches!(w.raw.as_str(), "&" | "."))
-        {
-            cur_words.remove(0);
-        }
+        // 调用运算符 `&` 已在分词时消费；跳过前导点调用运算符。
+        let dots = cur_words.iter().take_while(|w| w.raw == ".").count();
+        cur_words.drain(..dots);
         if cur_words.is_empty() {
             *cur_start = None;
             *cur_trap = false;
@@ -1151,6 +1141,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
     };
 
     while i < len {
+        let before = i;
         let ch = source[i..].chars().next().unwrap();
         match ch {
             ' ' | '\t' | '\r' => {
@@ -1166,10 +1157,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
             '<' if source[i..].starts_with("<#") => {
                 let start = i;
                 i += 2;
-                while i + 1 < len && &source[i..i + 2] != "#>" {
-                    i += 1;
-                }
-                i = (i + 2).min(len);
+                i = source[i..].find("#>").map_or(len, |end| i + end + 2);
                 comments.push((start, i));
             }
             '|' => {
@@ -1197,7 +1185,9 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 next_pipe_from = None;
                 i += 1;
             }
-            '&' if bytes.get(i + 1) == Some(&b'&') => {
+            // 单个 & 在命令开头是调用运算符（保留上游管道），在命令后是后台分隔符。
+            '&' if cur_words.is_empty() && bytes.get(i + 1) != Some(&b'&') => i += 1,
+            '&' => {
                 flush_cmd(
                     &mut commands,
                     &mut cur_words,
@@ -1207,7 +1197,11 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     &mut cur_pipe_prev,
                 );
                 next_pipe_from = None;
-                i += 2;
+                i += if bytes.get(i + 1) == Some(&b'&') {
+                    2
+                } else {
+                    1
+                };
             }
             // PowerShell 子表达式 `$(...)` 或数组子表达式 `@(...)`：进入内部语句
             '$' | '@' if bytes.get(i + 1) == Some(&b'(') => {
@@ -1231,6 +1225,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 i += 2;
                 let mut line_start = false;
                 let body_start = i;
+                let mut body_end = len;
                 while i < len {
                     if bytes[i] == b'\n' {
                         line_start = true;
@@ -1242,6 +1237,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                         && bytes.get(i + 1) == Some(&b'@')
                         && matches!(bytes.get(i + 2), None | Some(b'\n' | b'\r'))
                     {
+                        body_end = i;
                         if quote == b'\'' {
                             raw_literals.push((commands.len(), body_start, i));
                         }
@@ -1258,7 +1254,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 cur_end = i;
                 cur_words.push(WinWord {
                     raw: source[start..i].to_owned(),
-                    text: source[body_start..i.saturating_sub(2)].to_owned(),
+                    text: source[body_start..body_end].to_owned(),
                     dynamic: quote == b'"',
                     start,
                     end: i,
@@ -1289,7 +1285,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     cur_pipe_prev = next_pipe_from.take();
                 }
                 cur_end = i;
-                if i >= start + 2 && !cur_words.is_empty() {
+                if i >= start + 2 && bytes[i - 1] == b'\'' && !cur_words.is_empty() {
                     raw_literals.push((commands.len(), start + 1, i - 1));
                 }
                 cur_words.push(WinWord {
@@ -1415,6 +1411,11 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 while i < len {
                     let c = source[i..].chars().next().unwrap();
                     match c {
+                        // 流重定向（如 2>&1）的 & 不分隔命令。
+                        '&' if i > start && bytes[i - 1] == b'>' => {
+                            text.push(c);
+                            i += 1;
+                        }
                         ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '{' | '}' | '(' | ')'
                         | '\'' | '"' | '=' => break,
                         '`' => {
@@ -1450,6 +1451,7 @@ fn lex_powershell(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 });
             }
         }
+        assert!(i > before, "PowerShell 词法器未推进");
     }
 
     flush_cmd(
@@ -1513,6 +1515,7 @@ fn lex_cmd(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
     };
 
     while i < len {
+        let before = i;
         let ch = source[i..].chars().next().unwrap();
         match ch {
             ' ' | '\t' | '\r' => {
@@ -1610,7 +1613,7 @@ fn lex_cmd(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                     cur_pipe_prev = next_pipe_from.take();
                 }
                 cur_end = i;
-                if i >= start + 2 && !cur_words.is_empty() && !dynamic {
+                if i >= start + 2 && bytes[i - 1] == b'"' && !cur_words.is_empty() && !dynamic {
                     raw_literals.push((commands.len(), start + 1, i - 1));
                 }
                 cur_words.push(WinWord {
@@ -1702,6 +1705,7 @@ fn lex_cmd(source: &str) -> (Vec<WinCommand>, Vec<(usize, usize)>) {
                 at_line_start = false;
             }
         }
+        assert!(i > before, "CMD 词法器未推进");
     }
 
     flush_cmd(
@@ -1721,7 +1725,10 @@ fn is_cmd_rem(source: &str, index: usize) -> bool {
     let rest = source[index..]
         .strip_prefix('@')
         .unwrap_or(&source[index..]);
-    if rest.len() < 3 || !rest[..3].eq_ignore_ascii_case("rem") {
+    if !rest
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("rem"))
+    {
         return false;
     }
     rest[3..]

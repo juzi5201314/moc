@@ -15,6 +15,10 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
+pub(crate) mod denial;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod diagnostics;
+pub(crate) use denial::Denial;
 mod host;
 mod paths;
 pub(crate) use host::HostPaths;
@@ -22,6 +26,8 @@ pub(crate) use paths::{Directory, ShellGrant, Source};
 mod options;
 pub(crate) mod rules;
 mod scratch;
+#[cfg(any(windows, test))]
+mod shell_probe;
 pub(crate) use options::option;
 
 #[cfg(target_os = "linux")]
@@ -54,7 +60,7 @@ pub(crate) use moc_bash_guard::sandbox_paths::{
 pub use rules::{AllowedCommandRule, AllowedDirRule};
 pub(crate) use scratch::SandboxScratch;
 
-pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport};
+pub use moc_shared::sandbox::{SandboxRunner, SandboxSupport, ShellNetwork};
 
 /// 进程内只探测一次；测试/嵌入方可用 `Core::new_with_sandbox_support` 覆盖。
 pub fn detect() -> SandboxSupport {
@@ -77,12 +83,18 @@ fn detect_uncached() -> SandboxSupport {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        SandboxSupport::full_only()
+        let mut support = SandboxSupport::full_only();
+        support.failures.push((
+            "backend".into(),
+            format!("no workspace backend for {}", std::env::consts::OS),
+        ));
+        support
     }
 }
 
 /// 一次访问的语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Access {
     Read,
@@ -222,13 +234,17 @@ impl SandboxGrants {
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxPolicy {
     pub mode: SessionPermission,
+    /// 只收紧宿主写权限，不改变模式提供的读取和网络范围。
+    pub read_only: bool,
+    /// 只读 Shell 可复用的既有 Cargo 构建目录，启动时复核目录身份。
+    pub read_only_target: Option<Directory>,
     pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
-    pub landlock_abi: u32,
+    pub landlock: moc_shared::sandbox::LandlockProfile,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub cancel: Option<tokio_util::sync::CancellationToken>,
     pub workspace: PathBuf,
-    pub network: bool,
+    pub network: ShellNetwork,
     pub on_denied: OnDenied,
     pub overlay_home: bool,
     pub host: Arc<HostPaths>,
@@ -237,6 +253,9 @@ pub(crate) struct SandboxPolicy {
     pub allowed_dirs: Vec<AllowedDirRule>,
     pub extra_read: Vec<PathBuf>,
     pub extra_write: Vec<PathBuf>,
+    /// 受管/链接工作树自动放行的外部可写挂载（主仓库 `.git`、外部共享缓存目录）。
+    pub worktree_write: Vec<PathBuf>,
+    pub turbo: bool,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
     pub grant_read: Vec<PathBuf>,
@@ -271,15 +290,20 @@ impl SandboxPolicy {
                     .ok_or_else(ToolError::permission_changed)
             })
             .transpose()?;
-        #[cfg(any(target_os = "macos", windows))]
-        if self
-            .scratch
-            .as_ref()
-            .is_some_and(|scratch| !scratch.active())
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if (self.read_only || !cfg!(target_os = "linux"))
+            && self
+                .scratch
+                .as_ref()
+                .is_some_and(|scratch| !scratch.active())
         {
             return Err(ToolError::permission_changed());
         }
         if self.cancelled()
+            || self
+                .read_only_target
+                .as_ref()
+                .is_some_and(|dir| !dir.active())
             || self.shell.iter().any(|grant| !grant.directory.active())
             || self.remembered.iter().any(|dir| !dir.active())
         {
@@ -295,12 +319,14 @@ impl SandboxPolicy {
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: SessionPermission::Full,
+            read_only: false,
+            read_only_target: None,
             launch_epoch: None,
             cancel: None,
             workspace,
-            network: true,
+            network: ShellNetwork::Open,
             on_denied: OnDenied::Ask,
             overlay_home: false,
             host: Default::default(),
@@ -309,6 +335,8 @@ impl SandboxPolicy {
             allowed_dirs: Vec::new(),
             extra_read: Vec::new(),
             extra_write: Vec::new(),
+            worktree_write: Vec::new(),
+            turbo: false,
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             grant_read: Vec::new(),
@@ -327,12 +355,14 @@ impl SandboxPolicy {
     ) -> Self {
         Self {
             launch_policy: None,
-            landlock_abi: 0,
+            landlock: Default::default(),
             mode: mode.sandbox_mode(),
+            read_only: false,
+            read_only_target: None,
             launch_epoch: None,
             cancel: None,
             workspace: resolve_access_path(&workspace).unwrap_or(workspace),
-            network: config.network,
+            network: config.shell_network(),
             on_denied: config.on_denied,
             overlay_home: config.overlay_home,
             host: config.host.clone(),
@@ -352,11 +382,20 @@ impl SandboxPolicy {
             allowed_dirs: config.allowed_dirs.clone(),
             extra_read: config.extra_read_paths.clone(),
             extra_write: config.extra_write_paths.clone(),
+            worktree_write: Vec::new(),
+            turbo: false,
             deny_read: config.deny_read_paths.clone(),
             deny_write: config.deny_write_paths.clone(),
             grant_read: merge_paths(&session.read_paths, &call.read_paths),
             grant_write: merge_paths(&session.write_paths, &call.write_paths),
             scratch,
+        }
+    }
+
+    /// 自动追加 linked worktree 所需的外部可写挂载（主仓库 `.git` 与共享编译缓存目录）。
+    pub(crate) fn add_worktree_write(&mut self, path: PathBuf) {
+        if !self.worktree_write.contains(&path) {
+            self.worktree_write.push(path);
         }
     }
 
@@ -382,8 +421,8 @@ impl SandboxPolicy {
         }
     }
 
-    fn outside_decision(&self) -> Decision {
-        if self.on_denied == OnDenied::Ask {
+    fn outside_decision(&self, access: Access) -> Decision {
+        if self.on_denied == OnDenied::Ask && !(self.read_only && access == Access::Write) {
             Decision::Ask
         } else {
             Decision::Deny
@@ -436,19 +475,6 @@ pub(crate) fn runtime_read_roots() -> &'static [&'static str] {
     {
         &[]
     }
-}
-
-/// 从 stderr 尾部识别沙盒拒绝；只用于给模型追加提示，不改变退出码。
-pub(crate) fn denial_marker(text: &str) -> Option<&'static str> {
-    const MARKERS: &[&str] = &[
-        "read-only file system",
-        "operation not permitted",
-        "permission denied",
-        "network is unreachable",
-        "access is denied",
-    ];
-    let text = text.to_ascii_lowercase();
-    MARKERS.iter().copied().find(|marker| text.contains(marker))
 }
 
 /// runner 包装后的命令；`Process` 持有 scratch/workdir，保证后台任务期间目录不消失。
@@ -517,6 +543,7 @@ mod tests {
         ResolvedSandboxConfig {
             default_mode: SessionPermission::Workspace,
             network: true,
+            external_network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,
             overlay_home: true,
@@ -678,6 +705,59 @@ mod tests {
     }
 
     #[test]
+    fn read_only_agent_caps_workspace_and_overlapping_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let work = root.join("work");
+        let git = root.join(".git");
+        let secret = work.join("secret");
+        for path in [&work, &git, &secret] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let mut cfg = config();
+        cfg.deny_read_paths.push(secret.clone());
+        cfg.extra_write_paths.push(root.clone());
+        let mut grants = SandboxGrants::default();
+        grants.grant_path(&root, Access::Write);
+        grants.grant_shell(ShellGrant {
+            directory: Directory::capture(&root).unwrap(),
+            access: Access::Write,
+        });
+        let mut policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            work.clone(),
+            &cfg,
+            &grants,
+            &Default::default(),
+            Some(scratch()),
+        );
+        policy.add_worktree_write(git.clone());
+        assert_eq!(policy.check(&work, Access::Write), Decision::Allow);
+        policy.read_only = true;
+        for shell in [true, false] {
+            assert!(
+                policy
+                    .roots(shell)
+                    .iter()
+                    .all(|root| root.access == Access::Read)
+            );
+            for path in [&work, &git, &root] {
+                assert_eq!(
+                    policy.path_decision(path, Access::Read, shell),
+                    Decision::Allow
+                );
+                assert_eq!(
+                    policy.path_decision(path, Access::Write, shell),
+                    Decision::Deny
+                );
+            }
+            assert_eq!(
+                policy.path_decision(&secret, Access::Read, shell),
+                Decision::Deny
+            );
+        }
+    }
+    #[test]
     fn command_grants_match_exact_and_ast_argv_prefix_without_chain_bypass() {
         let mut grants = SandboxGrants::default();
         grants.grant_command_prefix(vec!["cargo".into()], SessionPermission::Full);
@@ -777,6 +857,86 @@ mod tests {
         );
         assert_eq!(
             policy.check(Path::new("/var/tmp/other/out.log"), Access::Write),
+            Decision::Ask
+        );
+    }
+
+    #[test]
+    fn worktree_mounts_and_ancestor_deny_punch_through() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let moc_home = dir.path().join(".moc");
+        let wt_dir = moc_home.join("worktrees/repo/wt_1");
+        let pool_dir = moc_home.join("worktrees/_shared_cargo/repo");
+        let main_repo = dir.path().join("main-repo");
+        let main_git = main_repo.join(".git");
+        let main_target = main_repo.join("target");
+        for p in [&wt_dir, &pool_dir, &main_git, &main_target] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(moc_home.join("config.toml"), "secret").unwrap();
+        std::fs::write(wt_dir.join("lib.rs"), "pub fn f() {}").unwrap();
+        std::fs::write(wt_dir.join(".env"), "KEY=1").unwrap();
+        std::fs::write(main_repo.join("main.rs"), "fn main() {}").unwrap();
+
+        let mut cfg = config();
+        cfg.default_mode = SessionPermission::WorkspaceOnly;
+        cfg.deny_read_paths = vec![moc_home.clone(), wt_dir.join(".env")];
+        cfg.deny_write_paths = vec![moc_home.clone()];
+
+        let mut policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            wt_dir.clone(),
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            Some(scratch()),
+        );
+        policy.add_worktree_write(main_git.clone());
+        policy.add_worktree_write(main_target.clone());
+        policy.add_worktree_write(pool_dir.clone());
+
+        // 工作区内部与嵌套的 shared_cargo 穿透 ~/.moc 祖先拒绝
+        assert_eq!(
+            policy.check(&wt_dir.join("lib.rs"), Access::Read),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&wt_dir.join("lib.rs"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&pool_dir.join("debug"), Access::Write),
+            Decision::Allow
+        );
+        // ~/.moc 下兄弟文件仍被拒绝
+        assert_eq!(
+            policy.check(&moc_home.join("config.toml"), Access::Read),
+            Decision::Deny
+        );
+        assert_eq!(
+            policy.check(&moc_home.join("config.toml"), Access::Write),
+            Decision::Deny
+        );
+        // 工作区内部的显式拒读仍生效
+        assert_eq!(
+            policy.check(&wt_dir.join(".env"), Access::Read),
+            Decision::Deny
+        );
+        // 主仓库 .git 与 target 可读写，但主仓库源码目录保持隔离
+        assert_eq!(
+            policy.check(&main_git.join("HEAD"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&main_target.join("debug"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(&main_repo.join("main.rs"), Access::Write),
+            Decision::Ask
+        );
+        assert_eq!(
+            policy.check(&main_repo.join("main.rs"), Access::Read),
             Decision::Ask
         );
     }

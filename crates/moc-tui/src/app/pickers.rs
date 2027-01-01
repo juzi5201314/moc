@@ -306,20 +306,28 @@ impl App {
     ) {
         params.permission = Some(options.default_mode);
         params.policy_version = Some(options.version.clone());
-        if !options.available(options.default_mode) {
+        self.notice_unavailable_permission(&options, options.default_mode);
+        self.install_permission_options(options);
+        self.pending_permission = Some(params);
+        self.open_permission_menu();
+    }
+
+    pub(crate) fn notice_unavailable_permission(
+        &mut self,
+        options: &moc_protocol::SessionPermissionOptionsResult,
+        mode: SessionPermission,
+    ) {
+        if !options.available(mode) {
             let reason = options
                 .modes
                 .iter()
-                .find(|item| item.mode == options.default_mode)
+                .find(|item| item.mode == mode)
                 .and_then(|item| item.reason.as_deref());
             self.set_notice(match reason {
                 Some(reason) => t!("tui.menu.perm_choose", reason = reason),
                 None => t!("core.err.permission_unavailable"),
             });
         }
-        self.install_permission_options(options);
-        self.pending_permission = Some(params);
-        self.open_permission_menu();
     }
     pub fn install_permission_options(
         &mut self,
@@ -371,10 +379,6 @@ impl App {
                     SessionPermission::Workspace
                 },
             );
-        }
-        #[cfg(target_os = "linux")]
-        if self.sandbox_modes.contains(&SessionPermission::Landlock) {
-            modes.push(SessionPermission::Landlock);
         }
         if modes.is_empty() {
             self.set_notice(t!("tui.event.no_perm_modes"));

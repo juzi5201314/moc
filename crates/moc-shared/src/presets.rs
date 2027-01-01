@@ -131,6 +131,17 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         vertex_project: None,
         vertex_location: None,
     },
+    ProviderPreset {
+        key: "typesafe",
+        label: "TypeSafe Jev",
+        id: "typesafe",
+        api: "decisions",
+        base_url: "https://api.typesafe.ai/v1",
+        api_key_hint: "env:TYPESAFE_API_KEY",
+        azure_api_version: None,
+        vertex_project: None,
+        vertex_location: None,
+    },
 ];
 
 /// 按模型 ID 推断的常见默认能力。
@@ -312,6 +323,19 @@ pub fn model_entry_from_catalog(model: &CatalogModel) -> Value {
 /// 预填 `thinkingBudget = -1`（动态思考预算），避免 2.5 系列收到 Gemini 3 的 `thinkingLevel` 报 400。
 pub fn model_entry_from_catalog_for_api(model: &CatalogModel, api: Option<&str>) -> Value {
     let mut entry = Map::new();
+    if model.decision_dialect.is_some() || api == Some("decisions") {
+        if api != Some("decisions") {
+            entry.insert("decision".into(), json!(true));
+            entry.insert(
+                "compat".into(),
+                json!({"decision_dialect": model.decision_dialect}),
+            );
+        }
+        if let Some(input) = &model.input {
+            entry.insert("input".into(), json!(input));
+        }
+        return Value::Object(entry);
+    }
     if model.image_gen == Some(true) {
         entry.insert("image_gen".into(), json!(true));
         return Value::Object(entry);
@@ -380,6 +404,9 @@ pub fn model_entry_for_id(model_id: &str) -> Value {
 
 /// 手动按 ID 添加模型时结合所属供应商协议补全初始字段。
 pub fn model_entry_for_id_and_api(model_id: &str, api: Option<&str>) -> Value {
+    if api == Some("decisions") {
+        return json!({});
+    }
     let Some(hint) = infer_model_hint(model_id) else {
         return json!({});
     };
@@ -394,6 +421,7 @@ pub fn model_entry_for_id_and_api(model_id: &str, api: Option<&str>) -> Value {
             pricing: None,
             fast_mode: None,
             image_gen: hint.image_gen,
+            decision_dialect: None,
         },
         api,
     )
@@ -401,6 +429,9 @@ pub fn model_entry_for_id_and_api(model_id: &str, api: Option<&str>) -> Value {
 
 /// 将已知模型提示合并到上游发现的条目上（上游显式返回的字段优先）。
 pub fn enrich_catalog_model(mut model: CatalogModel) -> CatalogModel {
+    if model.decision_dialect.is_some() {
+        return model;
+    }
     if let Some(hint) = infer_model_hint(&model.id) {
         if model.image_gen.is_none() {
             model.image_gen = hint.image_gen;

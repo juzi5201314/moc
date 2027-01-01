@@ -2,6 +2,8 @@ use std::fs;
 
 use super::*;
 
+mod protocol_switch;
+
 fn core_config(home: &Path, cwd: &Path, overlays: Vec<PathBuf>) -> CoreConfig {
     CoreConfig {
         home: home.to_owned(),
@@ -119,6 +121,15 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     let global = ResolvedConfig::load(&boot).unwrap();
     let view = editor::inspect(&boot, ConfigScope::Global, &project).unwrap();
     assert_eq!(view.defaults["sandbox"]["default_mode"], "workspace");
+    assert_eq!(view.defaults["sandbox"]["external_network"], true);
+    let fields = moc_shared::catalog::fields(&view.defaults);
+    assert!(fields.windows(2).any(|pair| {
+        pair[0].path == ["sandbox", "network"] && pair[1].path == ["sandbox", "external_network"]
+    }));
+    assert_eq!(
+        global.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Open
+    );
     assert_eq!(
         SandboxConfig::default().default_mode,
         SessionPermission::Workspace
@@ -133,13 +144,24 @@ fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
     let global = ResolvedConfig::load(&boot).unwrap();
     let inherited = global.for_project(&project).unwrap();
     assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
+    // 项目旧配置要迁移成显式工作区，而不是删除后继承全局 Full。
+    let config = project.join(".moc/config.toml");
+    let legacy = "[sandbox]\ndefault_mode='landlock'\n";
+    fs::write(&config, legacy).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert_eq!(view.document["sandbox"]["default_mode"], "workspace");
+    assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
     fs::write(
         project.join(".moc/config.toml"),
-        "[sandbox]\ndefault_mode='workspace_only'\n",
+        "[sandbox]\ndefault_mode='workspace_only'\nexternal_network=false\n",
     )
     .unwrap();
     let local = global.for_project(&project).unwrap();
     assert_eq!(local.sandbox.default_mode, SessionPermission::WorkspaceOnly);
+    assert_eq!(
+        local.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Loopback
+    );
 }
 
 #[test]
@@ -200,6 +222,10 @@ fn sandbox_paths_are_expanded_and_allow_paths_must_exist() {
         SessionPermission::WorkspaceOnly
     );
     assert!(!config.sandbox.network);
+    assert_eq!(
+        config.sandbox.shell_network(),
+        crate::sandbox::ShellNetwork::Off
+    );
     assert_eq!(config.sandbox.on_denied, OnDenied::Deny);
     assert_eq!(
         config.sandbox.extra_read_paths,
@@ -663,6 +689,75 @@ fn invalid_model_runtime_is_rejected_before_dispatch() {
 }
 
 #[test]
+fn openai_verbosity_follows_protocol_switch_before_model_overrides() {
+    use moc_protocol::ConfigScope;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), vec![]);
+    let scope = ConfigScope::Global;
+    fs::write(
+        boot.home.join("config.toml"),
+        r#"
+[providers.p]
+api = "openai_chat"
+base_url = "https://example.invalid"
+extra_body.verbosity = "low"
+[providers.p.models.m]
+compat.extra_body.verbosity = "high"
+"#,
+    )
+    .unwrap();
+    let mut view = editor::inspect(&boot, scope, &boot.cwd).unwrap();
+    let provider = &mut view.document["providers"]["p"];
+    provider["api"] = json!("openai_responses");
+    provider["extra_body"]["text"] = json!({"verbosity":"medium","format":{"type":"text"}});
+    let saved = editor::save_with_view(
+        &boot,
+        scope,
+        &boot.cwd,
+        view.document,
+        &view.revision,
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let provider = &saved.saved_document["providers"]["p"];
+    assert_eq!(
+        provider["extra_body"],
+        json!({"text":{"verbosity":"medium","format":{"type":"text"}}})
+    );
+    assert_eq!(
+        provider["models"]["m"]["compat"]["extra_body"],
+        json!({"text":{"verbosity":"high"}})
+    );
+
+    let model = saved.resolved.resolve_model("p/m").unwrap();
+    let request = moc_llm::ChatRequest {
+        messages: vec![moc_llm::Message::user_text("问题")],
+        ..Default::default()
+    };
+    let body = moc_llm::inspect_request(&model.llm, &request, true)
+        .unwrap()
+        .body;
+    assert!(body.get("verbosity").is_none());
+    assert_eq!(
+        body["text"],
+        json!({"verbosity":"high","format":{"type":"text"}})
+    );
+
+    let mut view = saved.view;
+    view.document["providers"]["p"]["api"] = json!("openai_chat");
+    let chat = editor::save(&boot, scope, &boot.cwd, view.document, &view.revision).unwrap();
+    let model = chat.resolve_model("p/m").unwrap();
+    assert_eq!(model.llm.extra_body["verbosity"], "high");
+    assert!(!model.llm.extra_body.contains_key("text"));
+    assert_eq!(
+        model.llm.extra_body["response_format"],
+        json!({"type":"text"})
+    );
+}
+
+#[test]
 fn wildcard_model_defaults_merge_before_provider_overrides() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");
@@ -684,6 +779,8 @@ input = ["text", "image"]
 
 [defaults.models."*gpt-5.6-sol".compat]
 developer_role = true
+extra_body.verbosity = "low"
+extra_body.reasoning.effort = "low"
 
 [providers.p]
 api = "openai_responses"
@@ -691,6 +788,7 @@ base_url = "https://example.invalid"
 
 [providers.p.models."ag/gpt-5.6-sol"]
 max_output_tokens = 128000
+compat.extra_body.reasoning_effort = "high"
 "#,
     )
     .expect("写配置");
@@ -707,6 +805,10 @@ max_output_tokens = 128000
         vec![ThinkingLevel::High, ThinkingLevel::Max]
     );
     assert!(model.llm.wire.developer_role);
+    assert_eq!(model.llm.extra_body["text"]["verbosity"], "low");
+    assert_eq!(model.llm.extra_body["reasoning"]["effort"], "high");
+    assert!(!model.llm.extra_body.contains_key("reasoning_effort"));
+    assert!(!model.llm.extra_body.contains_key("verbosity"));
 }
 
 #[test]
@@ -1315,6 +1417,65 @@ fn feature_flags_reject_unknown_and_foreign_keys() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("tools.report.enabled"));
+}
+
+#[test]
+fn model_role_references_follow_project_overrides_and_reject_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), Vec::new());
+    let load = |roles: &str| {
+        let settings = toml::from_str(&format!(
+            "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+             [providers.p.models.m]\n[models.roles]\n{roles}"
+        ))
+        .unwrap();
+        ResolvedConfig::load_with_settings(&boot, Some(settings))
+    };
+    let cfg = load(
+        "explore='role:browser'\nbrowser='role:boost_worker'\nboost_worker='p/m:low'\n\
+         title='role:explore'\nplan_reviewer='role:explore'\nboost_improver='role:plan_reviewer'\n\
+         approval='role:boost_worker'",
+    )
+    .unwrap();
+    assert_eq!(cfg.roles.boost_improver, "p/m:low");
+    assert_eq!(
+        cfg.resolve_title_model("p/m:high")
+            .unwrap()
+            .unwrap()
+            .selector,
+        "p/m:low"
+    );
+    fs::create_dir(dir.path().join(".moc")).unwrap();
+    let project = dir.path().join(".moc/config.toml");
+    fs::write(&project, "[models.roles]\nboost_worker='inherit'").unwrap();
+    let local = cfg.for_project(dir.path()).unwrap();
+    assert_eq!(local.roles.explore, "inherit");
+    assert_eq!(local.roles.plan_reviewer, "inherit");
+    assert_eq!(local.roles.approval, "p/m:low");
+    fs::write(&project, "[models.roles]\nboost_worker='role:explore'").unwrap();
+    let error = cfg
+        .for_project(dir.path())
+        .err()
+        .unwrap()
+        .detail()
+        .to_owned();
+    assert!(
+        error.contains("explore -> browser -> boost_worker -> explore"),
+        "{error}"
+    );
+
+    for roles in [
+        "title='role:title'",
+        "explore='role:browser'\nbrowser='role:explore'",
+        "explore='role:image_gen'",
+        "image_gen='role:explore'",
+        "browser='role:missing'",
+        "browser='role:title'\ntitle='local'",
+        "title='role:explore'\nexplore='none'",
+        "approval='role:browser'",
+    ] {
+        assert!(load(roles).is_err(), "{roles}");
+    }
 }
 
 #[test]

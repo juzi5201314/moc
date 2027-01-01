@@ -109,8 +109,16 @@ fn paid(calls: Vec<(&str, &str, Value)>) -> String {
 }
 fn initial() -> String {
     paid(vec![
-        ("save", "plan", json!({"title":"方案", "markdown":"第一版"})),
-        ("submit", "exit_plan", json!({})),
+        (
+            "save",
+            "plan",
+            json!({"title":"方案", "markdown":"第一版\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
+        ),
+        (
+            "submit",
+            "exit_plan",
+            json!({"recommended_execution_strategy":"normal",}),
+        ),
     ])
 }
 fn audit(disposition: &str) -> String {
@@ -170,45 +178,27 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
         let rounds = [
             initial(),
             audit("open"),
+            super::read_round(),
             paid(vec![(
-                "save",
-                "plan",
-                json!({"title":"方案", "markdown":"第二版补测试"}),
+                "patch",
+                "edit",
+                json!({"path":"$PLAN","tag":"$TAG","edits":{"replace":[{"from":1,"to":1,"text":"第二版补测试"}]}}),
             )]),
+            super::check_round(),
             paid(vec![(
                 "submit",
                 "exit_plan",
-                json!({"response":"A 已补测试"}),
+                json!({"recommended_execution_strategy":"normal","response":"A 已补测试"}),
             )]),
             audit("resolved"),
         ];
         let next = match cut {
             FirstDelivery | Reminder => 2,
-            Draft => 3,
-            Verified | Ambiguous => 5,
-            _ => 4,
+            Draft => 4,
+            Verified | Ambiguous => 7,
+            _ => 6,
         };
-        let replies = std::sync::Mutex::new(
-            rounds
-                .iter()
-                .chain(&rounds[next..])
-                .cloned()
-                .collect::<Vec<_>>()
-                .into_iter(),
-        );
-        Mock::given(method("POST"))
-            .respond_with(move |_: &wiremock::Request| {
-                ResponseTemplate::new(200).set_body_raw(
-                    replies
-                        .lock()
-                        .unwrap()
-                        .next()
-                        .unwrap_or_else(|| support::text_stream("非预期请求")),
-                    "text/event-stream",
-                )
-            })
-            .mount(&upstream)
-            .await;
+        super::mount(&upstream, rounds.iter().chain(&rounds[next..]).cloned()).await;
         let h = Harness::new(
             &upstream.uri(),
             "openai_chat",
@@ -239,7 +229,7 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
                 &parent,
                 |e| matches!(e, Entry::Message { turn: Some(t), .. } if matches!(t.as_ref(), TurnCommit::ReviewReminder { .. })),
             ),
-            Draft => after(&parent, |e| revision_result(e, "save")),
+            Draft => after(&parent, |e| revision_result(e, "patch")),
             Exit => after(&parent, |e| revision_result(e, "submit")),
             NewPlan => after(&parent, |e| {
                 matches!(
@@ -301,7 +291,7 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
             assert!(result.is_err());
             assert!(h.client.call::<SessionRetry>(request).await.is_err());
             assert_eq!(review(&h, &id).await.summary.phase, Phase::Failed);
-            assert_eq!(upstream.received_requests().await.unwrap().len(), 5);
+            assert_eq!(upstream.received_requests().await.unwrap().len(), 7);
             h.close().await;
             continue;
         }
@@ -321,10 +311,10 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
         assert_eq!(plans[1].previous_plan_id.as_ref(), Some(&plans[0].plan_id));
         assert_eq!(plans[1].version, 2);
         let requests = upstream.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 5 + (5 - next), "{cut:?}");
+        assert_eq!(requests.len(), 7 + (7 - next), "{cut:?}");
         let logs = support::transcript_entries(&h, &id).await;
         assert_eq!(
-            logs.iter().filter(|e| revision_result(e, "save")).count(),
+            logs.iter().filter(|e| revision_result(e, "patch")).count(),
             1
         );
         assert_eq!(
@@ -342,7 +332,7 @@ async fn plan_review_restart_replays_only_uncommitted_handoffs() {
         );
         if matches!(cut, Reminder | Draft) {
             assert_eq!(
-                requests[5].body_json::<Value>().unwrap()["messages"]
+                requests[7].body_json::<Value>().unwrap()["messages"]
                     .to_string()
                     .matches("Automated plan revision")
                     .count(),

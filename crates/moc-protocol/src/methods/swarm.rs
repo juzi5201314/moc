@@ -273,6 +273,9 @@ pub struct SwarmMember {
     pub session_id: Option<String>,
     pub recruiter: String,
     pub group: String,
+    /// 群内稳定任务标识；缺省沿用共享检出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// 可选的一句话短任务标题，用于总览与成员列表，避免直接截断长简报。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_title: Option<String>,

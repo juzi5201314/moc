@@ -14,14 +14,16 @@ import {
 import { useT } from "@/lib/i18n";
 import { deleteSessions } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
-import { allSessions, useSessions, workspaceName } from "@/store/sessions";
+import { allSessions, useSessions, workspaceKey, workspaceName } from "@/store/sessions";
 import { useUi } from "@/store/ui";
 
 export function DeleteWorkspaceDialog() {
   const t = useT();
   const target = useUi((state) => state.confirmDeleteWorkspace);
   const count = useSessions((state) =>
-    target ? allSessions(state).filter((session) => session.cwd === target.cwd).length : 0,
+    target
+      ? allSessions(state).filter((session) => workspaceKey(session) === target.cwd).length
+      : 0,
   );
   const displayTarget = useFrozenValue(target);
   const displayCount = useFrozenValue(target ? count : null) ?? 0;
@@ -32,9 +34,10 @@ export function DeleteWorkspaceDialog() {
     if (!target || busy) return;
     setBusy(true);
     const ids = allSessions(useSessions.getState())
-      .filter((session) => session.cwd === target.cwd)
+      .filter((session) => workspaceKey(session) === target.cwd)
       .map((session) => session.id);
-    const failed = await deleteSessions(ids);
+    const removed = await deleteSessions(ids);
+    const failed = ids.length - removed.length;
     const { workspaces, removeWorkspace } = usePrefs.getState();
     if (workspaces.includes(target.cwd)) removeWorkspace(target.cwd);
     setBusy(false);

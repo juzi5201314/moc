@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use super::approval::{Approval, Approvals};
 use super::storage::{Device, Store};
 use super::{Error, auth};
-use approval::{Approval, Pending};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -75,10 +75,13 @@ pub(crate) struct Direct {
     config: Config,
     port: u16,
     listening_lan: bool,
+    listener: Option<tokio::sync::mpsc::Sender<crate::Rebind>>,
+    lan_stop: CancellationToken,
+    lan_access: auth::Access,
     cookie: String,
     stop: CancellationToken,
     access: auth::Access,
-    requests: Vec<Pending>,
+    pub(super) approvals: Approvals,
     timer_active: bool,
     pub(super) shutdown: CancellationToken,
     pub(super) changes: watch::Sender<()>,
@@ -132,19 +135,25 @@ impl Direct {
             Ok(file)
         });
         let shutdown = CancellationToken::new();
+        let changes = watch::channel(()).0;
+        let cookie = format!("moc-direct-{}", &scope[..24]);
+        let stop = shutdown.child_token();
         Self {
             store,
             lease,
             listening_lan: config.enabled && config.lan,
+            listener: None,
+            lan_stop: stop.child_token(),
+            lan_access: auth::Access::default(),
             config,
             port: 0,
-            cookie: format!("moc-direct-{}", &scope[..24]),
-            stop: shutdown.child_token(),
+            approvals: Approvals::direct(&changes, &cookie),
+            cookie,
+            stop,
             access: auth::Access::default(),
-            requests: Vec::new(),
+            changes,
             timer_active: false,
             shutdown,
-            changes: watch::channel(()).0,
         }
     }
 
@@ -156,6 +165,9 @@ impl Direct {
         }
     }
 
+    pub(crate) fn attach(&mut self, tx: tokio::sync::mpsc::Sender<crate::Rebind>) {
+        self.listener = Some(tx);
+    }
     pub(super) fn bound(&mut self, port: u16) {
         self.port = port;
         if !self.config.manual
@@ -182,28 +194,47 @@ impl Direct {
     fn disconnect(&mut self) {
         self.stop.cancel();
         self.stop = self.shutdown.child_token();
-        self.requests.clear();
+        self.lan_stop = self.stop.child_token();
+        self.lan_access = auth::Access::default();
+        self.approvals.clear();
         self.timer_active = false;
         self.access = auth::Access::default();
         self.changed();
     }
 
-    pub(super) fn enable(&mut self, enabled: bool) -> Result<(), Error> {
-        let mut next = self.config.clone();
-        next.enabled = enabled;
-        if !enabled {
-            // 即使本次写盘失败，也先关闭当前实例的入口。
-            self.config.enabled = false;
-            self.disconnect();
+    async fn rebind(&mut self, lan: bool) -> Result<(), Error> {
+        let listener = self.listener.as_ref().ok_or(Error::Bind)?;
+        if !crate::listener::request(listener, lan).await {
+            return Err(Error::Bind);
         }
-        self.save(next)
+        self.listening_lan = lan;
+        self.changed();
+        Ok(())
     }
 
-    pub(super) fn listen_lan(&mut self, lan: bool) -> Result<(), Error> {
-        self.save(Config {
-            lan,
-            ..self.config.clone()
-        })
+    async fn network(&mut self, next: Config) -> Result<(), Error> {
+        self.lease.as_ref().map_err(|e| *e)?;
+        let lan = next.enabled && next.lan;
+        let switching = lan != self.listening_lan;
+        if switching {
+            self.rebind(lan).await?;
+        }
+        // 关闭入口即使写盘失败也在当前实例生效；局域网与回环转发的设备连接分开取消。
+        if !next.enabled {
+            self.config.enabled = false;
+            self.disconnect();
+        } else if switching && !lan {
+            self.config.lan = false;
+            self.lan_stop.cancel();
+            self.lan_stop = self.stop.child_token();
+            self.lan_access = auth::Access::default();
+            self.approvals.clear();
+        }
+        let result = self.save(next);
+        if result.is_err() && switching && lan {
+            self.rebind(false).await?;
+        }
+        result
     }
 
     pub(super) fn address(
@@ -286,11 +317,30 @@ impl Direct {
                 .iter()
                 .map(|device| device.info(true))
                 .collect(),
-            pending: self.pending(),
+            pending: self.approvals.pending(),
             error: self.lease.as_ref().err().copied(),
         }
     }
 }
 
+impl super::Remote {
+    pub(super) async fn set_network(
+        &self,
+        enabled: Option<bool>,
+        lan: Option<bool>,
+    ) -> Result<(), Error> {
+        // 提交和回滚不能跟随发起请求的浏览器断开而中止。
+        let direct = self.direct.clone();
+        moc_shared::task::spawn_result(async move {
+            let mut direct = direct.lock().await;
+            let mut next = direct.config.clone();
+            next.enabled = enabled.unwrap_or(next.enabled);
+            next.lan = lan.unwrap_or(next.lan);
+            direct.network(next).await
+        })
+        .await
+        .map_err(|_| Error::Bind)?
+    }
+}
 #[cfg(test)]
 mod tests;

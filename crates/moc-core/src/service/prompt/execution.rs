@@ -19,7 +19,7 @@ use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
 use super::turn_inputs;
-use super::warnings::{discard_preview, emit_fatal, emit_request_retry};
+use super::warnings::{discard_preview, emit_fatal, wait_for_retry};
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
@@ -49,6 +49,21 @@ pub(super) fn run_prompt_locked<'a>(
     run: PromptRun,
 ) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
     Box::pin(async move {
+        // 准备阶段可能递归恢复挂起的子代理，避免此时叠加整个执行循环的栈帧。
+        let prepared = input::prepare(&inner, op, &mut params, &record, &run).await?;
+        run_prepared(inner, op, params, record, run, prepared).await
+    })
+}
+
+fn run_prepared<'a>(
+    inner: Arc<CoreInner>,
+    op: &'a OperationContext,
+    params: moc_protocol::methods::PromptParams,
+    record: Arc<crate::session::SessionRecord>,
+    run: PromptRun,
+    prepared: input::Prepared,
+) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
+    Box::pin(async move {
         let input::Prepared {
             state_snapshot,
             project,
@@ -69,7 +84,7 @@ pub(super) fn run_prompt_locked<'a>(
             first_prompt,
             prepared_sidekick,
             abandoned_ptc_journals,
-        } = input::prepare(&inner, op, &mut params, &record, &run).await?;
+        } = prepared;
         let project_config = Arc::clone(&project.config);
         let runtime = inner.runtime(&params.session_id).await;
         let guard = runtime
@@ -82,6 +97,7 @@ pub(super) fn run_prompt_locked<'a>(
         if !matches!(
             run,
             PromptRun::Normal
+                | PromptRun::Boost
                 | PromptRun::AgentUserWake
                 | PromptRun::Swarm
                 | PromptRun::SwarmWake(Some(_))
@@ -206,12 +222,13 @@ pub(super) fn run_prompt_locked<'a>(
             &inner,
             &project_config,
             &state_snapshot,
+            &model,
+            mode,
             Some(&plugins),
             codex,
             Arc::clone(&mcp),
             ask_supported,
-        )?
-        .for_turn(subagent, mode);
+        )?;
         let catalog = Arc::clone(&prompt_tools.catalog);
         let skills = if reviewing {
             Arc::new(crate::skills::SkillIndex::empty())
@@ -284,6 +301,8 @@ pub(super) fn run_prompt_locked<'a>(
         // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
         let fusion = model.fusion.as_ref().filter(|_| {
             !subagent
+                && !state_snapshot.boost_root
+                && !state_snapshot.turbo_root
                 && state_snapshot.swarm.is_none()
                 && mode == crate::service::mode::Mode::Default
         });
@@ -326,11 +345,14 @@ pub(super) fn run_prompt_locked<'a>(
             }
         }
         let mut waiting_on_children = false;
+        let mut missing_decisions = 0;
         'turns: loop {
             if cancel.is_cancelled() {
                 final_reason = FinishReason::Cancelled;
                 break 'turns;
             }
+            // 恢复批次也包含 wait=None 的 NotDispatched，不能按单项等待状态判断。
+            let replaying = replay_calls.is_some();
             let (calls, epoch, budget) = match replay_calls.take() {
                 // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
                 Some(tail) => {
@@ -339,6 +361,12 @@ pub(super) fn run_prompt_locked<'a>(
                 }
                 None => {
                     let mut parallel = false;
+                    if state_snapshot.boost_root && super::boost::drive(&inner, op, &record).await?
+                    {
+                        waiting_on_children = true;
+                        final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
+                        break 'turns;
+                    }
                     if fusion.is_some() {
                         // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
                         let join = std::mem::take(&mut join_sidekick)
@@ -436,6 +464,38 @@ pub(super) fn run_prompt_locked<'a>(
                         first_turn,
                     })
                     .await?;
+                    let phase = if state_snapshot.boost_root {
+                        record
+                            .state
+                            .lock()
+                            .await
+                            .boost
+                            .as_ref()
+                            .map(|cp| cp.summary.phase)
+                    } else {
+                        None
+                    };
+                    let turbo_decision = state_snapshot.turbo_root
+                        && record.state.lock().await.turbo.as_ref().is_some_and(|s| {
+                            s.phase.active() && s.phase != moc_protocol::TurboPhase::Paused
+                        });
+                    let needs_decision = turbo_decision
+                        || matches!(
+                            phase,
+                            Some(
+                                moc_protocol::BoostPhase::Route | moc_protocol::BoostPhase::Verify
+                            )
+                        );
+                    let stage_tools = phase
+                        .filter(|phase| *phase != moc_protocol::BoostPhase::Verify)
+                        .map(|phase| {
+                            tools_available
+                                .iter()
+                                .filter(|tool| super::boost::permits(phase, &tool.name))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                    let tools_available = stage_tools.as_ref().unwrap_or(&tools_available);
                     let load_inputs = async || {
                         let state = record.state.lock().await;
                         turn_inputs(&state, &system.messages, &model, fixed_tokens)
@@ -444,7 +504,7 @@ pub(super) fn run_prompt_locked<'a>(
                     let skeleton = compact::sample::PromptSkeleton {
                         system: &system.messages,
                         static_prefix: &system.static_prefix,
-                        tools: &tools_available,
+                        tools: tools_available,
                     };
                     let sampler = compact::sample::Sampler::new(
                         &inner,
@@ -514,7 +574,8 @@ pub(super) fn run_prompt_locked<'a>(
                             }
                         }
                     }
-                    let make_request = |mut messages: Vec<Message>| {
+                    let make_request = |inputs: &mut super::TurnInputs| {
+                        let mut messages = std::mem::take(&mut inputs.messages);
                         // CLM 用整块实时上下文替代历史消息，时钟仍须直接送达。
                         if let Some(turn) = codex.filter(|_| clm_active) {
                             messages.push(Message::custom(format!(
@@ -523,7 +584,7 @@ pub(super) fn run_prompt_locked<'a>(
                                 turn.time()
                             )));
                         }
-                        build_request(
+                        let mut request = build_request(
                             &model,
                             &project_config,
                             messages,
@@ -533,9 +594,11 @@ pub(super) fn run_prompt_locked<'a>(
                                 instruction_static: &system.static_prefix,
                                 trailing_reminders: usize::from(clm_active && codex.is_some()),
                             },
-                        )
+                        );
+                        request.options.video_outputs = std::mem::take(&mut inputs.video_outputs);
+                        request
                     };
-                    let mut request = make_request(std::mem::take(&mut inputs.messages));
+                    let mut request = make_request(&mut inputs);
                     let priority = if !subagent {
                         crate::concurrency::RequestPriority::Interactive
                     } else if model_turns >= 4 {
@@ -543,12 +606,17 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         crate::concurrency::RequestPriority::Subagent
                     };
-                    // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
+                    // 受管接力不能换供应商。主验收和工作者的上游中断都需从当前阶段恢复。
+                    let boost = state_snapshot.boost_root
+                        || state_snapshot.turbo_root
+                        || crate::agents::managed::managed(
+                            state_snapshot.session.agent_preset.as_deref(),
+                        );
                     let suspend_member = |error: &moc_llm::LlmError| {
-                        subagent
-                            && !partner
+                        (boost || (subagent && !partner))
                             && (error.is_transient_upstream()
-                                || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
+                                || ((boost || state_snapshot.swarm.is_some())
+                                    && error.is_quota_or_auth()))
                     };
                     let make_suspend_meta = |error: &moc_llm::LlmError| {
                         let reason = if error.is_quota_or_auth() {
@@ -581,7 +649,7 @@ pub(super) fn run_prompt_locked<'a>(
                         plugin_context: &plugin_context,
                         responses_turn: &responses_turn,
                         codex,
-                        parallel,
+                        parallel: parallel || needs_decision,
                     };
                     let mut attempts = Attempts::default();
                     let mut recovery = Recovery::new(
@@ -656,7 +724,7 @@ pub(super) fn run_prompt_locked<'a>(
                         let action = recovery.decide(
                             phase,
                             error,
-                            &attempts,
+                            &mut attempts,
                             &model.llm.retry,
                             thinking_redirects,
                             cancel.is_cancelled(),
@@ -671,7 +739,7 @@ pub(super) fn run_prompt_locked<'a>(
                         ) {
                             attempts.prepared = None;
                             if streaming {
-                                request = make_request(load_inputs().await.messages);
+                                request = make_request(&mut load_inputs().await);
                             }
                         }
                         let repair = match action {
@@ -712,23 +780,14 @@ pub(super) fn run_prompt_locked<'a>(
                                 }
                                 return Err(PromptError::model(error, phase, sent));
                             }
-                            Action::Backoff { delay, reason } => {
-                                emit_request_retry(
-                                    op,
-                                    &prompt_id,
-                                    attempts.retry.attempts() + 1,
-                                    model.llm.retry.max_attempts,
-                                    delay,
-                                    reason,
-                                    streaming,
-                                );
+                            Action::Backoff { wait, reason } => {
                                 tokio::select! {
                                     biased;
                                     _ = cancel.cancelled() => {
                                         final_reason = guard.reason();
                                         break 'turns;
                                     }
-                                    _ = tokio::time::sleep(delay) => {}
+                                    _ = wait_for_retry(op, &prompt_id, wait, reason, streaming) => {}
                                 }
                                 if !streaming {
                                     // 建流前的原样重试复用压图和编码结果。
@@ -826,7 +885,7 @@ pub(super) fn run_prompt_locked<'a>(
                             }
                         };
                         inputs = load_inputs().await;
-                        let next = make_request(std::mem::take(&mut inputs.messages));
+                        let next = make_request(&mut inputs);
                         if let Some(cause) = repair {
                             // 压缩目标线可能本就高于实际请求大小；相同输入不能据此获得新预算。
                             if next.messages != request.messages {
@@ -845,8 +904,8 @@ pub(super) fn run_prompt_locked<'a>(
                     } else {
                         response.finish_reason.clone()
                     };
-                    let discard_answer =
-                        parallel && (interrupted || response.message.tool_calls().next().is_none());
+                    let discard_answer = (parallel || needs_decision)
+                        && (interrupted || response.message.tool_calls().next().is_none());
                     last_message = if discard_answer {
                         Message::default()
                     } else {
@@ -905,7 +964,7 @@ pub(super) fn run_prompt_locked<'a>(
                         } else {
                             None
                         };
-                        if parallel {
+                        if parallel || needs_decision {
                             super::stream::forward_deferred(
                                 op,
                                 &prompt_id,
@@ -1044,6 +1103,39 @@ pub(super) fn run_prompt_locked<'a>(
                         if interrupted {
                             break 'turns;
                         }
+                        if needs_decision {
+                            if missing_decisions >= 2 {
+                                return Err(crate::service::invalid_params(
+                                    if turbo_decision {
+                                        moc_i18n::t!("core.turbo.no_decision")
+                                    } else {
+                                        moc_i18n::t!("core.boost.no_decision")
+                                    }
+                                    .into_owned(),
+                                )
+                                .into());
+                            }
+                            missing_decisions += 1;
+                            let correction = Message::custom(reminder::wrap(if turbo_decision {
+                                "Do not deliver an unverified answer. Use turbo to advance, respond to input, deliver or report a blocker."
+                            } else {
+                                "Do not answer yet. Submit the required Boost decision in its own tool call."
+                            }));
+                            if clm_active {
+                                crate::tools::clm::append_message(
+                                    &inner.sessions,
+                                    &record.state,
+                                    &params.session_id,
+                                    &correction,
+                                )
+                                .await?;
+                            }
+                            inner
+                                .sessions
+                                .append_message(&params.session_id, correction, None, None)
+                                .await?;
+                            continue 'turns;
+                        }
                         join_sidekick = true;
                         continue 'turns;
                     }
@@ -1169,7 +1261,7 @@ pub(super) fn run_prompt_locked<'a>(
                     (calls, epoch, Some(budget))
                 }
             };
-            let tool_ctx = ToolCtx {
+            let mut tool_ctx = ToolCtx {
                 session_id: params.session_id.clone(),
                 prompt_id: prompt_id.clone(),
                 cwd: cwd.clone(),
@@ -1211,13 +1303,22 @@ pub(super) fn run_prompt_locked<'a>(
                 tool_call_id: String::new(),
                 tool_owner: None,
                 resume_wait: None,
+                bash_attempt: if replaying {
+                    crate::tools::bash::rerun::Attempt::Replay
+                } else {
+                    crate::tools::bash::rerun::Attempt::First
+                },
                 loaded_skills: Arc::clone(&runtime.loaded_skills),
                 sandbox_support: inner.sandbox_support.clone(),
                 sandbox_grants: grants_owner.sandbox_grants(&epoch),
                 call_grants: crate::sandbox::SandboxGrants::default(),
                 approval: None,
                 sandbox_scratch: runtime.sandbox_scratch.clone(),
+                turbo: None,
             };
+            if let Some(boundary) = runtime.turbo_boundary.read().as_ref() {
+                boundary.bind(&mut tool_ctx);
+            }
             let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget)
                 .await
                 .map_err(PromptError::tool)?;

@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/context-menu";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import { FileTypeIcon } from "@/lib/file-icon";
+import { fileName, joinChildPath } from "@/lib/file-target";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { appendComposerReference } from "@/lib/session-artifacts";
 import { cn } from "@/lib/utils";
@@ -647,7 +648,7 @@ export function FileTree({
       if (root !== "workspace" || !workspaceRoot) return;
       const key = event.dataTransfer.getData("moc/tree-key");
       if (key) {
-        if (node.kind === "dir") void commitMove(key, `${node.key}/${key.split("/").pop()}`);
+        if (node.kind === "dir") void commitMove(key, joinChildPath(node.key, fileName(key)));
         return;
       }
       if (event.dataTransfer.files.length) uploadDropped(dirFor(node), event.dataTransfer.files);

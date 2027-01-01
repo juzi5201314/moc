@@ -31,6 +31,7 @@ import {
   FS_SENTINEL,
   formatLineBadge,
   formatTargetDetail,
+  isLocalFileRef,
   isResourceUri,
   labelMentionsLine,
   matchSingleInternalUri,
@@ -75,7 +76,7 @@ const SKIP_AUTO_URI_NODES = new Set([
 
 function isRelativeFileLink(url: string) {
   const value = url.trim();
-  return value !== "" && !/^(?:[#/?\\]|[a-z][\w+.-]*:)/i.test(value);
+  return value !== "" && !/^[/?\\]/.test(value) && isLocalFileRef(value);
 }
 
 /** 提取 React children 中的纯文本，用于判断是否已写行号以及是否需要长句折行。 */

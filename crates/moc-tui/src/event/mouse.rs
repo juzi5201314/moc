@@ -107,6 +107,7 @@ pub(super) fn handle_mouse_with_connection(
                     picker.pointer = Some(pos)
                 }
                 Some(Modal::Jobs { pointer, .. }) => *pointer = Some(pos),
+                Some(Modal::Worktrees { state }) => state.pointer = Some(pos),
                 _ => {}
             }
         }
@@ -143,6 +144,10 @@ pub(super) fn handle_mouse_with_connection(
                     }
                     Some(Modal::Jobs { offset, scroll, .. }) => {
                         scroll.scroll_by(offset, delta);
+                        true
+                    }
+                    Some(Modal::Worktrees { state }) => {
+                        state.scroll.scroll_by(&mut state.offset, delta);
                         true
                     }
                     // 占用窗与监控没有可滚内容，也不该滚背后的转写。
@@ -314,14 +319,17 @@ pub(super) fn modal_dismissable(modal: &Modal) -> bool {
     matches!(
         modal,
         Modal::Help { .. }
+            | Modal::ShellWarning
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Model { .. }
             | Modal::Sessions { .. }
             | Modal::Jobs { .. }
+            | Modal::Worktrees { .. }
             | Modal::Subagents { .. }
             | Modal::Rewind { .. }
             | Modal::Monitor
+            | Modal::Personal
     )
 }
 
@@ -364,6 +372,12 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
                 job_kill = jobs.get(index).map(|job| job.job_id.clone());
             }
             false
+        }
+        Some(Modal::Worktrees { state }) => {
+            let again = state.selected == index;
+            state.selected = index;
+            state.pending_remove = None;
+            again
         }
         _ => false,
     };

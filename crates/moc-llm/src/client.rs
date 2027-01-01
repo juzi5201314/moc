@@ -15,8 +15,8 @@ use moc_i18n::t;
 
 use crate::codec::{self, EncodedRequest};
 use crate::config::LlmConfig;
-use crate::error::{ApiError, ApiErrorKind, LlmError, RequestContext, RequestStage};
-use crate::retry::RetryBudget;
+use crate::error::{LlmError, RequestContext, RequestStage};
+use crate::retry::{RetryBudget, RetryNotice};
 use crate::stream::ChatStream;
 use crate::traffic::{record_rx, record_tx};
 use crate::types::{ChatRequest, ChatResponse};
@@ -36,18 +36,12 @@ pub struct Client {
 /// 预处理完成的流式请求，可跨单次重试安全复用，避免重复压缩图片与编码 JSON。
 pub struct PreparedStream {
     prepared: crate::images::PreparedRequest,
-    video_reads: Vec<crate::media::VideoReadUsage>,
 }
 
 impl PreparedStream {
     /// 仅持有计数，流式预览释放请求体后仍可据此恢复。
     pub fn diagnostics(&self) -> crate::RequestDiagnostics {
         self.prepared.diagnostics
-    }
-
-    /// 本次准备期间实际发出的独立视频分析请求，不含复用的结果。
-    pub fn video_reads(&self) -> &[crate::media::VideoReadUsage] {
-        &self.video_reads
     }
 }
 
@@ -65,8 +59,8 @@ struct ClientInner {
 struct Transport {
     route: moc_network::Route,
     http: OnceLock<Result<reqwest::Client, LlmError>>,
-    /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
-    transports: Mutex<HashMap<Duration, reqwest::Client>>,
+    /// 按连接时限与重定向策略分组，最多缓存 8 个连接池。
+    transports: Mutex<HashMap<(Option<Duration>, bool), reqwest::Client>>,
 }
 
 impl Client {
@@ -120,25 +114,10 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<ChatResponse, LlmError> {
-        let (prepared, _) = self.prepare(cfg, req, false).await?;
-        self.complete_encoded(
-            cfg,
-            req,
-            &prepared.encoded,
-            prepared.diagnostics,
-            RequestStage::Inference,
-        )
-        .await
-    }
-
-    pub(crate) async fn complete_encoded(
-        &self,
-        cfg: &LlmConfig,
-        req: &ChatRequest,
-        encoded: &EncodedRequest,
-        diagnostics: crate::RequestDiagnostics,
-        stage: RequestStage,
-    ) -> Result<ChatResponse, LlmError> {
+        let prepared = self.prepare(cfg, req, false).await?;
+        let encoded = &prepared.encoded;
+        let diagnostics = prepared.diagnostics;
+        let stage = RequestStage::Inference;
         let started = Instant::now();
         let guard = req.options.stream_guard;
         let deadline_secs = req.options.connect_deadline_secs;
@@ -170,6 +149,15 @@ impl Client {
         .map_err(|error| diagnose(error, diagnostics, started))
     }
 
+    /// 只向当前供应商请求已附视频的一个片段，不发起模型推理。
+    pub async fn video_view(
+        &self,
+        cfg: &LlmConfig,
+        media: &crate::media::Media,
+        view: &crate::media::video::VideoView,
+    ) -> Result<crate::media::video::VideoPage, LlmError> {
+        self.inner.media.view(self, cfg, media, view).await
+    }
     /// 流式请求。
     ///
     /// 首个有效内容前的错误自动重试；交付内容后由调用方撤销失败预览再恢复。
@@ -195,10 +183,8 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> Result<PreparedStream, LlmError> {
-        let (prepared, video_reads) = self.prepare(cfg, req, true).await?;
         Ok(PreparedStream {
-            prepared,
-            video_reads,
+            prepared: self.prepare(cfg, req, true).await?,
         })
     }
 
@@ -244,8 +230,11 @@ impl Client {
         prepared: &crate::images::PreparedRequest,
         turn: &ResponsesTurn,
     ) -> Result<ChatStream, LlmError> {
-        if cfg.protocol == crate::Protocol::OpenAiResponses && cfg.websocket {
-            if let Some(mut stream) = self.websocket_stream(cfg, req, prepared, turn).await? {
+        if cfg.uses_websocket() {
+            if let Some(mut stream) = self
+                .websocket_stream(cfg, req, prepared, turn, false)
+                .await?
+            {
                 stream.prime().await?;
                 return Ok(stream);
             }
@@ -281,8 +270,18 @@ impl Client {
             Box::pin(CountingStream::new(response.bytes_stream()));
         let mut stream = ChatStream::new(body, cfg, req);
         stream.set_response_headers(&headers, context);
+        if cfg.uses_websocket() {
+            stream.set_idle_timeout(self.responses_idle_timeout(cfg));
+        }
         stream.prime().await?;
         Ok(stream)
+    }
+
+    fn responses_idle_timeout(&self, cfg: &LlmConfig) -> Duration {
+        cfg.stream_idle_timeout_ms
+            .map(Duration::from_millis)
+            .or(self.inner.options.read_timeout)
+            .unwrap_or(Duration::from_secs(300))
     }
 
     /// 每次首个有效内容前退避时通知调用方；参数为下次尝试序号、等待时长与失败原因。
@@ -291,14 +290,15 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         budget: &mut RetryBudget,
-        mut on_retry: F,
+        on_retry: F,
     ) -> Result<ChatStream, LlmError>
     where
         F: FnMut(u32, Duration, LlmError) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let (prepared, _) = self.prepare(cfg, req, true).await?;
-        let turn = ResponsesTurn::default();
+        let prepared = self.prepare(cfg, req, true).await?;
+        let turn = budget.turn();
+        budget.configure_stream(cfg, &turn);
         let started = Instant::now();
         let deadline_secs = req.options.connect_deadline_secs;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
@@ -308,10 +308,7 @@ impl Client {
                 cfg,
                 budget,
                 || self.send_stream_attempt(cfg, req, &prepared, &turn),
-                |attempt, delay, error| {
-                    turn.on_retry(cfg, attempt, &error);
-                    on_retry(attempt, delay, error)
-                },
+                on_retry,
             ),
         )
         .await
@@ -371,15 +368,9 @@ impl Client {
         cfg: &LlmConfig,
         req: &ChatRequest,
         stream: bool,
-    ) -> Result<
-        (
-            crate::images::PreparedRequest,
-            Vec<crate::media::VideoReadUsage>,
-        ),
-        LlmError,
-    > {
-        let mut req = req.clone();
-        let media = self.inner.media.prepare(self, cfg, &mut req).await?;
+    ) -> Result<crate::images::PreparedRequest, LlmError> {
+        let media = self.inner.media.prepare(self, cfg, req).await?;
+        let req = req.clone();
         let permit = Arc::clone(&self.inner.image_workers)
             .acquire_owned()
             .await
@@ -390,8 +381,7 @@ impl Client {
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
-            let prepared = crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)?;
-            Ok((prepared, media.video_reads))
+            crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)
         })
         .await
         .map_err(|error| {
@@ -418,56 +408,66 @@ impl Client {
             match send().await {
                 Ok(value) => return Ok(value),
                 Err(error) => {
-                    let delay = budget.next_delay(&cfg.retry, error.clone())?;
-                    tracing::warn!(
-                        attempt = budget.attempts(),
-                        delay_ms = delay.as_millis() as u64,
-                        error = %error,
-                        "请求失败，按退避策略重试"
-                    );
-                    on_retry(budget.attempts() + 1, delay, error).await;
-                    tokio::time::sleep(delay).await;
+                    let wait = budget.next_retry(&cfg.retry, error.clone())?;
+                    let sleep = tokio::time::sleep(wait.delay);
+                    if matches!(wait.notice, RetryNotice::Countdown { .. }) {
+                        tracing::warn!(
+                            attempt = budget.attempts(),
+                            delay_ms = wait.delay.as_millis() as u64,
+                            error = %error,
+                            "请求失败，按退避策略重试"
+                        );
+                    }
+                    if wait.notice != RetryNotice::Silent {
+                        on_retry(budget.attempts() + 1, wait.delay, error).await;
+                    }
+                    sleep.await;
                 }
             }
         }
     }
 
     pub(crate) fn http_for(&self, cfg: &LlmConfig) -> Result<reqwest::Client, LlmError> {
+        self.http_with_timeout(cfg.connect_timeout_secs, true)
+    }
+
+    pub(crate) fn http_with_timeout(
+        &self,
+        seconds: Option<f64>,
+        follow_redirects: bool,
+    ) -> Result<reqwest::Client, LlmError> {
         let transport = self.transport();
-        let timeout = cfg
-            .connect_timeout_secs
+        let timeout = seconds
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|error| {
                 LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
             })?;
-        let Some(timeout) = timeout.filter(|t| Some(*t) != self.inner.options.connect_timeout)
-        else {
+        if follow_redirects && (timeout.is_none() || timeout == self.inner.options.connect_timeout)
+        {
             return transport
                 .http
                 .get_or_init(|| self.inner.options.build_http(&transport.route))
                 .clone();
-        };
+        }
+        let key = (timeout, follow_redirects);
         let mut transports = transport.transports.lock().expect("HTTP 连接池表");
-        if let Some(http) = transports.get(&timeout) {
+        if let Some(http) = transports.get(&key) {
             return Ok(http.clone());
+        }
+        let mut builder = self.inner.options.http_builder(&transport.route);
+        if let Some(timeout) = timeout {
+            builder = builder.connect_timeout(timeout);
+        }
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         if transports.len() >= MAX_CACHED_TRANSPORTS {
             drop(transports);
-            return self
-                .inner
-                .options
-                .clone()
-                .connect_timeout(timeout)
-                .build_http(&transport.route);
+            return Ok(builder.build()?);
         }
-        let http = self
-            .inner
-            .options
-            .clone()
-            .connect_timeout(timeout)
-            .build_http(&transport.route)?;
-        transports.insert(timeout, http.clone());
+        let http = builder.build()?;
+        transports.insert(key, http.clone());
         Ok(http)
     }
 
@@ -524,13 +524,8 @@ impl Client {
                 tokio::time::timeout(Duration::from_secs_f64(secs), builder.send())
                     .await
                     .map_err(|_| {
-                        LlmError::Api(Box::new(ApiError::new(
-                            None,
-                            ApiErrorKind::Timeout,
-                            t!("llm.err.no_headers", secs = secs).into_owned(),
-                            "",
-                        )))
-                        .with_inference_url(cfg, &encoded.url)
+                        LlmError::timeout(t!("llm.err.no_headers", secs = secs).into_owned())
+                            .with_inference_url(cfg, &encoded.url)
                     })?
             }
             None => builder.send().await,
@@ -538,7 +533,11 @@ impl Client {
         .map_err(|e| LlmError::Transport(stage.transport(cfg, e)))?;
         let status = response.status();
         if !status.is_success() {
-            let mut error = stage.http_error(cfg, response).await;
+            let mut error = if stream && cfg.uses_websocket() {
+                stage.responses_http_error(cfg, response).await
+            } else {
+                stage.http_error(cfg, response).await
+            };
             tracing::warn!(
                 status = status.as_u16(),
                 body_bytes = error.raw_body.len(),
@@ -615,12 +614,7 @@ pub(crate) async fn error_body(mut response: reqwest::Response, limit: usize) ->
 
 /// 连接与重试时限到点：请求未完成，恢复策略交给调用方。
 fn deadline_error(slug: &str, secs: u64) -> LlmError {
-    LlmError::Api(Box::new(ApiError::new(
-        None,
-        ApiErrorKind::Timeout,
-        t!(format!("llm.err.{slug}_deadline"), secs = secs).into_owned(),
-        "",
-    )))
+    LlmError::timeout(t!(format!("llm.err.{slug}_deadline"), secs = secs).into_owned())
 }
 
 /// 读取完整的 2xx 响应体。

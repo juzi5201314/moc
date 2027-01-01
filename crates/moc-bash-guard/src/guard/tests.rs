@@ -49,6 +49,65 @@ fn pattern_hit(patterns: &[String], command: &str, shell: Option<ShellKind>) -> 
 }
 
 #[test]
+fn powershell_call_operator_makes_progress_and_keeps_inspecting_commands() {
+    for (shell, command) in [
+        (
+            ShellKind::PowerShell,
+            r"& (Resolve-Path .\test.exe).Path --test-threads=1",
+        ),
+        (
+            ShellKind::Bash,
+            r"powershell.exe -Command 'try { & (Resolve-Path .\test.exe).Path } finally { Pop-Location }'",
+        ),
+        (
+            ShellKind::PowerShell,
+            "& 'Write-Output' 'a&b' 2>&1 && echo `&",
+        ),
+    ] {
+        assert!(matches!(
+            eval_in(command, Some(shell), "/work", "/work", &[]),
+            GuardVerdict::Allow
+        ));
+    }
+    for command in [
+        r"& 'Remove-Item' -Recurse C:\outside\data",
+        r"echo ok & Remove-Item -Recurse C:\outside\data",
+        r"& Remove-Item -Recurse $目标路径",
+    ] {
+        assert!(matches!(
+            eval_in(
+                command,
+                Some(ShellKind::PowerShell),
+                r"C:\work",
+                r"C:\work",
+                &[]
+            ),
+            GuardVerdict::Confirm(_)
+        ));
+    }
+}
+
+#[test]
+fn windows_lexers_consume_separators_escapes_and_unterminated_text() {
+    for shell in [ShellKind::PowerShell, ShellKind::Cmd] {
+        for source in [
+            "&",
+            "|&;&&||(){}",
+            "a中 & b",
+            "<#注释#> & echo 好",
+            "@'\n中",
+            "`",
+            "^",
+            "echo '中",
+            "echo \"中",
+        ] {
+            let spans = windows::literal_spans(source, shell);
+            assert!(spans.into_iter().all(|(a, b)| source.get(a..b).is_some()));
+        }
+    }
+}
+
+#[test]
 fn invalid_pattern_reports_config_error() {
     assert!(patterns::match_rule(&["(".into()], "ls", Some(ShellKind::Bash)).is_err());
 }
@@ -2689,7 +2748,7 @@ run_redirect "$TARGET_NAME""#;
 }
 
 #[test]
-fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
+fn sandbox_only_blocks_system_and_home_cleanup() {
     let patterns = defaults();
     let ws = Path::new("/work/proj");
     let ctx = GuardContext {
@@ -2714,7 +2773,6 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
         r#"rm -rf "$unknown_dir""#,
         "d=$(mktemp -d /tmp/test-XXXX); rm -rf \"$d\"",
         r#"node -e 'import fs from "node:fs"; fs.rmSync(process.env.OUT, { recursive: true });'"#,
-        r#"python -c 'import shutil; shutil.rmtree("/")'"#,
         "rm -rf /data/shared",
         "rm -rf /data/shared/sub",
         "rm -rf /data",
@@ -2728,9 +2786,14 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
             "{cmd}"
         );
     }
-    for cmd in ["rm -rf /", "rm -rf ~", "find / -delete"] {
+    for cmd in [
+        "rm -rf /",
+        "rm -rf ~",
+        "find / -delete",
+        r#"python -c 'import shutil; shutil.rmtree("/")'"#,
+    ] {
         assert!(
-            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session),
+            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Reject { .. }),
             "{cmd}"
         );
         assert!(
@@ -2744,7 +2807,7 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
     };
     for cmd in ["rm -rf /tmp/*", "find /tmp -delete"] {
         assert!(
-            matches!(evaluate(cmd, &shared).unwrap(), GuardVerdict::Confirm(_)),
+            matches!(evaluate(cmd, &shared).unwrap(), GuardVerdict::Allow),
             "{cmd}"
         );
     }
@@ -2768,19 +2831,7 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
         "echo hi && rm -r *",
         "find . -delete",
     ] {
-        assert!(
-            matches!(
-                evaluate(cmd, &ctx).unwrap(),
-                GuardVerdict::Confirm(DangerFinding {
-                    kind: DangerKind::DeletePath {
-                        risk: TargetRisk::WorkspaceRoot,
-                        ..
-                    },
-                    ..
-                })
-            ),
-            "{cmd}"
-        );
+        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow, "{cmd}");
     }
     for cmd in [
         "rm -rf dist",
@@ -2800,11 +2851,11 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
     assert_eq!(evaluate("rm -rf .", &sub).unwrap(), GuardVerdict::Allow);
     assert!(matches!(
         evaluate("rm -r ..", &sub).unwrap(),
-        GuardVerdict::Confirm(_)
+        GuardVerdict::Allow
     ));
     for cmd in ["kill -1", "reboot", "mkfs.ext4 /dev/sda"] {
         assert!(
-            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Confirm(_)),
+            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow),
             "{cmd}"
         );
     }
@@ -2819,15 +2870,35 @@ fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
         safety_guard: false,
         ..ctx
     };
-    for cmd in ["git push --force origin main", "rm -rf dist", "rm -rf /"] {
+    for cmd in [
+        "git push --force origin main",
+        "rm -rf /tmp/*",
+        "rm -rf ~/cache",
+        "rm -rf /var/tmp",
+        "rm -rf dist",
+        "find / -name foo -delete",
+        "rm -rf /etc",
+    ] {
+        assert_eq!(
+            evaluate(cmd, &custom).unwrap(),
+            GuardVerdict::Allow,
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "rm -rf /",
+        "rm -rf /*",
+        "rm -rf ~/.",
+        "rm -rf $HOME/*",
+        "cd / && rm -rf *",
+        "find / -mindepth 1 -delete",
+        "rm -rf /tmp /",
+        "rm -rf /tmp && rm -rf /",
+        r#"rm -rf "$HOME"/*"#,
+        "find ~ -mindepth 1 -delete",
+    ] {
         assert!(
-            matches!(
-                evaluate(cmd, &custom).unwrap(),
-                GuardVerdict::Confirm(DangerFinding {
-                    kind: DangerKind::Other,
-                    ..
-                })
-            ),
+            matches!(evaluate(cmd, &custom).unwrap(), GuardVerdict::Reject { .. }),
             "{cmd}"
         );
     }

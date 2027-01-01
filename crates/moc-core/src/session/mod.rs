@@ -4,9 +4,11 @@ mod archive;
 pub(crate) mod delivery;
 pub mod entries;
 mod history_cache;
+pub(crate) mod images;
 pub use moc_shared::lock;
 pub(crate) mod log;
 pub mod maintenance;
+pub(crate) mod packed;
 pub(crate) mod search;
 pub mod state;
 pub mod store;
@@ -93,6 +95,9 @@ impl RewindTail {
 
 /// 一份加载中的会话。
 pub struct SessionRecord {
+    pub(crate) environment: parking_lot::RwLock<Option<Arc<moc_shared::environment::Environment>>>,
+    pub(crate) binding: parking_lot::Mutex<(u64, Option<u64>)>,
+    pub(crate) files: Arc<tokio::sync::RwLock<()>>,
     pub state: Arc<Mutex<SessionState>>,
     pub prompt_lock: Arc<Mutex<()>>,
     /// 仅根会话和权限独立的审查角色提供执行策略，子代理不使用自己的历史权限。
@@ -115,6 +120,8 @@ pub struct SessionRecord {
     /// 磁盘上还没有 transcript 文件时为 `None`；第一次 append 时才写入磁盘。
     file: Mutex<Option<SessionFile>>,
     header: Entry,
+    /// 冷读先取得存储所有权，升级成功前不具备写入、修复或派发资格。
+    ownership: parking_lot::Mutex<Option<Arc<lock::SessionLockGuard>>>,
     /// 跨进程写租约；`None` 表示本进程只读打开或尚未打开写模式。
     ///
     /// 用同步锁包装：只在取/放租约的短临界区里访问，不跨 `await`。
@@ -159,6 +166,10 @@ impl SessionRecord {
         self.accessed.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn disconnected(&self) {
+        self.accessed.store(store::now_ms(), Ordering::Release);
+    }
+
     pub(crate) fn cache_bytes(&self) -> usize {
         self.cache_bytes
     }
@@ -173,6 +184,11 @@ impl SessionRecord {
 
     pub(crate) fn write_lease(&self) -> Option<Arc<lock::SessionLockGuard>> {
         self.lease.lock().clone()
+    }
+
+    pub(crate) fn pin(&self) {
+        self.pinned
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn try_prompt_lock(&self) -> Result<OwnedMutexGuard<()>, CoreError> {
@@ -195,6 +211,10 @@ pub struct SessionTable {
     records: RwLock<HashMap<String, Arc<SessionRecord>>>,
     /// 只合并同一个 ID 的冷加载；弱引用让完成或取消的加载不留下永久锁表。
     loading: parking_lot::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    // 正文搜索与并发冷打开共享同一把内核锁；弱引用不延长短查询持有期。
+    owners: parking_lot::Mutex<HashMap<PathBuf, std::sync::Weak<lock::SessionLockGuard>>>,
+    /// 仅保存最近一次空间预览用到的引用，不保留日志正文。
+    storage_references: Arc<Mutex<maintenance::ReferenceCache>>,
     /// 状态提交同步钩子；由 `Core` 在构造完成后注册，锁序恒为 `record.state -> 运行投影`。
     commit_hook: RwLock<Option<CommitHook>>,
 }
@@ -221,6 +241,8 @@ impl SessionTable {
             locking,
             records: RwLock::new(HashMap::new()),
             loading: parking_lot::Mutex::new(HashMap::new()),
+            owners: Default::default(),
+            storage_references: Default::default(),
             commit_hook: RwLock::new(None),
         }
     }

@@ -117,7 +117,9 @@ pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> 
     let first = requests.next()?;
     let quote = |index: usize| {
         let entry = &state.transcript[index];
-        let message = state.context_message(index).expect("任务请求不会排除上下文");
+        let message = state
+            .context_message(index)
+            .expect("任务请求不会排除上下文");
         replay::request_excerpt(
             &message,
             &format!("\n<request id=\"{}\">\n", entry.id),

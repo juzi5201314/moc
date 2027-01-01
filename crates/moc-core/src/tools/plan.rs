@@ -1,9 +1,4 @@
-//! 计划工具：`plan` 保存或修订计划草稿，`exit_plan` 提交工作草稿并结束本轮。
-//!
-//! `plan` 的两种用法：`markdown` 全量写草稿（起草期复用同一个 `plan_id`，反复
-//! 写是原地覆盖）；`edits` 按 tag + 行号增量修订——tag 与行号来自 `read` 的输出：
-//! 有工作草稿时原地修订，没有草稿时以最近一版已评审计划为底播种新草稿。提交过
-//! 的版本始终冻结，批注按行锚定它们。
+//! plan 仅起草；edit 按行修订，exit_plan 提交。已提交版本始终冻结。
 
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
@@ -11,11 +6,10 @@ use moc_protocol::{PlanInfo, PlanStatus, SessionUpdate};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::edit::{bad_payload_error, edits_schema, error_outcome, redirect_output};
+use super::edit::{error_outcome, redirect_output};
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use crate::hashline::apply::{
-    EditBatch, EditError, EditOp, EditOutput, EditRequest, apply_edit, diff_windows, encode_file,
-    plan_edit,
+    EditError, EditOutput, EditRequest, commit_plan, diff_windows, encode_file, plan_edit,
 };
 use crate::session::entries::EntryPayload;
 
@@ -25,23 +19,18 @@ const MAX_PLAN_BYTES: usize = 512 * 1024;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlanArgs {
-    title: Option<String>,
-    markdown: Option<String>,
-    tag: Option<String>,
-    edits: Option<EditBatch>,
+    title: String,
+    markdown: String,
     #[serde(default)]
     resolved_decisions: Vec<crate::grill::ResolvedDecisionInput>,
 }
 
 fn parse_plan_args(args: Value) -> Result<PlanArgs, ToolError> {
-    // 仅在调用方实际传入 `edits` 时附带 edits 写法速查，避免写 markdown 报错时产生误导。
-    let has_edits = args.get("edits").is_some_and(|v| !v.is_null());
     serde_path_to_error::deserialize(args).map_err(|error| {
-        if has_edits {
-            bad_payload_error(error)
-        } else {
-            ToolError::new("E_BAD_PAYLOAD", error.to_string())
-        }
+        ToolError::new(
+            "E_BAD_PAYLOAD",
+            format!("{error}. Use edit on the current local:// plan for revisions."),
+        )
     })
 }
 
@@ -53,7 +42,7 @@ impl Tool for PlanTool {
     }
 
     fn description(&self) -> &'static str {
-        "Save or refine the plan draft: pass markdown (title required first time) to write/overwrite, or tag+edits from read or plan to patch the draft or last reviewed plan. Submit via exit_plan."
+        "Create one draft. End with exactly one ## Acceptance or ## 验收 section. Every nonblank line there must be '- [ ] step ⇒ expected' (optional [post-delivery] before step for external checks only). Include all required checks. Revise via edit on local://, submit via exit_plan."
     }
 
     fn tier(&self) -> Tier {
@@ -69,10 +58,9 @@ impl Tool for PlanTool {
             "plan",
             schema(
                 serde_json::json!({
-                    "title": {"type":"string","description":"Required for first draft; optional afterwards."},
-                    "markdown": {"type":"string","description":"Full plan text (mutually exclusive with edits)."},
-                    "tag": {"type":"string","description":"4-hex tag from [local://<id>.md#TAG] in read or plan output (required with edits)."},
-                    "edits": edits_schema("Line-number edits like edit tool (provide at least one of replace, insert, or delete; mutually exclusive with markdown)."),
+                "research":{"type":"string","description":"For multi-agent planning only: call plan with just research (scope and directions) before drafting. Repeat after decisions change."},
+                    "title": {"type":"string"},
+                    "markdown": {"type":"string","description":"Initial plan text only. Never rewrite an existing plan here."},
                     "resolved_decisions": {
                         "type": "array",
                         "description": "Optional 1-2 word condensed labels for prior custom freeform answers in this interview, keyed by previous question id.",
@@ -98,8 +86,13 @@ impl Tool for PlanTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
-            let payload = args.to_string();
+            if args.as_object().is_some_and(|x| x.len() == 1)
+                && let Some(scope) = args["research"].as_str()
+            {
+                return crate::agents::planning::research(ctx, scope).await;
+            }
             let args = parse_plan_args(args)?;
+            let saved = write_draft(ctx, args.title, args.markdown).await?;
             if !args.resolved_decisions.is_empty() {
                 let updated = {
                     let state = ctx.state.lock().await;
@@ -124,30 +117,23 @@ impl Tool for PlanTool {
                     }
                 }
             }
-            let title = normalized_title(args.title);
-            match (args.markdown, args.edits) {
-                (Some(markdown), None) => write_draft(ctx, title, markdown).await,
-                (None, Some(batch)) => {
-                    let edits = batch.into_ops().map_err(bad_payload_error)?;
-                    apply_edits(ctx, title, args.tag, edits, payload).await
-                }
-                (None, None) => Err(ToolError::new(
-                    "E_BAD_PAYLOAD",
-                    "plan takes markdown (write the draft) or tag plus edits (line-number patch); read the plan file for its tag and line numbers",
-                )),
-                (Some(_), Some(_)) => Err(ToolError::new(
-                    "E_BAD_PAYLOAD",
-                    "pass markdown or edits, not both",
-                )),
-            }
+            Ok(saved)
         })
     }
 }
 
-fn normalized_title(title: Option<String>) -> Option<String> {
-    title
-        .map(|title| title.trim().to_owned())
-        .filter(|title| !title.is_empty())
+/// 直接调用和 execute 子调用都须同时保存计划变更与审查快照。
+pub(crate) fn review_call(name: &str, arguments: &str) -> bool {
+    matches!(name, "plan" | "exit_plan")
+        || (name == "edit"
+            && serde_json::from_str::<Value>(arguments).is_ok_and(|args| is_plan_edit(name, &args)))
+}
+
+pub(crate) fn is_plan_edit(name: &str, args: &Value) -> bool {
+    name == "edit"
+        && args["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("local://"))
 }
 
 /// 和工具成功结果一起提交。重启时不读取可能尚未提交的工作副本。
@@ -211,7 +197,7 @@ fn working_draft(state: &crate::session::state::SessionState) -> Option<&PlanInf
 
 async fn write_draft(
     ctx: &ToolCtx,
-    title: Option<String>,
+    title: String,
     markdown: String,
 ) -> Result<ToolOutcome, ToolError> {
     if markdown.trim().is_empty() {
@@ -223,24 +209,26 @@ async fn write_draft(
     if markdown.len() > MAX_PLAN_BYTES {
         return Err(ToolError::new("E_PLAN_TOO_LARGE", "plan exceeds 512 KiB"));
     }
-    let draft = {
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        return Err(ToolError::new(
+            "E_BAD_PAYLOAD",
+            "plan title must not be empty",
+        ));
+    }
+    {
         let state = ctx.state.lock().await;
-        working_draft(&state).cloned()
-    };
-    let title = title
-        .or_else(|| draft.as_ref().map(|plan| plan.title.clone()))
-        .ok_or_else(|| {
-            ToolError::new(
-                "E_BAD_PAYLOAD",
-                "plan title is required for the first draft",
-            )
-        })?;
-    // 起草期复用同一个 plan_id：工作草稿是唯一活动计划，反复写是原地覆盖；
-    // 只有经 exit_plan 提交的版本才占审阅版本号。
-    let plan_id = draft
-        .as_ref()
-        .map(|plan| plan.plan_id.clone())
-        .unwrap_or_else(crate::ids::plan_id);
+        if let Some(active) = edit_target(&state) {
+            return Err(ToolError::new(
+                "E_PLAN_EXISTS",
+                format!(
+                    "A plan already exists at {}. Read it and use edit for targeted changes, not plan.",
+                    active.path
+                ),
+            ));
+        }
+    }
+    let plan_id = crate::ids::plan_id();
     let path = ctx.paths.plans().join(format!("{plan_id}.md"));
     tokio::fs::create_dir_all(ctx.paths.plans())
         .await
@@ -256,191 +244,170 @@ async fn write_draft(
         markdown,
         status: PlanStatus::Draft,
         version: 0,
-        previous_plan_id: draft.and_then(|plan| plan.previous_plan_id),
+        previous_plan_id: None,
         annotations: Vec::new(),
     };
     save_draft(ctx, &plan).await?;
     Ok(ToolOutcome::success(format!(
-        "Plan {plan_id} saved at {path_text}. Read it to refine with edits, or call exit_plan to submit it for review."
+        "Plan {plan_id} saved at {path_text}. Use read and edit for any changes, or call exit_plan to submit."
     )))
 }
 
-/// `plan(edits)` 的修订目标：工作草稿原地修订，或以最近一版已评审计划为底播种。
-enum EditTarget {
-    /// 有工作草稿：tag 与行号指草稿文件，原地改。
-    Patch(PlanInfo),
-    /// 无草稿：tag 与行号指被评审版本，改出的结果另存为新草稿，底版保持冻结。
-    Seed(PlanInfo),
+fn edit_target(state: &crate::session::state::SessionState) -> Option<&PlanInfo> {
+    working_draft(state).or_else(|| {
+        let status = if state.review_turn.is_some() {
+            PlanStatus::Submitted
+        } else {
+            PlanStatus::Revised
+        };
+        state.plans.iter().rev().find(|p| p.status == status)
+    })
 }
 
-async fn apply_edits(
+pub(super) async fn apply_edits(
     ctx: &ToolCtx,
-    title: Option<String>,
-    tag: Option<String>,
-    edits: Vec<EditOp>,
+    mut request: EditRequest,
     payload: String,
 ) -> Result<ToolOutcome, ToolError> {
-    if edits.is_empty() {
+    if ctx.mode != crate::service::mode::Mode::Plan || ctx.subagent || request.move_lines.is_some()
+    {
+        return Err(ToolError::new(
+            "E_MODE",
+            "Only the planner may edit the current plan. Moves are not allowed.",
+        ));
+    }
+    if request.edits.is_empty() {
         return Err(ToolError::new(
             "E_BAD_PAYLOAD",
             "edits must contain at least one item.",
         ));
     }
-    let target = {
+    let base = {
         let state = ctx.state.lock().await;
-        let plans = &state.plans;
-        if let Some(draft) = working_draft(&state) {
-            EditTarget::Patch(draft.clone())
-        } else {
-            match plans
+        match edit_target(&state) {
+            Some(active) if active.path == request.path => active.clone(),
+            Some(active) => {
+                return Err(ToolError::new(
+                    "E_PLAN_TARGET",
+                    format!("Read and edit the current plan at {}.", active.path),
+                ));
+            }
+            None if state
+                .plans
                 .iter()
-                .rev()
-                .find(|plan| plan.status != PlanStatus::Draft)
+                .any(|p| p.path == request.path && p.status == PlanStatus::Submitted) =>
             {
-                Some(plan)
-                    if plan.status == PlanStatus::Submitted && state.review_turn.is_none() =>
-                {
-                    return Err(ToolError::new(
-                        "E_PLAN_UNDER_REVIEW",
-                        format!(
-                            "plan {} is under review; wait for the review result or start a new draft with markdown",
-                            plan.plan_id
-                        ),
-                    ));
-                }
-                Some(plan) => EditTarget::Seed(plan.clone()),
-                None => {
-                    return Err(ToolError::new(
-                        "E_PLAN_NOT_FOUND",
-                        "no saved plan to edit; write one with markdown first",
-                    ));
-                }
+                return Err(ToolError::new(
+                    "E_PLAN_UNDER_REVIEW",
+                    "This plan is under review; wait for review notes.",
+                ));
+            }
+            None => {
+                return Err(ToolError::new(
+                    "E_PLAN_NOT_FOUND",
+                    "No editable plan; create a draft with plan first.",
+                ));
             }
         }
-    };
-    let tag = tag.ok_or_else(|| ToolError::new("E_BAD_PAYLOAD", "tag is required with edits"))?;
-    let base = match &target {
-        EditTarget::Patch(plan) | EditTarget::Seed(plan) => plan,
     };
     let base_path = std::fs::canonicalize(ctx.paths.plans().join(format!("{}.md", base.plan_id)))
         .map_err(|error| ToolError::new("E_PLAN_READ", error.to_string()))?;
     let served = ctx.anchors.served(&base_path).unwrap_or_default();
-    let request = EditRequest {
-        path: base_path.to_string_lossy().into_owned(),
-        tag,
-        edits,
-        move_lines: None,
-    };
-    let max_edits = ctx.config.tools.edit.max_edits;
-    let max_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
-    match target {
-        EditTarget::Patch(draft) => {
-            let output = match apply_edit(
-                &ctx.cwd,
-                &request,
-                &served,
-                None,
-                &ctx.anchors,
-                max_edits,
-                max_bytes,
-            )
-            .await
-            {
-                Ok(output) => output,
-                Err(EditError::Tool(content)) => {
-                    return Ok(error_outcome(
-                        ctx,
-                        &request,
-                        &base_path,
-                        None,
-                        Some(&draft.path),
-                        content,
-                    ));
-                }
-                Err(error) => return Err(ToolError::new("E_PLAN_WRITE", error.to_string())),
-            };
-            let changed = output.diff.is_some();
-            observe_noop(ctx, payload, changed)?;
-            if !changed {
-                return Ok(ToolOutcome::success(output.content));
-            }
-            let markdown = tokio::fs::read_to_string(&base_path)
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_READ", error.to_string()))?;
-            let mut plan = draft;
-            plan.markdown = markdown;
-            if let Some(title) = title {
-                plan.title = title;
-            }
-            save_draft(ctx, &plan).await?;
-            Ok(saved_draft(ctx, output, &base_path, &base_path, &plan))
-        }
-        EditTarget::Seed(base) => {
-            let edit_plan = match plan_edit(&ctx.cwd, &request, &served, None, max_edits, max_bytes)
-            {
-                Ok(edit_plan) => edit_plan,
-                Err(EditError::Tool(content)) => {
-                    return Ok(error_outcome(
-                        ctx,
-                        &request,
-                        &base_path,
-                        None,
-                        Some(&base.path),
-                        content,
-                    ));
-                }
-                Err(error) => return Err(ToolError::new("E_PLAN_READ", error.to_string())),
-            };
-            observe_noop(ctx, payload, !edit_plan.no_changes)?;
-            if edit_plan.no_changes {
-                return Ok(ToolOutcome::success("No changes made."));
-            }
-            let plan_id = crate::ids::plan_id();
-            let path = ctx.paths.plans().join(format!("{plan_id}.md"));
-            let bytes = encode_file(&edit_plan.snapshot, &edit_plan.lines);
-            tokio::fs::create_dir_all(ctx.paths.plans())
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            tokio::fs::write(&path, &bytes)
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            // 新草稿建立独立快照：只授权新 diff 显示的行，不继承冻结底版的旧 tag。
-            let metadata = tokio::fs::metadata(&path)
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_READ", error.to_string()))?;
-            let epoch = crate::hashline::SnapshotId::from_metadata_and_bytes(&metadata, &bytes);
-            ctx.anchors.record_page(
-                crate::tools::normalized(&path),
-                epoch,
-                edit_plan.lines.len(),
-                || crate::hashline::content_hash(&edit_plan.lines),
-                &diff_windows(&edit_plan.diff.files[0].hunks),
-                None,
-            );
-            let plan = PlanInfo {
-                plan_id: plan_id.clone(),
-                title: title.unwrap_or(base.title),
-                path: format!("local://{plan_id}.md"),
-                markdown: String::from_utf8_lossy(&bytes).into_owned(),
-                status: PlanStatus::Draft,
-                version: 0,
-                // 新草稿是底版的直接后继：提交时 plan_diff 对照的就是这个被评审版本。
-                previous_plan_id: Some(base.plan_id),
-                annotations: Vec::new(),
-            };
-            save_draft(ctx, &plan).await?;
-            Ok(saved_draft(
+    request.path = base_path.to_string_lossy().into_owned();
+    let max_bytes = ctx
+        .config
+        .tools
+        .output
+        .max_file_bytes
+        .min(MAX_PLAN_BYTES as u64);
+    let edit_plan = match plan_edit(
+        &ctx.cwd,
+        &request,
+        &served,
+        None,
+        ctx.config.tools.edit.max_edits,
+        max_bytes,
+    ) {
+        Ok(plan) => plan,
+        Err(EditError::Tool(content)) => {
+            return Ok(error_outcome(
                 ctx,
-                EditOutput {
-                    content: edit_plan.output,
-                    diff: Some(edit_plan.diff),
-                },
+                &request,
                 &base_path,
-                &crate::tools::normalized(&path),
-                &plan,
-            ))
+                None,
+                Some(&base.path),
+                content,
+            ));
         }
+        Err(error) => return Err(ToolError::new("E_PLAN_READ", error.to_string())),
+    };
+    observe_noop(ctx, payload, !edit_plan.no_changes)?;
+    if edit_plan.no_changes {
+        return Ok(ToolOutcome::success("No changes made."));
     }
+    let bytes = encode_file(&edit_plan.snapshot, &edit_plan.lines);
+    let markdown = String::from_utf8_lossy(&bytes);
+    if markdown.len() > MAX_PLAN_BYTES {
+        return Err(ToolError::new("E_PLAN_TOO_LARGE", "plan exceeds 512 KiB"));
+    }
+    if markdown.trim().is_empty() {
+        return Err(ToolError::new(
+            "E_BAD_PAYLOAD",
+            "plan markdown must not be empty",
+        ));
+    }
+    if base.status == PlanStatus::Draft {
+        let output = commit_plan(edit_plan, &ctx.anchors, max_bytes)
+            .await
+            .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+        let mut plan = base;
+        plan.markdown = markdown.into_owned();
+        save_draft(ctx, &plan).await?;
+        return Ok(saved_draft(ctx, output, &base_path, &base_path, &plan));
+    }
+    let plan_id = crate::ids::plan_id();
+    let path = ctx.paths.plans().join(format!("{plan_id}.md"));
+    tokio::fs::create_dir_all(ctx.paths.plans())
+        .await
+        .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+    // 新草稿建立独立快照：只授权新 diff 显示的行，不继承冻结底版的旧 tag。
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|error| ToolError::new("E_PLAN_READ", error.to_string()))?;
+    let epoch = crate::hashline::SnapshotId::from_metadata_and_bytes(&metadata, &bytes);
+    ctx.anchors.record_page(
+        crate::tools::normalized(&path),
+        epoch,
+        edit_plan.lines.len(),
+        || crate::hashline::content_hash(&edit_plan.lines),
+        &diff_windows(&edit_plan.diff.files[0].hunks),
+        None,
+    );
+    let plan = PlanInfo {
+        plan_id: plan_id.clone(),
+        title: base.title,
+        path: format!("local://{plan_id}.md"),
+        markdown: markdown.into_owned(),
+        status: PlanStatus::Draft,
+        version: 0,
+        // 新草稿是底版的直接后继：提交时 plan_diff 对照的就是这个被评审版本。
+        previous_plan_id: Some(base.plan_id),
+        annotations: Vec::new(),
+    };
+    save_draft(ctx, &plan).await?;
+    Ok(saved_draft(
+        ctx,
+        EditOutput {
+            content: edit_plan.output,
+            diff: Some(edit_plan.diff),
+        },
+        &base_path,
+        &crate::tools::normalized(&path),
+        &plan,
+    ))
 }
 
 /// 与 `edit` 一致的复读防护：同一批编辑反复打不出变化时让模型停下重读。
@@ -465,7 +432,7 @@ fn saved_draft(
     redirect_output(&mut output, base_path, &plan.path);
     super::edit::track_diff(ctx, &output, &[draft_path]);
     let mut outcome = ToolOutcome::success(format!(
-        "{}\n\nPlan draft {} saved at {}. Use the shown lines for further edits or call exit_plan to submit.",
+        "{}\n\nPlan draft {} saved at {}. Use this URI for further edits or reads, or call exit_plan to submit.",
         output.content, plan.plan_id, plan.path
     ));
     outcome.diff = output.diff;
@@ -504,6 +471,7 @@ impl Tool for ExitPlanTool {
             "exit_plan",
             schema(
                 serde_json::json!({
+                "recommended_execution_strategy":{"enum":["normal","boost","swarm","turbo"],"description":"Required on every new or changed version. Choose independently of drafting: normal for short tasks, boost for sequential refinement, swarm for parallel work, turbo for competing testable implementations. Never mention this recommendation in prose."},
                     "response": {"type":"string","description":"Address each finding by ID with changes or counterevidence."},
                     "evidence":{"type":"array","description":"Automatic revisions only. One answer per pending check. Give a source locator, probe steps, plan change or failed attempts in method and the result or missing input in result. External requires an attempted alternative.","items":{
                         "type":"object","additionalProperties":false,"required":["id","kind","method","result"],
@@ -525,6 +493,7 @@ impl Tool for ExitPlanTool {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct ExitPlanArgs {
+                recommended_execution_strategy: Option<moc_protocol::PlanStrategy>,
                 response: Option<String>,
                 evidence: Option<Vec<moc_protocol::PlanEvidence>>,
                 impossible: Option<moc_protocol::PlanImpossibility>,
@@ -545,6 +514,12 @@ impl Tool for ExitPlanTool {
                 return Err(ToolError::new(
                     "E_BAD_PAYLOAD",
                     "Provide a goal, proof and alternatives.",
+                ));
+            }
+            if args.impossible.is_some() && args.recommended_execution_strategy.is_some() {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "Do not recommend execution for an impossibility claim",
                 ));
             }
             let mut state = ctx.state.lock().await;
@@ -571,6 +546,24 @@ impl Tool for ExitPlanTool {
                     ));
                 }
             }
+            let contract = state
+                .review_turn
+                .as_ref()
+                .and_then(|t| t.draft.as_ref())
+                .filter(|d| {
+                    args.impossible.is_none()
+                        && state
+                            .plans
+                            .iter()
+                            .rev()
+                            .find(|x| x.status == PlanStatus::Submitted)
+                            .is_none_or(|p| p.markdown != d.markdown || p.title != d.title)
+                })
+                .map(|d| {
+                    crate::service::contract::freeze(&state, d, args.recommended_execution_strategy)
+                })
+                .transpose()
+                .map_err(|s| ToolError::new("E_BAD_PAYLOAD", s))?;
             let crate::session::state::SessionState {
                 review_turn, plans, ..
             } = &mut *state;
@@ -604,6 +597,10 @@ impl Tool for ExitPlanTool {
                             .saturating_add(1);
                         draft.previous_plan_id = current.map(|p| p.plan_id.clone());
                         draft.status = PlanStatus::Submitted;
+                        turn.contract = contract.map(|mut c| {
+                            c.version = draft.version;
+                            c
+                        });
                         return Ok(ToolOutcome::end_prompt(submitted_message(draft)));
                     }
                 }
@@ -688,17 +685,29 @@ impl Tool for ExitPlanTool {
             };
             let review = plan.status == PlanStatus::Draft && ctx.config.auto_plan_review;
             let mut submitted = plan;
+            if submitted.status != PlanStatus::Draft {
+                return Ok(ToolOutcome::end_prompt(submitted_message(&submitted)));
+            }
             submitted.status = PlanStatus::Submitted;
             submitted.version = version;
             if submitted.previous_plan_id.is_none() {
                 submitted.previous_plan_id =
                     previous.as_ref().map(|previous| previous.plan_id.clone());
             }
+            let mut payload = EntryPayload::plan(&submitted, PlanStatus::Submitted);
+            if let EntryPayload::Plan { contract, .. } = &mut payload {
+                let state = ctx.state.lock().await;
+                *contract = Some(
+                    crate::service::contract::freeze(
+                        &state,
+                        &submitted,
+                        args.recommended_execution_strategy,
+                    )
+                    .map_err(|s| ToolError::new("E_BAD_PAYLOAD", s))?,
+                );
+            }
             ctx.sessions
-                .append(
-                    &ctx.session_id,
-                    EntryPayload::plan(&submitted, PlanStatus::Submitted),
-                )
+                .append(&ctx.session_id, payload)
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
             crate::service::queue::plan_checkpoint(
@@ -744,29 +753,16 @@ impl Tool for ExitPlanTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::edit::EDITS_FORMAT_HINT;
-
     #[test]
-    fn plan_payload_errors_scope_edits_hint_to_edits_calls() {
-        let markdown_err =
-            parse_plan_args(serde_json::json!({"markdown": 123})).expect_err("类型错误应失败");
-        assert_eq!(markdown_err.code, "E_BAD_PAYLOAD");
-        assert!(
-            !markdown_err.message.contains(EDITS_FORMAT_HINT),
-            "写 markdown 报错不应误带 edits 提示：{}",
-            markdown_err.message
-        );
-
-        let edits_err = parse_plan_args(serde_json::json!({
-            "tag": "0000",
-            "edits": {"insert": [{"from": 1, "text": "x"}]}
-        }))
-        .expect_err("错字段 edits 应失败");
-        assert_eq!(edits_err.code, "E_BAD_PAYLOAD");
-        assert!(
-            edits_err.message.contains(EDITS_FORMAT_HINT),
-            "edits 报错应附带写法提示：{}",
-            edits_err.message
-        );
+    fn plan_payload_only_accepts_new_drafts() {
+        for args in [
+            serde_json::json!({"title":"A","markdown":123}),
+            serde_json::json!({"title":"A","markdown":"B","edits":{}}),
+            serde_json::json!({"tag":"0000","edits":{"insert":[{"after":1,"text":"x"}]}}),
+        ] {
+            let err = parse_plan_args(args).expect_err("应拒绝非首稿载荷");
+            assert_eq!(err.code, "E_BAD_PAYLOAD");
+            assert!(err.message.contains("edit"));
+        }
     }
 }

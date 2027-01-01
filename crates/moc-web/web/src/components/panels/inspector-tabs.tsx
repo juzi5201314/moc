@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/select";
 import { formatDuration, relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
-import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
+import { compactTokens, decisionUsageLabel, modelCost, modelName, sessionCost } from "@/lib/models";
 import {
   formatAgentStatusLabel,
   isManagedSubagent,
@@ -44,8 +44,9 @@ import {
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
-import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
+import { cacheHitRate, formatCost, formatEstimate, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
+import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -416,7 +417,8 @@ function MissingPricingBanner({
     const seen = new Set<string>();
     const collect = (rows: SessionUsageResult["models"]) => {
       for (const row of rows) {
-        if (row.calls === 0 || modelCost(row, models) !== null) continue;
+        if (row.calls === 0 || decisionUsageLabel(row.model) || modelCost(row, models) !== null)
+          continue;
         const key = normalizeAliasModelKey(row.model, models);
         if (key && key !== "total") seen.add(key);
       }
@@ -692,7 +694,7 @@ export function UsageTab({
           <div title={t("pop.estimated_cost")}>
             <div className="text-2xs text-text-tertiary">{t("pop.usage_est_cost")}</div>
             <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
-              {formatCost(cost)}
+              {formatEstimate(cost)}
             </div>
           </div>
           <div>
@@ -716,7 +718,7 @@ export function UsageTab({
           </div>
         </div>
 
-        {cost === null && total.calls > 0 && (
+        {cost.missingPricing && (
           <MissingPricingBanner
             data={data}
             models={models}
@@ -745,7 +747,7 @@ export function UsageTab({
                     <UsageRow
                       label={source === "session" ? "Lead" : "Sidekick"}
                       value={
-                        calls ? formatCost(sessionCost(data, models, source)) : t("it.no_calls")
+                        calls ? formatEstimate(sessionCost(data, models, source)) : t("it.no_calls")
                       }
                     />
                     {calls > 0 && (
@@ -821,7 +823,8 @@ export function UsageTab({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-medium text-foreground">
-                        {fusion ? summary.model : modelName(summary.model)}
+                        {decisionUsageLabel(summary.model) ??
+                          (fusion ? summary.model : modelName(summary.model))}
                       </span>
                       {(fusion || (summary.source && summary.source !== "session")) && (
                         <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-2xs text-text-tertiary">
@@ -862,6 +865,7 @@ export function UsageTab({
 
 export function BtwTab({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const touch = useTouchInput();
   const thread = useBtw((state) => state.threads[sessionId]);
   const focus = useUi((state) => state.focusBtw === sessionId);
   const question = useBtw((state) => state.drafts[sessionId] ?? "");
@@ -947,9 +951,11 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
             ref={inputRef}
             value={question}
             rows={1}
+            enterKeyHint={touch ? "enter" : undefined}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (touch || event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 ask();
               }

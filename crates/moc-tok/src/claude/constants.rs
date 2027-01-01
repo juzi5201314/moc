@@ -66,13 +66,8 @@ pub(crate) const fn is_stripped_private(c: char) -> bool {
 pub(crate) const fn is_funny_space(c: char) -> bool {
     matches!(
         c,
-        '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
+        '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}'
     )
 }
 

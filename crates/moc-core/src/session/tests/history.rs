@@ -253,6 +253,7 @@ async fn split_turn_indexes_the_prompt_and_changes_before_loading_older_entries(
                 &info.id,
                 Message::tool_result(id, "ok", false),
                 Some(ToolExecution {
+                    approval: None,
                     tool_call_id: id.into(),
                     status: ToolStatus::Completed,
                     duration_ms: None,
@@ -729,14 +730,6 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .clone();
     assert!(frozen.is_archived(), "失活的大正文应释放堆副本");
     assert!(!frozen.archive_cache_loaded());
-    let cold_table = SessionTable::new(directory.path().join("sessions"), true);
-    let cold_record = cold_table.get(&info.id).await.unwrap();
-    assert!(
-        cold_record.state.lock().await.transcript[1]
-            .message
-            .content
-            .is_archived()
-    );
     let page = table
         .load_page(&info.id, None, 8, Some(1024))
         .await
@@ -765,6 +758,14 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
     );
     assert_eq!(page.entries[0].message.text(), "第一条");
     assert!(!page.has_more);
+    table.unload(&info.id).await.unwrap();
+    let cold_record = table.get(&info.id).await.unwrap();
+    assert!(
+        cold_record.state.lock().await.transcript[1]
+            .message
+            .content
+            .is_archived()
+    );
     let id = TranscriptEntryId::new(&page.entries[1].id);
     let rewound = table
         .rewind_with_limit(&info.id, &id, Some(0), false)
@@ -952,6 +953,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         role: Role::User,
         content: moc_llm::message_content![
             ContentPart::Text("正文".repeat(20_000)),
+            ContentPart::Text(moc_shared::attach::wrap_image_label(1)),
             ContentPart::Image {
                 source: moc_llm::ImageSource::Base64 {
                     media_type: "image/png".into(),
@@ -978,6 +980,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         .await
         .unwrap();
     assert_eq!(full.entries[0].message, image_message);
+    assert_eq!(full.user_image_count, 1);
     assert!(!full.content_truncated);
     table
         .append_message(
@@ -1219,6 +1222,7 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
                 },
                 output: "clean".into(),
                 tool: ToolExecution {
+                    approval: None,
                     tool_call_id: "bash-1".into(),
                     status: moc_protocol::ToolStatus::Completed,
                     duration_ms: Some(12),

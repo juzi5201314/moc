@@ -6,6 +6,8 @@ use uuid::Uuid;
 pub const SESSION_PREFIX: &str = "ses_";
 /// 私有审查会话仍随父会话存储和计费，外部 RPC 在准入前按专用命名空间隔离。
 pub const REVIEW_PREFIX: &str = "ses_review_";
+/// 接力工作者只接受 Core 派发，外部可观察及答复权限请求。
+pub const BOOST_PREFIX: &str = "ses_boost_";
 
 /// UUIDv7 的前半段只有时间；会话 ID 取随机尾部，避免同一毫秒内重复。
 pub fn session_id() -> String {
@@ -24,6 +26,11 @@ pub fn plan_id() -> String {
 
 pub fn goal_id() -> String {
     format!("goal_{}", short_uuid())
+}
+
+/// 生成受管 Git Worktree 的唯一标识（如 `wt_7f3a9c12`）。
+pub fn worktree_id() -> String {
+    format!("wt_{}", short_uuid())
 }
 
 /// 创建当前会话内单调递增的提示标识。

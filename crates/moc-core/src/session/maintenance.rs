@@ -1,20 +1,77 @@
 //! 存储维护：手动预览与执行；后台仅回收自动生成、已过期且无引用的过程文件。
 
-use super::{SessionTable, lock::SessionLockGuard, log, store::SessionPaths};
+use super::{SessionTable, lock::SessionLockGuard, store::SessionPaths};
 use crate::{CoreError, config::RetentionConfig, hashline::SnapshotId};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
+mod references;
+mod storage;
+pub(super) use references::ReferenceCache;
+pub(crate) use storage::storage_protected;
+
+enum Mode {
+    Background,
+    Manual(bool),
+    Selected(HashSet<String>),
+}
+
+/// 离线压缩一个会话及其子会话；先取得整棵树的租约，再开始改写。
+/// 只沿真实的会话日志进入同名附属目录，不跟随链接或遍历用户工件。
+pub fn pack_tree(transcript: &Path) -> Result<u64, CoreError> {
+    let mut pending = vec![transcript.to_owned()];
+    let mut locked = Vec::new();
+    while let Some(log) = pending.pop() {
+        let id = log
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| {
+                name.strip_suffix(".jsonl.zst")
+                    .or_else(|| name.strip_suffix(".jsonl"))
+            })
+            .and_then(|name| name.split_once('_'))
+            .map(|(_, id)| id)
+            .filter(|id| id.starts_with(crate::ids::SESSION_PREFIX))
+            .ok_or_else(|| CoreError::Session("请指定会话日志路径".into()))?;
+        if !log.symlink_metadata()?.is_file() {
+            return Err(CoreError::Session("需要普通会话日志文件".into()));
+        }
+        let dir = log.with_file_name(id);
+        if !dir.try_exists()? {
+            continue;
+        }
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(CoreError::Session("会话目录不能是链接".into()));
+        }
+        let guard =
+            SessionLockGuard::acquire(log.with_file_name(format!("{id}.lock")), "maintenance")
+                .map_err(|error| CoreError::Session(error.to_string()))?;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && let Some(path) = journal_path(&entry.path())
+            {
+                pending.push(path);
+            }
+        }
+        locked.push((dir, guard));
+    }
+    let mut saved = 0;
+    for (dir, _) in &locked {
+        saved += super::packed::migrate(dir)?;
+    }
+    Ok(saved)
+}
 pub(crate) fn journal_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")).then(|| path.to_owned())
 }
 
-fn escaped_path_pattern(path: &str) -> String {
-    // 使用 JSON 字符串转义并去掉首尾引号，匹配 transcript 中的完整路径。
-    let encoded = serde_json::to_string(path).expect("路径字符串可序列化为 JSON");
-    encoded[1..encoded.len() - 1].to_owned()
+struct Target {
+    info: moc_protocol::SessionInfo,
+    paths: SessionPaths,
+    busy: bool,
 }
 
 struct Candidate {
@@ -25,66 +82,50 @@ struct Candidate {
     bytes: u64,
 }
 
-/// 任务序号仅在本会话内唯一。压缩前后的日志和恢复备份共享 `<时间>_<会话>.jsonl` 前缀。
-fn journal_jobs(path: &Path) -> Option<PathBuf> {
-    let parent = path.parent()?;
-    if parent.ends_with("compaction") && path.extension()? == "md" {
-        return Some(parent.parent()?.join("jobs"));
-    }
-    let (base, _) = path.file_name()?.to_str()?.split_once(".jsonl")?;
-    let (_, session) = base.split_once('_')?;
-    session
-        .starts_with(crate::ids::SESSION_PREFIX)
-        .then(|| parent.join(session).join("jobs"))
+// 统计、手动清理与后台维护共享上限；不能让解压历史占满异步运行时或无限增加内存峰值。
+async fn parallel<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CoreError> + Send + 'static,
+) -> Result<T, CoreError> {
+    static POOL: std::sync::LazyLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        std::sync::LazyLock::new(|| {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(cores.min(4))
+                .thread_name(|i| format!("moc-storage-{i}"))
+                .build()
+        });
+    moc_shared::task::spawn_blocking(move || {
+        POOL.as_ref()
+            .map_err(|e| CoreError::Session(e.to_string()))?
+            .install(work)
+    })
+    .await
+    .map_err(|e| CoreError::Session(e.to_string()))?
 }
 
-/// 路径规范化、构造匹配器和解压历史都放在阻塞线程。相同的任务 URI 只编译一次。
-fn unreferenced(
-    files: Vec<Candidate>,
-    journals: Vec<PathBuf>,
-) -> Result<Vec<Candidate>, CoreError> {
-    let keys: Vec<_> = files
-        .iter()
-        .map(|file| {
-            let path = file.path.to_string_lossy().into_owned();
-            let mut keys = vec![escaped_path_pattern(&path), path];
-            if let Ok(uri) =
-                crate::resources::ArtifactStore::new(file.paths.clone()).uri_for_path(&file.path)
-            {
-                keys.push(uri);
-            }
-            keys
-        })
-        .collect();
-    let patterns: HashSet<_> = keys.iter().flatten().map(String::as_str).collect();
-    let patterns: Vec<_> = patterns.into_iter().collect();
-    let matcher = aho_corasick::AhoCorasick::new(&patterns)
-        .map_err(|error| CoreError::Session(error.to_string()))?;
-    let mut referenced = HashSet::new();
-    for path in journals {
-        let jobs = journal_jobs(&path);
-        log::for_each_line(&path, &mut |line| {
-            for found in matcher.find_overlapping_iter(line) {
-                let key = patterns[found.pattern().as_usize()];
-                if let Some(name) = key.strip_prefix("artifact://jobs/")
-                    && let Some(dir) = &jobs
-                {
-                    referenced.insert(dir.join(name).to_string_lossy().into_owned());
-                } else if !referenced.contains(key) {
-                    // 完整物理路径可跨会话引用，浏览器工件也可由根会话与子代理共享。
-                    referenced.insert(key.to_owned());
-                }
-            }
-            Ok(())
-        })?;
-    }
-    Ok(files
-        .into_iter()
-        .zip(keys)
-        .filter_map(|(file, keys)| {
-            (!keys.iter().any(|key| referenced.contains(key))).then_some(file)
-        })
-        .collect())
+// uploads 只清理根目录的临时文件，子目录存放按摘要分组的附件。
+fn directories(paths: &SessionPaths, policy: &RetentionConfig) -> [(PathBuf, u64); 8] {
+    [
+        (paths.outputs(), policy.artifacts_days),
+        // browser 归根会话持有；只看本会话自己的 sidecar，避免子会话绕过根锁。
+        (paths.sidecar.join("browser"), policy.artifacts_days),
+        (
+            paths.sidecar.join("browser/downloads"),
+            policy.artifacts_days,
+        ),
+        (
+            paths.sidecar.join("browser/downloads/.staged_uploads"),
+            policy.artifacts_days,
+        ),
+        (paths.jobs(), policy.logs_days),
+        (paths.sidecar.join(".moc-staging"), 1),
+        (paths.uploads(), 1),
+        (paths.sidecar.join("plugins"), 1),
+    ]
+}
+
+fn expired(metadata: &std::fs::Metadata, days: u64) -> std::io::Result<bool> {
+    Ok(metadata.modified()?.elapsed().unwrap_or_default().as_secs() >= days.saturating_mul(86_400))
 }
 
 /// 只进入已知的物理子目录。特别是 downloads 或其父目录不能通过链接跳出会话。
@@ -104,7 +145,7 @@ async fn private_directory(sidecar: &Path, dir: &Path) -> std::io::Result<bool> 
 }
 
 /// 下载只识别代理控制期间产生的文件和 Chromium 未完成传输，不猜测旧下载的来源。
-fn generated_file(dir: &Path, name: &str) -> bool {
+pub(super) fn generated_file(dir: &Path, name: &str) -> bool {
     let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let entry_id = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
     match dir.file_name().and_then(|s| s.to_str()) {
@@ -153,7 +194,7 @@ impl SessionTable {
         &self,
         policy: &RetentionConfig,
     ) -> Result<(), CoreError> {
-        self.maintain(policy, true, true).await?;
+        self.maintain(policy, Mode::Background).await?;
         Ok(())
     }
 
@@ -162,15 +203,52 @@ impl SessionTable {
         policy: &RetentionConfig,
         apply: bool,
     ) -> Result<moc_protocol::MaintenanceReport, CoreError> {
-        self.maintain(policy, apply, false).await
+        self.maintain(policy, Mode::Manual(apply)).await
+    }
+
+    // 空间管理按整棵树判断忙闲；单个子代理持锁时也不能清理其根会话。
+    async fn maintenance_targets(&self, scoped: bool) -> Result<Vec<Target>, CoreError> {
+        let summaries = self.store.list_summaries_unlocked().await?;
+        let mut busy: HashSet<String> = self.records.read().keys().cloned().collect();
+        let probe = summaries
+            .iter()
+            .map(|s| &s.info.id)
+            .filter(|id| !busy.contains(*id))
+            .cloned()
+            .collect();
+        busy.extend(self.store.probe_locks(probe).await?.into_keys());
+        let mut blocked = HashSet::new();
+        let mut targets = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let info = summary.info;
+            let Some(paths) = self.store.find(&info.id).await? else {
+                continue;
+            };
+            let busy = busy.contains(&info.id);
+            if scoped && busy {
+                blocked.insert(paths.root_sidecar().to_owned());
+            }
+            targets.push(Target { info, paths, busy });
+        }
+        if !blocked.is_empty() {
+            for target in &mut targets {
+                target.busy |= blocked.contains(target.paths.root_sidecar());
+            }
+        }
+        Ok(targets)
     }
 
     async fn maintain(
         &self,
         policy: &RetentionConfig,
-        apply: bool,
-        background: bool,
+        mode: Mode,
     ) -> Result<moc_protocol::MaintenanceReport, CoreError> {
+        let background = matches!(mode, Mode::Background);
+        let scoped = matches!(mode, Mode::Selected(_));
+        let apply = matches!(
+            mode,
+            Mode::Background | Mode::Manual(true) | Mode::Selected(_)
+        );
         let mut report = moc_protocol::MaintenanceReport {
             applied: apply,
             ..Default::default()
@@ -178,27 +256,20 @@ impl SessionTable {
         if !policy.enabled {
             return Ok(report);
         }
-        let summaries = self.store.list_summaries_unlocked().await?;
-        let local_ids: HashSet<String> = self.records.read().keys().cloned().collect();
-        let to_probe: Vec<String> = summaries
-            .iter()
-            .filter(|summary| !local_ids.contains(&summary.info.id))
-            .map(|summary| summary.info.id.clone())
-            .collect();
-        let external_locks = self.store.probe_locks(to_probe).await?;
         let mut files = Vec::new();
-        for summary in &summaries {
-            let session = &summary.info;
-            if local_ids.contains(&session.id)
+        for Target {
+            info: session,
+            paths,
+            busy,
+        } in self.maintenance_targets(scoped).await?
+        {
+            if busy
                 || self.records.read().contains_key(&session.id)
-                || external_locks.contains_key(&session.id)
+                || storage_protected(&paths).await?
             {
                 report.protected += 1;
                 continue;
             }
-            let Some(paths) = self.store.find(&session.id).await? else {
-                continue;
-            };
             if background && private_directory(&paths.sidecar, &paths.sidecar).await? {
                 let dir = paths.sidecar.join("history");
                 moc_shared::task::spawn_blocking(move || {
@@ -206,26 +277,22 @@ impl SessionTable {
                 })
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))?;
+                if paths.compressed() {
+                    let target = paths.clone();
+                    let id = session.id.clone();
+                    moc_shared::task::spawn_blocking(move || {
+                        if let Ok(_lease) =
+                            SessionLockGuard::acquire(target.lock_file(&id), "maintenance")
+                            && let Err(error) = super::packed::migrate(&target.sidecar)
+                        {
+                            tracing::warn!(%id, %error, "压缩会话过程文件失败");
+                        }
+                    })
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))?;
+                }
             }
-            for (directory, days) in [
-                // 仅清理临时过程产物（`outputs/`、`browser/`、`jobs/`）；面向用户的 `artifacts/`、`plans/`、`widgets/`、`sketches/` 不自动删除。
-                (paths.outputs(), policy.artifacts_days),
-                // `browser/` 归顶层根会话持有，这里只按本会话自身 sidecar 扫描，避免子会话重复扫描或绕过根锁。
-                (paths.sidecar.join("browser"), policy.artifacts_days),
-                (
-                    paths.sidecar.join("browser/downloads"),
-                    policy.artifacts_days,
-                ),
-                (
-                    paths.sidecar.join("browser/downloads/.staged_uploads"),
-                    policy.artifacts_days,
-                ),
-                (paths.jobs(), policy.logs_days),
-                // 只看暂存目录与旧版 uploads 根的临时文件，绝不进入附件摘要槽位。
-                (paths.sidecar.join(".moc-staging"), 1),
-                (paths.uploads(), 1),
-                (paths.sidecar.join("plugins"), 1),
-            ] {
+            for (directory, days) in directories(&paths, policy) {
                 if !private_directory(&paths.sidecar, &directory).await? {
                     continue;
                 }
@@ -236,10 +303,17 @@ impl SessionTable {
                 };
                 while let Some(entry) = entries.next_entry().await? {
                     if (background
+                        || scoped
                         || directory.ends_with("uploads")
                         || directory.ends_with("plugins")
                         || directory.ends_with(".moc-staging"))
-                        && !generated_file(&directory, &entry.file_name().to_string_lossy())
+                        && !generated_file(
+                            &directory,
+                            super::packed::logical(
+                                &directory,
+                                &entry.file_name().to_string_lossy(),
+                            ),
+                        )
                     {
                         continue;
                     }
@@ -247,8 +321,7 @@ impl SessionTable {
                         continue;
                     }
                     let metadata = entry.metadata().await?;
-                    let age = metadata.modified()?.elapsed().unwrap_or_default().as_secs();
-                    if age < days.saturating_mul(86_400) {
+                    if !expired(&metadata, days)? {
                         continue;
                     }
                     files.push(Candidate {
@@ -273,10 +346,12 @@ impl SessionTable {
         }
         let count = files.len();
         let journals = self.store.journals(true).await?;
-        let files = moc_shared::task::spawn_blocking(move || unreferenced(files, journals))
-            .await
-            .map_err(|error| CoreError::Session(error.to_string()))??;
+        let files = parallel(move || references::unreferenced(files, journals, None)).await?;
         report.protected += count - files.len();
+        let files = match &mode {
+            Mode::Selected(tokens) => storage::selected(files, tokens),
+            _ => files,
+        };
         for candidate in files {
             if self.records.read().contains_key(&candidate.session) {
                 report.protected += 1;
@@ -292,6 +367,10 @@ impl SessionTable {
                     continue;
                 }
             };
+            if storage_protected(&candidate.paths).await? {
+                report.protected += 1;
+                continue;
+            }
             let parent = candidate.path.parent().expect("维护候选文件有父目录");
             if !private_directory(&candidate.paths.sidecar, parent).await? {
                 report.protected += 1;
@@ -338,9 +417,156 @@ mod tests {
     use super::*;
     use crate::session::{
         entries::{AgentSessionMeta, Entry, EntryPayload, SessionOrigin},
+        log,
         store::{SessionFile, SessionStore},
     };
     use moc_protocol::{SessionEngine, SessionPermission};
+
+    #[tokio::test]
+    async fn 会话空间只清理已确认且未变更的分组() {
+        let root = tempfile::tempdir().unwrap();
+        let table = SessionTable::new(root.path(), true);
+        let id = "ses_0123456789ab";
+        let paths = table.store.paths_for(root.path(), id, 1);
+        let header = Entry::header(
+            id.into(),
+            root.path().to_string_lossy().into_owned(),
+            "p/model:off".into(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "空间检查".into(),
+            1,
+        );
+        let file = SessionFile::create_with_header(&paths.transcript, &header)
+            .await
+            .unwrap();
+        let message = Entry::from_payload(
+            EntryPayload::Message {
+                message: moc_llm::Message::user_text("测试会话"),
+                tool: None,
+                finish_reason: None,
+                agent: None,
+                goal: None,
+            },
+            header.id().into(),
+            2,
+        );
+        file.append(&message, None).await.unwrap();
+        drop(file);
+        fs::create_dir_all(paths.jobs()).await.unwrap();
+        fs::create_dir_all(paths.outputs()).await.unwrap();
+        let job = paths.jobs().join("job_1.log");
+        let output = paths.outputs().join("deadbeef-output.txt");
+        fs::write(&job, "log").await.unwrap();
+        fs::write(&output, "data").await.unwrap();
+        fs::write(paths.outputs().join("manual.txt"), "keep")
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path(), paths.sidecar.join("loop")).unwrap();
+        let mut policy = RetentionConfig {
+            artifacts_days: 0,
+            logs_days: 0,
+            ..Default::default()
+        };
+        let mut previewed = false;
+        let report = table
+            .session_storage(&policy, async |usage| {
+                previewed = true;
+                let item = &usage.sessions[0];
+                assert_eq!((item.logs, item.outputs), (3, 8));
+                assert!(item.cleanup.is_empty());
+            })
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert!(previewed);
+        assert!(!paths.lock_file(id).exists(), "预览不能为候选文件写锁");
+        let item = &report.sessions[0];
+        assert_eq!((item.logs, item.outputs), (3, 8));
+        assert_eq!(item.cleanup.len(), 2);
+        let token = item
+            .cleanup
+            .iter()
+            .find(|g| g.kind == moc_protocol::StorageKind::Logs)
+            .unwrap()
+            .token
+            .clone();
+        // 预览之后新增引用，即使签名仍然相同，清理也不能采信之前的未命中结果。
+        fs::create_dir_all(paths.compaction()).await.unwrap();
+        let archive = paths.compaction().join("segment-0001.md");
+        fs::write(&archive, "artifact://jobs/job_1.log\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            table
+                .clean_storage(&policy, vec![token.clone()])
+                .await
+                .unwrap()
+                .bytes,
+            0
+        );
+        let referenced = table
+            .session_storage(&policy, async |_| {})
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert_eq!(referenced.sessions[0].cleanup.len(), 1);
+        fs::write(&archive, "无引用\n").await.unwrap();
+        fs::write(&job, "changed").await.unwrap();
+        assert_eq!(
+            table
+                .clean_storage(&policy, vec![token])
+                .await
+                .unwrap()
+                .bytes,
+            0
+        );
+        let report = table
+            .session_storage(&policy, async |_| {})
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        let tokens = report.sessions[0]
+            .cleanup
+            .iter()
+            .filter(|g| g.kind == moc_protocol::StorageKind::Logs)
+            .map(|g| g.token.clone())
+            .collect::<Vec<_>>();
+        table.protect_storage(id, true).await.unwrap();
+        assert_eq!(
+            table
+                .clean_storage(&policy, tokens.clone())
+                .await
+                .unwrap()
+                .bytes,
+            0
+        );
+        assert!(
+            table
+                .maintenance(&policy, true)
+                .await
+                .unwrap()
+                .removed
+                .is_empty()
+        );
+        table.protect_storage(id, false).await.unwrap();
+        assert_eq!(table.clean_storage(&policy, tokens).await.unwrap().bytes, 7);
+        assert!(!job.exists() && output.exists());
+        policy.enabled = false;
+        let report = table
+            .session_storage(&policy, async |_| panic!("保留策略关闭时不应检查引用"))
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert_eq!(report.sessions[0].outputs, 8);
+        assert!(report.sessions[0].cleanup.is_empty());
+    }
 
     #[tokio::test]
     async fn 维护保留子代理及归档中独有的产物引用() {
@@ -555,6 +781,49 @@ mod tests {
         .await
         .unwrap();
         kept.push(auto_kept);
+        let protected = super::super::packed::create(
+            &paths.outputs().join("0123abcd-output.txt"),
+            &vec![b'a'; 12000],
+        )
+        .unwrap();
+        let segment = super::super::packed::create(
+            &paths.compaction().join("segment-9998.md"),
+            "artifact://outputs/0123abcd-output.txt"
+                .repeat(300)
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(super::super::packed::is_packed(&protected));
+        assert!(super::super::packed::is_packed(&segment));
+        kept.push(protected);
+        let occupied = SessionLockGuard::acquire(child_paths.lock_file(child), "test").unwrap();
+        let busy = table
+            .session_storage(&policy, async |_| panic!("忙碌会话无需检查引用"))
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert_eq!(busy.sessions.len(), 1);
+        assert!(busy.sessions[0].busy && busy.sessions[0].cleanup.is_empty());
+        drop(occupied);
+        let usage = table
+            .session_storage(&policy, async |_| {})
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert_eq!(usage.sessions.len(), 1);
+        let groups = &usage.sessions[0].cleanup;
+        assert!(
+            groups
+                .iter()
+                .any(|g| g.kind == moc_protocol::StorageKind::Logs && g.count == 1)
+        );
+        assert!(
+            !groups
+                .iter()
+                .any(|g| g.kind == moc_protocol::StorageKind::Outputs)
+        );
         table.reclaim_runtime_files(&policy).await.unwrap();
         assert!(!agent_file.exists() && !staged.exists());
         assert!(!unused_job.exists());

@@ -491,6 +491,13 @@ impl Tool for WaitAgentTool {
             .await
             .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?
             {
+                // 审查和自动修订按计划检查点恢复，不会单独重启挂起的助手。
+                // 返回挂起状态让调用者自行核实，避免恢复时反复等待同一助手。
+                crate::agents::WaitOutcome::AllSuspended(result)
+                    if ctx.op.review.is_some() && !ctx.cancel.is_cancelled() =>
+                {
+                    result
+                }
                 crate::agents::WaitOutcome::Cancelled(result)
                 | crate::agents::WaitOutcome::AllSuspended(result) => {
                     use crate::session::entries::{FusionWait, ToolWait};

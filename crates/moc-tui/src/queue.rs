@@ -55,12 +55,30 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
     if !app.prompt.independent && crate::btw::submit(app, connection) {
         return;
     }
-    if app.prompt.is_empty() {
+    if app.prompt.is_empty() && !app.personal.pending() {
         return;
     }
     if app.read_only {
         app.set_notice(t!("tui.queue.read_only"));
         return;
+    }
+    if let Some(wt) = app.session.as_ref().and_then(|s| s.worktree.as_ref()) {
+        match wt.status {
+            moc_protocol::methods::SessionWorktreeStatus::Preparing => {
+                app.set_notice(t!("tui.worktree.blocked_preparing"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::PrepareFailed => {
+                app.set_notice(t!("tui.worktree.blocked_prepare_failed"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::Cleaned => {
+                app.set_notice(t!("tui.worktree.blocked_cleaned"));
+                return;
+            }
+            moc_protocol::methods::SessionWorktreeStatus::Active
+            | moc_protocol::methods::SessionWorktreeStatus::DetachedMain => {}
+        }
     }
     if app.prompt.is_bash_command() && app.prompt.has_attached_images() {
         app.set_notice(t!("tui.queue.no_images"));
@@ -70,6 +88,30 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
     let Some(session) = app.require_session() else {
         return;
     };
+    if app.personal.pending()
+        && (busy(app, &session) || app.prompt.is_bash_command() || app.prompt.independent)
+    {
+        app.set_notice("临时附件仅在会话空闲时直接发送");
+        return;
+    }
+    if app.personal.pending() {
+        if app
+            .personal
+            .needs_check(&session, app.prompt.expanded_text())
+        {
+            return;
+        }
+        let draft = app.prompt.take_draft();
+        let mode = draft.mode;
+        app.next_queue_id += 1;
+        let prompt = QueuedPrompt {
+            id: app.next_queue_id,
+            draft,
+            mode,
+        };
+        send_direct(app, connection, session, prompt, true);
+        return;
+    }
     // 主槽尚未同步时保留输入，不能把模型切换或压缩结束当作派发授权。
     if busy(app, &session) {
         if !connection.session_queue {
@@ -175,7 +217,7 @@ fn enqueue(
         mode,
     };
     if !busy(app, &session) {
-        send_direct(app, connection, session, prompt);
+        send_direct(app, connection, session, prompt, false);
         return;
     }
     let Some(target_operation_id) = app
@@ -187,6 +229,7 @@ fn enqueue(
         app.set_notice(t!("tui.queue.unsynced"));
         return;
     };
+    let queued = queued || app.compaction_progress.is_some();
     let manual = prompt.draft.is_bash_command();
     if manual
         || queued
@@ -322,11 +365,15 @@ fn send_direct(
     connection: &EmbeddedConnection,
     session: String,
     mut prompt: QueuedPrompt,
+    personal: bool,
 ) {
     let manual = prompt.draft.is_bash_command();
     // 展示文本要在拆块之前取：保留 `[image#N]` 占位供转写高亮。
     let display_text = prompt.draft.expanded_text();
-    let parts = prompt.draft.build_input_parts();
+    let mut parts = prompt.draft.build_input_parts();
+    if personal {
+        app.personal.append(&mut parts);
+    }
     let command = if manual && let [InputPart::Text { text }] = parts.as_slice() {
         BashCommand::parse(text)
     } else {
@@ -418,6 +465,31 @@ fn send_prompt_with_options(
 ) {
     let client = client.clone();
     moc_shared::task::spawn(async move {
+        let mut parts = parts;
+        if enter_plan
+            && let Some(InputPart::Text { text }) = parts
+                .iter_mut()
+                .find(|p| matches!(p, InputPart::Text { .. }))
+        {
+            let (strategy, body) = moc_protocol::PlanStrategy::parse_prefix(text);
+            if let Some(s) = strategy {
+                if let Err(e) = client
+                    .call::<moc_protocol::SessionPlanMode>(moc_protocol::SessionPlanModeParams {
+                        session_id: session_id.clone(),
+                        active: true,
+                        planning_strategy: Some(s),
+                    })
+                    .await
+                {
+                    let _ = events.send(AppEvent::PromptReturned {
+                        session: session_id,
+                        result: Err(e.into()),
+                    });
+                    return;
+                }
+            }
+            *text = body.to_owned();
+        }
         let result = client
             .call::<SessionPrompt>(PromptParams {
                 session_id: session_id.clone(),
@@ -917,6 +989,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         });
         for session in ["ses_test", "ses_other"] {
             app.queue_views.entry(session.into()).or_default().operation = Some("test".into());

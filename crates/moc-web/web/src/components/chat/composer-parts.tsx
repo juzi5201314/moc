@@ -4,6 +4,8 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CircleArrowRightIcon,
   CircleDashedIcon,
   CircleHelpIcon,
@@ -12,7 +14,6 @@ import {
   GripVerticalIcon,
   ListChecksIcon,
   Loader2Icon,
-  LockIcon,
   PencilIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
@@ -23,6 +24,7 @@ import {
 import {
   type CSSProperties,
   type DragEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -55,6 +57,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AUTONOMY } from "@/lib/autonomy";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { useMobile } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import type { SessionEngine, SessionPermission, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
@@ -67,9 +70,11 @@ import {
 } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
 import { draftPermission, permissionOptions, usePermissionOptions } from "@/store/permissions";
+import { contractKey, useContracts } from "@/store/plan-contract";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings } from "@/store/ui";
+import { OPTION_CHIP } from "./composer-layout";
 import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
@@ -87,16 +92,13 @@ export function ShellModeNotice({
       <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
         <TerminalIcon className="size-3.5 shrink-0" />
         <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-        {(permission === "workspace" ||
-          permission === "workspace_only" ||
-          permission === "landlock") && <span>{t("cb.bash_full_access")}</span>}
+        {(permission === "workspace" || permission === "workspace_only") && (
+          <span>{t("cb.bash_full_access")}</span>
+        )}
       </div>
     </FoldPanel>
   );
 }
-
-export const CHIP =
-  "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors outline-none focus-visible:outline-none hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -240,7 +242,13 @@ function useTip(sessionId: string, running: boolean) {
  * 没有任务但有改动时左侧显示改动汇总；都没有时显示随机提示。
  * 右侧保留 `xx tps` 会话状态入口，用量及 MCP / Skills 收入单浮层。
  */
-export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos: TodoItem[] }) {
+export const ComposerStatus = memo(function ComposerStatus({
+  sessionId,
+  todos,
+}: {
+  sessionId: string;
+  todos: TodoItem[];
+}) {
   const t = useT();
   const meta = useTranscript((state) => state.metaBySession[sessionId]);
   const running = Boolean(meta?.running);
@@ -292,7 +300,14 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               ) : (
                 <ListChecksIcon className="size-3.5 shrink-0" />
               )}
-              <span className="shrink-0 font-medium text-foreground">{t("cp.tasks")}</span>
+              <span
+                className={cn(
+                  "truncate font-medium text-foreground",
+                  changes.files > 0 && "@max-[21em]/status:sr-only",
+                )}
+              >
+                {t("cp.tasks")}
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {done}/{todos.length}
               </span>
@@ -394,7 +409,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               <DiffStat
                 added={changes.added}
                 removed={changes.removed}
-                className="font-sans text-ui"
+                className="font-sans text-ui @max-[26em]/status:sr-only"
               />
             </button>
           )}
@@ -436,7 +451,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
       </FoldPanel>
     </div>
   );
-}
+});
 
 // ---------- 待发队列 ----------
 
@@ -461,7 +476,7 @@ export function PendingList({
   items: PendingItem[];
   onRemove: (item: PendingItem) => void;
   onEdit: (item: PendingItem) => void;
-  onSendNow: (item: PendingItem) => void;
+  onSendNow?: (item: PendingItem) => void;
   onMove: (key: string, toIndex: number) => void;
 }) {
   const t = useT();
@@ -569,7 +584,7 @@ export function PendingList({
                       >
                         <PencilIcon className="size-4" />
                       </IconButton>
-                      {!item.local && (
+                      {!item.local && onSendNow && (
                         <IconButton
                           size="xs"
                           side="top"
@@ -621,12 +636,6 @@ const PERMISSIONS: {
     description: "perm.workspace_desc",
     icon: ShieldCheckIcon,
   },
-  {
-    id: "landlock",
-    label: "perm.landlock",
-    description: "perm.landlock_desc",
-    icon: LockIcon,
-  },
 ];
 
 function AccessRow({
@@ -657,12 +666,13 @@ function AccessRow({
           {t(item.label)}
           <label
             htmlFor={switchId}
+            title={full ? undefined : t("perm.strict")}
             className={cn(
-              "flex cursor-pointer items-center gap-1.5 text-2xs font-medium",
+              "ml-auto flex cursor-pointer items-center gap-1.5 text-xs whitespace-nowrap",
               yolo ? "text-warn" : "text-muted-foreground",
             )}
           >
-            {t(full ? "perm.yolo" : "perm.strict")}
+            {t(full ? "perm.yolo" : "perm.strict_short")}
             <DropdownMenuItem
               asChild
               className="cursor-pointer rounded-full p-0.5"
@@ -675,6 +685,7 @@ function AccessRow({
                 checked={checked}
                 disabled={Boolean(disabledReason)}
                 onCheckedChange={onChange}
+                aria-label={full ? undefined : t("perm.strict")}
                 aria-description={description}
               />
             </DropdownMenuItem>
@@ -693,8 +704,30 @@ const ENGINES: { id: SessionEngine; label: MsgKey; description: MsgKey }[] = [
   { id: "clm_experimental", label: "engine.clm", description: "engine.clm_desc" },
 ];
 
-export function SessionOptions({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+type OptionPage = "cp.autonomy" | "cp.engine";
+type OptionNavigation = {
+  page: OptionPage | null;
+  backRef: RefObject<HTMLDivElement | null>;
+  navigate: (event: { preventDefault(): void }, next?: OptionPage) => void;
+};
+export const SessionOptions = memo(function SessionOptions({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
+  const mobile = useMobile();
+  const [page, setPage] = useState<OptionPage | null>(null);
+  const backRef = useRef<HTMLDivElement>(null);
+  const navigate: OptionNavigation["navigate"] = (event, next) => {
+    if (!page && !next) return;
+    event.preventDefault();
+    backRef.current?.focus();
+    setPage(next ?? null);
+  };
+  const drill = mobile || page ? { page, backRef, navigate } : null;
   const info = useTranscript((state) => state.metaBySession[sessionId]?.info);
   const draft = useSessions((state) => state.draftSession);
   const isDraft = sessionId === "draft-session";
@@ -712,6 +745,10 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
     (options && !active?.available ? (active?.reason ?? t("perm.unavailable")) : undefined);
   const normal = mode("workspace");
   const restricted = mode("workspace_only");
+  const workspaceReason =
+    !normal?.available && !restricted?.available
+      ? (normal?.reason ?? restricted?.reason)
+      : undefined;
   const yolo = permission === "yolo";
   const current = active?.available
     ? PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission))
@@ -719,6 +756,9 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
   const Icon = current?.icon ?? ShieldAlertIcon;
+  const permissionLabel = current
+    ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
+    : t("cp.perm_title");
 
   const run = (action: Promise<void>) =>
     void action.catch((error) => toast.error(t("sc.switch_failed", { error: errorText(error) })));
@@ -726,90 +766,110 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open && !options) void permissionOptions(sessionId, cwd).catch(() => undefined);
+        if (!open) return;
+        setPage(null);
+        if (!options) void permissionOptions(sessionId, cwd).catch(() => undefined);
       }}
     >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           disabled={disabled}
-          className={cn(CHIP, "group/opts")}
+          className={cn(OPTION_CHIP, "group/opts max-w-1/3")}
+          title={permissionLabel}
           aria-label={yolo ? `${t("cp.options")} · ${t("perm.yolo")}` : t("cp.options")}
         >
-          <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
+          <Icon className={cn("size-3.5 shrink-0", (yolo || unavailable) && "text-warn")} />
           <span className={cn("truncate", (yolo || unavailable) && "text-warn")}>
-            {current
-              ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
-              : t("cp.perm_title")}
+            {permissionLabel}
+            {autonomy.id !== "default" && (
+              <span className="text-text-tertiary"> · {t(autonomy.label)}</span>
+            )}
+            {engine.id !== "standard" && (
+              <span className="text-text-tertiary"> · {t(engine.label)}</span>
+            )}
           </span>
-          {autonomy.id !== "default" && (
-            <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
-          )}
-          {engine.id !== "standard" && (
-            <span className="text-text-tertiary">· {t(engine.label)}</span>
-          )}
-          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180" />
+          <ChevronDownIcon className="size-3 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]/opts:rotate-180 @max-lg/composer:hidden" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-72 p-1">
-        <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
-          {t("cp.perm_title")}
-        </DropdownMenuLabel>
-        {unavailable && <p className="px-2 py-1 text-xs text-warn">{unavailable}</p>}
-        <DropdownMenuGroup>
-          {PERMISSIONS.map((item) => {
-            const workspace = item.id === "workspace";
-            const selected = item.id === current?.id;
-            const target =
-              workspace && !normal?.available && restricted?.available ? "workspace_only" : item.id;
-            const option = mode(target);
-            if (!option?.available && !selected) return null;
-            if (selected && (workspace || item.id === "full")) {
-              const next = workspace
-                ? strict
-                  ? normal
-                  : restricted
-                : mode(yolo ? "full" : "yolo");
-              return (
-                <AccessRow
-                  key={item.id}
-                  item={item}
-                  checked={workspace ? strict : yolo}
-                  disabledReason={next?.available ? undefined : (next?.reason ?? t("perm.refresh"))}
-                  onChange={(enabled) =>
-                    run(
-                      setSessionPermission(
-                        sessionId,
-                        workspace
-                          ? enabled
-                            ? "workspace_only"
-                            : "workspace"
-                          : enabled
-                            ? "yolo"
-                            : "full",
-                      ),
-                    )
-                  }
-                />
-              );
-            }
-            return (
-              <OptionItem
-                key={item.id}
-                icon={<item.icon className="size-4" />}
-                label={t(item.label)}
-                description={t(
-                  target === "workspace_only" ? "perm.workspace_only_desc" : item.description,
-                )}
-                selected={selected}
-                disabled={!option?.available}
-                onSelect={() => run(setSessionPermission(sessionId, target))}
-              />
-            );
-          })}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <OptionGroup title={t("cp.autonomy")} value={t(autonomy.label)}>
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        sideOffset={8}
+        className="w-72 p-1"
+        onEscapeKeyDown={navigate}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") navigate(event);
+        }}
+      >
+        {!page && (
+          <>
+            <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
+              {t("cp.perm_title")}
+            </DropdownMenuLabel>
+            {(unavailable || workspaceReason) && (
+              <p className="px-2 py-1 text-xs text-warn">{unavailable ?? workspaceReason}</p>
+            )}
+            <DropdownMenuGroup>
+              {PERMISSIONS.map((item) => {
+                const workspace = item.id === "workspace";
+                const selected = item.id === current?.id;
+                const target =
+                  workspace && !normal?.available && restricted?.available
+                    ? "workspace_only"
+                    : item.id;
+                const option = mode(target);
+                if (!option?.available && !selected) return null;
+                if (selected && (workspace || item.id === "full")) {
+                  const next = workspace
+                    ? strict
+                      ? normal
+                      : restricted
+                    : mode(yolo ? "full" : "yolo");
+                  return (
+                    <AccessRow
+                      key={item.id}
+                      item={item}
+                      checked={workspace ? strict : yolo}
+                      disabledReason={
+                        next?.available ? undefined : (next?.reason ?? t("perm.refresh"))
+                      }
+                      onChange={(enabled) =>
+                        run(
+                          setSessionPermission(
+                            sessionId,
+                            workspace
+                              ? enabled
+                                ? "workspace_only"
+                                : "workspace"
+                              : enabled
+                                ? "yolo"
+                                : "full",
+                          ),
+                        )
+                      }
+                    />
+                  );
+                }
+                return (
+                  <OptionItem
+                    key={item.id}
+                    icon={<item.icon className="size-4" />}
+                    label={t(item.label)}
+                    description={t(
+                      target === "workspace_only" ? "perm.workspace_only_desc" : item.description,
+                    )}
+                    selected={selected}
+                    disabled={!option?.available}
+                    onSelect={() => run(setSessionPermission(sessionId, target))}
+                  />
+                );
+              })}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <OptionGroup drill={drill} title="cp.autonomy" value={t(autonomy.label)}>
           {AUTONOMY.map((item) => (
             <OptionItem
               key={item.id}
@@ -821,7 +881,8 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
           ))}
         </OptionGroup>
         <OptionGroup
-          title={t("cp.engine")}
+          drill={drill}
+          title="cp.engine"
           value={
             info?.engine_locked
               ? t("cp.engine_locked", { label: t(engine.label) })
@@ -847,26 +908,56 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
-/** 次级选项：一行显示当前值，悬停展开子菜单，避免主菜单过长。 */
+/** 手机上复用同一行作为入口和返回键，切换时不丢失键盘焦点。 */
 function OptionGroup({
+  drill,
   title,
   value,
   children,
 }: {
-  title: string;
+  drill: OptionNavigation | null;
+  title: OptionPage;
   value: string;
   children: ReactNode;
 }) {
+  const t = useT();
+  if (drill?.page && drill.page !== title) return null;
+  const label = (
+    <>
+      <span>{t(title)}</span>
+      {!drill?.page && <span className="ml-auto truncate text-xs text-text-tertiary">{value}</span>}
+    </>
+  );
+  if (drill) {
+    const { page, backRef, navigate } = drill;
+    return (
+      <DropdownMenuGroup>
+        <DropdownMenuItem
+          ref={page ? backRef : undefined}
+          className="h-8 rounded-lg px-2 text-ui"
+          aria-label={page ? `${t("common.back")} · ${t(title)}` : undefined}
+          onSelect={(event) => navigate(event, page ? undefined : title)}
+          onKeyDown={(event) => {
+            if (!page && event.key === "ArrowRight") navigate(event, title);
+          }}
+        >
+          {page && <ChevronLeftIcon />}
+          {label}
+          {!page && <ChevronRightIcon className="ml-auto size-3.5" />}
+        </DropdownMenuItem>
+        {page && children}
+      </DropdownMenuGroup>
+    );
+  }
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger className="h-8 rounded-lg px-2 text-ui">
-        <span>{title}</span>
-        <span className="ml-auto truncate text-xs text-text-tertiary">{value}</span>
+        {label}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent sideOffset={6} className="w-72 rounded-xl p-1">
-        {children}
+        <DropdownMenuGroup>{children}</DropdownMenuGroup>
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );
@@ -906,11 +997,36 @@ function OptionItem({
 // ---------- 计划开关 ----------
 
 /** 只在 plan 模式下出现，点击退出；进入走 `/plan` 或 Alt+J。 */
-export function PlanToggle({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
+export const PlanToggle = memo(function PlanToggle({
+  sessionId,
+  disabled,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+}) {
   const t = useT();
   const active = useTranscript((state) =>
     Boolean(state.metaBySession[sessionId]?.info.plan_active),
   );
+  const selected = useContracts(
+    (s) => s.entries[contractKey(sessionId, "")]?.data.planning_strategy,
+  );
+  const draftStrategy = useSessions((s) => s.draftSession?.planningStrategy);
+  const refresh = () => {
+    if (sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  };
+  useEffect(() => {
+    if (active && sessionId !== "draft-session")
+      void useContracts
+        .getState()
+        .load(sessionId, "")
+        .catch(() => {});
+  }, [sessionId, active]);
+  const strategy = sessionId === "draft-session" ? draftStrategy : selected;
   return (
     <FadePresence show={active} scale={0.95} duration={0.14} exitDuration={0.12}>
       <Tooltip>
@@ -923,7 +1039,7 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
                 toast.error(t("slash.plan_failed", { error: errorText(error) })),
               )
             }
-            className={cn(CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
+            className={cn(OPTION_CHIP, "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand")}
           >
             <ListChecksIcon className="size-3.5" />
             <span>{t("cp.plan")}</span>
@@ -931,9 +1047,35 @@ export function PlanToggle({ sessionId, disabled }: { sessionId: string; disable
         </TooltipTrigger>
         <TooltipContent side="top">{t("cp.plan_exit")} · Alt+J</TooltipContent>
       </Tooltip>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) refresh();
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-6 px-1.5 text-ui" disabled={disabled}>
+            {!strategy || strategy === "normal" ? t("pr.normal") : strategy}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start">
+          {(["normal", "boost", "swarm", "turbo"] as const).map((s) => (
+            <DropdownMenuItem
+              key={s}
+              onSelect={() =>
+                void togglePlanMode(sessionId, true, undefined, s)
+                  .then(refresh)
+                  .catch((error) => toast.error(errorText(error)))
+              }
+            >
+              {s === "normal" ? t("pr.normal") : s[0].toUpperCase() + s.slice(1)}
+              {s === (strategy ?? "normal") && <CheckIcon className="ml-auto size-4" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </FadePresence>
   );
-}
+});
 
 // ---------- 上下文圆环 ----------
 

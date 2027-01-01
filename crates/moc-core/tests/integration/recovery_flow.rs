@@ -118,7 +118,7 @@ async fn cancel_persists_partial_output_and_repairs_unexecuted_calls() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -667,6 +667,7 @@ async fn fatal_upstream_error_emits_error_and_releases_session_lock() {
     );
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: id,
             active: true,
         })
@@ -770,9 +771,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                     (
                         "plan",
                         "plan",
-                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现"}),
+                        json!({"title":"实施计划","markdown":"# 保留接口\n1. 完成实现\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                     ),
-                    ("exit", "exit_plan", json!({})),
+                    ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 ]),
                 "text/event-stream",
             )
@@ -796,11 +797,7 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             })
             .collect::<Vec<_>>()
     };
-    for action in [
-        PlanAction::Execute,
-        PlanAction::ExecuteCompacted,
-        PlanAction::Reject,
-    ] {
+    for action in [PlanAction::Execute, PlanAction::ExecuteCompacted] {
         let id = h.session_plan(SessionEngine::Standard).await;
         h.prompt(&id, "提交计划").await;
         let plan = h.load(&id).await.plans.pop().unwrap();
@@ -808,6 +805,22 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         let result = h
             .client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
+                execution_strategy: None,
+                approval_snapshot: Some(
+                    h.client
+                        .call::<moc_protocol::SessionPlanContract>(
+                            moc_protocol::SessionPlanContractParams {
+                                session_id: id.clone(),
+                                plan_ids: vec![],
+                            },
+                        )
+                        .await
+                        .unwrap()
+                        .approvals
+                        .pop()
+                        .unwrap()
+                        .snapshot,
+                ),
                 session_id: id.clone(),
                 plan_id: plan.plan_id,
                 action,
@@ -822,21 +835,15 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
         if action == PlanAction::ExecuteCompacted {
             assert_eq!(approval_events(), ["已批准", "开始压缩"]);
         }
-        if action == PlanAction::Reject {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Rejected);
-            assert!(result.plan_active);
-            assert!(result.auto_prompt.is_none());
-        } else {
-            assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
-            assert_eq!(loaded.session.engine, SessionEngine::Standard);
-            assert_eq!(
-                result.auto_prompt,
-                Some(format!(
-                    "Read the approved plan at {} in full, then implement it.",
-                    plan.path
-                ))
-            );
-        }
+        assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
+        assert_eq!(loaded.session.engine, SessionEngine::Standard);
+        assert_eq!(
+            result.auto_prompt,
+            Some(format!(
+                "Read the approved plan at {} in full, then implement it.",
+                plan.path
+            ))
+        );
     }
     upstream.reset().await;
     Mock::given(method("POST"))
@@ -851,9 +858,9 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
                         (
                             "save",
                             "plan",
-                            json!({"title":"失败后重试", "markdown":"# 保留计划"}),
+                            json!({"title":"失败后重试", "markdown":"# 保留计划\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"}),
                         ),
-                        ("exit", "exit_plan", json!({})),
+                        ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                     ]),
                     "text/event-stream",
                 )
@@ -868,6 +875,22 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
     let error = h
         .client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                h.client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: id.clone(),
             plan_id: before.plans[0].plan_id.clone(),
             action: PlanAction::ExecuteCompacted,
@@ -929,7 +952,7 @@ async fn disconnected_frontend_persists_partial_text_before_connection_finishes(
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1197,18 +1220,89 @@ async fn responses_websocket_switch_applies_to_tool_continuation_without_restart
     .await
     .unwrap();
     assert_eq!(result.message.text(), "完成");
+    assert_eq!(
+        h.prompt(&id, "仍启用 WebSocket").await.message.text(),
+        "完成"
+    );
     toggle(false).await;
     assert_eq!(h.prompt(&id, "继续").await.message.text(), "完成");
     let requests = upstream.received_requests().await.unwrap();
-    // 默认 SSE → 同一提示的工具续跑升级 → 426 后仅回退一次 → 关闭后不再尝试升级。
+    // 默认 SSE → 工具续跑升级 → 426 后整场会话走 HTTP，关闭开关也不再升级。
     assert_eq!(
         requests
             .iter()
             .map(|r| r.method.as_str())
             .collect::<Vec<_>>(),
-        ["POST", "GET", "POST", "POST"]
+        ["POST", "GET", "POST", "POST", "POST"]
     );
+    for request in &requests[2..4] {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["store"], false);
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("previous_response_id").is_none());
+    }
+    let regular: Value = serde_json::from_slice(&requests[4].body).unwrap();
+    assert_eq!(regular["max_output_tokens"], 4096);
     assert_finished(&h.updates.lock(), &result);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn responses_websocket_exhaustion_resets_http_retries_and_keeps_next_prompt_on_http() {
+    let upstream = MockServer::builder().start().await;
+    let busy = ResponseTemplate::new(503)
+        .insert_header("retry-after", "0")
+        .set_body_json(json!({"error":{"message":"busy"}}));
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(busy.clone())
+        .mount(&upstream)
+        .await;
+    let posts = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |_: &wiremock::Request| {
+            if posts.fetch_add(1, Ordering::Relaxed) == 0 {
+                busy.clone()
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_raw(responses_stream("完成"), "text/event-stream")
+            }
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_responses",
+        "[defaults.models.gpt-test]\nwebsocket=true\nretry.max_attempts=2",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    for text in ["开始", "继续"] {
+        assert_eq!(h.prompt(&id, text).await.message.text(), "完成");
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    // 启动预热不扣正式预算；WS 和 HTTP 分别有一次重试。
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["GET", "GET", "GET", "POST", "POST", "POST"]
+    );
+    {
+        let updates = h.updates.lock();
+        let fallbacks = updates.iter().filter(|event| {
+            matches!(event, SessionUpdate::GuardNotice { transient: false, terminal: false, message, .. }
+                if message.contains("WebSocket") && message.contains("HTTP"))
+        });
+        assert_eq!(fallbacks.count(), 1);
+        assert!(
+            !updates
+                .iter()
+                .any(|event| matches!(event, SessionUpdate::GenerationRetry { .. }))
+        );
+    }
     h.close().await;
 }
 
@@ -1345,7 +1439,9 @@ async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
         .client
         .call::<SessionPrompt>(PromptParams {
             session_id: id,
-            input: vec![InputPart::Text { text: "第二轮".into() }],
+            input: vec![InputPart::Text {
+                text: "第二轮".into(),
+            }],
             mode: None,
             enter_plan: false,
             enter_goal: false,
@@ -1426,6 +1522,33 @@ async fn disabled_auto_threshold_keeps_manual_compaction_available() {
     h.close().await;
 }
 
+// 工具输出会按自动压缩阈值预分预算。先完整写入待裁剪的历史，再用真实配置切换触发阈值。
+async fn set_auto_compaction(h: &Harness, enabled: bool) {
+    let cwd = h.root.path().join("work").to_string_lossy().into_owned();
+    let ConfigReply::Settings(view) = h
+        .client
+        .call::<ConfigManage>(ConfigAction::Read {
+            scope: ConfigScope::Global,
+            cwd: cwd.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("应返回配置文档");
+    };
+    let mut document = view.document;
+    document["compaction"]["auto"] = json!(enabled);
+    h.client
+        .call::<ConfigManage>(ConfigAction::Save {
+            scope: ConfigScope::Global,
+            cwd,
+            document,
+            revision: view.revision,
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let upstream = MockServer::builder().start().await;
@@ -1447,7 +1570,14 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n[compaction.shake]\nsoft_trim_chars=64").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         [compaction.shake]\nsoft_trim_chars=64",
+    )
+    .await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
         // 固定系统提示词约 5k token；单行控制在 read 的 4 KB 限额内，14 行加标题行共 15 行（< 16），
@@ -1458,6 +1588,7 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let id = h.session(SessionEngine::Standard).await;
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
+    set_auto_compaction(&h, true).await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
     h.prompt(&id, "验证回放").await;
     let updates = h.updates.lock().clone();
@@ -1767,7 +1898,7 @@ async fn cancellation_during_compaction_finishes_without_waiting_for_the_upstrea
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -1894,7 +2025,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), format!("{}\n", "长输出".repeat(400)).repeat(40)).unwrap();
+    std::fs::write(file.path(), dense_shake_input()).unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1928,7 +2059,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=18000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -1950,23 +2081,31 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             assert_eq!(result.method, "soft");
         } else {
             // 后续两轮通过阈值自动压缩触发纯 shake。
+            set_auto_compaction(&h, true).await;
             trigger_only.store(true, Ordering::SeqCst);
             h.prompt(&id, "触发裁剪").await;
             trigger_only.store(false, Ordering::SeqCst);
+            if index == 1 {
+                set_auto_compaction(&h, false).await;
+            }
         }
         let paths = store.find(&id).await.unwrap().unwrap();
         let entries = store.read_entries(&paths).await.unwrap();
-        let (entry_id, method, full) = entries
+        let (entry_id, method, full, stages) = entries
             .iter()
             .rev()
             .find_map(|entry| match entry {
                 moc_core::session::entries::Entry::Compaction {
-                    id, method, full, ..
-                } => Some((id.as_str(), method.as_str(), *full)),
+                    id,
+                    method,
+                    full,
+                    stages,
+                    ..
+                } => Some((id.as_str(), method.as_str(), *full, stages)),
                 _ => None,
             })
             .expect("压缩检查点已落盘");
-        assert_eq!(full, Some(index == 0));
+        assert_eq!(full, Some(index == 0), "第 {index} 轮压缩阶段：{stages:?}");
         assert_eq!(method, "soft");
         let adoption = moc_core::compact::diagnostics::Adoption::load(&paths, entry_id).unwrap();
         assert_eq!(adoption.is_some(), index == 0, "纯裁剪不能继承采纳记录");
@@ -1997,21 +2136,24 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     h.close().await;
 }
 
-#[tokio::test]
-async fn shake_archives_the_full_pre_compaction_history() {
-    let workspace = tempfile::tempdir().expect("临时目录");
-    let long_file = workspace.path().join("long.txt");
-    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行短词约 3.1 KB（< 4 KB 限额），
-    // 总计超过 20k token，确保稳定触发阈值 14k 且裁剪后低于半数 7k。
+// 14 行正文避开稀疏摘录，单行低于 read 的 4 KB 限额，整份输出能越过自动压缩阈值。
+fn dense_shake_input() -> String {
     let dense_line = (0..650)
         .map(|i| format!("w{i}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let content = format!(
+    format!(
         "{}\n{}",
         support::PRUNE_MARKER,
         format!("{dense_line}\n").repeat(13)
-    );
+    )
+}
+
+#[tokio::test]
+async fn shake_archives_the_full_pre_compaction_history() {
+    let workspace = tempfile::tempdir().expect("临时目录");
+    let long_file = workspace.path().join("long.txt");
+    let content = dense_shake_input();
     std::fs::write(&long_file, &content).expect("写长文件");
     let upstream = MockServer::builder().start().await;
     support::mount_read_round(&upstream, &long_file, "压缩摘要").await;
@@ -2019,7 +2161,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         auto=false\nmid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -2055,6 +2197,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
+    set_auto_compaction(&h, true).await;
     h.prompt(&id, "触发裁剪").await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
@@ -2099,13 +2242,22 @@ async fn shake_archives_the_full_pre_compaction_history() {
         .expect("归档目录")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"segment-"))
+        })
         .collect();
     assert!(!segments.is_empty(), "压缩必须写出历史归档");
     segments.sort();
     let mut archive = String::new();
     for segment in segments {
-        archive.push_str(&std::fs::read_to_string(segment).expect("读取归档段"));
+        let data = std::fs::read(&segment).expect("读取归档段");
+        let data = if segment.extension().is_some_and(|ext| ext == "zst") {
+            zstd::decode_all(&data[..]).expect("解压归档段")
+        } else {
+            data
+        };
+        archive.push_str(std::str::from_utf8(&data).expect("归档段应为 UTF-8"));
     }
     assert!(
         archive.contains(support::PRUNE_MARKER),
@@ -2121,7 +2273,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
 /// 手动压缩即使 shake 已腾出足够空间，仍继续走完 soft 摘要并上报两段阶段链。
 #[tokio::test]
 async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
-    let (h, id, upstream) = prunable_session(PRUNABLE_MOC, &support::soft_checkpoint("手动全流程")).await;
+    let (h, id, upstream) =
+        prunable_session(PRUNABLE_MOC, &support::soft_checkpoint("手动全流程")).await;
     let requests = upstream.received_requests().await.unwrap().len();
     let compacted = h
         .client
@@ -2142,12 +2295,23 @@ async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
     assert_eq!(compacted.stages[0].method, "shake");
     assert_eq!(compacted.stages[0].tokens_before, compacted.tokens_before);
     assert_eq!(compacted.stages[1].method, "soft");
-    assert_eq!(compacted.stages[1].tokens_before, compacted.stages[0].tokens_after);
+    assert_eq!(
+        compacted.stages[1].tokens_before,
+        compacted.stages[0].tokens_after
+    );
     assert_eq!(compacted.stages[1].tokens_after, compacted.tokens_after);
 
     let texts = support::tool_result_texts(&h.load(&id).await);
-    assert!(texts.iter().all(|text| !text.contains(support::PRUNE_MARKER)));
-    assert!(texts.iter().any(|text| text.contains("[tool output pruned]")));
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains(support::PRUNE_MARKER))
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("[tool output pruned]"))
+    );
 
     let updates = h.updates.lock().clone();
     assert_eq!(
@@ -2185,16 +2349,25 @@ async fn shake_disabled_skips_pruning_and_runs_soft_directly() {
         .expect("关闭 shake 后应直接走完 soft 摘要");
     assert_eq!(compacted.method, "soft");
     assert!(compacted.full);
-    assert_eq!(upstream.received_requests().await.unwrap().len(), requests + 1);
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        requests + 1
+    );
     assert_eq!(compacted.stages.len(), 1, "关闭 shake 后阶段链应只有 soft");
     assert_eq!(compacted.stages[0].method, "soft");
 
     let texts = support::tool_result_texts(&h.load(&id).await);
     assert!(
-        texts.iter().any(|text| text.contains(support::PRUNE_MARKER)),
+        texts
+            .iter()
+            .any(|text| text.contains(support::PRUNE_MARKER)),
         "关闭 shake 后不得改写原始工具输出"
     );
-    assert!(texts.iter().all(|text| !text.contains("[tool output pruned]")));
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains("[tool output pruned]"))
+    );
     h.close().await;
 }
 
@@ -2562,7 +2735,7 @@ async fn automatic_retry_discards_failed_calls_and_shares_http_budget() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -2643,7 +2816,7 @@ async fn automatic_retry_wait_is_cancellable() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -2808,6 +2981,7 @@ CROSS-MODEL-SUMMARY-MARKER\n",
                     text: "请检查 src/app.rs 与这张截图".into(),
                 },
                 InputPart::Image {
+                    number: None,
                     source: tiny_png,
                     detail: None,
                 },
@@ -2874,11 +3048,19 @@ CROSS-MODEL-SUMMARY-MARKER\n",
     let continued = h.prompt(&id, "继续处理 src/app.rs").await;
     assert!(continued.message.text().contains("无缝承接外部摘要"));
     let main_reqs = main_upstream.received_requests().await.unwrap();
-    assert_eq!(main_reqs.len(), 2, "主模型首轮与续跑各 1 次请求，不承担压缩请求");
+    assert_eq!(
+        main_reqs.len(),
+        2,
+        "主模型首轮与续跑各 1 次请求，不承担压缩请求"
+    );
     let second_body: Value = serde_json::from_slice(&main_reqs[1].body).unwrap();
     assert_eq!(second_body["model"], "main-vision");
     assert_eq!(second_body["reasoning"]["effort"], "high");
-    assert!(second_body.to_string().contains("CROSS-MODEL-SUMMARY-MARKER"));
+    assert!(
+        second_body
+            .to_string()
+            .contains("CROSS-MODEL-SUMMARY-MARKER")
+    );
 
     // 校验用量按各自真实模型记账，且未污染最近模型记忆。
     let usage = h

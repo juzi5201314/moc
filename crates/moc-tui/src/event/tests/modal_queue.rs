@@ -142,6 +142,45 @@ async fn undrawn_help_only_closes_on_plain_escape_press() {
 }
 
 #[tokio::test]
+async fn shell_warning_defers_to_modal_and_opens_tools_without_changing_permission() {
+    let (core, connection, mut app) = setup_test_app().await;
+    let before = app.session.as_ref().unwrap().permission;
+    app.shell_report = Some(moc_protocol::ShellReport {
+        shell: "Git Bash".into(),
+        path: r"C:\Git\bin\bash.exe".into(),
+        runtime_version: Some("3.3.6".into()),
+        detail: None,
+        status: moc_protocol::ShellCheckStatus::IncompatibleMsys,
+        show_prompt: true,
+    });
+    app.set_modal(Some(Modal::Help { scroll: 0 }));
+    assert!(!super::super::shell_check::show_pending(&mut app));
+    app.set_modal(None);
+    assert!(super::super::shell_check::show_pending(&mut app));
+    let _ = draw_frame(&mut app, 100, 30);
+    terminal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('s'),
+    );
+    assert_eq!(
+        crate::settings::TABS[app.settings.as_ref().unwrap().tab],
+        "tools"
+    );
+    assert_eq!(app.session.as_ref().unwrap().permission, before);
+    app.settings = None;
+    assert!(!super::super::shell_check::show_pending(&mut app));
+    let browser = connection.host.probe_browser();
+    let diagnosis = crate::doctor::report(&app, &browser);
+    assert!(diagnosis.contains("git-for-windows/git-snapshots"));
+    app.shell_report.as_mut().unwrap().status = moc_protocol::ShellCheckStatus::Ready;
+    assert!(!crate::doctor::report(&app, &browser).contains("git-for-windows/git-snapshots"));
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn queued_modal_ignores_escape_until_first_frame() {
     let (core, connection, mut app) = setup_test_app().await;
     let session = app.session.as_ref().unwrap().id.clone();
@@ -441,6 +480,7 @@ async fn session_load_and_focus_receipts_clean_up_request_modals() {
                     &connection,
                     AppEvent::Loaded(
                         page.session,
+                        page.user_image_count,
                         Vec::new(),
                         page.has_more,
                         None,

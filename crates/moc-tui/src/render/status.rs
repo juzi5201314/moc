@@ -85,6 +85,26 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::new().fg(theme.accent_success),
         ));
     }
+    if let Some(wt) = app.session.as_ref().and_then(|s| s.worktree.as_ref()) {
+        use moc_protocol::methods::SessionWorktreeStatus;
+        let (tag, color) = match wt.status {
+            SessionWorktreeStatus::Active => (" [wt]", theme.accent_model),
+            SessionWorktreeStatus::Preparing => (" [wt:preparing]", theme.accent_running),
+            SessionWorktreeStatus::PrepareFailed => (" [wt:failed]", theme.accent_error),
+            SessionWorktreeStatus::Cleaned => (" [wt:cleaned]", theme.accent_warning),
+            SessionWorktreeStatus::DetachedMain => (" [main]", theme.gray),
+        };
+        spans.push(Span::styled(
+            tag.to_owned(),
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(text) = &app.worktree_reminder {
+        spans.push(Span::styled(
+            format!("  {text}"),
+            Style::new().fg(theme.accent_warning),
+        ));
+    }
     if !data.workdir.is_empty() {
         spans.push(Span::styled("  ".to_owned(), Style::new()));
         let used = spans
@@ -396,6 +416,18 @@ pub(super) fn activity(app: &App) -> Option<Activity> {
         return Some(Activity {
             label: t!("tui.status.retrying"),
             color: app.theme.accent_warning,
+        });
+    }
+    if let Some(boost) = app.boost() {
+        return Some(Activity {
+            label: crate::event::boost::label(boost).into(),
+            color: app.theme.accent_running,
+        });
+    }
+    if let Some(turbo) = app.turbo().filter(|t| t.phase.active()) {
+        return Some(Activity {
+            label: crate::event::turbo::label(turbo).into(),
+            color: app.theme.accent_running,
         });
     }
     if !app.mcp_connecting.is_empty() {

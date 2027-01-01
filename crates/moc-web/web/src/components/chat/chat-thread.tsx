@@ -1,8 +1,12 @@
 // 对话流：用户气泡 + 助手轮次（按时间排列的思考/工具/正文片段）+ 末尾的授权卡片。
-// 正文把过程切成一个个「工作了」段：进行中的轮次收起已结束的段、当前段默认展开并可点动态标题折叠；
-// 完成的轮次再整体收进外层「工作了」，只露出最后一段正文。
+// 进行中只展开活跃工作段；回复结束后按用户消息划分自动折叠的范围。
 
-import { elementScroll, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  useVirtualizer,
+} from "@tanstack/react-virtual";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -70,6 +74,7 @@ import { HistoryWindow } from "@/components/chat/history-window";
 import { ImagePreview } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
+import { PlanFeedbackBody, PREVIEW_NOTES } from "@/components/chat/plan-feedback";
 import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
 import { ThreadViewport, ThreadWindow, useThreadRowState } from "@/components/chat/thread-window";
@@ -102,22 +107,31 @@ import { t, useT } from "@/lib/i18n";
 import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
 import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
+import { parsePlanFeedback, planFeedbackTitle } from "@/lib/plan-feedback";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
 import {
   type Block,
   finishLabel,
   incompleteNoticeInfo,
+  messageImageNumbers,
   messageImages,
   messageText,
   type SessionView,
 } from "@/lib/transcript-model";
 import { assistantTurnForkEntryId, formatDuration, type Segment, type Turn } from "@/lib/turn";
-import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
+import {
+  findNearestHistoryRailIndex,
+  type HistoryRail,
+  mergeTurnRailItems,
+  type ResolveRailIndex,
+  type TurnRailItem,
+  turnRailAnchorKey,
+} from "@/lib/turn-rail";
 import { historyWorkParts, type TurnPart, turnTimeline, type WorkRun } from "@/lib/turn-timeline";
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { approvePlan, dismissDegradationNotice, retrySession } from "@/store/actions";
+import { dismissDegradationNotice, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
@@ -245,8 +259,10 @@ function copyMessage(
   message: string,
   work?: HistoryWork,
 ) {
+  const forCopy = (text: string) =>
+    blocks[0]?.kind === "user" ? (parsePlanFeedback(text)?.text ?? text) : text;
   if (!work?.has_text && blocks.every((block) => !block.history)) {
-    copy(blocks.map((block) => block.text).join("\n\n"), message);
+    copy(forCopy(blocks.map((block) => block.text).join("\n\n")), message);
     return;
   }
   const text = (async () => {
@@ -254,7 +270,7 @@ function copyMessage(
     const texts = await Promise.all(
       [...earlier, ...blocks].map((block) => readBodyText(sessionId, block)),
     );
-    return texts.join("\n\n");
+    return forCopy(texts.join("\n\n"));
   })();
   const writeText = () => text.then((value) => navigator.clipboard.writeText(value));
   // 全文要先异步读取；在点击的同步阶段就交出延迟内容的剪贴板项，Safari 才认这次用户操作。
@@ -286,6 +302,7 @@ function useBodyExpansion(block: Extract<Block, { kind: "user" }>, sessionId: st
     toggle: () => setExpanded(!expanded),
     text: full ? messageText(full.message) : block.text,
     images: full ? messageImages(full.message) : block.images,
+    imageNumbers: full ? messageImageNumbers(full.message) : block.imageNumbers,
     imagesPending: full ? 0 : (block.omittedImages ?? 0),
     loading: expanded && Boolean(block.textOmitted) && !full,
     reader,
@@ -708,6 +725,14 @@ function TranscriptRows({
     state: stickState,
     isAtBottom,
   } = stick;
+  const sizeContainerRef = useRef<HTMLDivElement>(null);
+  const syncOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
+  const syncScrollListenersRef = useRef(new Set<() => void>());
+  const syncScrollPosition = useCallback((el: HTMLElement) => {
+    if (el.clientHeight <= 0 || el.scrollHeight <= 0) return;
+    syncOffsetRef.current?.(el.scrollTop, false);
+    for (const listener of syncScrollListenersRef.current) listener();
+  }, []);
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -715,6 +740,12 @@ function TranscriptRows({
       atBottom: () => stickState.isAtBottom && !stickState.escapedFromLock,
       adjust: (top: number) => {
         stickState.scrollTop = top;
+      },
+      subscribeSyncScroll: (listener: () => void) => {
+        syncScrollListenersRef.current.add(listener);
+        return () => {
+          syncScrollListenersRef.current.delete(listener);
+        };
       },
       memory: threadWindowMemory(sessionId, compact),
     }),
@@ -803,16 +834,31 @@ function TranscriptRows({
     initialOffset,
     initialMeasurementsCache: initialSnapshot?.measurements,
     anchorTo: useEndAnchor ? "end" : "start",
-    overscan: 5,
+    // 每轮常包含长正文与代码块，前后各保留 2 轮即可覆盖多屏缓冲并控制滚屏峰值 DOM 规模。
+    overscan: 2,
+    useFlushSync: false,
     gap,
     paddingStart,
     paddingEnd,
     scrollToFn: (offset, options, instance) => {
+      // useFlushSync 关闭时，ResizeObserver 触发的 scrollTop 补偿先于 React 提交新高度；
+      // 同步更新外层高度避免浏览器按旧 totalSize 夹紧 scrollTop，导致内容短暂掉入 paddingEnd 再弹回。
+      if (options.adjustments && sizeContainerRef.current) {
+        sizeContainerRef.current.style.height = `${instance.getTotalSize()}px`;
+      }
       elementScroll(offset, options, instance);
       const el = instance.scrollElement;
       if (el && options.behavior !== "smooth") {
         stickState.ignoreScrollToTop = el.scrollTop;
       }
+    },
+    observeElementOffset: (instance, cb) => {
+      syncOffsetRef.current = cb;
+      const unobserve = observeElementOffset(instance, cb);
+      return () => {
+        if (syncOffsetRef.current === cb) syncOffsetRef.current = null;
+        unobserve?.();
+      };
     },
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
     // 0 高时先给默认视口高度，真实尺寸到达后即被覆盖。
@@ -880,13 +926,18 @@ function TranscriptRows({
     if (Math.abs(el.scrollTop - initialOffset) > 1) {
       stickState.scrollTop = initialOffset;
     }
-  }, [startAtBottom, initialOffset, scrollRef, stickState]);
+    syncScrollPosition(el);
+  }, [startAtBottom, initialOffset, scrollRef, stickState, syncScrollPosition]);
 
-  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，不打断手动阅读。
+  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，并同步虚拟器与嵌套窗口的滚动位置，
+  // 防止 ResizeObserver 先于异步 scroll 事件回调时用过期 scrollOffset 往回拽动视口。
   // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时须在绘制前重新对齐
   useLayoutEffect(() => {
-    if (!settled) alignThreadBottom(stick);
-  }, [settled, totalSize, stick]);
+    if (settled) return;
+    alignThreadBottom(stick);
+    const el = scrollRef.current;
+    if (el) syncScrollPosition(el);
+  }, [settled, totalSize, stick, scrollRef, syncScrollPosition]);
 
   saveScrollRef.current = () => {
     const el = scrollRef.current;
@@ -935,9 +986,15 @@ function TranscriptRows({
   };
 
   const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
+  const [historyRail] = useState<HistoryRail>(() => ({ pages: new Map() }));
   const historyLoader = useMemo(
     () => <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} prefetch={prefetch} />,
     [sessionId, view.loadingOlder, prefetch],
+  );
+  // 便签和独立命令也会占一行，但只有用户消息才开始新一轮。
+  const lastUserIndex = useMemo(
+    () => turnIds.findLastIndex((id) => getTurn(sessionId, id)?.user),
+    [sessionId, turnIds],
   );
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
@@ -949,6 +1006,7 @@ function TranscriptRows({
             gap={gap}
             origin={paddingStart}
             initialTop={scrollRef.current?.scrollTop ?? virtualizer.scrollOffset ?? initialOffset}
+            rail={!compact && row.history.outline?.length ? historyRail : undefined}
             render={(turn, first) => (
               <TurnContent key={turn.id} turn={turn} first={first} last={false} context={context} />
             )}
@@ -961,6 +1019,7 @@ function TranscriptRows({
             turnId={row.turnId}
             first={row.index === 0 && !topLoader && !view.historyWindow}
             last={isLastDialogue}
+            inLatestTurn={row.index >= lastUserIndex}
             liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
             historyLoader={
               view.partialUserId &&
@@ -1022,6 +1081,79 @@ function TranscriptRows({
     () => (compact ? [] : mergeTurnRailItems(view.historyWindow?.outline, liveRailTurns)),
     [compact, view.historyWindow?.outline, liveRailTurns],
   );
+  const turnIdToRailIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < railItems.length; i++) {
+      const item = railItems[i];
+      if (item.kind === "live") map.set(item.turnId, i);
+    }
+    return map;
+  }, [railItems]);
+  const railLookupRef = useRef({
+    virtualizer,
+    rows,
+    railItems,
+    turnIdToRailIndex,
+  });
+  railLookupRef.current = {
+    virtualizer,
+    rows,
+    railItems,
+    turnIdToRailIndex,
+  };
+  // 基于虚拟器缓存偏移与行高直接 O(log n) 定位当前轮次，避免滚屏帧内 querySelectorAll 与 getBoundingClientRect 强制回流。
+  const resolveRailActiveIndex = useCallback<ResolveRailIndex>((probePx, historyIndexAt) => {
+    const {
+      virtualizer: v,
+      rows: currentRows,
+      railItems: items,
+      turnIdToRailIndex: byTurn,
+    } = railLookupRef.current;
+    if (items.length <= 1) return items.length - 1;
+    const scrollTop = v.scrollOffset;
+    const viewportHeight = v.scrollRect?.height ?? 0;
+    const totalSize = v.getTotalSize();
+    if (scrollTop === null || viewportHeight <= 0 || totalSize <= 0) return null;
+    const maxScroll = Math.max(0, totalSize - viewportHeight);
+    if (maxScroll > 0 && maxScroll - scrollTop <= 12) return items.length - 1;
+
+    const probeOffset = Math.max(0, scrollTop + probePx);
+    const hit = v.getVirtualItemForOffset(probeOffset);
+    if (!hit) return null;
+    const row = currentRows[hit.index];
+    if (!row) return null;
+    if (row.kind === "perm") return items.length - 1;
+    if (row.kind === "history") {
+      const measured = historyIndexAt(Math.max(0, probeOffset - hit.start));
+      if (measured !== null) return measured;
+      if (row.history.count > 0 && hit.size > 0) {
+        const ratio = Math.max(0, Math.min(0.999, (probeOffset - hit.start) / hit.size));
+        const nearest = findNearestHistoryRailIndex(items, Math.floor(ratio * row.history.count));
+        if (nearest >= 0) return nearest;
+      }
+      return 0;
+    }
+    const direct = byTurn.get(row.turnId);
+    if (direct !== undefined) return direct;
+    for (let i = hit.index - 1; i >= 0; i--) {
+      const prev = currentRows[i];
+      if (prev.kind === "turn") {
+        const idx = byTurn.get(prev.turnId);
+        if (idx !== undefined) return idx;
+      } else if (prev.kind === "history") {
+        const nearest = findNearestHistoryRailIndex(items, prev.history.count - 1);
+        if (nearest >= 0) return nearest;
+      }
+    }
+    for (let i = hit.index + 1; i < currentRows.length; i++) {
+      const next = currentRows[i];
+      if (next.kind === "turn") {
+        const idx = byTurn.get(next.turnId);
+        if (idx !== undefined) return idx;
+      }
+    }
+    return null;
+  }, []);
   const cancelJumpRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelJumpRef.current?.(), []);
   const beginReading = useCallback(() => {
@@ -1143,9 +1275,13 @@ function TranscriptRows({
       gap,
     ],
   );
-  const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
+  const readHistoryMemory = useCallback(() => {
+    const saved = viewport.memory.history;
+    return saved?.beforeId === view.historyWindow?.beforeId ? saved : undefined;
+  }, [viewport.memory, view.historyWindow?.beforeId]);
 
-  const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
+  // 提前于 IntersectionObserver 的 prefetch 触发线挂载顶部哨兵（与 overscan 解耦），确保缩小 overscan 后仍能提前预取历史。
+  const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch * 1.5;
 
   return (
     <>
@@ -1162,7 +1298,7 @@ function TranscriptRows({
               atBottom={viewport.atBottom}
               adjust={viewport.adjust}
             >
-              <div style={{ height: totalSize, position: "relative" }}>
+              <div ref={sizeContainerRef} style={{ height: totalSize, position: "relative" }}>
                 {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
                 {topLoader && nearHistory && (
                   <div
@@ -1200,6 +1336,8 @@ function TranscriptRows({
           contentElement={viewport.content}
           historyPaddingStart={paddingStart}
           historyMemory={readHistoryMemory}
+          historyRail={historyRail}
+          resolveActiveIndex={resolveRailActiveIndex}
           onJump={jumpToRailItem}
         />
       )}
@@ -1212,6 +1350,7 @@ function TranscriptRows({
 type TurnProps = {
   first: boolean;
   last: boolean;
+  inLatestTurn?: boolean;
   liveStartedAt?: number;
   historyLoader?: ReactNode;
   context: TurnContext;
@@ -1226,6 +1365,7 @@ const TurnContent = memo(function TurnContent({
   turn,
   first,
   last,
+  inLatestTurn = false,
   liveStartedAt,
   historyLoader,
   context,
@@ -1252,6 +1392,7 @@ const TurnContent = memo(function TurnContent({
     <AssistantTurn
       turn={item}
       last={last}
+      inLatestTurn={inLatestTurn}
       live={live}
       liveStartedAt={liveStartedAt}
       context={context}
@@ -1389,6 +1530,7 @@ function InitialParentTask({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="mb-2"
       />
@@ -1467,12 +1609,14 @@ const ImageThumbs = memo(function ImageThumbs({
   sessionId,
   messageId,
   images,
+  imageNumbers,
   pending = 0,
   className,
 }: {
   sessionId: string;
   messageId: string;
   images: ImageSource[];
+  imageNumbers?: number[];
   /** 轻量历史里尚未补回的图片；先占位，避免补回后正文被推动。 */
   pending?: number;
   className?: string;
@@ -1483,7 +1627,7 @@ const ImageThumbs = memo(function ImageThumbs({
     <div className={cn("flex flex-wrap gap-2", className)}>
       {images.map((image, index) => {
         const src = imageSrc(image);
-        const target = messageImageTarget(sessionId, messageId, index);
+        const target = messageImageTarget(sessionId, messageId, index, imageNumbers?.[index]);
         return (
           <ImagePreview
             key={target.origin}
@@ -1507,7 +1651,7 @@ const ImageThumbs = memo(function ImageThumbs({
                 />
                 {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
                 <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                  #{index + 1}
+                  #{imageNumbers?.[index] ?? index + 1}
                 </span>
               </button>
             )}
@@ -1539,16 +1683,21 @@ function UserMessage({
   const t = useT();
   const body = useBodyExpansion(block, context.sessionId);
   const { expanded } = body;
+  const text =
+    block.textOmitted && !body.reader.entry
+      ? (planFeedbackTitle(body.text) ?? body.text)
+      : body.text;
+  const feedback = useMemo(() => parsePlanFeedback(text), [text]);
+  const visibleText = feedback?.text ?? text;
   const long =
     Boolean(block.textOmitted) ||
-    block.text.length > CLAMP_CHARS ||
-    block.text.split("\n").length > CLAMP_LINES;
-  const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
+    (feedback && feedback.notes.length > PREVIEW_NOTES) ||
+    visibleText.length > CLAMP_CHARS ||
+    visibleText.split("\n").length > CLAMP_LINES;
+  const editableInput = Boolean(block.entryId) && !block.planExecution && !context.running;
+  const canEdit = editableInput && !context.readOnly;
   const canFork =
-    Boolean(block.entryId) &&
-    !context.running &&
-    !context.parentSessionId &&
-    context.sessionId !== "draft-session";
+    editableInput && !context.parentSessionId && context.sessionId !== "draft-session";
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
@@ -1556,6 +1705,7 @@ function UserMessage({
         sessionId={context.sessionId}
         messageId={block.entryId ?? block.id}
         images={body.images}
+        imageNumbers={body.imageNumbers}
         pending={body.imagesPending}
         className="justify-end"
       />
@@ -1602,18 +1752,27 @@ function UserMessage({
           data-turn-rail-bubble=""
           className="relative max-w-[92%] rounded-2xl bg-bubble px-3.5 py-2 text-chat text-foreground sm:max-w-[80%]"
         >
-          <RefText
-            className={cn(
-              long &&
-                !expanded &&
-                "max-h-[280px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
-            )}
-            sessionId={context.sessionId}
-            messageId={block.entryId ?? block.id}
-            text={body.text}
-            images={body.images}
-            attachments={block.attachments ?? []}
-          />
+          {feedback ? (
+            <PlanFeedbackBody
+              feedback={feedback}
+              messageId={block.id}
+              collapsed={long && !expanded}
+            />
+          ) : (
+            <RefText
+              className={cn(
+                long &&
+                  !expanded &&
+                  "max-h-[280px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
+              )}
+              sessionId={context.sessionId}
+              messageId={block.entryId ?? block.id}
+              text={text}
+              images={body.images}
+              imageNumbers={body.imageNumbers}
+              attachments={block.attachments ?? []}
+            />
+          )}
           {body.loading && <HistoryReadStatus {...body.reader} />}
           {long && (
             <button
@@ -1762,18 +1921,14 @@ function elementEstimate(element: ReactElement): number {
   return typeof text === "string" ? 24 * Math.max(1, Math.ceil(text.length / 80)) : 28;
 }
 
-/**
- * 统一的工作过程折叠组（合并进行中与已完成形态）：
- * - 进行中活跃段默认展开并显示动态 Shimmer 标题；当正文收尾或整轮结束切离活跃态时，
- *   保持同一组件实例不变并将 `open` 同步切为 `false`，使 FoldPanel 原地走完 180ms 平滑收拢动画；
- * - 多段混合轮次刚收尾切入外层总折叠时通过 `autoCollapse` 首帧展开、下一帧平滑收起。
- */
+/** 活跃段和已完成段共用标题按钮，收尾时原地切换标题和展开状态。 */
 function WorkFold({
   id,
   durationMs,
   blocks,
   nested = false,
   active = false,
+  defaultOpen,
   autoCollapse = false,
   sessionId,
   run,
@@ -1785,6 +1940,7 @@ function WorkFold({
   blocks: readonly Block[];
   nested?: boolean;
   active?: boolean;
+  defaultOpen: boolean;
   autoCollapse?: boolean;
   sessionId?: string;
   run?: WorkRun;
@@ -1793,24 +1949,24 @@ function WorkFold({
 }) {
   const t = useT();
   const reducedMotion = useReducedMotion();
-  const [pendingAutoCollapse] = useState(() => autoCollapse && !reducedMotion);
-  const [open, setOpen] = useThreadRowState(`work:${id}:${active}`, active || pendingAutoCollapse);
-  const [prevActive, setPrevActive] = useState(active);
+  const [pendingAutoCollapse, setPendingAutoCollapse] = useState(
+    () => autoCollapse && !reducedMotion,
+  );
+  // 活跃段与已完成段分开记忆手动选择，自动开合随轮次和偏好变化。
+  const [override, setOverride] = useThreadRowState<boolean | "auto">(
+    `work:${id}:${active}`,
+    "auto",
+  );
+  const open = override === "auto" ? defaultOpen || pendingAutoCollapse : override;
   const header = useRef<HTMLDivElement>(null);
   const changes = useMemo(() => turnDiffTotal(blocks), [blocks]);
 
-  if (prevActive !== active) {
-    setPrevActive(active);
-    if (prevActive && !active) {
-      setOpen(false);
-    }
-  }
-
+  // 多段工作合并时外层刚挂载，先展示一帧再播放收起动画。
   useEffect(() => {
     if (!pendingAutoCollapse) return;
-    const frame = requestAnimationFrame(() => setOpen(false));
+    const frame = requestAnimationFrame(() => setPendingAutoCollapse(false));
     return () => cancelAnimationFrame(frame);
-  }, [pendingAutoCollapse, setOpen]);
+  }, [pendingAutoCollapse]);
 
   return (
     <div>
@@ -1821,7 +1977,11 @@ function WorkFold({
       >
         <button
           type="button"
-          onClick={() => toggleKeepingHeader(header.current, open, () => setOpen(!open))}
+          onClick={() =>
+            toggleKeepingHeader(header.current, open, () =>
+              setOverride(open === defaultOpen ? !open : "auto"),
+            )
+          }
           aria-expanded={open}
           className="group/proc flex h-7 max-w-full items-center gap-1.5 rounded-md text-ui text-muted-foreground transition-colors hover:text-foreground"
         >
@@ -1912,21 +2072,26 @@ function LiveStatusLine({
 function AssistantTurn({
   turn,
   last,
+  inLatestTurn,
   live,
   liveStartedAt,
   context,
 }: {
   turn: Turn;
   last: boolean;
+  inLatestTurn: boolean;
   live: boolean;
   liveStartedAt?: number;
   context: TurnContext;
 }) {
   const t = useT();
+  const workCollapse = usePrefs((state) => state.workCollapse);
+  const expandWork = !live && workCollapse === "never";
+  const separateWork = workCollapse === "previous" && inLatestTurn;
   const segments = turn.segments;
   const { rows, active, errorNotice, hasProcess } = useMemo(
-    () => turnTimeline(turn, live),
-    [turn, live],
+    () => turnTimeline(turn, live, separateWork),
+    [turn, live, separateWork],
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
@@ -2014,14 +2179,15 @@ function AssistantTurn({
             key={segment.id}
             sessionId={context.sessionId}
             work={segment.block.work}
+            collapsed={body}
             render={(blocks, offset) => {
               const paged = Boolean(segment.block.work.page_starts?.length);
-              const body = historyWorkParts(turn, blocks, offset, paged);
+              const parts = historyWorkParts(turn, blocks, offset, paged);
               const items =
-                body.length === 1 && body[0].kind === "work"
-                  ? activityOf(body[0])
-                  : body.map((part) =>
-                      part.kind === "work" ? foldRun(part, true) : renderSegment(part),
+                !body && parts.length === 1 && parts[0].kind === "work"
+                  ? activityOf(parts[0])
+                  : parts.map((part) =>
+                      part.kind === "work" ? foldRun(part, !body) : renderSegment(part, { body }),
                     );
               return (
                 <ThreadWindow
@@ -2117,6 +2283,7 @@ function AssistantTurn({
       blocks={run.blocks}
       nested={nested}
       active={run === active}
+      defaultOpen={run === active || expandWork}
       sessionId={context.sessionId}
       run={run}
       startedAt={liveStartedAt}
@@ -2130,7 +2297,8 @@ function AssistantTurn({
         <WorkFold
           key={row.id}
           id={row.id}
-          autoCollapse={justFinished}
+          defaultOpen={expandWork}
+          autoCollapse={justFinished && !expandWork}
           durationMs={row.durationMs}
           blocks={row.blocks}
         >
@@ -2509,29 +2677,13 @@ function PlanCard({
   const plan = useTranscript((state) =>
     state.bySession[sessionId]?.plans.find((item) => item.plan_id === block.planId),
   );
-  const unavailable = useTranscript((state) => {
-    const view = state.bySession[sessionId];
-    return Boolean(view?.readOnly || view?.running);
-  });
   const review = useTranscript((state) =>
     state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
   );
   const reviewing = reviewRunning(review);
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
-  const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
   const pending = plan?.status === "submitted";
-  const toggleReview = async () => {
-    if (!plan || busy || unavailable) return;
-    setBusy(true);
-    try {
-      await approvePlan(sessionId, plan.plan_id, pending ? "reject" : "restore");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="flex items-center gap-3 rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset ring-border-subtle">
       <ListChecksIcon
@@ -2565,18 +2717,6 @@ function PlanCard({
           <p className="mt-1 text-xs text-muted-foreground">{t("pr.failure_next")}</p>
         )}
       </div>
-      {!reviewing && (pending || plan?.status === "rejected") && (
-        <Button
-          size="sm"
-          variant={pending ? "ghost" : "success"}
-          disabled={busy || unavailable}
-          onClick={() => void toggleReview()}
-          title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
-        >
-          {busy && <Loader2Icon className="animate-spin" />}
-          {t(pending ? "pr.dismiss" : "pr.restore")}
-        </Button>
-      )}
       <Button
         size="sm"
         variant={pending ? "default" : "secondary"}

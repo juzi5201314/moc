@@ -111,6 +111,10 @@ mod sessions;
 pub use sessions::filtered_sessions;
 pub use sessions::fork_source_label;
 pub use sessions::short_session_id;
+mod worktrees;
+pub use worktrees::WorktreesModalState;
+pub use worktrees::dirty_file_count;
+pub use worktrees::format_worktree_bytes;
 
 /// 思考等级条的键盘状态；本次打开期间按 selector 保留手动选择。
 #[derive(Debug, Clone, Default)]
@@ -173,6 +177,7 @@ pub enum PlanTab {
 /// 动作区焦点环上的控件：左侧芯片在前，右侧按钮按显示顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanControl {
+    Strategy(moc_protocol::PlanStrategy),
     /// 「模型 <当前模型> ▾」芯片：打开模型选择器（计划停放待还原）。
     Model,
     /// 「新会话模型 <selector> ▾」芯片：为新会话执行单独选模型（计划停放待还原）。
@@ -249,6 +254,8 @@ pub struct PlanAnnotationEditor {
 
 /// 计划审阅窗口的完整状态。
 pub struct PlanReviewState {
+    pub contract: Option<moc_protocol::SessionPlanContractResult>,
+    pub execution_strategy: moc_protocol::PlanStrategy,
     pub plan_id: String,
     pub title: String,
     pub path: String,
@@ -698,6 +705,7 @@ impl SessionScope {
 /// 打开的模态。
 pub enum Modal {
     Swarm,
+    ShellWarning,
     /// 工具授权：展示 diff 预览（若有）与选项列表。
     Permission {
         params: PermissionRequestParams,
@@ -799,6 +807,11 @@ pub enum Modal {
     /// 进程资源监控（`/monitor`）：数据在渲染时从 `procstats` 环形缓冲现取，
     /// 模态本身无状态。
     Monitor,
+    Personal,
+    /// 受管 Git Worktree 管理面板（`/worktree`）。
+    Worktrees {
+        state: Box<WorktreesModalState>,
+    },
 }
 /// 回复通道的错误类型别名（协议层 RpcError 的重导出位置）。
 type RpcErrorOf = moc_protocol::RpcError;
@@ -859,6 +872,7 @@ impl Modal {
             },
             Modal::Plan { .. } => t!("tui.title.plan").into_owned(),
             Modal::Help { .. } => t!("tui.title.help").into_owned(),
+            Modal::ShellWarning => t!("tui.shell_check.title").into_owned(),
             Modal::Swarm => t!("core.config.tabs.swarm").into_owned(),
             Modal::Tools { tools, .. } => match tools {
                 Some(tools) => t!("tui.title.tools_fmt", count = tools.len()).into_owned(),
@@ -874,6 +888,14 @@ impl Modal {
             }
             Modal::SwitchModel { .. } => t!("tui.title.switch_model").into_owned(),
             Modal::Monitor => t!("tui.title.monitor").into_owned(),
+            Modal::Personal => "Browser".into(),
+            Modal::Worktrees { state } => {
+                if state.all_repos {
+                    t!("tui.worktree.title_all").into_owned()
+                } else {
+                    t!("tui.worktree.title_repo").into_owned()
+                }
+            }
         }
     }
 
@@ -900,12 +922,15 @@ impl Modal {
             } => filtered_sessions(sessions, &picker.query, *scope, cwd).len(),
             Modal::Plan { state } => state.focus_ring().len(),
             Modal::Help { .. } | Modal::Tools { .. } | Modal::ContextContent { .. } => 0,
+            Modal::ShellWarning => 0,
             Modal::Jobs { jobs, .. } => jobs.len(),
             Modal::Subagents { agents, picker } => {
                 crate::subagent::filtered_subagents(agents, &picker.query).len()
             }
             Modal::SwitchModel { .. } => 2,
             Modal::Swarm | Modal::Monitor => 0,
+            Modal::Personal => 0,
+            Modal::Worktrees { state } => state.entries.len(),
         }
     }
 
@@ -944,12 +969,21 @@ impl Modal {
                     .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
                     .min(count.saturating_sub(1));
             }
+            Modal::Worktrees { state } => {
+                state.selected = state
+                    .selected
+                    .saturating_add_signed(isize::try_from(delta).expect("方向增量可表示为 isize"))
+                    .min(count.saturating_sub(1));
+                state.scroll.reveal_selection = true;
+            }
             Modal::Ask { .. }
             | Modal::Rewind { .. }
             | Modal::Help { .. }
+            | Modal::ShellWarning
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Swarm
+            | Modal::Personal
             | Modal::Monitor => {}
             Modal::SwitchModel { option, .. } => {
                 *option = (*option as i32 + delta).clamp(0, count as i32 - 1) as usize;
@@ -1010,6 +1044,11 @@ impl Modal {
             }
             Modal::ContextContent { state } => {
                 state.set_error(message.to_owned());
+                true
+            }
+            Modal::Worktrees { state } => {
+                state.loading = false;
+                state.error = Some(message.to_owned());
                 true
             }
             _ => {

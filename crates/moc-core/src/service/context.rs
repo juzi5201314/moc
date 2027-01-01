@@ -509,13 +509,14 @@ async fn prepare_context(
         inner,
         &config,
         &state,
+        &model,
+        mode,
         plugins.as_deref(),
         super::prompt::persistent::CodexTurn::new(&model),
         inner.prompt_mcp(&project).await.map_err(to_rpc)?,
         inner.ask_available_for_caps(&caps, state.session.autonomy),
     )
-    .map_err(to_rpc)?
-    .for_turn(state.session.is_subagent(), mode);
+    .map_err(to_rpc)?;
     let subagent = crate::agents::subagent_prompt(
         inner,
         session_id,

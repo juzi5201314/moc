@@ -14,6 +14,7 @@ import type {
   SessionPlanReviewsResult,
 } from "@/protocol/types";
 import { supplementReview } from "@/store/actions";
+import { useConnection } from "@/store/connection";
 
 export function needsAttention(summary?: PlanReviewSummary) {
   return summary && ["needs_input", "failed", "suspended", "cancelled"].includes(summary.phase);
@@ -29,9 +30,11 @@ export function useReviewDetails(
   const [snapshot, setSnapshot] = useState<{
     key: string;
     history: PlanReview[];
+    reviewerModel?: string | null;
     error?: string;
   }>();
   const [refresh, setRefresh] = useState(0);
+  const config = useConnection((state) => (enabled ? state.config : null));
   const planId = plan.plan_id;
   const key = enabled
     ? [
@@ -47,14 +50,16 @@ export function useReviewDetails(
     : "";
   useEffect(() => {
     if (!key) return;
+    // 配置刷新只重查角色模型和历史，不清空正在填写的补充答复。
+    void config;
     let alive = true;
     rpc
       .call<SessionPlanReviewsResult>("session/plan_reviews", {
         session_id: sessionId,
         plan_id: planId,
       })
-      .then(({ reviews }) => {
-        if (alive) setSnapshot({ key, history: reviews.toReversed() });
+      .then(({ reviews, reviewer_model: reviewerModel }) => {
+        if (alive) setSnapshot({ key, history: reviews.toReversed(), reviewerModel });
       })
       .catch((error: unknown) => {
         if (alive) setSnapshot({ key, history: [], error: String(error) });
@@ -62,10 +67,11 @@ export function useReviewDetails(
     return () => {
       alive = false;
     };
-  }, [key, planId, sessionId]);
+  }, [key, planId, sessionId, config]);
   const match = snapshot?.key === key ? snapshot : undefined;
   return {
     history: match?.history ?? [],
+    reviewerModel: match?.reviewerModel,
     loading: !!key && !match,
     error: match?.error,
     reload: () => setRefresh((n) => n + 1),

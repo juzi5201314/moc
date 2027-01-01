@@ -7,6 +7,7 @@ import { subscribeStatus } from "@/protocol/status-stream";
 type Failure =
   | "invalid"
   | "busy"
+  | "bind"
   | "missing"
   | "domain"
   | "token"
@@ -18,6 +19,7 @@ type Failure =
   | "network";
 
 export type Device = { id: string; name: string; last_used: number; remembered: boolean };
+export type Approval = { id: string; name: string; origin: string; code: string };
 export type DirectStatus = {
   enabled: boolean;
   lan: boolean;
@@ -28,28 +30,34 @@ export type DirectStatus = {
   confirmed: boolean;
   ticket: string | null;
   devices: Device[];
-  pending: { id: string; name: string; origin: string; code: string }[];
+  pending: Approval[];
   error: Failure | null;
 };
+type Route = { domain: string; auto_start: boolean };
 export type RemoteStatus = {
   platform: string;
   installed: boolean | null;
-  phase: "stopped" | "starting" | "running" | "stopping";
+  phase: "stopped" | "starting" | "awaiting_route" | "verifying" | "running" | "stopping";
   id: number | null;
   standard: boolean;
   url: string | null;
   origin_url: string;
-  profile: { domain: string; auto_start: boolean } | null;
+  profile: Route | null;
+  route: Route | null;
   ticket: string | null;
   devices: Device[];
+  pending: Approval[];
   direct: DirectStatus;
   error: Failure | null;
 };
 
 type Action =
   | { action: "inspect" | "start_quick" | "forget" }
-  | { action: "start_standard"; domain: string; token?: string; auto_start: boolean }
+  | { action: "start_standard"; token: string }
+  | ({ action: "start_standard" } & Route)
+  | ({ action: "verify_standard"; id: number } & Route)
   | { action: "stop"; id: number }
+  | { action: "tunnel_decide"; id: string; allow: boolean }
   | { action: "pair"; id: number }
   | { action: "revoke"; device: string | null }
   | { action: "rename"; device: string; name: string };
@@ -67,6 +75,7 @@ type DirectAction =
 type Pairing = { id: string; link: string; expires: number | null };
 type Credentials = { id: string; token: string; link: string | null };
 type Reply = { started: number | null; pairing: Pairing | null; direct: Credentials | null };
+type Panel = { entry: "Direct" | "Cloudflare"; view: "scan" | "settings" };
 
 function post(request: Action | DirectAction) {
   return fetch(authedUrl("/remote"), {
@@ -80,6 +89,8 @@ function post(request: Action | DirectAction) {
 
 type RemoteStore = {
   open: boolean;
+  panel: Panel | null;
+  togglePanel: (entry: Panel["entry"], view: Panel["view"]) => void;
   connected: boolean;
   status: RemoteStatus | null;
   pending: Action["action"] | null;
@@ -97,6 +108,11 @@ type RemoteStore = {
 
 export const useRemote = create<RemoteStore>()((set, get) => ({
   open: false,
+  panel: null,
+  togglePanel(entry, view) {
+    const { panel } = get();
+    set({ panel: panel?.entry === entry && panel.view === view ? null : { entry, view } });
+  },
   connected: false,
   status: null,
   pending: null,
@@ -143,7 +159,7 @@ export const useRemote = create<RemoteStore>()((set, get) => ({
   },
   setOpen(open) {
     if (isRemote) return;
-    set({ open, failure: null, directFailure: null });
+    set({ open, panel: null, failure: null, directFailure: null });
     if (open) syncDirect();
     else set({ credentials: null, directEpoch: get().directEpoch + 1 });
     if (!open && get().status?.standard) set({ pairing: null });
@@ -180,6 +196,13 @@ export const useRemote = create<RemoteStore>()((set, get) => ({
   },
 }));
 
+export function decideApproval(direct: boolean, id: string, allow: boolean) {
+  const { act, directAct } = useRemote.getState();
+  return direct
+    ? directAct({ action: "direct_decide", id, allow })
+    : act({ action: "tunnel_decide", id, allow });
+}
+
 function syncDirect() {
   const { status, connected, open, credentials, directPending, directFailure, directAct } =
     useRemote.getState();
@@ -212,9 +235,24 @@ export function connectRemote() {
   return subscribeStatus<RemoteStatus>(
     "/remote/ws",
     (status) => {
-      const { connected, pairing, credentials, open, act } = useRemote.getState();
+      const {
+        connected,
+        pairing,
+        credentials,
+        open,
+        act,
+        panel,
+        status: previous,
+      } = useRemote.getState();
+      // 入口重启或地址变化后，不能沿用上一次展开的登录码。
+      const sameEntry =
+        panel?.entry === "Direct"
+          ? status.direct.enabled &&
+            (panel.view === "settings" || previous?.direct.ticket === status.direct.ticket)
+          : previous?.id === status.id;
       useRemote.setState({
         status,
+        panel: sameEntry ? panel : null,
         connected: true,
         pairing: status.ticket === pairing?.id ? pairing : null,
         credentials: status.direct.ticket === credentials?.id ? credentials : null,
@@ -226,6 +264,7 @@ export function connectRemote() {
     () =>
       useRemote.setState((state) => ({
         connected: false,
+        panel: null,
         credentials: null,
         directFailure: null,
         directEpoch: state.directEpoch + 1,

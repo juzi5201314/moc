@@ -8,7 +8,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'moc',
-      description: '本地运行的 AI 编码助手，以终端界面（TUI）与浏览器界面（WebUI）为核心前端。',
+      description: '本地运行的 AI 编码助手，带终端与浏览器两套界面。',
       favicon: '/favicon.ico',
       disable404Route: true,
       defaultLocale: 'root',
@@ -55,47 +55,46 @@ export default defineConfig({
           items: [
             { label: '文档总览', slug: 'docs' },
             { label: '快速上手', slug: 'docs/getting-started' },
+            { label: '下载与发布', slug: 'docs/release' },
           ],
         },
         {
-          label: '双端界面',
+          label: '界面与入口',
           items: [
             { label: '终端界面（TUI）', slug: 'docs/tui' },
             { label: '浏览器界面（WebUI）', slug: 'docs/web' },
+            { label: 'ACP 接入', slug: 'docs/acp' },
           ],
         },
         {
-          label: 'moc 独有工作流',
+          label: '功能与工作流',
           items: [
-            { label: 'Fusion 双模型分工', slug: 'docs/fusion' },
-            { label: '独立计划审查', slug: 'docs/plan-review' },
-            { label: '蜂群协作（/swarm）', slug: 'docs/swarm' },
-            { label: '浏览器协作与侧栏', slug: 'docs/browser' },
+            { label: '计划审查', slug: 'docs/plan-review' },
+            { label: 'Fusion 双模型', slug: 'docs/fusion' },
+            { label: 'Boost 接力', slug: 'docs/boost' },
+            { label: '蜂群协作', slug: 'docs/swarm' },
+            { label: 'Turbo 并行验收', slug: 'docs/turbo' },
+            { label: 'Git 工作树', slug: 'docs/worktree' },
+            { label: '浏览器协作', slug: 'docs/browser' },
           ],
         },
         {
-          label: '控制、压缩与扩展',
+          label: '配置与控制',
           items: [
-            { label: '沙盒与路径权限', slug: 'docs/sandbox' },
-            { label: '命令资源限制与后台任务', slug: 'docs/limits' },
+            { label: '沙盒与权限', slug: 'docs/sandbox' },
+            { label: '命令资源限制', slug: 'docs/limits' },
             { label: '上下文压缩', slug: 'docs/compaction' },
-            { label: '本地插件系统', slug: 'docs/plugins' },
+            { label: '本地插件', slug: 'docs/plugins' },
+            { label: 'API 参数与并发', slug: 'docs/api-parameters' },
+            { label: '图片、生图与音视频', slug: 'docs/images' },
+            { label: '错误、重试与代理', slug: 'docs/http-errors' },
           ],
         },
         {
-          label: '模型接入与排错',
+          label: '评测与开发',
           items: [
-            { label: 'API 请求参数与运行并发', slug: 'docs/api-parameters' },
-            { label: '图片与音视频输入', slug: 'docs/images' },
-            { label: '上游错误与自动重试', slug: 'docs/http-errors' },
-          ],
-        },
-        {
-          label: '维护、评测与边缘接入',
-          items: [
-            { label: '下载、通道与发布流程', slug: 'docs/release' },
             { label: '上下文压缩测评', slug: 'docs/compaction-lab' },
-            { label: 'ACP 协议服务（非主要目标）', slug: 'docs/acp' },
+            { label: 'Agent 效果评测', slug: 'docs/agent-lab' },
           ],
         },
       ],

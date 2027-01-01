@@ -6,30 +6,38 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { WorktreeBanner } from "@/components/chat/worktree-banner";
+import { ChunkErrorBoundary } from "@/components/common/chunk-error-boundary";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
-import { DirectNotice } from "@/components/direct-notice";
+import { ShellCheckDialog } from "@/components/dialogs/shell-check-dialog";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
+import { RemoteNotice } from "@/components/remote-notice";
 import { settingsDialog } from "@/components/settings/settings-entry";
 import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorktreeNotice } from "@/components/worktrees/worktree-notice";
 import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
 import { useWindowActivitySync } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
+import { useConnection } from "@/store/connection";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { connectRemote, useRemote } from "@/store/remote";
+import { refreshSessionsOnResume } from "@/store/sessions";
+import { useSubscriptions } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
+import { getThreadScroll } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
 import { connectUpdates, useUpdates } from "@/store/updates";
@@ -72,6 +80,9 @@ const RemoteDialog = lazy(() => import("@/components/dialogs/remote-dialog"));
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
 );
+const WorktreesDialog = lazy(() =>
+  import("@/components/worktrees/worktrees-dialog").then((m) => ({ default: m.WorktreesDialog })),
+);
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
 
@@ -93,10 +104,22 @@ function useKeepMounted(active: boolean, delayMs = 250): boolean {
 }
 
 /** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
-function LazyModal({ active, children }: { active: boolean; children: ReactNode }) {
+function LazyModal({
+  active,
+  onDismiss,
+  children,
+}: {
+  active: boolean;
+  onDismiss?: () => void;
+  children: ReactNode;
+}) {
   const mounted = useKeepMounted(active);
   if (!mounted) return null;
-  return <Suspense fallback={null}>{children}</Suspense>;
+  return (
+    <ChunkErrorBoundary variant="modal" resetKey={active} onDismiss={onDismiss}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </ChunkErrorBoundary>
+  );
 }
 
 /** 检查面板分包加载占位：150ms 内不闪旋转图标，避免本地命中缓存时出现抖动。 */
@@ -136,14 +159,50 @@ export function App() {
   const updateOpen = useUpdates((state) => state.open);
   const remoteOpen = useRemote((state) => state.open);
   const monitorOpen = useUi((state) => state.monitor);
+  const worktreesOpen = useUi((state) => state.worktrees.open);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
-  const focusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
+  const online = useConnection((state) => state.status === "online");
+  const targetSyncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
+  const targetHasView = useTranscript((state) => Boolean(state.bySession[sessionId]));
+  const targetWaitForSync =
+    sessionId !== "draft-session" &&
+    targetSyncing &&
+    online &&
+    (getThreadScroll(sessionId, false)?.atBottom ?? true);
+  const targetReady = sessionId === "draft-session" || (targetHasView && !targetWaitForSync);
+
+  // 切入尚未就绪的新会话或贴底同步中的会话时，150ms 内保持展示上一个已就绪会话：
+  // 消除本地快速切换时的整屏白屏与顶栏/输入框卸载重挂，超 150ms 再切到加载指示器。
+  const [settledSessionId, setSettledSessionId] = useState<string | null>(() =>
+    targetReady ? sessionId : null,
+  );
+  if (targetReady && settledSessionId !== sessionId) {
+    setSettledSessionId(sessionId);
+  }
+  const previousHasView = useTranscript((state) =>
+    settledSessionId && settledSessionId !== "draft-session"
+      ? Boolean(state.bySession[settledSessionId])
+      : false,
+  );
+  const loadingTimedOut = useDelayedFlag(!targetReady, 150);
+  const holdingPrevious =
+    !targetReady &&
+    !loadingTimedOut &&
+    settledSessionId !== null &&
+    settledSessionId !== sessionId &&
+    settledSessionId !== "draft-session" &&
+    previousHasView;
+  const stageSessionId = holdingPrevious ? settledSessionId : sessionId;
+
+  const targetFocusedStack = useUi((state) => state.focusedAgents[sessionId]) ?? EMPTY_FOCUS_STACK;
+  const targetFocusedAgentId = targetFocusedStack.at(-1) ?? null;
+  const focusedStack = useUi((state) => state.focusedAgents[stageSessionId]) ?? EMPTY_FOCUS_STACK;
   const focusedAgentId = focusedStack.at(-1) ?? null;
   const focusedParentId =
-    focusedStack.length > 1 ? focusedStack[focusedStack.length - 2] : sessionId;
+    focusedStack.length > 1 ? focusedStack[focusedStack.length - 2] : stageSessionId;
   const focusedReady = useTranscript((state) =>
     focusedAgentId ? Boolean(state.metaBySession[focusedAgentId]) : false,
   );
@@ -152,15 +211,19 @@ export function App() {
   const inspectorMounted = useKeepMounted(panelOpen);
   // 草稿与还没有任何消息的会话走欢迎页；真实会话还在加载时显示占位。
   const stage = useTranscript((state) => {
-    const view = state.bySession[sessionId];
-    if (!view) return sessionId === "draft-session" ? "welcome" : "loading";
+    const view = state.bySession[stageSessionId];
+    if (!view) return stageSessionId === "draft-session" ? "welcome" : "loading";
+    // 首条消息尚未入库时也要让用户能处理准备失败或恢复历史。
+    const status = view.info.worktree?.status;
+    if (status === "prepare_failed" || status === "preparing" || status === "cleaned")
+      return "chat";
     return view.blocks.length === 0 && !view.running && !view.hasMore ? "welcome" : "chat";
   });
-  const showStageSpinner = useDelayedFlag(stage === "loading", 150);
+  const showStageSpinner = stage === "loading" && loadingTimedOut;
   const showFocusedSpinner = useDelayedFlag(Boolean(focusedAgentId && !focusedReady), 150);
 
   useEffect(() => {
-    rpc.connect();
+    rpc.connect(refreshSessionsOnResume);
     return () => rpc.dispose();
   }, []);
 
@@ -172,14 +235,14 @@ export function App() {
   }, [active, needsDraft]);
 
   useEffect(() => {
-    if (focusedAgentId) {
-      void loadReadOnlySession(focusedAgentId).catch(() => undefined);
+    if (targetFocusedAgentId) {
+      void loadReadOnlySession(targetFocusedAgentId).catch(() => undefined);
     }
-  }, [focusedAgentId]);
+  }, [targetFocusedAgentId]);
 
   // Full View 聚焦子代理时，非编辑态按 Esc 退出一层回到父会话（与 TUI 键位对齐）。
   useEffect(() => {
-    if (!focusedAgentId || (panelOpen && panelMaximized)) return;
+    if (holdingPrevious || !focusedAgentId || (panelOpen && panelMaximized)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (useUi.getState().overviewOpen) return;
@@ -206,53 +269,59 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [focusedAgentId, panelOpen, panelMaximized, sessionId]);
+  }, [holdingPrevious, focusedAgentId, panelOpen, panelMaximized, sessionId]);
 
   return (
     <MotionConfig reducedMotion="user">
       <LazyMotion features={domAnimation}>
         <TooltipProvider delayDuration={300}>
           {inPlayground ? (
-            <Suspense
-              fallback={
-                <div className="flex h-dvh w-screen items-center justify-center bg-background">
-                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                </div>
-              }
-            >
-              <ImagePlaygroundApp />
-            </Suspense>
+            <ChunkErrorBoundary variant="page" resetKey={route}>
+              <Suspense
+                fallback={
+                  <div className="flex h-dvh w-screen items-center justify-center bg-background">
+                    <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                  </div>
+                }
+              >
+                <ImagePlaygroundApp />
+              </Suspense>
+            </ChunkErrorBoundary>
           ) : route === "plugins" ? (
             <AppFrame
               main={
-                <Suspense
-                  fallback={
-                    <div className="flex flex-1 items-center justify-center">
-                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                <ChunkErrorBoundary variant="page" resetKey={route}>
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center">
+                        <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                      </div>
+                    }
+                  >
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <PluginsPage />
                     </div>
-                  }
-                >
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <PluginsPage />
-                  </div>
-                </Suspense>
+                  </Suspense>
+                </ChunkErrorBoundary>
               }
               rightbar={null}
             />
           ) : route === "reports" ? (
             <AppFrame
               main={
-                <Suspense
-                  fallback={
-                    <div className="flex flex-1 items-center justify-center">
-                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                <ChunkErrorBoundary variant="page" resetKey={route}>
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center">
+                        <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                      </div>
+                    }
+                  >
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <ReportsPage />
                     </div>
-                  }
-                >
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <ReportsPage />
-                  </div>
-                </Suspense>
+                  </Suspense>
+                </ChunkErrorBoundary>
               }
               rightbar={null}
             />
@@ -265,10 +334,15 @@ export function App() {
                   focusedAgentId ? (
                     <div
                       key={`agent:${focusedAgentId}`}
-                      className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
+                      aria-busy={holdingPrevious || undefined}
+                      className={
+                        holdingPrevious
+                          ? "moc-fade-in pointer-events-none flex h-full min-h-0 flex-1 flex-col"
+                          : "moc-fade-in flex h-full min-h-0 flex-1 flex-col"
+                      }
                     >
                       <ChatOutlineProvider>
-                        <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                        <SubagentFocusHeader rootSessionId={stageSessionId} stack={focusedStack} />
                         {focusedReady ? (
                           <ChatThread sessionId={focusedAgentId} />
                         ) : (
@@ -283,12 +357,13 @@ export function App() {
                         parentSessionId={focusedParentId}
                         agentId={focusedAgentId}
                         variant="full"
-                        onEscapeEmpty={() => popSubagentFocus(sessionId)}
+                        onEscapeEmpty={() => popSubagentFocus(stageSessionId)}
                       />
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                      <WelcomeView sessionId={sessionId} />
+                      <WorktreeNotice sessionId={stageSessionId} />
+                      <WelcomeView sessionId={stageSessionId} />
                     </div>
                   ) : stage === "loading" ? (
                     <div className="flex h-full flex-1 items-center justify-center">
@@ -297,21 +372,38 @@ export function App() {
                       )}
                     </div>
                   ) : (
-                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                    <div
+                      aria-busy={holdingPrevious || undefined}
+                      className={
+                        holdingPrevious
+                          ? "moc-fade-in pointer-events-none flex h-full min-h-0 flex-1 flex-col"
+                          : "moc-fade-in flex h-full min-h-0 flex-1 flex-col"
+                      }
+                    >
                       <ChatOutlineProvider>
-                        <SessionHeader sessionId={sessionId} />
-                        <ChatThread sessionId={sessionId} />
+                        <SessionHeader sessionId={stageSessionId} />
+                        <div className="shrink-0 px-4 empty:hidden">
+                          <WorktreeBanner sessionId={stageSessionId} />
+                          <WorktreeNotice sessionId={stageSessionId} />
+                        </div>
+                        <ChatThread sessionId={stageSessionId} />
                       </ChatOutlineProvider>
-                      <BrowserWaitingBar sessionId={sessionId} />
-                      <ComposerBar sessionId={sessionId} />
+                      <BrowserWaitingBar sessionId={stageSessionId} />
+                      <ComposerBar sessionId={stageSessionId} />
                     </div>
                   )
                 }
                 rightbar={
                   inspectorMounted ? (
-                    <Suspense fallback={<InspectorLoadingFallback />}>
-                      <InspectorPanel sessionId={sessionId} />
-                    </Suspense>
+                    <ChunkErrorBoundary
+                      variant="panel"
+                      resetKey={`${sessionId}:${panelOpen}`}
+                      onDismiss={() => usePanel.getState().setOpen(sessionId, false)}
+                    >
+                      <Suspense fallback={<InspectorLoadingFallback />}>
+                        <InspectorPanel sessionId={sessionId} />
+                      </Suspense>
+                    </ChunkErrorBoundary>
                   ) : null
                 }
                 rightbarOpen={panelOpen}
@@ -319,55 +411,89 @@ export function App() {
                 onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
                 onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
               />
-              <LazyModal active={folderPickerOpen}>
+              <LazyModal
+                active={folderPickerOpen}
+                onDismiss={() => useUi.getState().set({ folderPicker: { open: false } })}
+              >
                 <WorkspacePicker />
               </LazyModal>
-              <LazyModal active={paletteOpen}>
+              <LazyModal
+                active={paletteOpen}
+                onDismiss={() => useUi.getState().set({ palette: false })}
+              >
                 <CommandPalette />
               </LazyModal>
-              <LazyModal active={quickOpen}>
+              <LazyModal
+                active={quickOpen}
+                onDismiss={() => useUi.getState().set({ quickOpen: false })}
+              >
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
               <FileCloseConfirm sessionId={sessionId} />
               <DeleteSessionDialog />
               <DeleteWorkspaceDialog />
-              <LazyModal active={toolsSession !== null}>
+              <LazyModal
+                active={toolsSession !== null}
+                onDismiss={() => useUi.getState().set({ toolsSession: null })}
+              >
                 <ToolsDialog
                   sessionId={toolsSession}
                   onClose={() => useUi.getState().set({ toolsSession: null })}
                 />
               </LazyModal>
-              <LazyModal active={featuresOpen}>
+              <LazyModal
+                active={featuresOpen}
+                onDismiss={() => useUi.getState().set({ features: false })}
+              >
                 <FeaturesDialog />
               </LazyModal>
-              <LazyModal active={doctorOpen}>
+              <ShellCheckDialog />
+              <LazyModal
+                active={doctorOpen}
+                onDismiss={() => useUi.getState().set({ doctor: false })}
+              >
                 <DoctorDialog />
               </LazyModal>
-              <LazyModal active={monitorOpen}>
+              <LazyModal
+                active={monitorOpen}
+                onDismiss={() => useUi.getState().set({ monitor: false })}
+              >
                 <MonitorDialog />
               </LazyModal>
-              <LazyModal active={contextDialogOpen}>
+              <LazyModal
+                active={worktreesOpen}
+                onDismiss={() => useUi.getState().set({ worktrees: { open: false } })}
+              >
+                <WorktreesDialog />
+              </LazyModal>
+              <LazyModal
+                active={contextDialogOpen}
+                onDismiss={() => useUi.getState().set({ contextDialog: null })}
+              >
                 <ContextDialog />
               </LazyModal>
             </>
           )}
-          <LazyModal active={settingsOpen}>
+          <LazyModal
+            active={settingsOpen}
+            onDismiss={() => useUi.getState().set({ settings: { open: false } })}
+          >
             <SettingsFrame>
               <SettingsContent source={settingsDialog} dialog>
                 {(Settings) => <Settings />}
               </SettingsContent>
             </SettingsFrame>
           </LazyModal>
-          <LazyModal active={updateOpen}>
+          <LazyModal active={updateOpen} onDismiss={() => useUpdates.getState().setOpen(false)}>
             <UpdateDialog />
           </LazyModal>
-          <LazyModal active={remoteOpen}>
+          <LazyModal active={remoteOpen} onDismiss={() => useRemote.getState().setOpen(false)}>
             <RemoteDialog />
           </LazyModal>
           <SessionAlertSyncHost />
           <SketchModalHost />
           <Toaster />
-          <DirectNotice />
+          <RemoteNotice />
         </TooltipProvider>
       </LazyMotion>
     </MotionConfig>

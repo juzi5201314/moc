@@ -3,7 +3,7 @@
 // 本 store 保持对 files/terminal 的零依赖，带副作用的打开/关闭由 panel-actions.ts 协调。
 
 import { create } from "zustand";
-import type { FileTarget } from "@/lib/file-target";
+import { type FileTarget, normalizeFsPath } from "@/lib/file-target";
 import { readLegacyInspectorTab } from "./layout";
 
 export type GroupId = "primary" | "secondary";
@@ -17,6 +17,7 @@ export type TabRef =
   | { kind: "btw" }
   | { kind: "jobs" }
   | { kind: "swarm" }
+  | { kind: "turbo" }
   | { kind: "agent"; agentId: string };
 
 export type PanelTab = {
@@ -80,6 +81,8 @@ export function tabKey(ref: TabRef): string {
       return "jobs";
     case "swarm":
       return "swarm";
+    case "turbo":
+      return "turbo";
     case "agent":
       return `agent:${ref.agentId}`;
   }
@@ -273,6 +276,7 @@ function isValidRef(value: unknown): value is TabRef {
     case "btw":
     case "jobs":
     case "swarm":
+    case "turbo":
       return true;
     default:
       return false;
@@ -283,6 +287,7 @@ function hydrateGroup(id: GroupId, raw: unknown): PanelGroup {
   if (!raw || typeof raw !== "object") return emptyGroup(id);
   const obj = raw as Partial<PersistedGroup>;
   const tabs: PanelTab[] = [];
+  let active = typeof obj.active === "string" && obj.active !== "launcher" ? obj.active : null;
   let hadLegacyLauncher = false;
   if (Array.isArray(obj.tabs)) {
     for (const item of obj.tabs) {
@@ -295,11 +300,13 @@ function hydrateGroup(id: GroupId, raw: unknown): PanelGroup {
       }
       if (isValidRef(ref)) {
         const entry = item as { ref: TabRef; preview?: boolean; pinned?: boolean };
-        tabs.push(makeTab(entry.ref, Boolean(entry.preview), Boolean(entry.pinned)));
+        // 旧标签可能把 `/` 拼到 Windows 扩展路径上；选中项也按新路径恢复。
+        const restored = ref.kind === "file" ? remapRef(ref, normalizeFsPath) : ref;
+        if (active === tabKey(ref)) active = tabKey(restored);
+        tabs.push(makeTab(restored, Boolean(entry.preview), Boolean(entry.pinned)));
       }
     }
   }
-  const active = typeof obj.active === "string" && obj.active !== "launcher" ? obj.active : null;
   const launcher =
     Boolean(obj.launcher) || obj.active === "launcher" || (hadLegacyLauncher && tabs.length === 0);
   const mru = tabs.map((item) => item.key);
@@ -470,7 +477,7 @@ export type PanelState = {
   cycleTab: (sessionId: string, delta: 1 | -1) => void;
   activateTabByIndex: (sessionId: string, index: number) => void;
 
-  remapFilePaths: (remap: (path: string) => string) => void;
+  remapFilePaths: (remap: (path: string) => string, worktreeSessionId?: string) => void;
   focusSwarmPost: (sessionId: string, seq: number, swarmId?: string) => void;
   clearSwarmFocus: (sessionId: string) => void;
   migrateDraft: (newSessionId: string) => void;
@@ -1108,16 +1115,23 @@ export const usePanel = create<PanelState>()((set, get) => {
         };
       }),
 
-    remapFilePaths: (remap) => {
+    remapFilePaths: (remap, worktreeSessionId) => {
+      // 文件改名会改变所有引用；切换工作树时历史 diff 仍属于原路径。
+      const mapRef = (ref: TabRef) =>
+        worktreeSessionId && ref.kind === "diff" ? ref : remapRef(ref, remap);
       const current = get().bySession;
       let changed = false;
       const nextBySession: Record<string, SessionPanel> = {};
       for (const [id, panel] of Object.entries(current)) {
+        if (worktreeSessionId && id !== worktreeSessionId) {
+          nextBySession[id] = panel;
+          continue;
+        }
         let sessionChanged = false;
         const remapGroup = (grp: PanelGroup): PanelGroup => {
           const keyMap = new Map<string, string>();
           const tabs = grp.tabs.map((item) => {
-            const nextRef = remapRef(item.ref, remap);
+            const nextRef = mapRef(item.ref);
             if (nextRef === item.ref) return item;
             sessionChanged = true;
             const nextKey = tabKey(nextRef);
@@ -1135,7 +1149,7 @@ export const usePanel = create<PanelState>()((set, get) => {
         const primary = remapGroup(panel.groups.primary);
         const secondary = remapGroup(panel.groups.secondary);
         const closed = panel.closed.map((ref) => {
-          const next = remapRef(ref, remap);
+          const next = mapRef(ref);
           if (next !== ref) sessionChanged = true;
           return next;
         });

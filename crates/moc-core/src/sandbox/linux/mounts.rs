@@ -42,72 +42,64 @@ impl Tree {
             });
         };
         let scratch = policy.scratch.as_deref();
-        if policy.mode == Mode::Landlock {
-            if let Some(scratch) = scratch {
-                add(&scratch.tmp, Kind::Write, None);
+        if policy.mode == Mode::Workspace {
+            add(Path::new("/"), Kind::Read, None);
+            if let Some(home) = overlay_home(policy) {
+                add(&home, Kind::Overlay, None);
             }
         } else {
-            if policy.mode == Mode::Workspace {
-                add(Path::new("/"), Kind::Read, None);
-                if let Some(home) = overlay_home(policy) {
-                    add(&home, Kind::Overlay, None);
+            for root in runtime_read_roots() {
+                let dest = Path::new(root);
+                if dest == Path::new("/dev") {
+                    continue;
                 }
-            } else {
-                for root in runtime_read_roots() {
-                    let dest = Path::new(root);
-                    if dest == Path::new("/dev") {
-                        continue;
-                    }
-                    let Ok(real) = dest.canonicalize() else {
-                        continue;
-                    };
-                    let alias =
-                        real != dest && runtime_read_roots().iter().any(|p| real.starts_with(p));
-                    add(
-                        dest,
-                        if alias { Kind::Alias } else { Kind::Read },
-                        Some(&real),
-                    );
-                }
-                for (entry, real) in &policy.host.aliases {
-                    if !policy.denied(entry, crate::sandbox::Access::Read)
-                        && !policy.denied(real, crate::sandbox::Access::Read)
-                    {
-                        add(entry, Kind::Alias, Some(real));
-                    }
-                }
-            }
-            if policy.host.tmp.is_none() {
+                let Ok(real) = dest.canonicalize() else {
+                    continue;
+                };
+                let alias =
+                    real != dest && runtime_read_roots().iter().any(|p| real.starts_with(p));
                 add(
-                    Path::new("/tmp"),
-                    Kind::Scratch,
-                    scratch.map(|s| s.tmp.as_path()),
+                    dest,
+                    if alias { Kind::Alias } else { Kind::Read },
+                    Some(&real),
                 );
-            } else if let Some(scratch) = scratch {
-                add(&scratch.tmp, Kind::Scratch, Some(&scratch.tmp));
             }
+            for (entry, real) in &policy.host.aliases {
+                if !policy.denied(entry, crate::sandbox::Access::Read)
+                    && !policy.denied(real, crate::sandbox::Access::Read)
+                {
+                    add(entry, Kind::Alias, Some(real));
+                }
+            }
+        }
+        if policy.host_tmp().is_none() {
             add(
-                Path::new("/var/tmp"),
+                Path::new("/tmp"),
                 Kind::Scratch,
-                scratch.map(|s| s.var_tmp.as_path()),
+                scratch.map(|s| s.tmp.as_path()),
             );
-            if policy.mode == Mode::WorkspaceOnly
-                && let Some(scratch) = scratch
-            {
-                add(&scratch.home, Kind::Scratch, Some(&scratch.home));
-            }
+        } else if let Some(scratch) = scratch {
+            add(&scratch.tmp, Kind::Scratch, Some(&scratch.tmp));
+        }
+        add(
+            Path::new("/var/tmp"),
+            Kind::Scratch,
+            scratch.map(|s| s.var_tmp.as_path()),
+        );
+        if policy.mode == Mode::WorkspaceOnly
+            && let Some(scratch) = scratch
+        {
+            add(&scratch.home, Kind::Scratch, Some(&scratch.home));
         }
         for root in policy.roots(true) {
             if root.access == crate::sandbox::Access::Write {
                 add(root.path, Kind::Write, None);
-            } else if policy.mode != Mode::Landlock {
+            } else {
                 add(root.path, Kind::Read, None);
             }
         }
-        if policy.mode != Mode::Landlock {
-            add(Path::new("/dev"), Kind::Private, None);
-            add(Path::new("/proc"), Kind::Private, None);
-        }
+        add(Path::new("/dev"), Kind::Private, None);
+        add(Path::new("/proc"), Kind::Private, None);
         mounts.sort_by(|a, b| {
             a.dest
                 .cmp(&b.dest)
@@ -197,14 +189,23 @@ impl Tree {
         if reserved(&policy.workspace) {
             return Err("workspace conflicts with private /dev or /proc".into());
         }
+        let validate_bind = |field: &str, path: &Path| -> Result<(), String> {
+            if reserved(path) {
+                return Err(format!(
+                    "{field}: {} conflicts with private /dev or /proc",
+                    path.display()
+                ));
+            }
+            super::rules::open(path)
+                .map(|_| ())
+                .map_err(|e| format!("{field}: cannot bind {}: {e}", path.display()))
+        };
         for (field, paths) in [
             ("sandbox.extra_read_paths", &policy.extra_read),
             ("sandbox.extra_write_paths", &policy.extra_write),
         ] {
             for path in paths {
-                if reserved(path) || super::rules::open(path).is_err() {
-                    return Err(format!("{field}: cannot bind {}", path.display()));
-                }
+                validate_bind(field, path)?;
             }
         }
         for path in policy
@@ -212,12 +213,7 @@ impl Tree {
             .iter()
             .filter_map(|rule| rule.existing_mount_path())
         {
-            if reserved(path) || super::rules::open(path).is_err() {
-                return Err(format!(
-                    "sandbox.allowed_dirs: cannot bind {}",
-                    path.display()
-                ));
-            }
+            validate_bind("sandbox.allowed_dirs", path)?;
         }
         let mut result = Vec::new();
         let mut hidden: Vec<&Path> = Vec::new();
@@ -227,7 +223,9 @@ impl Tree {
             (false, &policy.deny_write, "sandbox.deny_write_paths"),
         ] {
             for path in paths {
-                let invalid = || format!("{field}: cannot safely mask {}", path.display());
+                let invalid = |reason: &str| {
+                    format!("{field}: cannot safely mask {}: {reason}", path.display())
+                };
                 if hidden.iter().any(|p| path.starts_with(p))
                     || (!read && readonly.iter().any(|p| path.starts_with(p)))
                 {
@@ -239,7 +237,9 @@ impl Tree {
                         .components()
                         .any(|part| part == std::path::Component::ParentDir)
                 {
-                    return Err(invalid());
+                    return Err(invalid(
+                        "path is not absolute, contains '..' or includes the workspace",
+                    ));
                 }
                 let nested = self
                     .0
@@ -247,7 +247,7 @@ impl Tree {
                     .any(|m| m.dest != *path && m.dest.starts_with(path));
                 let Some(mount) = self.0.iter().rev().find(|m| path.starts_with(&m.dest)) else {
                     if nested {
-                        return Err(invalid());
+                        return Err(invalid("path contains a mount but has no covering mount"));
                     }
                     continue;
                 };
@@ -262,28 +262,33 @@ impl Tree {
                     continue;
                 }
                 if nested || (!read && hidden.iter().any(|p| p.starts_with(path))) {
-                    return Err(invalid());
+                    return Err(invalid(
+                        "restriction overlaps a nested mount or read denial",
+                    ));
                 }
                 // 临时树可能跨命令复用，不能拿宿主同名文件作为其遮罩源；私有系统树也不允许重挂。
                 if matches!(mount.kind, Kind::Scratch | Kind::Private) {
-                    return Err(invalid());
+                    return Err(invalid("private sandbox mount"));
                 }
                 let meta = super::rules::open(path)
                     .and_then(|file| file.metadata())
-                    .map_err(|_| invalid())?;
+                    .map_err(|e| invalid(&e.to_string()))?;
                 if !meta.is_file() && !meta.is_dir() {
-                    return Err(invalid());
+                    return Err(invalid("not a regular file or directory"));
                 }
                 if mount.kind == Kind::Overlay
                     && let Some(scratch) = &policy.scratch
                 {
-                    let relative = path.strip_prefix(&mount.dest).map_err(|_| invalid())?;
+                    let relative = path
+                        .strip_prefix(&mount.dest)
+                        .map_err(|e| invalid(&e.to_string()))?;
                     for suffix in relative.ancestors().filter(|p| !p.as_os_str().is_empty()) {
                         let upper = scratch.overlay_upper.join(suffix);
                         match upper.symlink_metadata() {
                             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                             Ok(m) if m.is_dir() && (suffix != relative || meta.is_dir()) => (),
-                            _ => return Err(invalid()),
+                            Err(e) => return Err(invalid(&e.to_string())),
+                            Ok(_) => return Err(invalid("conflicting HOME overlay entry")),
                         }
                     }
                 }
@@ -305,7 +310,7 @@ impl Tree {
 }
 
 pub(super) fn overlay_home(policy: &SandboxPolicy) -> Option<PathBuf> {
-    if !policy.overlay_home || policy.mode != Mode::Workspace {
+    if policy.read_only || !policy.overlay_home || policy.mode != Mode::Workspace {
         return None;
     }
     let home = PathBuf::from(std::env::var_os("HOME")?)

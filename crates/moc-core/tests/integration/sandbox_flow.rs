@@ -237,7 +237,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
         )])],
     )
     .await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = full_session(&h).await;
     let mut events = h.events.subscribe();
     let switch = async {
         loop {
@@ -351,7 +351,7 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
+async fn workspace_guard_checks_escalation_before_payload_and_skips_full_only_rules() {
     use crate::support::{mount_tool_rounds, text_stream, tool_stream};
     use serde_json::json;
 
@@ -404,10 +404,8 @@ async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
     assert_eq!(results.len(), 5);
     for result in results {
         let prefix = match result.tool_call_id.as_str() {
-            "narrow" | "normal" => "[E_BAD_PAYLOAD]",
-            "read_wider" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
-            "escape" => "[E_BASH_GUARD]",
-            "custom" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: command matched",
+            "narrow" | "normal" | "custom" => "[E_BAD_PAYLOAD]",
+            "read_wider" | "escape" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
             id => panic!("未知的探针：{id}"),
         };
         assert!(
@@ -474,6 +472,19 @@ async fn set_permission_rejects_modes_without_a_runner() {
 async fn unavailable_initial_permission_never_creates_a_host_session() {
     use moc_protocol::methods::{SessionNew, SessionNewParams};
     let harness = harness_with(SandboxSupport::full_only()).await;
+    let options = harness
+        .client
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(options.opening_mode(), SessionPermission::Full);
+    assert!(!options.available(options.default_mode));
+    assert!(
+        options
+            .modes
+            .iter()
+            .any(|item| item.mode == options.default_mode && item.reason.is_some())
+    );
     let error = harness
         .client
         .call::<SessionNew>(SessionNewParams::default())
@@ -481,8 +492,8 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
         .expect_err("默认工作区模式不可用时不能自动切到 Full");
     assert!(error.to_string().contains("workspace"));
     for permission in [
+        SessionPermission::Workspace,
         SessionPermission::WorkspaceOnly,
-        SessionPermission::Landlock,
     ] {
         let error = harness
             .client
@@ -492,11 +503,7 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
             })
             .await
             .expect_err("不能用 Full 代替不可用的权限模式");
-        if cfg!(target_os = "linux") || permission != SessionPermission::Landlock {
-            assert!(error.to_string().contains(permission.as_str()));
-        } else {
-            assert!(!error.to_string().contains("landlock"));
-        }
+        assert!(error.to_string().contains(permission.as_str()));
     }
     harness.close().await;
 }
@@ -582,17 +589,30 @@ async fn web_must_commit_initial_mode_and_version_together() {
     h.close().await;
 }
 
-#[cfg(not(target_os = "linux"))]
 #[tokio::test]
-async fn foreign_default_is_preserved_but_not_selectable() {
+async fn loopback_probe_reason_survives_shared_core_and_session_start() {
     use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
+    let mut support = all_modes();
+    let reason = "sandbox_apply: Operation not permitted";
+    support
+        .failures
+        .push(("workspace-loopback".into(), reason.into()));
+    let shared: SandboxSupport =
+        serde_json::from_value(serde_json::to_value(&support).unwrap()).unwrap();
+    assert_eq!(shared.failure("workspace-loopback"), Some(reason));
+    assert!(
+        shared
+            .diagnostics()
+            .iter()
+            .any(|line| line.contains(reason))
+    );
     let h = Harness::with_sandbox_support(
         "http://127.0.0.1:1",
         "openai_chat",
         "test/gpt-test:off",
         "test/gpt-test:off",
-        "[sandbox]\ndefault_mode='landlock'",
-        all_modes(),
+        "[sandbox]\ndefault_mode='workspace'\nexternal_network=false",
+        shared,
     )
     .await;
     let options = h
@@ -600,8 +620,39 @@ async fn foreign_default_is_preserved_but_not_selectable() {
         .call::<SessionPermissionOptions>(Default::default())
         .await
         .unwrap();
-    assert_eq!(options.current, SessionPermission::Landlock);
-    assert!(!options.modes.iter().any(|m| m.mode == options.current));
+    let selected = options
+        .modes
+        .iter()
+        .find(|m| m.mode == options.current)
+        .unwrap();
+    assert_eq!(selected.reason.as_deref(), Some(reason));
+    let error = h
+        .client
+        .call::<SessionNew>(SessionNewParams::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(reason), "{error}");
+    h.close().await;
+}
+#[tokio::test]
+async fn legacy_write_filter_requires_a_working_workspace() {
+    use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
+    let h = Harness::with_sandbox_support(
+        "http://127.0.0.1:1",
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\ndefault_mode='landlock'",
+        SandboxSupport::full_only(),
+    )
+    .await;
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(options.current, SessionPermission::Workspace);
+    assert!(!options.available(options.current));
     for permission in [None, Some(options.current)] {
         h.client
             .call::<SessionNew>(SessionNewParams {
@@ -609,7 +660,7 @@ async fn foreign_default_is_preserved_but_not_selectable() {
                 ..Default::default()
             })
             .await
-            .expect_err("跨平台配置不能隐式放行");
+            .expect_err("旧配置不能在工作区不可用时隐式放行");
     }
     full_session(&h).await;
     h.close().await;
@@ -621,10 +672,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
     use moc_protocol::{
         SessionNew, SessionNewParams, SessionPermissionOptions, SessionPermissionOptionsParams,
     };
-    let mut support = all_modes();
-    support.modes.push(SessionPermission::Landlock);
-    support.landlock_abi = 7;
-    let h = harness_with(support).await;
+    let h = harness_with(all_modes()).await;
     let cwd = h.root.path().join("cold");
     let config = cwd.join(".moc/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -647,7 +695,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
         .call::<SessionPermissionOptions>(params.clone())
         .await
         .unwrap();
-    assert_eq!(options.default_mode, SessionPermission::Landlock);
+    assert_eq!(options.default_mode, SessionPermission::Workspace);
     assert!(!marker.exists());
     assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 1);
     std::fs::write(&config, policy).unwrap();
@@ -656,7 +704,7 @@ async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
         ..Default::default()
     };
     let created = h.client.call::<SessionNew>(create.clone()).await.unwrap();
-    assert_eq!(created.permission, SessionPermission::Landlock);
+    assert_eq!(created.permission, SessionPermission::Workspace);
     let mtime = config.metadata().unwrap().modified().unwrap();
     std::fs::write(&config, policy.replace("true", "false")).unwrap();
     std::fs::File::open(&config)

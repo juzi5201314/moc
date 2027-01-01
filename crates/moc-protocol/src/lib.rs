@@ -61,8 +61,9 @@ pub use service::{
 pub use methods::*;
 
 pub use moc_llm_types::{
-    ContentPart, FinishReason, ImageDetail, ImageSource, Message, MessageContent, ReasoningBlock,
-    Role, ToolCall, ToolDef, ToolResult, Usage, message_content,
+    ContentPart, DecisionAnswer, DecisionDialect, DecisionResponse, DecisionUsage, FinishReason,
+    ImageDetail, ImageSource, Message, MessageContent, ReasoningBlock, Role, ToolCall, ToolDef,
+    ToolResult, Usage, message_content,
 };
 
 /// 线上协议版本；major 相同即兼容，minor 差异忽略。

@@ -56,7 +56,12 @@ impl Direct {
     ) -> Option<CancellationToken> {
         let (index, _) = self.device(route, headers)?;
         let id = self.config.devices[index].id.clone();
-        Some(self.access.connect(id, &route.stop))
+        let access = if route.lan {
+            &mut self.lan_access
+        } else {
+            &mut self.access
+        };
+        Some(access.connect(id, &route.stop))
     }
 
     fn remember(&self, route: &Route, next: &mut Config) {
@@ -123,23 +128,22 @@ impl Direct {
             return StatusCode::GONE.into_response();
         }
         if let Some((index, value)) = self.device(route, headers) {
-            self.cancel_request(route, headers);
+            self.approvals.cancel(&route.origin, headers);
             return self.check(route, index, value, !supplied.is_empty());
         }
-        let result = match path {
-            "/auth/request" => return self.request(route, headers),
-            "/auth/claim" => self.claim(route, headers),
-            _ if constant_time_eq(self.token().as_bytes(), supplied.as_bytes()) => {
-                let cookie = self.issue(route, auth::browser_name(headers));
-                if cookie.is_ok() {
-                    self.cancel_request(route, headers);
-                }
-                cookie
+        let name = match path {
+            "/auth/request" => return self.approvals.request(&route.origin, headers),
+            "/auth/claim" => self.approvals.approved_name(&route.origin, headers),
+            "/auth" if constant_time_eq(self.token().as_bytes(), supplied.as_bytes()) => {
+                Ok(auth::browser_name(headers))
             }
             _ => Err(StatusCode::UNAUTHORIZED),
         };
-        match result {
-            Ok(cookie) => ([(header::SET_COOKIE, cookie)], Json(true)).into_response(),
+        match name.and_then(|name| self.issue(route, name)) {
+            Ok(cookie) => {
+                self.approvals.cancel(&route.origin, headers);
+                ([(header::SET_COOKIE, cookie)], Json(true)).into_response()
+            }
             Err(status) => status.into_response(),
         }
     }
@@ -161,6 +165,7 @@ impl Direct {
         self.save(next)?;
         if let Some(id) = id {
             self.access.disconnect(id);
+            self.lan_access.disconnect(id);
         } else {
             self.disconnect();
         }

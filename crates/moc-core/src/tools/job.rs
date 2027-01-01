@@ -66,7 +66,7 @@ pub(super) enum StopOrigin {
 struct Job {
     invocation: Option<approval::Invocation>,
     policy_version: Option<String>,
-    denial: Option<&'static str>,
+    denial: Option<crate::sandbox::Denial>,
     id: String,
     command: String,
     description: Option<String>,
@@ -95,6 +95,8 @@ struct Job {
     permit: Option<crate::concurrency::Permit>,
     /// 前台等待者；转入后台时取走（丢弃发送端即通知等待者返回）。
     attached: Option<oneshot::Sender<ForegroundResult>>,
+    /// 受管接力的命令不能越过交接边界。
+    foreground_only: bool,
     announce: Announce,
     log: JobLog,
     /// 模型已看到的逻辑输出位置（`JobLog` 的 `seen` 坐标）；`job output`/`job wait`/通知送达后推进。
@@ -354,13 +356,15 @@ fn truncate_to_lines(text: String, max_lines: usize) -> (String, u64) {
 pub(crate) async fn copy_output<R: AsyncRead + Unpin>(
     mut reader: R,
     log: JobLog,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
+    let mut nonempty = false;
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
-            return Ok(());
+            return Ok(nonempty);
         }
+        nonempty = true;
         log.append(&buffer[..read])?;
     }
 }
@@ -588,6 +592,7 @@ mod tests {
             group: None,
             permit: None,
             attached: None,
+            foreground_only: false,
             announce: Announce {
                 events: crate::service::events::SessionEventHub::new(
                     "ses".into(),

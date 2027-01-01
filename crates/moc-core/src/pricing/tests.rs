@@ -762,5 +762,3 @@ pricing = {{ input = 0.5 }}
 
     core.shutdown().await;
 }
-
-

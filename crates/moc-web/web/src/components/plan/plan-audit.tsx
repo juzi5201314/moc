@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
-import { parseSelector } from "@/lib/models";
+import { leadSelector, modelName, parseSelector } from "@/lib/models";
 import { rpc } from "@/protocol/client";
 import type {
   PlanInfo,
@@ -209,6 +209,7 @@ function ReviewReport({
 
 export function PlanAudit({
   sessionId,
+  sourceModel,
   plan,
   latest,
   disabled,
@@ -218,6 +219,7 @@ export function PlanAudit({
   details,
 }: {
   sessionId: string;
+  sourceModel: string;
   plan: PlanInfo;
   latest?: PlanReviewSummary;
   disabled: boolean;
@@ -229,10 +231,17 @@ export function PlanAudit({
   const t = useT();
   const [focus, setFocus] = useState("");
   const [model, setModel] = useState("");
-  const models = useConnection(selectModels);
-  const selected = parseSelector(model, models);
   const local = useReviewDetails(sessionId, plan, latest, !details);
-  const { history, error: loadError, reload } = details ?? local;
+  const { history, reviewerModel, error: loadError, reload } = details ?? local;
+  const models = useConnection(selectModels);
+  const inherit = reviewerModel === "inherit";
+  const roleSelector = inherit ? leadSelector(sourceModel) : (reviewerModel ?? "");
+  const role = parseSelector(roleSelector, models);
+  const roleLabel = role.id
+    ? `${modelName(role.id)} (${inherit ? "inherit" : "default"})`
+    : t("common.default");
+  const roleOption = role.level ? `${roleLabel} · ${role.level}` : roleLabel;
+  const selected = model ? parseSelector(model, models) : role;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const running = reviewRunning(latest);
@@ -339,9 +348,9 @@ export function PlanAudit({
             className="w-auto max-w-full"
             disabled={pending}
             value={model}
-            displayLabel={selected.id || t("pr.model_default")}
+            displayLabel={model ? modelName(selected.id) : roleLabel}
             displayLevel={selected.level}
-            specials={[{ value: "", label: t("pr.model_default") }]}
+            specials={[{ value: "", label: roleOption }]}
             onChange={setModel}
           />
           <Input

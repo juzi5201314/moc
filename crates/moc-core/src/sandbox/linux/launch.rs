@@ -28,7 +28,7 @@ static EXECUTABLE: OnceLock<File> = OnceLock::new();
 static BWRAP: OnceLock<Result<Bwrap, String>> = OnceLock::new();
 
 pub(super) struct Bwrap {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     file: File,
     pub bind_fd: bool,
 }
@@ -63,13 +63,15 @@ pub(super) fn bwrap() -> io::Result<&'static Bwrap> {
 
 impl Bwrap {
     fn detect() -> io::Result<Self> {
-        let path = super::host_program("bwrap")
-            .ok_or_else(|| io::Error::other("workspace launcher not found"))?;
+        let path = super::host_program("bwrap").ok_or_else(|| {
+            io::Error::other("bwrap executable not found in trusted search paths")
+        })?;
         let file = File::open(&path)?;
         let query = |arg| {
             let mut cmd = Command::new(fd_path(&file));
             cmd.env_clear().arg(arg);
-            super::probe::output(cmd, None).map_err(io::Error::other)
+            super::probe::output(cmd, None)
+                .map_err(|e| io::Error::other(format!("bwrap {arg}: {e}")))
         };
         query("--version")?;
         let help = query("--help")?;
@@ -108,11 +110,12 @@ fn fd_path(file: &File) -> OsString {
 type Environment = BTreeMap<OsString, OsString>;
 
 fn environment(
+    policy: &SandboxPolicy,
     proxy: &moc_network::Route,
     user: Option<&BTreeMap<String, String>>,
     forced: Vec<(OsString, OsString)>,
 ) -> Result<Environment, ToolError> {
-    let mut env: Environment = std::env::vars_os().collect();
+    let mut env: Environment = moc_shared::environment::vars().into_iter().collect();
     for (key, value) in proxy.env() {
         if let Some(value) = value {
             env.insert(key.into(), value.into());
@@ -123,7 +126,12 @@ fn environment(
     if let Some(user) = user {
         env.extend(user.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    env.extend(forced);
+    for (key, value) in forced {
+        if env.contains_key(&key) && key.to_str().is_some_and(|k| policy.cache_default(k)) {
+            continue;
+        }
+        env.insert(key, value);
+    }
     for key in ["ENV", "BASH_ENV", "MOC_LANDLOCK_FD", "MOC_PTC_WORKER_ABI"] {
         env.remove(OsStr::new(key));
     }
@@ -184,35 +192,25 @@ impl Launch {
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
-        let env = environment(proxy, user, wrapped.envs)?;
-        let mounted = policy.mode != Mode::Landlock;
+        let env = environment(policy, proxy, user, wrapped.envs)?;
         let mut args = wrapped.args;
-        let mut program = wrapped.program;
-        let tail = if mounted {
-            wrapped.target
-        } else {
-            std::iter::once(program.clone())
-                .chain(std::mem::take(&mut args))
-                .collect()
-        };
+        let tail = wrapped.target;
         let mut pass: Vec<OwnedFd> = Vec::new();
         let mut control = None;
         let io_error = |error: io::Error| unavailable(error.to_string());
-        if mounted {
-            let runner = bwrap().map_err(io_error)?;
-            runner
-                .bind_sources(&mut args, &mut pass)
-                .map_err(io_error)?;
-            program = if limits.is_some() && crate::limits::support().available {
-                let file = runner.file.try_clone().map_err(io_error)?;
-                let program = fd_path(&file);
-                pass.push(file.into());
-                program
-            } else {
-                fd_path(&runner.file)
-            };
-        }
-        if policy.landlock_abi >= 3 {
+        let runner = bwrap().map_err(io_error)?;
+        runner
+            .bind_sources(&mut args, &mut pass)
+            .map_err(io_error)?;
+        let program = if limits.is_some() && crate::limits::support().available {
+            let file = runner.file.try_clone().map_err(io_error)?;
+            let program = fd_path(&file);
+            pass.push(file.into());
+            program
+        } else {
+            fd_path(&runner.file)
+        };
+        if policy.landlock.abi != 0 {
             let executable = executable().map_err(io_error)?;
             let handle = executable.try_clone().map_err(io_error)?;
             let launcher = fd_path(&handle);
@@ -220,12 +218,7 @@ impl Launch {
             let request = Request {
                 executable: Identity::of(executable).map_err(io_error)?,
                 policy: Policy {
-                    abi: policy.landlock_abi,
-                    profile: moc_shared::sandbox::LandlockProfile::for_mode(
-                        policy.mode,
-                        policy.network,
-                        policy.landlock_abi,
-                    ),
+                    profile: policy.landlock,
                     host_pts: (policy.mode == Mode::WorkspaceOnly)
                         .then(|| Identity::of(&super::rules::open(Path::new("/dev/pts"))?))
                         .transpose()
@@ -239,17 +232,18 @@ impl Launch {
                     .collect(),
             };
             let (parent, child) = Control::new(request).map_err(io_error)?;
-            if mounted {
-                // --ro-bind-fd 会重新解析宿主路径，重编译后旧文件已没有路径。
-                // 让 bwrap 在私有 /proc 中直接执行继承的句柄。
-                args.extend(["--".into(), launcher]);
-            } else {
-                program = launcher;
-            }
+            // --ro-bind-fd 会重新解析宿主路径，重编译后旧文件已没有路径。
+            // 让 bwrap 在私有 /proc 中直接执行继承的句柄。
+            args.extend([
+                "--".into(),
+                launcher,
+                ENTRY.into(),
+                child.as_raw_fd().to_string().into(),
+            ]);
             args.extend([ENTRY.into(), child.as_raw_fd().to_string().into()]);
             control = Some(parent);
             pass.push(child);
-        } else if mounted {
+        } else {
             let fd = env_args(env).map_err(io_error)?;
             args.extend([
                 "--args".into(),
@@ -258,10 +252,9 @@ impl Launch {
             ]);
             args.extend(tail);
             pass.push(fd);
-        } else {
-            return Err(unavailable("Landlock requires ABI 3"));
         }
-        let (program, args) = crate::limits::wrap(program, args, limits);
+        let (program, args) = crate::limits::wrap(program, args, limits)
+            .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
         let mut command = Command::new(program);
         command.env_clear().args(args).current_dir(cwd);
         for key in [

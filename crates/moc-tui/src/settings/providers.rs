@@ -2,9 +2,11 @@
 //! 模型钻取编辑、按需添加请求参数、预设新建、连通性测试、模型发现与批量管理。
 
 use super::*;
-use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 use moc_protocol::ProviderTestResult;
+use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 
+mod decision;
+mod rename;
 #[cfg(test)]
 mod tests;
 
@@ -38,15 +40,16 @@ fn is_provider_connection_field(id: &str, field: &ConfigField) -> bool {
         && field.path.get(2).is_some_and(|p| p != "models")
 }
 
-pub const APIS: [(&str, &str); 4] = [
+pub const APIS: [(&str, &str); 5] = [
     ("openai_chat", "OpenAI Chat"),
     ("openai_responses", "OpenAI Responses"),
     ("anthropic_messages", "Anthropic Messages"),
     ("gemini_generate_content", "Gemini GenerateContent"),
+    ("decisions", "Decisions"),
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
-const MODEL_REF_PATHS: [(&str, &[&str]); 14] = [
+const MODEL_REF_PATHS: [(&str, &[&str]); 18] = [
     ("models.roles.explore", &["models", "roles", "explore"]),
     ("models.roles.title", &["models", "roles", "title"]),
     ("models.roles.browser", &["models", "roles", "browser"]),
@@ -54,7 +57,20 @@ const MODEL_REF_PATHS: [(&str, &[&str]); 14] = [
         "models.roles.plan_reviewer",
         &["models", "roles", "plan_reviewer"],
     ),
+    (
+        "models.roles.boost_worker",
+        &["models", "roles", "boost_worker"],
+    ),
+    (
+        "models.roles.boost_improver",
+        &["models", "roles", "boost_improver"],
+    ),
+    ("models.roles.approval", &["models", "roles", "approval"]),
     ("models.roles.image_gen", &["models", "roles", "image_gen"]),
+    (
+        "models.roles.compaction_evidence",
+        &super::controls::EVIDENCE_ROLE,
+    ),
     ("models.fusion.lead", &["models", "fusion", "lead"]),
     ("models.fusion.sidekick", &["models", "fusion", "sidekick"]),
     ("swarm.models.explore", &["swarm", "models", "explore"]),
@@ -110,15 +126,18 @@ pub(super) fn rewrite_selector(
     rewrite_single_selector(selector, provider, old_id, new_id)
 }
 
-fn selector_mentions_model(selector: &str, provider: &str, model: &str) -> bool {
-    if let Some(rest) = selector.strip_prefix(moc_shared::FUSION_PREFIX) {
-        let Some((lead, sidekick)) = rest.split_once('+') else {
-            return false;
-        };
-        return rewrite_single_selector(lead, provider, model, model).is_some()
-            || rewrite_single_selector(sidekick, provider, model, model).is_some();
+fn rewrite_reference(
+    path: &[String],
+    selector: &str,
+    provider: &str,
+    old_id: &str,
+    new_id: &str,
+) -> Option<String> {
+    if path == super::controls::EVIDENCE_ROLE {
+        return (selector == format!("{provider}/{old_id}"))
+            .then(|| format!("{provider}/{new_id}"));
     }
-    rewrite_single_selector(selector, provider, model, model).is_some()
+    rewrite_selector(selector, provider, old_id, new_id)
 }
 
 pub fn api_short_label(api: &str) -> &'static str {
@@ -127,6 +146,7 @@ pub fn api_short_label(api: &str) -> &'static str {
         "openai_responses" => "resp",
         "anthropic_messages" => "anth",
         "gemini_generate_content" => "gem",
+        "decisions" => "dec",
         _ => "",
     }
 }
@@ -222,6 +242,8 @@ pub struct Providers {
     pub discovery: Option<Discovery>,
     pub param_picker: Option<ParamPicker>,
     pub test: Option<TestState>,
+    pub decision_test: Option<decision::DecisionTest>,
+    pub unsaved: bool,
     pub(super) generation: u64,
 }
 
@@ -315,7 +337,9 @@ impl ProviderDraft {
             "api_key": self.key.input.text,
             "models": {}
         });
-        if let Some(version) = &self.azure_version {
+        if let Some(version) = &self.azure_version
+            && APIS[self.api].0 != "decisions"
+        {
             obj["endpoint"] = json!({ "Azure": { "api_version": version } });
         } else if APIS[self.api].0 == "gemini_generate_content"
             && let (Some(project), Some(location)) = (&self.vertex_project, &self.vertex_location)
@@ -378,6 +402,8 @@ impl Drop for Discovery {
 pub enum ProviderAction {
     New,
     Test,
+    ModelKind,
+    TestDecision(moc_protocol::DecisionSample),
     Fetch,
     Manual,
     FilterModels,
@@ -565,6 +591,7 @@ impl SettingsPanel {
     }
 
     pub fn open_model(&mut self, provider: &str, model: &str) {
+        self.providers.decision_test = None;
         self.providers.selected = Some(provider.to_owned());
         self.providers.editing_model = Some(model.to_owned());
         self.providers.model_subtab = ModelSubTab::General;
@@ -577,6 +604,7 @@ impl SettingsPanel {
     }
 
     pub fn close_model(&mut self) {
+        self.providers.decision_test = None;
         let model = self.providers.editing_model.take();
         self.providers.param_picker = None;
         self.providers.subtab = ProviderSubTab::Models;
@@ -594,6 +622,7 @@ impl SettingsPanel {
         let Some(pid) = path.get(1) else {
             return;
         };
+        self.providers.decision_test = None;
         self.providers.selected = Some(pid.clone());
         self.providers.sidebar = false;
         if path.get(2).map(String::as_str) == Some("models")
@@ -606,6 +635,8 @@ impl SettingsPanel {
             {
                 self.providers.pinned_params.insert(path.join("/"));
                 ModelSubTab::Params
+            } else if path.last().is_some_and(|key| key == "decision_dialect") {
+                ModelSubTab::General
             } else if path
                 .get(4)
                 .is_some_and(|key| moc_shared::catalog::model_runtime_key(key))
@@ -719,9 +750,44 @@ impl SettingsPanel {
                     let runtime = self.providers.model_subtab == ModelSubTab::Runtime;
                     if !runtime {
                         push_action(&mut rows, ProviderAction::RenameModel);
+                        if self.effective["providers"][id]["api"] != "decisions" {
+                            push_action(&mut rows, ProviderAction::ModelKind);
+                        }
+                        if self.is_decision_model(id, model) {
+                            push_action(
+                                &mut rows,
+                                ProviderAction::TestDecision(moc_protocol::DecisionSample::Text),
+                            );
+                            if self.effective["providers"][id]["models"][model]["input"]
+                                .as_array()
+                                .is_some_and(|input| input.iter().any(|v| v == "image"))
+                            {
+                                push_action(
+                                    &mut rows,
+                                    ProviderAction::TestDecision(
+                                        moc_protocol::DecisionSample::Image,
+                                    ),
+                                );
+                            }
+                        }
                     }
                     for (index, field) in self.fields.iter().enumerate() {
                         if !field.path.starts_with(&prefix) {
+                            continue;
+                        }
+                        if field.path.get(4).is_some_and(|key| key == "image_gen") {
+                            continue;
+                        }
+                        if field
+                            .path
+                            .last()
+                            .is_some_and(|key| key == "decision_dialect")
+                            && !runtime
+                        {
+                            rows.push(Row {
+                                depth: 0,
+                                kind: RowKind::Field(index),
+                            });
                             continue;
                         }
                         if field.path.get(4).map(String::as_str) == Some("compat")
@@ -745,7 +811,13 @@ impl SettingsPanel {
                         if !field.path.starts_with(&prefix) {
                             continue;
                         }
-                        if request_parameter(field) || is_raw_param_container(field) {
+                        if request_parameter(field)
+                            || is_raw_param_container(field)
+                            || field
+                                .path
+                                .last()
+                                .is_some_and(|key| key == "decision_dialect")
+                        {
                             continue;
                         }
                         if field.path.get(4).map(String::as_str) == Some("compat") || field.advanced
@@ -792,7 +864,14 @@ impl SettingsPanel {
                     push_action(&mut rows, ProviderAction::FilterModels);
                 }
                 if !self.providers.batch_models.is_empty() {
-                    push_action(&mut rows, ProviderAction::BatchReasoning);
+                    if self
+                        .providers
+                        .batch_models
+                        .iter()
+                        .all(|m| !self.is_decision_model(id, m))
+                    {
+                        push_action(&mut rows, ProviderAction::BatchReasoning);
+                    }
                     push_action(&mut rows, ProviderAction::BatchVision);
                     push_action(&mut rows, ProviderAction::BatchToggleEnabled);
                     push_action(&mut rows, ProviderAction::BatchDelete);
@@ -927,6 +1006,15 @@ impl SettingsPanel {
     pub fn provider_action_text(&self, action: &ProviderAction) -> String {
         match action {
             ProviderAction::New => t!("tui.providers.add").into_owned(),
+            ProviderAction::ModelKind => {
+                format!("{}: {}", t!("tui.decision.kind"), self.current_model_kind())
+            }
+            ProviderAction::TestDecision(moc_protocol::DecisionSample::Text) => {
+                t!("tui.decision.test_text").into_owned()
+            }
+            ProviderAction::TestDecision(moc_protocol::DecisionSample::Image) => {
+                t!("tui.decision.test_image").into_owned()
+            }
             ProviderAction::Test => match &self.providers.test {
                 Some(state) if state.pending.is_some() => t!("tui.providers.testing").into_owned(),
                 _ => t!("tui.providers.test").into_owned(),
@@ -1144,7 +1232,7 @@ impl SettingsPanel {
             .filter_map(|(label, segs)| {
                 let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
                 let current = get(&data.document, &path)?.as_str()?;
-                selector_mentions_model(current, provider, model).then_some(*label)
+                rewrite_reference(&path, current, provider, model, model).map(|_| *label)
             })
             .collect()
     }
@@ -1242,26 +1330,9 @@ impl SettingsPanel {
         self.set_value(&dst_path, source);
         self.remove_value(&src_path);
 
-        let mut updated_refs = 0usize;
-        let rewrites: Vec<(Vec<String>, String)> = self
-            .data
-            .as_ref()
-            .map(|data| {
-                MODEL_REF_PATHS
-                    .iter()
-                    .filter_map(|(_, segs)| {
-                        let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
-                        let current = get(&data.document, &path)?.as_str()?;
-                        let next = rewrite_selector(current, provider, old_id, new_id)?;
-                        Some((path, next))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (ref_path, next) in rewrites {
-            self.set_value(&ref_path, json!(next));
-            updated_refs += 1;
-        }
+        let updated_refs = self.rewrite_references(|path, selector| {
+            rewrite_reference(path, selector, provider, old_id, new_id)
+        });
 
         if self.providers.editing_model.as_deref() == Some(old_id) {
             self.providers.editing_model = Some(new_id.to_owned());
@@ -1352,6 +1423,8 @@ impl SettingsPanel {
         match action {
             ProviderAction::New => self.new_provider(),
             ProviderAction::Test => self.test_connection(connection, &app.events),
+            ProviderAction::ModelKind => self.choose_model_kind(),
+            ProviderAction::TestDecision(sample) => self.test_decision(sample, app, connection),
             ProviderAction::Fetch => self.fetch(connection, &app.events),
             ProviderAction::Manual => {
                 if let Some(id) = self.providers.selected.clone() {
@@ -1799,6 +1872,17 @@ pub fn key(
     }
     if code == KeyCode::Char('c') && mods == KeyModifiers::NONE {
         panel.start_clone();
+        return true;
+    }
+    if code == KeyCode::F(2) && mods == KeyModifiers::NONE && panel.providers.sidebar {
+        if let Some(id) = panel.provider_ids().get(panel.providers.cursor) {
+            panel.begin_named(
+                EditTarget::RenameProvider(id.clone()),
+                &t!("tui.providers.rename_provider_title"),
+                &t!("tui.providers.field_id_desc"),
+                id,
+            );
+        }
         return true;
     }
     if code == KeyCode::F(2)

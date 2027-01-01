@@ -10,13 +10,12 @@ import {
   hydrateLiveOperation,
 } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
-import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
+import type { JobInfo, SessionInfo, SessionUpdate, TranscriptEntry } from "@/protocol/types";
 import * as actions from "@/store/actions";
 import { useConnection } from "@/store/connection";
 import * as fileActions from "@/store/files";
 import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
-import { useSessions } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import {
   getThreadScroll,
@@ -46,11 +45,10 @@ const info: SessionInfo = {
 };
 
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-const toolDetail = usePrefs.getState().toolDetail;
-const widgets = usePrefs.getState().widgets;
+const { toolDetail, widgets, workCollapse } = usePrefs.getState();
 const locale = useI18n.getState().locale;
 
-it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新计划提醒", async () => {
+it("计划卡只提供查看入口，归档后仅移除待审计数", () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -63,7 +61,7 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
   const view = createView(info);
   const plan = {
     plan_id: "plan-toggle",
-    title: "可恢复计划",
+    title: "历史计划",
     path: "local://plan-toggle.md",
     markdown: "# 计划正文",
     version: 1,
@@ -78,46 +76,84 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
       ],
     },
   });
-  const patchPending = vi.spyOn(useSessions.getState(), "patchPendingPlans");
-  const call = vi
-    .spyOn(rpc, "call")
-    .mockRejectedValueOnce(new Error("保存失败"))
-    .mockResolvedValue({ session_id: info.id, engine: "standard", plan_active: false });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
   expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
-  await waitFor(() =>
-    expect(thread.getByRole("button", { name: "Dismiss" }).hasAttribute("disabled")).toBe(false),
+  expect(thread.queryByRole("button", { name: /Dismiss|Restore/ })).toBeNull();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      applyUpdate(current, { type: "plan_updated", plan: { ...plan, status: "archived" } });
+    }),
   );
-  expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  expect(thread.queryByRole("button", { name: "Restore" })).toBeNull();
+  expect(thread.getByRole("button", { name: "View plan" })).toBeTruthy();
+  expect(thread.queryByRole("button", { name: /Dismiss|Restore/ })).toBeNull();
+  expect(attentionCount(useTranscript.getState(), info.id)).toBe(1);
+  expect(
+    useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "plan"),
+  ).toHaveLength(1);
+  thread.unmount();
+});
 
-  for (const [button, action, pending, nextButton] of [
-    ["Dismiss", "reject", 0, "Restore"],
-    ["Restore", "restore", 1, "Dismiss"],
-  ] as const) {
-    fireEvent.click(thread.getByRole("button", { name: button }));
-    await waitFor(() =>
-      expect(thread.getByRole("button", { name: nextButton }).hasAttribute("disabled")).toBe(false),
-    );
-    expect(call).toHaveBeenLastCalledWith("session/plan_approve", {
-      session_id: info.id,
-      plan_id: plan.plan_id,
-      action,
-      auto_execute: false,
-    });
-    expect(patchPending).toHaveBeenLastCalledWith(info.id, pending);
-    expect(attentionCount(useTranscript.getState(), info.id)).toBe(1 + pending);
-    expect(
-      useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "plan"),
-    ).toHaveLength(1);
+it.each([false, true])("计划批注只显示意见，点击行号查看引文（回放=%s）", (history) => {
+  mockThreadResize();
+  const writeText = vi.fn();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const original = "- **明确例外**：".repeat(100);
+  const prompt = [
+    "Review notes for plan plan_1 (v1: 权限继承) at local://plan_1.md. Revise only what the notes request and keep the rest intact. Apply fenced `suggestion` blocks verbatim for the quoted lines. Read the plan file for anchors, update with plan(edits) or plan(markdown), then call exit_plan.",
+    `### 1. Lines 17-17\nOriginal:\n> ${original}\nNote:\n保留这句提示。`,
+    "### 2. Lines 20-21\nOriginal:\n> 甲\n> 乙\nNote:\n```suggestion\n改为丙\n```",
+    "### Overall\n其余不变。\n",
+  ].join("\n\n");
+  const view = createView(info);
+  if (history) {
+    view.blocks = entriesToBlocks([
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: prompt }] } },
+    ]);
   }
-  expect(call).toHaveBeenCalledTimes(3);
-  expect(useTranscript.getState().bySession[info.id].plans).toEqual([plan]);
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  if (!history) useTranscript.getState().localUser(info.id, prompt, [], []);
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const bubble = thread.container.querySelector("[data-turn-rail-bubble]");
+  expect(bubble?.textContent).not.toMatch(/Review notes|local:\/\/|Original:|明确例外|```|Expand/);
+  expect(thread.getByText("保留这句提示。")).toBeTruthy();
+  expect(thread.getByText("改为丙")).toBeTruthy();
+  expect(thread.getByText("其余不变。")).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "L17", expanded: false }));
+  expect(thread.getByText(original)).toBeTruthy();
+  expect(thread.getByRole("button", { name: "L20–21", expanded: false })).toBeTruthy();
+  fireEvent.click(thread.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith(
+    "L17\n保留这句提示。\n\nL20–21\n```suggestion\n改为丙\n```\n\n其余不变。",
+  );
+  expect(useTranscript.getState().bySession[info.id].blocks[0]).toMatchObject({ text: prompt });
+  thread.unmount();
+});
+
+it("新会话的计划执行指令显示为只读气泡，不能回退或分叉编辑", () => {
+  mockThreadResize();
+  const view = createView(info);
+  const text = "Read the approved plan at local://plan_1.md in full, then implement it.";
+  view.blocks = entriesToBlocks([
+    {
+      id: "start",
+      at_ms: 1,
+      plan_execution: true,
+      plan_execution_start: true,
+      message: { role: "User", content: [{ Text: text }] },
+    },
+  ]);
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  expect(thread.container.querySelector("[data-turn-rail-bubble]")?.textContent).toContain(
+    "Read the approved plan",
+  );
+  expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
+  expect(thread.queryByRole("button", { name: "Fork & edit" })).toBeNull();
   thread.unmount();
 });
 
 it("同一条提问下审批前后的工作各自折叠，续跑、交付与回放都不跨过计划卡", () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const plan = {
     plan_id: "plan_2",
@@ -245,6 +281,7 @@ it("同一条提问下审批前后的工作各自折叠，续跑、交付与回�
 });
 
 it("执行、收尾与回放都在常显提醒处切段，延迟的后台异常排在答复后", () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const view = createView(info);
   const notice = {
@@ -402,6 +439,7 @@ it.each([
   [true, 2, false],
   [false, 1, true],
 ] as const)("后台异常折叠：回放=%s，数量=%s，进行中=%s", async (history, issues, live) => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -573,11 +611,37 @@ afterEach(() => {
   vi.useRealTimers();
   useI18n.setState({ locale });
   useTranscript.getState().drop(info.id);
-  usePrefs.setState({ toolDetail, widgets });
+  usePrefs.setState({ toolDetail, widgets, workCollapse });
   if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("连接重试不收起工作段，等待时手动收起后恢复生成也不自动展开", () => {
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "question", text: "检查项目", images: [], atMs: 0 },
+    { kind: "reasoning", id: "thought", text: "检查依赖", atMs: 1000, durationMs: 2000 },
+  ];
+  applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const work = thread.getByRole("button", { name: /^Working/, expanded: true });
+  const update = (event: SessionUpdate) =>
+    act(() => useTranscript.getState().mutate(info.id, (current) => applyUpdate(current, event)));
+
+  update({ type: "generation_retry", prompt_id: "p", message: "连接中断", retry_in_ms: 5000 });
+  expect(work.getAttribute("aria-expanded")).toBe("true");
+  expect(thread.getByRole("button", { name: /Retrying/ })).toBe(work);
+  fireEvent.click(work);
+  expect(thread.getByText(/连接中断/)).toBeTruthy();
+  update({ type: "generation_started", prompt_id: "p" });
+  expect(thread.queryByText(/连接中断/)).toBeNull();
+  expect(work.isConnected).toBe(true);
+  expect(work.getAttribute("aria-expanded")).toBe("false");
+  thread.unmount();
 });
 
 it("连续重试复用同一行，结构化与旧文案倒计时均准确更新并在恢复生成后移除", async () => {
@@ -809,7 +873,7 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
       disconnect() {}
     },
   );
-  usePrefs.setState({ toolDetail: "brief" });
+  usePrefs.setState({ toolDetail: "brief", workCollapse: "all" });
   for (const rows of [0, 2, 80]) {
     const view = createView({ ...info, id: `${info.id}-tool-body-${rows}` });
     view.blocks = [
@@ -1068,6 +1132,78 @@ it("拖到历史中段只取落点附近的窗口，往返命中缓存且不改�
   } finally {
     thread.unmount();
     store.drop(session.id);
+  }
+});
+
+it("历史刻度按已挂载的用户轮次起点定位，页内重排后无需再滚动", async () => {
+  const observers = mockThreadResize();
+  const outline = [0, 1, 2, 3].map((turn_offset) => ({
+    turn_offset,
+    entry_id: `q${turn_offset}`,
+    prompt: `提问 ${turn_offset}`,
+    at_ms: turn_offset + 1,
+  }));
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.historyWindow = { beforeId: "tail", count: 4, outline };
+    view.blocks = [{ kind: "user", id: "tail", text: "尾部消息", atMs: 5, images: [] }];
+  });
+  saveThreadScroll(info.id, false, {
+    atBottom: false,
+    offset: 0,
+    viewportHeight: 640,
+    measurements: [],
+  });
+  const entries = outline.map(({ entry_id, prompt, at_ms }) => ({
+    id: entry_id,
+    at_ms,
+    message: { role: "User", content: [{ Text: prompt }] },
+  }));
+  vi.spyOn(rpc, "call").mockResolvedValue({
+    type: "view",
+    payload: { kind: "turns", entries, chat: {} },
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.dataset.index === "0" ? 1056 : 0;
+  });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const root = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  const first = (await thread.findByText("提问 0")).closest("[data-turn-rail-key]");
+  const page = first?.parentElement;
+  if (!root || !first || !page) throw new Error("缺少滚动容器或历史页");
+  const tops = [0, 700, 850, 980];
+  vi.spyOn(page, "offsetHeight", "get").mockReturnValue(1056);
+  for (const [i, child] of Array.from(page.children).entries()) {
+    vi.spyOn(child, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, tops[i], 760, 100),
+    );
+  }
+  const current = () =>
+    thread.container
+      .querySelector("[data-rail-index][aria-current]")
+      ?.getAttribute("data-rail-index");
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  try {
+    const resize = (target: Element) =>
+      act(() => {
+        observers.notify(target, []);
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersToNextFrame();
+      });
+    // 探针在页内 408px。未测量时暂按均高估算，实测后应原地修正。
+    fireEvent.scroll(root, { target: { scrollTop: 352 } });
+    act(() => vi.advanceTimersToNextFrame());
+    expect(current()).toBe("1");
+    resize(page);
+    expect(current()).toBe("0");
+    tops[1] = 408;
+    resize(first);
+    expect(current()).toBe("1");
+  } finally {
+    thread.unmount();
   }
 });
 
@@ -1471,7 +1607,7 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
   const meta = { agent_id: "child", title: "探查者", status: "completed" as const };
   const body = `第一段\n\n${"中间段\n\n".repeat(BRIEF_BODY_ROWS)}报告末尾`;
   for (const restored of [false, true]) {
-    usePrefs.setState({ toolDetail: "brief" });
+    usePrefs.setState({ toolDetail: "brief", workCollapse: "all" });
     const view = createView(info);
     view.running = true;
     view.blocks = [{ kind: "reasoning", id: "thinking", text: "已折叠的处理过程" }];
@@ -1540,10 +1676,208 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
     expect(useUi.getState().focusedAgents[info.id]).toEqual(["child"]);
     useUi.setState({ focusedAgents: {} });
     thread.unmount();
+    // 实时和回放是两份独立样例，不能让上一份手动展开的 Worked 影响下一份。
+    useTranscript.getState().drop(info.id);
   }
 });
 
+it("最新轮次分段折叠工作并常显模型消息，下一条用户消息才合并工作段", () => {
+  usePrefs.setState({ workCollapse: "previous" });
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "检查", atMs: 0, images: [] },
+    { kind: "reasoning", id: "r1", text: "检查依赖" },
+    { kind: "text", id: "progress", text: "开始构建", startMs: 1000, endMs: 2000 },
+    { kind: "reasoning", id: "r2", text: "检查构建结果" },
+  ];
+  view.running = true;
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  expect(thread.getByRole("button", { name: "Worked 1s", expanded: false })).toBeTruthy();
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
+  mutate((current) => {
+    current.running = false;
+    current.blocks.push(
+      { kind: "text", id: "answer", text: "构建成功", startMs: 4000 },
+      { kind: "footer", id: "f1", atMs: 5000, finishReason: "Stop" },
+    );
+  });
+  const first = thread.getByRole("button", { name: "Worked 1s", expanded: false });
+  const last = thread.getByRole("button", { name: "Worked 2s", expanded: false });
+  expect(thread.getAllByRole("button", { name: /^Worked/ })).toHaveLength(2);
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  fireEvent.click(first);
+  expect(thread.getByText("检查依赖")).toBeTruthy();
+  expect(last.getAttribute("aria-expanded")).toBe("false");
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  fireEvent.click(first);
+  thread.rerender(<ChatThread sessionId="other" />);
+  thread.rerender(<ChatThread sessionId={info.id} />);
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(2);
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  mutate((current) => {
+    current.blocks.push(
+      { kind: "note", id: "n", command: "/session", tone: "info", text: "会话信息", atMs: 5100 },
+      { kind: "bash", id: "b", command: "pwd", output: "/tmp", atMs: 5200 },
+    );
+  });
+  expect(thread.getByRole("button", { name: "Worked 2s", expanded: false })).toBeTruthy();
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  mutate((current) => {
+    current.blocks.push({ kind: "user", id: "u2", text: "测试", images: [], atMs: 6000 });
+  });
+  const previous = thread.getByRole("button", { name: "Worked 4s", expanded: false });
+  expect(thread.queryByText("开始构建")).toBeNull();
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  mutate((current) => {
+    current.blocks.push(
+      { kind: "reasoning", id: "r3", text: "运行测试" },
+      { kind: "footer", id: "f2", atMs: 9000, finishReason: "Stop" },
+    );
+  });
+  const second = thread.getByRole("button", { name: "Worked 3s", expanded: false });
+  act(() => usePrefs.setState({ workCollapse: "never" }));
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: true })).toHaveLength(4);
+  fireEvent.click(second);
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(second);
+  expect(second.getAttribute("aria-expanded")).toBe("true");
+  act(() => usePrefs.setState({ workCollapse: "all" }));
+  expect(previous.getAttribute("aria-expanded")).toBe("false");
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  thread.unmount();
+});
+
+it.each([false, true])("恢复最新轮次后按段折叠工作并显示中间正文（分页：%s）", async (paged) => {
+  usePrefs.setState({ workCollapse: "previous" });
+  mockThreadResize();
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(1200);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1200);
+  useTranscript.getState().ensureView(info);
+  const entries: TranscriptEntry[] = [
+    {
+      id: "work-1",
+      at_ms: 1000,
+      message: { role: "Assistant", content: [{ Reasoning: { Text: { text: "检查依赖" } } }] },
+    },
+    {
+      id: "progress",
+      at_ms: 2000,
+      message: { role: "Assistant", content: [{ Text: "开始构建" }] },
+      response: { model: "m", text_spans: [{ start_ms: 1000, end_ms: 2000 }] },
+    },
+    {
+      id: "work-2",
+      at_ms: 3000,
+      message: { role: "Assistant", content: [{ Reasoning: { Text: { text: "检查构建结果" } } }] },
+    },
+  ];
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const { target } = params as { target: { offset: number; end_offset?: number } };
+    return {
+      type: "view",
+      payload: {
+        kind: "work",
+        entries: entries.slice(target.offset, target.end_offset),
+        chat: {},
+      },
+    };
+  });
+  const view = createView(info);
+  view.blocks = entriesToBlocks(
+    [
+      { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "检查" }] } },
+      {
+        id: "answer",
+        at_ms: 5000,
+        message: { role: "Assistant", content: [{ Text: "构建成功" }] },
+        finish_reason: "Stop",
+        response: { model: "m", text_spans: [{ start_ms: 4000, end_ms: 5000 }] },
+      },
+    ],
+    [],
+    "history:",
+    {
+      folded_work: {
+        answer: {
+          first_id: "work-1",
+          last_id: "answer",
+          at_ms: 1000,
+          has_text: true,
+          ...(paged ? { page_starts: [2] } : {}),
+        },
+      },
+    },
+  );
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  await thread.findByText("开始构建");
+  await waitFor(() => {
+    expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(2);
+  });
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.queryByText("检查构建结果")).toBeNull();
+  expect(call).toHaveBeenCalledTimes(paged ? 2 : 1);
+  const folds = thread.getAllByRole("button", { name: /^Worked/ });
+  fireEvent.click(folds[1]);
+  expect(thread.getByText("检查构建结果")).toBeTruthy();
+  expect(thread.queryByText("检查依赖")).toBeNull();
+  expect(thread.getByText("开始构建")).toBeTruthy();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.blocks.push({ kind: "user", id: "next", text: "测试", images: [], atMs: 6000 });
+    }),
+  );
+  expect(thread.queryByText("开始构建")).toBeNull();
+  expect(thread.getByText("构建成功")).toBeTruthy();
+  expect(thread.getAllByRole("button", { name: /^Worked/, expanded: false })).toHaveLength(1);
+  thread.unmount();
+});
+
+it("手动收起 Worked 后续跑，Working 无需切换会话就能展开", () => {
+  usePrefs.setState({ workCollapse: "never" });
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u", text: "检查", atMs: 0, images: [] },
+    { kind: "reasoning", id: "r", text: "检查依赖" },
+    { kind: "footer", id: "f", atMs: 2000, finishReason: "Interrupted" },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const header = thread.getByRole("button", { name: "Worked 2s", expanded: true });
+  fireEvent.click(header);
+  expect(header.getAttribute("aria-expanded")).toBe("false");
+
+  const mutate = (run: (current: typeof view) => void) =>
+    act(() => useTranscript.getState().mutate(info.id, run));
+  mutate((current) => {
+    current.running = true;
+    current.blocks.push({ kind: "reasoning", id: "more", text: "检查构建结果" });
+  });
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBe(header);
+  thread.rerender(<ChatThread sessionId="other" />);
+  thread.rerender(<ChatThread sessionId={info.id} />);
+  expect(thread.getByRole("button", { name: /^Working/, expanded: true })).toBeTruthy();
+
+  // 再次收尾时恢复之前对 Worked 的选择。
+  mutate((current) => {
+    current.running = false;
+    current.blocks.push({ kind: "footer", id: "done", atMs: 4000, finishReason: "Stop" });
+  });
+  expect(thread.getByRole("button", { name: "Worked 4s", expanded: false })).toBeTruthy();
+  thread.unmount();
+});
+
 it("正文把过程切成「工作了」段，完成后整体再折叠一层", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1642,6 +1976,7 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
 });
 
 it("等待和异常收尾保留中间正文，续跑正常交付后才合并工作段", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   mockThreadResize();
   const view = createView(info);
   view.blocks = entriesToBlocks([
@@ -1792,6 +2127,7 @@ it("widgets 偏好关闭后主对话不再渲染交互组件卡片", async () =>
 });
 
 it("进行中活跃段默认展开并展示实时动态标题，可点标题折叠与展开，收尾后保留 Worked 标题", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -2216,7 +2552,9 @@ it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允�
   );
   await act(async () => {});
   expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
-  fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  await act(async () => {
+    fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  });
   await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
   forkSpy.mockClear();
   fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));
@@ -2332,6 +2670,7 @@ it("点击 Resume 立即显示工作状态，回撤期间不重复提交，启�
 
 // 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
 it.each([false, true])("中断原因与恢复入口常显，过程保持折叠，历史回放=%s", async (history) => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -2460,6 +2799,7 @@ it("回合完成后便签仍位于两段工作之间，折叠不改变顺序", a
 it.each(["工具之间", "正文之后", "仅压缩"] as const)(
   "压缩在工作流原位更新并随工作段折叠：%s",
   async (position) => {
+    usePrefs.setState({ workCollapse: "all" });
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -2569,6 +2909,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
 );
 
 it("本地命令 Note 支持结构化视图与折叠，上一轮 Resume 常显、压缩明细随工作流展开", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -3658,6 +3999,7 @@ it("超长单行或多行首行报错自动裁切摘要并在可滚动详情卡�
 });
 
 it("历史终态错误在恢复运行或重连后不再滞留底部，工作流中途告警在原位滚动并随 Worked 折叠", async () => {
+  usePrefs.setState({ workCollapse: "all" });
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(
     "ResizeObserver",
@@ -3825,5 +4167,96 @@ it("历史终态错误在恢复运行或重连后不再滞留底部，工作流�
   } finally {
     thread.unmount();
     useTranscript.getState().drop(sessionInfo.id);
+  }
+});
+
+it("外层同步写入 scrollTop 后，嵌套 ThreadWindow 在首帧绘制前即按真实底部偏移挂载可见页", async () => {
+  useTranscript.getState().ensureView(info);
+  const root = document.createElement("div");
+  let currentScrollTop = 0;
+  Object.defineProperties(root, {
+    clientHeight: { get: () => 600, configurable: true },
+    scrollHeight: { get: () => 4000, configurable: true },
+    scrollTop: {
+      get: () => currentScrollTop,
+      set: (value: number) => {
+        currentScrollTop = value;
+      },
+      configurable: true,
+    },
+  });
+  // 模拟嵌套列表位于长会话下方（origin = 2400），首帧子组件挂载时父级尚未把 scrollTop 对齐到底部。
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this === root) return new DOMRect(0, 0, 800, 600);
+      return new DOMRect(0, 2400 - currentScrollTop, 800, 960);
+    });
+  const offsetHeightSpy = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockReturnValue(960);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
+  const syncListeners = new Set<() => void>();
+  const offsets: number[] = [];
+  vi.spyOn(rpc, "call").mockImplementation(async (_, params) => {
+    const { target } = params as { target: { offset: number } };
+    offsets.push(target.offset);
+    return { type: "view", payload: { kind: "work", entries: [], chat: {} } };
+  });
+
+  const view = render(
+    <ThreadViewport.Provider
+      value={{
+        scroller: () => root,
+        content: () => null,
+        atBottom: () => true,
+        adjust: () => {},
+        subscribeSyncScroll: (listener) => {
+          syncListeners.add(listener);
+          return () => syncListeners.delete(listener);
+        },
+        memory: { sizes: new Map(), values: new Map() },
+      }}
+    >
+      <HistoryWorkContent
+        sessionId={info.id}
+        work={{
+          first_id: "sync-first",
+          last_id: "sync-last",
+          at_ms: 1,
+          has_text: false,
+          page_starts: [24, 48],
+        }}
+        render={(_, offset) => <div>同步页 {offset / 24 + 1}</div>}
+      />
+    </ThreadViewport.Provider>,
+  );
+
+  try {
+    // 初始 scrollTop=0 时列表在视口外（origin=2400），尚未挂载可见页。
+    expect(offsets).toEqual([]);
+    // 模拟外层 TranscriptRows 在 useLayoutEffect 对齐底部后同步广播，不依赖异步 scroll 事件。
+    act(() => {
+      currentScrollTop = 2800;
+      for (const listener of syncListeners) listener();
+    });
+    await view.findByText("同步页 3");
+    expect(offsets).toContain(48);
+  } finally {
+    view.unmount();
+    useTranscript.getState().drop(info.id);
+    rectSpy.mockImplementation(origGetRect);
+    rectSpy.mockRestore();
+    offsetHeightSpy.mockRestore();
   }
 });

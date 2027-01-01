@@ -492,6 +492,9 @@ impl PricingService {
         config: &ResolvedConfig,
         selector: &str,
     ) -> Option<ModelPricing> {
+        if moc_shared::model::decision_usage_model(selector).is_some() {
+            return None;
+        }
         let actual = crate::config::model::request_selector(selector);
         // 1. 先尝试解析当前生效配置里的模型（手动定价与精确 base_url 线索最准确）
         if let Ok(resolved) = config.resolve_model(actual) {
@@ -849,8 +852,11 @@ impl PricingService {
         if should_persist {
             let snapshot = {
                 let guard = self.state.read();
-                let mut list: Vec<PersistedSource> =
-                    guard.sources.values().map(CachedSourceRuntime::to_persisted).collect();
+                let mut list: Vec<PersistedSource> = guard
+                    .sources
+                    .values()
+                    .map(CachedSourceRuntime::to_persisted)
+                    .collect();
                 list.sort_by(|a, b| a.id.cmp(&b.id));
                 PersistedCache {
                     version: CACHE_VERSION,
@@ -858,7 +864,8 @@ impl PricingService {
                 }
             };
             let path = self.cache_path.clone();
-            let _ = moc_shared::task::spawn_blocking(move || save_cache_to_disk(&path, &snapshot)).await;
+            let _ = moc_shared::task::spawn_blocking(move || save_cache_to_disk(&path, &snapshot))
+                .await;
         }
 
         any_ok
@@ -948,7 +955,11 @@ async fn fetch_source(
     }
     if !response.status().is_success() {
         return FetchOutcome::Failed(
-            t!("core.pricing.http_status", status = response.status().as_u16()).into_owned(),
+            t!(
+                "core.pricing.http_status",
+                status = response.status().as_u16()
+            )
+            .into_owned(),
         );
     }
     if let Some(len) = response.content_length()
@@ -985,16 +996,17 @@ async fn fetch_source(
         bytes.extend_from_slice(&chunk);
     }
     let format = spec.format;
-    let parsed = moc_shared::task::spawn_blocking(move || -> Result<Vec<CatalogPriceEntry>, String> {
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|error| t!("core.pricing.parse_failed", error = error).into_owned())?;
-        let entries = parse_payload(format, &value);
-        if entries.is_empty() {
-            return Err(t!("core.pricing.empty_catalog").into_owned());
-        }
-        Ok(entries)
-    })
-    .await;
+    let parsed =
+        moc_shared::task::spawn_blocking(move || -> Result<Vec<CatalogPriceEntry>, String> {
+            let value: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|error| t!("core.pricing.parse_failed", error = error).into_owned())?;
+            let entries = parse_payload(format, &value);
+            if entries.is_empty() {
+                return Err(t!("core.pricing.empty_catalog").into_owned());
+            }
+            Ok(entries)
+        })
+        .await;
 
     match parsed {
         Ok(Ok(entries)) => FetchOutcome::Updated {

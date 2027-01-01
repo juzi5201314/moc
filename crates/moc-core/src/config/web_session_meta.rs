@@ -3,7 +3,7 @@
 //! 独立于面向人类手改的 `web.toml`，保存跨端口、跨浏览器与重启后不应丢失的工作流状态：
 //! - 一次性提醒已读消隐（`dismissed_alerts`）与后台完成未读（`unread`）；
 //! - 手动 Todo 置顶（`todos`）；
-//! - 工作区与会话排序（`order_by_cwd` / `workspace_order` / `recent_workspaces`）。
+//! - 工作区排序、手动会话顺序与可恢复的旧版排序快照。
 //!
 //! 采用增量合并补丁（`patch`）+ 独立文件锁 + 原子重命名写入，避免多标签页乐观锁冲突；
 //! 同时实施严格的数量上限、空项清理与字节硬上限，防止文件随历史会话无限膨胀。
@@ -80,7 +80,9 @@ fn normalize_swarm_key(raw: String) -> Option<String> {
 }
 
 fn normalize_dismissed(raw: WebDismissedAlerts) -> Option<WebDismissedAlerts> {
-    let outcome = raw.outcome.filter(|v| !v.is_empty() && v.len() <= MAX_ID_LEN);
+    let outcome = raw
+        .outcome
+        .filter(|v| !v.is_empty() && v.len() <= MAX_ID_LEN);
     let (outcome_kind, outcome_at_ms) = if outcome.is_some() {
         (
             raw.outcome_kind
@@ -144,10 +146,7 @@ fn cap_order_by_cwd(
     if order_by_cwd.len() > MAX_WORKSPACES {
         let mut preferred: Vec<String> = Vec::with_capacity(MAX_WORKSPACES);
         let mut seen = HashSet::with_capacity(MAX_WORKSPACES);
-        for cwd in workspace_order
-            .iter()
-            .chain(recent_workspaces.iter().rev())
-        {
+        for cwd in workspace_order.iter().chain(recent_workspaces.iter().rev()) {
             if order_by_cwd.contains_key(cwd) && seen.insert(cwd.clone()) {
                 preferred.push(cwd.clone());
                 if preferred.len() >= MAX_WORKSPACES {
@@ -177,11 +176,7 @@ fn cap_order_by_cwd(
             let max_len = order_by_cwd.values().map(Vec::len).max().unwrap_or(0);
             if max_len <= 1 {
                 // 极端情况下逐个移除尾部工作区键
-                let drop_keys: Vec<String> = order_by_cwd
-                    .keys()
-                    .take(excess)
-                    .cloned()
-                    .collect();
+                let drop_keys: Vec<String> = order_by_cwd.keys().take(excess).cloned().collect();
                 for key in drop_keys {
                     if let Some(removed) = order_by_cwd.remove(&key) {
                         excess = excess.saturating_sub(removed.len());
@@ -259,12 +254,30 @@ pub fn normalize(state: &mut WebSessionMeta) {
         &state.workspace_order,
         &state.recent_workspaces,
     );
+    state
+        .manual_order_cwds
+        .retain(|cwd| state.order_by_cwd.contains_key(cwd));
 
     state.unread = dedup_valid(std::mem::take(&mut state.unread), valid_id);
     trim_keep_tail(&mut state.unread, MAX_UNREAD);
 
     state.todos = dedup_valid(std::mem::take(&mut state.todos), valid_id);
     trim_keep_tail(&mut state.todos, MAX_TODOS);
+
+    let todo_set: HashSet<&str> = state.todos.iter().map(String::as_str).collect();
+    state.todo_order_by_cwd.retain(|cwd, ids| {
+        if !valid_path(cwd) {
+            return false;
+        }
+        ids.retain(|id| todo_set.contains(id.as_str()));
+        ids.len() > 1
+    });
+    cap_order_by_cwd(
+        &mut state.todo_order_by_cwd,
+        &state.workspace_order,
+        &state.recent_workspaces,
+    );
+    state.todo_order_by_cwd.retain(|_, ids| ids.len() > 1);
 
     let protected: HashSet<&str> = state
         .todos
@@ -277,15 +290,35 @@ pub fn normalize(state: &mut WebSessionMeta) {
 
 /// 将单次增量补丁合并进内存状态并完成规整与上限裁剪。
 pub fn apply_patch(state: &mut WebSessionMeta, patch: WebSessionMetaPatchParams) {
-    for (cwd, ids) in patch.set_order_by_cwd {
+    for (manual, orders) in [
+        (false, patch.set_order_by_cwd),
+        (true, patch.set_manual_order_by_cwd),
+    ] {
+        for (cwd, ids) in orders {
+            if !valid_path(&cwd) || (!manual && state.manual_order_cwds.contains(&cwd)) {
+                continue;
+            }
+            let clean = dedup_valid(ids, valid_id);
+            if clean.is_empty() {
+                state.order_by_cwd.remove(&cwd);
+            } else {
+                if manual {
+                    state.manual_order_cwds.insert(cwd.clone());
+                }
+                state.order_by_cwd.insert(cwd, clean);
+            }
+        }
+    }
+
+    for (cwd, ids) in patch.set_todo_order_by_cwd {
         if !valid_path(&cwd) {
             continue;
         }
         let clean = dedup_valid(ids, valid_id);
-        if clean.is_empty() {
-            state.order_by_cwd.remove(&cwd);
+        if clean.len() <= 1 {
+            state.todo_order_by_cwd.remove(&cwd);
         } else {
-            state.order_by_cwd.insert(cwd, clean);
+            state.todo_order_by_cwd.insert(cwd, clean);
         }
     }
 
@@ -360,6 +393,10 @@ pub fn apply_patch(state: &mut WebSessionMeta, patch: WebSessionMetaPatchParams)
             ids.retain(|id| live_cwd_by_id.get(id).is_some_and(|live| live == cwd));
             !ids.is_empty()
         });
+        state.todo_order_by_cwd.retain(|cwd, ids| {
+            ids.retain(|id| live_cwd_by_id.get(id).is_some_and(|live| live == cwd));
+            ids.len() > 1
+        });
         state.unread.retain(|id| live_cwd_by_id.contains_key(id));
         state.todos.retain(|id| live_cwd_by_id.contains_key(id));
         state
@@ -367,8 +404,7 @@ pub fn apply_patch(state: &mut WebSessionMeta, patch: WebSessionMetaPatchParams)
             .retain(|id, _| live_cwd_by_id.contains_key(id));
 
         if let Some(keep_workspaces) = patch.prune_keep_workspaces {
-            let mut keep: HashSet<&str> =
-                live_cwd_by_id.values().map(String::as_str).collect();
+            let mut keep: HashSet<&str> = live_cwd_by_id.values().map(String::as_str).collect();
             for cwd in &keep_workspaces {
                 if valid_path(cwd) {
                     keep.insert(cwd.as_str());
@@ -390,6 +426,10 @@ fn remove_session_in_memory(state: &mut WebSessionMeta, session_id: &str) {
     state.order_by_cwd.retain(|_, ids| {
         ids.retain(|item| item != session_id);
         !ids.is_empty()
+    });
+    state.todo_order_by_cwd.retain(|_, ids| {
+        ids.retain(|item| item != session_id);
+        ids.len() > 1
     });
     state.unread.retain(|item| item != session_id);
     state.todos.retain(|item| item != session_id);
@@ -416,19 +456,18 @@ fn serialize_bounded(state: &mut WebSessionMeta) -> Result<String, CoreError> {
             }
             if !shrank {
                 let half = (state.order_by_cwd.len() / 2).max(1);
-                let drop_keys: Vec<String> = state.order_by_cwd.keys().take(half).cloned().collect();
+                let drop_keys: Vec<String> =
+                    state.order_by_cwd.keys().take(half).cloned().collect();
                 for key in drop_keys {
                     state.order_by_cwd.remove(&key);
                 }
             }
+        } else if !state.todo_order_by_cwd.is_empty() {
+            state.todo_order_by_cwd.clear();
         } else if !state.dismissed_alerts.is_empty() {
             let half = (state.dismissed_alerts.len() / 2).max(1);
-            let drop_keys: Vec<String> = state
-                .dismissed_alerts
-                .keys()
-                .take(half)
-                .cloned()
-                .collect();
+            let drop_keys: Vec<String> =
+                state.dismissed_alerts.keys().take(half).cloned().collect();
             for key in drop_keys {
                 state.dismissed_alerts.remove(&key);
             }
@@ -572,6 +611,62 @@ mod tests {
     use moc_protocol::WebDismissedAlertClearMask;
 
     #[test]
+    fn only_explicit_order_survives_as_manual_until_reset_or_pruned() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = "/repo";
+        let old = WebSessionMetaPatchParams {
+            set_order_by_cwd: BTreeMap::from([(cwd.into(), vec!["a".into(), "b".into()])]),
+            ..Default::default()
+        };
+        let (doc, _) = patch(root.path(), old.clone()).unwrap();
+        assert!(doc.state.manual_order_cwds.is_empty());
+        let manual = |ids| WebSessionMetaPatchParams {
+            set_manual_order_by_cwd: BTreeMap::from([(cwd.into(), ids)]),
+            ..Default::default()
+        };
+        patch(root.path(), manual(vec!["b".into(), "a".into()])).unwrap();
+        let restored = load(root.path()).unwrap().state;
+        assert!(restored.manual_order_cwds.contains(cwd));
+        assert_eq!(restored.order_by_cwd[cwd], ["b", "a"]);
+        assert!(!patch(root.path(), old).unwrap().1);
+
+        let (doc, _) = patch(root.path(), manual(vec![])).unwrap();
+        assert!(doc.state.manual_order_cwds.is_empty());
+        assert!(doc.state.order_by_cwd.is_empty());
+        patch(root.path(), manual(vec!["a".into(), "b".into()])).unwrap();
+        remove_session(root.path(), "a").unwrap();
+        remove_session(root.path(), "b").unwrap();
+        let pruned = load(root.path()).unwrap().state;
+        assert!(pruned.manual_order_cwds.is_empty());
+
+        // Todo 手动顺序独立于 manual_order_cwds，仅保留存活 Todo，不足两条时自动清理。
+        let (doc, _) = patch(
+            root.path(),
+            WebSessionMetaPatchParams {
+                set_todos: BTreeMap::from([("t-1".into(), true), ("t-2".into(), true)]),
+                set_todo_order_by_cwd: BTreeMap::from([(
+                    cwd.into(),
+                    vec!["t-2".into(), "t-1".into(), "not-a-todo".into()],
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(doc.state.manual_order_cwds.is_empty());
+        assert_eq!(doc.state.todo_order_by_cwd[cwd], ["t-2", "t-1"]);
+
+        let (doc, _) = patch(
+            root.path(),
+            WebSessionMetaPatchParams {
+                set_todos: BTreeMap::from([("t-2".into(), false)]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(doc.state.todo_order_by_cwd.is_empty());
+    }
+
+    #[test]
     fn missing_file_loads_empty_and_patch_merges_independently() {
         let root = tempfile::tempdir().unwrap();
         let initial = load(root.path()).unwrap();
@@ -623,7 +718,10 @@ mod tests {
         .unwrap();
         assert!(changed2);
         let dismissed = &doc2.state.dismissed_alerts["s-1"];
-        assert_eq!(dismissed.outcome.as_deref(), Some("outcome:failed:error:op-1"));
+        assert_eq!(
+            dismissed.outcome.as_deref(),
+            Some("outcome:failed:error:op-1")
+        );
         assert_eq!(dismissed.swarm.as_deref(), Some("swarm:interrupted:1"));
         assert_eq!(dismissed.plan.as_deref(), Some("plan:1"));
 

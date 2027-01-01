@@ -119,7 +119,7 @@ function isResumeWorkBlock(block: Block): boolean {
   );
 }
 
-function isLiveWaitNotice(block: StatusBlock): boolean {
+export function isLiveWaitNotice(block: StatusBlock): boolean {
   return Boolean(block.retryWait || block.providerWait || block.transient);
 }
 

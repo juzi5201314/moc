@@ -1,8 +1,6 @@
 ---
 import MocLogo from '../brand/MocLogo.astro';
 import MocWordmark from '../brand/MocWordmark.astro';
-import TuiShowcase from './TuiShowcase.astro';
-import WebShowcase from './WebShowcase.astro';
 import {
   DEFAULT_LOCALE,
   ENABLED_LOCALES,
@@ -24,12 +22,11 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
 ---
 
 <div class="min-h-screen" style="background: var(--moc-bg); color: var(--moc-fg);">
-  {/* 顶栏 */}
   <header
     class="sticky top-0 z-40 backdrop-blur-md"
     style="background: color-mix(in srgb, var(--moc-bg) 88%, transparent); border-bottom: 1px solid var(--moc-border-subtle);"
   >
-    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+    <div class="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
       <a
         href={localePath('/', locale)}
         class="inline-flex items-center gap-2 no-underline"
@@ -126,29 +123,21 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
   </header>
 
   <main>
-    {/* Hero + 直达双端交互舞台：去掉冗余静态图，首屏更紧致、有辨识度 */}
+    {/* Hero */}
     <section class="relative overflow-x-clip">
-      <div class="moc-hero-grid pointer-events-none absolute inset-x-0 top-0 h-[420px] opacity-40" aria-hidden="true"></div>
+      <div class="moc-hero-grid pointer-events-none absolute inset-x-0 top-0 h-[380px] opacity-35" aria-hidden="true"></div>
 
-      <div class="relative mx-auto max-w-6xl px-4 pt-12 pb-10 sm:px-6 sm:pt-16 sm:pb-12">
-        <div class="mx-auto max-w-3xl text-center">
-          <div
-            class="mb-4 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-medium"
-            style="background: var(--moc-panel); color: var(--moc-muted-fg); box-shadow: inset 0 0 0 1px var(--moc-border);"
-          >
-            <span class="size-1.5 shrink-0 rounded-full" style="background: var(--moc-brand);"></span>
-            <span>{t.hero.eyebrow}</span>
-          </div>
-
+      <div class="relative mx-auto max-w-5xl px-4 pt-14 pb-10 sm:px-6 sm:pt-20 sm:pb-12">
+        <div class="mx-auto max-w-2xl text-center">
           <h1
-            class="m-0 text-[28px] font-semibold tracking-[-0.025em] leading-[1.18] sm:text-[44px]"
+            class="m-0 text-[30px] font-semibold tracking-[-0.025em] leading-[1.18] sm:text-[44px]"
             style="color: var(--moc-fg); text-wrap: balance;"
           >
             {t.hero.headline}
           </h1>
 
           <p
-            class="mx-auto mt-3.5 max-w-2xl text-[14.5px] leading-relaxed sm:text-[16px]"
+            class="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed sm:text-[16px]"
             style="color: var(--moc-muted-fg);"
           >
             {t.hero.description}
@@ -172,43 +161,33 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
             </a>
           </div>
 
-          {/* 唯一紧凑安装条：整合 Linux/macOS、Windows 与自更新，避免页内重复堆砌 */}
+          {/* 安装命令条 */}
           <div
-            class="mx-auto mt-7 max-w-2xl rounded-2xl p-1.5 text-left"
+            class="mx-auto mt-8 max-w-xl rounded-2xl p-1.5 text-left"
             style="background: var(--moc-composer-tray);"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2 px-2 pb-1.5 pt-0.5 text-[11.5px]">
-              <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label={t.hero.quickInstallLabel}>
-                {t.hero.installTabs.map((tab, idx) => (
-                  <button
-                    type="button"
-                    class="hero-os-tab cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-medium"
-                    data-hero-cmd={tab.command}
-                    data-hero-note={tab.sourceNote}
-                    data-active={idx === 0 ? 'true' : 'false'}
-                    role="tab"
-                    aria-selected={idx === 0 ? 'true' : 'false'}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <span
-                id="hero-install-note"
-                class="hidden font-mono text-[11px] sm:inline"
-                style="color: var(--moc-tertiary);"
-              >
-                {t.hero.installTabs[0].sourceNote}
-              </span>
+            <div class="flex items-center gap-1 px-1.5 pb-1.5 pt-0.5 text-[12px]" role="tablist" aria-label={t.hero.quickInstallLabel}>
+              {t.hero.installTabs.map((tab, idx) => (
+                <button
+                  type="button"
+                  class="hero-os-tab cursor-pointer rounded-md border-0 px-2.5 py-1 text-[12px] font-medium"
+                  data-hero-cmd={tab.command}
+                  data-active={idx === 0 ? 'true' : 'false'}
+                  role="tab"
+                  aria-selected={idx === 0 ? 'true' : 'false'}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
             <div
-              class="flex min-w-0 items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 sm:px-3.5"
+              class="flex min-w-0 items-center justify-between gap-2 rounded-[12px] px-3.5 py-2.5"
               style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
             >
               <code
                 id="hero-install-code"
-                class="moc-code-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[12px] sm:text-[13px]"
+                class="moc-code-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[12.5px] sm:text-[13px]"
                 style="color: var(--moc-fg);"
               >
                 {t.hero.installTabs[0].command}
@@ -225,22 +204,26 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
             </div>
           </div>
 
-          <p class="mx-auto mt-3 max-w-2xl text-[12px] leading-relaxed" style="color: var(--moc-tertiary);">
-            {t.hero.platformNote}
+          <p class="mt-3 mb-0 text-[12.5px]" style="color: var(--moc-tertiary);">
+            {t.hero.installHint}{' '}
+            <a
+              href={localePath('/docs/release/', locale)}
+              class="no-underline hover:underline"
+              style="color: var(--moc-muted-fg);"
+            >
+              {t.hero.installDocLabel} →
+            </a>
           </p>
         </div>
       </div>
     </section>
 
-    {/* 双端交互展示舞台：紧接 Hero，桌面首屏即可见顶部 */}
-    <section id="interfaces" class="pb-14 pt-2 sm:pb-18">
-      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+    {/* 真实界面截图展示 */}
+    <section id="interfaces" class="pb-16 pt-2 sm:pb-20">
+      <div class="mx-auto max-w-5xl px-4 sm:px-6">
         <div class="flex flex-wrap items-end justify-between gap-4">
-          <div class="max-w-2xl">
-            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
-              {t.showcase.eyebrow}
-            </div>
-            <h2 class="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] sm:text-[28px]">
+          <div class="max-w-xl">
+            <h2 class="m-0 text-[22px] font-semibold tracking-[-0.015em] sm:text-[26px]">
               {t.showcase.title}
             </h2>
             <p class="mt-1.5 mb-0 text-[14px]" style="color: var(--moc-muted-fg);">
@@ -248,17 +231,16 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
             </p>
           </div>
 
-          {/* 界面切换分段控件 */}
           <div
-            class="inline-flex flex-wrap gap-1 rounded-xl p-1"
+            class="inline-flex gap-1 rounded-xl p-1"
             style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
             role="tablist"
-            aria-label={t.showcase.eyebrow}
+            aria-label={t.showcase.title}
           >
             {(
               [
-                ['tui', t.showcase.tabs.tui],
                 ['web', t.showcase.tabs.web],
+                ['tui', t.showcase.tabs.tui],
               ] as const
             ).map(([id, tab], idx) => (
               <button
@@ -267,10 +249,10 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
                 aria-selected={idx === 0 ? 'true' : 'false'}
                 data-showcase-tab={id}
                 data-active={idx === 0 ? 'true' : 'false'}
-                class="showcase-tab cursor-pointer rounded-lg border-0 px-3 py-1.5 text-left text-[12.5px] transition-colors sm:px-3.5 sm:text-[13px]"
+                class="showcase-tab cursor-pointer rounded-lg border-0 px-3 py-1.5 text-[13px] transition-colors"
               >
                 <span class="font-medium">{tab.label}</span>
-                <span class="ml-1.5 hidden font-mono text-[11px] opacity-70 sm:inline">
+                <span class="ml-1.5 hidden font-mono text-[11px] opacity-65 sm:inline">
                   {tab.command}
                 </span>
               </button>
@@ -278,24 +260,28 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
           </div>
         </div>
 
-        {/* 展示面板 */}
-        <div class="mt-4">
-          <div data-showcase-panel="tui" class="space-y-2.5">
-            <TuiShowcase />
-            <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]" style="color: var(--moc-muted-fg);">
-              <span>{t.showcase.tabs.tui.caption}</span>
-              <a
-                href={localePath('/docs/tui/', locale)}
-                class="shrink-0 font-medium no-underline hover:underline"
-                style="color: var(--moc-brand);"
-              >
-                {t.showcase.tabs.tui.docLabel} →
-              </a>
+        <div class="mt-5">
+          {/* WebUI 真实截图：随站点深浅主题切换 */}
+          <div data-showcase-panel="web" class="space-y-2.5">
+            <div
+              class="overflow-hidden rounded-xl"
+              style="box-shadow: var(--moc-elevation-dialog);"
+            >
+              <img
+                src="/assets/web-light.png"
+                alt={t.showcase.tabs.web.alt}
+                class="moc-shot-light block w-full"
+                loading="eager"
+                decoding="async"
+              />
+              <img
+                src="/assets/web-dark.png"
+                alt={t.showcase.tabs.web.alt}
+                class="moc-shot-dark block w-full"
+                loading="eager"
+                decoding="async"
+              />
             </div>
-          </div>
-
-          <div data-showcase-panel="web" class="hidden space-y-2.5">
-            <WebShowcase />
             <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]" style="color: var(--moc-muted-fg);">
               <span>{t.showcase.tabs.web.caption}</span>
               <a
@@ -307,44 +293,48 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
               </a>
             </div>
           </div>
+
+          {/* TUI 真实截图 */}
+          <div data-showcase-panel="tui" class="hidden space-y-2.5">
+            <div
+              class="overflow-hidden rounded-xl"
+              style="background: #141414; box-shadow: var(--moc-elevation-dialog);"
+            >
+              <img
+                src="/assets/tui-preview.png"
+                alt={t.showcase.tabs.tui.alt}
+                class="mx-auto block w-full"
+                loading="lazy"
+                decoding="async"
+              />
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[13px]" style="color: var(--moc-muted-fg);">
+              <span>{t.showcase.tabs.tui.caption}</span>
+              <a
+                href={localePath('/docs/tui/', locale)}
+                class="shrink-0 font-medium no-underline hover:underline"
+                style="color: var(--moc-brand);"
+              >
+                {t.showcase.tabs.tui.docLabel} →
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    {/* 差异化机制（先一语带过主流基础能力，再详列 moc 独有设计与代价） */}
+    {/* 功能 */}
     <section
       id="features"
       class="py-14 sm:py-18"
       style="border-top: 1px solid var(--moc-border-subtle);"
     >
-      <div class="mx-auto max-w-6xl px-4 sm:px-6">
-        {/* 通用基础能力一语带过条 */}
-        <div
-          class="mb-10 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 text-[12.5px]"
-          style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
-        >
-          <span class="shrink-0 font-medium" style="color: var(--moc-fg);">
-            {t.baseline.label}
-          </span>
-          <span class="hidden sm:inline" style="color: var(--moc-border-strong);">|</span>
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-1" style="color: var(--moc-muted-fg);">
-            {t.baseline.items.map((item, idx) => (
-              <span class="inline-flex items-center gap-2">
-                {idx > 0 && <span aria-hidden="true" style="color: var(--moc-tertiary);">·</span>}
-                <span>{item}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div class="max-w-2xl">
-          <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
-            {t.features.eyebrow}
-          </div>
-          <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
+      <div class="mx-auto max-w-5xl px-4 sm:px-6">
+        <div class="max-w-xl">
+          <h2 class="m-0 text-[22px] font-semibold tracking-[-0.015em] sm:text-[26px]">
             {t.features.title}
           </h2>
-          <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
+          <p class="mt-1.5 mb-0 text-[14px]" style="color: var(--moc-muted-fg);">
             {t.features.subtitle}
           </p>
         </div>
@@ -356,31 +346,18 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
               style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border);"
             >
               <div>
-                <span
-                  class="inline-block rounded-md px-2 py-0.5 text-[11px] font-medium"
-                  style="background: var(--moc-accent); color: var(--moc-muted-fg);"
-                >
-                  {item.tag}
-                </span>
-                <h3 class="mt-3 mb-0 text-[15.5px] font-semibold leading-snug" style="color: var(--moc-fg);">
+                <h3 class="m-0 text-[15px] font-semibold leading-snug" style="color: var(--moc-fg);">
                   {item.title}
                 </h3>
                 <p class="mt-2 mb-0 text-[13.5px] leading-relaxed" style="color: var(--moc-muted-fg);">
                   {item.summary}
                 </p>
-                <p
-                  class="mt-3 mb-0 rounded-lg px-2.5 py-2 text-[12px] leading-relaxed"
-                  style="background: var(--moc-panel); color: var(--moc-tertiary);"
-                >
-                  <strong class="font-medium" style="color: var(--moc-muted-fg);">{t.features.caveatPrefix}</strong>
-                  {item.caveat}
-                </p>
               </div>
 
-              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 pt-3" style="border-top: 1px solid var(--moc-border-subtle);">
+              <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 pt-3 text-[13px]" style="border-top: 1px solid var(--moc-border-subtle);">
                 <a
                   href={localePath(`/docs/${item.docSlug}/`, locale)}
-                  class="inline-flex items-center gap-1 text-[13px] font-medium no-underline hover:underline"
+                  class="inline-flex items-center gap-1 font-medium no-underline hover:underline"
                   style="color: var(--moc-brand);"
                 >
                   <span>{item.docLabel}</span>
@@ -389,7 +366,7 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
                 {item.secondarySlug && item.secondaryLabel && (
                   <a
                     href={localePath(`/docs/${item.secondarySlug}/`, locale)}
-                    class="inline-flex items-center gap-1 text-[13px] font-medium no-underline hover:underline"
+                    class="inline-flex items-center gap-1 font-medium no-underline hover:underline"
                     style="color: var(--moc-muted-fg);"
                   >
                     <span>{item.secondaryLabel}</span>
@@ -403,22 +380,19 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
       </div>
     </section>
 
-    {/* 三步起步：真正有用的安装后接入指导 */}
+    {/* 快速开始 */}
     <section
       id="quickstart"
       class="py-14 sm:py-18"
       style="border-top: 1px solid var(--moc-border-subtle);"
     >
-      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+      <div class="mx-auto max-w-5xl px-4 sm:px-6">
         <div class="flex flex-wrap items-end justify-between gap-4">
-          <div class="max-w-2xl">
-            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
-              {t.quickstart.eyebrow}
-            </div>
-            <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
+          <div class="max-w-xl">
+            <h2 class="m-0 text-[22px] font-semibold tracking-[-0.015em] sm:text-[26px]">
               {t.quickstart.title}
             </h2>
-            <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
+            <p class="mt-1.5 mb-0 text-[14px]" style="color: var(--moc-muted-fg);">
               {t.quickstart.subtitle}
             </p>
           </div>
@@ -437,15 +411,6 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
             >
               {t.quickstart.releaseLink} →
             </a>
-            <a
-              href={`${REPO_URL}/releases`}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="no-underline hover:underline"
-              style="color: var(--moc-muted-fg);"
-            >
-              {t.quickstart.githubReleasesLink} ↗
-            </a>
           </div>
         </div>
 
@@ -459,23 +424,18 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
                 <div class="font-mono text-[12px] font-medium" style="color: var(--moc-brand);">
                   {step.step}
                 </div>
-                <h3 class="mt-1.5 mb-0 text-[16px] font-semibold" style="color: var(--moc-fg);">
+                <h3 class="mt-1.5 mb-0 text-[15.5px] font-semibold" style="color: var(--moc-fg);">
                   {step.title}
                 </h3>
                 <p class="mt-2 mb-0 text-[13.5px] leading-relaxed" style="color: var(--moc-muted-fg);">
                   {step.description}
                 </p>
-                {step.code && (
-                  <pre
-                    class="moc-code-scroll mt-3 mb-0 overflow-x-auto rounded-lg p-3 text-[11.5px] leading-relaxed"
-                    style="background: var(--moc-code-bg); color: var(--moc-fg); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
-                  ><code>{step.code}</code></pre>
-                )}
               </div>
-              {step.note && (
-                <p class="mt-3.5 mb-0 pt-3 text-[12px] leading-relaxed" style="border-top: 1px solid var(--moc-border-subtle); color: var(--moc-tertiary);">
-                  {step.note}
-                </p>
+              {step.code && (
+                <pre
+                  class="moc-code-scroll mt-3.5 mb-0 overflow-x-auto rounded-lg p-3 text-[11.5px] leading-relaxed"
+                  style="background: var(--moc-code-bg); color: var(--moc-fg); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+                ><code>{step.code}</code></pre>
               )}
             </div>
           ))}
@@ -483,24 +443,16 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
       </div>
     </section>
 
-    {/* 完整文档导航目录 */}
+    {/* 文档目录 */}
     <section
       class="py-14 sm:py-18"
       style="border-top: 1px solid var(--moc-border-subtle);"
     >
-      <div class="mx-auto max-w-6xl px-4 sm:px-6">
-        <div class="flex flex-wrap items-end justify-between gap-4">
-          <div class="max-w-2xl">
-            <div class="text-[12px] font-medium" style="color: var(--moc-brand);">
-              {t.docsDirectory.eyebrow}
-            </div>
-            <h2 class="mt-1.5 text-[24px] font-semibold tracking-[-0.015em] sm:text-[30px]">
-              {t.docsDirectory.title}
-            </h2>
-            <p class="mt-2 mb-0 text-[14.5px]" style="color: var(--moc-muted-fg);">
-              {t.docsDirectory.subtitle}
-            </p>
-          </div>
+      <div class="mx-auto max-w-5xl px-4 sm:px-6">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <h2 class="m-0 text-[22px] font-semibold tracking-[-0.015em] sm:text-[26px]">
+            {t.docsDirectory.title}
+          </h2>
           <a
             href={docsHome}
             class="moc-btn-secondary inline-flex h-9 items-center rounded-lg px-4 text-[13px] font-medium no-underline"
@@ -509,32 +461,27 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
           </a>
         </div>
 
-        <div class="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {t.docsDirectory.groups.map((group) => (
             <div
               class="min-w-0 rounded-xl p-4"
               style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
             >
               <h3
-                class="m-0 mb-3 text-[12px] font-semibold tracking-[0.02em]"
+                class="m-0 mb-2.5 text-[12px] font-semibold"
                 style="color: var(--moc-tertiary);"
               >
                 {group.title}
               </h3>
-              <ul class="m-0 list-none space-y-2 p-0">
+              <ul class="m-0 list-none space-y-1 p-0">
                 {group.items.map((item) => (
                   <li>
                     <a
                       href={localePath(`/docs/${item.slug}/`, locale)}
-                      class="group block rounded-lg px-2 py-1.5 no-underline transition-colors"
+                      class="block rounded-md px-2 py-1 text-[13.5px] no-underline transition-colors hover:underline"
                       style="color: var(--moc-fg);"
                     >
-                      <div class="text-[13.5px] font-medium group-hover:underline">
-                        {item.label}
-                      </div>
-                      <div class="mt-0.5 text-[12px] leading-snug" style="color: var(--moc-muted-fg);">
-                        {item.summary}
-                      </div>
+                      {item.label}
                     </a>
                   </li>
                 ))}
@@ -546,9 +493,8 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
     </section>
   </main>
 
-  {/* 页脚 */}
   <footer style="border-top: 1px solid var(--moc-border-subtle);">
-    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-8 text-[13px] sm:px-6">
+    <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-4 py-8 text-[13px] sm:px-6">
       <div class="flex items-center gap-2.5" style="color: var(--moc-muted-fg);">
         <MocLogo class="size-5" />
         <span>{t.footer.tagline}</span>
@@ -560,12 +506,6 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
         </a>
         <a href={docsHome} class="no-underline hover:underline" style="color: inherit;">
           {t.footer.docs}
-        </a>
-        <a href="/install" class="no-underline hover:underline" style="color: inherit;">
-          {t.footer.installUnix}
-        </a>
-        <a href="/install.ps1" class="no-underline hover:underline" style="color: inherit;">
-          {t.footer.installWindows}
         </a>
         <a
           href={`${REPO_URL}/releases`}
@@ -603,10 +543,21 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
     color: var(--moc-fg);
     box-shadow: inset 0 0 0 1px var(--moc-border-subtle);
   }
+
+  .moc-shot-dark {
+    display: none;
+  }
+
+  :global(:root[data-theme='dark']) .moc-shot-light {
+    display: none;
+  }
+
+  :global(:root[data-theme='dark']) .moc-shot-dark {
+    display: block;
+  }
 </style>
 
 <script>
-  // 主题切换（与 Starlight 文档站共用 starlight-theme）
   const themeBtn = document.getElementById('moc-theme-toggle');
   themeBtn?.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -618,16 +569,12 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
     }
   });
 
-  // Hero 快捷安装平台切换
   const heroCode = document.getElementById('hero-install-code');
-  const heroNote = document.getElementById('hero-install-note');
   const heroTabs = document.querySelectorAll<HTMLButtonElement>('.hero-os-tab');
   heroTabs.forEach((btn) => {
     btn.addEventListener('click', () => {
       const cmd = btn.dataset.heroCmd;
-      const note = btn.dataset.heroNote;
       if (heroCode && cmd) heroCode.textContent = cmd;
-      if (heroNote && note) heroNote.textContent = note;
       heroTabs.forEach((other) => {
         const active = other === btn;
         other.dataset.active = String(active);
@@ -636,7 +583,6 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
     });
   });
 
-  // 双端界面展示区切换
   const showcaseTabs = document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]');
   const showcasePanels = document.querySelectorAll<HTMLElement>('[data-showcase-panel]');
   showcaseTabs.forEach((btn) => {
@@ -653,7 +599,6 @@ const gettingStarted = localePath('/docs/getting-started/', locale);
     });
   });
 
-  // 统一复制按钮逻辑
   document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const targetId = btn.dataset.copyTarget;

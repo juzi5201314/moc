@@ -8,10 +8,12 @@ import {
   CpuIcon,
   DollarSignIcon,
   FileTextIcon,
+  GitForkIcon,
   GlobeIcon,
   HardDriveIcon,
   ImageIcon,
   LayersIcon,
+  LayoutGridIcon,
   Loader2Icon,
   NetworkIcon,
   PlugIcon,
@@ -27,11 +29,21 @@ import {
   XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { EASE_OUT_EXPO, EASE_STANDARD } from "@/components/common/motion";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { useMobile, useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import type { ConfigField, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { type SettingsSection, useUi } from "@/store/ui";
@@ -41,7 +53,6 @@ import {
   GeneralSection,
   isPricingField,
   isRoleField,
-  MaintenanceCard,
   PluginsOverview,
   RolesSection,
   ShortcutsSection,
@@ -54,6 +65,8 @@ import { flushSettings, useActiveSettings, useSettings } from "./settings-store"
 const providers = settingsModule(() => import("./providers").then((m) => m.ProvidersSection));
 const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
 const sandbox = settingsModule(() => import("./sandbox-section").then((m) => m.SandboxSection));
+const worktrees = settingsModule(() => import("./worktree-section").then((m) => m.WorktreeSection));
+const storage = settingsModule(() => import("./storage/manager").then((m) => m.StorageManager));
 const imagePlayground = settingsModule(() =>
   import("@/components/image-playground/playground-settings").then(
     (m) => m.ImagePlaygroundSettingsSection,
@@ -180,6 +193,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         fields: byPath("sandbox"),
       },
       {
+        id: "worktrees",
+        label: "sd.worktrees",
+        description: "sd.worktrees_desc",
+        icon: <GitForkIcon />,
+        fields: byPath("worktree"),
+      },
+      {
         id: "context",
         label: "sd.context",
         description: "sd.context_desc",
@@ -210,7 +230,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.session",
         description: "sd.session_desc",
         icon: <HardDriveIcon />,
-        fields: byPath("session", "plan"),
+        fields: byPath("session", "plan", "boost", "turbo"),
       },
       {
         id: "advanced",
@@ -303,6 +323,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.work_collapse",
+    descKey: "ss.work_collapse_desc",
+    keywords: "worked workflow collapse expand previous turns 工作流 折叠 展开 最新一轮",
+  },
+  {
+    section: "general",
     labelKey: "ss.widgets",
     descKey: "ss.widgets_desc",
     keywords: "interactive widgets html 组件",
@@ -352,6 +378,12 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.auto_sort_workspaces",
+    descKey: "ss.auto_sort_workspaces_desc",
+    keywords: "sidebar workspace order activity 会话栏 侧栏 工作区 自动排序 最近活动",
+  },
+  {
+    section: "general",
     labelKey: "ss.notify",
     descKey: "ss.notify_desc",
     keywords: "desktop notification alert 桌面通知",
@@ -382,7 +414,7 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
 ];
 
-export function SaveStatus() {
+export function SaveStatus({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const saving = useSettings((state) => state.saving);
   const savedAt = useSettings((state) => state.savedAt);
@@ -393,10 +425,16 @@ export function SaveStatus() {
     const timer = window.setTimeout(() => setRecent(false), 1800);
     return () => window.clearTimeout(timer);
   }, [savedAt]);
-  // 固定槽宽避免保存态显隐时把右侧范围切换按钮挤得左右跳动。
+  // 桌面端固定槽宽避免保存态显隐时把右侧范围切换按钮挤得左右跳动；窄屏空闲时折叠避免留白。
   const statusKey = saving > 0 ? "saving" : recent ? "saved" : null;
   return (
-    <span className="inline-flex min-w-[60px] shrink-0 items-center justify-end gap-1 text-xs">
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center justify-end gap-1 text-xs",
+        !compact && "lg:min-w-[60px]",
+        statusKey === null && (compact ? "hidden" : "hidden lg:inline-flex"),
+      )}
+    >
       <AnimatePresence mode="wait" initial={false}>
         {statusKey === "saving" ? (
           <motion.span
@@ -424,6 +462,194 @@ export function SaveStatus() {
       </AnimatePresence>
     </span>
   );
+}
+
+/**
+ * 移动端设置分类横向导航管理：
+ * 1. 两端被裁切时提供动态边缘渐隐与底部进度条指示；
+ * 2. 打开设置或切换分类时自动将当前选中项平滑居中到可视区；
+ * 3. 保留原生触屏惯性横滑，同时为鼠标滚轮与鼠标拖拽补充横向滚动。
+ */
+function useSettingsNavScroll(activeSection: SettingsSection | null, open: boolean) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const itemElsRef = useRef<Map<SettingsSection, HTMLButtonElement>>(new Map());
+  const activeRef = useRef<SettingsSection | null>(activeSection);
+  activeRef.current = activeSection;
+  const suppressClickRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  const [fade, setFade] = useState({ start: false, end: false });
+  const [thumb, setThumb] = useState({ visible: false, widthPct: 100, leftPct: 0 });
+
+  const registerItem = useCallback((id: SettingsSection, node: HTMLButtonElement | null) => {
+    if (node) itemElsRef.current.set(id, node);
+    else itemElsRef.current.delete(id);
+  }, []);
+
+  const updateScrollState = useCallback(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth);
+    const overflowing = maxScroll > 2 && node.clientWidth > 0;
+    const start = overflowing && node.scrollLeft > 1;
+    const end = overflowing && node.scrollLeft < maxScroll - 1;
+    setFade((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    if (!overflowing) {
+      setThumb((prev) => (!prev.visible ? prev : { visible: false, widthPct: 100, leftPct: 0 }));
+      return;
+    }
+    const widthPct = Math.max(12, Math.min(100, (node.clientWidth / node.scrollWidth) * 100));
+    const leftPct = (node.scrollLeft / maxScroll) * (100 - widthPct);
+    setThumb((prev) =>
+      prev.visible &&
+      Math.abs(prev.widthPct - widthPct) < 0.25 &&
+      Math.abs(prev.leftPct - leftPct) < 0.25
+        ? prev
+        : { visible: true, widthPct, leftPct },
+    );
+  }, []);
+
+  const centerActive = useCallback((smooth: boolean, targetKey?: SettingsSection | null) => {
+    const container = scrollRef.current;
+    const key = targetKey ?? activeRef.current;
+    if (!container || !key) return;
+    const tabEl = itemElsRef.current.get(key);
+    if (!tabEl) return;
+    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+    if (maxScroll <= 1) return;
+    const containerRect = container.getBoundingClientRect();
+    const tabRect = tabEl.getBoundingClientRect();
+    const tabCenter =
+      container.scrollLeft + (tabRect.left - containerRect.left) + tabRect.width / 2;
+    const target = Math.max(0, Math.min(maxScroll, tabCenter - container.clientWidth / 2));
+    if (Math.abs(container.scrollLeft - target) < 0.5) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (smooth && !reduced && typeof container.scrollTo === "function") {
+      container.scrollTo({ left: target, behavior: "smooth" });
+    } else {
+      container.scrollLeft = target;
+    }
+  }, []);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    const content = contentRef.current;
+    if (!container) return;
+
+    let prevClientWidth = container.clientWidth;
+    let dragActive = false;
+    let dragMoved = false;
+    let dragStartX = 0;
+    let dragStartLeft = 0;
+
+    const onResize = () => {
+      const nextWidth = container.clientWidth;
+      const widthChanged = Math.abs(nextWidth - prevClientWidth) >= 0.5;
+      prevClientWidth = nextWidth;
+      if (widthChanged) centerActive(false);
+      updateScrollState();
+    };
+
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) return;
+      if (container.scrollWidth <= container.clientWidth + 1) return;
+      const delta = Math.abs(event.deltaX) >= Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta === 0) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.clientWidth : 1;
+      event.preventDefault();
+      container.scrollLeft += delta * unit;
+      updateScrollState();
+    };
+
+    // 仅针对鼠标提供按住横拖，触屏完全交由浏览器原生惯性滚动处理，避免破坏手势手感。
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || event.button !== 0) return;
+      if (container.scrollWidth <= container.clientWidth + 1) return;
+      dragActive = true;
+      dragMoved = false;
+      dragStartX = event.clientX;
+      dragStartLeft = container.scrollLeft;
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!dragActive) return;
+      const dx = event.clientX - dragStartX;
+      if (!dragMoved && Math.abs(dx) < 5) return;
+      dragMoved = true;
+      container.scrollLeft = dragStartLeft - dx;
+      updateScrollState();
+    };
+
+    const onPointerEnd = () => {
+      if (!dragActive) return;
+      dragActive = false;
+      if (dragMoved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    const onClickCapture = (event: MouseEvent) => {
+      if (!suppressClickRef.current) return;
+      suppressClickRef.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    updateScrollState();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    observer?.observe(container);
+    if (content) observer?.observe(content);
+    container.addEventListener("scroll", updateScrollState, { passive: true });
+    container.addEventListener("wheel", onWheel, { passive: false });
+    container.addEventListener("pointerdown", onPointerDown);
+    container.addEventListener("click", onClickCapture, true);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerEnd);
+    window.addEventListener("pointercancel", onPointerEnd);
+    return () => {
+      observer?.disconnect();
+      container.removeEventListener("scroll", updateScrollState);
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("pointerdown", onPointerDown);
+      container.removeEventListener("click", onClickCapture, true);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerEnd);
+      window.removeEventListener("pointercancel", onPointerEnd);
+    };
+  }, [centerActive, updateScrollState]);
+
+  useEffect(() => {
+    if (!open) {
+      mountedRef.current = false;
+      return;
+    }
+    const smooth = mountedRef.current;
+    mountedRef.current = true;
+    centerActive(smooth, activeSection);
+    updateScrollState();
+    const raf = window.requestAnimationFrame(() => {
+      centerActive(smooth, activeSection);
+      updateScrollState();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeSection, open, centerActive, updateScrollState]);
+
+  const mask =
+    fade.start && fade.end
+      ? "[mask-image:linear-gradient(to_right,transparent,black_1.25rem,black_calc(100%-1.25rem),transparent)] md:[mask-image:none]"
+      : fade.start
+        ? "[mask-image:linear-gradient(to_right,transparent,black_1.25rem)] md:[mask-image:none]"
+        : fade.end
+          ? "[mask-image:linear-gradient(to_right,black_calc(100%-1.25rem),transparent)] md:[mask-image:none]"
+          : undefined;
+
+  return { scrollRef, contentRef, registerItem, mask, thumb };
 }
 
 /** 紧凑路径显示：保留最后两段便于一眼区分全局与项目配置，悬停 tooltip 查看完整绝对路径。 */
@@ -629,6 +855,10 @@ function SearchResults({
               <SettingsContent source={sandbox}>
                 {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} onlyMatched />}
               </SettingsContent>
+            ) : section.id === "worktrees" ? (
+              <SettingsContent source={worktrees}>
+                {(Worktrees) => <Worktrees doc={doc} fields={fields} onlyMatched />}
+              </SettingsContent>
             ) : (
               <FieldList fields={fields} doc={doc} includeAdvanced />
             )}
@@ -641,29 +871,34 @@ function SearchResults({
 export function SettingsDialog() {
   const t = useT();
   const reducedMotion = useReducedMotion();
+  const mobile = useMobile();
+  const touch = useTouchInput();
   const settings = useUi((state) => state.settings);
   const [section, setSection] = useState<SettingsSection>(settings.section ?? "general");
   const [query, setQuery] = useState("");
+  const [sectionsOpen, setSectionsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const navScroll = useSettingsNavScroll(query ? null : section, settings.open);
   const network = section === "network" && !query;
   const { cwd, scope, doc, error, pending } = useActiveSettings(
     settings.open,
     network ? "global" : undefined,
   );
 
-  // 分包晚于弹窗挂载时，补上正常打开时搜索框会获得的焦点。
+  // 分包晚于弹窗挂载时，桌面端补上正常打开时搜索框会获得的焦点；触屏/移动端跳过以免弹出虚拟键盘。
   useLayoutEffect(() => {
     const input = searchRef.current;
-    if (!settings.open || !input) return;
+    if (!settings.open || !input || mobile || touch) return;
     const dialog = input.closest('[role="dialog"]');
     if (dialog?.querySelector('[data-slot="dialog-close"]') === document.activeElement) {
       input.focus();
     }
-  }, [settings.open]);
+  }, [settings.open, mobile, touch]);
 
   useEffect(() => {
     if (!settings.open) {
+      setSectionsOpen(false);
       flushSettings();
       return;
     }
@@ -742,15 +977,23 @@ export function SettingsDialog() {
           {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} />}
         </SettingsContent>
       );
+    if (section === "worktrees")
+      return (
+        <SettingsContent source={worktrees}>
+          {(Worktrees) => <Worktrees doc={doc} fields={fields} />}
+        </SettingsContent>
+      );
     return (
       <div className="space-y-6">
         {section === "plugins" && <PluginsOverview />}
+        {section === "session" && (
+          <SettingsContent source={storage}>{(Manager) => <Manager doc={doc} />}</SettingsContent>
+        )}
         {fields.length > 0 ? (
           <FieldList fields={fields} doc={doc} includeAdvanced={section === "advanced"} />
         ) : (
           <p className="py-10 text-center text-ui text-text-tertiary">{t("sd.empty")}</p>
         )}
-        {section === "session" && <MaintenanceCard />}
       </div>
     );
   })();
@@ -758,7 +1001,7 @@ export function SettingsDialog() {
   return (
     <>
       <nav className="flex min-h-0 w-full shrink-0 flex-col border-b border-border-subtle bg-panel md:w-[220px] md:border-r md:border-b-0">
-        <div className="p-3 pr-14 pb-2 md:pr-3">
+        <div className="p-3 pr-13 pb-2 md:pr-3">
           <label className="flex h-8 items-center gap-2 rounded-lg bg-accent/65 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
             <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
             <input
@@ -773,94 +1016,202 @@ export function SettingsDialog() {
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Clear"
-                className="text-text-tertiary transition-colors hover:text-foreground"
+                className="flex size-6 shrink-0 items-center justify-center rounded text-text-tertiary transition-colors hover:text-foreground"
               >
                 <XIcon className="size-3.5" />
               </button>
             )}
           </label>
         </div>
-        <div className="flex min-h-0 scroll-px-2 gap-2 overflow-x-auto px-2 pb-3 [scrollbar-width:none] md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
-          {NAV.map((group) => (
-            <div key={group.group} className="flex shrink-0 md:block">
-              <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
-                {t(group.group)}
-              </div>
-              {group.items.map((item) => {
-                const active = item.id === section && !query;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => {
-                      setSection(item.id);
-                      setQuery("");
-                    }}
-                    className={cn(
-                      "relative flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-ui whitespace-nowrap transition-colors md:w-full [&_svg]:size-4",
-                      active
-                        ? "font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                    )}
-                  >
-                    {active &&
-                      (reducedMotion ? (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
-                        />
-                      ) : (
-                        <motion.span
-                          layoutId="settings-nav-active"
-                          aria-hidden="true"
-                          transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
-                          className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
-                        />
-                      ))}
+        <div className="flex min-h-0 items-center md:flex-1 md:flex-col md:items-stretch">
+          <div
+            ref={navScroll.scrollRef}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 scroll-px-3 overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x px-2 py-1 [scrollbar-width:none] [-webkit-overflow-scrolling:touch] md:block md:overflow-x-hidden md:overflow-y-auto md:overscroll-contain md:touch-auto md:py-0 md:pb-3",
+              navScroll.mask,
+            )}
+          >
+            <div
+              ref={navScroll.contentRef}
+              className="flex w-max items-center gap-1 md:block md:w-auto md:space-y-4"
+            >
+              {NAV.map((group, groupIndex) => (
+                <div key={group.group} className="flex shrink-0 items-center gap-1 md:block">
+                  {groupIndex > 0 && (
                     <span
-                      className={cn(
-                        "relative z-10 transition-colors",
-                        active ? "text-foreground" : "text-text-tertiary",
-                      )}
-                    >
-                      {item.icon}
-                    </span>
-                    <span className="relative z-10">{t(item.label)}</span>
-                  </button>
-                );
-              })}
+                      aria-hidden="true"
+                      className="mx-1 h-4 w-px shrink-0 bg-border-subtle md:hidden"
+                    />
+                  )}
+                  <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
+                    {t(group.group)}
+                  </div>
+                  {group.items.map((item) => {
+                    const active = item.id === section && !query;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={(node) => navScroll.registerItem(item.id, node)}
+                        type="button"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          setSection(item.id);
+                          setQuery("");
+                        }}
+                        className={cn(
+                          "relative flex h-9 shrink-0 touch-pan-x items-center gap-2 rounded-lg px-2.5 text-ui whitespace-nowrap transition-colors md:h-8 md:w-full md:touch-auto md:gap-2.5 [&_svg]:size-4",
+                          active
+                            ? "font-medium text-foreground"
+                            : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                        )}
+                      >
+                        {active &&
+                          (reducedMotion || mobile ? (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
+                            />
+                          ) : (
+                            <motion.span
+                              layoutId="settings-nav-active"
+                              aria-hidden="true"
+                              transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                              className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
+                            />
+                          ))}
+                        <span
+                          className={cn(
+                            "relative z-10 transition-colors",
+                            active ? "text-foreground" : "text-text-tertiary",
+                          )}
+                        >
+                          {item.icon}
+                        </span>
+                        <span className="relative z-10">{t(item.label)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
-          ))}
+          </div>
+
+          {/* 移动端分组直达目录：19 个分区一键切换，无需反复横滑。 */}
+          <div className="shrink-0 border-l border-border-subtle px-1.5 py-1 md:hidden">
+            <Popover open={sectionsOpen} onOpenChange={setSectionsOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t("sd.all_sections")}
+                  title={t("sd.all_sections")}
+                  className={cn(
+                    "flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground",
+                    sectionsOpen && "bg-accent text-foreground",
+                  )}
+                >
+                  <LayoutGridIcon className="size-4" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={6}
+                className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-64 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl bg-popover/95 p-2 backdrop-blur-md"
+              >
+                <div className="space-y-3">
+                  {NAV.map((group) => (
+                    <div key={group.group} className="space-y-0.5">
+                      <div className="px-2 pb-0.5 text-2xs font-medium text-text-tertiary">
+                        {t(group.group)}
+                      </div>
+                      {group.items.map((item) => {
+                        const active = item.id === section && !query;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSection(item.id);
+                              setQuery("");
+                              setSectionsOpen(false);
+                            }}
+                            className={cn(
+                              "flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-ui transition-colors [&_svg]:size-4",
+                              active
+                                ? "bg-accent font-medium text-foreground"
+                                : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                            )}
+                          >
+                            <span className={active ? "text-foreground" : "text-text-tertiary"}>
+                              {item.icon}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                            {active && (
+                              <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
         </div>
+        {/* 移动端横向滚动位置指示条：无原生滚动条时依然清楚可见可滚范围与当前位置。 */}
+        {navScroll.thumb.visible && (
+          <div aria-hidden="true" className="px-2.5 pb-1.5 md:hidden">
+            <div className="relative h-0.5 w-full overflow-hidden rounded-full bg-border-subtle">
+              <div
+                className="absolute top-0 bottom-0 rounded-full bg-muted-foreground/45"
+                style={{
+                  width: `${navScroll.thumb.widthPct}%`,
+                  left: `${navScroll.thumb.leftPct}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </nav>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 flex-col items-start justify-between gap-2.5 border-b border-border-subtle px-4 pt-4 pb-3 lg:flex-row lg:items-center lg:gap-4 md:px-7 md:pt-5 md:pr-14 md:pb-4">
-          <div className="min-w-0 flex-1">
-            <DialogTitle>{query ? t("sd.search_title") : t(meta.label)}</DialogTitle>
-            {query || meta.description ? (
-              <DialogDescription className="mt-0.5 text-xs leading-5">
-                {query
-                  ? t("sd.search_scope", {
-                      scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
-                    })
-                  : meta.description
-                    ? t(meta.description)
-                    : null}
-              </DialogDescription>
-            ) : (
-              <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
-            )}
+        <header className="flex shrink-0 flex-col items-start justify-between gap-2 border-b border-border-subtle px-4 pt-3.5 pb-3 lg:flex-row lg:items-center lg:gap-4 md:px-7 md:pt-5 md:pr-14 md:pb-4">
+          <div className="flex w-full min-w-0 flex-1 items-start justify-between gap-2 lg:block">
+            <div className="min-w-0 flex-1">
+              <DialogTitle>{query ? t("sd.search_title") : t(meta.label)}</DialogTitle>
+              {query || meta.description ? (
+                <DialogDescription className="mt-0.5 text-xs leading-5">
+                  {query
+                    ? t("sd.search_scope", {
+                        scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
+                      })
+                    : meta.description
+                      ? t(meta.description)
+                      : null}
+                </DialogDescription>
+              ) : (
+                <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
+              )}
+            </div>
+            <div className="shrink-0 pt-0.5 lg:hidden">
+              <SaveStatus compact />
+            </div>
           </div>
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 lg:shrink-0">
-            <SaveStatus />
+          <div
+            className={cn(
+              "flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 lg:shrink-0",
+              (local || network) && "hidden lg:flex",
+            )}
+          >
+            <div className="hidden lg:flex">
+              <SaveStatus />
+            </div>
             {!local && !network && <ScopeSwitch doc={doc} />}
           </div>
         </header>
         <div
           ref={scrollRef}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-popover px-4 py-4 [contain:layout_paint] [overflow-wrap:anywhere] will-change-scroll md:px-7 md:py-5"
         >
           {error && (doc || query) && !local && (
             <p className="mb-3 text-xs text-destructive">{t("sd.load_failed", { error })}</p>

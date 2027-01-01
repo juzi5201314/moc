@@ -18,8 +18,8 @@ use crate::render::overlay;
 use crate::render::wrap::{clip_line, str_width, truncate, wrap_text};
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyModifiers};
-use moc_shared::presets::PROVIDER_PRESETS;
 use moc_i18n::t;
+use moc_shared::presets::PROVIDER_PRESETS;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -121,6 +121,7 @@ pub(super) fn draw_providers(
                     ("enter/→", t!("tui.hint.open").into_owned()),
                     ("x", t!("tui.hint.toggle_enabled").into_owned()),
                     ("c", t!("tui.hint.clone").into_owned()),
+                    ("f2", t!("tui.hint.rename").into_owned()),
                     ("del", t!("tui.hint.delete").into_owned()),
                     ("s", t!("tui.hint.scope").into_owned()),
                     ("esc", t!("tui.hint.back").into_owned()),
@@ -225,6 +226,25 @@ pub(super) fn draw_providers(
             detail.y
         };
         let top = (subtabs_end + 2).min(detail.bottom());
+        if panel.providers.model_subtab == ModelSubTab::General
+            && top < detail.bottom()
+            && let Some(test) = &panel.providers.decision_test
+        {
+            let (message, color) = match &test.result {
+                None => (
+                    t!("tui.providers.testing").into_owned(),
+                    theme.accent_running,
+                ),
+                Some(Ok(text)) => (text.clone(), theme.accent_success),
+                Some(Err(text)) => (text.clone(), theme.accent_error),
+            };
+            label(
+                frame,
+                Rect::new(detail.x, top - 1, detail.width, 1),
+                &message,
+                Style::new().fg(color),
+            );
+        }
         if panel.providers.model_subtab == ModelSubTab::Runtime && top < detail.bottom() {
             let cap = panel.effective["providers"][&id]["max_concurrency"]
                 .as_u64()
@@ -389,6 +409,7 @@ pub(super) fn draw_providers(
                 ("t", t!("tui.hint.test").into_owned()),
                 ("x", t!("tui.hint.toggle_enabled").into_owned()),
                 ("c", t!("tui.hint.clone").into_owned()),
+                ("f2", t!("tui.hint.rename").into_owned()),
                 ("del", t!("tui.hint.delete").into_owned()),
                 ("s", t!("tui.hint.scope").into_owned()),
                 ("esc", t!("tui.hint.back").into_owned()),
@@ -763,6 +784,9 @@ pub(super) fn draw_maintenance(
 
 /// 格式化候选模型的能力摘要（如 `400k · Thinking · Image`）。
 fn candidate_meta_badge(model: &moc_protocol::CatalogModel) -> String {
+    if model.decision_dialect.is_some() {
+        return "Decision".into();
+    }
     if model.image_gen == Some(true) {
         return "Image Gen".into();
     }

@@ -163,8 +163,8 @@ export function ContextRing({
             <button
               type="button"
               className={cn(
-                "flex h-7 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent",
-                indicator === "percent" ? "gap-1 px-1.5" : "w-7",
+                "flex h-7 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-accent data-[state=open]:bg-accent",
+                indicator === "percent" ? "gap-1 px-1.5 @max-[10rem]/model:px-1" : "w-7",
               )}
               aria-label={t("pop.context", { n: percent })}
               disabled={sessionId === "draft-session"}
@@ -178,7 +178,7 @@ export function ContextRing({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "text-xs font-medium tabular-nums transition-colors duration-300",
+                    "text-xs font-medium tabular-nums transition-colors duration-300 @max-[10rem]/model:hidden",
                     percentTone(percent, thresholdPosition),
                   )}
                 >

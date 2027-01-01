@@ -105,6 +105,8 @@ async fn new_session_methods_are_dispatched_to_core() {
             session_id: "ses_1".to_owned(),
             plan_id: "plan_12345678".to_owned(),
             action: PlanAction::Execute,
+            execution_strategy: None,
+            approval_snapshot: None,
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
@@ -530,6 +532,7 @@ async fn session_lock_blocks_writes_but_allows_reads() {
         handle
             .call::<SessionDelete>(SessionDeleteParams {
                 session_id: "ses_1".to_owned(),
+                worktree_action: Default::default(),
             })
             .await
             .expect_err("被锁时禁止删除")

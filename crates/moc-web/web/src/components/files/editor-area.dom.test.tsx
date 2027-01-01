@@ -174,11 +174,11 @@ it("独立计划审查提交本次模型和重点，不切换会话模型或执�
   }
 });
 
-it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行", () => {
+it("历史计划可直接执行，待审和归档均无忽略或恢复按钮", () => {
   const plan = {
-    plan_id: "plan-restore",
-    title: "可恢复计划",
-    path: "local://plan-restore.md",
+    plan_id: "plan-history",
+    title: "历史计划",
+    path: "local://plan-history.md",
     markdown: "# 计划正文",
     version: 1,
     status: "submitted" as const,
@@ -186,22 +186,16 @@ it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行"
   const onAction = vi.fn();
   const props = { sessionId: "plan-review", plan, onAction, busy: false, actionError: null };
   const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
-  fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
-  expect(onAction).toHaveBeenLastCalledWith(plan, "reject");
-
-  const dismissed = { ...plan, status: "rejected" as const };
-  view.rerender(<PlanReview {...props} plan={dismissed} busy />);
-  expect(view.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(true);
-  expect(view.queryByRole("button", { name: "Dismiss" })).toBeNull();
-  expect(view.queryByRole("button", { name: "Approve & run" })).toBeNull();
-  expect(view.getByText("计划正文")).toBeTruthy();
-  view.rerender(<PlanReview {...props} plan={dismissed} />);
-  fireEvent.click(view.getByRole("button", { name: "Restore" }));
-  expect(onAction).toHaveBeenLastCalledWith(dismissed, "restore");
-
-  view.rerender(<PlanReview {...props} />);
+  expect(view.queryByRole("button", { name: /Dismiss|Restore/ })).toBeNull();
   expect(view.getByRole("button", { name: "Approve & run" })).toBeTruthy();
-  expect(onAction).toHaveBeenCalledTimes(2);
+  const archived = { ...plan, status: "archived" as const };
+  view.rerender(<PlanReview {...props} plan={archived} busy />);
+  expect(view.getByRole("button", { name: "Approve & run" }).hasAttribute("disabled")).toBe(true);
+  expect(view.queryByRole("button", { name: /Dismiss|Restore|Revise/ })).toBeNull();
+  expect(view.getByText("计划正文")).toBeTruthy();
+  view.rerender(<PlanReview {...props} plan={archived} />);
+  fireEvent.click(view.getByRole("button", { name: "Approve & run" }));
+  expect(onAction).toHaveBeenCalledWith(archived, "execute");
   view.unmount();
 });
 
@@ -254,7 +248,7 @@ it("计划审阅支持内联批注跨卸载保留、整体意见一并提交、�
   const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
   try {
     // v2 待审默认进 Diff，空 hunks 应正确显示无改动提示。
-    expect(await view.findByText("No text changes in this revision.")).toBeTruthy();
+    expect(await view.findByText("No text changes")).toBeTruthy();
 
     // 切到 Plan 视图，校验 <tr> 内绝无非法 <button>。
     fireEvent.click(view.getByRole("button", { name: "Plan" }));
@@ -291,6 +285,16 @@ it("计划审阅支持内联批注跨卸载保留、整体意见一并提交、�
               expect.objectContaining({ start_line: 3, end_line: 3, body: "补充边界条件" }),
             ],
           }),
+        ),
+      );
+      await waitFor(() =>
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          {
+            session_id: "plan-inline-session",
+            input: [{ type: "text", text: "Revise plan prompt" }],
+          },
+          false,
         ),
       );
     } finally {

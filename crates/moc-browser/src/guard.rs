@@ -528,7 +528,9 @@ pub fn sanitize_download_filename(raw: &str) -> String {
         .unwrap_or("download");
     let cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         .take(120)
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');

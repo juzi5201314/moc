@@ -37,7 +37,7 @@ Evaluate two independent questions before calling `image_gen`:
 - Pass `reference_images` (up to 5 entries) for edits or reference-guided generation. Entries may mix:
   - local filesystem paths (inspect unviewed local files with `read` first)
   - `artifact://...` URIs (prefer the lossless `artifact://images/...` URI when iterating on an earlier generation)
-  - `#N` (the N-th image attached in the latest user message containing images)
+  - `#N` (user image N in this session, numbered from 1 across messages; use the image label)
   - `recent:N` (the N-th most recent image in the conversation; `1` = latest)
 - **Label every input image by index and role** in the prompt (e.g. `Input images: Image 1: edit target; Image 2: style reference`) so the model never confuses style guidance with the base canvas.
 - **State invariants explicitly on every edit iteration** (e.g. `Change only the jacket to deep navy; keep face, pose, hands, lighting, and background unchanged`) to prevent multi-turn drift.

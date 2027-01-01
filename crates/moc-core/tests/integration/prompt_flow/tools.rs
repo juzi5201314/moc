@@ -12,7 +12,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
 
     let plan_arguments = json!({
         "title": "Build a small feature",
-        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.",
+        "markdown": "# Approved plan\n\n1. Inspect the workspace.\n2. Implement the change.\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n",
     })
     .to_string();
     let plan_chunk = json!({
@@ -31,7 +31,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
                     "index": 1,
                     "id": "call_exit",
                     "type": "function",
-                    "function": {"name": "exit_plan", "arguments": "{}"},
+                    "function": {"name": "exit_plan", "arguments": r#"{"recommended_execution_strategy":"normal"}"#},
                 }],
             },
             "finish_reason": null,
@@ -135,6 +135,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create plan session");
@@ -217,6 +218,22 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
     assert!(!plan.path.contains("/sessions/"));
     let approved = client
         .call::<SessionPlanApprove>(SessionPlanApproveParams {
+            execution_strategy: None,
+            approval_snapshot: Some(
+                client
+                    .call::<moc_protocol::SessionPlanContract>(
+                        moc_protocol::SessionPlanContractParams {
+                            session_id: session.id.clone(),
+                            plan_ids: vec![],
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .approvals
+                    .pop()
+                    .unwrap()
+                    .snapshot,
+            ),
             session_id: session.id,
             plan_id: plan.plan_id.clone(),
             action: PlanAction::ExecuteNewSession,
@@ -430,6 +447,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -703,6 +721,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -790,9 +809,9 @@ async fn plan_tools_reject_invalid_payloads_and_keep_round_open() {
                     "plan",
                     json!({"title":"方案", "markdown":"# 方案", "extra":true}),
                 ),
-                2 => ("save", "plan", json!({"title":"方案", "markdown":"# 方案"})),
+                2 => ("save", "plan", json!({"title":"方案", "markdown":"# 方案\n## 验收\n- [ ] 核对结果 ⇒ 满足需求\n"})),
                 3 => ("invalid_exit", "exit_plan", json!({"extra":true})),
-                4 => ("exit", "exit_plan", json!({})),
+                4 => ("exit", "exit_plan", json!({"recommended_execution_strategy":"normal",})),
                 _ => panic!("成功退出计划后不得继续调用上游"),
             };
             ResponseTemplate::new(200)

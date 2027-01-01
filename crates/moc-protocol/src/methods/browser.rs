@@ -1,7 +1,7 @@
 //! 浏览器探测、连接测试、持久化 Profile 重置与实时控制契约。
 //!
 //! 覆盖以下 4 个客户端请求方法：
-//! - `browser/probe`：枚举可用 Chromium 引擎、WSL 模式与安装指引；
+//! - `browser/probe`：枚举 Chromium 可执行文件、本机 CDP 端点、WSL 模式与安装指引；
 //! - `browser/test`：校验指定可执行路径或外部 CDP URL 是否可用；
 //! - `browser/reset_profile`：清空持久化浏览器 Profile 目录（登录态 / Cookie）；
 //! - `browser/control`：接管 / 归还 / 恢复人工暂停 / 关闭 / 查询会话浏览器状态。
@@ -27,6 +27,8 @@ pub enum BrowserWslMode {
 pub enum BrowserOrigin {
     Local,
     WindowsHost,
+    /// 运行中的调试浏览器；候选 path 是稳定的 CDP 地址，不能用于启动进程。
+    Cdp,
 }
 
 /// 浏览器控制权状态。

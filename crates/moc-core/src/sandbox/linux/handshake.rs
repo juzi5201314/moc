@@ -33,7 +33,6 @@ pub(super) struct Request {
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Reply {
     Ready {
-        abi: u32,
         profile: moc_shared::sandbox::LandlockProfile,
     },
     InitFailed(String),
@@ -80,7 +79,6 @@ impl Control {
         let (stream, child) = UnixStream::pair()?;
         timeouts(&stream, READY_TIMEOUT)?;
         let expected = Reply::Ready {
-            abi: request.policy.abi,
             profile: request.policy.profile,
         };
         Ok((
@@ -113,17 +111,19 @@ impl Control {
         if cancel.is_cancelled() || policy.cancelled() {
             return Err(ToolError::permission_changed());
         }
-        let unknown = || {
+        let unknown = |reason: String| {
             ToolError::new(
                 "E_SANDBOX_START_UNKNOWN",
-                "Sandbox launcher lost after Go. The command may have run; do not retry automatically.",
+                format!(
+                    "Sandbox launcher lost after Go: {reason}. The command may have run; do not retry automatically."
+                ),
             )
         };
         self.stream.write_all(&[VERSION]).map_err(unavailable)?;
-        match receive(&mut self.stream).map_err(|_| unknown())? {
+        match receive(&mut self.stream).map_err(|error| unknown(error.to_string()))? {
             Reply::Started => Ok(()),
             Reply::ExecFailed(error) => Err(ToolError::new("E_BASH_SPAWN", error)),
-            _ => Err(unknown()),
+            _ => Err(unknown("unexpected status frame".into())),
         }
     }
 }
@@ -154,7 +154,6 @@ fn prepare(stream: &mut UnixStream) -> anyhow::Result<(Command, Reply)> {
     Ok((
         cmd,
         Reply::Ready {
-            abi: request.policy.abi,
             profile: request.policy.profile,
         },
     ))
@@ -179,7 +178,9 @@ pub(super) fn run(fd: i32) -> anyhow::Result<i32> {
     let (mut command, ready) = match prepare(&mut stream) {
         Ok(ready) => ready,
         Err(error) => {
-            stream.write_all(&encode(&Reply::InitFailed(error.to_string()))?)?;
+            stream.write_all(&encode(&Reply::InitFailed(format!(
+                "Linux sandbox setup: {error:#}"
+            )))?)?;
             return Ok(125);
         }
     };
@@ -222,10 +223,9 @@ mod tests {
             let (stream, peer) = UnixStream::pair().unwrap();
             timeouts(&stream, Duration::from_millis(100)).unwrap();
             let expected = Reply::Ready {
-                abi: 7,
                 profile: moc_shared::sandbox::LandlockProfile::for_mode(
                     moc_protocol::SessionPermission::WorkspaceOnly,
-                    true,
+                    moc_shared::sandbox::ShellNetwork::Open,
                     7,
                 ),
             };

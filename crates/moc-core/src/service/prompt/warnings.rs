@@ -1,10 +1,58 @@
 use super::RequestWarning;
 use crate::service::operation::OperationContext;
 use moc_i18n::t;
+use moc_llm::retry::{RetryNotice, RetryWait};
 use moc_protocol::methods::SessionUpdate;
 use std::time::Duration;
 
-pub(super) fn emit_request_retry(
+pub(super) async fn wait_for_retry(
+    op: &OperationContext,
+    prompt_id: &str,
+    wait: RetryWait,
+    reason: String,
+    streaming: bool,
+) {
+    let sleep = tokio::time::sleep(wait.delay);
+    if let RetryNotice::Countdown { attempt, max } = wait.notice {
+        emit_request_retry(op, prompt_id, attempt, max, wait.delay, reason, streaming);
+        return sleep.await;
+    }
+    if streaming || wait.notice == RetryNotice::Fallback {
+        op.emit(SessionUpdate::GenerationDiscarded {
+            prompt_id: prompt_id.to_owned(),
+        });
+    }
+    let warn = |message: String, transient| {
+        op.emit(SessionUpdate::GuardNotice {
+            prompt_id: prompt_id.to_owned(),
+            message,
+            terminal: false,
+            transient,
+        })
+    };
+    if let RetryNotice::Reconnect { retry, max } = wait.notice {
+        warn(
+            t!(
+                "core.err.responses_reconnect",
+                retry = retry,
+                max = max,
+                reason = reason
+            )
+            .into_owned(),
+            true,
+        );
+    }
+    sleep.await;
+    // 降级不跳过服务端的 Retry-After；等待时取消则不会报告已切换。
+    if wait.notice == RetryNotice::Fallback {
+        warn(
+            t!("core.err.responses_fallback", reason = reason).into_owned(),
+            false,
+        );
+    }
+}
+
+fn emit_request_retry(
     op: &OperationContext,
     prompt_id: &str,
     attempt: u32,

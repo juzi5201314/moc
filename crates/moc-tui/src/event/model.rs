@@ -87,7 +87,7 @@ pub(super) fn request_session_model(
                     return;
                 }
             };
-            if !options.available(options.default_mode) {
+            if !options.available(options.opening_mode()) {
                 let _ = events.send(AppEvent::ChooseInitialPermission {
                     generation,
                     params,
@@ -99,7 +99,7 @@ pub(super) fn request_session_model(
                 if yolo && options.default_mode == moc_protocol::SessionPermission::Full {
                     moc_protocol::SessionPermission::Yolo
                 } else {
-                    options.default_mode
+                    options.opening_mode()
                 },
             );
             params.policy_version = Some(options.version);
@@ -110,6 +110,7 @@ pub(super) fn request_session_model(
                             .await;
                     let _ = events.send(AppEvent::Loaded(
                         session,
+                        0,
                         Vec::new(),
                         false,
                         None,

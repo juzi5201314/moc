@@ -20,6 +20,7 @@ import type {
   WebSketchStyle,
   WebState,
   WebStateDocument,
+  WebWorkCollapse,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
 import { resetThreadDetail } from "./thread-scroll";
@@ -70,6 +71,7 @@ export type Prefs = {
   /** 运行中互换 Enter 与 Ctrl+Enter：Enter 排队，Ctrl+Enter 按 runningEnter 发送。 */
   queueOnEnter: boolean;
   historyScope: WebHistoryScope;
+  autoSortWorkspaces: boolean;
   notify: boolean;
   /** 仅原样保留旧版 web.toml 的权限字段，不能作为新会话的默认值。 */
   permission: SessionPermission;
@@ -77,6 +79,7 @@ export type Prefs = {
   thinkingDetail: WebDetailLevel;
   /** 工具块显示档位。 */
   toolDetail: WebDetailLevel;
+  workCollapse: WebWorkCollapse;
   /** 允许在主对话中渲染交互式 widget，并向模型暴露组件能力与文档。 */
   widgets: boolean;
   /** 允许在主对话中渲染矢量画板 sketch，并向模型暴露画板能力与文档。 */
@@ -163,10 +166,12 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     active_submit: prefs.runningEnter === "steer" ? "steering" : "interrupt",
     queue_on_enter: prefs.queueOnEnter,
     history_scope: prefs.historyScope,
+    auto_sort_workspaces: prefs.autoSortWorkspaces,
     notify: prefs.notify,
     permission: prefs.permission,
     thinking_detail: prefs.thinkingDetail,
     tool_detail: prefs.toolDetail,
+    work_collapse: prefs.workCollapse,
     widgets: prefs.widgets,
     sketches: prefs.sketches,
     sketch_style: prefs.sketchStyle,
@@ -194,10 +199,12 @@ function fromWire(state: WebState): Prefs {
     runningEnter: state.active_submit === "interrupt" ? "interrupt" : "steer",
     queueOnEnter: state.queue_on_enter ?? false,
     historyScope: state.history_scope ?? "workspace",
+    autoSortWorkspaces: state.auto_sort_workspaces ?? false,
     notify: state.notify ?? false,
     permission: state.permission ?? "full",
     thinkingDetail: state.thinking_detail ?? "brief",
     toolDetail: state.tool_detail === "hidden" ? "hidden" : "brief",
+    workCollapse: state.work_collapse ?? "previous",
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
@@ -258,10 +265,12 @@ async function sync(): Promise<void> {
     runningEnter,
     queueOnEnter,
     historyScope,
+    autoSortWorkspaces,
     notify,
     permission,
     thinkingDetail,
     toolDetail,
+    workCollapse,
     widgets,
     sketches,
     sketchStyle,
@@ -282,10 +291,12 @@ async function sync(): Promise<void> {
           runningEnter,
           queueOnEnter,
           historyScope,
+          autoSortWorkspaces,
           notify,
           permission,
           thinkingDetail,
           toolDetail,
+          workCollapse,
           widgets,
           sketches,
           sketchStyle,
@@ -387,10 +398,12 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   runningEnter: "steer",
   queueOnEnter: false,
   historyScope: "workspace",
+  autoSortWorkspaces: false,
   notify: false,
   permission: "full",
   thinkingDetail: "brief",
   toolDetail: "brief",
+  workCollapse: "previous",
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",

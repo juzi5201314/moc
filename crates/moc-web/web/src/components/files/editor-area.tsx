@@ -19,8 +19,10 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
+import type { Findings } from "@/components/ai-elements/widget-diagnostics";
 import { buildStandaloneHtml, readWidgetTokens } from "@/components/ai-elements/widget-document";
 import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/widget-fence";
+import { appendWidgetPrompt, WidgetRepair } from "@/components/ai-elements/widget-repair";
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
@@ -34,7 +36,7 @@ import { MarkdownFileContext } from "@/components/common/markdown-refs";
 import { ReadingSelection } from "@/components/common/markdown-selection";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
-import type { FileTarget } from "@/lib/file-target";
+import { type FileTarget, fileName, relativeToCwd } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
@@ -42,7 +44,6 @@ import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
 import type { PlanAction, PlanInfo, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
-import { useComposer } from "@/store/composer";
 import {
   ensureFileLoaded,
   type FileRoot,
@@ -57,7 +58,6 @@ import {
 } from "@/store/files";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
-import { requestComposerFocus } from "@/store/ui";
 
 // CodeMirror、矢量画板预览与计划审阅（含 react-markdown）均按需懒加载，不进首屏主包。
 const CodeEditor = lazy(() =>
@@ -104,7 +104,7 @@ export function FileTabView({ sessionId, target }: { sessionId: string; target: 
 
 /** 面包屑：路径段用细箭头分隔，前段淡、末段正文色，过长时从左侧截掉。 */
 function Breadcrumb({ path }: { path: string }) {
-  const parts = path.split("/").filter(Boolean);
+  const parts = path.split(/[\\/]/).filter(Boolean);
   return (
     <span
       title={path}
@@ -128,8 +128,7 @@ function Breadcrumb({ path }: { path: string }) {
 }
 
 function tabTitle(tab: OpenFile): string {
-  const raw = tab.target.kind === "fs" ? tab.target.path : tab.target.uri;
-  return raw.split("/").filter(Boolean).at(-1) ?? raw;
+  return fileName(tab.target.kind === "fs" ? tab.target.path : tab.target.uri);
 }
 
 function FileView({
@@ -154,6 +153,7 @@ function FileView({
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
   const [widgetError, setWidgetError] = useState<string | null>(null);
+  const [widgetIssues, setWidgetIssues] = useState<Findings>([]);
   const isMarkdown = tabTitle(tab).toLowerCase().endsWith(".md");
   const isResource = tab.target.kind === "resource";
   // 仅对会话私有产物 `artifact://widgets/*.html` 开启沙盒实时预览，工作区普通 HTML 保持源码视图。
@@ -164,6 +164,11 @@ function FileView({
   const userArtifactKind = userArtifactUri ? artifactKindOf(userArtifactUri) : null;
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
+  const widgetFence = useTranscript((state) =>
+    isWidgetHtml && tab.target.kind === "resource"
+      ? state.artifactTitles[sessionId]?.[tab.target.uri]
+      : undefined,
+  );
   const resourceTitle = useFiles((state) =>
     userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
   );
@@ -195,9 +200,10 @@ function FileView({
 
   const breadcrumb =
     tab.target.kind === "fs"
-      ? workspaceRoot?.kind === "workspace" && tab.target.path.startsWith(workspaceRoot.cwd)
-        ? tab.target.path.slice(workspaceRoot.cwd.length + 1)
-        : tab.target.path
+      ? relativeToCwd(
+          tab.target.path,
+          workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : undefined,
+        )
       : tab.target.uri;
 
   const planFile =
@@ -268,8 +274,8 @@ function FileView({
       dark,
       tokens: readWidgetTokens(dark),
       lang: locale === "zh" ? "zh-CN" : "en",
-      chrome: "flush",
-      tailwind: true,
+      chrome: widgetFence?.widgetChrome,
+      tailwind: widgetFence?.widgetTailwind,
     });
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -283,11 +289,7 @@ function FileView({
   };
   const fillPromptFromWidget = !readOnly
     ? (text: string): boolean => {
-        const composer = useComposer.getState();
-        const existing = composer.drafts[sessionId]?.text ?? "";
-        const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
-        composer.setText(sessionId, next);
-        requestComposerFocus();
+        appendWidgetPrompt(sessionId, text);
         toast.success(t("widget.prompt_filled"));
         return true;
       }
@@ -338,6 +340,13 @@ function FileView({
         )}
         {isWidgetHtml && (
           <>
+            {widgetPreview && tab.target.kind === "resource" && (
+              <WidgetRepair
+                issues={widgetIssues}
+                src={tab.target.uri}
+                fill={fillPromptFromWidget}
+              />
+            )}
             {widgetPreview && (
               <IconButton
                 label={t("widget.reset")}
@@ -414,12 +423,13 @@ function FileView({
                 code={tab.content ?? ""}
                 title={resolvedArtifactTitle ?? tabTitle(tab)}
                 reloadNonce={widgetReloadNonce}
-                chrome="flush"
-                tailwind
+                chrome={widgetFence?.widgetChrome}
+                tailwind={widgetFence?.widgetTailwind}
                 initialHeight={360}
                 fillHeight
                 onFillPrompt={fillPromptFromWidget}
                 onError={setWidgetError}
+                onDiagnostics={setWidgetIssues}
               />
             </div>
             {widgetError && (

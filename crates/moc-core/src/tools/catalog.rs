@@ -416,6 +416,9 @@ impl ToolCatalog {
     pub(crate) fn scope_permits(&self, name: &str) -> bool {
         self.scope.permits(name)
     }
+    pub(crate) fn turbo(&self) -> bool {
+        self.scope.turbo_root || self.scope.turbo_worker
+    }
     pub(crate) fn permits_tool(&self, tool: &dyn super::Tool) -> bool {
         self.scope.permits_tool(tool)
     }
@@ -764,7 +767,14 @@ mod tests {
             );
             assert!(docs.read("tool://web").unwrap().contains("web_fetch"));
             assert!(docs.read("tool://create_goal").is_ok());
+            docs.mode = Mode::Ask;
+            assert!(docs.read("tool://spawn_agent").is_err());
             docs.mode = Mode::Plan;
+            assert!(docs.read("tool://spawn_agent").is_ok());
+            assert!(docs.read("tool://wait_agent").is_ok());
+            for name in ["message_agent", "retry_agent", "sidekick"] {
+                assert!(docs.read(&format!("tool://{name}")).is_err());
+            }
             assert!(docs.read("tool://create_goal").is_err());
             assert!(docs.read("tool://get_goal").is_ok());
         }

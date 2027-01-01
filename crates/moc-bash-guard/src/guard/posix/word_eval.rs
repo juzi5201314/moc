@@ -4397,15 +4397,11 @@ fn parse_brace_sequence(inner: &str) -> Option<Vec<String>> {
     // 整数序列（支持前导零对齐，如 `{01..05}`）
     if let (Ok(start), Ok(end)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
         let width = detect_zero_pad_width(parts[0]).max(detect_zero_pad_width(parts[1]));
-        let step_mag = step_explicit.map(i64::unsigned_abs).unwrap_or(1);
-        if step_mag == 0 {
-            return None;
-        }
-        let dir: i64 = if start <= end { 1 } else { -1 };
-        let signed_step = dir.checked_mul(step_mag as i64)?;
+        let step = step_explicit.map(i64::unsigned_abs).unwrap_or(1);
+        let ascending = start <= end;
         let mut out = Vec::new();
         let mut cur = start;
-        while (dir > 0 && cur <= end) || (dir < 0 && cur >= end) {
+        loop {
             if width > 0 {
                 out.push(format!("{cur:0width$}"));
             } else {
@@ -4414,9 +4410,14 @@ fn parse_brace_sequence(inner: &str) -> Option<Vec<String>> {
             if out.len() > MAX_STATIC_SET_LEN {
                 return None;
             }
-            cur = match cur.checked_add(signed_step) {
-                Some(next) => next,
-                None => break,
+            // 先比较剩余距离；步长可能大于 i64::MAX，不能直接转回有符号数。
+            if cur.abs_diff(end) < step {
+                break;
+            }
+            cur = if ascending {
+                cur.checked_add_unsigned(step)?
+            } else {
+                cur.checked_sub_unsigned(step)?
             };
         }
         return (!out.is_empty()).then_some(out);
@@ -4429,10 +4430,8 @@ fn parse_brace_sequence(inner: &str) -> Option<Vec<String>> {
         let same_case = (a.is_ascii_lowercase() && b.is_ascii_lowercase())
             || (a.is_ascii_uppercase() && b.is_ascii_uppercase());
         if same_case {
-            let step = step_explicit.map(i64::unsigned_abs).unwrap_or(1) as i16;
-            if step == 0 {
-                return None;
-            }
+            // 字母序列至多跨 25 个字符；更大的步长只产生首项。
+            let step = step_explicit.map(i64::unsigned_abs).unwrap_or(1).min(26) as i16;
             let dir: i16 = if a <= b { 1 } else { -1 };
             let mut out = Vec::new();
             let mut cur = a as i16;
@@ -4461,4 +4460,15 @@ fn detect_zero_pad_width(s: &str) -> usize {
     } else {
         0
     }
+}
+
+#[test]
+fn brace_sequences_advance_in_the_requested_direction() {
+    assert_eq!(parse_brace_sequence("a..z..32768").unwrap(), ["a"]);
+    assert_eq!(parse_brace_sequence("Z..A..-32768").unwrap(), ["Z"]);
+    assert_eq!(
+        parse_brace_sequence("0..1..-9223372036854775808").unwrap(),
+        ["0"]
+    );
+    assert!(parse_brace_sequence("a..z..0").is_none());
 }

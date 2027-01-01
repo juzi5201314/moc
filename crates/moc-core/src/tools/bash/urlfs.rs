@@ -159,6 +159,62 @@ fn quote_posix(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// 单文件复用 read 的解压视图。通配符需要同时看到明文和已压缩的文件，
+/// 仅在显式访问目录时，在会话私有缓存中建立按原名排列的视图。
+fn packed_target(paths: &SessionPaths, target: &UriWord) -> Result<Option<PathBuf>, ToolError> {
+    use crate::session::packed;
+    let (kind, name) = target
+        .remainder
+        .split_once('/')
+        .unwrap_or((&target.remainder, ""));
+    let dir = match (target.scheme.as_str(), kind) {
+        ("artifact", "jobs") => paths.jobs(),
+        ("artifact", "outputs") => paths.outputs(),
+        ("history", "compaction") => paths.compaction(),
+        _ => return Ok(None),
+    };
+    let error = |e: std::io::Error| ToolError::new("E_URLFS", e.to_string());
+    if !name.is_empty() && split_glob(name).1.is_empty() {
+        let path = packed::physical(&dir, name);
+        if packed::is_packed(&path) && path.parent() == Some(dir.as_path()) {
+            return packed::view(paths, &path).map(Some).map_err(error);
+        }
+        return Ok(None);
+    }
+    if name.contains(['/', '\\']) || !dir.is_dir() {
+        return Ok(None);
+    }
+    let files = fs::read_dir(&dir)
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    if !files.iter().any(|e| packed::is_packed(&e.path())) {
+        return Ok(None);
+    }
+    paths.ensure_history_cache().map_err(error)?;
+    let mirror = paths.history_cache_dir().join(kind);
+    fs::create_dir_all(&mirror).map_err(error)?;
+    for entry in files {
+        if !entry.file_type().map_err(error)?.is_file() {
+            continue;
+        }
+        let filename = entry.file_name();
+        let Some(file) = filename.to_str().filter(|n| !n.starts_with('.')) else {
+            continue;
+        };
+        let link = mirror.join(packed::logical(&dir, file));
+        if !link.exists() {
+            let source = packed::view(paths, &entry.path()).map_err(error)?;
+            if let Err(e) = fs::hard_link(source, link)
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(error(e));
+            }
+        }
+    }
+    Ok(Some(mirror.join(name)))
+}
+
 #[cfg(unix)]
 fn render_rewrites(
     kind: ShellKind,
@@ -171,11 +227,13 @@ fn render_rewrites(
     let mut rewrites = Vec::with_capacity(targets.len());
     for target in targets {
         let (head, tail) = split_glob(&target.remainder);
-        let mut text = farm.to_string_lossy().into_owned();
-        text.push('/');
-        text.push_str(&target.scheme);
-        text.push('/');
-        text.push_str(head);
+        let text = match packed_target(paths, &target)? {
+            Some(path) => {
+                let full = path.to_string_lossy();
+                full.strip_suffix(tail).unwrap_or(&full).to_owned()
+            }
+            None => format!("{}/{}/{}", farm.display(), target.scheme, head),
+        };
         rewrites.push((
             target.start,
             target.end,
@@ -185,7 +243,6 @@ fn render_rewrites(
     Ok(rewrites)
 }
 
-#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -317,7 +374,10 @@ fn render_rewrites(
 ) -> Result<Vec<(usize, usize, String)>, ToolError> {
     let mut rewrites = Vec::with_capacity(targets.len());
     for target in targets {
-        let path = direct_target(paths, skills, &target.scheme, &target.remainder)?;
+        let path = match packed_target(paths, &target)? {
+            Some(path) => path,
+            None => direct_target(paths, skills, &target.scheme, &target.remainder)?,
+        };
         let text = command_path(&path, kind);
         let (head, tail) = split_glob(&text);
         rewrites.push((
@@ -571,6 +631,32 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn packed_targets_resolve_single_and_wildcard_names() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = SessionPaths::new(root.path().join("a.jsonl.zst"), root.path().join("ses_a"));
+    fs::create_dir_all(paths.jobs()).unwrap();
+    let data = b"test\n".repeat(2000);
+    crate::session::packed::create(&paths.jobs().join("job_1.log"), &data).unwrap();
+    fs::write(paths.jobs().join("job_2.log"), "plain").unwrap();
+    let target = |name: &str| UriWord {
+        scheme: "artifact".into(),
+        remainder: format!("jobs/{name}"),
+        start: 0,
+        end: 0,
+    };
+    let single = packed_target(&paths, &target("job_1.log"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(single).unwrap(), data);
+    let glob = packed_target(&paths, &target("*.log")).unwrap().unwrap();
+    assert_eq!(fs::read(glob.with_file_name("job_1.log")).unwrap(), data);
+    assert_eq!(
+        fs::read(glob.with_file_name("job_2.log")).unwrap(),
+        b"plain"
+    );
 }
 
 #[cfg(all(test, windows))]

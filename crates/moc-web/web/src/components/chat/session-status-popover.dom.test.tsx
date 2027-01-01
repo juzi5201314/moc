@@ -35,6 +35,7 @@ const skills: SkillsListResult = {
     {
       name: "rust",
       description: "Rust 开发规范",
+      compression: { summary: "检查 Rust 变更", tokens_before: 1284, tokens_after: 84 },
       source: "project .moc/skills (/repo)",
       path: "/repo/.moc/skills/rust/SKILL.md",
       loaded: true,
@@ -130,6 +131,24 @@ describe("会话状态单浮层（原地钻取）", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("决策模型缺价时，摘要和 Usage 详情仍显示已定价模型的小计", async () => {
+    const decision = { ...summary, model: "/decision/p/m", input_tokens: 37_000, output_tokens: 0 };
+    const chat = { ...summary, input_tokens: 19_390_000, pricing: { input: 2, output: 0 } };
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      models: [decision, chat],
+      total: { ...summary, model: "total", calls: 2, input_tokens: 19_427_000 },
+    } satisfies SessionUsageResult);
+    mount("mixed-pricing");
+    openSession();
+    const main = await screen.findByRole("button", { name: "查看本会话用量" });
+    await within(main).findByText("$38.78*");
+    fireEvent.click(main);
+    const detail = within(await screen.findByRole("dialog", { name: "查看本会话用量" }));
+    expect(await detail.findByText("费用不含未定价模型")).toBeTruthy();
+    expect(detail.getByText("Est. cost").nextElementSibling?.textContent).toBe("$38.78*");
+    expect(detail.getByText("$38.78")).toBeTruthy();
+  });
+
   it("原地切换 MCP / Skills、支持按来源搜索并点击打开文件", async () => {
     mount();
     openSession();
@@ -150,7 +169,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     // 返回总览后切到 MCP
     fireEvent.click(within(panel).getByRole("button", { name: "Back" }));
     fireEvent.click(await screen.findByRole("button", { name: /MCP/ }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     // 回到 Skills 并点击整行打开 SKILL.md，同时关闭浮层
@@ -159,6 +178,35 @@ describe("会话状态单浮层（原地钻取）", () => {
     fireEvent.click(await screen.findByRole("button", { name: /rust/ }));
     expect(openFile).toHaveBeenCalledWith("s", { kind: "resource", uri: "skill://rust/SKILL.md" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("技能名后只显示有效摘要的 token 变化，技能更新后恢复最新描述", async () => {
+    mount();
+    act(() => useUi.getState().set({ statusPopover: { sessionId: "s", kind: "skills" } }));
+    await screen.findByText("检查 Rust 变更");
+    expect(screen.getByText("rust").nextElementSibling).toBe(screen.getByText("−1.2k toks"));
+    expect(screen.getAllByText(/ toks$/)).toHaveLength(1);
+    expect(screen.queryByText("Rust 开发规范")).toBeNull();
+
+    const search = screen.getByPlaceholderText("Search skills…");
+    for (const value of ["开发规范", "检查 Rust"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText("rust")).toBeTruthy();
+      expect(screen.queryByText("design")).toBeNull();
+    }
+    fireEvent.change(search, { target: { value: "" } });
+
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      skills: [
+        { ...skills.skills[0], description: "仅检查 Rust 测试", compression: null },
+        skills.skills[1],
+      ],
+    } satisfies SkillsListResult);
+    act(() => useConnection.setState((state) => ({ skillsRevision: state.skillsRevision + 1 })));
+    await screen.findByText("仅检查 Rust 测试");
+    expect(screen.queryByText("检查 Rust 变更")).toBeNull();
+    expect(screen.queryByText(/ toks$/)).toBeNull();
+    expect(screen.getByText("Loaded")).toBeTruthy();
   });
 
   it("斜杠命令直达各子视图，草稿显示 — tps 且不创建会话", async () => {
@@ -184,7 +232,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     ).toBe(false);
 
     act(() => useUi.getState().set({ statusPopover: { sessionId: "draft-session", kind: "mcp" } }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     act(() =>

@@ -6,7 +6,7 @@ pub(crate) struct ProcessExit {
     status: Status,
     pub timed_out: bool,
     pub killed: bool,
-    pub(crate) denial: Option<&'static str>,
+    pub(crate) denial: Option<crate::sandbox::denial::Diagnostic>,
     /// scope 创建失败，载荷没有执行。
     limits_failed: bool,
     memory_limited: bool,
@@ -22,9 +22,16 @@ impl ProcessExit {
         status: std::process::ExitStatus,
         timed_out: bool,
         tail: &str,
+        complete_stderr: bool,
         memory_limited: bool,
     ) -> Self {
-        Self::new(Status::Pipe(status), timed_out, tail, memory_limited)
+        Self::new(
+            Status::Pipe(status),
+            timed_out,
+            tail,
+            complete_stderr,
+            memory_limited,
+        )
     }
 
     pub(super) fn pty(
@@ -33,18 +40,29 @@ impl ProcessExit {
         tail: &str,
         memory_limited: bool,
     ) -> Self {
-        Self::new(Status::Pty(status), timed_out, tail, memory_limited)
+        Self::new(Status::Pty(status), timed_out, tail, false, memory_limited)
     }
 
-    fn new(status: Status, timed_out: bool, tail: &str, memory_limited: bool) -> Self {
-        Self {
+    fn new(
+        status: Status,
+        timed_out: bool,
+        tail: &str,
+        complete_stderr: bool,
+        memory_limited: bool,
+    ) -> Self {
+        let mut exit = Self {
             status,
             timed_out,
             killed: false,
-            denial: crate::sandbox::denial_marker(tail),
+            denial: None,
             limits_failed: crate::limits::failure_in(tail),
             memory_limited,
+        };
+        // 成功、超时、信号和资源上限都不能用日志里先前的警告推断拒绝。
+        if !timed_out && !exit.limits_failed && exit.code().is_some_and(|c| c != 0 && c != 137) {
+            exit.denial = crate::sandbox::denial::Diagnostic::from_output(tail, complete_stderr);
         }
+        exit
     }
 
     /// 协议约定：信号终止没有退出码，不把 PTY 的占位码 1 当成真实退出码。
@@ -70,6 +88,41 @@ impl ProcessExit {
         }
     }
 
+    pub(crate) fn append_sandbox(
+        &self,
+        output: &mut String,
+        permission: moc_protocol::SessionPermission,
+        on_denied: crate::config::OnDenied,
+        allow_full: bool,
+        read_only: bool,
+    ) -> Option<crate::sandbox::Denial> {
+        let diagnostic = self.denial.as_ref()?;
+        let denial = diagnostic.kind;
+        if self.killed || permission.is_unsandboxed() {
+            return None;
+        }
+        let hint = if read_only
+            && matches!(
+                denial,
+                crate::sandbox::Denial::Path | crate::sandbox::Denial::Unknown
+            ) {
+            "Possible access denial. Use TMPDIR or permitted caches. If another write is required, report the command, path and reason to the parent agent. Do not escalate."
+        } else {
+            denial.hint(permission, on_denied, allow_full)
+        };
+        let backend = match diagnostic.backend {
+            Some(crate::sandbox::SandboxRunner::Bubblewrap) => " · bwrap",
+            Some(crate::sandbox::SandboxRunner::Seatbelt) => " · Seatbelt",
+            Some(crate::sandbox::SandboxRunner::ProcessContainer) => " · ProcessContainer",
+            None => "",
+        };
+        let _ = write!(
+            output,
+            "\n\n[sandbox · {}{backend}: {hint}]",
+            permission.as_str()
+        );
+        Some(denial)
+    }
     pub(crate) fn append_diagnostics(&self, output: &mut String) {
         if !self.timed_out
             && !self.killed
@@ -83,7 +136,7 @@ impl ProcessExit {
             );
         } else if self.memory_cap_suspected() {
             output.push_str(
-                "\n\n[limits: this termination may be related to the configured memory cap; SIGKILL/exit 137 alone does not establish OOM. Check system/cgroup logs; if the cap was reached, raise tools.bash.limits.memory_max_bytes or lower build parallelism.]",
+                "\n\n[limits: this termination may be related to the configured memory cap; SIGKILL/exit 137 alone does not establish OOM. Check system/cgroup logs and tools.bash.limits (memory_max_bytes per command, memory_total_bytes shared). Reduce build or job parallelism if a cap was reached.]",
             );
         }
     }
@@ -270,6 +323,41 @@ fn lookup_known_signal_description(text: &str) -> Option<&'static str> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denial_hints_respect_policy_and_do_not_echo_output() {
+        use crate::config::OnDenied::{Ask, Deny};
+        use moc_protocol::SessionPermission::{Full, Workspace};
+        let hints = |tail: &str, mode, denied, allow, read_only| {
+            let exit = ProcessExit::pty(
+                portable_pty::ExitStatus::with_exit_code(1),
+                false,
+                tail,
+                false,
+            );
+            let mut text = String::new();
+            exit.append_sandbox(&mut text, mode, denied, allow, read_only);
+            text
+        };
+        let path = "open /sensitive-file: permission denied";
+        let text = hints(path, Workspace, Ask, true, true);
+        assert!(text.contains("parent agent") && !text.contains("additional_directory"));
+        let text = hints(path, Workspace, Ask, false, false);
+        assert!(text.contains("additional_directory") && !text.contains("sensitive-file"));
+        assert!(!hints(path, Workspace, Deny, false, false).contains("additional_directory"));
+        assert!(hints(path, Full, Ask, true, false).is_empty());
+        for tail in [
+            "sandbox_apply: Operation not permitted",
+            "network is unreachable",
+        ] {
+            let text = hints(tail, Workspace, Ask, true, false);
+            assert!(
+                !text.is_empty()
+                    && !text.contains("sandbox_permissions")
+                    && !text.contains("additional_directory")
+            );
+        }
+    }
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
@@ -288,7 +376,7 @@ mod tests {
                 let mut exit = if pty {
                     ProcessExit::pty(status.into(), timed_out, "", cap)
                 } else {
-                    ProcessExit::pipe(status, timed_out, "", cap)
+                    ProcessExit::pipe(status, timed_out, "", true, cap)
                 };
                 exit.killed = killed;
                 assert_eq!(exit.code(), code);
@@ -317,18 +405,28 @@ mod tests {
             (libc::SIGTERM, "SIGTERM"),
         ] {
             let status = std::process::ExitStatus::from_raw(signal);
-            let pipe = ProcessExit::pipe(status, false, "", false);
+            let pipe = ProcessExit::pipe(status, false, "", true, false);
             let pty = ProcessExit::pty(status.into(), false, "", false);
             assert_eq!(pipe.signal_name().as_deref(), Some(expected));
             assert_eq!(pty.signal_name().as_deref(), Some(expected));
         }
 
         // 未知 Unix 信号号在 Pipe 下回退为 SIG{signal}，正常退出返回 None。
-        let unknown_pipe =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(60), false, "", false);
+        let unknown_pipe = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(60),
+            false,
+            "",
+            true,
+            false,
+        );
         assert_eq!(unknown_pipe.signal_name().as_deref(), Some("SIG60"));
-        let normal_pipe =
-            ProcessExit::pipe(std::process::ExitStatus::from_raw(0), false, "", false);
+        let normal_pipe = ProcessExit::pipe(
+            std::process::ExitStatus::from_raw(0),
+            false,
+            "",
+            true,
+            false,
+        );
         assert_eq!(normal_pipe.signal_name(), None);
 
         // PTY 描述串归一（含 macOS 编号后缀）与未知原串回退、空串返回 None。
@@ -358,6 +456,7 @@ mod tests {
                 std::process::ExitStatus::from_raw(libc::SIGTERM),
                 false,
                 "",
+                true,
                 false,
             ),
             ProcessExit::pty(

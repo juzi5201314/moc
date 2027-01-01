@@ -68,11 +68,15 @@ function makeImage(id: string, payloadBytes: number, withSketch = false): Attach
       ? {
           sketch: {
             ...createEmptyDocument(),
-            backgroundImage: {
-              src: `data:image/png;base64,${"B".repeat(payloadBytes)}`,
-              naturalWidth: 1000,
-              naturalHeight: 1000,
-              rotate: 0,
+            elements: [
+              { id: "bg", type: "image", x: 0, y: 0, width: 1000, height: 1000, fileId: "f-bg" },
+            ],
+            files: {
+              "f-bg": {
+                id: "f-bg",
+                mimeType: "image/png",
+                dataURL: `data:image/png;base64,${"B".repeat(payloadBytes)}`,
+              },
             },
           },
         }
