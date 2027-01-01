@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 
 const MAX_DETAIL: usize = 1024;
 
-pub(super) fn send(stream: &mut impl Write, reason: &str) -> io::Result<()> {
+pub(in crate::sandbox) fn send(stream: &mut impl Write, reason: &str) -> io::Result<()> {
     let bytes = &reason.as_bytes()[..reason.floor_char_boundary(MAX_DETAIL)];
     stream.write_all(&[super::FAILED])?;
     stream.write_all(&(bytes.len() as u16).to_le_bytes())?;
@@ -21,7 +21,7 @@ pub(super) fn receive(stream: &mut impl Read) -> io::Result<String> {
     Ok(String::from_utf8_lossy(payload).into_owned())
 }
 
-pub(super) fn ready(stream: &mut impl Read, stage: &str) -> io::Result<()> {
+pub(in crate::sandbox) fn ready(stream: &mut impl Read, stage: &str) -> io::Result<()> {
     let mut reply = [0];
     stream
         .read_exact(&mut reply)

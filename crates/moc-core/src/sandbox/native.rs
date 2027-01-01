@@ -18,9 +18,11 @@ use tokio_util::sync::CancellationToken;
 use super::macos as platform;
 #[cfg(windows)]
 use super::windows as platform;
-mod failure;
+pub(super) mod failure;
 mod probe;
 pub(crate) mod worker;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::broker::requested as delegated;
 pub(super) use probe::support;
 
 pub(super) const ENTRY: &str = "--moc-workspace";
@@ -55,7 +57,7 @@ pub(super) fn authorize_terminal(
     );
     Ok(())
 }
-const READY: u8 = 1;
+pub(super) const READY: u8 = 1;
 const GO: u8 = 2;
 pub(super) const STARTED: u8 = 3;
 #[cfg(windows)]
@@ -140,6 +142,8 @@ pub(super) struct Request {
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
     pub worker: bool,
+    #[cfg(target_os = "macos")]
+    pub delegated: Option<platform::Rules>,
     #[cfg(windows)]
     pub limits: Option<BashLimits>,
     #[cfg(windows)]
@@ -155,6 +159,8 @@ pub(crate) struct Launch {
     cwd: super::Directory,
     _scratch: Option<Arc<SandboxScratch>>,
     grants: Vec<(PathBuf, super::Access)>,
+    #[cfg(target_os = "macos")]
+    host: Option<platform::broker::Host>,
 }
 
 impl Launch {
@@ -207,9 +213,13 @@ impl Launch {
         }
         let grants = Self::grants(policy);
         #[cfg(target_os = "macos")]
-        let rules = platform::compile(policy, &image.path, entry, worker)?;
+        let mut env = env;
+        #[cfg(target_os = "macos")]
+        let (mut command, host, delegated) =
+            platform::broker::prepare(policy, &image.path, entry, worker, &mut env)?;
         #[cfg(windows)]
         let rules = platform::Plan::build(policy, &image.path, entry, worker)?;
+        #[cfg(windows)]
         let mut command = platform::command(entry, &rules)?;
         command.arg(ENTRY).arg(std::process::id().to_string());
         let channel = platform::Channel::prepare(&mut command).map_err(unavailable)?;
@@ -219,6 +229,8 @@ impl Launch {
             env,
             cwd: cwd.resolved.clone(),
             worker,
+            #[cfg(target_os = "macos")]
+            delegated,
             #[cfg(windows)]
             limits: _limits,
             #[cfg(windows)]
@@ -239,6 +251,8 @@ impl Launch {
                 cwd,
                 _scratch: policy.scratch.clone(),
                 grants,
+                #[cfg(target_os = "macos")]
+                host,
             },
         ))
     }
@@ -267,6 +281,11 @@ impl Launch {
             .map_err(|e| unavailable(format!("launcher control channel: {e}")))?;
         failure::ready(&mut stream, "workspace launcher handshake").map_err(unavailable)?;
         platform::verify_peer(pid, executable().map_err(unavailable)?).map_err(unavailable)?;
+        #[cfg(target_os = "macos")]
+        if let Some(host) = self.host.take() {
+            host.start(pid)
+                .map_err(|e| unavailable(format!("start Seatbelt broker: {e}")))?;
+        }
         stream
             .write_all(&(self.request.len() as u32).to_le_bytes())
             .map_err(unavailable)?;
@@ -311,6 +330,17 @@ impl Launch {
     }
 }
 
+pub(super) fn read_request<T: serde::de::DeserializeOwned>(
+    stream: &mut impl Read,
+) -> anyhow::Result<T> {
+    let mut size = [0; 4];
+    stream.read_exact(&mut size)?;
+    let len = u32::from_le_bytes(size) as usize;
+    anyhow::ensure!(len <= MAX_REQUEST, "invalid workspace request length");
+    let mut payload = vec![0; len];
+    stream.read_exact(&mut payload)?;
+    Ok(serde_json::from_slice(&payload)?)
+}
 /// 在初始化插件、配置与异步运行时之前调用。目标的退出码和启动状态走不同通道。
 pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     let mut args = std::env::args_os().skip(1);
@@ -324,20 +354,36 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     if first == probe::ENTRY {
         return probe::run(args).map(Some);
     }
+    #[cfg(target_os = "macos")]
+    if first == platform::broker::ENTRY {
+        let parent = text_arg(args.next())?.parse()?;
+        let host = platform::accept(parent, text_arg(args.next())?)?;
+        let (request, stream) = platform::broker::receive(host)?;
+        return run_target(request, stream);
+    }
     if first != ENTRY {
         return Ok(None);
     }
     let parent = text_arg(args.next())?.parse()?;
     let mut stream = platform::accept(parent, text_arg(args.next())?)?;
     stream.write_all(&[READY])?;
-    let mut size = [0; 4];
-    stream.read_exact(&mut size)?;
-    let len = u32::from_le_bytes(size) as usize;
-    anyhow::ensure!(len <= MAX_REQUEST, "invalid workspace request length");
-    let mut payload = vec![0; len];
-    stream.read_exact(&mut payload)?;
-    let request: Request = serde_json::from_slice(&payload)?;
+    let request: Request = read_request(&mut stream)?;
     anyhow::ensure!(request.program.is_absolute() && request.cwd.is_absolute());
+    #[cfg(target_os = "macos")]
+    let request = {
+        let mut request = request;
+        if let Some(rules) = request.delegated.take() {
+            return platform::broker::proxy(request, rules, stream).map(Some);
+        }
+        anyhow::ensure!(
+            !request.worker,
+            "worker requires direct exec or host delegation"
+        );
+        if let Some(endpoint) = request.env.get_mut(platform::broker::ENV) {
+            *endpoint = format!("{}:{endpoint}", std::process::id());
+        }
+        request
+    };
     #[cfg(windows)]
     if matches!(request.rules, platform::Plan::Nested { .. }) {
         stream.write_all(&[READY])?;
@@ -346,6 +392,12 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
         anyhow::ensure!(byte == [GO]);
         return platform::broker::proxy(request, &mut stream).map(Some);
     }
+    run_target(request, stream)
+}
+
+fn run_target(request: Request, mut stream: impl Read + Write) -> anyhow::Result<Option<i32>> {
+    #[cfg(target_os = "macos")]
+    let worker = request.worker;
     let target = match platform::prepare_target(request) {
         Ok(target) => target,
         Err(error) => {
@@ -360,6 +412,15 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     let mut byte = [0];
     stream.read_exact(&mut byte)?;
     anyhow::ensure!(byte == [GO]);
+    #[cfg(target_os = "macos")]
+    if worker {
+        // Worker 不允许 fork；真正可用还需通过独立的 Worker 就绪握手。
+        use std::os::unix::process::CommandExt;
+        stream.write_all(&[STARTED])?;
+        drop(stream);
+        let mut target = target;
+        return Err(target.exec().into());
+    }
     let child = match platform::spawn(target) {
         Ok(child) => child,
         Err(error) => {

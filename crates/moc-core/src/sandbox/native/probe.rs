@@ -52,20 +52,21 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         return support;
     }
     #[cfg(windows)]
-    let ceiling = match verify_windows() {
+    let verification = verify_windows().map_err(|e| platform::boundary::diagnose(&e));
+    #[cfg(target_os = "macos")]
+    let verification = verify_seatbelt().map_err(|e| format!("Seatbelt broker: {e:#}"));
+    let ceiling = match verification {
         Ok(ceiling) => ceiling,
         Err(error) => {
             support.worker = WorkerIsolation::Failed;
-            support
-                .failures
-                .push(("backend".into(), platform::boundary::diagnose(&error)));
+            support.failures.push(("backend".into(), error));
             return support;
         }
     };
     for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
         for network in super::NETWORKS {
             let key = network.probe_key(mode);
-            #[cfg(windows)]
+
             if ceiling.is_some_and(|parent| !platform::permits(parent, network)) {
                 support.failures.push((
                     key.into(),
@@ -91,11 +92,7 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
             }
         }
     }
-    #[cfg(windows)]
-    let delegated = ceiling.is_some();
-    #[cfg(target_os = "macos")]
-    let delegated = false;
-    if delegated {
+    if ceiling.is_some() {
         support
             .policy_notes
             .push(moc_i18n::t!("core.sandbox.broker_active").into_owned());
@@ -112,6 +109,17 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         }
     };
     support
+}
+
+#[cfg(target_os = "macos")]
+fn verify_seatbelt() -> anyhow::Result<Option<ShellNetwork>> {
+    if !platform::broker::requested() {
+        return Ok(None);
+    }
+    let host = platform::broker::fixture()?;
+    let network = host.network;
+    host.finish()?;
+    Ok(Some(network))
 }
 
 #[cfg(windows)]
@@ -135,6 +143,18 @@ enum Check {
 }
 
 fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if platform::broker::requested() {
+        let host = platform::broker::fixture()?;
+        check_with_ports(
+            mode,
+            network,
+            kind,
+            host.port.to_string(),
+            Some(host.socket.clone()),
+        )?;
+        return host.finish();
+    }
     let server =
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("bind host loopback probe listener")?;
     let addr = server.local_addr()?;
@@ -147,7 +167,14 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
         check_with_ports(mode, network, kind, format!("{},{ports}", host.port))?;
         return host.finish();
     }
-    check_with_ports(mode, network, kind, ports)
+    check_with_ports(
+        mode,
+        network,
+        kind,
+        ports,
+        #[cfg(target_os = "macos")]
+        None,
+    )
 }
 
 fn check_with_ports(
@@ -155,6 +182,7 @@ fn check_with_ports(
     network: ShellNetwork,
     kind: Check,
     ports: String,
+    #[cfg(target_os = "macos")] delegated_socket: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let pty = kind == Check::Pty;
     let worker = kind == Check::Worker;
@@ -172,12 +200,14 @@ fn check_with_ports(
         File::options().write(true).open(path)?;
     }
     #[cfg(target_os = "macos")]
-    let _unix = {
+    let (_unix, socket) = if let Some(path) = delegated_socket {
+        (None, path)
+    } else {
         use std::os::unix::net::{UnixListener, UnixStream};
         let path = root.root().join("s");
         let listener = UnixListener::bind(&path).context("bind Unix socket for isolation probe")?;
-        UnixStream::connect(path).context("connect to isolation probe Unix socket")?;
-        listener
+        UnixStream::connect(&path).context("connect to isolation probe Unix socket")?;
+        (Some(listener), path)
     };
     let scratch = Arc::new(SandboxScratch::new().context("create private launcher directories")?);
     let mut policy = SandboxPolicy::full(work.canonicalize()?);
@@ -201,6 +231,12 @@ fn check_with_ports(
         worker.to_string(),
         (kind == Check::Nested).to_string(),
     ];
+    #[cfg(target_os = "macos")]
+    let args = {
+        let mut args = args;
+        args.push(socket.to_str().context("invalid probe socket path")?.into());
+        args
+    };
     let (cmd, launch) = if worker {
         super::worker::restricted(&policy, args)?
     } else {
@@ -210,9 +246,10 @@ fn check_with_ports(
             None,
             scratch.target_env(&policy),
         )?;
-        #[cfg(windows)]
+        #[cfg(any(windows, test))]
         let env = {
             let mut env = env;
+            #[cfg(windows)]
             env.insert("LOCALAPPDATA".into(), platform::local_app_data(&scratch)?);
             #[cfg(test)]
             if kind == Check::Nested {
@@ -263,9 +300,14 @@ fn execute(
         }
     } else {
         #[cfg(target_os = "macos")]
-        let errors = {
+        {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+        }
+        #[cfg(target_os = "macos")]
+        let errors = if cfg!(test) && kind == Check::Nested {
+            Stdio::inherit()
+        } else {
             let capture = tempfile::tempfile_in(&policy.scratch()?.tmp)
                 .context("create Seatbelt probe diagnostics")?;
             stderr = Some(capture.try_clone()?);
@@ -318,7 +360,7 @@ fn execute(
             setup.confirm(policy, &Default::default(), pid)?;
         }
         let end = Instant::now()
-            + if cfg!(all(windows, test)) && kind == Check::Nested {
+            + if cfg!(test) && kind == Check::Nested {
                 TIMEOUT * 5
             } else {
                 TIMEOUT
@@ -453,16 +495,15 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     }
     #[cfg(target_os = "macos")]
     if (strict || !external)
-        && std::os::unix::net::UnixStream::connect(
-            base.parent()
-                .ok_or_else(|| anyhow::anyhow!("invalid probe path"))?
-                .join("s"),
-        )
-        .is_ok()
+        && std::os::unix::net::UnixStream::connect(text_arg(args.next())?).is_ok()
     {
         return Ok(status::SOCKET);
     }
     if std::io::stdin().is_terminal() != pty || std::io::stdout().is_terminal() != pty {
+        return Ok(status::TERMINAL);
+    }
+    #[cfg(target_os = "macos")]
+    if pty && unsafe { libc::tcgetpgrp(0) != libc::getpgrp() } {
         return Ok(status::TERMINAL);
     }
     #[cfg(target_os = "macos")]
@@ -520,19 +561,51 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
             }
         }
         #[cfg(target_os = "macos")]
-        check(
-            Mode::Workspace,
-            if external {
-                ShellNetwork::Open
-            } else {
-                ShellNetwork::Loopback
-            },
-            Check::Pipe,
-        )?;
+        verify_nested_macos(if external {
+            ShellNetwork::Open
+        } else if network {
+            ShellNetwork::Loopback
+        } else {
+            ShellNetwork::Off
+        })?;
     }
     Ok(finish())
 }
 
+#[cfg(target_os = "macos")]
+fn verify_nested_macos(network: ShellNetwork) -> anyhow::Result<()> {
+    anyhow::ensure!(platform::broker::requested(), "missing Seatbelt broker");
+    check(Mode::Workspace, network, Check::Pipe)?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MOC_TEST_BROKER").is_some() {
+        // 仅原生集成测试展开全部组合。普通启动只检查一条管道，不递归探测。
+        let inner = support();
+        anyhow::ensure!(
+            inner.nested_workspace.is_none(),
+            "unexpected extra delegation"
+        );
+        for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+            for child in super::NETWORKS {
+                let expected = platform::permits(network, child);
+                let supported = match child {
+                    ShellNetwork::Open => inner.supports(mode),
+                    ShellNetwork::Loopback => inner.loopback_modes.contains(&mode),
+                    ShellNetwork::Off => inner.offline_modes.contains(&mode),
+                };
+                anyhow::ensure!(
+                    supported == expected && inner.pty_modes.contains(&(mode, child)) == expected,
+                    "nested {mode:?} {child:?} under {network:?}: {inner:?}"
+                );
+            }
+        }
+        anyhow::ensure!(
+            inner.worker == WorkerIsolation::Enforced,
+            "nested Worker: {inner:?}"
+        );
+        eprintln!("嵌套 {network:?}：管道、控制终端、网络上限、Worker 隔离通过");
+    }
+    Ok(())
+}
 fn finish() -> i32 {
     if File::create_new("probe-ok").is_ok() {
         0
@@ -593,6 +666,8 @@ mod tests {
             println!("仅回环工作区内嵌套隔离：{local:?}");
             assert_eq!(support.nested_workspace, Some(Ok(())), "{support:?}");
             local.expect("内层工作区须能在不开放外网的情况下连接本机服务");
+            check(Mode::Workspace, ShellNetwork::Off, Check::Nested)
+                .expect("外层禁网时仍可创建隔离的禁网工作区");
         }
         #[cfg(windows)]
         if let Some(result) = &support.nested_workspace {

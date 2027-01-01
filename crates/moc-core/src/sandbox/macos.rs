@@ -1,6 +1,6 @@
 //! macOS 工作区：先进入文件与网络策略，再通过继承的私有套接字取得目标环境。
 use super::{
-    SandboxPolicy, SandboxRunner, WrappedCommand,
+    SandboxPolicy, SandboxRunner, ShellNetwork, WrappedCommand,
     native::{Request, TIMEOUT, unavailable},
 };
 use crate::{shell::ShellChoice, tools::ToolError};
@@ -15,11 +15,16 @@ use std::{
         },
     },
     path::Path,
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
 };
 
+pub(super) mod broker;
 mod profile;
-pub(super) use profile::{compile, validate};
+pub(super) use profile::{Rules, compile, validate};
+
+pub(super) fn permits(parent: ShellNetwork, child: ShellNetwork) -> bool {
+    parent == ShellNetwork::Open || child == ShellNetwork::Off || parent == child
+}
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 pub(super) const ABSENT: &str = "Seatbelt: system sandbox-exec not found";
@@ -128,7 +133,12 @@ pub(super) fn accept(parent: u32, descriptor: String) -> anyhow::Result<UnixStre
 }
 
 pub(super) fn prepare_target(request: Request) -> anyhow::Result<Command> {
-    anyhow::ensure!(!request.worker);
+    if request.worker {
+        anyhow::ensure!(
+            request.program == std::env::current_exe()?.canonicalize()?,
+            "unexpected Worker image"
+        );
+    }
     let mut cmd = Command::new(request.program);
     cmd.env_clear()
         .envs(request.env)
@@ -142,7 +152,10 @@ pub(super) fn spawn(mut cmd: Command) -> io::Result<Child> {
 }
 
 pub(super) fn wait(mut child: Child) -> anyhow::Result<i32> {
-    let status = child.wait()?;
+    exit_code(child.wait()?)
+}
+
+fn exit_code(status: ExitStatus) -> anyhow::Result<i32> {
     if let Some(signal) = status.signal() {
         // 让管道和终端保留信号退出语义，而不是把它误报为普通非零退出。
         unsafe {
