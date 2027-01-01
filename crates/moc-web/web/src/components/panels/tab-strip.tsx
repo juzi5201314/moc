@@ -637,7 +637,7 @@ export function TabStrip({
           ref={strip.scrollRef}
           data-slot="tab-strip-scroll"
           className={cn(
-            "flex min-w-0 max-w-full items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none]",
+            "flex min-w-0 max-w-full items-center overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x [scrollbar-width:none]",
             strip.mask,
           )}
         >

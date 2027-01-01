@@ -214,7 +214,7 @@ function PricingSourcesRow({
                         aria-label={t("ss.pricing_move_up")}
                         title={t("ss.pricing_move_up")}
                         onClick={() => moveSource(index, -1)}
-                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
+                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30 max-md:size-7 pointer-coarse:size-7"
                       >
                         <ArrowUpIcon className="size-3" />
                       </button>
@@ -224,7 +224,7 @@ function PricingSourcesRow({
                         aria-label={t("ss.pricing_move_down")}
                         title={t("ss.pricing_move_down")}
                         onClick={() => moveSource(index, 1)}
-                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
+                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30 max-md:size-7 pointer-coarse:size-7"
                       >
                         <ArrowDownIcon className="size-3" />
                       </button>
@@ -234,7 +234,7 @@ function PricingSourcesRow({
                         aria-label={t("ss.pricing_refresh_one", { source: id })}
                         title={t("ss.pricing_refresh_one", { source: id })}
                         onClick={() => onRefreshSource(id)}
-                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40 max-md:size-7 pointer-coarse:size-7"
                       >
                         <RefreshCwIcon className={cn("size-3", spinning && "animate-spin")} />
                       </button>
@@ -243,7 +243,7 @@ function PricingSourcesRow({
                         aria-label={`${t("common.remove")} ${id}`}
                         title={t("common.remove")}
                         onClick={() => removeSource(index)}
-                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-destructive"
+                        className="flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-destructive max-md:size-7 pointer-coarse:size-7"
                       >
                         <XIcon className="size-3" />
                       </button>

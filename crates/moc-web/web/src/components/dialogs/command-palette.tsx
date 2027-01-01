@@ -35,6 +35,7 @@ import { relativeTime } from "@/lib/format";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { cyclePlan } from "@/lib/shortcuts";
 import { openSessionSketch } from "@/lib/sketch-actions";
+import { useMobile } from "@/lib/use-narrow";
 import { SEARCH_MIN_CHARS, useSessionSearch } from "@/lib/use-session-search";
 import { useLayout } from "@/store/layout";
 import { createQuickSession, openSession } from "@/store/lifecycle";
@@ -111,6 +112,7 @@ type ActionEntry = {
 
 export function CommandPalette() {
   const t = useT();
+  const mobile = useMobile();
   const palette = useUi((state) => state.palette);
   const list = useSessions((state) => state.list);
   const extra = useSessions((state) => state.extra);
@@ -210,12 +212,12 @@ export function CommandPalette() {
       }}
       title={t("pal.title")}
       description={t("pal.desc")}
-      showCloseButton={false}
-      className="top-[18%] bottom-auto my-0 gap-0 rounded-2xl sm:max-w-[560px]"
+      showCloseButton={mobile}
+      className="top-4 bottom-auto my-0 gap-0 rounded-2xl sm:top-[18%] sm:max-w-[560px] [&_[data-slot=command-input-wrapper]]:max-sm:pr-11 [&>[data-slot=dialog-close]]:max-sm:top-2 [&>[data-slot=dialog-close]]:max-sm:right-2"
       commandProps={{ shouldFilter: false }}
     >
       <CommandInput placeholder={t("pal.ph")} value={query} onValueChange={setQuery} />
-      <CommandList className="max-h-[min(420px,60vh)] px-1.5 pb-1.5">
+      <CommandList className="max-h-[min(420px,calc(var(--moc-viewport-height)-8rem))] px-1.5 pb-1.5">
         <CommandEmpty className="py-10 text-center text-sm text-text-tertiary">
           {t("pal.empty")}
         </CommandEmpty>
@@ -293,7 +295,7 @@ export function CommandPalette() {
           </CommandGroup>
         )}
       </CommandList>
-      <div className="flex h-9 shrink-0 items-center gap-4 border-t border-border-subtle px-4 text-2xs text-text-tertiary">
+      <div className="hidden h-9 shrink-0 items-center gap-4 border-t border-border-subtle px-4 text-2xs text-text-tertiary sm:flex">
         <span className="flex items-center gap-1.5">
           <Kbd>↑↓</Kbd>
           {t("pal.nav")}
