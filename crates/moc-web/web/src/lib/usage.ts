@@ -1,3 +1,4 @@
+import type { CostEstimate } from "@/lib/models";
 import type { ModelUsageSummary, SessionUsageResult } from "@/protocol/types";
 
 /** 累计输出速率（tok/s，保留一位小数），按含首 token 等待与压缩摘要的请求总耗时计算。 */
@@ -29,4 +30,10 @@ export function cacheHitRate(usage: SessionUsageResult): string {
 export function formatCost(value: number | null): string {
   if (value === null) return "—";
   return value > 0 && value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
+}
+
+export function formatEstimate(cost: CostEstimate | null): string {
+  if (cost?.amount == null) return "—";
+  const value = formatCost(cost.amount);
+  return cost.missingPricing ? `${value}*` : value;
 }

@@ -746,7 +746,8 @@ export const zh = {
   "pop.usage_cached": "Cached",
   "pop.usage_speed": "Speed",
   "pop.usage_by_model": "By model",
-  "pop.estimated_cost": "按手动配置及在线自动匹配的模型价格估算；定价不完整时显示 —",
+  "pop.estimated_cost":
+    "按手动配置或在线匹配的价格估算。* 表示仅计入有定价的模型，— 表示无法估算。",
   "pop.skills": "查看当前会话的技能",
   "pop.skills_search": "Search skills…",
   "pop.skills_loading": "正在读取技能…",
@@ -1262,7 +1263,7 @@ export const zh = {
   "it.pricing_bound": "已绑定 {model} → {target}",
   "it.pricing_loading": "正在查找候选…",
   "it.pricing_match": "Match",
-  "it.pricing_missing": "部分模型暂无定价",
+  "it.pricing_missing": "费用不含未定价模型",
   "it.pricing_more_unpriced": "另有 {n} 个未定价模型",
   "it.pricing_no_match": "未找到匹配的在线模型",
   "it.pricing_pick_other": "选择其他候选",

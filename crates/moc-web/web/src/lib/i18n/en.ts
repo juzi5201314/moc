@@ -780,7 +780,7 @@ export const en: Record<MsgKey, string> = {
   "pop.usage_speed": "Speed",
   "pop.usage_by_model": "By model",
   "pop.estimated_cost":
-    "Estimated from manual and auto-matched online model prices; — when pricing is incomplete",
+    "Estimated from manual or auto-matched prices. Amounts marked * exclude unpriced models. — means no estimate is available.",
   "pop.skills": "View session skills",
   "pop.skills_search": "Search skills…",
   "pop.skills_loading": "Loading skills…",
@@ -1307,7 +1307,7 @@ export const en: Record<MsgKey, string> = {
   "it.pricing_bound": "Bound {model} → {target}",
   "it.pricing_loading": "Finding candidates…",
   "it.pricing_match": "Match",
-  "it.pricing_missing": "Missing pricing for some models",
+  "it.pricing_missing": "Unpriced models excluded",
   "it.pricing_more_unpriced": "{n} more unpriced models",
   "it.pricing_no_match": "No matching catalog models",
   "it.pricing_pick_other": "Choose another candidate",

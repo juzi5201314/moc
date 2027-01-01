@@ -170,21 +170,22 @@ export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number |
   );
 }
 
-/** 会话估算费用（美元）；无实际调用或有调用的任一模型未配置价格时返回 null。 */
+export type CostEstimate = { amount: number | null; missingPricing: boolean };
+
+/** 仅累计有定价的调用（美元）；没有可估算的调用时金额为 null，免费模型则为 0。 */
 export function sessionCost(
   usage: SessionUsageResult,
   models: ModelInfo[],
   source?: ModelUsageSummary["source"],
-): number | null {
-  let hasRow = false;
-  let total = 0;
+): CostEstimate {
+  let amount: number | null = null;
+  let missingPricing = false;
   for (const row of usage.models) {
     if (source && (row.source ?? "session") !== source) continue;
     if (row.calls === 0) continue;
-    hasRow = true;
     const cost = modelCost(row, models);
-    if (cost === null) return null;
-    total += cost;
+    if (cost === null) missingPricing = true;
+    else amount = (amount ?? 0) + cost;
   }
-  return hasRow ? total : null;
+  return { amount, missingPricing };
 }

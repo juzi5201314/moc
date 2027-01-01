@@ -44,7 +44,7 @@ import {
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
-import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage";
+import { cacheHitRate, formatCost, formatEstimate, outputTps, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
@@ -694,7 +694,7 @@ export function UsageTab({
           <div title={t("pop.estimated_cost")}>
             <div className="text-2xs text-text-tertiary">{t("pop.usage_est_cost")}</div>
             <div className="mt-0.5 font-mono text-ui font-medium tabular-nums text-foreground">
-              {formatCost(cost)}
+              {formatEstimate(cost)}
             </div>
           </div>
           <div>
@@ -718,7 +718,7 @@ export function UsageTab({
           </div>
         </div>
 
-        {cost === null && total.calls > 0 && (
+        {cost.missingPricing && (
           <MissingPricingBanner
             data={data}
             models={models}
@@ -747,7 +747,7 @@ export function UsageTab({
                     <UsageRow
                       label={source === "session" ? "Lead" : "Sidekick"}
                       value={
-                        calls ? formatCost(sessionCost(data, models, source)) : t("it.no_calls")
+                        calls ? formatEstimate(sessionCost(data, models, source)) : t("it.no_calls")
                       }
                     />
                     {calls > 0 && (
