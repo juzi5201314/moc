@@ -822,6 +822,30 @@ pub(super) async fn manage(
             inner.broadcast_pricing_updated(status.clone());
             Ok(ConfigReply::PricingStatus(status))
         }
+        ConfigAction::SessionStorage => inner
+            .sessions
+            .session_storage(&inner.config().session.retention)
+            .await
+            .map(ConfigReply::Maintenance),
+        ConfigAction::CleanStorage { tokens } => {
+            let _epoch =
+                maintenance_epoch(&inner.config_epoch, &ctx.cancel(), &inner.shutdown).await?;
+            inner
+                .sessions
+                .clean_storage(&inner.config().session.retention, tokens)
+                .await
+                .map(ConfigReply::Maintenance)
+        }
+        ConfigAction::ProtectStorage {
+            session_id,
+            protected,
+        } => {
+            inner
+                .sessions
+                .protect_storage(&session_id, protected)
+                .await?;
+            Ok(ConfigReply::Updated(session_id))
+        }
         ConfigAction::Maintenance { apply } => {
             let _epoch =
                 maintenance_epoch(&inner.config_epoch, &ctx.cancel(), &inner.shutdown).await?;

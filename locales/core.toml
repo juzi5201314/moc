@@ -2000,6 +2000,7 @@ subagent_plan_unsupported = { zh = "子代理会话不支持计划模式", en = 
 [core.session]
 new_title = { zh = "New session", en = "New session" }
 plan_execution = { zh = "执行计划", en = "Execute plan" }
+storage_protected = { zh = "会话已受保护。请先在设置的会话空间中取消保护。", en = "This session is protected. Remove protection in Settings → Session → Session storage first." }
 
 # ---- /session 与 /debuginfo 输出 ----
 

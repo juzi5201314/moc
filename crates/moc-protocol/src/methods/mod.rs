@@ -138,8 +138,9 @@ pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
     DecisionSample, DecisionTestResult, ExecutableKind, FieldKind, MaintenanceReport,
     PricingCandidate, PricingCatalogStatus, PricingSourceStatus, PricingUpdated,
-    ProviderTestResult, SessionSteer, SessionUnsteer, SettingsDocument, ShellTestResult,
-    SteerParams, SteerResult, UnpricedModelInfo, UnsteerParams, UnsteerResult,
+    ProviderTestResult, SessionSteer, SessionStorage, SessionUnsteer, SettingsDocument,
+    ShellTestResult, SteerParams, SteerResult, StorageGroup, StorageKind, StorageReport,
+    StorageSample, UnpricedModelInfo, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,

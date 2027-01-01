@@ -35,15 +35,7 @@ import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type {
-  ConfigAction,
-  ConfigField,
-  ConfigReply,
-  MaintenanceReport,
-  PluginInfo,
-  PluginListResult,
-  SettingsDocument,
-} from "@/protocol/types";
+import type { ConfigField, PluginInfo, PluginListResult, SettingsDocument } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
 import { clearInputHistory } from "@/store/input-history";
 import { refreshSideData } from "@/store/lifecycle";
@@ -82,13 +74,6 @@ const CONTEXT_INDICATOR_OPTIONS = [
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
@@ -1068,67 +1053,5 @@ export function PluginsOverview() {
         ))}
       </Card>
     </section>
-  );
-}
-
-// ---------- 会话存储维护 ----------
-
-export function MaintenanceCard() {
-  const t = useT();
-  const [report, setReport] = useState<MaintenanceReport | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const run = async (apply: boolean) => {
-    setBusy(true);
-    try {
-      const action: ConfigAction = { action: "maintenance", apply };
-      const reply = await rpc.call<ConfigReply>("config/manage", action);
-      if (reply.kind !== "maintenance") throw new Error(t("ss.maint_bad_reply"));
-      setReport(reply.data);
-      if (apply)
-        toast.success(
-          t("ss.maint_done", {
-            n: reply.data.removed.length,
-            bytes: formatBytes(reply.data.bytes),
-          }),
-        );
-    } catch (error) {
-      toast.error(t("ss.maint_failed", { error: errorText(error) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card>
-      <SettingRow
-        label={t("ss.maint_label")}
-        description={
-          report && !report.applied
-            ? t("ss.maint_preview", {
-                n: report.removed.length,
-                bytes: formatBytes(report.bytes),
-                protected: report.protected,
-              })
-            : t("ss.maint_desc")
-        }
-        compactControl
-      >
-        <div className="flex justify-end gap-1.5">
-          <Button size="xs" variant="secondary" disabled={busy} onClick={() => void run(false)}>
-            {busy && !report && <Loader2Icon className="animate-spin" />}
-            {t("ss.maint_check")}
-          </Button>
-          <Button
-            size="xs"
-            variant="destructive"
-            disabled={busy || !report || report.applied || report.removed.length === 0}
-            onClick={() => void run(true)}
-          >
-            {t("ss.maint_run")}
-          </Button>
-        </div>
-      </SettingRow>
-    </Card>
   );
 }

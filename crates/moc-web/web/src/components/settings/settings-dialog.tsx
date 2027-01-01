@@ -42,7 +42,6 @@ import {
   GeneralSection,
   isPricingField,
   isRoleField,
-  MaintenanceCard,
   PluginsOverview,
   RolesSection,
   ShortcutsSection,
@@ -56,6 +55,7 @@ const providers = settingsModule(() => import("./providers").then((m) => m.Provi
 const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
 const sandbox = settingsModule(() => import("./sandbox-section").then((m) => m.SandboxSection));
 const worktrees = settingsModule(() => import("./worktree-section").then((m) => m.WorktreeSection));
+const storage = settingsModule(() => import("./storage/manager").then((m) => m.StorageManager));
 const imagePlayground = settingsModule(() =>
   import("@/components/image-playground/playground-settings").then(
     (m) => m.ImagePlaygroundSettingsSection,
@@ -770,12 +770,14 @@ export function SettingsDialog() {
     return (
       <div className="space-y-6">
         {section === "plugins" && <PluginsOverview />}
+        {section === "session" && (
+          <SettingsContent source={storage}>{(Manager) => <Manager doc={doc} />}</SettingsContent>
+        )}
         {fields.length > 0 ? (
           <FieldList fields={fields} doc={doc} includeAdvanced={section === "advanced"} />
         ) : (
           <p className="py-10 text-center text-ui text-text-tertiary">{t("sd.empty")}</p>
         )}
-        {section === "session" && <MaintenanceCard />}
       </div>
     );
   })();

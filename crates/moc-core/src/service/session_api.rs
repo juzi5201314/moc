@@ -1458,6 +1458,15 @@ pub(super) async fn delete_session(
         .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    if !rollback
+        && crate::session::maintenance::storage_protected(&record.paths)
+            .await
+            .map_err(|e| to_rpc(e.into()))?
+    {
+        return Err(to_rpc(CoreError::Session(
+            moc_i18n::t!("core.session.storage_protected").into_owned(),
+        )));
+    }
 
     let state = record.state.lock().await.metadata();
 
