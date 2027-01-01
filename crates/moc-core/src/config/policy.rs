@@ -1,5 +1,5 @@
 //! 权限预览与正式加载共用输入和路径解析。这里不构造网络客户端，也不求值供应商凭据。
-use super::{CoreError, Path, PathBuf, ResolvedConfig, ResolvedSandboxConfig, Value, merge_value};
+use super::{CoreError, Path, PathBuf, ResolvedConfig, ResolvedSandboxConfig, Value};
 use moc_i18n::t;
 use std::fs;
 
@@ -386,7 +386,7 @@ impl ResolvedConfig {
         {
             super::network::reject_project(&project)?;
             layers.project = Some(Fields::of(&project));
-            merge_value(&mut raw, project);
+            super::request_parameters::merge_layer(&mut raw, project)?;
         }
         let overrides = overlays(&self.overlays)?;
         if !overrides
@@ -397,7 +397,7 @@ impl ResolvedConfig {
             return Err(changed());
         }
         for overlay in overrides {
-            merge_value(&mut raw, overlay);
+            super::request_parameters::merge_layer(&mut raw, overlay)?;
         }
         // 审批只跟随全局引用链，不受项目对被引用角色的覆盖影响。
         if layers.project.is_some()
@@ -504,7 +504,7 @@ mod tests {
             if let Some(text) = project {
                 let project: Value = toml::from_str(text).unwrap();
                 layers.project = Some(Fields::of(&project));
-                merge_value(&mut merged, project);
+                super::super::merge_value(&mut merged, project);
             }
             let cfg = merged["sandbox"].clone().try_into().unwrap();
             let sandbox = super::super::resolve_sandbox(&cfg).unwrap();

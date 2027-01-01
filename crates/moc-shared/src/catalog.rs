@@ -50,6 +50,7 @@ pub fn complete_view(value: &mut Value) {
         for provider in providers.values_mut() {
             let mut defaults = provider_template();
             merge_json(&mut defaults, std::mem::take(provider));
+            let api = crate::parameters::protocol(&defaults["api"]);
             let provider_body = defaults["extra_body"].clone();
             let provider_headers = defaults["headers"].clone();
             let mut template = model_template();
@@ -62,13 +63,20 @@ pub fn complete_view(value: &mut Value) {
                 for model in models.values_mut() {
                     let mut defaults = template.clone();
                     merge_json(&mut defaults, std::mem::take(model));
-                    let mut body = if !dedicated && defaults["decision"] == true {
-                        json!({})
+                    let model_body = &defaults["compat"]["extra_body"];
+                    defaults["compat"]["extra_body"] = if !dedicated && defaults["decision"] == true
+                    {
+                        model_body.clone()
+                    } else if let (Some(api), Some(base), Some(local)) =
+                        (api, provider_body.as_object(), model_body.as_object())
+                        && defaults["image_gen"] != true
+                    {
+                        Value::Object(crate::parameters::merge_chat_body(api, base, local))
                     } else {
-                        provider_body.clone()
+                        let mut body = provider_body.clone();
+                        merge_json(&mut body, model_body.clone());
+                        body
                     };
-                    merge_json(&mut body, defaults["compat"]["extra_body"].clone());
-                    defaults["compat"]["extra_body"] = body;
                     let mut headers = provider_headers.clone();
                     merge_json(&mut headers, defaults["compat"]["headers"].clone());
                     defaults["compat"]["headers"] = headers;

@@ -804,7 +804,7 @@ desc = { zh = "启用此项。", en = "Enable this item." }
 
 [core.config.keys.api]
 label = { zh = "API", en = "API" }
-desc = { zh = "选择供应商支持的 API 协议格式。", en = "Select the API protocol format supported by the provider." }
+desc = { zh = "切换聊天协议时自动转换等价参数。保存后，目标协议不支持的已知参数和专用请求头会移除。", en = "Switching chat protocols converts equivalent parameters. Saving removes known parameters and protocol-specific headers unsupported by the new API." }
 
 [core.config.keys.base_url]
 label = { zh = "Base URL", en = "Base URL" }

@@ -763,8 +763,11 @@ impl ResolvedProvider {
                     t!("llm.err.persistent_protocol").into_owned(),
                 ));
             }
-            let body =
-                super::parameters::merge_body(&document.extra_body, &model.compat.extra_body);
+            let body = super::parameters::merge_chat_body(
+                protocol,
+                &document.extra_body,
+                &model.compat.extra_body,
+            );
             super::parameters::validate(
                 protocol,
                 &body,
@@ -840,8 +843,11 @@ impl ResolvedProvider {
         level: Option<ThinkingLevel>,
     ) -> ResolvedModel {
         let protocol = self.api.protocol().expect("决策模型不走聊天解析器");
-        let mut extra_body =
-            super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
+        let mut extra_body = if model.image_gen {
+            super::parameters::merge_body(&self.extra_body, &model.compat.extra_body)
+        } else {
+            super::parameters::merge_chat_body(protocol, &self.extra_body, &model.compat.extra_body)
+        };
         let cache = model.cache.unwrap_or(self.cache);
         if !model.image_gen
             && cache == CachePolicy::Long
