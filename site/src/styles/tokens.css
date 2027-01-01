@@ -98,32 +98,3 @@
     0 0 0 1px rgba(255, 255, 255, 0.08), 0 24px 64px -16px rgba(0, 0, 0, 0.65),
     0 4px 12px rgba(0, 0, 0, 0.35);
 }
-
-/* TUI 原生深色色板（同源于 crates/moc-tui/src/theme.rs 的 GrokNight + TokyoNight 定义） */
-.moc-tui-surface {
-  --tui-bg-base: #141414;
-  --tui-bg-dark: #0c0c0c;
-  --tui-bg-panel: #111111;
-  --tui-bg-highlight: #242424;
-  --tui-code-bg: #18181b;
-  --tui-text-primary: #e1e1e1;
-  --tui-text-secondary: #c8c8c8;
-  --tui-gray: #787882;
-  --tui-gray-dim: #54545a;
-  --tui-gray-bright: #9e9eaa;
-  --tui-border: #323237;
-  --tui-border-subtle: #2a2a2e;
-  --tui-border-active: #505058;
-  --tui-user: #7aa2f7;
-  --tui-assistant: #bb9af7;
-  --tui-thinking: #737d94;
-  --tui-tool: #7dcfff;
-  --tui-success: #9ece6a;
-  --tui-running: #e0af68;
-  --tui-warning: #ff9e64;
-  --tui-error: #f7768e;
-  --tui-diff-del-bg: #420e14;
-  --tui-diff-del-fg: #e08c99;
-  --tui-diff-ins-bg: #063806;
-  --tui-diff-ins-fg: #9ece6a;
-}

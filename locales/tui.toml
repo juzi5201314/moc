@@ -2,9 +2,9 @@ _version = 2
 
 [tui.shell_check]
 title = { zh = "当前 Shell 与 Windows 工作区不兼容", en = "Shell incompatible with Windows workspaces" }
-message = { zh = "MSYS2 不支持 AppContainer，工作区不可用。请更换兼容版本或切换 Shell。", en = "MSYS2 lacks AppContainer support. Use a compatible build or switch shells." }
-version = { zh = "下载兼容版", en = "Download build" }
-preview = { zh = "解压此预发布版 PortableGit，在工具设置中选择 bin\\bash.exe：", en = "Extract this PortableGit prerelease and select bin\\bash.exe in Tools settings:" }
+message = { zh = "当前 MSYS2 无法在工作区沙盒中启动，请改用支持 AppContainer 的 Git for Windows 或其他 Shell。", en = "This MSYS2 cannot start in the workspace sandbox. Use Git for Windows with AppContainer or switch shells." }
+version = { zh = "查看兼容版本", en = "View build" }
+preview = { zh = "已验证的 Git for Windows 预发布版。解压 PortableGit 后，在工具设置中选择其 bin\\bash.exe：", en = "Tested Git for Windows prerelease. Extract PortableGit and select its bin\\bash.exe in Tools settings:" }
 switch = { zh = "切换 Shell", en = "Switch shell" }
 later = { zh = "稍后处理", en = "Later" }
 ready = { zh = "工作区启动检查通过", en = "Workspace startup check passed" }
@@ -180,9 +180,9 @@ active_submit_desc = { zh = "运行中按 Enter 的行为：steer 补充引导�
 queue_on_enter = { zh = "Queue on Enter", en = "Queue on Enter" }
 queue_on_enter_desc = { zh = "运行中按 Enter 排队消息，按 Ctrl+Enter 执行补充或中断。", en = "While running, Enter queues the message and Ctrl+Enter steers or interrupts." }
 history_scope = { zh = "History Scope", en = "History Scope" }
-history_scope_desc = { zh = "↑/↓ 浏览历史：global 跨项目，project 仅当前项目。off 停止记录和召回，保留已有历史。", en = "Browse inputs with ↑/↓ across projects (global) or in this project (project). Off stops recording and recall without deleting history." }
+history_scope_desc = { zh = "↑/↓ 翻阅历史：global 跨项目，project 仅本项目，off 停止记录。", en = "↑/↓ history scope: global, project, or off (keeps existing history)." }
 statusline = { zh = "Statusline", en = "Statusline" }
-statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}、{branch}、{cost} 等占位符（完整见 docs/tui.md）。", en = "Custom statusline template with placeholders like {status}, {workdir}, {branch}, {cost} (see docs/tui.md)." }
+statusline_desc = { zh = "状态栏模板，支持 {status}、{workdir}、{branch}、{cost} 等占位符（见 docs/tui.md）。", en = "Statusline template with {status}, {workdir}, {branch}, {cost}, etc. (see docs/tui.md)." }
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
@@ -1080,14 +1080,14 @@ review_default = { zh = "角色默认", en = "Role default" }
 review_usage_pending = { zh = "等待上游返回用量", en = "Waiting for token usage" }
 review_usage_unknown = { zh = "未收到用量", en = "Usage unavailable" }
 review_focus = { zh = "审查重点", en = "Focus" }
-review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
+review_empty = { zh = "独立核对需求与代码并自动修订计划。按 Enter 开始，f 设置重点。", en = "Check the plan against requirements and code. Press Enter to start or f to set a focus." }
 review_start = { zh = "开始审查", en = "Start review" }
 review_cancel = { zh = "停止审查", en = "Stop review" }
-review_access = { zh = "审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
+review_access = { zh = "审查与仲裁遵循根会话权限（Full / YOLO 下 Bash 可写宿主，MCP 不受 Bash 沙盒约束）。", en = "Reviewers follow root session permissions (Full/YOLO allows host writes; MCP runs outside the Bash sandbox)." }
 review_input = { zh = "需要补充信息", en = "Needs input" }
 review_next = { zh = "请在计划审查页按 Enter 补充材料，按 n 重新审查（另计用量），或按 r 返回计划修订或确认风险执行。", en = "In Review, press Enter to supply evidence, n for a separately billed review, or r to revise or accept risk and run." }
 review_continue = { zh = "补充并继续", en = "Supply and continue" }
-review_confirm = { zh = "仍有未核实的风险。按 Y 接受风险并按所选方式执行，Esc 取消。审查结论不变。", en = "Unverified risks remain. Press Y to accept risk and run as selected, or Esc to cancel. The verdict is unchanged." }
+review_confirm = { zh = "仍有未核实风险。按 Y 继续执行（结论不变），Esc 取消。", en = "Unverified risks remain. Press Y to run anyway (verdict unchanged), or Esc to cancel." }
 review_confirm_short = { zh = "确认风险并执行", en = "Accept risk and run" }
 review_supply = { zh = "补充材料（Enter 提交，Esc 取消）", en = "Additional information (Enter submit, Esc cancel)" }
 check_pending = { zh = "待补证", en = "Pending evidence" }
@@ -1193,7 +1193,7 @@ slash_hint = { zh = "输入 / 查看全部斜杠命令", en = "Type / to see all
 group_mode = { zh = "Modes", en = "Modes" }
 group_inherit = { zh = "Inherit", en = "Inherit" }
 group_recent = { zh = "Recent", en = "Recent" }
-fusion_desc = { zh = "Lead 主导任务，按需委派给 Sidekick，收回结果后复核。两侧分别计费。", en = "Lead owns the task and reviews work delegated to Sidekick as needed. Each model is billed separately." }
+fusion_desc = { zh = "Lead 主导对话与验收，按需派活给 Sidekick；两侧分别计费。", en = "Lead owns the task and delegates subtasks to Sidekick. Billed separately." }
 thinking_level = { zh = "Effort", en = "Effort" }
 thinking_side = { zh = "  effort", en = "  effort" }
 fast_on = { zh = "● On", en = "● On" }

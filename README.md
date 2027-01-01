@@ -92,7 +92,7 @@ moc acp
 - 起步与界面：[快速上手](docs/getting-started.md) · [终端界面](docs/tui.md) · [浏览器界面](docs/web.md) · [ACP 接入](docs/acp.md)
 - 协作工作流：[Fusion](docs/fusion.md) · [计划审查](docs/plan-review.md) · [Boost](docs/boost.md) · [蜂群](docs/swarm.md) · [Turbo](docs/turbo.md) · [Git 工作树](docs/worktree.md) · [浏览器协作](docs/browser.md)
 - 权限与扩展：[沙盒与权限](docs/sandbox.md) · [资源限制](docs/limits.md) · [上下文压缩](docs/compaction.md) · [本地插件](docs/plugins.md)
-- 模型与排错：[API 参数与并发](docs/api-parameters.md) · [图片与音视频](docs/images.md) · [错误与重试](docs/http-errors.md) · [下载与发布](docs/release.md)
+- 模型与排错：[API 参数与并发](docs/api-parameters.md) · [图片、生图与音视频](docs/images.md) · [错误与重试](docs/http-errors.md) · [下载与发布](docs/release.md)
 
 ## 从源码构建
 

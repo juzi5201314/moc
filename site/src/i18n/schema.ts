@@ -2,14 +2,11 @@ export interface QuickInstallTab {
   id: 'unix' | 'windows' | 'update';
   label: string;
   command: string;
-  sourceNote: string;
 }
 
 export interface FeatureItem {
-  tag: string;
   title: string;
   summary: string;
-  caveat: string;
   docSlug: string;
   docLabel: string;
   secondarySlug?: string;
@@ -21,7 +18,6 @@ export interface QuickstartStep {
   title: string;
   description: string;
   code?: string;
-  note?: string;
 }
 
 export interface DocGroup {
@@ -29,7 +25,6 @@ export interface DocGroup {
   items: {
     label: string;
     slug: string;
-    summary: string;
   }[];
 }
 
@@ -49,7 +44,6 @@ export interface SiteDictionary {
     languageLabel: string;
   };
   hero: {
-    eyebrow: string;
     headline: string;
     description: string;
     primaryCta: string;
@@ -57,42 +51,32 @@ export interface SiteDictionary {
     quickInstallLabel: string;
     copy: string;
     copied: string;
-    platformNote: string;
+    installHint: string;
+    installDocLabel: string;
     installTabs: QuickInstallTab[];
   };
   showcase: {
-    eyebrow: string;
     title: string;
     subtitle: string;
     tabs: {
-      tui: { label: string; command: string; caption: string; docLabel: string };
-      web: { label: string; command: string; caption: string; docLabel: string };
+      web: { label: string; command: string; alt: string; caption: string; docLabel: string };
+      tui: { label: string; command: string; alt: string; caption: string; docLabel: string };
     };
   };
-  baseline: {
-    label: string;
-    items: string[];
-  };
   features: {
-    eyebrow: string;
     title: string;
     subtitle: string;
-    caveatPrefix: string;
     items: FeatureItem[];
   };
   quickstart: {
-    eyebrow: string;
     title: string;
     subtitle: string;
     steps: QuickstartStep[];
     guideLink: string;
     releaseLink: string;
-    githubReleasesLink: string;
   };
   docsDirectory: {
-    eyebrow: string;
     title: string;
-    subtitle: string;
     allDocsCta: string;
     groups: DocGroup[];
   };
@@ -100,8 +84,6 @@ export interface SiteDictionary {
     tagline: string;
     gettingStarted: string;
     docs: string;
-    installUnix: string;
-    installWindows: string;
     releases: string;
     github: string;
   };
