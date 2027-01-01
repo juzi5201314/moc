@@ -457,6 +457,40 @@ impl ProviderGate {
         .await
     }
 
+    /// 辅助请求只用空闲配额，恢复探针和共享健康统计留给常规请求。
+    pub(crate) fn try_decision(
+        self: &Arc<Self>,
+        model: &crate::ResolvedDecisionModel,
+    ) -> Option<ProviderPermit> {
+        let limits = Limits::for_model(
+            &model.config.model,
+            model.max_concurrency,
+            model.model_max_concurrency,
+            &model.rate_scope,
+        );
+        let mut state = self.state.try_lock()?;
+        let now = Instant::now();
+        let window = state.windows.entry(limits.scope.clone()).or_default();
+        if window.quota_blocked
+            || window.probing
+            || window.cooldown_until.is_some()
+            || window.pacing_until.is_some_and(|until| until > now)
+            // 近期已触发软 TPM 节流时，把恢复窗口全部留给正常请求。
+            || (window.soft_tpm_limit.is_some() && window.last_rate_limit_at.is_some_and(|at| now.saturating_duration_since(at) < SOFT_TPM_ACTIVE_WINDOW))
+            || !state.waiters.is_empty()
+            || state.blocked(&limits, now).is_some()
+        {
+            return None;
+        }
+        state.start(&limits, now, 0, Duration::ZERO);
+        Some(ProviderPermit {
+            gate: Arc::clone(self),
+            limits,
+            pacing_cap: Duration::ZERO,
+            reported: true,
+        })
+    }
+
     pub(crate) async fn acquire_decision(
         self: &Arc<Self>,
         model: &crate::ResolvedDecisionModel,
@@ -838,6 +872,46 @@ impl Drop for ProviderPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn optional_decision_never_queues_or_takes_a_probe() {
+        let gate = Arc::new(ProviderGate::default());
+        let mut model = crate::ResolvedDecisionModel {
+            id: "p/rank".into(),
+            config: moc_llm::decision::DecisionConfig {
+                model: "rank".into(),
+                ..Default::default()
+            },
+            max_concurrency: 1,
+            model_max_concurrency: 1,
+            rate_scope: RateScope::Provider,
+        };
+        let holder = gate.try_decision(&model).unwrap();
+        assert!(gate.try_decision(&model).is_none());
+        let cancel = CancellationToken::new();
+        let mut queued =
+            Box::pin(gate.acquire(1, RequestPriority::Interactive, 0, Duration::ZERO, &cancel));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        drop(holder);
+        assert!(gate.try_decision(&model).is_none());
+        drop(queued);
+        for scope in [RateScope::Provider, RateScope::Model(Arc::from("rank"))] {
+            model.rate_scope = scope.clone();
+            drop(gate.try_decision(&model).unwrap());
+            for deadline in [Instant::now(), Instant::now() + Duration::from_secs(10)] {
+                gate.state
+                    .lock()
+                    .windows
+                    .get_mut(&scope)
+                    .unwrap()
+                    .cooldown_until = Some(deadline);
+                assert!(gate.try_decision(&model).is_none());
+                let state = gate.state.lock();
+                assert_eq!(state.windows[&scope].cooldown_until, Some(deadline));
+                assert!(!state.windows[&scope].probing && state.waiters.is_empty());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn queued_probe_rechecks_quota_and_deadline_without_clearing_shared_gate() {

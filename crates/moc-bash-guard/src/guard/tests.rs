@@ -49,6 +49,65 @@ fn pattern_hit(patterns: &[String], command: &str, shell: Option<ShellKind>) -> 
 }
 
 #[test]
+fn powershell_call_operator_makes_progress_and_keeps_inspecting_commands() {
+    for (shell, command) in [
+        (
+            ShellKind::PowerShell,
+            r"& (Resolve-Path .\test.exe).Path --test-threads=1",
+        ),
+        (
+            ShellKind::Bash,
+            r"powershell.exe -Command 'try { & (Resolve-Path .\test.exe).Path } finally { Pop-Location }'",
+        ),
+        (
+            ShellKind::PowerShell,
+            "& 'Write-Output' 'a&b' 2>&1 && echo `&",
+        ),
+    ] {
+        assert!(matches!(
+            eval_in(command, Some(shell), "/work", "/work", &[]),
+            GuardVerdict::Allow
+        ));
+    }
+    for command in [
+        r"& 'Remove-Item' -Recurse C:\outside\data",
+        r"echo ok & Remove-Item -Recurse C:\outside\data",
+        r"& Remove-Item -Recurse $目标路径",
+    ] {
+        assert!(matches!(
+            eval_in(
+                command,
+                Some(ShellKind::PowerShell),
+                r"C:\work",
+                r"C:\work",
+                &[]
+            ),
+            GuardVerdict::Confirm(_)
+        ));
+    }
+}
+
+#[test]
+fn windows_lexers_consume_separators_escapes_and_unterminated_text() {
+    for shell in [ShellKind::PowerShell, ShellKind::Cmd] {
+        for source in [
+            "&",
+            "|&;&&||(){}",
+            "a中 & b",
+            "<#注释#> & echo 好",
+            "@'\n中",
+            "`",
+            "^",
+            "echo '中",
+            "echo \"中",
+        ] {
+            let spans = windows::literal_spans(source, shell);
+            assert!(spans.into_iter().all(|(a, b)| source.get(a..b).is_some()));
+        }
+    }
+}
+
+#[test]
 fn invalid_pattern_reports_config_error() {
     assert!(patterns::match_rule(&["(".into()], "ls", Some(ShellKind::Bash)).is_err());
 }

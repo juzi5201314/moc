@@ -1,7 +1,4 @@
-// 画板内联图片全链路管理：
-// - 读取/预览/编辑时：把 `files[id].ref`（`artifact://`、工作区路径、会话 `/uploads` 路径）水合为内存 `dataURL`；
-// - 持久化到 `artifact://sketches/*-vN.json` 时：已有持久 `ref` 直接保留，新粘贴/拖入的 `data:` 图片自动经
-//   `PUT /uploads`（SHA-256 去重）落盘到会话目录并替换为短 `ref`，做到图片零丢失且 JSON 零 Base64 膨胀。
+// 画板预览使用 dataURL，保存到会话时改用文件引用。
 
 import { nanoid } from "nanoid";
 import { resolveAnchorTarget } from "@/lib/file-target";
@@ -38,7 +35,7 @@ export type ResolvedImageAsset = {
   persistentRef?: string;
 };
 
-/** 有界 LRU 缓存：同一会话/页面周期内多次重渲染或切换版本免去重复网络拉取与 Base64 编码。 */
+/** 预览和编辑共用缓存，避免重复下载和编码同一张图片。 */
 const IMAGE_CACHE_LIMIT = 64;
 const resolvedImageCache = new Map<string, ResolvedImageAsset>();
 
@@ -111,7 +108,7 @@ function measureImageDimensions(
   });
 }
 
-/** 从带临时鉴权参数的 `/fs/raw?path=...&token=...` 提取持久化安全的原始文件系统路径。 */
+/** 只保存原始路径，去掉 /fs/raw 的临时令牌。 */
 export function extractPersistentRefFromUrl(src: string): string | undefined {
   const trimmed = src.trim();
   if (!trimmed || INLINE_URL_RE.test(trimmed) || USER_IMAGE_REF_RE.test(trimmed)) return undefined;
@@ -124,12 +121,12 @@ export function extractPersistentRefFromUrl(src: string): string | undefined {
       return undefined;
     }
   }
-  // `/image-playground/api/...` 等局部路由不作为 Agent 会话通用资源引用，落盘时按内容上传到会话 uploads
+  // 局部路由（如 /image-playground/api/）只在当前页面可用，保存时需上传图片。
   if (trimmed.startsWith("/")) return undefined;
   return trimmed;
 }
 
-/** 将外部图片引用（`#N`、`artifact://`、工作区路径、会话上传路径、`/fs/raw`、`blob:`、`data:`、`http(s):`）解析为 `dataURL` 与尺寸。 */
+/** 解析图片引用，读取图片数据和尺寸。 */
 export async function resolveImageRefToDataUrl(
   rawRef: string,
   sessionId?: string | null,
@@ -137,7 +134,6 @@ export async function resolveImageRefToDataUrl(
   const ref = rawRef.trim();
   if (!ref) return null;
 
-  // 0. 会话内用户图片编号引用（`#1`、`#2`…）：从 transcript 索引还原，保存版本时再自动外置落盘
   const userImgMatch = USER_IMAGE_REF_RE.exec(ref);
   if (userImgMatch) {
     if (!sessionId || sessionId === "draft-session") return null;
@@ -151,7 +147,7 @@ export async function resolveImageRefToDataUrl(
     const resolvedSrc = imageDataUrl(entry.source);
     const asset = await resolveImageRefToDataUrl(resolvedSrc, sessionId);
     if (!asset) return null;
-    // 不回传 `#N` 作为磁盘 ref，确保用户编辑保存版本时经 `/uploads` 持久化，翻页或分叉不丢图
+    // #N 只在当前会话中有效。省略 ref，让保存操作上传图片。
     return {
       dataURL: asset.dataURL,
       mimeType: asset.mimeType,
@@ -235,10 +231,7 @@ export async function resolveImageRefToDataUrl(
   }
 }
 
-/**
- * 水合文档中全部外置图片引用（`files[id].ref` → `files[id].dataURL`），
- * 供对话卡片预览、编辑器重开与独立 `.excalidraw` 下载使用。
- */
+/** 预览、编辑和导出 .excalidraw 时，将文件引用解析为 dataURL。 */
 export async function hydrateDocumentFiles(
   doc: SketchDocument,
   sessionId?: string | null,
@@ -282,12 +275,7 @@ export async function hydrateDocumentFiles(
   };
 }
 
-/**
- * 落盘 `artifact://sketches/*.json` 前外置全部存活图片资产：
- * - 已有持久 `ref` 直接复用并剥离 `dataURL`；
- * - 用户新粘贴/拖拽/插入的 `data:` 或 `blob:` 图片经 `PUT /uploads`（SHA-256 内容寻址去重）存入会话目录，
- *   并在 JSON 中仅记录轻量 `ref`，保证所有内联图片跨刷新/跨版本无损保留且 JSON 不含 Base64。
- */
+/** 只保存仍被引用的图片。复用已有路径，将内联图片和 #N 引用上传到会话目录。 */
 export async function externalizeDocumentFiles(
   doc: SketchDocument,
   sessionId?: string | null,
@@ -316,7 +304,6 @@ export async function externalizeDocumentFiles(
       const entry = doc.files?.[fileId];
       if (!entry) return;
 
-      // 已有持久化磁盘/URI 引用直接保留，零重复上传；`#N` 等会话内引用需外置到 `/uploads`
       if (entry.ref && !INLINE_URL_RE.test(entry.ref) && !USER_IMAGE_REF_RE.test(entry.ref)) {
         nextFiles[fileId] = {
           id: entry.id || fileId,
@@ -351,7 +338,7 @@ export async function externalizeDocumentFiles(
         return;
       }
 
-      // 草稿会话无 sessionId 时先保留 dataURL，待进入真实会话落盘版本时外置
+      // 草稿还没有可上传的会话目录，先保留 dataURL。
       nextFiles[fileId] = {
         id: entry.id || fileId,
         mimeType: entry.mimeType || "image/png",
@@ -363,7 +350,7 @@ export async function externalizeDocumentFiles(
   return { ...doc, files: nextFiles };
 }
 
-/** 根据已有图片 URL/路径/URI 构造用于打底批注的 Excalidraw 场景（底层图片锁定，允许图外自由批注）。 */
+/** 锁定底图，防止标注时误移图片。 */
 export async function createBackgroundImageDocument(
   src: string,
   options?: {

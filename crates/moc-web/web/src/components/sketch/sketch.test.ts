@@ -334,8 +334,9 @@ describe("sketch codec, compiler & image externalization", () => {
     expect(box?.height).toBe(80);
   });
 
-  it("URI 白名单、版本分配与可持久化判定准确", () => {
-    expect(isSketchArtifactUri("artifact://sketches/auth-v1.json")).toBe(true);
+  it("仅对已有画板工件的非空编辑保存递增版本", () => {
+    const sourceUri = "artifact://sketches/auth-v1.json";
+    expect(isSketchArtifactUri(sourceUri)).toBe(true);
     expect(isSketchArtifactUri("artifact://sketches/../evil.json")).toBe(false);
     expect(
       allocateNextSketchUri({ baseUri: "artifact://sketches/auth-v1.json" }, [
@@ -347,12 +348,15 @@ describe("sketch codec, compiler & image externalization", () => {
     const emptyFixed = createEmptyDocument("1:1", "fixed");
     expect(hasDrawableContent(emptyFixed)).toBe(false);
     expect(shouldAutoPersistSketch(emptyFixed)).toBe(false);
+    expect(shouldAutoPersistSketch(emptyFixed, sourceUri)).toBe(false);
 
     emptyFixed.elements.push(
       expandCompactElement({ id: "r1", type: "rectangle", x: 10, y: 10, width: 50, height: 50 }),
     );
     expect(hasDrawableContent(emptyFixed)).toBe(true);
-    expect(shouldAutoPersistSketch(emptyFixed)).toBe(true);
+    expect(shouldAutoPersistSketch(emptyFixed)).toBe(false);
+    expect(shouldAutoPersistSketch(emptyFixed, "artifact://browser/shot.png")).toBe(false);
+    expect(shouldAutoPersistSketch(emptyFixed, sourceUri)).toBe(true);
   });
 
   it("自由模式连线按边界裁剪、标签居中、正交折线自动补中折点，且不向裸 text 写入非法绑定", async () => {

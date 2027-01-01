@@ -13,6 +13,8 @@ pub struct Restart {
     pub(crate) exe: PathBuf,
     pub(crate) port: u16,
     pub(crate) generated_token: Option<String>,
+    #[cfg(feature = "web")]
+    pub(crate) staged: Option<crate::update::Staged>,
 }
 
 impl Restart {
@@ -30,6 +32,12 @@ impl Restart {
 
     /// 在运行时、监听器和 WebSocket 全部释放以后才进入新程序。
     pub fn launch(self) -> anyhow::Result<()> {
+        #[cfg(feature = "web")]
+        if let Some(staged) = &self.staged
+            && let Err(error) = staged.apply(&self.exe)
+        {
+            eprintln!("更新尚未应用：{error}");
+        }
         self.replace()
             .context(t!("cli.update.restart_failed").to_string())
     }

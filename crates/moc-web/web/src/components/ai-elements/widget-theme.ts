@@ -1,6 +1,6 @@
 import { DEFAULT_FONT_MONO, DEFAULT_FONT_SANS } from "@/lib/fonts";
 
-// 宿主变量、沙盒变量、浅色和深色默认值、Tailwind 令牌。短名沿用旧版语义。
+// 依次为宿主变量、沙盒变量、浅色值、深色值和可选的 Tailwind 令牌。沙盒 --accent 对应宿主 --brand。
 export const WIDGET_THEME = {
   bg: ["--card", "--bg", "#ffffff", "#1f1f1f"],
   surface: ["--background", "--surface", "#fcfcfc", "#141414"],

@@ -1,7 +1,7 @@
 // 时间线只顺序消费片段。折叠只改变相邻片段的层级，展开所有行必须得到原顺序。
 import type { Block } from "@/lib/transcript-model";
 import { insertNotes } from "@/lib/transcript-notes";
-import { groupTurns, type Segment, type Turn } from "@/lib/turn";
+import { groupTurns, isLiveWaitNotice, type Segment, type Turn } from "@/lib/turn";
 import type { HistoryWork } from "@/protocol/types";
 
 type TextBlock = Extract<Block, { kind: "text" }>;
@@ -239,7 +239,10 @@ export function turnTimeline(turn: Turn, live = false, separateWork = false) {
     : folded;
   return {
     rows,
-    active: live ? parts.at(-1) : undefined,
+    // 重试等临时等待提示仍独立显示，但不结束前面的活跃工作段。
+    active: live
+      ? parts.findLast((part) => part.kind !== "notice" || !isLiveWaitNotice(part.block))
+      : undefined,
     hasProcess: rows.some(
       (row) => row.kind === "work" || row.kind === "group" || row.kind === "history-work",
     ),

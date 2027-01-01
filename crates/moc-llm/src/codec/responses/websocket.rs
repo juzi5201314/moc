@@ -20,6 +20,10 @@ pub(crate) struct Prefix {
 }
 
 impl Prefix {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items == 0
+    }
+
     fn append(&mut self, item: &str) {
         // 原始 JSON 里没有未转义的 NUL，能区分相邻条目的边界。
         self.hash.update(item.as_bytes());
@@ -112,7 +116,6 @@ pub(crate) fn create(
         });
         input = &input[..history.unwrap_or(0)];
     }
-    // 空会话预热也能续接：参数相同且已有前缀长度为零时，首个请求发送全部新条目。
     let continuation = previous.filter(|last| {
         if last.items > input.len() {
             return false;

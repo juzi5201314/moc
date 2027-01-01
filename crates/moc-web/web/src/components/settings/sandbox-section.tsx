@@ -334,7 +334,7 @@ function RuleManagerCard({
               aria-label={heading}
               autoComplete="off"
               spellCheck={false}
-              className="h-8 min-w-52 flex-1 rounded-lg font-mono text-xs shadow-none"
+              className="h-8 min-w-0 basis-44 flex-1 rounded-lg font-mono text-xs shadow-none"
             />
             <Button
               type="button"

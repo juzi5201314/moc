@@ -306,6 +306,7 @@ pub enum EditTarget {
     Model(String),
     /// 克隆供应商为新 ID。
     CloneProvider(String),
+    RenameProvider(String),
     /// 克隆模型为新 ID（provider_id, source_model_id）。
     CloneModel(String, String),
     /// 重命名现有模型 ID（provider_id, old_model_id）。
@@ -430,41 +431,33 @@ fn model_role(path: &[String]) -> Option<&str> {
 /// 设置与看板的按类型选模共用角色引用，单人成员的模型选择仍只覆盖当前成员。
 pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
     [
-        ("role:explore", "Explore"),
+        ("role:explore", "Explorer"),
         ("role:browser", "Browser"),
         ("role:title", "Session Title"),
     ]
     .map(|(selector, role)| {
-        let label = t!("tui.swarm.inherit_role", role = role).into_owned();
+        let label = t!("tui.settings.role_follow", role = role).into_owned();
         (selector, label)
     })
 }
 
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
+    let inherit = || ("inherit", t!("tui.settings.role_inherit").into_owned());
     match role {
         "swarm" => {
-            let mut options = vec![("inherit", t!("tui.swarm.inherit_coordinator").into_owned())];
+            let mut options = vec![inherit()];
             options.extend(swarm_role_options());
             options
         }
-        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
-        "plan_reviewer" | "boost_worker" | "boost_improver" => {
-            vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
-        }
-        "explore" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
+        "approval" => vec![("none", t!("tui.settings.role_none").into_owned())],
+        "plan_reviewer" | "boost_worker" | "boost_improver" => vec![inherit()],
+        "explore" | "browser" => vec![
+            inherit(),
             ("none", t!("tui.settings.role_none").into_owned()),
         ],
-        "browser" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
-            ("none", t!("tui.settings.role_browser_none").into_owned()),
-        ],
         "title" => vec![
-            (
-                "inherit",
-                t!("tui.settings.role_title_inherit").into_owned(),
-            ),
+            inherit(),
             ("local", t!("tui.settings.role_title_local").into_owned()),
         ],
         _ => vec![],

@@ -45,10 +45,10 @@ zh = { zh = "中文", en = "中文" }
 en = { zh = "English", en = "English" }
 
 [core.config.opt.network]
-inherit = { zh = "继承全局", en = "Inherit default" }
-system = { zh = "系统代理", en = "System proxy" }
-direct = { zh = "直连", en = "Direct" }
-fixed = { zh = "固定代理…", en = "Fixed proxy…" }
+inherit = { zh = "Inherit Default", en = "Inherit Default" }
+system = { zh = "System Proxy", en = "System Proxy" }
+direct = { zh = "Direct", en = "Direct" }
+fixed = { zh = "Fixed Proxy…", en = "Fixed Proxy…" }
 
 [core.config.opt.api]
 openai_chat = { zh = "OpenAI Chat", en = "OpenAI Chat" }
@@ -116,6 +116,17 @@ verified = { zh = "已验证", en = "verified" }
 unchecked = { zh = "未检查", en = "not checked" }
 failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
 nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
+nested_private = { zh = "无法初始化内层沙盒的私有目录", en = "Cannot initialize private directories for the nested sandbox" }
+nested_endpoint = { zh = "无法创建嵌套沙盒：找不到 RPC 终结点（0x800706D9）。请在 Windows 宿主终端另开 moc。", en = "Cannot create a nested sandbox: RPC endpoint unavailable (0x800706D9). Start moc in a Windows host terminal." }
+broker_failed = { zh = "无法创建嵌套沙盒：宿主未接受启动请求。请在 Windows 宿主终端另开 moc。", en = "Cannot create a nested sandbox: host launch request failed. Start moc in a Windows host terminal." }
+broker_active = { zh = "外层 moc 已创建此工作区，最多嵌套一层。", en = "The outer moc created this workspace. Only one level of nesting is supported." }
+seatbelt_broker = { zh = "Seatbelt 代理验证失败：%{reason}。请使用同一份 moc 或在宿主终端另开会话。", en = "Seatbelt broker check failed: %{reason}. Use the same moc binary or start moc in a host terminal." }
+nested_network = { zh = "内层沙盒不能扩大外层的网络权限。", en = "The nested sandbox cannot exceed the outer sandbox's network permissions." }
+nested_host = { zh = "请在 Windows 宿主终端另开 moc。", en = "Start moc in a Windows host terminal." }
+nested_peer = { zh = "沙盒间的回环访问不符合网络策略。请在 Windows 宿主终端另开 moc。", en = "Loopback between sandboxes violates network policy. Start moc in a Windows host terminal." }
+nested_volumes = { zh = "内层沙盒无法查询卷路径以验证文件隔离", en = "Cannot query volume paths to verify file isolation in the nested sandbox" }
+nested_boundary = { zh = "内层沙盒未通过文件隔离检查", en = "The nested sandbox failed the file isolation check" }
+nested_launch = { zh = "内层沙盒启动或隔离检查失败", en = "The nested sandbox failed its startup or isolation check" }
 terminal = { zh = "已验证的终端：%{modes}", en = "Verified PTY: %{modes}" }
 terminal_unchecked = { zh = "终端：未检查", en = "PTY: not checked" }
 net_open = { zh = "联网", en = "online" }
@@ -142,7 +153,7 @@ both = { zh = "抽象型与路径型", en = "abstract and pathname" }
 [core.config.opt.sandbox_mode]
 full = { zh = "Full", en = "Full" }
 workspace = { zh = "Workspace", en = "Workspace" }
-workspace_only = { zh = "工作区 · 限制外部读取", en = "Workspace · restrict external reads" }
+workspace_only = { zh = "Workspace · Restrict External Reads", en = "Workspace · Restrict External Reads" }
 full_unsupported = { zh = "Full (No Sandbox)", en = "Full (No Sandbox)" }
 
 [core.config.opt.on_denied]
@@ -159,7 +170,7 @@ desc = { zh = "启用实验性 CLM 会话引擎，由模型自主维护工作上
 
 [core.config.fields.features_ptc]
 label = { zh = "PTC Sandbox", en = "PTC Sandbox" }
-desc = { zh = "启用 PTC（Programmatic Tool Calling），让模型通过 execute 沙盒批量编排工具调用。", en = "Enable PTC (Programmatic Tool Calling): the model orchestrates tool calls via the execute sandbox." }
+desc = { zh = "启用 PTC，让模型在内置 QuickJS 中批量编排工具调用。", en = "Enable PTC to let the model batch tool calls in the built-in QuickJS sandbox." }
 
 [core.config.fields.agents_max_depth]
 label = { zh = "Max Nesting Depth", en = "Max Nesting Depth" }
@@ -178,8 +189,8 @@ label = { zh = "Default Model", en = "Default Model" }
 desc = { zh = "新会话默认使用的模型。", en = "Default model for new sessions." }
 
 [core.config.fields.models_roles_explore]
-label = { zh = "Explore", en = "Explore" }
-desc = { zh = "Explore 子代理使用的模型。", en = "Model used by the Explore subagent." }
+label = { zh = "Explorer", en = "Explorer" }
+desc = { zh = "搜索代码并梳理项目结构。", en = "Search code and map the project structure." }
 
 [core.config.fields.swarm_max_members]
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
@@ -219,15 +230,15 @@ desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）
 
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
-desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }
+desc = { zh = "选择 Local Rules 可在本地生成标题。", en = "Choose Local Rules to generate titles locally." }
 
 [core.config.fields.models_roles_title_fallback_to_main]
 label = { zh = "Title Fallback", en = "Title Fallback" }
 desc = { zh = "标题模型重试后仍失败时，改用当前会话的主模型生成标题。", en = "Use the session’s main model if the title model still fails after retries." }
 
 [core.config.fields.models_roles_plan_reviewer]
-label = { zh = "plan-reviewer", en = "plan-reviewer" }
-desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承主模型。", en = "Model for independent plan review and arbitration. Inherits the lead model by default." }
+label = { zh = "Plan Reviewer", en = "Plan Reviewer" }
+desc = { zh = "独立审查计划并裁决争议。", en = "Review plans independently and resolve disputes." }
 
 [core.boost]
 conflict = { zh = "Boost 需要空闲的主会话。请先结束冲突的任务，或继续、放弃已挂起的 Boost。", en = "Boost requires an idle root session. Finish conflicting work or resume or abandon the suspended Boost first." }
@@ -245,57 +256,57 @@ limits = { zh = "Turbo 并发数应为 1–64，模型池不能为空。", en = 
 models = { zh = "同方向竞争需要至少两个不同的可用模型。", en = "Same-direction competition requires at least two distinct available models." }
 stale = { zh = "Turbo 任务已变化，请刷新面板。", en = "The Turbo task changed. Refresh the panel." }
 [core.config.opt.turbo]
-best = { zh = "等齐后择优", en = "Best after all finish" }
-first_verified = { zh = "首个通过", en = "First verified" }
-manual = { zh = "人工选择", en = "Manual" }
-auto = { zh = "按任务安排", en = "Automatic" }
-same_direction = { zh = "不同模型，相同方向", en = "Different models, one direction" }
-same_model = { zh = "相同模型，不同方向", en = "One model, different directions" }
+best = { zh = "Best After All Finish", en = "Best After All Finish" }
+first_verified = { zh = "First Verified", en = "First Verified" }
+manual = { zh = "Manual", en = "Manual" }
+auto = { zh = "Auto", en = "Auto" }
+same_direction = { zh = "Different Models, Same Approach", en = "Different Models, Same Approach" }
+same_model = { zh = "Same Model, Different Approaches", en = "Same Model, Different Approaches" }
 [core.config.fields.turbo_max_helpers]
-label = { zh = "助手并发", en = "Helper concurrency" }
+label = { zh = "Concurrent Helpers", en = "Concurrent Helpers" }
 desc = { zh = "包括验收者。等待前置任务不占用名额。", en = "Includes the tester. Blocked groups take no slots." }
 [core.config.fields.turbo_max_worktrees]
-label = { zh = "工作树并发", en = "Worktree concurrency" }
+label = { zh = "Concurrent Worktrees", en = "Concurrent Worktrees" }
 desc = { zh = "同时可写的临时工作树上限。", en = "Maximum number of writable temporary checkouts." }
 [core.config.fields.turbo_max_verifications]
-label = { zh = "命令并发", en = "Command concurrency" }
+label = { zh = "Concurrent Commands", en = "Concurrent Commands" }
 desc = { zh = "候选命令、依赖安装和验收共用。", en = "Shared by helper commands, installs and acceptance checks." }
 [core.config.fields.turbo_models]
-label = { zh = "候选模型池", en = "Candidate models" }
-desc = { zh = "每行一个模型选择器；inherit 继承主模型。选定的供应商会收到任务与附件。", en = "One model selector per line. Inherit uses the lead model. Each chosen provider receives the task and attachments." }
+label = { zh = "Candidate Models", en = "Candidate Models" }
+desc = { zh = "每行一个模型，inherit 表示使用主模型。", en = "Enter one model per line. Use inherit for the lead model." }
 [core.config.fields.turbo_selection]
-label = { zh = "选用方式", en = "Selection" }
+label = { zh = "Selection", en = "Selection" }
 desc = { zh = "同组只选一个通过验收的实现。", en = "Choose one verified implementation per group." }
 [core.config.fields.turbo_strategy]
-label = { zh = "模型分配", en = "Model assignment" }
+label = { zh = "Model Assignment", en = "Model Assignment" }
 desc = { zh = "控制同组候选的模型和实现方向。", en = "Assign models and directions within a group." }
 [core.config.fields.models_roles_boost_worker]
-label = { zh = "Boost 初做者", en = "Boost worker" }
-desc = { zh = "每轮先执行任务。默认继承主模型；切换供应商会发送任务和附件。", en = "Starts each round. Inherits the lead by default. The chosen provider receives the task and attachments." }
+label = { zh = "Boost Worker", en = "Boost Worker" }
+desc = { zh = "每轮先执行任务。", en = "Make the first pass at the task each round." }
 
 [core.config.fields.models_roles_boost_improver]
-label = { zh = "Boost 改进者", en = "Boost improver" }
-desc = { zh = "复核并修正初稿。默认继承主模型；所选供应商会收到任务、附件和交接报告。", en = "Checks and corrects the first attempt. Inherits the lead by default. The provider receives the task, attachments and report." }
+label = { zh = "Boost Improver", en = "Boost Improver" }
+desc = { zh = "复查并改进第一位助手的结果。", en = "Review and improve the first agent’s work." }
 
 [core.config.fields.models_roles_approval]
-label = { zh = "权限审批", en = "Permission review" }
-desc = { zh = "仅限全局。向所选供应商发送操作、用户需求和受限上下文，可能产生费用。无人值守时由模型裁决；无结论则按原规则处理，可能弹窗。", en = "Global only. Sends actions, user requests and limited context to this provider. Charges may apply. Unattended decisions are automatic; inconclusive reviews may still prompt." }
+label = { zh = "Permission Review", en = "Permission Review" }
+desc = { zh = "仅限全局，按用量计费。模型可批准一次请求或在本会话内授权常规操作。", en = "Global only, billed by usage. The model can approve a request once or allow routine actions for this session." }
 [core.config.fields.boost_max_rounds]
-label = { zh = "Boost 轮数上限", en = "Boost round limit" }
-desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
+label = { zh = "Boost Round Limit", en = "Boost Round Limit" }
+desc = { zh = "含首轮，设为 0 则不限轮数。", en = "Includes the first round. Set to 0 for unlimited rounds." }
 [core.config.fields.plan_review_mode]
-label = { zh = "计划审查", en = "Plan review" }
-desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
+label = { zh = "Plan Review", en = "Plan Review" }
+desc = { zh = "手动审查或提交计划后自动审查。若模型判定目标无法实现，始终自动复核。", en = "Review plans manually or on submission. Claims that a goal is impossible are always checked." }
 
 [core.config.opt.plan_review]
-manual = { zh = "手动", en = "Manual" }
-auto = { zh = "自动", en = "Automatic" }
+manual = { zh = "Manual", en = "Manual" }
+auto = { zh = "Auto", en = "Auto" }
 [core.config.fields.plan_unattended_strategy]
-label = { zh = "无人值守执行策略", en = "Unattended plan strategy" }
-desc = { zh = "仅限全局。多代理会增加模型用量。人工审批时自行选择。", en = "Global only. Multi-agent strategies incur extra usage. Manual approval uses your selection." }
+label = { zh = "Unattended Plan Strategy", en = "Unattended Plan Strategy" }
+desc = { zh = "选择自动执行计划时使用的策略。", en = "Choose a strategy for unattended plan execution." }
 [core.config.opt.plan_strategy]
-normal = { zh = "普通", en = "Normal" }
-recommended = { zh = "跟随推荐", en = "Follow recommendation" }
+normal = { zh = "Normal", en = "Normal" }
+recommended = { zh = "Follow Recommendation", en = "Follow Recommendation" }
 boost = { zh = "Boost", en = "Boost" }
 swarm = { zh = "Swarm", en = "Swarm" }
 turbo = { zh = "Turbo", en = "Turbo" }
@@ -303,19 +314,22 @@ turbo_git = { zh = "写入任务可能初始化 Git 并创建工作树。", en =
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Browser 子代理使用的模型。", en = "Model used by the Browser subagent." }
+desc = { zh = "浏览网页并与页面交互。", en = "Browse and interact with web pages." }
 
 [core.config.fields.models_roles_image_gen]
 label = { zh = "Image Generation", en = "Image Generation" }
-desc = { zh = "Agent 生图工具默认使用的图片生成模型（none 表示禁用）。", en = "Default image generation model used by the Agent image_gen tool (none disables)." }
+desc = { zh = "根据提示词生成图片。", en = "Generate images from prompts." }
 
+[core.config.fields.models_roles_compaction_evidence]
+label = { zh = "Compaction Evidence", en = "Compaction Evidence" }
+desc = { zh = "压缩时由决策模型筛选保留的工具原文，按用量计费。", en = "Use a decision model to rank kept tool excerpts during compaction." }
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
 
 [core.config.fields.models_pricing_auto]
 label = { zh = "Auto Pricing", en = "Auto Pricing" }
-desc = { zh = "未手动配置模型单价时，自动从在线价格源匹配并估算用量费用；手动配置的 pricing 始终优先。", en = "Automatically match prices from online pricing feeds when a model has no manual pricing; manual pricing always takes precedence." }
+desc = { zh = "未配单价时自动匹配在线价格估算费用（手动 pricing 优先）。", en = "Auto-match online pricing when unset (manual pricing takes precedence)." }
 
 [core.config.fields.models_pricing_refresh_interval_hours]
 label = { zh = "Auto-Refresh Interval (hours)", en = "Auto-Refresh Interval (hours)" }
@@ -486,8 +500,8 @@ label = { zh = "Allow Network", en = "Allow Network" }
 desc = { zh = "沙盒 Shell 网络总开关，默认允许本地与外部网络。关闭时外网设置不生效。", en = "Master switch for sandboxed Shell networking. Local and external access are on by default. Overrides external access when off." }
 
 [core.config.fields.sandbox_external_network]
-label = { zh = "允许外网", en = "Allow external network" }
-desc = { zh = "关闭后只允许回环。Linux 限同一命令及其子进程；macOS 和 Windows 可连接宿主本地服务。", en = "Turn off for loopback only. Linux limits this to the command tree. macOS and Windows may reach host services." }
+label = { zh = "Allow External Network", en = "Allow External Network" }
+desc = { zh = "允许沙盒内命令访问外网；关闭时仅保留回环网络。", en = "Allow external network in sandboxed commands; turn off for loopback only." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }
@@ -502,15 +516,15 @@ label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
 desc = { zh = "Linux 普通工作区可选。共享目录写回宿主，HOME 其余改动随会话清理。", en = "Optional for Linux workspaces. Shared paths persist; other HOME changes are discarded after the session." }
 
 [core.config.fields.sandbox_share_host_tmp]
-label = { zh = "共享宿主临时目录", en = "Share host temp" }
+label = { zh = "Share Host Temp", en = "Share Host Temp" }
 desc = { zh = "允许受限命令读写已识别的宿主临时目录，文件跨会话保留。", en = "Let restricted commands read and write recognized host temporary directories. Files persist across sessions." }
 
 [core.config.fields.sandbox_share_tool_paths]
-label = { zh = "共享开发工具路径", en = "Share development tool paths" }
-desc = { zh = "允许脚本改写已共享的缓存和依赖库，部分系统也共享可写工具链。限制外部读取时，仅允许读取工具入口及运行文件。", en = "Scripts can modify shared caches and dependency stores, and on some systems toolchains. Restricted reads expose only read-only tool entries and runtime files." }
+label = { zh = "Share Tool Paths", en = "Share Tool Paths" }
+desc = { zh = "在工作区沙盒内共享常见构建与包管理器缓存。", en = "Share common build and package caches inside the workspace sandbox." }
 
 [core.config.fields.sandbox_allowed_read_dirs]
-label = { zh = "只读目录批准", en = "Read-only folders" }
+label = { zh = "Read-Only Folders", en = "Read-Only Folders" }
 desc = { zh = "供 Shell 与文件工具读取。目录缺失或被替换后停用；移除对应记录可撤销批准。", en = "Readable by Shell and file tools. Missing or replaced folders become inactive. Remove a record to revoke access." }
 
 [core.config.fields.sandbox_allowed_dirs]
@@ -587,11 +601,11 @@ desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en
 
 [core.config.fields.tools_browser_executable]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Auto 启动独立浏览器。选中 CDP 后记住地址，可复用已有登录态，请只连接可信的浏览器。", en = "Auto launches a separate browser. Selecting CDP saves its address and can reuse logins. Only connect to a trusted browser." }
+desc = { zh = "Auto 启动独立浏览器；选 CDP 可复用登录态，请只连可信浏览器。", en = "Auto launches a managed browser; CDP reuses logins—connect only trusted browsers." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "自动探测本机 127.0.0.1 的 9222–9224 端口。其他端口或远程浏览器可填写 HTTP 或 WebSocket 地址。", en = "Discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here." }
+desc = { zh = "自动探测本机 9222–9224 端口；其他端口或远程实例可填 HTTP/WS 地址。", en = "Auto-detects local ports 9222–9224. Enter another HTTP or WebSocket URL if needed." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }
@@ -623,7 +637,7 @@ desc = { zh = "为模型发起的每条 bash 命令限制 CPU 与内存（手动
 
 [core.config.fields.tools_bash_limits_cpu_cores]
 label = { zh = "CPU Core Cap", en = "CPU Core Cap" }
-desc = { zh = "0 表示不限；Linux 通过 cgroup CPUQuota 限核，Windows 通过 Job Object 限速。", en = "0 means unlimited; Linux caps cores via cgroup CPUQuota, Windows throttles via Job Objects." }
+desc = { zh = "CPU 核数上限（0 不限；Linux cgroup / Windows Job Object）。", en = "CPU core limit (0 unlimited; Linux cgroup / Windows Job Object)." }
 
 [core.config.fields.tools_bash_limits_memory_high_bytes]
 label = { zh = "Memory Soft Limit (bytes)", en = "Memory Soft Limit (bytes)" }
@@ -633,6 +647,9 @@ desc = { zh = "超过后节流减速，0 表示不节流（仅 Linux，无 swap 
 label = { zh = "Memory Hard Limit (bytes)", en = "Memory Hard Limit (bytes)" }
 desc = { zh = "超过按 OOM 终止，0 表示不设，非 0 时须 ≥ 软限（仅 Linux）。", en = "Kills the process as OOM when exceeded; 0 means unset, and non-zero must be >= soft limit (Linux only)." }
 
+[core.config.fields.tools_bash_limits_memory_total_bytes]
+label = { zh = "Shared Memory Cap (bytes)", en = "Shared Memory Cap (bytes)" }
+desc = { zh = "同一 moc 进程的受限命令共用（仅 Linux）。至少 64 MiB，0 关闭。", en = "Shared by all limited commands in one moc process on Linux. Minimum 64 MiB; 0 disables the cap." }
 [core.config.fields.tools_bash_limits_memory_swap_bytes]
 label = { zh = "Swap Budget (bytes)", en = "Swap Budget (bytes)" }
 desc = { zh = "单条命令最多可占用的 swap 字节数，0 表示不限（仅 Linux）。", en = "Maximum swap bytes a single command may occupy; 0 means unlimited (Linux only)." }
@@ -704,15 +721,15 @@ desc = { zh = "百分比模式填 1–100，固定模式填 token 数。", en = 
 
 [core.config.fields.compaction_shake_target_mode]
 label = { zh = "Target Mode", en = "Target Mode" }
-desc = { zh = "按扣除固定开销后可用净历史的百分比、上下文窗口百分比或固定 token 数决定纯 shake 是否直接结束。", en = "Stop after shake alone using a percentage of net headroom (minus fixed tokens), a percentage of the context window, or a fixed token count." }
+desc = { zh = "本地裁剪达标口径：净历史比例、窗口比例或固定 token 数。", en = "Local shake stop target: net headroom %, window %, or fixed tokens." }
 
 [core.config.fields.compaction_shake_target_value]
 label = { zh = "Target Limit", en = "Target Limit" }
-desc = { zh = "百分比模式填 1–100，固定模式填 token 数；实际放行上限仍不超过触发线与窗口较小值的一半。", en = "1–100 in percentage modes; token count in fixed mode. Effective cap never exceeds half of min(threshold, context window)." }
+desc = { zh = "目标阈值：百分比模式填 1–100，固定模式填 token 数。", en = "Target value: 1–100 for percentage modes, or a token count for fixed mode." }
 
 [core.config.fields.network_default]
 label = { zh = "Default", en = "Default" }
-desc = { zh = "默认用于所有组件和子进程。系统代理优先读取环境变量，WSL 也会检查 Windows 代理。", en = "Applies to all components and child processes. System mode checks environment variables first, then desktop settings, including Windows under WSL." }
+desc = { zh = "全局默认代理（系统模式读取环境变量与桌面代理，含 WSL）。", en = "Default proxy for all components (system reads env vars and desktop settings)." }
 
 [core.config.fields.network_models]
 label = { zh = "Models", en = "Models" }
@@ -736,7 +753,7 @@ desc = { zh = "新建的 Web 终端。", en = "New Web terminals." }
 
 [core.config.fields.network_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "由 moc 启动的 Chromium。已有浏览器需关闭并重新打开，外接 CDP 不受影响。", en = "Chromium launched by moc. Reopen existing browsers to switch. External CDP sessions are unaffected." }
+desc = { zh = "作用于 moc 启动的 Chromium（外接 CDP 不受影响）。", en = "Applies to Chromium launched by moc (external CDP is unaffected)." }
 
 [core.config.fields.network_git]
 label = { zh = "Git", en = "Git" }
@@ -788,7 +805,7 @@ desc = { zh = "启用此项。", en = "Enable this item." }
 
 [core.config.keys.api]
 label = { zh = "API", en = "API" }
-desc = { zh = "选择供应商支持的 API 协议格式。", en = "Select the API protocol format supported by the provider." }
+desc = { zh = "切换协议时转换等价参数，保存时移除不兼容的已知参数和专用请求头。", en = "Switching APIs converts equivalent settings. Saving drops incompatible known parameters and API headers." }
 
 [core.config.keys.base_url]
 label = { zh = "Base URL", en = "Base URL" }
@@ -828,7 +845,7 @@ desc = { zh = "单次请求超时秒数。留空继承，0 取消此超时。", 
 
 [core.config.keys.rate_limit_scope]
 label = { zh = "Rate Limit Scope", en = "Rate Limit Scope" }
-desc = { zh = "默认按供应商共享 429 冷却、探测和自动降并发。聚合网关可选 Model 隔离不同模型。", en = "Share cooldown, probing and adaptive concurrency by provider (default) or isolate them by model." }
+desc = { zh = "默认按供应商共享 429 冷却；聚合网关可选 Model 隔离。", en = "Share 429 cooldown by provider (default) or isolate by model." }
 
 [core.config.keys.cache]
 label = { zh = "Prompt Cache", en = "Prompt Cache" }
@@ -876,7 +893,7 @@ desc = { zh = "首项为默认等级。模型支持关闭思考时，勾选 off�
 
 [core.config.keys.input]
 label = { zh = "Input", en = "Input" }
-desc = { zh = "开启音视频输入会将对应附件内容发送给供应商。视频需 Responses 或 Gemini 协议。", en = "Enabled audio and video attachments are sent to the provider. Video requires Responses or Gemini." }
+desc = { zh = "开启音视频后发送媒体原文（视频需 Responses 或 Gemini）。", en = "Send raw audio/video attachments when enabled (video requires Responses or Gemini)." }
 
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }
@@ -884,7 +901,7 @@ desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fas
 
 [core.config.keys.websocket]
 label = { zh = "WebSocket", en = "WebSocket" }
-desc = { zh = "使用 Codex Responses WebSocket v2。下次请求生效，不打断当前回复。", en = "Use Codex Responses WebSocket v2 starting with the next request. The current response is not interrupted." }
+desc = { zh = "启用 Codex Responses WebSocket v2，下一次请求生效。", en = "Use Codex Responses WebSocket v2 starting on the next request." }
 
 [core.config.keys.detect_degradation]
 label = { zh = "Degradation Detection (Experimental)", en = "Degradation Detection (Experimental)" }
@@ -904,7 +921,7 @@ desc = { zh = "将只读文件 bash 命令自动转发到内置工具，并引�
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }
-desc = { zh = "Full 会话检查语法陷阱和删除目标。沙盒始终禁止删除或清空系统根、家目录。", en = "Check syntax traps and deletion targets in Full sessions. The sandbox always blocks deleting or clearing system and home roots." }
+desc = { zh = "Full 下检查危险语法和删除目标。沙盒始终禁止清空根目录和主目录。", en = "Check risky syntax and deletion targets in Full mode. Sandboxes block wiping root and home directories." }
 
 [core.config.keys.deny_patterns]
 label = { zh = "Deny Patterns", en = "Deny Patterns" }
@@ -1237,7 +1254,7 @@ desc = { zh = "采样温度：越低越确定，越高越随机；通常与 top_
 desc = { zh = "核采样比例：仅从累计概率达到此值的候选中采样；通常与 temperature 二选一。", en = "Nucleus sampling: sample only from candidates up to this cumulative probability; usually chosen instead of temperature." }
 
 [core.params.store]
-desc = { zh = "是否让上游保存响应。OpenAI Chat 默认关闭，Responses 默认开启；通过 WebSocket 发送时默认关闭。", en = "Whether the upstream stores responses. Defaults to off for OpenAI Chat, on for Responses over HTTP, and off over WebSocket." }
+desc = { zh = "是否由上游保存响应（Chat 与 WS 默认关闭，Responses HTTP 默认开启）。", en = "Store responses upstream (off by default on Chat/WS, on for Responses HTTP)." }
 
 [core.params.metadata]
 desc = { zh = "附加键值元数据（最多 16 项，键 ≤ 64、值 ≤ 512 字符），勿填敏感信息。", en = "Extra key-value metadata (up to 16 entries, keys <= 64, values <= 512 chars); omit sensitive data." }
@@ -1705,12 +1722,14 @@ sandbox_policy_changed = { zh = "沙盒策略已变，请重新加载配置并�
 sandbox_global_memory = { zh = "全局配置由嵌入方提供，不能通过文件修改", en = "Global settings are provided by the host and cannot be edited on disk." }
 sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，无法只为项目保存授权", en = "Project and global settings share a file. A project-only grant cannot be saved." }
 sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
-sandbox_conflict = { zh = "与 %{field} 冲突", en = "Incompatible with %{field}" }
-sandbox_missing = { zh = "当前环境不支持该隔离方式", en = "This isolation method is unavailable here" }
+sandbox_missing = { zh = "没有 %{probe} 的沙盒检测结果", en = "No sandbox probe result for %{probe}" }
+msys_incompatible = { zh = "当前 Shell 的 MSYS2 不支持 Windows 沙盒。请在 /doctor 查看兼容版本或在工具设置中切换 Shell", en = "This shell's MSYS2 runtime does not support the Windows sandbox. See /doctor for a compatible build or switch shells in Tools" }
+shell_incompatible = { zh = "当前 Shell 未通过工作区功能检查。请用 /doctor 查看详情或在工具设置中切换 Shell", en = "This shell failed the workspace probe. See /doctor or switch shells in Tools" }
+shell_check_failed = { zh = "无法确认 Shell 兼容性，请在 /doctor 重新检测", en = "Shell compatibility check inconclusive. Run it again in /doctor" }
 permission_unavailable = { zh = "当前权限不可用，请重新选择", en = "Current permission unavailable. Choose another mode." }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
-permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
+permission_unsupported = { zh = "%{mode} 权限不可用：%{reason}。可用模式：%{available}", en = "Permission %{mode} unavailable: %{reason}. Available modes: %{available}" }
 permission_inherited = { zh = "子代理跟随根会话的权限，请在根会话中切换", en = "Subagents inherit permissions. Change permissions in the root session." }
 engine_feature_disabled = { zh = "引擎 %{engine} 已被 [features] %{flag} = false 禁用", en = "Engine %{engine} is disabled by [features] %{flag} = false" }
 select_model_first = { zh = "请先选择模型；上次选择为空或不可用，非交互模式请传 --model", en = "Select a model first; the last selection is empty or unavailable — pass --model for non-interactive runs" }
@@ -1794,6 +1813,7 @@ explore_agent_unparsable = { zh = "Explore 子代理模型无法解析：%{detai
 title_model_unparsable = { zh = "会话标题模型无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
 browser_agent_unparsable = { zh = "Browser 子代理模型无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
 image_gen_model_unparsable = { zh = "图片生成模型无法解析：%{detail}", en = "Image generation model cannot be resolved: %{detail}" }
+invalid_evidence_role = { zh = "models.roles.compaction_evidence 须填写 none 或 供应商/模型", en = "models.roles.compaction_evidence must be none or provider/model" }
 selection_invalid = { zh = "模型选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
 no_model_list = { zh = "上游服务未返回模型列表", en = "The upstream service returned no model list" }
 model_entry_no_id = { zh = "模型列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }
@@ -1987,6 +2007,7 @@ subagent_plan_unsupported = { zh = "子代理会话不支持计划模式", en = 
 [core.session]
 new_title = { zh = "New session", en = "New session" }
 plan_execution = { zh = "执行计划", en = "Execute plan" }
+storage_protected = { zh = "请先在「设置 → Session → 会话空间」取消保护。", en = "Unprotect the session in Settings → Session → Session storage first." }
 
 # ---- /session 与 /debuginfo 输出 ----
 
@@ -2207,7 +2228,7 @@ desc = { zh = "单个仓库的工作树数量超过此值时提醒。设为 0 �
 
 [core.config.fields.worktree_warn_max_disk_mib]
 label = { zh = "Disk Threshold (MiB)", en = "Disk Threshold (MiB)" }
-desc = { zh = "工作树总占用超过此值时提醒。闲置共享缓存超过此值可提前清理。设为 0 关闭容量检查。", en = "Warn when total usage exceeds this limit. Unused shared caches over the limit can be removed early. Set to 0 to disable size checks." }
+desc = { zh = "工作树总占用超过此值时提醒（MiB，0 关闭）。", en = "Warn when worktree disk usage exceeds this limit in MiB (0 disables)." }
 
 [core.worktree]
 err_invalid_branch_prefix = { zh = "worktree.branch_prefix `%{prefix}` 包含非法字符或路径片段", en = "worktree.branch_prefix `%{prefix}` contains invalid characters or path segments" }

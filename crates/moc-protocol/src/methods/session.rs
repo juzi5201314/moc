@@ -1194,10 +1194,16 @@ pub struct SessionPermissionOptionsResult {
     pub version: String,
     pub current: SessionPermission,
     pub default_mode: SessionPermission,
+    /// 打开交互会话时的初始选择，不用于更新已打开会话的权限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_mode: Option<SessionPermission>,
     pub modes: Vec<SandboxModeOption>,
 }
 
 impl SessionPermissionOptionsResult {
+    pub fn opening_mode(&self) -> SessionPermission {
+        self.initial_mode.unwrap_or(self.default_mode)
+    }
     pub fn available(&self, mode: SessionPermission) -> bool {
         self.modes
             .iter()

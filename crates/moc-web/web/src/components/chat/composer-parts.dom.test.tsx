@@ -164,6 +164,65 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
   }
 });
 
+it("手机会话选项在同一菜单内切换，返回原项并保留引擎锁定状态", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const id = "todo-session";
+  const session = createView({
+    id,
+    title: "test",
+    cwd: "/repo",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: true,
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  });
+  useTranscript.setState({ bySession: { [id]: session } });
+  usePermissions.setState({
+    byKey: {
+      [`id:${id}`]: {
+        options: {
+          version: "policy",
+          default_mode: "workspace",
+          current: "workspace",
+          modes: [{ mode: "workspace", available: true, protections: [] }],
+        },
+      },
+    },
+  });
+  const select = vi.spyOn(lifecycle, "setSessionAutonomy").mockResolvedValue(undefined);
+  try {
+    const view = render(<SessionOptions sessionId={id} />);
+    const trigger = view.getByRole("button");
+    const item = (name: RegExp) => view.getByRole("menuitem", { name });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(item(/^Autonomy/));
+    expect(view.getAllByRole("menu")).toHaveLength(1);
+    expect(view.queryByText("Permission")).toBeNull();
+    fireEvent.keyDown(item(/^Don't ask/), { key: "Escape" });
+    expect(document.activeElement).toBe(item(/^Autonomy/));
+    fireEvent.keyDown(item(/^Engine/), { key: "ArrowRight" });
+    expect(item(/^PTC/).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item(/^Back/));
+    expect(document.activeElement).toBe(item(/^Engine/));
+    fireEvent.click(item(/^Autonomy/));
+    fireEvent.click(item(/^Don't ask/));
+    expect(select).toHaveBeenCalledWith(id, "dont_ask");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(view.getByText("Permission")).toBeTruthy();
+  } finally {
+    select.mockRestore();
+  }
+});
 it("手动命令在非 full 权限下提示例外，普通文本和 full 模式不显示额外警告", async () => {
   const original = useI18n.getState().locale;
   const view = render(<ShellModeNotice text="" />);

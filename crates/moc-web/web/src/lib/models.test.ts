@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { compactTokens, isCompleteModelSelector, modelCost, sessionCost } from "@/lib/models";
-import { cacheHitRate, formatCost, formatTpsLabel, outputTps } from "@/lib/usage";
+import {
+  compactTokens,
+  decisionUsageLabel,
+  isCompleteModelSelector,
+  modelCost,
+  sessionCost,
+} from "@/lib/models";
+import { cacheHitRate, formatEstimate, formatTpsLabel, outputTps } from "@/lib/usage";
 import type { ModelInfo, ModelUsageSummary } from "@/protocol/types";
 
 it("模型补全只接受模型声明的思考等级", () => {
@@ -40,18 +46,29 @@ it("compactTokens 从十亿起使用 B，并保留有效小数", () => {
 });
 
 describe("sessionCost", () => {
-  it("未调用行返回 null 且不影响搭档总价，无匹配调用或失败缺价时返回 null", () => {
+  it("决策用量保留完整 ID，不套用同名对话模型价格", () => {
+    const decision = row("/decision/p/m:off", "session", 23, 0, 0);
+    expect(decisionUsageLabel(decision.model)).toBe("Decision · p/m:off");
+    expect(
+      modelCost(decision, [{ id: "p/m", display_name: "m", pricing: { input: 2, output: 3 } }]),
+    ).toBeNull();
+  });
+
+  it("未调用行不影响总价，缺价调用只标记对应来源和会话小计", () => {
     const lead = row("p/m", "session", 1_000_000, 0, 0);
     const partner = { ...row("p/other", "sidekick", 0, 0, 0), calls: 0, failed_calls: 0 };
     const usage = { models: [lead, partner], total: lead, tool_ms: 0 };
     const models = [{ id: "p/m", display_name: "m", pricing: { input: 1, output: 4 } }];
     expect(modelCost(partner, models)).toBeNull();
-    expect(sessionCost(usage, models)).toBe(1);
-    expect(sessionCost(usage, models, "sidekick")).toBeNull();
-    expect(sessionCost(usage, models, "subagent")).toBeNull();
-    expect(sessionCost({ models: [partner], total: partner, tool_ms: 0 }, models)).toBeNull();
+    const unused = { amount: null, missingPricing: false };
+    expect(sessionCost(usage, models)).toEqual({ amount: 1, missingPricing: false });
+    expect(sessionCost(usage, models, "sidekick")).toEqual(unused);
+    expect(sessionCost(usage, models, "subagent")).toEqual(unused);
+    expect(sessionCost({ models: [partner], total: partner, tool_ms: 0 }, models)).toEqual(unused);
     partner.calls = partner.failed_calls = 1;
-    expect(sessionCost(usage, models)).toBeNull();
+    expect(sessionCost(usage, models)).toEqual({ amount: 1, missingPricing: true });
+    expect(sessionCost(usage, models, "session")).toEqual({ amount: 1, missingPricing: false });
+    expect(sessionCost(usage, models, "sidekick")).toEqual({ amount: null, missingPricing: true });
   });
 
   it("每行按自身模型定价，缓存读取和子代理费用独立计入", () => {
@@ -81,7 +98,8 @@ describe("sessionCost", () => {
       models,
     );
     // 会话行 0.6M*2 + 0.4M*0.2 + 0.1M*10 = 2.28；sidekick 行 1.5；plain 行 3。
-    expect(cost).toBeCloseTo(6.78, 9);
+    expect(cost.amount).toBeCloseTo(6.78, 9);
+    expect(cost.missingPricing).toBe(false);
   });
 
   it("定价缺失与免费区分，缓存写入不按普通输入重复计费", () => {
@@ -95,24 +113,21 @@ describe("sessionCost", () => {
       display_name: "m",
       pricing: { input: 2, output: 10, cache_read: 0.2, cache_write: 3 },
     };
-    expect(sessionCost(usage, [model])).toBeCloseTo(2.48);
+    expect(sessionCost(usage, [model]).amount).toBeCloseTo(2.48);
     const paired = {
       ...usage,
       models: [{ ...summary, source: undefined }, row("p/m:off", "sidekick", 500_000, 0, 50_000)],
     };
-    expect(sessionCost(paired, [model], "session")).toBeCloseTo(2.48);
-    expect(sessionCost(paired, [model], "sidekick")).toBeCloseTo(1.5);
+    expect(sessionCost(paired, [model], "session").amount).toBeCloseTo(2.48);
+    expect(sessionCost(paired, [model], "sidekick").amount).toBeCloseTo(1.5);
     const removed = row("p/m:8b:low", "sidekick", 20, 0, 10);
-    expect(sessionCost({ ...usage, models: [removed] }, [model])).toBeNull();
-    expect(
-      sessionCost({ ...usage, models: [...usage.models, row("p/missing", "subagent", 10, 0, 1)] }, [
-        model,
-      ]),
-    ).toBeNull();
-    expect(formatCost(sessionCost(usage, []))).toBe("—");
-    expect(formatCost(sessionCost(usage, [{ ...model, pricing: { input: 0, output: 0 } }]))).toBe(
-      "$0.00",
-    );
+    expect(sessionCost({ ...usage, models: [removed] }, [model]).amount).toBeNull();
+    const mixed = { ...usage, models: [summary, row("p/missing", "subagent", 10, 0, 1)] };
+    const free = { ...model, pricing: { input: 0, output: 0 } };
+    expect(formatEstimate(sessionCost(mixed, [model]))).toBe("$2.48*");
+    expect(formatEstimate(sessionCost(usage, []))).toBe("—");
+    expect(formatEstimate(sessionCost(usage, [free]))).toBe("$0.00");
+    expect(formatEstimate(sessionCost(mixed, [free]))).toBe("$0.00*");
   });
 
   it("缓存缺失区别于零命中，累计 TPS 纳入首 token 等待和压缩请求耗时", () => {
@@ -147,6 +162,6 @@ describe("sessionCost", () => {
     };
     const usage = { models: [historical], total: historical, tool_ms: 0 };
     // 即使 models 目录为空，也能通过服务端匹配附带的 row.pricing 计算费用：0.6M*3 + 0.4M*0.3 + 0.1M*15 = 3.42
-    expect(sessionCost(usage, [])).toBeCloseTo(3.42, 9);
+    expect(sessionCost(usage, []).amount).toBeCloseTo(3.42, 9);
   });
 });

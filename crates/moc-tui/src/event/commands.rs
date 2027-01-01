@@ -501,6 +501,7 @@ pub(super) fn dispatch_command(
             });
         }
         CommandId::Monitor => app.set_modal(Some(Modal::Monitor)),
+        CommandId::Doctor if cfg!(windows) => app.doctor_requested = true,
         CommandId::Doctor => app.push_note(
             crate::doctor::report(app, &connection.host.probe_browser()),
             crate::transcript::NoteTone::Info,

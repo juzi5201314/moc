@@ -102,9 +102,48 @@ const summaryEpochs = new WeakMap<SessionStatusSummary, number>();
 /** 回执本身不改变位置；记录此时已发出的列表请求，避免用其迟到的空闲状态撤回发送。 */
 const completedAtRefresh = new WeakMap<PendingSend, number>();
 
+// 摘要不含工作区，也可能来自子代理。合并同一批未知 ID，只用顶层列表确认是否可见。
+const missingSessions = new Set<string>();
+let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
+let discovering = false;
+let resumed = false;
+
+export function refreshSessionsOnResume(): void {
+  resumed = true;
+  scheduleDiscovery();
+}
+
+function scheduleDiscovery(): void {
+  if (discoveryTimer !== undefined || discovering) return;
+  discoveryTimer = setTimeout(async () => {
+    discoveryTimer = undefined;
+    const state = useSessions.getState();
+    const refresh =
+      resumed ||
+      [...missingSessions].some(
+        (id) => state.statuses[id]?.state !== "deleted" && !findSession(state, id),
+      );
+    missingSessions.clear();
+    resumed = false;
+    if (!refresh || useConnection.getState().status !== "online") return;
+    const epoch = statusEpoch;
+    discovering = true;
+    await state.refresh().catch(() => undefined);
+    if (epoch !== statusEpoch) return;
+    discovering = false;
+    // 查询途中还可能有其他会话首次落盘，不能被前一份快照吞掉。
+    if (resumed || missingSessions.size) scheduleDiscovery();
+  }, 150);
+}
+
 /** 连接断开时推进状态代际：离线期间保留旧摘要展示，重连后的新摘要不受旧连接版本号阻挡。 */
 export function advanceStatusEpoch(): void {
   statusEpoch += 1;
+  clearTimeout(discoveryTimer);
+  discoveryTimer = undefined;
+  discovering = false;
+  resumed = false;
+  missingSessions.clear();
 }
 
 function mergeStatusMap(
@@ -145,6 +184,14 @@ function replaceListed({ list, extra }: SessionsState, next: ListedSession) {
   return extra[next.id]
     ? { extra: { ...extra, [next.id]: next } }
     : { list: list.map((item) => (item.id === next.id ? next : item)) };
+}
+
+function withStatusFields(info: ListedSession, summary: SessionStatusSummary): ListedSession {
+  const title = summary.title || info.title;
+  const pending_plans = summary.pending_plans ?? 0;
+  return title === info.title && pending_plans === (info.pending_plans ?? 0)
+    ? info
+    : { ...info, title, pending_plans };
 }
 
 function confirmedAt(session: ListedSession): number {
@@ -286,6 +333,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
 
   refresh: async () => {
     const seq = ++refreshSeq;
+    const atRequest = get().statuses;
     const epoch = statusEpoch;
     const [result] = await Promise.all([
       rpc.call<SessionListResult>("session/list", {}),
@@ -307,6 +355,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
         // 重连时，列表响应也能补上已经观察到开始的工作终态。
         const previousEpoch = previous ? (summaryEpochs.get(previous) ?? epoch) : epoch;
         recordWorkFinished(known ?? info, previous, status, previousEpoch !== epoch);
+      } else if (status && status !== atRequest[info.id]) {
+        // 列表请求之后到达的推送也可能是该会话首次被发现，不能只保留运行态。
+        info = withStatusFields(info, status);
       }
       return mergeActivity(info, known, status, freshStatus ? "listWithStatus" : "list");
     };
@@ -361,15 +412,21 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     notifyStatusTransition(known, existing, summary, epochChanged);
     if (!known) {
       set({ statuses: nextStatuses });
+      // 子代理也有摘要；重试、排队等阶段变化不必反复扫描顶层列表。
+      if (
+        !existing ||
+        epochChanged ||
+        (summary.version > existing.version &&
+          (summary.state !== existing.state ||
+            summary.updated_at_ms !== existing.updated_at_ms ||
+            summary.title !== existing.title))
+      ) {
+        missingSessions.add(id);
+        scheduleDiscovery();
+      }
       return;
     }
-    const title = summary.title || known.title;
-    const pending_plans = summary.pending_plans;
-    const info =
-      title === known.title && pending_plans === known.pending_plans
-        ? known
-        : { ...known, title, pending_plans };
-    const next = mergeActivity(info, known, summary, "status");
+    const next = mergeActivity(withStatusFields(known, summary), known, summary, "status");
     // 只有状态标签变更时，无需重建列表并重新分组排序。
     if (next === known) set({ statuses: nextStatuses });
     else set({ statuses: nextStatuses, ...replaceListed(state, next) });
@@ -525,6 +582,24 @@ function isActiveSession(
 ): boolean {
   const status = statuses?.get(session.id);
   return Boolean(session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread);
+}
+
+/** 组内已按 compareSidebar 排序。在 Todo 置顶和手动排序前，取各组最新的活跃会话或最近更新的会话。 */
+export function orderWorkspacesByActivity(
+  groups: readonly Workspace[],
+  statuses: ReadonlyMap<string, ResolvedSessionStatus>,
+): Workspace[] {
+  return groups
+    .map((group) => {
+      const active = group.sessions.find((session) => isActiveSession(session, statuses));
+      return { group, active: Boolean(active), latest: active ?? group.sessions[0] };
+    })
+    .sort((a, b) => {
+      if (!a.latest) return b.latest ? 1 : 0;
+      if (!b.latest) return -1;
+      return Number(b.active) - Number(a.active) || compareSidebar(a.latest, b.latest);
+    })
+    .map(({ group }) => group);
 }
 
 export function prioritizeActiveSessions(

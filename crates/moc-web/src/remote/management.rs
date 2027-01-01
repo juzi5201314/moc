@@ -110,7 +110,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
             Self::Busy => StatusCode::CONFLICT,
-            Self::Storage => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Storage | Self::Bind => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
         (status, Json(self)).into_response()
@@ -153,8 +153,8 @@ async fn act(
         Action::Revoke { device } => remote.revoke(device.as_deref()).await?,
         Action::Forget => remote.forget().await?,
         Action::Rename { device, name } => remote.rename(&device, &name).await?,
-        Action::DirectEnable { enabled } => remote.direct.lock().await.enable(enabled)?,
-        Action::DirectLan { lan } => remote.direct.lock().await.listen_lan(lan)?,
+        Action::DirectEnable { enabled } => remote.set_network(Some(enabled), None).await?,
+        Action::DirectLan { lan } => remote.set_network(None, Some(lan)).await?,
         Action::DirectAddress { address, proxy } => remote
             .direct
             .lock()

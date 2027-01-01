@@ -41,7 +41,7 @@ pub(super) fn restricted(
     let scratch = policy.scratch()?;
     let env = environment(&scratch)?;
     #[cfg(target_os = "macos")]
-    {
+    if !platform::broker::requested() {
         // 禁止 fork，因此由系统入口直接 exec Worker，不经过会派生子进程的 Shell 启动器。
         let profile = platform::compile(policy, entry, entry, true)?;
         let mut command = platform::command(entry, &profile)?;
@@ -50,34 +50,40 @@ pub(super) fn restricted(
             .envs(env)
             .args(args)
             .current_dir(&scratch.tmp);
-        Ok((command, None))
+        return Ok((command, None));
     }
-    #[cfg(windows)]
-    {
-        let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true)?;
-        Ok((command, Some(launch)))
-    }
+    let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true, None)?;
+    Ok((command, Some(launch)))
 }
 
 pub(crate) fn spawn() -> Result<(tokio::process::Child, Lifetime), ToolError> {
-    let isolation = super::super::detect().worker;
+    let support = super::super::detect();
+    let enforce = match support.worker {
+        WorkerIsolation::Enforced => true,
+        WorkerIsolation::Absent => false,
+        WorkerIsolation::Failed | WorkerIsolation::Unchecked => {
+            let reason = support
+                .failure("worker")
+                .or_else(|| support.failure("backend"))
+                .unwrap_or("no Worker isolation probe result");
+            return Err(unavailable(format!("Worker isolation: {reason}")));
+        }
+    };
     let scratch = Arc::new(SandboxScratch::new().map_err(unavailable)?);
     let mut policy = SandboxPolicy::full(scratch.tmp.clone());
     policy.mode = moc_protocol::SessionPermission::WorkspaceOnly;
     policy.scratch = Some(scratch.clone());
     policy.network = crate::sandbox::ShellNetwork::Off;
     let args = vec!["--ptc-worker".to_owned(), "--ready".to_owned()];
-    let (cmd, mut launch) = match isolation {
-        WorkerIsolation::Enforced => restricted(&policy, args)?,
-        WorkerIsolation::Absent => {
-            let mut cmd = Command::new(executable().map_err(unavailable)?);
-            cmd.args(args)
-                .env_clear()
-                .envs(environment(&scratch)?)
-                .current_dir(&scratch.tmp);
-            (cmd, None)
-        }
-        _ => return Err(unavailable("Worker isolation could not be verified")),
+    let (cmd, mut launch) = if enforce {
+        restricted(&policy, args)?
+    } else {
+        let mut cmd = Command::new(executable().map_err(unavailable)?);
+        cmd.args(args)
+            .env_clear()
+            .envs(environment(&scratch)?)
+            .current_dir(&scratch.tmp);
+        (cmd, None)
     };
     let mut command = tokio::process::Command::from(cmd);
     command

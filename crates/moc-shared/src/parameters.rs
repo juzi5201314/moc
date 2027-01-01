@@ -14,6 +14,9 @@ use serde_json::{Map, Value};
 use crate::SharedError;
 use crate::model::ThinkingLevel;
 
+mod migrate;
+pub use migrate::{merge_chat_body, normalize_body, retain_header};
+
 #[derive(Clone, Copy)]
 enum Kind {
     Text,

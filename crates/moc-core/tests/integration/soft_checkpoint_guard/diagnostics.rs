@@ -16,7 +16,7 @@ pub(super) async fn load(harness: &Harness, session: &str, result: &CompactResul
     assert_eq!(record["entry_id"], id);
     let attempts = record["candidates"].as_array().unwrap().len();
     assert_eq!(record["attempts"], attempts);
-    assert!((1..=3).contains(&attempts));
+    assert!((1..=2).contains(&attempts));
     assert!(serde_json::to_vec_pretty(&record).unwrap().len() < 4096);
     record
 }
@@ -119,34 +119,44 @@ async fn relaxed_selection_keeps_the_best_earlier_candidate_and_the_effective_ve
     );
     let (record, summary) = run(
         &[facts],
-        vec![
-            Some(support::soft_checkpoint(first)),
-            Some(support::soft_checkpoint(&best)),
-            Some(conflict),
-        ],
+        vec![Some(support::soft_checkpoint(&best)), Some(conflict)],
     )
     .await;
     assert!(summary.starts_with(&best));
     assert_eq!(record["path"], "coverage_relaxed");
-    assert_eq!(record["selected_attempt"], 2);
+    assert_eq!(record["selected_attempt"], 1);
     assert_eq!(record["anchor_total"], 8);
     assert_eq!(record["required_hits"], 8);
     assert_eq!(record["acceptable_hits"], 6);
     assert_eq!(record["candidates"][0]["verdict"], "coverage");
-    assert_eq!(record["candidates"][1]["anchor_hits"], 7);
-    assert_eq!(record["candidates"][2]["verdict"], "conflicting_work");
+    assert_eq!(record["candidates"][0]["anchor_hits"], 7);
+    assert_eq!(record["candidates"][1]["verdict"], "conflicting_work");
     assert!(!record.to_string().contains("slot_"));
 }
 
 #[tokio::test]
-async fn reported_missing_phrases_stop_at_the_repair_limit() {
+async fn additive_repair_preserves_the_draft_and_rechecks_the_combined_checkpoint() {
+    let facts = "slot_aa slot_bb slot_cc slot_dd slot_ee slot_ff slot_gg slot_hh";
+    let draft = sections_without_facts();
+    let extra = format!("<checkpoint-addendum>Confirmed: {facts}</checkpoint-addendum>");
+    let (record, summary) = run(&[facts], vec![Some(draft.clone()), Some(extra)]).await;
+    assert_eq!(record["path"], "guard_accepted");
+    assert_eq!(record["selected_attempt"], 2);
+    assert_eq!(record["candidates"][1]["anchor_hits"], 8);
+    assert!(summary.contains(draft.trim()));
+    assert!(summary.contains(&format!("Confirmed: {facts}")));
+    assert!(!summary.contains("checkpoint-addendum"));
+}
+
+#[tokio::test]
+async fn all_required_phrases_are_counted_even_beyond_the_old_repair_limit() {
     let facts = (0..9)
         .map(|i| format!("否决 Alpha{i} Beta{i} Gamma{i}。"))
         .collect::<Vec<_>>()
         .join("\n");
-    let (record, _) = run(&[&facts], vec![Some(sections_without_facts()); 3]).await;
+    let (record, _) = run(&[&facts], vec![Some(sections_without_facts()); 2]).await;
     assert_eq!(record["required_total"], 27);
-    assert_eq!(record["missing_required_report_limit"], 24);
-    assert_eq!(record["candidates"][0]["reported_missing_required"], 24);
+    assert_eq!(record["missing_required_report_limit"], 32);
+    assert_eq!(record["candidates"][0]["reported_missing_required"], 27);
     assert!(!record.to_string().contains("Alpha"));
 }

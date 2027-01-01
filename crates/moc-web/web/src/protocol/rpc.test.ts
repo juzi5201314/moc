@@ -303,6 +303,51 @@ describe("RpcClient", () => {
     expect(client.status).toBe("offline");
   });
 
+  it("手机恢复前台时探测连接，失活且没有 close 事件也能重连，旧连接不再投递", async () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const client = new RpcClient({
+      url: "ws://test/ws",
+      clientVersion: "test",
+      createSocket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    try {
+      const received = vi.fn();
+      const resumed = vi.fn();
+      client.on("session/status_updated", received);
+      client.connect(resumed);
+      const first = sockets[0];
+      first.open();
+      first.receive({ id: first.last().id, result: {} });
+      await Promise.resolve();
+      first.close = vi.fn();
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("online"));
+      expect(first.sent.map((request) => request.method)).toEqual(["initialize", "ping"]);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(sockets).toHaveLength(2);
+      const second = sockets[1];
+      second.open();
+      second.receive({ id: second.last().id, result: {} });
+      await Promise.resolve();
+      first.receive({ method: "session/status_updated", params: { state: "idle" } });
+      expect(received).not.toHaveBeenCalled();
+      expect(client.status).toBe("online");
+      document.dispatchEvent(new Event("visibilitychange"));
+      second.receive({ id: second.last().id, result: { server_time_ms: 1 } });
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(resumed).toHaveBeenCalledTimes(1);
+      expect(client.status).toBe("online");
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("版本不兼容握手失败：上报后关闭连接且不再重连", async () => {
     vi.useFakeTimers();
     try {

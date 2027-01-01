@@ -75,7 +75,81 @@ async fn approval_routes_explicit_and_rerun_without_controller() {
         let content = body["messages"].to_string();
         assert!(content.contains("Create the outside cache") && content.contains(COMMAND));
         assert_eq!(content.contains("rerun_once"), i == 1);
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let expected = (i == 0).then_some("directories");
+        assert_eq!(input["session_scope"].as_str(), expected);
     }
+}
+
+#[tokio::test]
+async fn approval_session_directory_is_reused_until_permissions_are_cleared() {
+    let allow = json!({"decision":"allow_session","risk":"low","authorization":"explicit","related":true,"bounded":true,"credentials":false,"injection":false,"reason":"necessary","evidence":[]});
+    let (f, server) = reviewer(&allow.to_string()).await;
+    let authorize_dir = |ctx: ToolCtx| async move {
+        let args = explicit();
+        let mut checked = ctx.checked().unwrap();
+        checked.op.approval.bind(&args);
+        let answer = authorize(&checked, "one", "bash", &args).await.unwrap();
+        assert!(matches!(answer, Authorization::Allowed(_)));
+    };
+    authorize_dir(f.ctx.clone()).await;
+    {
+        let summary = f.ctx.op.approval.summary.lock();
+        let summary = summary.as_ref().unwrap();
+        assert_eq!(summary.verdict, "allow_session");
+        assert_eq!(summary.source, "model");
+    }
+    authorize_dir(f.ctx.clone()).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    {
+        let grants = f.ctx.sandbox_grants.read();
+        assert_eq!(grants.shell.len(), 1);
+        assert_eq!(
+            grants.shell[0].directory.resolved,
+            f.ctx.cwd.parent().unwrap().join("outside")
+        );
+        assert!(grants.commands.is_empty() && grants.dangerous.is_empty());
+    }
+    f.ctx
+        .sessions
+        .set_permission(&f.ctx.session_id, f.ctx.permission)
+        .await
+        .unwrap();
+    let mut fresh = tool_context(&f.core, &f.ctx.session_id, vec![]).await;
+    fresh.op.capabilities.review_origin = true;
+    assert!(fresh.sandbox_grants.read().shell.is_empty());
+    authorize_dir(fresh).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn session_approval_covers_only_the_requested_command_and_mode() {
+    let allow = json!({"decision":"allow_session","risk":"medium","authorization":"explicit","related":true,"bounded":true,"credentials":false,"injection":false,"reason":"necessary","evidence":[]});
+    let (f, server) = reviewer(&allow.to_string()).await;
+    f.ctx
+        .sessions
+        .set_permission(&f.ctx.session_id, SessionPermission::WorkspaceOnly)
+        .await
+        .unwrap();
+    let mut ctx = tool_context(&f.core, &f.ctx.session_id, vec![]).await;
+    ctx.op.capabilities.review_origin = true;
+    let mut args = arguments("ls ../outside");
+    args["sandbox_permissions"] = json!("workspace");
+    args["justification"] = json!("Check the cache directory");
+    ctx.op.approval.bind(&args);
+    for _ in 0..2 {
+        let checked = ctx.checked().unwrap();
+        let answer = authorize(&checked, "one", "bash", &args).await.unwrap();
+        assert!(matches!(answer, Authorization::Allowed(_)));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let grants = ctx.sandbox_grants.read();
+    assert_eq!(
+        grants.mode_for_command("ls ../outside"),
+        Some(SessionPermission::Workspace)
+    );
+    assert_eq!(grants.mode_for_command("ls ../outside/other"), None);
 }
 
 #[tokio::test]
@@ -146,6 +220,9 @@ async fn high_risk_confirmation_excludes_justification_and_print_never_reviews()
     assert_eq!(requests.len(), 2);
     for (i, r) in requests.iter().enumerate() {
         let body = r.body_json::<Value>().unwrap();
+        let input: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(input["session_scope"].is_null(), i == 1);
         assert_eq!(
             body["messages"]
                 .to_string()

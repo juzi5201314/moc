@@ -81,6 +81,7 @@ import {
   filterWorkspaces,
   groupWorkspaces,
   orderWorkspaceSessions,
+  orderWorkspacesByActivity,
   useSessions,
 } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
@@ -275,6 +276,7 @@ export function WorkspaceSidebar() {
   const list = useSessions((state) => state.list);
   const extra = useSessions((state) => state.extra);
   const workspaces = usePrefs((state) => state.workspaces);
+  const autoSortWorkspaces = usePrefs((state) => state.autoSortWorkspaces);
   const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
   const todoOrderByCwd = useSessionMeta((state) => state.todoOrderByCwd);
@@ -373,7 +375,7 @@ export function WorkspaceSidebar() {
     const source = wsDragRef.current;
     const target = wsDropRef.current;
     clearWsDrag();
-    if (!source || !target) return;
+    if (!canDragWorkspaces || !source || !target) return;
     useSessionMeta.getState().reorderWorkspaces(cwds, source, target.cwd, target.edge);
   };
 
@@ -407,7 +409,10 @@ export function WorkspaceSidebar() {
   }, [attentionOnly, attentionCount]);
   const { allGroups, orderMetaByCwd } = useMemo(() => {
     const orderMetaByCwd = new Map<string, GroupOrderMeta>();
-    const allGroups = baseGroups.map((group) => {
+    const ordered = autoSortWorkspaces
+      ? orderWorkspacesByActivity(baseGroups, resolvedById)
+      : baseGroups;
+    const allGroups = ordered.map((group) => {
       const result = orderWorkspaceSessions(group.sessions, {
         statuses: resolvedById,
         todos,
@@ -423,7 +428,7 @@ export function WorkspaceSidebar() {
       return { ...group, sessions: result.sessions };
     });
     return { allGroups, orderMetaByCwd };
-  }, [baseGroups, orderByCwd, todoOrderByCwd, resolvedById, todos]);
+  }, [baseGroups, autoSortWorkspaces, orderByCwd, todoOrderByCwd, resolvedById, todos]);
   const groups = useMemo(() => {
     const matches = filterWorkspaces(allGroups, query);
     if (!attentionOnly) return matches;
@@ -438,7 +443,8 @@ export function WorkspaceSidebar() {
       .filter((group) => group.sessions.length > 0);
   }, [allGroups, query, attentionOnly, resolvedById]);
   const groupCwds = groups.map((group) => group.cwd);
-  const canDragWorkspaces = !query.trim() && !attentionOnly && groups.length > 1;
+  const canOrderWorkspaces = !autoSortWorkspaces && !query.trim() && !attentionOnly;
+  const canDragWorkspaces = canOrderWorkspaces && groups.length > 1;
   const normalLimit = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
 
   // 正文搜索补充标题/目录匹配不到的会话；标题已命中的不重复展示。
@@ -555,7 +561,7 @@ export function WorkspaceSidebar() {
                 onClick={() => setAttentionOnly((value) => !value)}
               />
             )}
-            {workspaceOrder.length > 0 && !query.trim() && !attentionOnly && (
+            {workspaceOrder.length > 0 && canOrderWorkspaces && (
               <IconButton
                 label={t("sb.reset_ws_order")}
                 onClick={() => useSessionMeta.getState().resetWorkspaceOrder()}

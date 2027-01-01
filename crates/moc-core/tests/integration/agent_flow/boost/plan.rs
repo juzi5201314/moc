@@ -104,7 +104,7 @@ async fn resume_plan(log: WorkerLog, verdict: &'static str, expected: PlanRunSta
             std::fs::remove_dir_all(&paths.sidecar).unwrap();
         }
         WorkerLog::NeverStarted => {
-            // 旧版先保存 ID，投影计划时失败，磁盘上只有锁，没有日志和工作者目录。
+            // 模拟断点已有执行者 ID，但计划复制中断，只留下锁文件。
             std::fs::remove_file(&paths.transcript).unwrap();
             std::fs::remove_dir_all(&paths.sidecar).unwrap();
             assert!(paths.lock_file(worker).exists());

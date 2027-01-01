@@ -944,6 +944,39 @@ fn modal_body(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Modal
                 ),
             )
         }
+        Modal::ShellWarning => {
+            let msys = app
+                .shell_report
+                .as_ref()
+                .is_some_and(|r| r.status == moc_protocol::ShellCheckStatus::IncompatibleMsys);
+            let actions = [
+                ("v", t!("tui.shell_check.version")),
+                ("s", t!("tui.shell_check.switch")),
+                ("esc", t!("tui.shell_check.later")),
+            ];
+            let mut lines = wrapped_lines(
+                &if msys {
+                    t!("tui.shell_check.message")
+                } else {
+                    t!("core.err.shell_incompatible")
+                },
+                width,
+                Style::new().fg(theme.text_primary),
+            );
+            if let Some(report) = &app.shell_report {
+                lines.push(Line::default());
+                lines.extend(wrapped_lines(
+                    &crate::doctor::shell_label(report),
+                    width,
+                    dim,
+                ));
+                lines.extend(wrapped_lines(&report.path, width, dim));
+            }
+            (
+                lines,
+                overlay::footer(if msys { &actions } else { &actions[1..] }, width, theme),
+            )
+        }
         Modal::Help { scroll } => {
             let rows = help_lines(app, width).0;
             scroll_max = scroll_window_max(rows.len(), max_lines);

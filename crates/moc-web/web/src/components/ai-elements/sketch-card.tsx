@@ -1,6 +1,4 @@
-// 对话流内联矢量画板卡片（```sketch / ```sketch src="artifact://sketches/*.json"）与侧栏只读预览视图。
-// 基于 Excalidraw 懒加载 SVG 渲染（skipInliningFonts: true 零 WASM），遵循 DESIGN.md 无厚重外框、透明底融入主舞台，
-// 支持一键「Edit in Sketch」无损协作、Hand-drawn / Clean 两档风格切换、全屏灯箱与 PNG / SVG / .excalidraw 导出。
+// 对话中的画板和侧栏只读预览共用 SVG 渲染。
 
 import {
   AlertTriangleIcon,

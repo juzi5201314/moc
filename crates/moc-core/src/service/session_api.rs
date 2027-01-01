@@ -271,7 +271,12 @@ pub(super) async fn session_load(
     if !params.read_only {
         core.inner
             .sessions
-            .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+            .open_control(
+                &params.session_id,
+                &record,
+                &ctx.client().frontend,
+                |cwd, mode| core.inner.opening_permission(cwd, mode),
+            )
             .await
             .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
         crate::agents::delivery::recover(&core.inner, &params.session_id)
@@ -597,7 +602,12 @@ async fn attach_snapshot(
             match core
                 .inner
                 .sessions
-                .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+                .open_control(
+                    &params.session_id,
+                    &record,
+                    &ctx.client().frontend,
+                    |cwd, mode| core.inner.opening_permission(cwd, mode),
+                )
                 .await
             {
                 Ok(()) => (SessionAttachMode::Control, false),
@@ -1382,6 +1392,8 @@ pub(super) async fn session_rename(
         .ensure_write_lease(&session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &session_id, &record, error))?;
+    // 从侧栏改名时可能没有任何订阅，提交钩子仍须向其他连接广播新标题。
+    core.inner.session_hub(&session_id);
     let mut info = core
         .inner
         .sessions
@@ -1458,6 +1470,15 @@ pub(super) async fn delete_session(
         .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    if !rollback
+        && crate::session::maintenance::storage_protected(&record.paths)
+            .await
+            .map_err(|e| to_rpc(e.into()))?
+    {
+        return Err(to_rpc(CoreError::Session(
+            moc_i18n::t!("core.session.storage_protected").into_owned(),
+        )));
+    }
 
     let state = record.state.lock().await.metadata();
 
@@ -1540,12 +1561,14 @@ pub(super) async fn delete_session(
         lifecycle::remove_for_session(&core.inner, guard, row, *policy, "worktree_delete_confirm")
             .await?;
     }
-    core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
         .delete_locked(&params.session_id, &record, &mut gate)
         .await
         .map_err(to_rpc)?;
+    // 删除成功后再广播。即使冷会话没有订阅，也要让其他连接移除侧栏项。
+    core.inner.session_hub(&params.session_id);
+    core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .context_views
         .lock()

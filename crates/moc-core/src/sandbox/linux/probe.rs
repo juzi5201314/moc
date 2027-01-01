@@ -22,28 +22,35 @@ pub(crate) fn support() -> SandboxSupport {
     }
     let mut support = landlock(rules::abi(), worker);
     let abi = support.landlock_abi;
-    let runner = launch::bwrap();
-    for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
-        let runner = match &runner {
-            Ok(runner) => runner,
-            Err(error) => {
-                support.failures.push((mode.as_str(), error.to_string()));
-                continue;
-            }
-        };
-        let available = if runner.bind_fd && launch::executable().is_ok() {
-            abi
-        } else {
-            0
-        };
-        if abi >= 3 && available == 0 && support.failure("hardening").is_none() {
+    let runner = match launch::bwrap() {
+        Ok(runner) => runner,
+        Err(error) => {
             support.failures.push((
-                "hardening",
-                "additional workspace restrictions unavailable".into(),
+                "backend".into(),
+                format!("Linux workspace launcher: {error}"),
             ));
+            return support;
         }
+    };
+    let available = if abi < 3 {
+        0
+    } else if !runner.bind_fd {
+        support.failures.push((
+            "hardening".into(),
+            "launcher lacks --bind-fd or --ro-bind-fd".into(),
+        ));
+        0
+    } else if let Err(error) = launch::executable() {
+        support
+            .failures
+            .push(("hardening".into(), error.to_string()));
+        0
+    } else {
+        abi
+    };
+    for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
         if let Err(reason) = workspace(&mut support, mode, ShellNetwork::Open, available) {
-            support.failures.push((mode.as_str(), reason));
+            support.failures.push((mode.as_str().into(), reason));
             continue;
         }
         support.workspace_runner = Some(SandboxRunner::Bubblewrap);
@@ -52,15 +59,9 @@ pub(crate) fn support() -> SandboxSupport {
             match workspace(&mut support, mode, network, available) {
                 Ok(()) if network == ShellNetwork::Off => support.offline_modes.push(mode),
                 Ok(()) => support.loopback_modes.push(mode),
-                Err(reason) => {
-                    let key = match (mode, network) {
-                        (Mode::Workspace, ShellNetwork::Off) => "workspace-offline",
-                        (Mode::WorkspaceOnly, ShellNetwork::Off) => "workspace-only-offline",
-                        (Mode::Workspace, _) => "workspace-loopback",
-                        _ => "workspace-only-loopback",
-                    };
-                    support.failures.push((key, reason));
-                }
+                Err(reason) => support
+                    .failures
+                    .push((network.probe_key(mode).into(), reason)),
             }
         }
         if mode == Mode::Workspace {
@@ -69,11 +70,11 @@ pub(crate) fn support() -> SandboxSupport {
                 Some(probe(mode, ShellNetwork::Open, Check::Nested, 0, None));
             match probe(mode, ShellNetwork::Open, Check::Pty, 0, None) {
                 Ok(()) => support.pty_modes.push((mode, ShellNetwork::Open)),
-                Err(reason) => support.failures.push(("pty", reason)),
+                Err(reason) => support.failures.push(("pty".into(), reason)),
             }
             match probe(mode, ShellNetwork::Open, Check::Overlay, 0, None) {
                 Ok(()) => support.home_overlay = true,
-                Err(reason) => support.failures.push(("home_overlay", reason)),
+                Err(reason) => support.failures.push(("home_overlay".into(), reason)),
             }
         }
     }
@@ -93,12 +94,13 @@ pub(crate) fn support() -> SandboxSupport {
                         .retain(|(m, n, _)| *m != mode || *n != ShellNetwork::Open);
                     support
                         .failures
-                        .push(("hardening", format!("systemd-run: {reason}")));
+                        .push(("hardening".into(), format!("systemd-run: {reason}")));
                     continue;
                 }
-                support
-                    .failures
-                    .push((super::limits_key(mode), format!("systemd-run: {reason}")));
+                support.failures.push((
+                    super::limits_key(mode).into(),
+                    format!("systemd-run: {reason}"),
+                ));
             }
         }
     }
@@ -122,7 +124,7 @@ fn landlock(
             };
             support
                 .failures
-                .push(("landlock", format!("{reason}: {error}")));
+                .push(("landlock".into(), format!("{reason}: {error}")));
             return support;
         }
     };
@@ -133,7 +135,7 @@ fn landlock(
             support.worker_abi = abi;
             support.worker = WorkerIsolation::Enforced;
         }
-        Err(error) => support.failures.push(("worker", error)),
+        Err(error) => support.failures.push(("worker".into(), error)),
     }
     support
 }
@@ -164,7 +166,10 @@ fn select_profile(
                 return Ok(());
             }
             Err(reason) => {
-                tracing::debug!(?mode, ?network, level, %reason, "跳过不兼容的 Landlock 加固")
+                support.failures.push((
+                    "hardening".into(),
+                    format!("{} Landlock ABI {level}: {reason}", network.probe_key(mode)),
+                ));
             }
         }
         // 依次去掉路径套接字、域外通信限制；严格模式还能单独使用写保护。
@@ -214,14 +219,15 @@ fn probe(
         // 读取当前 PID 命名空间的 procfs；不向外网发包，也不依赖 ip、Python 等可选工具。
         r#"seen=0
         while read -r dev rest; do
-            case "$dev" in lo:) seen=1 ;; *:) exit 1 ;; esac
+            case "$dev" in lo:) seen=1 ;; *:) exit 20 ;; esac
         done < /proc/net/dev
-        test "$seen" = 1 || exit 1
+        test "$seen" = 1 || exit 21
         while read -r row; do
             case "$row" in *127.0.0.1) : > ./allow-probe; break ;; esac
-        done < /proc/net/fib_trie"#
+        done < /proc/net/fib_trie
+        test -f ./allow-probe || exit 22"#
     } else if check == Check::Pty {
-        "test -t 0 && test -t 1 && : > ./allow-probe"
+        "test -t 0 && test -t 1 || exit 23; : > ./allow-probe"
     } else {
         ": > ./allow-probe"
     };
@@ -333,28 +339,27 @@ fn run(
             std::thread::sleep(Duration::from_millis(5));
         }
     })();
-    let status = result.inspect_err(|_| {
-        // 探针使用独立进程组；失败时不保留命名空间或 Worker。
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
-        }
-        let _ = child.wait();
-    })?;
+    let status = result
+        .inspect_err(|_| {
+            // 探针使用独立进程组；失败时不保留命名空间或 Worker。
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+        })
+        .map_err(|cause| crate::sandbox::diagnostics::probe_error(&mut stderr, cause))?;
     if !status.success() {
-        // 只返回可操作的原因，避免把底层程序名和宿主路径带进权限菜单。
-        let mut detail = Vec::new();
-        stderr.rewind().map_err(err)?;
-        stderr.take(1024).read_to_end(&mut detail).map_err(err)?;
-        let detail = String::from_utf8_lossy(&detail);
-        let reason = if detail.contains("ENOSPC") && detail.contains("namespace") {
-            "system namespace limit reached"
-        } else if detail.contains("Operation not permitted") || detail.contains("Permission denied")
-        {
-            "system denied isolation setup"
-        } else {
-            "sandbox probe failed"
+        let stage = match status.code() {
+            Some(20) => "loopback probe found a non-loopback network interface",
+            Some(21) => "loopback interface missing from /proc/net/dev",
+            Some(22) => "127.0.0.1 missing from /proc/net/fib_trie",
+            Some(23) => "probe stdin or stdout is not a terminal",
+            _ => "sandbox probe exited",
         };
-        return Err(format!("{reason} ({status})"));
+        return Err(crate::sandbox::diagnostics::probe_error(
+            &mut stderr,
+            format!("{stage} ({status})"),
+        ));
     }
     let mut data = Vec::new();
     stdout.rewind().map_err(err)?;

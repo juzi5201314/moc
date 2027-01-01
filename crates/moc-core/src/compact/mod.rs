@@ -1156,7 +1156,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
             ..input
         };
         let summarized = match config.compaction.method {
-            CompactionMethod::Moc => soft::compact(summary_input).await,
+            CompactionMethod::Moc => soft::compact(summary_input, required_tokens).await,
             CompactionMethod::Eocc => eocc::compact(summary_input).await,
             CompactionMethod::GrokBuild => grok_build::compact(summary_input).await,
         };

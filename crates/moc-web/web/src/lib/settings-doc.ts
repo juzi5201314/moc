@@ -229,6 +229,7 @@ const MODEL_REF_PATHS: readonly { label: string; path: string[] }[] = [
   { label: "models.roles.boost_improver", path: ["models", "roles", "boost_improver"] },
   { label: "models.roles.approval", path: ["models", "roles", "approval"] },
   { label: "models.roles.image_gen", path: ["models", "roles", "image_gen"] },
+  { label: "models.roles.compaction_evidence", path: ["models", "roles", "compaction_evidence"] },
   { label: "models.fusion.lead", path: ["models", "fusion", "lead"] },
   { label: "models.fusion.sidekick", path: ["models", "fusion", "sidekick"] },
   ...["explore", "execute", "review", "verify", "docs", "browser", "monitor"].map((kind) => ({
@@ -311,6 +312,19 @@ export function rewriteProviderSelector(
   return rewriteSingleProviderSelector(selector, oldProviderId, newProviderId);
 }
 
+function rewriteModelRef(
+  path: string[],
+  selector: string,
+  providerId: string,
+  oldId: string,
+  newId: string,
+): string | null {
+  if (path[2] === "compaction_evidence") {
+    return selector === `${providerId}/${oldId}` ? `${providerId}/${newId}` : null;
+  }
+  return rewriteModelSelector(selector, providerId, oldId, newId);
+}
+
 /** 列出当前文档中引用了指定 `provider/model` 的角色或 Fusion 字段名。 */
 export function findModelRefLabels(doc: unknown, providerId: string, modelId: string): string[] {
   const hits: string[] = [];
@@ -318,7 +332,7 @@ export function findModelRefLabels(doc: unknown, providerId: string, modelId: st
     const raw = getPath(doc, item.path);
     if (
       typeof raw === "string" &&
-      rewriteModelSelector(raw, providerId, modelId, modelId) !== null
+      rewriteModelRef(item.path, raw, providerId, modelId, modelId) !== null
     ) {
       hits.push(item.label);
     }
@@ -342,7 +356,7 @@ export function renameModelInDoc(
   for (const item of MODEL_REF_PATHS) {
     const raw = getPath(next, item.path);
     if (typeof raw !== "string") continue;
-    const rewritten = rewriteModelSelector(raw, providerId, oldModelId, newModelId);
+    const rewritten = rewriteModelRef(item.path, raw, providerId, oldModelId, newModelId);
     if (rewritten && rewritten !== raw) {
       next = setPath(next, item.path, rewritten);
       updatedRefs += 1;

@@ -705,6 +705,7 @@ impl SessionScope {
 /// 打开的模态。
 pub enum Modal {
     Swarm,
+    ShellWarning,
     /// 工具授权：展示 diff 预览（若有）与选项列表。
     Permission {
         params: PermissionRequestParams,
@@ -871,6 +872,7 @@ impl Modal {
             },
             Modal::Plan { .. } => t!("tui.title.plan").into_owned(),
             Modal::Help { .. } => t!("tui.title.help").into_owned(),
+            Modal::ShellWarning => t!("tui.shell_check.title").into_owned(),
             Modal::Swarm => t!("core.config.tabs.swarm").into_owned(),
             Modal::Tools { tools, .. } => match tools {
                 Some(tools) => t!("tui.title.tools_fmt", count = tools.len()).into_owned(),
@@ -920,6 +922,7 @@ impl Modal {
             } => filtered_sessions(sessions, &picker.query, *scope, cwd).len(),
             Modal::Plan { state } => state.focus_ring().len(),
             Modal::Help { .. } | Modal::Tools { .. } | Modal::ContextContent { .. } => 0,
+            Modal::ShellWarning => 0,
             Modal::Jobs { jobs, .. } => jobs.len(),
             Modal::Subagents { agents, picker } => {
                 crate::subagent::filtered_subagents(agents, &picker.query).len()
@@ -976,6 +979,7 @@ impl Modal {
             Modal::Ask { .. }
             | Modal::Rewind { .. }
             | Modal::Help { .. }
+            | Modal::ShellWarning
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Swarm
