@@ -169,7 +169,8 @@ impl Process {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let mut sandbox = None;
         let mut command = if policy.mode.is_unsandboxed() {
-            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
+            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits)
+                .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
             let mut command = Command::new(program);
             args.proxy.apply(command.as_std_mut());
             #[cfg(windows)]
@@ -365,11 +366,7 @@ impl Process {
                 timed_out,
                 &tail,
                 intact,
-                limits.is_some_and(|limits| {
-                    cfg!(target_os = "linux")
-                        && limits.memory_max_bytes > 0
-                        && crate::limits::support().available
-                }),
+                limits.is_some_and(BashLimits::has_memory_cap),
             ))
         });
         Ok(Self {
@@ -604,7 +601,7 @@ fn run_pty(
                 overlay_work,
                 ..
             } = wrapped;
-            let (program, args) = crate::limits::wrap(program, args, limits);
+            let (program, args) = crate::limits::wrap(program, args, limits)?;
             _pty_keepalive = Some((scratch, overlay_work));
             (program, args, envs)
         };
@@ -802,11 +799,7 @@ fn run_pty(
         status,
         timed_out,
         &tail,
-        limits.is_some_and(|limits| {
-            cfg!(target_os = "linux")
-                && limits.memory_max_bytes > 0
-                && crate::limits::support().available
-        }),
+        limits.is_some_and(BashLimits::has_memory_cap),
     ))
 }
 
@@ -1385,6 +1378,7 @@ mod unix_tests {
             cpu_cores: 1,
             memory_high_bytes: 0,
             memory_max_bytes: 0,
+            memory_total_bytes: 0,
             memory_swap_bytes: 0,
         };
         let process = Process::spawn(
@@ -1429,6 +1423,7 @@ mod unix_tests {
             cpu_cores: 1,
             memory_high_bytes: 0,
             memory_max_bytes: 0,
+            memory_total_bytes: 0,
             memory_swap_bytes: 0,
         };
         for pty in [false, true] {

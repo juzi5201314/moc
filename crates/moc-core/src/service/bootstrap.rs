@@ -903,6 +903,8 @@ impl Core {
         for runtime in runtimes {
             runtime.jobs.kill_all().await;
         }
+        #[cfg(target_os = "linux")]
+        crate::limits::shared::shutdown().await;
         for (sid, cmds) in running_jobs {
             let _ = self
                 .inner

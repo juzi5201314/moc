@@ -251,7 +251,8 @@ impl Launch {
             args.extend(tail);
             pass.push(fd);
         }
-        let (program, args) = crate::limits::wrap(program, args, limits);
+        let (program, args) = crate::limits::wrap(program, args, limits)
+            .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
         let mut command = Command::new(program);
         command.env_clear().args(args).current_dir(cwd);
         for key in [

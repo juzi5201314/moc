@@ -268,11 +268,12 @@ fn rank(key: &str) -> usize {
         "prefer_builtin" => 7,
         "safety_guard" => 8,
         "deny_patterns" => 9,
-        // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → swap
+        // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → 总预算 → swap
         "cpu_cores" => 1,
         "memory_high_bytes" => 2,
         "memory_max_bytes" => 3,
-        "memory_swap_bytes" => 4,
+        "memory_total_bytes" => 4,
+        "memory_swap_bytes" => 5,
         "max_files" => 0,
         "max_matches_per_file" => 1,
         "max_matches_total" => 2,

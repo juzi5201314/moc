@@ -199,7 +199,7 @@ deny_patterns = [
 ]
 
 [tools.bash.limits]
-# 关闭时完全不介入；开启后每条 agent bash 各自独占一个资源范围，额度不共享。
+# 关闭时完全不介入；开启后每条模型命令有独立上限，可另设共享内存预算。
 enabled = false
 # CPU 核数上限；0 表示不限。Linux 走 cgroup CPUQuota（nproc 与 cargo 并发会跟着下降），
 # Windows 走 Job Object CPU rate（只限速，不改变并发度）。
@@ -209,6 +209,8 @@ cpu_cores = 4
 memory_high_bytes = 8589934592
 # 内存硬顶（字节）：超过按 OOM 终止；0 表示不设。仅 Linux 生效。
 memory_max_bytes = 12884901888
+# 同一 moc 进程内所有受限命令的内存总上限（字节，仅 Linux）；0 表示关闭。
+memory_total_bytes = 0
 # swap 预算（字节）：0 表示不限制。仅 Linux 生效。
 memory_swap_bytes = 4294967296
 
