@@ -57,6 +57,7 @@ type Props = {
   /** 切换会话或提问草稿时重建 EditorState 以隔离撤销栈，同时复用底层 EditorView DOM 实例。 */
   draftKey?: string;
   value: string;
+  dictating?: boolean;
   /** 正在翻阅的历史是临时预览，清空或切换范围时不能将其存进撤销栈。 */
   historyPreview?: boolean;
   /** 升序、互不重叠，坐标对应 `value`。 */
@@ -147,18 +148,25 @@ class ChipWidget extends WidgetType {
 
 class GhostHintWidget extends WidgetType {
   readonly text: string;
-  constructor(text: string) {
+  readonly interim: boolean;
+  constructor(text: string, interim: boolean) {
     super();
     this.text = text;
+    this.interim = interim;
   }
   eq(other: GhostHintWidget) {
-    return other.text === this.text;
+    return other.text === this.text && other.interim === this.interim;
   }
   toDOM() {
     const span = document.createElement("span");
-    span.className = "pointer-events-none select-none text-text-tertiary";
+    span.className = cn(
+      "pointer-events-none select-none",
+      this.interim
+        ? "text-muted-foreground underline decoration-brand/60 decoration-dotted underline-offset-4"
+        : "text-text-tertiary",
+    );
     span.setAttribute("aria-hidden", "true");
-    span.dataset.slot = "composer-ghost-hint";
+    span.dataset.slot = this.interim ? "dictation-preview" : "composer-ghost-hint";
     span.textContent = this.text;
     return span;
   }
@@ -191,6 +199,32 @@ const ghostHintField = StateField.define<DecorationSet>({
   },
   provide: (field) => EditorView.decorations.from(field),
 });
+
+// 临时转写随选区移动，不写进文档，也不必每次刷新都重建引用装饰。
+const setInterim = StateEffect.define<string>();
+const interimField = StateField.define<string>({
+  create: () => "",
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setInterim)) return effect.value;
+    return value;
+  },
+  provide: (field) =>
+    EditorView.decorations.compute([field, "selection"], (state) =>
+      buildGhostDecorations(state.selection.main.head, state.field(field), true),
+    ),
+});
+
+// 预览不移动光标，长句折行时需要单独让末尾留在输入框内。
+const revealPreview = {
+  read(view: EditorView) {
+    const preview = view.contentDOM.querySelector('[data-slot="dictation-preview"]');
+    if (!preview) return 0;
+    return preview.getBoundingClientRect().bottom - view.scrollDOM.getBoundingClientRect().bottom;
+  },
+  write(overflow: number, view: EditorView) {
+    if (overflow > 0) view.scrollDOM.scrollTop += overflow;
+  },
+};
 
 /** 外部同步写入的标记：不回调 onChange，避免与受控 value 互相触发。 */
 const external = Annotation.define<boolean>();
@@ -295,17 +329,16 @@ function buildChipDecorations(value: string, chips: EditorChip[], host: SlotHost
   );
 }
 
-function buildGhostDecorations(position: number, ghostHint?: string): DecorationSet {
-  return ghostHint
-    ? Decoration.set([
-        Decoration.widget({ widget: new GhostHintWidget(ghostHint), side: 1 }).range(position),
-      ])
-    : Decoration.none;
+function buildGhostDecorations(position: number, text?: string, interim = false): DecorationSet {
+  if (!text) return Decoration.none;
+  const widget = new GhostHintWidget(text, interim);
+  return Decoration.set([Decoration.widget({ widget, side: 1 }).range(position)]);
 }
 
 export function ComposerEditor({
   draftKey,
   value,
+  dictating = false,
   historyPreview = false,
   chips,
   placeholder,
@@ -327,7 +360,6 @@ export function ComposerEditor({
   const mobile = useMobile();
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [interim, setInterim] = useState("");
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const lastDraftKeyRef = useRef(draftKey);
@@ -365,6 +397,7 @@ export function ComposerEditor({
         baseTheme,
         chipField,
         ghostHintField,
+        interimField,
         placeholderConf.of(placeholderContent(cfg.placeholder)),
         attributesConf.of(EditorView.contentAttributes.of(cfg.attributes)),
         Prec.highest(
@@ -427,7 +460,7 @@ export function ComposerEditor({
   }, []);
 
   // 观察内容而非限高后的滚动区，软换行、引用胶囊和旋转屏幕都会改变实际行数。
-  const measureLines = mobile && value.length > 0;
+  const measureLines = mobile && (value.length > 0 || dictating);
   useLayoutEffect(() => {
     const content = viewRef.current?.contentDOM;
     if (!measureLines || !content || typeof ResizeObserver === "undefined") {
@@ -451,10 +484,9 @@ export function ComposerEditor({
     if (!view) return;
     const decorations = buildChipDecorations(value, chips, slotHost.current);
     const changedDraft = lastDraftKeyRef.current !== draftKey;
-    const preview = !changedDraft && interim;
     const ghostDecorations = buildGhostDecorations(
-      preview ? Math.min(view.state.selection.main.head, value.length) : value.length,
-      value ? preview || ghostHint : undefined,
+      value.length,
+      value && !dictating ? ghostHint : undefined,
     );
     const addToHistory = !wasPreview.current && !historyPreview;
     wasPreview.current = historyPreview;
@@ -496,15 +528,12 @@ export function ComposerEditor({
       annotations: [external.of(true), Transaction.addToHistory.of(addToHistory)],
       effects,
     });
-  }, [draftKey, value, chips, ghostHint, historyPreview, interim]);
+  }, [draftKey, value, chips, ghostHint, historyPreview, dictating]);
 
-  const placeholderPreview = value ? "" : interim;
   useLayoutEffect(() => {
-    const content = placeholderPreview
-      ? placeholderText(placeholderPreview)
-      : placeholderContent(placeholder);
+    const content = dictating ? [] : placeholderContent(placeholder);
     viewRef.current?.dispatch({ effects: placeholderConf.reconfigure(content) });
-  }, [placeholder, placeholderPreview]);
+  }, [placeholder, dictating]);
 
   const attributesKey = JSON.stringify(attributes);
   // biome-ignore lint/correctness/useExhaustiveDependencies: attributesKey 是 attributes 的内容指纹
@@ -521,15 +550,18 @@ export function ComposerEditor({
       dictate: (text, preview) => {
         const view = viewRef.current;
         if (!view) return;
-        // 临时结果只作提示，定稿才进入草稿、撤销栈和发送流程。
-        setInterim(preview);
+        const effects = setInterim.of(preview);
         if (text) {
           view.dispatch({
             ...view.state.replaceSelection(text),
             userEvent: "input",
             scrollIntoView: true,
+            effects,
           });
+        } else if (preview !== view.state.field(interimField)) {
+          view.dispatch({ effects });
         }
+        if (preview) view.requestMeasure(revealPreview);
       },
       setCaret: (position) => {
         const view = viewRef.current;

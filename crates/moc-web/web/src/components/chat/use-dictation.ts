@@ -8,12 +8,24 @@ type Recognition = {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  onstart: () => void;
+  onspeechstart: () => void;
+  onspeechend: () => void;
   onresult: (event: SpeechRecognitionEvent) => void;
   onerror: (event: SpeechRecognitionErrorEvent) => void;
   onend: () => void;
   start(): void;
   stop(): void;
   abort(): void;
+};
+
+const PAUSE_MS = 2_000;
+const INITIAL_WAIT_MS = 10_000;
+
+type Session = {
+  mic: Recognition;
+  timer?: number;
+  stopping: boolean;
 };
 
 function speechRecognition() {
@@ -44,20 +56,34 @@ export function useDictation(
   editor: RefObject<ComposerEditorHandle | null>,
 ) {
   const Recognizer = speechRecognition();
-  const current = useRef<Recognition | null>(null);
-  const [phase, setPhase] = useState<"idle" | "listening" | "stopping">("idle");
+  const current = useRef<Session | null>(null);
+  const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "stopping">("idle");
 
   const finish = useCallback(() => {
-    const mic = current.current;
-    if (!mic) return;
+    const session = current.current;
+    if (!session) return;
+    window.clearTimeout(session.timer);
     current.current = null;
     editor.current?.dictate("", "");
     setPhase("idle");
-    return mic;
+    return session.mic;
   }, [editor]);
 
   // 主动停止要等最后一句定稿；离开草稿或发送时则先让回调失效，再关闭麦克风。
   const cancel = useCallback(() => finish()?.abort(), [finish]);
+  const stop = (session: Session) => {
+    if (current.current !== session || session.stopping) return;
+    session.stopping = true;
+    window.clearTimeout(session.timer);
+    setPhase("stopping");
+    try {
+      session.mic.stop();
+    } catch {
+      cancel();
+      toast.error(t("cb.dictation_failed"));
+    }
+  };
+
   const active = phase !== "idle";
   useLayoutEffect(() => {
     if (!active || draftKey === null) return;
@@ -75,20 +101,33 @@ export function useDictation(
 
   const toggle = () => {
     if (!Recognizer || draftKey === null) return;
+    if (current.current) return stop(current.current);
     try {
-      if (current.current) {
-        setPhase("stopping");
-        current.current.stop();
-        return;
-      }
       const mic = new Recognizer();
       mic.lang = currentLocale() === "zh" ? "zh-CN" : "en-US";
       mic.continuous = true;
       mic.interimResults = true;
+      const session: Session = { mic, stopping: false };
+      const listening = () => current.current === session && !session.stopping;
+      const stopAfter = (delay: number) => {
+        if (!listening()) return;
+        window.clearTimeout(session.timer);
+        session.timer = window.setTimeout(() => stop(session), delay);
+      };
+      // 等浏览器拿到麦克风再计时，授权弹窗里的等待不算静音。
+      mic.onstart = () => {
+        if (!listening()) return;
+        setPhase("listening");
+        stopAfter(INITIAL_WAIT_MS);
+      };
+      mic.onspeechstart = () => {
+        if (listening()) window.clearTimeout(session.timer);
+      };
+      mic.onspeechend = () => stopAfter(PAUSE_MS);
       // results 含此前所有定稿；临时部分可被整段改写，不能只取最后一项。
       let committed = 0;
       mic.onresult = ({ results }) => {
-        if (current.current !== mic) return;
+        if (current.current !== session) return;
         let text = "";
         let interim = "";
         for (let i = committed; i < results.length; i++) {
@@ -101,17 +140,20 @@ export function useDictation(
           }
         }
         editor.current?.dictate(text, interim);
+        // 连续模式下有些浏览器只在整个会话结束时发 speechend。
+        if (text || interim) stopAfter(PAUSE_MS);
       };
       mic.onerror = ({ error }) => {
-        if (current.current !== mic) return;
+        if (current.current !== session) return;
         finish();
-        if (error !== "aborted") toast.error(t(errorMessage(error)));
+        if (error === "aborted" || (error === "no-speech" && committed > 0)) return;
+        toast.error(t(errorMessage(error)));
       };
       mic.onend = () => {
-        if (current.current === mic) finish();
+        if (current.current === session) finish();
       };
-      current.current = mic;
-      setPhase("listening");
+      current.current = session;
+      setPhase("starting");
       mic.start();
     } catch (error) {
       cancel();
@@ -123,7 +165,7 @@ export function useDictation(
   return {
     supported: typeof Recognizer === "function",
     active,
-    stopping: phase === "stopping",
+    phase,
     toggle,
     cancel,
   };

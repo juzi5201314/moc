@@ -334,6 +334,10 @@ export const en: Record<MsgKey, string> = {
   "cb.input": "Send message",
   "cb.dictate": "Dictate",
   "cb.stop_dictation": "Stop dictation",
+  "cb.cancel_dictation": "Cancel dictation",
+  "cb.dictation_starting": "Waiting for the microphone…",
+  "cb.dictation_listening": "Listening… Pause for 2 seconds to finish.",
+  "cb.dictation_stopping": "Finishing dictation…",
   "cb.dictation_denied":
     "Allow this site to use the microphone and speech recognition in your browser.",
   "cb.dictation_network":

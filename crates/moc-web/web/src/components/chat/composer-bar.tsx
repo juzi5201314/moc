@@ -2429,7 +2429,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       size="md"
       side="top"
       active={dictation.active}
-      disabled={dictation.stopping}
+      disabled={dictation.phase === "stopping"}
       className={cn(dictation.active && "bg-brand/10 text-brand hover:text-brand")}
       onPointerDown={(event) => event.preventDefault()}
       onClick={dictation.toggle}
@@ -2699,12 +2699,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   </Attachments>
                 )}
 
+                {dictation.phase !== "idle" && (
+                  <div className="flex items-center justify-between gap-2 pt-2 pr-3 pl-4">
+                    <span role="status" className="text-xs text-muted-foreground">
+                      {t(`cb.dictation_${dictation.phase}`)}
+                    </span>
+                    <IconButton
+                      label={t("cb.cancel_dictation")}
+                      onPointerDown={(event) => event.preventDefault()}
+                      onClick={dictation.cancel}
+                    >
+                      <XIcon />
+                    </IconButton>
+                  </div>
+                )}
                 <div ref={editorBoxRef}>
                   {/* 切换草稿时复用 CodeMirror 视图并重建 EditorState，隔离撤销栈且避免整实例销毁重建。 */}
                   <ComposerEditor
                     draftKey={draftKey}
                     ref={editorRef}
                     value={text}
+                    dictating={dictation.active}
                     historyPreview={draftBeforePreview(draft) !== draft}
                     chips={stableChips}
                     placeholder={placeholder}
