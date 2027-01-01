@@ -18,7 +18,10 @@ use std::{
     sync::OnceLock,
 };
 
-#[derive(Serialize, Deserialize)]
+mod nested;
+pub(in crate::sandbox) use nested::Plan;
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sandbox) struct Rules {
     pub(super) network: ShellNetwork,
@@ -26,10 +29,12 @@ pub(in crate::sandbox) struct Rules {
     write: Vec<String>,
     deny: Vec<String>,
     worker_deny_read: Vec<PathBuf>,
+    #[serde(default)]
+    pub(super) modules_bound: bool,
 }
 impl Rules {
     pub(super) fn filesystem(mut self, worker: bool) -> io::Result<FilesystemPolicy> {
-        if worker {
+        if worker && !self.modules_bound {
             // 启动器与 Worker 是同一映像，宿主进程可能缺少它依赖的 DLL。
             // 运行库例外仍须服从用户拒绝，不能直接开放整个 System32。
             for module in path::runtime_modules()? {
@@ -98,6 +103,7 @@ impl Table {
             deny: vec![],
             network,
             worker_deny_read: Vec::new(),
+            modules_bound: false,
         };
         for (_, (p, right)) in self.0 {
             let path = dos(&p).map_err(unavailable)?;

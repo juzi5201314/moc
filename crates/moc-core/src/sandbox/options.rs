@@ -58,6 +58,13 @@ fn protections(
     let mut features = Vec::new();
     if !config.network {
         if !support.offline_modes.contains(&mode) {
+            #[cfg(windows)]
+            if let Some(reason) = support
+                .failure(&format!("{}-offline", mode.as_str()))
+                .or_else(|| support.failure(mode.as_str()))
+            {
+                return Err(reason.to_owned());
+            }
             return Err(
                 t!("core.err.sandbox_conflict", field = "sandbox.network=false").into_owned(),
             );
@@ -66,6 +73,13 @@ fn protections(
     }
     if network == super::ShellNetwork::Loopback {
         if !support.loopback_modes.contains(&mode) {
+            #[cfg(windows)]
+            if let Some(reason) = support
+                .failure(&format!("{}-loopback", mode.as_str()))
+                .or_else(|| support.failure(mode.as_str()))
+            {
+                return Err(reason.to_owned());
+            }
             return Err(t!(
                 "core.err.sandbox_conflict",
                 field = "sandbox.external_network=false"

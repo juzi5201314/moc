@@ -92,7 +92,8 @@ pub(in crate::sandbox) fn accept(parent: u32, name: String) -> anyhow::Result<St
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-        .open(name)?;
+        .open(name)
+        .map_err(|e| anyhow::anyhow!("打开启动控制管道失败：{e}"))?;
     let mut server = 0;
     unsafe {
         anyhow::ensure!(
@@ -108,7 +109,7 @@ pub(in crate::sandbox) fn accept(parent: u32, name: String) -> anyhow::Result<St
     let expected = std::env::var_os("MOC_TEST_PARENT_IMAGE")
         .map(PathBuf::from)
         .unwrap_or(expected);
-    verify_peer(parent, &expected)?;
+    verify_peer(parent, &expected).map_err(|e| anyhow::anyhow!("核对控制端映像失败：{e}"))?;
     Ok(Stream {
         file,
         deadline: Instant::now() + TIMEOUT,
@@ -148,6 +149,37 @@ pub(in crate::sandbox) struct Stream {
     file: File,
     deadline: Instant,
 }
+impl Stream {
+    pub(super) fn new(file: File) -> Self {
+        Self {
+            file,
+            deadline: Instant::now() + TIMEOUT,
+        }
+    }
+    pub(super) fn renew(&mut self) {
+        self.deadline = Instant::now() + TIMEOUT;
+    }
+    pub(super) fn available(&self) -> io::Result<u32> {
+        let mut n = 0;
+        if unsafe {
+            PeekNamedPipe(
+                self.file.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut n,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(n)
+    }
+    pub(super) fn duplicate(&self) -> io::Result<Self> {
+        Ok(Self::new(self.file.try_clone()?))
+    }
+}
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // PIPE_NOWAIT 暂时没有数据时，File::read 也可能返回 Ok(0)。先确认有数据，
@@ -155,24 +187,7 @@ impl Read for Stream {
         if buf.is_empty() {
             return Ok(0);
         }
-        loop {
-            let mut available = 0;
-            if unsafe {
-                PeekNamedPipe(
-                    self.file.as_raw_handle(),
-                    ptr::null_mut(),
-                    0,
-                    ptr::null_mut(),
-                    &mut available,
-                    ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if available != 0 {
-                break;
-            }
+        while self.available()? == 0 {
             pause(self.deadline)?;
         }
         self.file.read(buf)

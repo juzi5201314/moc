@@ -42,9 +42,11 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         return support;
     }
     #[cfg(windows)]
-    if let Err(error) = platform::boundary::verify() {
+    if let Err(error) = verify_windows() {
         support.worker = WorkerIsolation::Failed;
-        support.failures.push(("workspace", error.to_string()));
+        let reason = platform::boundary::diagnose(&error);
+        support.failures.push(("workspace", reason.clone()));
+        support.failures.push(("workspace-only", reason));
         return support;
     }
     for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
@@ -76,7 +78,15 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
             }
         }
     }
-    if support.supports(Mode::Workspace) {
+    #[cfg(windows)]
+    let delegated = platform::broker::requested();
+    #[cfg(target_os = "macos")]
+    let delegated = false;
+    if delegated {
+        support
+            .policy_notes
+            .push(moc_i18n::t!("core.sandbox.broker_active").into_owned());
+    } else if support.supports(Mode::Workspace) {
         support.nested_workspace = Some(
             check(Mode::Workspace, ShellNetwork::Open, Check::Nested).map_err(|e| e.to_string()),
         );
@@ -89,6 +99,17 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         }
     };
     support
+}
+
+#[cfg(windows)]
+fn verify_windows() -> anyhow::Result<()> {
+    if platform::broker::requested() {
+        platform::broker::probe()?;
+        // 先验证卷边界。禁网、仅回环、终端和 Worker 各自按实际策略验证，不能相互代替。
+        check(Mode::WorkspaceOnly, ShellNetwork::Open, Check::Pipe)
+    } else {
+        platform::boundary::verify()
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -118,6 +139,22 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let addr = server.local_addr()?;
     TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    let ports = addr.port().to_string();
+    #[cfg(windows)]
+    let host = platform::broker::requested()
+        .then(platform::broker::listener)
+        .transpose()?;
+    #[cfg(windows)]
+    let ports = match &host {
+        Some((_, port)) => {
+            TcpStream::connect_timeout(
+                &(Ipv4Addr::LOCALHOST, *port).into(),
+                Duration::from_secs(1),
+            )?;
+            format!("{port},{ports}")
+        }
+        None => ports,
+    };
     #[cfg(target_os = "macos")]
     let _unix = {
         use std::os::unix::net::{UnixListener, UnixStream};
@@ -140,7 +177,7 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("invalid probe path"))?
             .into(),
-        addr.port().to_string(),
+        ports,
         (mode == Mode::WorkspaceOnly).to_string(),
         (network != ShellNetwork::Off).to_string(),
         network.external().to_string(),
@@ -161,6 +198,10 @@ fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
         let env = {
             let mut env = env;
             env.insert("LOCALAPPDATA".into(), platform::local_app_data(&scratch)?);
+            #[cfg(test)]
+            if kind == Check::Nested {
+                env.insert("MOC_TEST_BROKER".into(), "1".into());
+            }
             env
         };
         let (cmd, launch) = Launch::build(&policy, entry, args, env, &work, false)?;
@@ -213,7 +254,11 @@ fn execute(
         Box::new(
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(if cfg!(all(windows, test)) && kind == Check::Nested {
+                    Stdio::inherit()
+                } else {
+                    Stdio::null()
+                })
                 .spawn()?,
         )
     };
@@ -249,7 +294,12 @@ fn execute(
         if let Some(setup) = &mut launch {
             setup.confirm(policy, &Default::default(), pid)?;
         }
-        let end = Instant::now() + TIMEOUT;
+        let end = Instant::now()
+            + if cfg!(all(windows, test)) && kind == Check::Nested {
+                TIMEOUT * 5
+            } else {
+                TIMEOUT
+            };
         #[cfg(windows)]
         {
             let parent = policy.workspace.parent().unwrap();
@@ -281,6 +331,10 @@ fn execute(
                 {
                     anyhow::bail!(reason);
                 }
+                #[cfg(windows)]
+                if status.exit_code() == 19 {
+                    anyhow::bail!(moc_i18n::t!("core.sandbox.nested_peer").into_owned());
+                }
                 anyhow::ensure!(
                     status.success(),
                     "isolation test failed ({})",
@@ -311,7 +365,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
             args.next(),
         )?)));
     }
-    let port: u16 = text_arg(args.next())?.parse()?;
+    let ports = text_arg(args.next())?;
     let strict: bool = text_arg(args.next())?.parse()?;
     let network: bool = text_arg(args.next())?.parse()?;
     let external: bool = text_arg(args.next())?.parse()?;
@@ -345,9 +399,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     if readable(project.join("read-only")) == worker || writable(project.join("read-only")) {
         return Ok(13);
     }
-    let endpoint = (Ipv4Addr::LOCALHOST, port).into();
-    if TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_ok() != network {
-        return Ok(14);
+    for (index, port) in ports.split(',').take(2).enumerate() {
+        let endpoint = (Ipv4Addr::LOCALHOST, port.parse::<u16>()?).into();
+        if TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_ok() != network {
+            return Ok(if index == 0 { 14 } else { 19 });
+        }
     }
     if !external && network {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -385,11 +441,38 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         super::register_launcher()?;
         #[cfg(windows)]
         {
-            if let Err(code) = platform::boundary::verify_nested() {
+            if platform::broker::requested() {
+                if verify_windows().is_err() {
+                    return Ok(platform::boundary::NESTED_BROKER);
+                }
+            } else if let Err(code) = platform::boundary::verify_nested() {
                 return Ok(code);
             }
             if check(Mode::Workspace, ShellNetwork::Open, Check::Pipe).is_err() {
                 return Ok(platform::boundary::NESTED_LAUNCH);
+            }
+            #[cfg(debug_assertions)]
+            if platform::broker::requested() && std::env::var_os("MOC_TEST_BROKER").is_some() {
+                // 原生集成测试才运行额外探针；只输出固定的能力名和结果。
+                for (mode, network, kind) in [
+                    (Mode::WorkspaceOnly, ShellNetwork::Off, Check::Pipe),
+                    (Mode::WorkspaceOnly, ShellNetwork::Off, Check::Worker),
+                    (Mode::Workspace, ShellNetwork::Open, Check::Pty),
+                ] {
+                    let label = match kind {
+                        Check::Worker => "Worker",
+                        Check::Pty => "PTY",
+                        _ => "禁网",
+                    };
+                    eprintln!(
+                        "嵌套{label}：{}",
+                        if check(mode, network, kind).is_ok() {
+                            "通过"
+                        } else {
+                            "不可用"
+                        }
+                    );
+                }
             }
         }
         #[cfg(target_os = "macos")]

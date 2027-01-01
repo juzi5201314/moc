@@ -23,6 +23,7 @@ const NESTED_ENDPOINT: i32 = 51;
 const NESTED_VOLUMES: i32 = 52;
 const NESTED_BOUNDARY: i32 = 53;
 pub(in crate::sandbox) const NESTED_LAUNCH: i32 = 54;
+pub(in crate::sandbox) const NESTED_BROKER: i32 = 55;
 
 pub(in crate::sandbox) fn nested_failure(code: i32) -> Option<String> {
     use moc_i18n::t;
@@ -32,29 +33,46 @@ pub(in crate::sandbox) fn nested_failure(code: i32) -> Option<String> {
         NESTED_VOLUMES => t!("core.sandbox.nested_volumes"),
         NESTED_BOUNDARY => t!("core.sandbox.nested_boundary"),
         NESTED_LAUNCH => t!("core.sandbox.nested_launch"),
+        NESTED_BROKER => t!("core.sandbox.broker_failed"),
         _ => return None,
     };
-    Some(reason.into_owned())
+    Some(if matches!(code, NESTED_ENDPOINT | NESTED_BROKER) {
+        reason.into_owned()
+    } else {
+        format!("{reason}。{}", t!("core.sandbox.nested_host"))
+    })
 }
 
 /// 与独立启动的内层 moc 一样，先验证拒绝规则真正生效，再测工作区进程。
 pub(in crate::sandbox) fn verify_nested() -> Result<(), i32> {
     let root = SandboxScratch::new().map_err(|_| NESTED_PRIVATE)?;
-    verify_at(&root).map_err(|err| {
-        if let Some(api) = err.downcast_ref::<v1::Error>()
-            && api.operation.as_deref() == Some("CreateProcessSecurityEnvironment")
-            && api
-                .native_code
-                .as_deref()
-                .is_some_and(|code| code.eq_ignore_ascii_case("0x800706D9"))
-        {
-            NESTED_ENDPOINT
-        } else if err.is::<VolumeQuery>() {
-            NESTED_VOLUMES
-        } else {
-            NESTED_BOUNDARY
-        }
-    })
+    verify_at(&root).map_err(|err| stage(&err))
+}
+
+fn stage(err: &anyhow::Error) -> i32 {
+    if let Some(api) = err.downcast_ref::<v1::Error>()
+        && api.operation.as_deref() == Some("CreateProcessSecurityEnvironment")
+        && api
+            .native_code
+            .as_deref()
+            .is_some_and(|code| code.eq_ignore_ascii_case("0x800706D9"))
+    {
+        NESTED_ENDPOINT
+    } else if err.is::<VolumeQuery>() {
+        NESTED_VOLUMES
+    } else {
+        NESTED_BOUNDARY
+    }
+}
+
+pub(in crate::sandbox) fn diagnose(err: &anyhow::Error) -> String {
+    if super::broker::requested() {
+        return moc_i18n::t!("core.sandbox.broker_failed").into_owned();
+    }
+    if super::private::app_container().unwrap_or(false) {
+        return nested_failure(stage(err)).unwrap();
+    }
+    format!("{err:#}")
 }
 
 #[derive(Debug)]

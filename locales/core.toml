@@ -117,7 +117,11 @@ unchecked = { zh = "未检查", en = "not checked" }
 failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
 nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
 nested_private = { zh = "无法初始化内层沙盒的私有目录，外层工作区仍可用", en = "Cannot initialize the inner sandbox's private directories. The outer workspace is still available." }
-nested_endpoint = { zh = "Windows 在外层容器内没有提供创建第二层沙盒所需的 RPC 终结点（CreateProcessSecurityEnvironment 0x800706D9）。外层工作区仍可用", en = "Windows did not expose the RPC endpoint needed to create a second sandbox inside this container (CreateProcessSecurityEnvironment 0x800706D9). The outer workspace is still available." }
+nested_endpoint = { zh = "无法创建嵌套沙盒：Windows 创建接口未找到可用的 RPC 终结点（CreateProcessSecurityEnvironment 0x800706D9）。外层工作区仍可用。请从宿主 Windows 终端另开 moc，扩大目录权限无效。", en = "Cannot create a nested sandbox: Windows could not find an RPC endpoint (CreateProcessSecurityEnvironment 0x800706D9). The outer workspace still works. Start moc in a separate Windows host terminal. Directory grants cannot fix this." }
+broker_failed = { zh = "无法创建嵌套沙盒：宿主未能接受受限启动请求。外层工作区仍可用。请从宿主 Windows 终端另开 moc，无需扩大目录权限。", en = "Cannot create a nested sandbox: the host could not accept the restricted launch. The outer workspace still works. Start moc in a separate Windows host terminal instead of widening directory permissions." }
+broker_active = { zh = "当前工作区由外层 moc 在宿主上创建，最多嵌套一层。", en = "The outer moc creates this workspace on the host. Only one nested level is available." }
+nested_host = { zh = "请从宿主 Windows 终端另开 moc，无需扩大目录权限。", en = "Start moc in a separate Windows host terminal instead of widening directory permissions." }
+nested_peer = { zh = "内层沙盒与外层容器之间的回环访问不符合网络策略，已停用该组合。请从宿主 Windows 终端另开 moc。", en = "Loopback access between the inner sandbox and the outer container did not match the network policy. This combination is disabled. Start moc in a separate Windows host terminal." }
 nested_volumes = { zh = "内层沙盒无法查询卷路径以验证文件隔离，外层工作区仍可用", en = "The inner sandbox cannot query volume paths to verify file isolation. The outer workspace is still available." }
 nested_boundary = { zh = "内层沙盒未通过文件隔离自检，外层工作区仍可用", en = "The inner sandbox failed its file isolation check. The outer workspace is still available." }
 nested_launch = { zh = "内层工作区启动或隔离测试失败，外层工作区仍可用", en = "The inner workspace failed its launch or isolation test. The outer workspace is still available." }

@@ -85,6 +85,7 @@ fn detect_uncached() -> SandboxSupport {
 
 /// 一次访问的语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Access {
     Read,

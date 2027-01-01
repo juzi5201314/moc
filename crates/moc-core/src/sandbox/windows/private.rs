@@ -41,24 +41,28 @@ fn process_token() -> io::Result<OwnedHandle> {
 }
 
 fn user_sid() -> io::Result<String> {
+    sid_string(false)
+}
+
+fn sid_string(package: bool) -> io::Result<String> {
+    use windows_sys::Win32::Security::{TOKEN_APPCONTAINER_INFORMATION, TokenAppContainerSid};
+    let class = if package {
+        TokenAppContainerSid
+    } else {
+        TokenUser
+    };
     let token = process_token()?;
     // TOKEN_USER 内部的 SID 指向同一缓冲区，转换完成前必须保持其存活和对齐。
     unsafe {
         let mut size = 0;
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut size,
-        );
+        GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut size);
         if size < size_of::<TOKEN_USER>() as u32 {
             return Err(io::Error::last_os_error());
         }
         let mut buf = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
         if GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            class,
             buf.as_mut_ptr().cast(),
             size,
             &mut size,
@@ -66,9 +70,13 @@ fn user_sid() -> io::Result<String> {
         {
             return Err(io::Error::last_os_error());
         }
-        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+        let raw = if package {
+            (*buf.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        } else {
+            (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid
+        };
         let mut sid = ptr::null_mut();
-        if ConvertSidToStringSidW(user.User.Sid, &mut sid) == 0 {
+        if raw.is_null() || ConvertSidToStringSidW(raw, &mut sid) == 0 {
             return Err(io::Error::last_os_error());
         }
         let _sid = Local(sid.cast());
@@ -85,7 +93,28 @@ pub(super) fn create<T>(
     make: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {
     let flags = if directory { "OICI" } else { "" };
-    with_acl(&format!("D:P(A;{flags};GA;;;{})", user_sid()?), make)
+    let package = if !directory && app_container()? {
+        format!("(A;;GRGW;;;{})", sid_string(true)?)
+    } else {
+        String::new()
+    };
+    with_acl(
+        &format!("D:P(A;{flags};GA;;;{}){package}", user_sid()?),
+        make,
+    )
+}
+
+pub(super) fn broker_pipe<T>(
+    make: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    // 只授予数据读写，不授予创建下一实例的权限；身份还须通过专用 Job 和映像检查。
+    with_acl(
+        &format!(
+            "D:P(A;;GA;;;{})(A;;0x12018b;;;S-1-15-2-1)(A;;0x12018b;;;S-1-15-2-2)S:(ML;;NW;;;LW)",
+            user_sid()?
+        ),
+        make,
+    )
 }
 
 pub(super) fn fixture<T>(
@@ -131,9 +160,7 @@ pub(in crate::sandbox) fn create_dir(path: &Path) -> io::Result<()> {
     })
 }
 
-// MXC 将 LOCALAPPDATA 和 TEMP 重定向到私有 HOME 下的 Packages\sandbox.{…}\AC
-// 和 AC\Temp，但不保证目录存在。只补齐容器内的包目录，不修补宿主环境变量指向的路径。
-fn init_package_dirs(base: &Path) -> io::Result<()> {
+pub(super) fn app_container() -> io::Result<bool> {
     let token = process_token()?;
     let mut container = 0u32;
     let mut len = 0;
@@ -149,6 +176,11 @@ fn init_package_dirs(base: &Path) -> io::Result<()> {
     {
         return Err(io::Error::last_os_error());
     }
+    Ok(container != 0)
+}
+
+// MXC 重定向了包目录，但不保证它们存在。只初始化当前容器的私有目录。
+fn init_package_dirs(base: &Path) -> io::Result<()> {
     let Some(local) = base.ancestors().nth(3) else {
         return Ok(());
     };
@@ -159,7 +191,7 @@ fn init_package_dirs(base: &Path) -> io::Result<()> {
     else {
         return Ok(());
     };
-    if container == 0
+    if !app_container()?
         || !local.ends_with("AppData/Local")
         || !base.ends_with(Path::new("Packages").join(package).join("AC"))
         || !package

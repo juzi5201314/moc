@@ -89,7 +89,6 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
     sandbox.network = ShellNetwork::Off;
     sandbox.scratch = Some(scratch.clone());
     let program = &choice.program;
-    let rules = policy::compile(&sandbox, program, program, false)?;
     let (_, args) = crate::shell::command_line(choice, "exit 0");
     let args = args
         .iter()
@@ -107,6 +106,36 @@ fn probe(choice: &ShellChoice, mode: Mode, msys: bool) -> anyhow::Result<(Status
         env.insert(key.into(), path::dos(&scratch.tmp)?);
     }
     env.insert("PATH".into(), path::dos(&path::system_dir()?)?);
+    if super::broker::requested() {
+        use crate::{sandbox::native::Launch, tools::bash::ProcessGroup};
+        use std::{
+            os::windows::io::AsRawHandle,
+            process::Stdio,
+            time::{Duration, Instant},
+        };
+        let (mut cmd, mut launch) =
+            Launch::build(&sandbox, program, args, env, &scratch.tmp, false)?;
+        let group = ProcessGroup::new_windows(None)?;
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Err(error) = group.assign_running_process(child.as_raw_handle()) {
+            let _ = child.kill();
+            return Err(error.into());
+        }
+        launch.confirm(&sandbox, &Default::default(), Some(child.id()))?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                return Ok(classify(msys, status.code().unwrap_or(-1), &[]));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        return Ok((Status::Failed, Some("timeout (4 s)".into())));
+    }
+    let rules = policy::compile(&sandbox, program, program, false)?;
     request.environment = Some(env.into_iter().collect());
     request.network = Some(network(ShellNetwork::Off));
     request.filesystem = Some(rules.filesystem(false)?);

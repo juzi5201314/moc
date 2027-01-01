@@ -11,6 +11,7 @@ use mxc_sdk::v1::{
 use std::{io, path::Path, process::Command};
 
 pub(super) mod boundary;
+pub(super) mod broker;
 mod channel;
 mod path;
 mod policy;
@@ -22,12 +23,17 @@ mod volumes;
 pub(super) use channel::{Channel, accept, verify_peer};
 pub(super) use path::{file_id, fixed};
 pub(crate) use path::{identity, landing};
-pub(super) use policy::{Rules, compile, runtime_read, validate};
+pub(super) use policy::{Plan, Rules, runtime_read, validate};
 pub(super) use private::{PrivateDir, create_dir};
 pub(crate) use shell::{Bound, resolve, system_cmd};
 pub(super) use shell::{local_app_data, private_environment, wrap};
 
 pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
+    if broker::requested() {
+        return broker::probe()
+            .map(|_| Some(SandboxRunner::ProcessContainer))
+            .map_err(|_| moc_i18n::t!("core.sandbox.broker_failed").into_owned());
+    }
     let support = v1::platform_support();
     let reports = support
         .available_methods
@@ -47,7 +53,7 @@ pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
     Ok(Some(SandboxRunner::ProcessContainer))
 }
 
-pub(super) fn command(entry: &Path, _: &Rules) -> Result<Command, ToolError> {
+pub(super) fn command(entry: &Path, plan: &Plan) -> Result<Command, ToolError> {
     let mut command = Command::new(entry);
     let system = path::windows_dir().map_err(unavailable)?;
     let local =
@@ -59,6 +65,12 @@ pub(super) fn command(entry: &Path, _: &Rules) -> Result<Command, ToolError> {
         .env("WINDIR", &system)
         .env("LOCALAPPDATA", local)
         .env("PATH", path::system_dir().map_err(unavailable)?);
+    if matches!(plan, Plan::Nested { .. }) {
+        command.env(
+            broker::ENV,
+            std::env::var_os(broker::ENV).ok_or_else(|| unavailable("missing workspace broker"))?,
+        );
+    }
     Ok(command)
 }
 
@@ -121,7 +133,32 @@ fn container(command: String) -> ContainerRequest {
     request
 }
 
-pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerRequest> {
+pub(super) struct Target {
+    request: ContainerRequest,
+    host: Option<broker::Host>,
+}
+
+pub(super) fn prepare_target(mut request: Request) -> anyhow::Result<Target> {
+    let Plan::Local { rules, delegate } = request.rules else {
+        anyhow::bail!("missing host validation")
+    };
+    request
+        .env
+        .retain(|k, _| !k.eq_ignore_ascii_case(broker::ENV));
+    anyhow::ensure!(
+        request
+            .env
+            .iter()
+            .all(|(k, v)| !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0'))
+    );
+    let mut host = None;
+    if delegate
+        && !request.worker
+        && let Ok((server, name)) = broker::Host::bind(rules.clone())
+    {
+        request.env.insert(broker::ENV.into(), name);
+        host = Some(server);
+    }
     let mut target = container(shell::command_line(
         &request.program,
         &request.args,
@@ -132,9 +169,9 @@ pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerReques
     target.network = Some(network(if request.worker {
         super::ShellNetwork::Off
     } else {
-        request.rules.network
+        rules.network
     }));
-    target.filesystem = Some(request.rules.filesystem(request.worker)?);
+    target.filesystem = Some(rules.filesystem(request.worker)?);
     let probe = v1::probe(Some(&target))
         .map_err(|_| io::Error::other("workspace policy validation failed"))?;
     anyhow::ensure!(
@@ -144,13 +181,20 @@ pub(super) fn prepare_target(request: Request) -> anyhow::Result<ContainerReques
             && probe.needs_dacl_augmentation != Some(true),
         "workspace restrictions unavailable"
     );
-    Ok(target)
+    Ok(Target {
+        request: target,
+        host,
+    })
 }
 
-pub(super) fn spawn(request: ContainerRequest) -> Result<MxcProcess, v1::Error> {
+pub(super) fn spawn(target: Target) -> Result<MxcProcess, v1::Error> {
     let mut options = SpawnExtendedOptions::default();
     options.stdio = SpawnStdio::Inherit;
-    v1::spawn_with_extended_options(request, options)
+    let process = v1::spawn_with_extended_options(target.request, options)?;
+    if let Some(host) = target.host {
+        host.start(process.id());
+    }
+    Ok(process)
 }
 
 pub(super) fn wait(mut child: MxcProcess) -> anyhow::Result<i32> {

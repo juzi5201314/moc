@@ -22,12 +22,34 @@ mod probe;
 pub(crate) mod worker;
 pub(super) use probe::support;
 
-const ENTRY: &str = "--moc-workspace";
+pub(super) const ENTRY: &str = "--moc-workspace";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) const MAX_REQUEST: usize = 4 * 1024 * 1024;
+
+#[cfg(windows)]
+pub(super) fn authorize_terminal(
+    stream: &mut (impl Read + Write),
+    request: &Request,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(request)?;
+    anyhow::ensure!(bytes.len() <= MAX_REQUEST);
+    let mut reply = [0];
+    stream.read_exact(&mut reply)?;
+    anyhow::ensure!(reply == [READY]);
+    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    stream.write_all(&bytes)?;
+    stream.read_exact(&mut reply)?;
+    anyhow::ensure!(reply == [READY]);
+    stream.write_all(&[GO])?;
+    stream.read_exact(&mut reply)?;
+    anyhow::ensure!(reply == [STARTED]);
+    Ok(())
+}
 const READY: u8 = 1;
 const GO: u8 = 2;
-const STARTED: u8 = 3;
+pub(super) const STARTED: u8 = 3;
+#[cfg(windows)]
+pub(super) const BROKER_FAILED: u8 = 5;
 const FAILED: u8 = 4;
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> ToolError {
@@ -109,7 +131,7 @@ pub(super) struct Request {
     pub cwd: PathBuf,
     pub worker: bool,
     #[cfg(windows)]
-    pub rules: platform::Rules,
+    pub rules: platform::Plan,
     #[cfg(windows)]
     pub cmd: bool,
 }
@@ -141,7 +163,7 @@ impl Launch {
         Self::build(policy, Path::new(&wrapped.program), args, env, cwd, false)
     }
 
-    fn build(
+    pub(super) fn build(
         policy: &SandboxPolicy,
         program: &Path,
         args: Vec<String>,
@@ -163,7 +185,10 @@ impl Launch {
             ));
         }
         let grants = Self::grants(policy);
+        #[cfg(target_os = "macos")]
         let rules = platform::compile(policy, &image.path, entry, worker)?;
+        #[cfg(windows)]
+        let rules = platform::Plan::build(policy, &image.path, entry, worker)?;
         let mut command = platform::command(entry, &rules)?;
         command.arg(ENTRY).arg(std::process::id().to_string());
         let channel = platform::Channel::prepare(&mut command).map_err(unavailable)?;
@@ -242,6 +267,10 @@ impl Launch {
         stream.write_all(&[GO]).map_err(unavailable)?;
         match stream.read_exact(&mut reply) {
             Ok(()) if reply == [STARTED] => Ok(()),
+            #[cfg(windows)]
+            Ok(()) if reply == [BROKER_FAILED] => {
+                Err(unavailable(moc_i18n::t!("core.sandbox.broker_failed")))
+            }
             Ok(()) if reply == [FAILED] => {
                 Err(unavailable("restricted application could not be created"))
             }
@@ -259,6 +288,10 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     let Some(first) = args.next() else {
         return Ok(None);
     };
+    #[cfg(windows)]
+    if first == platform::broker::ENTRY {
+        return platform::broker::run().map(Some);
+    }
     if first == probe::ENTRY {
         return probe::run(args).map(Some);
     }
@@ -276,6 +309,14 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     stream.read_exact(&mut payload)?;
     let request: Request = serde_json::from_slice(&payload)?;
     anyhow::ensure!(request.program.is_absolute() && request.cwd.is_absolute());
+    #[cfg(windows)]
+    if matches!(request.rules, platform::Plan::Nested { .. }) {
+        stream.write_all(&[READY])?;
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        anyhow::ensure!(byte == [GO]);
+        return platform::broker::proxy(request, &mut stream).map(Some);
+    }
     let target = platform::prepare_target(request)?;
     stream.write_all(&[READY])?;
     let mut byte = [0];
