@@ -1638,14 +1638,12 @@ export const en: Record<MsgKey, string> = {
     "This device will be signed out. The Direct Token and private link will change. Other devices will stay signed in.",
   "direct.copy_token": "Copy Direct Token",
   "direct.settings": "Address and network settings",
-  "direct.lan": "Listen on all IPv4 interfaces after restart (LAN)",
+  "direct.lan": "Listen on all IPv4 interfaces (LAN)",
   "direct.http": "HTTP is not encrypted. Use a trusted LAN or encrypted private network.",
   "direct.reset": "Reset Direct Token",
   "direct.reset_help":
     "The old token and private link will stop working. All Direct devices will be signed out.",
   "direct.listening": "Listening on",
-  "direct.restart_local": "Loopback only after restart",
-  "direct.restart_lan": "LAN after restart",
   "direct.locked": "Another moc instance owns Direct in this directory. Manage it there.",
   "direct.invalid": "Check the address and proxy IP or make sure the request is still active.",
   "remote.login":
@@ -1732,6 +1730,7 @@ export const en: Record<MsgKey, string> = {
   "remote.error.locked":
     "Another moc instance is using this configuration. Stop the tunnel there first.",
   "remote.error.limit": "Device limit reached. Revoke an old device first.",
+  "remote.error.bind": "Could not switch interfaces. Check for a port conflict and try again.",
   "remote.error.network": "Could not reach the local Remote service.",
 
   // ---------- background jobs ----------

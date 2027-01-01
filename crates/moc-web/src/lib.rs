@@ -17,6 +17,7 @@ mod credentials;
 mod fonts;
 mod fsraw;
 mod image_playground;
+mod listener;
 mod remote;
 mod terminal;
 mod updates;
@@ -34,6 +35,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 pub use credentials::local_token;
+use listener::LocalListener;
+pub use listener::{Rebind, WebListener};
 use moc_i18n::t;
 use moc_shared::host::CoreServerHandle;
 use moc_web_host::WebHost;
@@ -71,11 +74,11 @@ pub struct WebOptions {
 pub async fn frontend_listener(
     home: &std::path::Path,
     options: &mut WebOptions,
-) -> anyhow::Result<TcpListener> {
+) -> anyhow::Result<WebListener> {
     let direct = remote::Direct::prepare(home, &options.cwd);
     let (listener, _) = bind(direct.bind_ip(), options.port, options.fallback).await?;
     options.port = listener.local_addr()?.port();
-    Ok(listener)
+    Ok(WebListener::new(listener)?)
 }
 
 pub fn announce(options: &WebOptions) {
@@ -132,9 +135,18 @@ pub async fn run_private(
     service: Arc<dyn moc_shared::update::UpdateService>,
     shutdown: impl Future<Output = ()>,
     incoming: tokio::sync::mpsc::Receiver<Incoming>,
+    changes: tokio::sync::mpsc::Sender<Rebind>,
 ) -> anyhow::Result<Option<u16>> {
     let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
-    let remote = remote::Remote::new(core.config_home(), addr, options.cwd.clone());
+    let home = core.config_home();
+    let mut direct = remote::Direct::prepare(&home, &options.cwd);
+    // 启动端预绑定后，目录租约可能已由其他实例取得。以实际持有的租约为准。
+    anyhow::ensure!(
+        listener::request(&changes, direct.bind_ip().is_unspecified()).await,
+        "无法应用 Web 监听范围"
+    );
+    direct.attach(changes);
+    let remote = remote::Remote::bound(home, addr, options.cwd.clone(), direct);
     serve(
         core,
         options,
@@ -149,8 +161,8 @@ pub async fn run_private(
 async fn bind_standalone(
     home: std::path::PathBuf,
     options: &mut WebOptions,
-) -> anyhow::Result<(TcpListener, remote::Remote)> {
-    let direct = remote::Direct::prepare(&home, &options.cwd);
+) -> anyhow::Result<(LocalListener, remote::Remote)> {
+    let mut direct = remote::Direct::prepare(&home, &options.cwd);
     let (listener, fell_back) = bind(direct.bind_ip(), options.port, options.fallback)
         .await
         .with_context(|| t!("web.err.bind_failed", port = options.port).into_owned())?;
@@ -166,6 +178,8 @@ async fn bind_standalone(
     tracing::info!(addr = %bound, "moc web 已启动");
     options.port = addr.port();
     // 选定监听地址时已取得目录锁，必须把同一个 Direct 交给服务。
+    let (listener, changes) = LocalListener::new(listener)?;
+    direct.attach(changes);
     let remote = remote::Remote::bound(home, addr, options.cwd.clone(), direct);
     Ok((listener, remote))
 }
@@ -179,32 +193,13 @@ pub async fn run(
     anyhow::ensure!(!options.token.is_empty(), "{}", t!("web.err.unauthorized"));
     let (listener, remote) = bind_standalone(core.config_home(), &mut options).await?;
     announce(&options);
-    serve(
-        core,
-        options,
-        service,
-        shutdown,
-        PrivateListenerProxy(listener),
-        remote,
-    )
-    .await
+    serve(core, options, service, shutdown, listener, remote).await
 }
 
-struct PrivateListenerProxy(TcpListener);
-impl axum::serve::Listener for PrivateListenerProxy {
-    type Io = tokio::net::TcpStream;
-    type Addr = std::net::SocketAddr;
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        axum::serve::Listener::accept(&mut self.0).await
-    }
-    fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        self.0.local_addr()
-    }
-}
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PrivateListenerProxy>>
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, LocalListener>>
     for Peer
 {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, PrivateListenerProxy>) -> Self {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, LocalListener>) -> Self {
         Self(*stream.remote_addr())
     }
 }

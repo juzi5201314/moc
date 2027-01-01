@@ -19,7 +19,7 @@ impl crate::remote::Remote {
             direct.timer_active = true;
             // 同一轮申请共用定时器；等待期间不持有实例租约。
             let state = std::sync::Arc::downgrade(&self.direct);
-            let stop = route.stop.clone();
+            let stop = direct.stop.clone();
             moc_shared::task::spawn(async move {
                 loop {
                     let Some(direct) = state.upgrade() else {

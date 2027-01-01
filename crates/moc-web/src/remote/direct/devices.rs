@@ -56,7 +56,12 @@ impl Direct {
     ) -> Option<CancellationToken> {
         let (index, _) = self.device(route, headers)?;
         let id = self.config.devices[index].id.clone();
-        Some(self.access.connect(id, &route.stop))
+        let access = if route.lan {
+            &mut self.lan_access
+        } else {
+            &mut self.access
+        };
+        Some(access.connect(id, &route.stop))
     }
 
     fn remember(&self, route: &Route, next: &mut Config) {
@@ -160,6 +165,7 @@ impl Direct {
         self.save(next)?;
         if let Some(id) = id {
             self.access.disconnect(id);
+            self.lan_access.disconnect(id);
         } else {
             self.disconnect();
         }
