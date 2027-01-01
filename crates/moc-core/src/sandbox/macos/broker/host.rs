@@ -41,6 +41,11 @@ impl Drop for Socket {
 
 impl Socket {
     pub(super) fn bind(root: &Path) -> io::Result<Self> {
+        if super::identity::sandboxed()? {
+            return Err(io::Error::other(
+                "cannot delegate further from a sandboxed process",
+            ));
+        }
         // 控制端点位于私有根，不放进授予命令的 tmp、var-tmp、home 子目录。
         let path = root.join(format!("b{:016x}", Uuid::now_v7().as_u128() as u64));
         let listener = UnixListener::bind(&path)?;
@@ -116,50 +121,14 @@ impl Host {
             return Ok(());
         }
         anyhow::ensure!(op == [SPAWN], "invalid workspace broker operation");
-        let mut launch = || -> anyhow::Result<_> {
-            let rules: Rules = native::read_request(&mut pipe)?;
-            let worker = rules.worker;
-            let profile = rules.delegated(&self.rules, entry)?;
-            peer.descendant(owner, std::process::id())?;
-            peer.image(native::executable()?)?;
-            let mut cmd = command(entry, &profile)?;
-            cmd.arg(super::ENTRY).arg(std::process::id().to_string());
-            let mut channel = Channel::prepare(&mut cmd)?;
-            let mut errors = tempfile::tempfile_in(self.socket.path.parent().unwrap())?;
-            cmd.stdin(OwnedFd::from(pipe.try_clone()?))
-                .stdout(Stdio::null())
-                .stderr(errors.try_clone()?);
-            // 不继承宿主的控制终端。管道和 PTY 都需要可独立回收的进程组。
-            unsafe {
-                cmd.pre_exec(|| {
-                    if libc::setsid() < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            let child = cmd.spawn().context("launch nested Seatbelt")?;
-            let pid = child.id();
-            let task = Task::track(child)?;
-            let mut setup = channel.connect(pid)?;
-            native::failure::ready(&mut setup, "nested Seatbelt entry").map_err(|e| {
-                anyhow::anyhow!(crate::sandbox::diagnostics::probe_error(
-                    &mut errors,
-                    e.to_string()
-                ))
-            })?;
-            super::super::verify_peer(pid, native::executable()?)?;
-            setup.write_all(&[worker as u8])?;
-            Ok(task)
-        };
-        let mut task = match launch() {
+        let mut task = match self.launch(&mut pipe, peer, owner, entry) {
             Ok(task) => task,
             Err(error) => {
                 native::failure::send(&mut pipe, &format!("{error:#}"))?;
                 return Ok(());
             }
         };
-        // 此后控制请求和描述符由已受限的子进程直接接收。未进入沙盒时不会有放行回复。
+        // 此后只向代理发送状态，不再读取命令或标准流。
         pipe.write_all(&[native::READY])?;
         loop {
             if let Some(status) = task.child.try_wait()? {
@@ -173,6 +142,54 @@ impl Host {
             }
             thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    fn launch(
+        &self,
+        pipe: &mut UnixStream,
+        peer: Process,
+        owner: Process,
+        entry: &Path,
+    ) -> anyhow::Result<Task> {
+        let rules: Rules = native::read_request(pipe)?;
+        let worker = rules.worker;
+        let profile = rules.delegated(&self.rules, entry)?;
+        peer.descendant(owner, std::process::id())?;
+        peer.image(native::executable()?)?;
+        let mut cmd = command(entry, &profile)?;
+        cmd.arg(super::ENTRY).arg(std::process::id().to_string());
+        let mut channel = Channel::prepare(&mut cmd)?;
+        let root = self
+            .socket
+            .path
+            .parent()
+            .context("missing private broker directory")?;
+        let mut errors = tempfile::tempfile_in(root)?;
+        cmd.stdin(OwnedFd::from(pipe.try_clone()?))
+            .stdout(Stdio::null())
+            .stderr(errors.try_clone()?);
+        // 不继承宿主的控制终端。管道和 PTY 都需要可独立回收的进程组。
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().context("launch nested Seatbelt")?;
+        let pid = child.id();
+        let task = Task::track(child)?;
+        let mut setup = channel.connect(pid)?;
+        native::failure::ready(&mut setup, "nested Seatbelt entry").map_err(|e| {
+            anyhow::anyhow!(crate::sandbox::diagnostics::probe_error(
+                &mut errors,
+                e.to_string()
+            ))
+        })?;
+        super::super::verify_peer(pid, native::executable()?)?;
+        setup.write_all(&[worker as u8])?;
+        Ok(task)
     }
 }
 

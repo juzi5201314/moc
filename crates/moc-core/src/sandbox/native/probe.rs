@@ -54,7 +54,9 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
     #[cfg(windows)]
     let verification = verify_windows().map_err(|e| platform::boundary::diagnose(&e));
     #[cfg(target_os = "macos")]
-    let verification = verify_seatbelt().map_err(|e| format!("Seatbelt broker: {e:#}"));
+    let verification = verify_seatbelt().map_err(|e| {
+        moc_i18n::t!("core.sandbox.seatbelt_broker", reason = format!("{e:#}")).into_owned()
+    });
     let ceiling = match verification {
         Ok(ceiling) => ceiling,
         Err(error) => {
