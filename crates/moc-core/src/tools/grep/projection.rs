@@ -5,6 +5,7 @@ use serde_json::Value;
 
 pub(super) struct Group {
     pub path: String,
+    pub use_paths: bool,
     pub rows: Vec<Row>,
     pub grant: Option<PageGrant>,
     pub more: bool,
@@ -15,6 +16,7 @@ impl Group {
     pub fn file(path: String) -> Self {
         Self {
             path,
+            use_paths: false,
             rows: Vec::new(),
             grant: None,
             more: false,
@@ -24,7 +26,7 @@ impl Group {
 
     fn continuation(&self, last: u64, more: bool, output: &mut String) {
         if more || self.more {
-            let next = super::next_match(&self.path, last + 1);
+            let next = super::next_match(&self.path, last + 1, self.use_paths);
             push_notice(
                 output,
                 &format!("[More matches; continue with {next} using the same pattern and options]"),
@@ -155,7 +157,7 @@ impl SearchOutput {
             notes.push_str("\n[Match positions capped; narrow the pattern or increase limit.]");
         }
         let files = groups.len();
-        let more_files = self.next.iter().any(|next| next.get("path").is_none());
+        let more_files = self.next.iter().any(|next| next.get("offset").is_none());
         let mut remaining = budget.tokens.saturating_sub(budget.counter.count(&notes));
         let mut grants = Vec::new();
         let mut output = String::new();

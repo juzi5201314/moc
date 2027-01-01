@@ -246,42 +246,69 @@ pub(super) async fn authorize_read(
     arguments: &Value,
     policy: &crate::sandbox::SandboxPolicy,
 ) -> Result<Authorization, CoreError> {
-    let Some(target) = arguments.get("path").and_then(Value::as_str) else {
-        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    let targets = match read_approvals(&ctx.cwd, tool_name, arguments, policy) {
+        Ok(targets) if targets.is_empty() => {
+            return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+        }
+        Ok(targets) => targets,
+        Err(path) => {
+            return Ok(Authorization::SandboxDenied(format!(
+                "read access to {} is denied by sandbox.deny_read_paths",
+                path.display()
+            )));
+        }
     };
-    if crate::resources::is_resource_uri(target) {
-        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
-    }
-    let path = absolute_target(&ctx.cwd, std::path::Path::new(target));
-    match policy.check(&path, crate::sandbox::Access::Read) {
-        crate::sandbox::Decision::Allow => {
-            Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
+    let paths: Vec<_> = targets.iter().map(|p| p.display().to_string()).collect();
+    let title = t!("core.err.sandbox_read", target = paths.join(", ")).into_owned();
+    let details = moc_protocol::methods::PermissionDetails {
+        heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
+        paths,
+        ..Default::default()
+    };
+    request_paths(
+        ctx,
+        tool_call_id,
+        tool_name,
+        targets,
+        crate::sandbox::Access::Read,
+        title,
+        None,
+        Some(details),
+        None,
+    )
+    .await
+}
+
+/// 任一搜索根被禁止时拒绝整个请求，其余需要授权的根合并询问。
+pub(super) fn read_approvals(
+    cwd: &std::path::Path,
+    tool_name: &str,
+    arguments: &Value,
+    policy: &crate::sandbox::SandboxPolicy,
+) -> Result<Vec<std::path::PathBuf>, std::path::PathBuf> {
+    let batch = arguments
+        .get("paths")
+        .filter(|_| tool_name == "grep")
+        .and_then(Value::as_array);
+    let targets = arguments
+        .get("path")
+        .into_iter()
+        .chain(batch.into_iter().flatten());
+    let mut ask = Vec::new();
+    for target in targets.filter_map(Value::as_str) {
+        if crate::resources::is_resource_uri(target) {
+            continue;
         }
-        crate::sandbox::Decision::Deny => Ok(Authorization::SandboxDenied(format!(
-            "read access to {} is denied by sandbox.deny_read_paths",
-            path.display()
-        ))),
-        crate::sandbox::Decision::Ask => {
-            let display_path = path.display().to_string();
-            let details = moc_protocol::methods::PermissionDetails {
-                heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
-                paths: vec![display_path],
-                ..Default::default()
-            };
-            request_paths(
-                ctx,
-                tool_call_id,
-                tool_name,
-                vec![path],
-                crate::sandbox::Access::Read,
-                t!("core.err.sandbox_read", target = target).into_owned(),
-                None,
-                Some(details),
-                None,
-            )
-            .await
+        let path = absolute_target(cwd, std::path::Path::new(target));
+        match policy.check(&path, crate::sandbox::Access::Read) {
+            crate::sandbox::Decision::Allow => {}
+            crate::sandbox::Decision::Deny => return Err(path),
+            crate::sandbox::Decision::Ask => ask.push(path),
         }
     }
+    ask.sort_unstable();
+    ask.dedup();
+    Ok(ask)
 }
 
 pub(super) fn absolute_target(
