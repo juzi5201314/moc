@@ -4,7 +4,7 @@ export function pruneXiaolaiFontFaces(code: string): string {
   const names = new Set(Array.from(files, (match) => match[1]));
   if (!names.size) return code;
 
-  // 仅清空 Xiaolai 的独立数组。保留变量声明，由打包器移除不再使用的文件路径。
+  // 只清空 Xiaolai 的独立数组，让打包器移除未引用的字体文件。
   return code.replace(/\[\s*\{\s*uri:\s*([\w$]+)\s*,[^;[\]]*\]/g, (array, uri) =>
     names.has(uri) ? "[]" : array,
   );

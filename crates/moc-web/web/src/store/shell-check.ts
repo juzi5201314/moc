@@ -20,7 +20,7 @@ let pending: Promise<ShellCheckResult> | undefined;
 export async function checkShell(cwd?: string, mode?: SessionPermission, notify = true) {
   pending = undefined;
   useShellCheck.setState({ report: null });
-  // 看服务端的工作目录，而不是浏览器所在的平台。旧版 Core 不提供这个可选诊断。
+  // 远程浏览器与运行 Shell 的主机可能使用不同平台。
   if (
     !cwd ||
     !/^(?:[a-z]:[\\/]|\\\\)/i.test(cwd) ||

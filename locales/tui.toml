@@ -2,9 +2,9 @@ _version = 2
 
 [tui.shell_check]
 title = { zh = "当前 Shell 与 Windows 工作区不兼容", en = "Shell incompatible with Windows workspaces" }
-message = { zh = "这个版本的 MSYS2 无法在工作区沙盒中启动。请选择支持 AppContainer 的 Git for Windows，或切换到其他 Shell。", en = "This MSYS2 runtime cannot start in the workspace sandbox. Choose a Git for Windows build with AppContainer support or switch shells." }
+message = { zh = "请改用支持 AppContainer 的 Git for Windows 或其他 Shell。", en = "Use a Git for Windows build with AppContainer support or switch shells." }
 version = { zh = "查看兼容版本", en = "View build" }
-preview = { zh = "已验证的 Git for Windows 预发布版。解压 PortableGit 后，在工具设置中选择其 bin\\bash.exe：", en = "Tested Git for Windows prerelease. Extract PortableGit and select its bin\\bash.exe in Tools settings:" }
+preview = { zh = "解压此预发布版 PortableGit，在工具设置中选择 bin\\bash.exe：", en = "Extract this PortableGit prerelease and select bin\\bash.exe in Tools settings:" }
 switch = { zh = "切换 Shell", en = "Switch shell" }
 later = { zh = "稍后处理", en = "Later" }
 ready = { zh = "工作区启动检查通过", en = "Workspace startup check passed" }
@@ -969,8 +969,8 @@ proxy_hint = { zh = "输入不含凭据的代理 URL，如 http://127.0.0.1:7890
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
 shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
-browser_custom_hint = { zh = "输入 Chromium 可执行文件路径或 CDP 地址，确认后检测可用性", en = "Enter a Chromium executable path or CDP URL to test on submit" }
-browser_custom_invalid = { zh = "浏览器路径或地址须为非空单行，不含控制字符。", en = "Browser path or URL must be a non-empty single line without control characters." }
+browser_custom_hint = { zh = "输入 Chromium 路径或 CDP 地址，确认后测试连接", en = "Enter a Chromium path or CDP URL to test it." }
+browser_custom_invalid = { zh = "请输入单行浏览器路径或地址，去掉控制字符。", en = "Enter a browser path or URL on one line without control characters." }
 browser_testing = { zh = "正在检测浏览器可用性：%{path}…", en = "Checking browser availability: %{path}…" }
 browser_test_failed = { zh = "浏览器可执行文件不可用或不是受支持的 Chromium 浏览器。", en = "Browser executable is unavailable or not a supported Chromium browser." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
@@ -1152,7 +1152,7 @@ editor_delete = { zh = "Delete", en = "Delete" }
 editor_cancel = { zh = "Cancel", en = "Cancel" }
 editor_save = { zh = "Save", en = "Save" }
 no_pending_plan = { zh = "当前会话没有可执行的计划。", en = "This session has no plan to run." }
-invalid_entity = { zh = "计划的正文或实体 URI 无效。", en = "The plan's body or entity URI is invalid." }
+invalid_entity = { zh = "计划内容或链接无效。", en = "Invalid plan content or link." }
 session_changed = { zh = "当前会话已切换，无法打开该计划。", en = "The session changed; cannot open that plan." }
 review_failed_fmt = { zh = "打开计划审阅失败：%{err}", en = "Failed to review plan: %{err}" }
 approve_failed_fmt = { zh = "计划审批失败：%{err}", en = "Plan approval failed: %{err}" }
@@ -1587,7 +1587,7 @@ confirm_remove_fmt = { zh = "强制移除 %{branch} 会丢弃未提交的改动�
 swarm_left_fmt = { zh = "遗留 %{n} 个蜂群工作树 · 约 %{size} · /worktree", en = "%{n} retained Swarm worktrees · about %{size} · /worktree" }
 swarm_all = { zh = "本会话遗留", en = "Session leftovers" }
 swarm_recheck = { zh = "重新核对", en = "Recheck" }
-swarm_confirm = { zh = "确认丢弃下列可清理项的未交付改动？保留已有提交的分支。[Y] 确认 / [Esc] 取消", en = "Discard undelivered changes for eligible items? Committed branches are kept. [Y] confirm / [Esc] cancel" }
+swarm_confirm = { zh = "丢弃可清理工作树中未交付的改动？保留有提交的分支。[Y] 确认 / [Esc] 取消", en = "Discard undelivered changes in eligible worktrees? Branches with commits are kept. [Y] confirm / [Esc] cancel" }
 swarm_result = { zh = "逐项清理结果 · [Esc] 返回工作树列表", en = "Cleanup results · [Esc] back to worktrees" }
 swarm_preparing = { zh = "准备中", en = "Preparing" }
 swarm_active = { zh = "使用中", en = "In use" }

@@ -1,7 +1,3 @@
-// 基于 Excalidraw 的矢量画板主弹窗：
-// 复用 Excalidraw 原生画布交互（图形/箭头/正交折线/手绘/文字/贴图无损裁剪/素材库/快捷键），
-// 集成 moc 的底图标注、Image Playground 固定比例画幅、一键 ELK 重排、版本保存与本地草稿恢复。
-
 import { Excalidraw, getSceneVersion, MainMenu, restoreElements } from "@excalidraw/excalidraw";
 import type {
   AppState,
@@ -168,7 +164,7 @@ export default function SketchDialog({
           ? "dark"
           : "light");
 
-  // 异步水合初始文档或底图，保证 Excalidraw 首次挂载即拥有完整场景与图片缓存
+  // 首次挂载 Excalidraw 前先加载文档和底图。
   useEffect(() => {
     let cancelled = false;
     fileRefsMapRef.current.clear();

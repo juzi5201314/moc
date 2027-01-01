@@ -128,7 +128,7 @@ impl Host {
                 return Ok(());
             }
         };
-        // 此后只向代理发送状态，不再读取命令或标准流。
+        // READY 之后通道只用于向代理报告状态。
         pipe.write_all(&[native::READY])?;
         loop {
             if let Some(status) = task.child.try_wait()? {

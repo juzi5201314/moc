@@ -1556,7 +1556,7 @@ impl AgentService for Core {
                 *environment = Some(registration.environment.clone());
                 binding.0 += 1;
                 binding.1 = Some(crate::session::store::now_ms());
-                // 已订阅的旧环境诊断不再送达。刷新时按新代次重新订阅。
+                // 清除旧环境的诊断订阅，刷新时按新代次订阅。
                 let mut sinks = self.inner.mcp_status_sinks.lock();
                 for id in hub.active_control_connections() {
                     sinks.remove(&id);

@@ -85,7 +85,7 @@ pub(super) fn unreferenced(
 ) -> Result<Vec<Candidate>, CoreError> {
     let keys: Vec<_> = files.par_iter().map(keys).collect();
     let unique: HashSet<_> = keys.iter().flatten().map(String::as_str).collect();
-    // 候选减少时原匹配结果仍覆盖全部关键字；有新关键字时不能沿用旧的未命中结论。
+    // 缓存只覆盖原有关键字；新增关键字时须重新检查未命中的文件。
     let mut previous = HashMap::new();
     if let Some(cache) = &mut cache
         && unique.iter().all(|key| cache.patterns.contains(*key))

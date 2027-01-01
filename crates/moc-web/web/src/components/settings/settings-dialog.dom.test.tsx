@@ -970,7 +970,7 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   }
 });
 
-it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用而非展开的模型", async () => {
+it("Roles 排除循环引用和非对话角色，保存角色引用而非解析后的模型", async () => {
   const restore = stubModelPicker();
   const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
   const roles = {
@@ -985,7 +985,7 @@ it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用�
   const global: SettingsDocument = {
     ...doc,
     document: { models: { roles } },
-    // 项目覆盖了 Explore，但写入全局层仍不能让它闭环。
+    // 项目覆盖 Explore 后，全局配置中的循环仍须识别。
     effective: { models: { roles: { ...roles, explore: "p/m:low" } } },
     fields: Object.keys(roles).map((key) => ({
       tab: "Models",
@@ -1260,7 +1260,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     const nav = within(view.getByRole("navigation"));
 
     fireEvent.click(nav.getByRole("button", { name: "Roles" }));
-    expect(view.getByText(/Explore、Browser/)).toBeTruthy();
+    expect(view.getByText("为各角色选择模型，配置 Fusion 组合。")).toBeTruthy();
     expect(view.getByTitle("models.roles.browser")).toBeTruthy();
     expect(view.getByRole("button", { name: "Explore" }).textContent).toBe("Parent Model");
 

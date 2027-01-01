@@ -90,7 +90,7 @@
   pointer-events: auto;
 }
 
-/* 短确认框不沿用移动端导出/帮助面板的整屏高度。 */
+/* 移动端仅导出和帮助面板需要整屏高度。 */
 .excalidraw .Modal.confirm-dialog .Modal__content {
   position: relative;
   inset: auto;

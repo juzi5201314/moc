@@ -116,17 +116,17 @@ verified = { zh = "已验证", en = "verified" }
 unchecked = { zh = "未检查", en = "not checked" }
 failed = { zh = "验证失败（%{reason}）", en = "check failed (%{reason})" }
 nested = { zh = "普通工作区内嵌套隔离：%{status}", en = "Nested isolation in workspace: %{status}" }
-nested_private = { zh = "无法初始化内层沙盒的私有目录，外层工作区仍可用", en = "Cannot initialize the inner sandbox's private directories. The outer workspace is still available." }
-nested_endpoint = { zh = "无法创建嵌套沙盒：Windows 创建接口未找到可用的 RPC 终结点（CreateProcessSecurityEnvironment 0x800706D9）。外层工作区仍可用。请从宿主 Windows 终端另开 moc，扩大目录权限无效。", en = "Cannot create a nested sandbox: Windows could not find an RPC endpoint (CreateProcessSecurityEnvironment 0x800706D9). The outer workspace still works. Start moc in a separate Windows host terminal. Directory grants cannot fix this." }
-broker_failed = { zh = "无法创建嵌套沙盒：宿主未能接受受限启动请求。外层工作区仍可用。请从宿主 Windows 终端另开 moc，无需扩大目录权限。", en = "Cannot create a nested sandbox: the host could not accept the restricted launch. The outer workspace still works. Start moc in a separate Windows host terminal instead of widening directory permissions." }
-broker_active = { zh = "当前工作区由外层 moc 在宿主上创建，最多嵌套一层。", en = "The outer moc creates this workspace on the host. Only one nested level is available." }
-seatbelt_broker = { zh = "无法验证外层 moc 的 Seatbelt 委托：%{reason}。请确认使用同一份 moc，或从宿主终端另开会话。", en = "Cannot verify the outer moc Seatbelt broker: %{reason}. Use the same moc executable or start a separate session in a host terminal." }
+nested_private = { zh = "无法初始化内层沙盒的私有目录", en = "Cannot initialize private directories for the nested sandbox" }
+nested_endpoint = { zh = "无法创建嵌套沙盒：找不到 RPC 终结点（0x800706D9）。请在 Windows 宿主终端另开 moc。", en = "Cannot create a nested sandbox: RPC endpoint unavailable (0x800706D9). Start moc in a Windows host terminal." }
+broker_failed = { zh = "无法创建嵌套沙盒：宿主未接受启动请求。请在 Windows 宿主终端另开 moc。", en = "Cannot create a nested sandbox: host launch request failed. Start moc in a Windows host terminal." }
+broker_active = { zh = "外层 moc 已创建此工作区，最多嵌套一层。", en = "The outer moc created this workspace. Only one level of nesting is supported." }
+seatbelt_broker = { zh = "Seatbelt 代理验证失败：%{reason}。请使用同一份 moc 或在宿主终端另开会话。", en = "Seatbelt broker check failed: %{reason}. Use the same moc binary or start moc in a host terminal." }
 nested_network = { zh = "内层沙盒不能扩大外层的网络权限。", en = "The nested sandbox cannot exceed the outer sandbox's network permissions." }
-nested_host = { zh = "请从宿主 Windows 终端另开 moc，无需扩大目录权限。", en = "Start moc in a separate Windows host terminal instead of widening directory permissions." }
-nested_peer = { zh = "内层沙盒与外层容器之间的回环访问不符合网络策略，已停用该组合。请从宿主 Windows 终端另开 moc。", en = "Loopback access between the inner sandbox and the outer container did not match the network policy. This combination is disabled. Start moc in a separate Windows host terminal." }
-nested_volumes = { zh = "内层沙盒无法查询卷路径以验证文件隔离，外层工作区仍可用", en = "The inner sandbox cannot query volume paths to verify file isolation. The outer workspace is still available." }
-nested_boundary = { zh = "内层沙盒未通过文件隔离自检，外层工作区仍可用", en = "The inner sandbox failed its file isolation check. The outer workspace is still available." }
-nested_launch = { zh = "内层工作区启动或隔离测试失败，外层工作区仍可用", en = "The inner workspace failed its launch or isolation test. The outer workspace is still available." }
+nested_host = { zh = "请在 Windows 宿主终端另开 moc。", en = "Start moc in a Windows host terminal." }
+nested_peer = { zh = "沙盒间的回环访问不符合网络策略。请在 Windows 宿主终端另开 moc。", en = "Loopback between sandboxes violates network policy. Start moc in a Windows host terminal." }
+nested_volumes = { zh = "内层沙盒无法查询卷路径以验证文件隔离", en = "Cannot query volume paths to verify file isolation in the nested sandbox" }
+nested_boundary = { zh = "内层沙盒未通过文件隔离检查", en = "The nested sandbox failed the file isolation check" }
+nested_launch = { zh = "内层沙盒启动或隔离检查失败", en = "The nested sandbox failed its startup or isolation check" }
 terminal = { zh = "已验证的终端：%{modes}", en = "Verified PTY: %{modes}" }
 terminal_unchecked = { zh = "终端：未检查", en = "PTY: not checked" }
 net_open = { zh = "联网", en = "online" }
@@ -190,7 +190,7 @@ desc = { zh = "新会话默认使用的模型。", en = "Default model for new s
 
 [core.config.fields.models_roles_explore]
 label = { zh = "Explore", en = "Explore" }
-desc = { zh = "Explore 子代理使用的模型。选择 Off 可停用该子代理。", en = "Model for the Explore subagent. Select Off to disable it." }
+desc = { zh = "搜索代码并梳理项目结构。", en = "Search code and map the project structure." }
 
 [core.config.fields.swarm_max_members]
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
@@ -230,7 +230,7 @@ desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）
 
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
-desc = { zh = "自动生成会话标题。选择 Local Rules 只用本地规则，不调用模型。", en = "Generate session titles automatically. Local Rules uses no model." }
+desc = { zh = "选择 Local Rules 可在本地生成标题。", en = "Choose Local Rules to generate titles locally." }
 
 [core.config.fields.models_roles_title_fallback_to_main]
 label = { zh = "Title Fallback", en = "Title Fallback" }
@@ -273,7 +273,7 @@ label = { zh = "Concurrent Commands", en = "Concurrent Commands" }
 desc = { zh = "候选命令、依赖安装和验收共用。", en = "Shared by helper commands, installs and acceptance checks." }
 [core.config.fields.turbo_models]
 label = { zh = "Candidate Models", en = "Candidate Models" }
-desc = { zh = "每行一个模型选择器；inherit 继承主模型。选定的供应商会收到任务与附件。", en = "One model selector per line. Inherit uses the lead model. Each chosen provider receives the task and attachments." }
+desc = { zh = "每行一个模型，inherit 表示使用主模型。", en = "Enter one model per line. Use inherit for the lead model." }
 [core.config.fields.turbo_selection]
 label = { zh = "Selection", en = "Selection" }
 desc = { zh = "同组只选一个通过验收的实现。", en = "Choose one verified implementation per group." }
@@ -282,28 +282,28 @@ label = { zh = "Model Assignment", en = "Model Assignment" }
 desc = { zh = "控制同组候选的模型和实现方向。", en = "Assign models and directions within a group." }
 [core.config.fields.models_roles_boost_worker]
 label = { zh = "Boost Worker", en = "Boost Worker" }
-desc = { zh = "每轮先执行任务。所选供应商会收到任务和附件。", en = "Start each round. The selected provider receives the task and attachments." }
+desc = { zh = "每轮先执行任务。", en = "Make the first pass at the task each round." }
 
 [core.config.fields.models_roles_boost_improver]
 label = { zh = "Boost Improver", en = "Boost Improver" }
-desc = { zh = "复核并改进初步结果。所选供应商会收到任务、附件和交接报告。", en = "Review and improve the initial result. The selected provider receives the task, attachments, and handoff report." }
+desc = { zh = "复查并改进第一位助手的结果。", en = "Review and improve the first agent’s work." }
 
 [core.config.fields.models_roles_approval]
 label = { zh = "Permission Review", en = "Permission Review" }
-desc = { zh = "仅限全局。模型可批准一次，或在本会话内允许重复的常规请求。所选供应商会收到操作、用户需求和部分上下文，可能收费。模型无法判断时仍可能需要你确认。", en = "Global only. The model can approve once or allow routine requests for this session. The provider receives the action, user request, and limited context. Charges may apply. Inconclusive reviews may still prompt you." }
+desc = { zh = "让模型审批权限请求，常规操作可在本会话内免重复确认。", en = "Let the model approve requests once or, for routine actions, for the session." }
 [core.config.fields.boost_max_rounds]
 label = { zh = "Boost Round Limit", en = "Boost Round Limit" }
-desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
+desc = { zh = "含首轮，设为 0 则不限轮数。", en = "Includes the first round. Set to 0 for unlimited rounds." }
 [core.config.fields.plan_review_mode]
 label = { zh = "Plan Review", en = "Plan Review" }
-desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
+desc = { zh = "手动审查或提交计划后自动审查。若模型判定目标无法实现，始终自动复核。", en = "Review plans manually or on submission. Claims that a goal is impossible are always checked." }
 
 [core.config.opt.plan_review]
 manual = { zh = "Manual", en = "Manual" }
 auto = { zh = "Auto", en = "Auto" }
 [core.config.fields.plan_unattended_strategy]
 label = { zh = "Unattended Plan Strategy", en = "Unattended Plan Strategy" }
-desc = { zh = "仅限全局。多代理会增加模型用量。人工审批时自行选择。", en = "Global only. Multi-agent strategies incur extra usage. Manual approval uses your selection." }
+desc = { zh = "选择自动执行计划时使用的策略。", en = "Choose a strategy for unattended plan execution." }
 [core.config.opt.plan_strategy]
 normal = { zh = "Normal", en = "Normal" }
 recommended = { zh = "Follow Recommendation", en = "Follow Recommendation" }
@@ -314,15 +314,15 @@ turbo_git = { zh = "写入任务可能初始化 Git 并创建工作树。", en =
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Browser 子代理使用的模型。选择 Off 可停用该子代理。", en = "Model for the Browser subagent. Select Off to disable it." }
+desc = { zh = "浏览网页并与页面交互。", en = "Browse and interact with web pages." }
 
 [core.config.fields.models_roles_image_gen]
 label = { zh = "Image Generation", en = "Image Generation" }
-desc = { zh = "生图工具使用的模型。选择 Off 可停用该工具。", en = "Model for the image generation tool. Select Off to disable it." }
+desc = { zh = "根据提示词生成图片。", en = "Generate images from prompts." }
 
 [core.config.fields.models_roles_compaction_evidence]
 label = { zh = "Compaction Evidence", en = "Compaction Evidence" }
-desc = { zh = "压缩时由决策模型筛选工具原文。少量用户需求和工具原文会发往项目生效的服务，项目可覆盖服务地址，可能计费。", en = "Let a decision model rank tool excerpts during compaction. Short user requests and tool excerpts go to the effective service. Projects can override its URL. Charges may apply." }
+desc = { zh = "压缩上下文时，挑选要保留的工具输出。", en = "Choose which tool outputs to keep when compacting context." }
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
@@ -601,11 +601,11 @@ desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en
 
 [core.config.fields.tools_browser_executable]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Auto 启动独立浏览器。选中 CDP 后记住地址，可复用已有登录态，请只连接可信的浏览器。", en = "Auto launches a separate browser. Selecting CDP saves its address and can reuse logins. Only connect to a trusted browser." }
+desc = { zh = "Auto 启动独立浏览器；CDP 可复用登录状态，只连接可信浏览器。", en = "Auto starts a separate browser. CDP can reuse logins, so connect only to trusted browsers." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "自动探测本机 127.0.0.1 的 9222–9224 端口。其他端口或远程浏览器可填写 HTTP 或 WebSocket 地址。", en = "Discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here." }
+desc = { zh = "自动检测本机 9222–9224 端口，其他地址请手动填写。", en = "moc checks local ports 9222–9224. Enter other addresses manually." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }
@@ -649,7 +649,7 @@ desc = { zh = "超过按 OOM 终止，0 表示不设，非 0 时须 ≥ 软限�
 
 [core.config.fields.tools_bash_limits_memory_total_bytes]
 label = { zh = "Shared Memory Cap (bytes)", en = "Shared Memory Cap (bytes)" }
-desc = { zh = "同一 moc 进程内所有受限 Bash 命令合计可用的内存。仅 Linux 生效，0 表示关闭，非零时至少 64 MiB。", en = "Total memory for all limited Bash commands in this moc process. Linux only. Set to 0 to disable or at least 64 MiB to enable." }
+desc = { zh = "同一 moc 进程的受限命令共用（仅 Linux）。至少 64 MiB，0 关闭。", en = "Shared by all limited commands in one moc process on Linux. Minimum 64 MiB; 0 disables the cap." }
 [core.config.fields.tools_bash_limits_memory_swap_bytes]
 label = { zh = "Swap Budget (bytes)", en = "Swap Budget (bytes)" }
 desc = { zh = "单条命令最多可占用的 swap 字节数，0 表示不限（仅 Linux）。", en = "Maximum swap bytes a single command may occupy; 0 means unlimited (Linux only)." }
@@ -805,7 +805,7 @@ desc = { zh = "启用此项。", en = "Enable this item." }
 
 [core.config.keys.api]
 label = { zh = "API", en = "API" }
-desc = { zh = "切换聊天协议时自动转换等价参数。保存后，目标协议不支持的已知参数和专用请求头会移除。", en = "Switching chat protocols converts equivalent parameters. Saving removes known parameters and protocol-specific headers unsupported by the new API." }
+desc = { zh = "切换协议时转换等价参数，保存时移除不兼容的已知参数和专用请求头。", en = "Switching APIs converts equivalent settings. Saving drops incompatible known parameters and API headers." }
 
 [core.config.keys.base_url]
 label = { zh = "Base URL", en = "Base URL" }
@@ -921,7 +921,7 @@ desc = { zh = "将只读文件 bash 命令自动转发到内置工具，并引�
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }
-desc = { zh = "Full 会话检查语法陷阱和删除目标。沙盒始终禁止删除或清空系统根、家目录。", en = "Check syntax traps and deletion targets in Full sessions. The sandbox always blocks deleting or clearing system and home roots." }
+desc = { zh = "Full 下检查危险语法和删除目标。沙盒始终禁止清空根目录和主目录。", en = "Check risky syntax and deletion targets in Full mode. Sandboxes block wiping root and home directories." }
 
 [core.config.keys.deny_patterns]
 label = { zh = "Deny Patterns", en = "Deny Patterns" }
@@ -1722,7 +1722,7 @@ sandbox_policy_changed = { zh = "沙盒策略已变，请重新加载配置并�
 sandbox_global_memory = { zh = "全局配置由嵌入方提供，不能通过文件修改", en = "Global settings are provided by the host and cannot be edited on disk." }
 sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，无法只为项目保存授权", en = "Project and global settings share a file. A project-only grant cannot be saved." }
 sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
-sandbox_missing = { zh = "未验证沙盒能力 %{probe}，没有可用的探测结果", en = "No sandbox probe result is available for %{probe}" }
+sandbox_missing = { zh = "没有 %{probe} 的沙盒检测结果", en = "No sandbox probe result for %{probe}" }
 permission_unavailable = { zh = "当前权限不可用，请重新选择", en = "Current permission unavailable. Choose another mode." }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
@@ -2004,7 +2004,7 @@ subagent_plan_unsupported = { zh = "子代理会话不支持计划模式", en = 
 [core.session]
 new_title = { zh = "New session", en = "New session" }
 plan_execution = { zh = "执行计划", en = "Execute plan" }
-storage_protected = { zh = "会话已受保护。请先在设置的会话空间中取消保护。", en = "This session is protected. Remove protection in Settings → Session → Session storage first." }
+storage_protected = { zh = "请先在「设置 → Session → 会话空间」取消保护。", en = "Unprotect the session in Settings → Session → Session storage first." }
 
 # ---- /session 与 /debuginfo 输出 ----
 

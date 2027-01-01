@@ -15,7 +15,7 @@
 
 ## 模式对比
 
-输入 `/permission` 或打开权限菜单。在 Workspace 下打开 Restrict External Reads 即为 `workspace-only`（配置和协议值 `workspace_only`）。TUI 用空格切换；设置页只保存一个 `default_mode`。选项取决于运行 moc 的主机和当前项目。旧配置和历史会话的 `landlock` 按 `workspace` 读取；工作区不可用时须手动选择其他模式。
+输入 `/permission` 或打开权限菜单。在 Workspace 下开启 **Strict**（设置页为 **Restrict External Reads**）即为 `workspace-only`（配置和协议值 `workspace_only`），TUI 按空格切换。可选模式由主机和项目决定。工作区不可用时，须手动选择其他模式。配置和会话中的 `landlock` 按 `workspace` 读取。
 
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
@@ -27,7 +27,7 @@
 
 ### 仅允许本机连接
 
-本地和外网默认都开启。在 Sandbox 设置中只关闭 **Allow External Network**（`network = true`、`external_network = false`），即可运行本地服务和测试。网络总开关 `network = false` 优先，仍按原有禁网策略执行。两项只约束受限 Shell，不改变网页工具、MCP 或 Full 的网络。
+本地和外网默认都开启。若只需运行本地服务和测试，在 Sandbox 设置中关闭 **Allow External Network**（`network = true`、`external_network = false`）。`network = false` 会同时禁用本地和外网。这两项只约束受限 Shell。
 
 - Linux 以每条命令的私有网络命名空间隔离外网与宿主。回环只在同一命令及其子进程间可用，服务与客户端应在一条命令中启动。原有禁网也使用独立命名空间，不保证关闭命名空间内部的回环。
 - macOS 和原生 Windows 的回环可能连接到宿主的数据库或代理等本地服务。仅回环模式不注入 HTTP(S) 或 SOCKS 代理，但不阻止本地服务自行转发。
@@ -96,30 +96,37 @@ Full 和 YOLO 下，模型仍收到禁止修改文件的指令，但 Bash 可写
 
 ### 用模型审批提权
 
-在全局 **Settings → Roles → Permission Review** 中选择对话模型（Off 表示关闭），或在全局配置中指定模型：
+在全局 **Settings → Roles → Permission Review** 选择对话模型，或编辑全局配置：
 
 ```toml
 [models.roles]
 approval = "provider/flash" # 默认 "none"，关闭自动审批
 ```
 
-也可以写 `approval = "role:explore"`，前提是 Explore 在全局配置中最终指向单个对话模型，而不是 `inherit`。项目覆盖 Explore 不会改变审批模型。
+也可以设置 `approval = "role:explore"`。Explore 必须在全局配置中指向单个对话模型，不能是 `inherit`。审批模型只读取全局角色配置。
 
-审批只处理需要授权的请求。已有权限直接使用；策略禁止或插件否决的请求不会交给模型。
+已有权限直接使用。策略或插件拒绝的操作直接终止。其余需要审批的请求按以下范围授权：
 
-模型可以批准一次，也可以为需要重复使用的低、中风险权限选择**本会话允许**。授权仅覆盖申请的路径或目录及其访问级别，或从 `workspace-only` 升至 `workspace` 的完整命令。目录授权包含目录内的内容；命令按原文匹配，不限定工作目录。模型不能扩大到父目录、命令前缀或写入永久规则。输入 `/permission clear` 可撤销本会话授权。
+- **仅限一次**：Full 提权、危险命令、凭据访问、可变脚本、高风险操作和失败重跑。
+- **可授权至会话结束**：低、中风险的路径和目录访问，以及从 `workspace-only` 提升至 `workspace` 的完整命令。目录授权包含其内容，访问级别以申请为准。命令按原文匹配，适用于所有工作目录。
 
-Full 提权、危险命令确认、凭据访问、可变脚本、高风险操作和失败重跑只能由模型逐次批准。正常档位下，正当但可能造成重大损失的操作可以转交本人；必要的凭据访问由模型判断。`unattended` 下有效裁决不弹窗，涵盖 Full 会话的执行确认。明确拒绝不会再问用户。超时、服务故障、证据不足或回复无效时，恢复原有审批规则，包括插件、免审、拒绝和人工选项，最高自主档也可能弹窗。`--print` 始终按 CLI 参数处理。
+模型只能批准申请的范围。会话授权不扩展到父目录或命令前缀，也不会写入永久规则。用 `/permission clear` 可提前撤销。
 
-所选供应商可能不同于主模型。请求包含实际操作、授权范围、用户需求及少量相关上下文。审批可核对计划片段、目标元数据和可读的工作区脚本片段，不能自行执行命令或联网调查。不要在命令或消息里粘贴秘密。一次审批通常请求一次模型，取证和高风险复核各可能增加一次费用，合计限时 30 秒。执行结果记录裁决来源、回退原因、耗时和用量。
+正常模式下，模型可将可能造成重大损失的操作交给你确认，必要的凭据访问由模型判断。`unattended` 直接执行有效裁决，包括 Full 会话的命令确认。模型明确拒绝时终止操作；超时、服务故障、证据不足或回复无效时，按常规规则处理，可能仍需人工确认。`--print` 按 CLI 参数处理。
+
+审批模型的供应商会收到操作、授权范围、需求及相关上下文。模型可核对计划、目标元数据和工作区脚本片段，不能执行命令或联网。请勿在命令或消息中粘贴密钥。
+
+每次审批限时 30 秒，通常调用模型一次，取证和高风险复核各可能增加一次调用。执行结果记录裁决来源、回退原因、耗时和用量。
 
 ### 失败后授权并重跑一次
 
-`on_denied = "ask"` 时，普通主会话的前台 Bash 在沙盒中失败后，moc 可以自动提出一份新申请，按与主动提权相同的规则审批。仅限 POSIX Shell 中带一个静态目录参数的 `mkdir -p`、`stat`、`ls`；命令、目标、工作目录、完整报错和沙盒规则须一致。例如 `mkdir -p ../sdk/cache` 缺少写权限且 `../sdk` 已存在时，只申请这个直接父目录的读写权限。读取目录只申请该目录的只读权限。
+启用 `on_denied = "ask"` 后，普通主会话的前台 Bash 因沙盒权限不足而失败时，moc 可按提权规则申请重跑。仅限 POSIX Shell 中带单个静态目录参数的 `mkdir -p`、`stat` 和 `ls`，且命令、目标、工作目录、完整报错和沙盒规则必须相符。
 
-**第一个进程已经退出，之前的改动不会回滚。** 批准后从头启动第二个进程。两次执行各有日志，模型收到一份结果。授权仅限第二个进程；再次失败不继续重跑。若需人工确认，仅接受在线控制该会话的全屏 TUI 或 WebUI。插件可以否决，不能代为批准。
+- `mkdir -p ../sdk/cache` 缺少写权限且 `../sdk` 已存在时，只申请直接父目录的读写权限。`stat` 和 `ls` 只申请目标目录的读取权限。
+- **首次执行的改动会保留。** 批准后用新进程从头执行一次，授权随该进程结束。两次执行分别记录日志，模型收到一份结果。
+- 需人工审批时，只有在线控制该会话的全屏 TUI 或 WebUI 可以批准。插件只能否决。
 
-后台任务（含自动转后台）、PTY、手动命令、子代理、只读或审查任务、Turbo、嵌套与恢复调用、已申请额外权限的命令及 Full/YOLO 不走这条路径。
+后台任务（含自动转后台）、PTY、手动命令、子代理、只读或审查任务、Turbo、嵌套与恢复调用、已申请额外权限的命令及 Full/YOLO 均跳过重跑。
 ### 按会话模式检查 Bash
 
 - **工作区沙盒（含临时提权至 Full）**：对能静态识别的删除或整体清空系统根、家目录直接拒绝。其他命令不做危险确认，实际读写和网络权限仍由沙盒限制。清空可写的工作区、共享缓存和 `/tmp` 可能影响其他进程。需要隔离敏感文件时请使用 `workspace_only` 或明确配置拒读路径。静态分析无法识别所有动态行为。
@@ -164,10 +171,12 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 
 `workspace` 默认开启 `share_tool_paths`。缓存分两类，均可跨会话复用：
 
-- **通用缓存**：沙盒把 `XDG_CACHE_HOME` 指向 moc 管理的可写目录。遵循这个变量的新工具无需内置规则。Unix 在宿主缓存根下使用 `moc/xdg`（缓存根优先取宿主 `XDG_CACHE_HOME`，默认 Linux 为 `~/.cache`、macOS 为 `~/Library/Caches`）；Windows 使用本地用户目录下的 `moc-build-cache/xdg`。不会因此开放整个宿主缓存根。
-- **特殊规则**：对不遵循 XDG 或需要复用宿主依赖的工具，单独处理缓存路径和锁。Unix 可复用 Zig、ccache、sccache、Deno、Go 语言服务、Coursier、Composer、Pipenv、PDM、NuGet、Ruby、CUDA、CuPy、Hugging Face 等已有的缓存子目录。缺少合适目录时，通过工具自身的变量指向通用缓存。Dart Pub、Poetry、Conda、Playwright、Puppeteer、Electron、PyTorch 等直接使用独立子目录。Ivy、sbt、Maven Wrapper、Android、Hex、opam、Cabal、Julia 等只共享已核实的对应数据目录。
+- **通用缓存**：`XDG_CACHE_HOME` 指向 moc 管理的可写目录。Unix 使用宿主缓存根下的 `moc/xdg`（优先取 `XDG_CACHE_HOME`，默认 Linux 为 `~/.cache`、macOS 为 `~/Library/Caches`）；Windows 使用本地用户目录下的 `moc-build-cache/xdg`。无法安全使用时改用会话私有缓存。
+- **工具专用缓存**：Unix 可复用 Zig、ccache、sccache、Deno、Go 语言服务、Coursier、Composer、Pipenv、PDM、NuGet、Ruby、CUDA、CuPy、Hugging Face 等的缓存子目录，缺少时改用通用缓存。
+  - Dart Pub、Poetry、Conda、Playwright、Puppeteer、Electron、PyTorch 等使用独立子目录。
+  - Ivy、sbt、Maven Wrapper、Android、Hex、opam、Cabal、Julia 等只共享已核实的数据目录。
 
-上面新增的专用变量（如 `DENO_DIR`、`PLAYWRIGHT_BROWSERS_PATH`）已有显式值时，普通共享模式保留这些值，但不据此扩大权限。无法安全使用通用目录时，`XDG_CACHE_HOME` 改用会话私有缓存。关闭共享或使用 `workspace-only` 时不再授写这些宿主缓存目录。忽略缓存变量且写入未授权路径的工具仍需目录授权。
+共享模式保留显式设置的 `DENO_DIR`、`PLAYWRIGHT_BROWSERS_PATH` 等变量，写入未授权路径仍需申请权限。关闭共享或使用 `workspace-only` 时，沙盒不为这些宿主缓存目录授予写权限。
 
 ### 其他平台规则
 - **临时文件和锁**：`TMPDIR`、`TMP`、`TEMP` 使用同一个有效临时目录。合成 HOME、会话运行数据与 overlay 工作层单独保存并按生命周期清理。pnpm 12 共享仓库必须共用全局和单库两把锁：锁位于有效 `XDG_RUNTIME_DIR` 下的 `pnpm-store-operation-locks-<uid>`，否则固定在 `/tmp` 下，和 `$TMPDIR` 无关。关闭临时共享后只为共享仓库开放这个锁目录。不能共用锁时，仓库和锁都改用私有目录。
@@ -176,10 +185,10 @@ deny_write_paths = []          # 强制禁止写入（最高优先级）
 - **构建缓存**：Windows 开启工具共享后在本地用户目录下单独建立 `moc-build-cache`，供 Cargo、NuGet 和 pnpm 元数据复用。pnpm 的存储和锁随会话隔离。macOS 为 SwiftPM 提供依赖缓存和会话内模块缓存，不改变系统对嵌套 Seatbelt 的限制。
 - **Linux**：工作区隔离挂载与进程。禁网使用独立网络命名空间。普通联网工作区保留 SSH Agent、Docker 等连接。
 - **Linux 嵌套沙盒**：普通工作区默认允许子进程创建用户命名空间，例如在测试中启动另一个 `bwrap`，无需申请 Full。内层仍受外层挂载和网络限制，宿主或容器也可能禁止嵌套。宿主状态目录只读时，内层 moc 可在外层会话私有的 `/var/tmp` 中创建沙盒状态目录。严格工作区禁止创建子用户命名空间，以减少不可信代码能调用的内核功能。
-- **Windows 嵌套沙盒**：在普通工作区中再次启动同一份 moc 时，内层通过专用管道请求外层启动器在宿主创建独立 MXC 进程。仅支持一层委托。文件权限取两层策略的交集，网络权限不得扩大；不能验证的路径或权限会被拒绝。内层启动器退出时，宿主回收对应进程树。第三方程序直接调用 MXC 或 Windows API 时不经过此通道。
-  - 外层 `/doctor` 的「普通工作区内嵌套隔离」验证联网工作区的文件读写、卷拒绝和回环访问。结果不代表 Windows 原生支持嵌套创建。
-  - 内层独立检查禁网、仅回环、终端和 Worker。即使已阻止连接宿主，若仍能连到外层容器，禁网自检也不通过。未通过的模式不可用，内置 Worker 无法验证禁网时禁止启动。
-  - 若提示无法创建嵌套沙盒或 `CreateProcessSecurityEnvironment 0x800706D9`，请从宿主 Windows 终端另开 moc 会话。外层工作区仍可用，无需扩大目录授权或切换到 Full。
+- **Windows 嵌套沙盒**：普通工作区内再次启动同一份 moc 时，外层启动器通过专用管道接收请求，在宿主创建独立 MXC 进程。只支持一层，文件权限取交集，网络权限受外层限制。无法验证的路径或权限一律拒绝。内层启动器退出时，宿主回收进程树。
+  - 该通道仅供 moc 使用。外层 `/doctor` 检查联网工作区的文件读写、卷拒绝和回环访问。
+  - 内层分别检查禁网、仅回环、终端和 Worker。禁网检查须同时阻止连接宿主和外层容器。检查失败时禁用相应模式；禁网检查失败时也禁用内置 Worker。
+  - 创建失败（如 `CreateProcessSecurityEnvironment 0x800706D9`）时，请在 Windows 宿主终端另开 moc。外层工作区仍可用。
 - **macOS 嵌套沙盒**：在普通工作区中通过 Shell、Node 等启动同一份 moc 时，可以再开一层受限工作区。内层通过私有套接字向外层 moc 请求启动；宿主核实进程身份和祖先关系后，在新的 Seatbelt 沙盒中执行命令。目标命令、环境和标准流只在受限进程之间交接。
   - 内层可写目录取两层授权的交集，任一层拒绝的路径仍被拒绝。外层仅回环时，内层只能选仅回环或禁网；外层禁网时，内层也必须禁网。内层可以选择严格工作区。管道、终端和内置 Worker 分别检查，失败不会改用 Full。
   - 外层 `/doctor` 的「普通工作区内嵌套隔离」检查联网工作区中的一次委托。要确认当前网络设置能否使用，请在内层查看 `/doctor`。例如 `workspace-loopback` 失败时，优先检查对应原因，不必放开外网。

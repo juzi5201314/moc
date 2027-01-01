@@ -457,7 +457,7 @@ impl ProviderGate {
         .await
     }
 
-    /// 可选辅助不排队、不占恢复探针，也不向共享健康窗口反馈成败。
+    /// 辅助请求只用空闲配额，恢复探针和共享健康统计留给常规请求。
     pub(crate) fn try_decision(
         self: &Arc<Self>,
         model: &crate::ResolvedDecisionModel,

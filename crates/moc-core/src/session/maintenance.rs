@@ -103,7 +103,7 @@ async fn parallel<T: Send + 'static>(
     .map_err(|e| CoreError::Session(e.to_string()))?
 }
 
-// 仅维护过程产物、暂存文件及旧版 uploads 根的临时文件，不进入附件摘要槽位。
+// uploads 只清理根目录的临时文件，子目录存放按摘要分组的附件。
 fn directories(paths: &SessionPaths, policy: &RetentionConfig) -> [(PathBuf, u64); 8] {
     [
         (paths.outputs(), policy.artifacts_days),

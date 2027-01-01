@@ -122,7 +122,7 @@ impl Tool for PlanTool {
     }
 }
 
-/// 原生与 execute 子调用都需要把计划变更和审查快照一起落盘。
+/// 直接调用和 execute 子调用都须同时保存计划变更与审查快照。
 pub(crate) fn review_call(name: &str, arguments: &str) -> bool {
     matches!(name, "plan" | "exit_plan")
         || (name == "edit"

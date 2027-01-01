@@ -1,4 +1,4 @@
-// 由宿主在 painted 后开启，隐藏、挂起和主题切换时撤销旧版本的候选结果。
+// 宿主在 painted 后开启检查；隐藏、挂起或切换主题时，待确认的结果失效。
 function monitorWidget(inspect, post, theme, config) {
   let enabled = false;
   let version = 0;

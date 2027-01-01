@@ -103,7 +103,6 @@ it("手动排序与 Todo 排序互相独立，裁剪与并发重排不会丢失�
 
   const before = useSessionMeta.getState();
   await flushSessionMetaSync();
-  // Core 回显未改动的顺序时沿用原引用。
   expect(useSessionMeta.getState().orderByCwd["/repo/a"]).toBe(before.orderByCwd["/repo/a"]);
   expect(useSessionMeta.getState().todoOrderByCwd["/repo/b"]).toBe(
     before.todoOrderByCwd["/repo/b"],

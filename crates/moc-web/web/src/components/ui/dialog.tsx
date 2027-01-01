@@ -91,8 +91,7 @@ function DialogOverlay({
   if (!modal) return null
 
   return (
-    // 绕过 Radix Overlay 内置的 react-remove-scroll：应用根容器已锁定 overflow:hidden，
-    // 直接渲染遮罩配合弹窗内 overscroll-contain 即可锁住底景且不再注册全局 non-passive wheel 监听。
+    // 根容器已隐藏溢出，弹窗内用 overscroll-contain 隔离滚动，避免 Radix Overlay 的全局 wheel 监听。
     <div
       data-slot="dialog-overlay"
       data-state={open ? "open" : "closed"}

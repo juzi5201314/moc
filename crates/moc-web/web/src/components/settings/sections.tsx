@@ -715,7 +715,7 @@ const CHAT_ROLES = [
   "approval",
 ];
 
-/** 从候选目标出发，只有走回当前角色的边会闭环。带斜杠的是普通模型 ID。 */
+/** 引用链中任一角色重复都算循环。带斜杠的选择器是模型 ID。 */
 function canFollowRole(doc: SettingsDocument, source: string, reference: string, global = false) {
   const seen = [source];
   let selector = reference;

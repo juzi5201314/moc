@@ -53,7 +53,7 @@ cargo build --release
 shell = 'D:\Dev Tools\msys64\usr\bin\bash.exe'
 ```
 
-Windows 工作区下，WebUI 和 TUI 会在启动或保存 Shell 设置后，在禁网的临时工作区中检查 Shell 能否启动。检查不执行项目单独指定的 Shell。确认 MSYS2 与沙盒不兼容时，同一安装只提醒一次；选择「稍后处理」后，仍可在 `/doctor` 的 Shell 项查看版本、路径和错误码。moc 不会自动切换 Shell 或改成 Full。
+Windows 下，WebUI 和 TUI 在启动或保存 Shell 设置时，用禁网的临时工作区测试 Shell，跳过项目单独指定的程序。若 MSYS2 与沙盒不兼容，每份安装只提醒一次。选「稍后处理」后，可在 `/doctor` 的 Shell 项查看版本、路径和错误码。
 
 请选用包含 [AppContainer 支持](https://github.com/git-for-windows/msys2-runtime/pull/148) 的 Git for Windows。弹窗链接指向已验证的预发布版。若要保留现有 Git，可把 PortableGit 解压到独立目录，在工具设置中将 Shell 指向其中的 `bin\bash.exe`。请使用整套发行版，不要单独替换 `msys-2.0.dll`。
 

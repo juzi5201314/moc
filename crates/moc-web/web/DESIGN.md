@@ -125,7 +125,7 @@
 ### 6.4 对话转写与活动流
 
 - **消息与内嵌工件**：用户消息为右对齐 `bg-bubble` 无框气泡；助手正文直接落在主舞台。交互组件（`widget`）默认落在 `rounded-xl bg-widget-stage p-4 ring-1 ring-inset ring-border-subtle` 画布中，上方配极简眉标与悬停显露的操作钮；矢量画板（`sketch`）基于 Excalidraw 渲染，透明底融入主舞台（带底图时加轻发丝框），支持 `Hand-drawn` / `Clean` 两种风格。
-- **Widget 设计归属**：用户指定的视觉参考和项目品牌优先。`native` 模拟工作台，`adaptive` 跟随宿主主题，`creative` 自管根样式与字体，只有根标记 `data-moc-tailwind="true"` 才额外载入标准 Tailwind。未标注沿用原机制。
+- **Widget 样式**：用户指定的参考和项目品牌优先。`native` 模拟工作台，`adaptive` 跟随宿主主题，`creative` 自定根样式与字体。显式指定设计模式时，在根元素标记 `data-moc-tailwind="true"` 可载入标准 Tailwind。
 - **沙盒控件**：选中用 `--accent-bg`（宿主 `--accent`），悬停用 `--hover-bg`，品牌与次要文字分别用 `--brand` 和 `--muted-foreground`；历史短名 `--accent`、`--muted` 分别保留品牌、次要文字语义。分段组透明，推荐标签用点线，不跟随选择移动；终端展示中点线用蓝色。只有稳定的可用性问题才在原操作区提供「修复显示」。
 - **过程折叠（Working / Worked）**：活跃段默认展开，标题带 `Shimmer` 与实时计时。`Settings → General → Collapse Work` 控制工作过程的折叠：`Never` 在回复结束后保持展开；`Previous Turns`（默认）逐段收起最新一轮的工作过程，模型正文常显，发送下一条用户消息后再整体收起前一轮；`All Turns` 在每轮结束时整体收起。收起后显示「Worked X +N −M」（无改动省略 `+N −M`）。
 - **工作段**：中间正文将过程切为多段，正常交付只归组紧邻其前的过程。计划卡、子代理交付卡、正式答复、便签和常显告警留在原位；两侧工作段独立计时、统计改动，等待审批不计时。失败、中断或等待时保留中间正文。展开后左侧 `border-border-subtle` 发丝线收纳子行，外层与内层折叠标题在滚动时支持层级吸顶。宽屏（≥56rem）悬停顶层活动行时在正文左外槽展示时刻。回到底部按钮置于独立层叠上下文之上（`z-30`）。
@@ -134,8 +134,9 @@
 - **活动行与工具块**：活动行高 26px，整行 tertiary 灰（动词 + 目标 + 紧跟尾注），无卡片外框与行首图标。内置工具使用首字母大写的规范名，MCP/插件保留原名；会话工件（Widget / Sketch / Artifact）展示自然语言动作与标题，不暴露原始扩展名或 diff。失败时动词染 `destructive`，原始错误收进尾注后的静默失败徽标浮层；工具级警告同样收进尾注后的静默警告徽标浮层（常规分页落在尾注）。连续同类只读工具合并为 `Read (N)` / `Grep (N)`，合并组头汇总显示警告计数。
 - **工具全局档位**：`Hidden` / `Brief`（`Ctrl+O` 切换），完整输出由单条点击展开至 `rounded-xl bg-code` 等宽卡。流式参数预览按终态形态渲染（`execute` 展示子调用树、`write`/`edit` 展示 6 行 `DiffCard`、`todo` 展示任务树），不吐原始 JSON。
 - **告警与本地便签**：`NoticeRow` 为左缘对齐无框单行，多行详情默认折叠至 `Details`。`/debuginfo`、`/session`、`/compact-skills` 等本地命令输出渲染为 `NoteBlockCard`（同心圆角灰托盘 + 白卡），新便签默认展开，下一条消息后自动收为单行摘要。上下文压缩以居中发丝分隔条 `CompactionDivider` 随工作段一起折叠，悬停展示分阶段明细。
-- **计划卡与审阅（`PlanCard` / `PlanReview`）**：对话内计划卡为 `rounded-xl bg-code` 轻卡（待审用主色 `Review plan`，其余用柔灰 `View`）。右侧审阅面板提供 `Plan` / `Diff` / `Source` / `Auto Review` 分段切换、版本切换、块级与行内批注及固定底栏（`Revise`/`Submit` 与执行分裂按钮）。归档计划只保留执行分裂按钮。主按钮初始为 `Approve & run`，之后沿用本浏览器上次审批成功的执行方式，不沿用模型、引擎或风险确认。
-- **执行策略**：与执行方式分开。沿用审阅标签的透明底，仅选中项铺 `bg-accent` 柔灰底，无描边、无投影。推荐项只在策略名下加细点线，悬停或键盘聚焦时显示提示。改选不移动点线，窄面板换行。
+- **计划卡与审阅（`PlanCard` / `PlanReview`）**：计划卡使用 `rounded-xl bg-code`，待审时显示主色 `Review plan`，其余显示柔灰 `View`。右侧面板提供 `Plan` / `Diff` / `Source` / `Auto Review`、版本切换、块级与行内批注。
+  - 底栏固定 `Revise` / `Submit` 和执行分裂按钮。归档计划只显示执行按钮。主按钮初始为 `Approve & run`，浏览器只记住上次审批成功的执行方式。
+  - 执行策略与执行方式分开显示。策略标签透明、无描边、无投影，选中项使用 `bg-accent`。推荐项下方的点线固定，悬停或键盘聚焦时显示提示。窄面板内可换行。
 - **计划批注**：选区下划线、上标和段下批注编号同色，同段按批注 ID 从主题色板取色，一轮内不重复。整段批注或引文无法唯一定位时用左引导线。点击左侧计数折叠本段批注，点击选区展开定位；已提交批注默认隐藏，从顶栏查看。编辑器原位展开，仅保留正文、`Cancel` 和 `Save`。
 - **权限确认与 Sandbox 设置**：`PermissionCard` 无外框、用左侧 2px 引导线标识挂起态，命令落在 `bg-code` 块内并高亮危险片段或可调授权范围；高危将 `Deny` 置首主色，常规将 `Allow once` 置首。`Settings → Sandbox` 置顶展示 `Allowed Folders` 与 `Allowed Commands`，正则模式原地展开三层可视化预览与试测卡。
 - **后台任务状态色**：完成/主动停止用中性灰，`monitored` 非零退出、信号终止与停滞用 `text-warn`，超时与常驻服务意外退出用 `text-destructive`；仅失败、停滞或异常退出项进入工作流异常汇总。

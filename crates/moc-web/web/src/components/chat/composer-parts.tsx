@@ -663,12 +663,13 @@ function AccessRow({
           {t(item.label)}
           <label
             htmlFor={switchId}
+            title={full ? undefined : t("perm.strict")}
             className={cn(
-              "flex cursor-pointer items-center gap-1.5 text-2xs font-medium",
+              "ml-auto flex cursor-pointer items-center gap-1.5 text-xs whitespace-nowrap",
               yolo ? "text-warn" : "text-muted-foreground",
             )}
           >
-            {t(full ? "perm.yolo" : "perm.strict")}
+            {t(full ? "perm.yolo" : "perm.strict_short")}
             <DropdownMenuItem
               asChild
               className="cursor-pointer rounded-full p-0.5"
@@ -681,6 +682,7 @@ function AccessRow({
                 checked={checked}
                 disabled={Boolean(disabledReason)}
                 onCheckedChange={onChange}
+                aria-label={full ? undefined : t("perm.strict")}
                 aria-description={description}
               />
             </DropdownMenuItem>
