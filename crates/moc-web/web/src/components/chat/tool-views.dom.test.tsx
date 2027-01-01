@@ -32,6 +32,20 @@ function bashTool(result: string, ok = false): ToolBlock {
   };
 }
 
+it.each([
+  ["bash", "brief"],
+  ["bash", "full"],
+  ["wait_agent", "brief"],
+  ["job", "full"],
+] as const)("%s 的 %s 档原始输出保留列对齐，多行共用一个横向滚动区", (name, level) => {
+  const line = `A  ${"x".repeat(256)}  B`;
+  const result = `${line}\nC  D`;
+  const tool = { ...bashTool(result, true), name };
+  const { container } = render(<div>{toolBody(tool, level, () => {})}</div>);
+  const outputs = container.querySelectorAll(".overflow-auto.whitespace-pre");
+  expect(Array.from(outputs, (node) => node.textContent)).toContain(result);
+});
+
 it("「内置工具优先」写改拦截常态不铺 raw 内容，展开只展示本地化摘要且剥离 JSON", () => {
   for (const level of ["hidden", "brief"] as const) {
     const { container, unmount } = render(

@@ -87,6 +87,24 @@ function MoreLines({ hidden, onExpand }: { hidden: number; onExpand: () => void 
 }
 
 const CARD = "overflow-hidden rounded-xl bg-code font-mono text-mono";
+// 原始输出按整块横向滚动，保留行内空白和多行列对齐。
+const RAW_TEXT = "overflow-auto whitespace-pre";
+const COMMAND_TEXT = cn(RAW_TEXT, "max-h-40 min-w-0 flex-1 text-foreground");
+
+function PreviewOutput({ lines, ansi }: { lines: string[]; ansi?: boolean }) {
+  if (lines.length === 0) return null;
+  return (
+    <pre className={cn(RAW_TEXT, "px-3 text-muted-foreground")}>
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 只读预览，行序即身份
+        <span key={index}>
+          {index > 0 && "\n"}
+          {ansi ? <Ansi>{line}</Ansi> : line}
+        </span>
+      ))}
+    </pre>
+  );
+}
 
 /** 带行号槽的代码：已加载语言走同步 Shiki 高亮零闪烁，首次按需加载期间回退纯文本。 */
 function CodeView({
@@ -156,7 +174,8 @@ function PlainOutput({
     <pre
       className={cn(
         CARD,
-        "overflow-auto px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]",
+        RAW_TEXT,
+        "px-3 py-2",
         error ? "text-destructive" : "text-muted-foreground",
       )}
       style={{ maxHeight }}
@@ -202,9 +221,7 @@ function TerminalCard({
     <div className={CARD}>
       <div className="group/cmd flex items-start gap-2 px-3 py-2">
         <span className="select-none text-text-tertiary">$</span>
-        <pre className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">
-          {command}
-        </pre>
+        <pre className={COMMAND_TEXT}>{command}</pre>
         <span className="opacity-0 transition-opacity group-hover/cmd:opacity-100">
           <CopyButton text={command} label={t("tv.copy_cmd")} />
         </span>
@@ -212,7 +229,8 @@ function TerminalCard({
       {(output || running) && (
         <pre
           className={cn(
-            "group/out relative max-h-80 overflow-auto border-t border-border-subtle px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]",
+            RAW_TEXT,
+            "group/out relative max-h-80 border-t border-border-subtle px-3 py-2",
             error ? "text-destructive" : "text-muted-foreground",
           )}
         >
@@ -242,21 +260,13 @@ function CommandBrief({
   return (
     <div className={cn(CARD, "py-1.5")}>
       {showCommand && (
-        <div className="truncate px-3 text-foreground">
+        <div className={cn(RAW_TEXT, "px-3 text-foreground")}>
           <span className="mr-2 select-none text-text-tertiary">$</span>
-          {command.replace(/\s+/g, " ").trim()}
+          {command.replace(/[\r\n]+/g, " ").trim()}
         </div>
       )}
       {tail.hidden > 0 && <MoreLines hidden={tail.hidden} onExpand={onExpand} />}
-      {visibleLines.map((line, index) => (
-        <div
-          // biome-ignore lint/suspicious/noArrayIndexKey: 输出行只读，行序即身份
-          key={index}
-          className="truncate px-3 whitespace-pre text-muted-foreground"
-        >
-          <Ansi>{line || " "}</Ansi>
-        </div>
-      ))}
+      <PreviewOutput lines={visibleLines} ansi />
     </div>
   );
 }
@@ -273,9 +283,7 @@ function PreferBuiltinBlockedView({ command, hint }: { command: string; hint: Pr
       {command && (
         <div className="group/cmd flex items-start gap-2 px-3 py-2">
           <span className="select-none text-text-tertiary">$</span>
-          <pre className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">
-            {command}
-          </pre>
+          <pre className={COMMAND_TEXT}>{command}</pre>
           <span className="opacity-0 transition-opacity group-hover/cmd:opacity-100">
             <CopyButton text={command} label={t("tv.copy_cmd")} />
           </span>
@@ -680,12 +688,7 @@ function PreviewLines({ text, onExpand }: { text: string; onExpand: () => void }
   if (visibleLines.length === 0 && head.hidden === 0) return null;
   return (
     <div className={cn(CARD, "py-1.5")}>
-      {visibleLines.map((line, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 只读预览，行序即身份
-        <div key={index} className="truncate px-3 whitespace-pre text-muted-foreground">
-          {line || " "}
-        </div>
-      ))}
+      <PreviewOutput lines={visibleLines} />
       {head.hidden > 0 && <MoreLines hidden={head.hidden} onExpand={onExpand} />}
     </div>
   );
