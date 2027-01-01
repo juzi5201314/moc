@@ -41,7 +41,7 @@ pub(super) fn restricted(
     let scratch = policy.scratch()?;
     let env = environment(&scratch)?;
     #[cfg(target_os = "macos")]
-    {
+    if !platform::broker::requested() {
         // 禁止 fork，因此由系统入口直接 exec Worker，不经过会派生子进程的 Shell 启动器。
         let profile = platform::compile(policy, entry, entry, true)?;
         let mut command = platform::command(entry, &profile)?;
@@ -50,13 +50,10 @@ pub(super) fn restricted(
             .envs(env)
             .args(args)
             .current_dir(&scratch.tmp);
-        Ok((command, None))
+        return Ok((command, None));
     }
-    #[cfg(windows)]
-    {
-        let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true, None)?;
-        Ok((command, Some(launch)))
-    }
+    let (command, launch) = Launch::build(policy, entry, args, env, &scratch.tmp, true, None)?;
+    Ok((command, Some(launch)))
 }
 
 pub(crate) fn spawn() -> Result<(tokio::process::Child, Lifetime), ToolError> {

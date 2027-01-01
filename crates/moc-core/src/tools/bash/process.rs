@@ -500,6 +500,12 @@ fn configure_terminal(
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
         .stderr(slave);
+    #[cfg(target_os = "macos")]
+    if crate::sandbox::native::delegated() {
+        // 代理只转交从端。让受限的实际启动器成为控制终端的会话首进程。
+        command.process_group(0);
+        return Ok(());
+    }
     // fork 后仅执行异步信号安全的会话/终端操作，0 已经指向从端。
     unsafe {
         command.pre_exec(|| {
