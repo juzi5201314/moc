@@ -319,6 +319,9 @@ desc = { zh = "Browser 子代理使用的模型。选择 Off 可停用该子代�
 label = { zh = "Image Generation", en = "Image Generation" }
 desc = { zh = "生图工具使用的模型。选择 Off 可停用该工具。", en = "Model for the image generation tool. Select Off to disable it." }
 
+[core.config.fields.models_roles_compaction_evidence]
+label = { zh = "Compaction Evidence", en = "Compaction Evidence" }
+desc = { zh = "压缩时由决策模型筛选工具原文。少量用户需求和工具原文会发往项目生效的服务，项目可覆盖服务地址，可能计费。", en = "Let a decision model rank tool excerpts during compaction. Short user requests and tool excerpts go to the effective service. Projects can override its URL. Charges may apply." }
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
@@ -1807,6 +1810,7 @@ explore_agent_unparsable = { zh = "Explore 子代理模型无法解析：%{detai
 title_model_unparsable = { zh = "会话标题模型无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
 browser_agent_unparsable = { zh = "Browser 子代理模型无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
 image_gen_model_unparsable = { zh = "图片生成模型无法解析：%{detail}", en = "Image generation model cannot be resolved: %{detail}" }
+invalid_evidence_role = { zh = "models.roles.compaction_evidence 须填写 none 或 供应商/模型", en = "models.roles.compaction_evidence must be none or provider/model" }
 selection_invalid = { zh = "模型选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
 no_model_list = { zh = "上游服务未返回模型列表", en = "The upstream service returned no model list" }
 model_entry_no_id = { zh = "模型列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }

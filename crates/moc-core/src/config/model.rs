@@ -135,6 +135,7 @@ pub struct ModelRoles {
     pub title_fallback_to_main: bool,
     pub browser: String,
     pub image_gen: String,
+    pub compaction_evidence: String,
 }
 
 impl Default for ModelRoles {
@@ -149,6 +150,7 @@ impl Default for ModelRoles {
             title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
+            compaction_evidence: ROLE_NONE.into(),
         }
     }
 }
@@ -1409,6 +1411,18 @@ pub(super) fn validate_models(
                 .into_owned(),
             )
         })?;
+    }
+    // 只校验专用角色的语法；目标停用或被删除时仍可加载配置、正常压缩。
+    let selector = &catalog.roles.compaction_evidence;
+    if selector != ROLE_NONE
+        && (is_fusion_selector(selector)
+            || !selector.split_once('/').is_some_and(|(provider, model)| {
+                !provider.trim().is_empty() && !model.trim().is_empty()
+            }))
+    {
+        return Err(CoreError::Config(
+            t!("core.err.invalid_evidence_role").into_owned(),
+        ));
     }
     Ok(())
 }

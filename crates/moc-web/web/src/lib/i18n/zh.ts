@@ -2479,6 +2479,8 @@ export const zh = {
   "ss.roles_fusion": "Fusion",
   "ss.roles_picker": "Model Picker",
   "ss.roles_subagents": "Subagents & Automation",
+  "ss.inherit_global": "继承全局",
+  "ss.no_decision_models": "请先在 Providers 中启用决策模型。",
   "ss.running_enter": "Send While Running",
   "ss.running_enter_desc": "Steer 并入当前轮次；Interrupt 中断后发新轮次。",
   "ss.server": "Server",

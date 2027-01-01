@@ -84,6 +84,7 @@ impl Candidate {
 
 pub(crate) async fn compact(
     input: SoftInput<'_>,
+    required_tokens: u64,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let SoftInput {
         sampler,
@@ -319,12 +320,28 @@ pub(crate) async fn compact(
         )
     };
     evidence.append_pointers(&mut summary);
-    evidence.append_quotes(
+    let mut quotes = evidence.quotes(
         state,
         context_start,
         config.compaction.keep_recent_tokens,
-        &mut summary,
+        &summary,
     );
+    let prefix = summary.len();
+    quotes.append(&mut summary);
+    let mut baseline = None;
+    let role = &config.roles.compaction_evidence;
+    if role != "none"
+        && let Ok(model) = config.resolve_decision_model(role)
+        && let Some(contest) = quotes.contest(state, context_start, session_counter, &inner.tools)
+        && let Some(response) = inner
+            .score_evidence(&state.session.id, &model, &contest.request, &op.cancel)
+            .await?
+        && contest.apply(&mut quotes, &response)
+    {
+        baseline = Some(summary.split_off(prefix));
+        quotes.append(&mut summary);
+    }
+    let quote_end = summary.len();
     evidence.append_events(&mut summary);
     if !asks.block.is_empty() {
         summary.push_str("\n\n");
@@ -353,19 +370,44 @@ pub(crate) async fn compact(
     }
     let writes = super::tail::projected_writes(&snapshot, true);
     snapshot.set_projected_writes(writes);
-    let replayed =
-        super::projection::ModelView::project(&snapshot, session_model, &[], None).messages;
-    let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
-        &snapshot,
-        &replayed,
-        session_counter,
-    ));
+    let measure = |snapshot: &SessionState| {
+        let replayed =
+            super::projection::ModelView::project(snapshot, session_model, &[], None).messages;
+        fixed_tokens.saturating_add(super::cached_messages_tokens_with(
+            snapshot,
+            &replayed,
+            session_counter,
+        ))
+    };
+    let mut tokens_after = measure(&snapshot);
+    // 行预算不包含分词边界与回放投影的差异。若不足以续写，用相同回放核对原选择。
+    if tokens_after > required_tokens
+        && let Some(original) = baseline
+    {
+        let summary = &mut snapshot.summary.as_mut().expect("已设置摘录").1;
+        let ranked = summary[prefix..quote_end].to_owned();
+        summary.replace_range(prefix..quote_end, &original);
+        let unranked = measure(&snapshot);
+        if unranked < tokens_after {
+            tokens_after = unranked;
+        } else {
+            snapshot
+                .summary
+                .as_mut()
+                .expect("已设置摘录")
+                .1
+                .replace_range(prefix..prefix + original.len(), &ranked);
+        }
+    }
     tracing::info!(session = %state.session.id, attempts, selected_attempt, requests = view.requests,
         repairs = attempts - 1, fallback = selected_attempt.is_none(), anchor_count = anchors.len(), required_count = required_total,
         raw_tail_tokens, folded_writes = snapshot.projected_writes.len(), tokens_after,
         input_messages = messages.len(), input_stage = ?view.stage, omitted_prompts = view.omitted,
         "摘要检查点已选定");
     let (method, summary) = snapshot.summary.expect("上面已构造摘要回放视图");
+    if op.cancel.is_cancelled() || inner.shutdown.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
     let result = record_compaction(
         inner,
         &state.session.id,

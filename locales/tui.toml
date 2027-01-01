@@ -191,6 +191,7 @@ role_parent = { zh = "Parent Model", en = "Parent Model" }
 role_main = { zh = "Main Model", en = "Main Model" }
 role_follow = { zh = "Follow %{role}", en = "Follow %{role}" }
 role_none = { zh = "Off", en = "Off" }
+role_global = { zh = "继承全局 (%{model})", en = "Inherit global (%{model})" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
 role_title_local = { zh = "Local Rules", en = "Local Rules" }
 opt_full = { zh = "full", en = "full" }
@@ -711,6 +712,8 @@ clone = { zh = "Clone", en = "Clone" }
 model_id_label = { zh = "Model ID", en = "Model ID" }
 rename_chip = { zh = " ✎ Rename ", en = " ✎ Rename " }
 rename_model_title = { zh = "Rename Model ID", en = "Rename Model ID" }
+rename_provider_title = { zh = "Rename Provider ID", en = "Rename Provider ID" }
+rename_provider_scope = { zh = "只能重命名当前配置独有的供应商。", en = "Only providers defined exclusively in this scope can be renamed." }
 rename_field_provider = { zh = "Provider", en = "Provider" }
 rename_field_current = { zh = "Current", en = "Current" }
 rename_field_new = { zh = "New Model ID", en = "New Model ID" }

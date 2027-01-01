@@ -2,6 +2,7 @@
 
 mod decisions;
 mod diagnostics;
+mod evidence;
 use crate::support;
 
 use std::sync::Arc;

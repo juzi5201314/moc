@@ -1516,6 +1516,7 @@ impl SessionState {
                 // 主对话成功响应且模型一致时，才用紧随其后的 `Entry::Usage` 恢复锚点，
                 // 绝不被压缩摘要、prefire、失败重试等旁路请求的 `Entry::Usage` 污染。
                 if usage.input_tokens > 0
+                    && moc_shared::model::decision_usage_model(model).is_none()
                     && let Some(super::stored::StoredEntry::Message {
                         entry: prev,
                         context_anchor: None,

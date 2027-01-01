@@ -1017,6 +1017,74 @@ it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用�
   }
 });
 
+it.each([
+  ["global", undefined, "Off", "d/a/b.1:high", "d/a/b.1:high"],
+  ["global", "d/a/b.1:high", "d/a/b.1:high", "p/m:off", "p/m:off"],
+  ["global", "p/m:off", "p/m:off", "Reset", undefined],
+  ["project", "p/m:off", "p/m:off", "Off", "none"],
+  ["project", "none", "Off", "继承全局 (p/m:off)", undefined],
+] as const)(
+  "压缩辅助编辑 %s 层 %s 不混用项目覆盖",
+  async (scope, current, label, option, value) => {
+    const path = ["models", "roles", "compaction_evidence"];
+    const inherited = { models: { roles: { compaction_evidence: "p/m:off" } } };
+    const view: SettingsDocument = {
+      ...doc,
+      inherited,
+      document: current ? { models: { roles: { compaction_evidence: current } } } : {},
+      effective: {
+        ...inherited,
+        providers: {
+          p: { api: "openai_chat", models: { m: {}, "m:off": { decision: true } } },
+          d: { api: "decisions", models: { "a/b.1:high": {}, hidden: { enabled: false } } },
+        },
+      },
+      fields: [
+        {
+          tab: "Models",
+          path,
+          label: "Evidence",
+          description: "",
+          kind: { type: "text" },
+          advanced: false,
+        },
+      ],
+    };
+    useSettings.setState({ docs: { global: view, project: view }, scope, cwd: "/work" });
+    useUi.setState({ settings: { open: true, section: "roles" } });
+    const restore = stubModelPicker();
+    const save = vi.spyOn(rpc, "call").mockResolvedValue({ kind: "settings", data: view });
+    try {
+      const dialog = openDialog();
+      const trigger = dialog.getByRole("combobox", { name: "Evidence" });
+      expect(trigger.textContent).toBe(label);
+      if (option === "Reset") {
+        await act(async () => {
+          fireEvent.click(dialog.getByRole("button", { name: "Reset" }));
+        });
+      } else {
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        const choice = await screen.findByRole("option", { name: option });
+        expect(screen.queryByRole("option", { name: "p/m" })).toBeNull();
+        expect(screen.queryByRole("option", { name: "d/hidden" })).toBeNull();
+        await act(async () => {
+          fireEvent.click(choice);
+        });
+      }
+      expect(save).toHaveBeenCalledWith("config/manage", {
+        action: "save",
+        scope,
+        cwd: "/work",
+        revision: view.revision,
+        document: value ? { models: { roles: { compaction_evidence: value } } } : {},
+      });
+    } finally {
+      save.mockRestore();
+      restore();
+    }
+  },
+);
+
 it("Roles 中显式关闭和默认关闭都显示 Off，菜单仍能恢复继承", async () => {
   const restore = stubModelPicker();
   const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);

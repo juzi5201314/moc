@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -571,20 +572,23 @@ export function ShortcutsSection() {
 
 // ---------- 模型角色 ----------
 
-/** 从生效配置文档中收集所有已启用且标记 `image_gen = true` 的生图模型 ID（按字典序）。 */
-function extractImageGenModels(effective: unknown): string[] {
+/** 专用角色只接受启用的完整模型 ID，不解析思考等级。 */
+function specializedModels(effective: unknown, decision: boolean): string[] {
   if (!effective || typeof effective !== "object") return [];
   const providers = (effective as { providers?: unknown }).providers;
   if (!providers || typeof providers !== "object") return [];
   const list: string[] = [];
   for (const [providerId, provider] of Object.entries(providers as Record<string, unknown>)) {
     if (!provider || typeof provider !== "object") continue;
-    const p = provider as { enabled?: unknown; models?: unknown };
+    const p = provider as { enabled?: unknown; api?: unknown; models?: unknown };
     if (p.enabled === false || !p.models || typeof p.models !== "object") continue;
     for (const [modelId, model] of Object.entries(p.models as Record<string, unknown>)) {
       if (!model || typeof model !== "object") continue;
-      const m = model as { enabled?: unknown; image_gen?: unknown };
-      if (m.enabled !== false && m.image_gen === true) {
+      const m = model as { enabled?: unknown; image_gen?: unknown; decision?: unknown };
+      const matches = decision
+        ? p.api === "decisions" || m.decision === true
+        : m.image_gen === true;
+      if (m.enabled !== false && matches) {
         list.push(`${providerId}/${modelId}`);
       }
     }
@@ -595,8 +599,7 @@ function extractImageGenModels(effective: unknown): string[] {
 
 const UNSET_SELECT_VALUE = "__moc_inherit_default__";
 
-/** `models.roles.image_gen` 专属选择器：仅列出已启用的生图模型与禁用项，不附带思考等级。 */
-function ImageRoleSelectorRow({
+function SpecializedRoleSelectorRow({
   field,
   doc,
   label,
@@ -609,23 +612,28 @@ function ImageRoleSelectorRow({
   const scope = useSettings((state) => state.scope);
   const { explicit, fallback } = fieldValues(doc, field.path);
   const explicitText = typeof explicit === "string" ? explicit : "";
-  const fallbackText = typeof fallback === "string" && fallback ? fallback : "none";
-  const imageModels = extractImageGenModels(doc.effective);
-  const overridden = isFieldOverridden(explicit, fallback, scope);
+  const decision = field.path[2] === "compaction_evidence";
+  // 全局文档的 inherited 含项目覆盖，不能用来推断该层的默认值或清键。
+  const globalDecision = decision && scope === "global";
+  const fallbackText =
+    !globalDecision && typeof fallback === "string" && fallback ? fallback : "none";
+  const models = specializedModels(doc.effective, decision);
+  const overridden = decision
+    ? explicit !== undefined
+    : isFieldOverridden(explicit, fallback, scope);
   const rowLabel = label ?? field.label;
 
   const currentValue = explicitText || (scope === "project" ? UNSET_SELECT_VALUE : fallbackText);
   const fallbackLabel = fallbackText === "none" ? t("common.off") : fallbackText;
 
-  const missingExplicit =
-    explicitText && explicitText !== "none" && !imageModels.includes(explicitText);
+  const missingExplicit = explicitText && explicitText !== "none" && !models.includes(explicitText);
 
   const handleChange = (next: string) => {
     if (next === UNSET_SELECT_VALUE) {
       void writeField(field.path, undefined);
       return;
     }
-    const shouldClear = scope === "global" && next === fallbackText;
+    const shouldClear = !decision && scope === "global" && next === fallbackText;
     void writeField(field.path, shouldClear ? undefined : next);
   };
 
@@ -646,23 +654,27 @@ function ImageRoleSelectorRow({
           <SelectValue />
         </SelectTrigger>
         <SelectContent position="popper" align="end">
-          {scope === "project" && (
-            <SelectItem value={UNSET_SELECT_VALUE}>
-              {t("common.default")} ({fallbackLabel})
-            </SelectItem>
-          )}
-          <SelectItem value="none">{t("common.off")}</SelectItem>
-          {missingExplicit && (
-            <SelectItem value={explicitText}>{t("ss.not_found", { id: explicitText })}</SelectItem>
-          )}
-          {imageModels.map((id) => (
-            <SelectItem key={id} value={id}>
-              {id}
-            </SelectItem>
-          ))}
-          {imageModels.length === 0 && (
+          <SelectGroup>
+            {scope === "project" && (
+              <SelectItem value={UNSET_SELECT_VALUE}>
+                {decision ? t("ss.inherit_global") : t("common.default")} ({fallbackLabel})
+              </SelectItem>
+            )}
+            <SelectItem value="none">{t("common.off")}</SelectItem>
+            {missingExplicit && (
+              <SelectItem value={explicitText} disabled>
+                {t("ss.not_found", { id: explicitText })}
+              </SelectItem>
+            )}
+            {models.map((id) => (
+              <SelectItem key={id} value={id}>
+                {id}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+          {models.length === 0 && (
             <div className="max-w-[18rem] px-2.5 py-1.5 text-2xs text-text-tertiary">
-              {t("ip.no_image_models_hint")}
+              {decision ? t("ss.no_decision_models") : t("ip.no_image_models_hint")}
             </div>
           )}
         </SelectContent>
@@ -682,8 +694,8 @@ export function ModelSelectorRow({
   /** 可选行标题覆写（供 Browser 等专题设置页展示更贴合上下文的名称）。 */
   label?: string;
 }) {
-  if (field.path[1] === "roles" && field.path[2] === "image_gen") {
-    return <ImageRoleSelectorRow field={field} doc={doc} label={label} />;
+  if (field.path[1] === "roles" && ["image_gen", "compaction_evidence"].includes(field.path[2])) {
+    return <SpecializedRoleSelectorRow field={field} doc={doc} label={label} />;
   }
   return <ChatModelSelectorRow field={field} doc={doc} label={label} />;
 }

@@ -705,7 +705,7 @@ fn apply_edit(
             })?;
             panel.open_model(provider, id);
         }
-        EditTarget::CloneProvider(source_id) => {
+        EditTarget::CloneProvider(source_id) | EditTarget::RenameProvider(source_id) => {
             let id = text.trim();
             anyhow::ensure!(
                 !id.is_empty()
@@ -715,6 +715,10 @@ fn apply_edit(
                 "{}",
                 t!("tui.err.provider_id_invalid")
             );
+            let rename = matches!(edit.target, EditTarget::RenameProvider(_));
+            if rename && id == source_id {
+                return Ok(());
+            }
             anyhow::ensure!(
                 panel.effective["providers"].get(id).is_none(),
                 "{}",
@@ -728,7 +732,11 @@ fn apply_edit(
                 .unwrap_or_else(|| panel.effective["providers"][source_id].clone());
             let new_id = id.to_owned();
             panel.commit(label, app, connection, |panel| {
-                panel.set_value(&["providers".into(), new_id.clone()], source);
+                if rename {
+                    panel.rename_provider(source_id, &new_id)?;
+                } else {
+                    panel.set_value(&["providers".into(), new_id.clone()], source);
+                }
                 Ok(Store::Core)
             })?;
             panel.providers.selected = Some(id.to_owned());

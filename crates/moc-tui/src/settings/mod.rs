@@ -306,6 +306,7 @@ pub enum EditTarget {
     Model(String),
     /// 克隆供应商为新 ID。
     CloneProvider(String),
+    RenameProvider(String),
     /// 克隆模型为新 ID（provider_id, source_model_id）。
     CloneModel(String, String),
     /// 重命名现有模型 ID（provider_id, old_model_id）。

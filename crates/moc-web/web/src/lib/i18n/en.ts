@@ -2585,6 +2585,8 @@ export const en: Record<MsgKey, string> = {
   "ss.roles_fusion": "Fusion",
   "ss.roles_picker": "Model Picker",
   "ss.roles_subagents": "Subagents & Automation",
+  "ss.inherit_global": "Inherit global",
+  "ss.no_decision_models": "Enable a decision model under Providers first.",
   "ss.running_enter": "Send While Running",
   "ss.running_enter_desc": "Steer appends to the active turn; Interrupt starts a new turn.",
   "ss.server": "Server",

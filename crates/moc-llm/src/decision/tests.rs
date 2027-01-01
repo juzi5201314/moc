@@ -77,6 +77,42 @@ fn decision_rejects_invalid_input_and_untrusted_answers() {
 }
 
 #[tokio::test]
+async fn invalid_answers_preserve_only_valid_usage_without_relaxing_decide() {
+    let server = MockServer::builder().start().await;
+    for (i, usage) in [
+        r#"{"input_tokens":23}"#,
+        r#"{"input_tokens":23,"output_tokens":-1}"#,
+        "null",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let raw = format!(r#"{{"answers":{{}},"usage":{usage}}}"#);
+        Mock::given(method("POST"))
+            .and(path(format!("/test{i}/v1/systemone")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(raw))
+            .mount(&server)
+            .await;
+        let cfg = DecisionConfig {
+            model: "test".into(),
+            base_url: format!("{}/test{i}/v1", server.uri()),
+            ..Default::default()
+        };
+        let client = Client::new();
+        let attempt = client.decision_attempt(&cfg, &sample()).await.unwrap();
+        assert!(attempt.answers.is_err());
+        assert_eq!(
+            attempt.usage.map(|u| u.input_tokens),
+            (i == 0).then_some(23)
+        );
+        assert!(matches!(
+            client.decide(&cfg, &sample()).await,
+            Err(LlmError::Decode { .. })
+        ));
+    }
+}
+
+#[tokio::test]
 async fn decision_dialects_send_one_batch_and_preserve_probabilities() {
     use DecisionDialect::*;
     let server = MockServer::start().await;
