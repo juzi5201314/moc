@@ -776,24 +776,12 @@ function ChatModelSelectorRow({
         }));
   // 默认值、当前值和菜单共用同一组选项，避免同一个角色状态出现不同标签。
   const roleOptions: SpecialModelOption[] = [];
-  if (subagent) {
+  if (swarm || (role && CHAT_ROLES.includes(role) && role !== "approval")) {
+    const parentModel = subagent ? "parent" : "main";
     roleOptions.push({
       value: "inherit",
-      label: t("ss.use_parent"),
-      keywords: ["inherit", "parent"],
-    });
-  } else if (
-    titleRole ||
-    role === "plan_reviewer" ||
-    role === "boost_worker" ||
-    role === "boost_improver"
-  ) {
-    roleOptions.push({ value: "inherit", label: t("ss.use_main"), keywords: ["inherit", "main"] });
-  } else if (swarm) {
-    roleOptions.push({
-      value: "inherit",
-      label: t("sw.inherit_coordinator"),
-      keywords: ["inherit", "coordinator"],
+      label: t("ss.role_inherit"),
+      keywords: ["inherit", swarm ? "coordinator" : parentModel],
     });
   }
   if (subagent || role === "approval") {

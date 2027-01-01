@@ -957,11 +957,11 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   useUi.setState({ settings: { open: true, section: "swarm" } });
   try {
     const picker = openDialog().getByRole("button", { name: "Review" });
-    expect(picker.textContent).toContain("Follow Browser");
+    expect(picker.textContent).toContain("@Browser");
     fireEvent.click(picker);
-    const explore = await screen.findByRole("option", { name: "Follow Explore" });
-    expect(screen.queryByText("Follow Session Title")).toBeNull();
-    expect(screen.getByRole("option", { name: "Coordinator Model" })).toBeTruthy();
+    const explore = await screen.findByRole("option", { name: "@Explorer" });
+    expect(screen.queryByText("@Session Title")).toBeNull();
+    expect(screen.getByRole("option", { name: "inherit" })).toBeTruthy();
     fireEvent.click(explore);
     expect(save).toHaveBeenCalledWith(path, "role:explore");
   } finally {
@@ -1000,14 +1000,14 @@ it("Roles 排除循环引用和非对话角色，保存角色引用而非解析�
   useUi.setState({ settings: { open: true, section: "roles" } });
   try {
     const view = openDialog();
-    expect(view.getByRole("button", { name: "explore" }).textContent).toBe("Follow browser");
+    expect(view.getByRole("button", { name: "explore" }).textContent).toBe("@browser");
     expect(view.getByRole("button", { name: "title" }).textContent).toBe("Local Rules");
     const reviewer = view.getByRole("button", { name: "plan_reviewer" });
-    expect(reviewer.textContent).toBe("Main Model");
+    expect(reviewer.textContent).toBe("inherit");
     fireEvent.click(reviewer);
-    const worker = await screen.findByRole("option", { name: "Follow boost_worker" });
+    const worker = await screen.findByRole("option", { name: "@boost_worker" });
     for (const key of ["plan_reviewer", "explore", "browser", "title", "image_gen"]) {
-      expect(screen.queryByRole("option", { name: `Follow ${key}` })).toBeNull();
+      expect(screen.queryByRole("option", { name: `@${key}` })).toBeNull();
     }
     fireEvent.click(worker);
     expect(save).toHaveBeenCalledWith(["models", "roles", "plan_reviewer"], "role:boost_worker");
@@ -1113,7 +1113,7 @@ it("Roles 中显式关闭和默认关闭都显示 Off，菜单仍能恢复继承
     expect(view.getByRole("combobox", { name: "image_gen" }).textContent).toBe("Off");
     fireEvent.click(explore);
     expect(await screen.findByRole("option", { name: "Off" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: "Parent Model" }));
+    fireEvent.click(screen.getByRole("option", { name: "inherit" }));
     expect(save).toHaveBeenCalledWith(["models", "roles", "explore"], undefined);
   } finally {
     save.mockRestore();
@@ -1155,7 +1155,7 @@ it("Roles 在标题模型下方显示主模型回退开关并保存布尔值", (
   try {
     const view = openDialog();
     const picker = view.getByRole("button", { name: "Session Title" });
-    expect(picker.textContent).toBe("Main Model");
+    expect(picker.textContent).toBe("inherit");
     const toggle = view.getByRole("switch", { name: "Title Fallback" });
     expect(picker.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -1186,7 +1186,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
       {
         tab: "Models",
         path: ["models", "roles", "explore"],
-        label: "Explore",
+        label: "Explorer",
         description: "Explore model",
         kind: { type: "text" },
         advanced: false,
@@ -1262,7 +1262,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     fireEvent.click(nav.getByRole("button", { name: "Roles" }));
     expect(view.getByText("角色模型与 Fusion 组合")).toBeTruthy();
     expect(view.getByTitle("models.roles.browser")).toBeTruthy();
-    expect(view.getByRole("button", { name: "Explore" }).textContent).toBe("Parent Model");
+    expect(view.getByRole("button", { name: "Explorer" }).textContent).toBe("inherit");
 
     // Browser 专题页内可直接选择 Subagent Model 并写入 models.roles.browser
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
@@ -1282,6 +1282,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     });
     fireEvent.click(picker);
     const disableItem = await screen.findByRole("option", { name: "Off" });
+    expect(screen.getByRole("option", { name: "@Explorer" })).toBeTruthy();
     fireEvent.click(disableItem);
 
     await waitFor(() => expect(savedDocs).toHaveLength(1));

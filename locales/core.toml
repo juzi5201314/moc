@@ -189,7 +189,7 @@ label = { zh = "Default Model", en = "Default Model" }
 desc = { zh = "新会话默认使用的模型。", en = "Default model for new sessions." }
 
 [core.config.fields.models_roles_explore]
-label = { zh = "Explore", en = "Explore" }
+label = { zh = "Explorer", en = "Explorer" }
 desc = { zh = "搜索代码并梳理项目结构。", en = "Search code and map the project structure." }
 
 [core.config.fields.swarm_max_members]

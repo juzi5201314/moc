@@ -388,7 +388,7 @@ fn model_role_fields_carry_their_own_specials() {
     assert_eq!(options, &swarm[..2]);
     assert_eq!(
         controls::summary(&control, &json!("role:explore")).as_deref(),
-        Some(swarm[1].1.as_str())
+        Some("@Explorer")
     );
     assert_eq!(model_role(&path(["models", "roles", "plan"])), None);
     assert_eq!(model_role(&path(["models", "roles", "default"])), None);
@@ -414,6 +414,7 @@ fn model_role_fields_carry_their_own_specials() {
         ["inherit", "none"]
     );
     assert_eq!(browser_specials[1].1, "Off");
+    assert_eq!(browser_specials[0].1, "inherit");
     assert_eq!(role_specials("explore"), browser_specials);
     assert_eq!(role_specials("approval"), [("none", "Off".to_owned())]);
     let title_specials: Vec<&str> = role_specials("title").into_iter().map(|(k, _)| k).collect();

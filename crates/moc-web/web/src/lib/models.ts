@@ -64,7 +64,7 @@ export function modelName(id: string): string {
 /** 设置与本群按类型选模都保存角色引用，具体模型由核心按当前项目配置解析。 */
 export function swarmRoleOptions() {
   return [
-    ["explore", "Explore"],
+    ["explore", "Explorer"],
     ["browser", "Browser"],
     ["title", "Session Title"],
   ].map(([key, role]) => ({

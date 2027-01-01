@@ -431,7 +431,7 @@ fn model_role(path: &[String]) -> Option<&str> {
 /// 设置与看板的按类型选模共用角色引用，单人成员的模型选择仍只覆盖当前成员。
 pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
     [
-        ("role:explore", "Explore"),
+        ("role:explore", "Explorer"),
         ("role:browser", "Browser"),
         ("role:title", "Session Title"),
     ]
@@ -443,22 +443,21 @@ pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
 
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
+    let inherit = || ("inherit", t!("tui.settings.role_inherit").into_owned());
     match role {
         "swarm" => {
-            let mut options = vec![("inherit", t!("tui.swarm.inherit_coordinator").into_owned())];
+            let mut options = vec![inherit()];
             options.extend(swarm_role_options());
             options
         }
         "approval" => vec![("none", t!("tui.settings.role_none").into_owned())],
-        "plan_reviewer" | "boost_worker" | "boost_improver" => {
-            vec![("inherit", t!("tui.settings.role_main").into_owned())]
-        }
+        "plan_reviewer" | "boost_worker" | "boost_improver" => vec![inherit()],
         "explore" | "browser" => vec![
-            ("inherit", t!("tui.settings.role_parent").into_owned()),
+            inherit(),
             ("none", t!("tui.settings.role_none").into_owned()),
         ],
         "title" => vec![
-            ("inherit", t!("tui.settings.role_main").into_owned()),
+            inherit(),
             ("local", t!("tui.settings.role_title_local").into_owned()),
         ],
         _ => vec![],

@@ -45,7 +45,6 @@ lead_warning = { zh = "同时更改主会话模型", en = "Also changes the main
 guide = { zh = "输入 /swarm <任务> 规划分工（成员共享当前工作区）。", en = "Run /swarm <task> to plan assignments in this shared workspace." }
 idle = { zh = "请在空闲的协调会话中启动蜂群", en = "Start from an idle coordinator session" }
 inherit = { zh = "继承上级偏好", en = "Inherit preference" }
-inherit_coordinator = { zh = "Coordinator Model", en = "Coordinator Model" }
 ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended; history is read-only" }
 open_board = { zh = "输入 /swarm 查看分工与进度", en = "Run /swarm to open the board" }
 planning = { zh = "Planning", en = "Planning" }
@@ -187,9 +186,8 @@ statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
-role_parent = { zh = "Parent Model", en = "Parent Model" }
-role_main = { zh = "Main Model", en = "Main Model" }
-role_follow = { zh = "Follow %{role}", en = "Follow %{role}" }
+role_inherit = { zh = "inherit", en = "inherit" }
+role_follow = { zh = "@%{role}", en = "@%{role}" }
 role_none = { zh = "Off", en = "Off" }
 role_global = { zh = "继承全局 (%{model})", en = "Inherit global (%{model})" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
