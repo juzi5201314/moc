@@ -170,7 +170,7 @@ desc = { zh = "启用实验性 CLM 会话引擎，由模型自主维护工作上
 
 [core.config.fields.features_ptc]
 label = { zh = "PTC Sandbox", en = "PTC Sandbox" }
-desc = { zh = "启用 PTC（Programmatic Tool Calling），让模型通过 execute 沙盒批量编排工具调用。", en = "Enable PTC (Programmatic Tool Calling): the model orchestrates tool calls via the execute sandbox." }
+desc = { zh = "启用 PTC，让模型在内置 QuickJS 中批量编排工具调用。", en = "Enable PTC to let the model batch tool calls in the built-in QuickJS sandbox." }
 
 [core.config.fields.agents_max_depth]
 label = { zh = "Max Nesting Depth", en = "Max Nesting Depth" }
@@ -290,13 +290,13 @@ desc = { zh = "复核并改进初步结果。所选供应商会收到任务、�
 
 [core.config.fields.models_roles_approval]
 label = { zh = "Permission Review", en = "Permission Review" }
-desc = { zh = "仅限全局。模型可批准一次，或在本会话内允许重复的常规请求。所选供应商会收到操作、用户需求和部分上下文，可能收费。模型无法判断时仍可能需要你确认。", en = "Global only. The model can approve once or allow routine requests for this session. The provider receives the action, user request, and limited context. Charges may apply. Inconclusive reviews may still prompt you." }
+desc = { zh = "仅限全局；用指定模型代为审批常规权限请求，按用量计费。", en = "Global only; use this model to review routine permission requests." }
 [core.config.fields.boost_max_rounds]
 label = { zh = "Boost Round Limit", en = "Boost Round Limit" }
 desc = { zh = "含首轮，0 不限。每轮两名工作者和主代理分别计费，轮数不限制总费用。", en = "Includes the first round. 0 is unlimited. Both workers and the lead incur usage each round; this is not a spending cap." }
 [core.config.fields.plan_review_mode]
 label = { zh = "Plan Review", en = "Plan Review" }
-desc = { zh = "可手动启动或提交后自动审查，按模型用量计费。不可实现主张始终自动复核。审查与仲裁跟随根会话权限。沙盒内 Bash 只能写入临时目录和允许的开发缓存。Full 和 YOLO 下可改写宿主文件。MCP 不受 Bash 沙盒限制，可修改本机或远端数据。", en = "Start manually or on submission. Model usage is billed; impossibility claims are always checked. Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data." }
+desc = { zh = "手动或提交后自动审查计划，按所选模型计费。", en = "Review plans manually or on submission; billed by model usage." }
 
 [core.config.opt.plan_review]
 manual = { zh = "Manual", en = "Manual" }
@@ -322,14 +322,14 @@ desc = { zh = "生图工具使用的模型。选择 Off 可停用该工具。", 
 
 [core.config.fields.models_roles_compaction_evidence]
 label = { zh = "Compaction Evidence", en = "Compaction Evidence" }
-desc = { zh = "压缩时由决策模型筛选工具原文。少量用户需求和工具原文会发往项目生效的服务，项目可覆盖服务地址，可能计费。", en = "Let a decision model rank tool excerpts during compaction. Short user requests and tool excerpts go to the effective service. Projects can override its URL. Charges may apply." }
+desc = { zh = "压缩时由决策模型筛选保留的工具原文，按用量计费。", en = "Use a decision model to rank kept tool excerpts during compaction." }
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
 
 [core.config.fields.models_pricing_auto]
 label = { zh = "Auto Pricing", en = "Auto Pricing" }
-desc = { zh = "未手动配置模型单价时，自动从在线价格源匹配并估算用量费用；手动配置的 pricing 始终优先。", en = "Automatically match prices from online pricing feeds when a model has no manual pricing; manual pricing always takes precedence." }
+desc = { zh = "未配单价时自动匹配在线价格估算费用（手动 pricing 优先）。", en = "Auto-match online pricing when unset (manual pricing takes precedence)." }
 
 [core.config.fields.models_pricing_refresh_interval_hours]
 label = { zh = "Auto-Refresh Interval (hours)", en = "Auto-Refresh Interval (hours)" }
@@ -501,7 +501,7 @@ desc = { zh = "沙盒 Shell 网络总开关，默认允许本地与外部网络�
 
 [core.config.fields.sandbox_external_network]
 label = { zh = "Allow External Network", en = "Allow External Network" }
-desc = { zh = "关闭后只允许回环。Linux 限同一命令及其子进程；macOS 和 Windows 可连接宿主本地服务。", en = "Turn off for loopback only. Linux limits this to the command tree. macOS and Windows may reach host services." }
+desc = { zh = "允许沙盒内命令访问外网；关闭时仅保留回环网络。", en = "Allow external network in sandboxed commands; turn off for loopback only." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }
@@ -521,7 +521,7 @@ desc = { zh = "允许受限命令读写已识别的宿主临时目录，文件�
 
 [core.config.fields.sandbox_share_tool_paths]
 label = { zh = "Share Tool Paths", en = "Share Tool Paths" }
-desc = { zh = "允许脚本改写已共享的缓存和依赖库，部分系统也共享可写工具链。限制外部读取时，仅允许读取工具入口及运行文件。", en = "Scripts can modify shared caches and dependency stores, and on some systems toolchains. Restricted reads expose only read-only tool entries and runtime files." }
+desc = { zh = "在工作区沙盒内共享常见构建与包管理器缓存。", en = "Share common build and package caches inside the workspace sandbox." }
 
 [core.config.fields.sandbox_allowed_read_dirs]
 label = { zh = "Read-Only Folders", en = "Read-Only Folders" }
@@ -601,11 +601,11 @@ desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en
 
 [core.config.fields.tools_browser_executable]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Auto 启动独立浏览器。选中 CDP 后记住地址，可复用已有登录态，请只连接可信的浏览器。", en = "Auto launches a separate browser. Selecting CDP saves its address and can reuse logins. Only connect to a trusted browser." }
+desc = { zh = "Auto 启动独立浏览器；选 CDP 可复用登录态，请只连可信浏览器。", en = "Auto launches a managed browser; CDP reuses logins—connect only trusted browsers." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "自动探测本机 127.0.0.1 的 9222–9224 端口。其他端口或远程浏览器可填写 HTTP 或 WebSocket 地址。", en = "Discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here." }
+desc = { zh = "自动探测本机 9222–9224 端口；其他端口或远程实例可填 HTTP/WS 地址。", en = "Auto-detects local ports 9222–9224. Enter another HTTP or WebSocket URL if needed." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }
@@ -637,7 +637,7 @@ desc = { zh = "为模型发起的每条 bash 命令限制 CPU 与内存（手动
 
 [core.config.fields.tools_bash_limits_cpu_cores]
 label = { zh = "CPU Core Cap", en = "CPU Core Cap" }
-desc = { zh = "0 表示不限；Linux 通过 cgroup CPUQuota 限核，Windows 通过 Job Object 限速。", en = "0 means unlimited; Linux caps cores via cgroup CPUQuota, Windows throttles via Job Objects." }
+desc = { zh = "CPU 核数上限（0 不限；Linux cgroup / Windows Job Object）。", en = "CPU core limit (0 unlimited; Linux cgroup / Windows Job Object)." }
 
 [core.config.fields.tools_bash_limits_memory_high_bytes]
 label = { zh = "Memory Soft Limit (bytes)", en = "Memory Soft Limit (bytes)" }
@@ -649,7 +649,7 @@ desc = { zh = "超过按 OOM 终止，0 表示不设，非 0 时须 ≥ 软限�
 
 [core.config.fields.tools_bash_limits_memory_total_bytes]
 label = { zh = "Shared Memory Cap (bytes)", en = "Shared Memory Cap (bytes)" }
-desc = { zh = "同一 moc 进程内所有受限 Bash 命令合计可用的内存。仅 Linux 生效，0 表示关闭，非零时至少 64 MiB。", en = "Total memory for all limited Bash commands in this moc process. Linux only. Set to 0 to disable or at least 64 MiB to enable." }
+desc = { zh = "同进程受限命令的总内存上限（仅 Linux，0 关闭，至少 64 MiB）。", en = "Shared memory cap for all limited commands in this process (Linux only; 0 off, min 64 MiB)." }
 [core.config.fields.tools_bash_limits_memory_swap_bytes]
 label = { zh = "Swap Budget (bytes)", en = "Swap Budget (bytes)" }
 desc = { zh = "单条命令最多可占用的 swap 字节数，0 表示不限（仅 Linux）。", en = "Maximum swap bytes a single command may occupy; 0 means unlimited (Linux only)." }
@@ -721,15 +721,15 @@ desc = { zh = "百分比模式填 1–100，固定模式填 token 数。", en = 
 
 [core.config.fields.compaction_shake_target_mode]
 label = { zh = "Target Mode", en = "Target Mode" }
-desc = { zh = "按扣除固定开销后可用净历史的百分比、上下文窗口百分比或固定 token 数决定纯 shake 是否直接结束。", en = "Stop after shake alone using a percentage of net headroom (minus fixed tokens), a percentage of the context window, or a fixed token count." }
+desc = { zh = "本地裁剪达标口径：净历史比例、窗口比例或固定 token 数。", en = "Local shake stop target: net headroom %, window %, or fixed tokens." }
 
 [core.config.fields.compaction_shake_target_value]
 label = { zh = "Target Limit", en = "Target Limit" }
-desc = { zh = "百分比模式填 1–100，固定模式填 token 数；实际放行上限仍不超过触发线与窗口较小值的一半。", en = "1–100 in percentage modes; token count in fixed mode. Effective cap never exceeds half of min(threshold, context window)." }
+desc = { zh = "目标阈值：百分比模式填 1–100，固定模式填 token 数。", en = "Target value: 1–100 for percentage modes, or a token count for fixed mode." }
 
 [core.config.fields.network_default]
 label = { zh = "Default", en = "Default" }
-desc = { zh = "默认用于所有组件和子进程。系统代理优先读取环境变量，WSL 也会检查 Windows 代理。", en = "Applies to all components and child processes. System mode checks environment variables first, then desktop settings, including Windows under WSL." }
+desc = { zh = "全局默认代理（系统模式读取环境变量与桌面代理，含 WSL）。", en = "Default proxy for all components (system reads env vars and desktop settings)." }
 
 [core.config.fields.network_models]
 label = { zh = "Models", en = "Models" }
@@ -753,7 +753,7 @@ desc = { zh = "新建的 Web 终端。", en = "New Web terminals." }
 
 [core.config.fields.network_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "由 moc 启动的 Chromium。已有浏览器需关闭并重新打开，外接 CDP 不受影响。", en = "Chromium launched by moc. Reopen existing browsers to switch. External CDP sessions are unaffected." }
+desc = { zh = "作用于 moc 启动的 Chromium（外接 CDP 不受影响）。", en = "Applies to Chromium launched by moc (external CDP is unaffected)." }
 
 [core.config.fields.network_git]
 label = { zh = "Git", en = "Git" }
@@ -805,7 +805,7 @@ desc = { zh = "启用此项。", en = "Enable this item." }
 
 [core.config.keys.api]
 label = { zh = "API", en = "API" }
-desc = { zh = "切换聊天协议时自动转换等价参数。保存后，目标协议不支持的已知参数和专用请求头会移除。", en = "Switching chat protocols converts equivalent parameters. Saving removes known parameters and protocol-specific headers unsupported by the new API." }
+desc = { zh = "切换协议时自动转换等价参数并移除不兼容字段。", en = "Switching APIs converts equivalent parameters and drops unsupported fields." }
 
 [core.config.keys.base_url]
 label = { zh = "Base URL", en = "Base URL" }
@@ -845,7 +845,7 @@ desc = { zh = "单次请求超时秒数。留空继承，0 取消此超时。", 
 
 [core.config.keys.rate_limit_scope]
 label = { zh = "Rate Limit Scope", en = "Rate Limit Scope" }
-desc = { zh = "默认按供应商共享 429 冷却、探测和自动降并发。聚合网关可选 Model 隔离不同模型。", en = "Share cooldown, probing and adaptive concurrency by provider (default) or isolate them by model." }
+desc = { zh = "默认按供应商共享 429 冷却；聚合网关可选 Model 隔离。", en = "Share 429 cooldown by provider (default) or isolate by model." }
 
 [core.config.keys.cache]
 label = { zh = "Prompt Cache", en = "Prompt Cache" }
@@ -893,7 +893,7 @@ desc = { zh = "首项为默认等级。模型支持关闭思考时，勾选 off�
 
 [core.config.keys.input]
 label = { zh = "Input", en = "Input" }
-desc = { zh = "开启音视频输入会将对应附件内容发送给供应商。视频需 Responses 或 Gemini 协议。", en = "Enabled audio and video attachments are sent to the provider. Video requires Responses or Gemini." }
+desc = { zh = "开启音视频后发送媒体原文（视频需 Responses 或 Gemini）。", en = "Send raw audio/video attachments when enabled (video requires Responses or Gemini)." }
 
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }
@@ -901,7 +901,7 @@ desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fas
 
 [core.config.keys.websocket]
 label = { zh = "WebSocket", en = "WebSocket" }
-desc = { zh = "使用 Codex Responses WebSocket v2。下次请求生效，不打断当前回复。", en = "Use Codex Responses WebSocket v2 starting with the next request. The current response is not interrupted." }
+desc = { zh = "启用 Codex Responses WebSocket v2，下一次请求生效。", en = "Use Codex Responses WebSocket v2 starting on the next request." }
 
 [core.config.keys.detect_degradation]
 label = { zh = "Degradation Detection (Experimental)", en = "Degradation Detection (Experimental)" }
@@ -1254,7 +1254,7 @@ desc = { zh = "采样温度：越低越确定，越高越随机；通常与 top_
 desc = { zh = "核采样比例：仅从累计概率达到此值的候选中采样；通常与 temperature 二选一。", en = "Nucleus sampling: sample only from candidates up to this cumulative probability; usually chosen instead of temperature." }
 
 [core.params.store]
-desc = { zh = "是否让上游保存响应。OpenAI Chat 默认关闭，Responses 默认开启；通过 WebSocket 发送时默认关闭。", en = "Whether the upstream stores responses. Defaults to off for OpenAI Chat, on for Responses over HTTP, and off over WebSocket." }
+desc = { zh = "是否由上游保存响应（Chat 与 WS 默认关闭，Responses HTTP 默认开启）。", en = "Store responses upstream (off by default on Chat/WS, on for Responses HTTP)." }
 
 [core.params.metadata]
 desc = { zh = "附加键值元数据（最多 16 项，键 ≤ 64、值 ≤ 512 字符），勿填敏感信息。", en = "Extra key-value metadata (up to 16 entries, keys <= 64, values <= 512 chars); omit sensitive data." }
@@ -2225,7 +2225,7 @@ desc = { zh = "单个仓库的工作树数量超过此值时提醒。设为 0 �
 
 [core.config.fields.worktree_warn_max_disk_mib]
 label = { zh = "Disk Threshold (MiB)", en = "Disk Threshold (MiB)" }
-desc = { zh = "工作树总占用超过此值时提醒。闲置共享缓存超过此值可提前清理。设为 0 关闭容量检查。", en = "Warn when total usage exceeds this limit. Unused shared caches over the limit can be removed early. Set to 0 to disable size checks." }
+desc = { zh = "工作树总占用超过此值时提醒（MiB，0 关闭）。", en = "Warn when worktree disk usage exceeds this limit in MiB (0 disables)." }
 
 [core.worktree]
 err_invalid_branch_prefix = { zh = "worktree.branch_prefix `%{prefix}` 包含非法字符或路径片段", en = "worktree.branch_prefix `%{prefix}` contains invalid characters or path segments" }

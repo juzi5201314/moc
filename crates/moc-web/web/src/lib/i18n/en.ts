@@ -73,10 +73,9 @@ export const en: Record<MsgKey, string> = {
   "personal.view": "View only",
   "personal.revoke": "Revoke actions",
   "personal.scope":
-    "AI can read the entire page and screenshots on demand, including unselected areas. Allow actions to click and fill until revoked, disconnected or the origin changes.",
+    "AI can read the full page and screenshots. Enable Actions to allow clicking and filling.",
   "personal.sharing": "Sharing",
-  "personal.local":
-    "Preview stays on this device. AI receives only screenshots you send. Drag to select an area or capture the full frame.",
+  "personal.local": "Preview stays local; AI only receives screenshots you capture.",
   "personal.region": "Capture area",
   "personal.full": "Full frame",
   "personal.stop": "Stop sharing",
@@ -225,7 +224,7 @@ export const en: Record<MsgKey, string> = {
   "th.dismiss": "Dismiss",
   "th.degradation_title": "Suspected upstream routing anomaly or model degradation",
   "th.degradation_hint":
-    "Highly experimental heuristic detection; may false-positive (model {model}; toggle anytime in model settings).",
+    "Experimental detection; may false-positive (model {model}; toggle in model settings).",
   "th.degradation_dismiss_failed": "Failed to dismiss notice: {error}",
   "th.expand": "Expand",
   "th.collapse": "Collapse",
@@ -766,8 +765,7 @@ export const en: Record<MsgKey, string> = {
   "pop.ctx_compact_action": "Compact…",
   "pop.ctx_compacting": "Compacting…",
   "pop.ctx_compact_title": "Compact context",
-  "pop.ctx_compact_desc":
-    "Summarize older history with the selected model and archive the original; the active model resumes seamlessly.",
+  "pop.ctx_compact_desc": "Compact older history with the selected model and archive the original.",
   "pop.ctx_compact_model_label": "Compaction model",
   "pop.ctx_compact_current_model": "Current model",
   "pop.ctx_compact_readonly": "Cannot compact context while in read-only mode.",
@@ -905,8 +903,7 @@ export const en: Record<MsgKey, string> = {
   "mp.ctx": "{n} context",
   "mp.out": "{n} output",
   "mp.images": "Images",
-  "mp.fusion_desc":
-    "Lead owns the task and reviews work delegated to Sidekick as needed. Each model is billed separately.",
+  "mp.fusion_desc": "Lead owns the task and delegates subtasks to Sidekick. Billed separately.",
   "mp.fusion_unavailable": "This model or effort is unavailable. Choose another option.",
   "mp.fusion_price": "Input / output price per million tokens",
   "mp.fusion_no_price": "Pricing unavailable",
@@ -937,8 +934,7 @@ export const en: Record<MsgKey, string> = {
   "sw.members": "Members",
   "sw.graph": "Graph",
   "sw.raw": "Raw",
-  "sw.guide":
-    "Use /swarm <task> to plan work. Members share this workspace; write scopes are advisory.",
+  "sw.guide": "Run /swarm <task> to start; write scopes are advisory, not file locks.",
   "sw.idle": "Start from an idle coordinator session.",
   "sw.inherit": "Inherit preference",
   "sw.inherit_coordinator": "Coordinator Model",
@@ -1493,7 +1489,7 @@ export const en: Record<MsgKey, string> = {
   "dr.sandbox": "Sandbox",
   "shellCheck.title": "This shell is incompatible with Windows workspaces",
   "shellCheck.message":
-    "This MSYS2 runtime cannot start in the workspace sandbox. Choose a Git for Windows build with AppContainer support or switch shells.",
+    "This MSYS2 cannot start in the workspace sandbox. Use Git for Windows with AppContainer or switch shells.",
   "shellCheck.failed": "Shell startup check failed. Expand for details.",
   "shellCheck.preview": "View tested prerelease",
   "shellCheck.switch": "Switch shell",
@@ -1617,7 +1613,7 @@ export const en: Record<MsgKey, string> = {
   "direct.enabled": "On",
   "direct.intro": "Connect over your LAN or private network without Cloudflare.",
   "direct.first":
-    "Open this computer’s network address on port {port} on your phone, or set the address in Direct settings to get a QR code.",
+    "Open this computer's address on port {port} from your phone, or set an address for QR login.",
   "direct.login": "Match the code on your computer and approve sign-in, or enter the Direct Token.",
   "approval.waiting": "Waiting for approval…",
   "approval.denied": "Your computer declined this request.",
@@ -1643,8 +1639,7 @@ export const en: Record<MsgKey, string> = {
   "direct.check_port":
     "The local port changed. Check the new address and forwarding target before copying or scanning.",
   "direct.confirm": "Confirm address",
-  "direct.revoke_help":
-    "This device will be signed out. The Direct Token and private link will change. Other devices will stay signed in.",
+  "direct.revoke_help": "Signs out this device and rotates the Direct Token and private link.",
   "direct.copy_token": "Copy Direct Token",
   "direct.settings": "Address and network settings",
   "direct.lan": "Listen on all IPv4 interfaces after restart (LAN)",
@@ -1657,20 +1652,19 @@ export const en: Record<MsgKey, string> = {
   "direct.restart_lan": "LAN after restart",
   "direct.locked": "Another moc instance owns Direct in this directory. Manage it there.",
   "direct.invalid": "Check the address and proxy IP or make sure the request is still active.",
-  "remote.login":
-    "Match the six-digit code on your computer and approve sign-in. Or open a login link or scan the QR code in Remote.",
+  "remote.login": "Approve the six-digit code on your computer, or scan the QR code in Remote.",
   "remote.expired": "This link has expired. Request access or use a new link.",
   "remote.retry": "Retry",
   "remote.copy_failed": "Could not copy. Check clipboard permissions.",
   "remote.install":
-    "Install cloudflared on the host ({platform}) and add it to PATH, or set CLOUDFLARED_PATH to its absolute path before starting moc web. Remote devices only need a browser.",
+    "Install cloudflared on this host ({platform}) in PATH, or set CLOUDFLARED_PATH.",
   "remote.downloads": "Installation guide",
   "remote.detect": "Check again",
   "remote.dashboard": "Open Cloudflare Tunnels",
   "remote.create_tunnel":
     "Create a dedicated tunnel and copy the Tunnel Token from the install command. moc will start the connector.",
   "remote.route":
-    "Under Routes → Add route, choose Published application. Point the hostname to the service URL below and keep the original Host.",
+    "Under Routes → Add route, pick Published application, point to the URL below, and keep Host.",
   "remote.copy_origin": "Copy service URL",
   "remote.domain": "Hostname",
   "remote.change_tunnel": "Change tunnel",
@@ -1679,10 +1673,8 @@ export const en: Record<MsgKey, string> = {
   "remote.auto_on": "Auto-connect on",
   "remote.auto_off": "Auto-connect off",
   "remote.forget": "Forget configuration and devices",
-  "remote.forget_help":
-    "This removes the saved Standard configuration, private link, and device authorizations. You’ll need to set up the tunnel again.",
-  "remote.quick":
-    "No Cloudflare account needed. Each new tunnel gets a temporary hostname and requires devices to pair again.",
+  "remote.forget_help": "Removes saved Standard config, private link, and device authorizations.",
+  "remote.quick": "No account needed. Each start assigns a temporary URL and requires re-pairing.",
   "remote.start": "Start",
   "remote.connect": "Connect",
   "remote.verify": "Verify",
@@ -1718,7 +1710,7 @@ export const en: Record<MsgKey, string> = {
   "remote.no_devices": "No paired devices yet.",
   "remote.revoke_all": "Revoke all tunnel devices",
   "remote.revoke_all_help":
-    "All Quick and Standard devices will be signed out. Existing pairing and private links will stop working. Direct is unaffected.",
+    "Signs out all Quick and Standard devices and invalidates their links. Direct is unchanged.",
   "remote.revoke": "Revoke",
   "remote.revoke_title": "Revoke {mode} access for {name}?",
   "remote.revoke_standard":
@@ -1733,7 +1725,7 @@ export const en: Record<MsgKey, string> = {
   "remote.error.domain": "Enter a hostname without a scheme, port, or path.",
   "remote.error.token": "Invalid Tunnel Token. Copy the connector token from your existing tunnel.",
   "remote.error.origin":
-    "Hostname verification failed. Check DNS, the workbench address in the tunnel route, and access policies. Preserve the original Host.",
+    "Hostname check failed. Verify DNS, tunnel route URL, and preserved Host header.",
   "remote.error.disconnected":
     "The connector exited or took too long to register. Check your connection and try again.",
   "remote.error.storage":
@@ -1895,19 +1887,18 @@ export const en: Record<MsgKey, string> = {
     "Open review details for the cause. Starting a new review incurs new model charges.",
   "pr.attempts": "Already tried",
   "pr.supplement": "Additional information",
-  "pr.supplement_hint":
-    "Address each ID with evidence, access information or a product decision. This does not grant permissions.",
+  "pr.supplement_hint": "Reply to each ID with evidence or decisions (does not grant permissions).",
   "pr.continue": "Submit and continue",
   "pr.resume_review": "Resume review",
   "pr.restart_review": "New review (billed separately)",
   "pr.full_access":
-    "Reviewers and arbitrators follow the root session. Sandboxed Bash can write only to temporary directories and permitted development caches. Full and YOLO allow host writes. MCP runs outside the Bash sandbox and can modify local or remote data.",
+    "Reviewers follow root session permissions (Full/YOLO allows host writes; MCP runs outside the Bash sandbox).",
   "pr.accept_run": "Accept risk and run",
   "pr.accept_compact_run": "Accept risk: Compact & run",
   "pr.accept_run_new": "Accept risk: Run in new session",
   "pr.confirm_risk": "Run v{version} with unverified assumptions?",
   "pr.risk_desc":
-    "The following risks remain. Confirm to run as selected without changing the review verdict to passed.",
+    "Unresolved risks remain. Confirm to run as selected without marking the review passed.",
   "pr.confirm_run": "Confirm risk and run",
   "pr.legacy_limitations":
     "This legacy review stopped at these limitations. Start a new review to investigate them.",
@@ -1982,7 +1973,7 @@ export const en: Record<MsgKey, string> = {
   "up.later_hint": "Restart to install the update now or restart later from the sidebar.",
   "up.stop_hint": "Restarting will close {terminals} terminals and stop {jobs} background jobs.",
   "up.reconnecting":
-    "Restarting moc and reconnecting. If the connection does not return, relaunch moc web in your terminal.",
+    "Restarting and reconnecting. Relaunch moc web in your terminal if this persists.",
   "up.save_reload": "moc updated. Save your unsaved files and reload this page.",
   "up.changed": "Update status or active tasks changed. Review and try again.",
   "up.error": "Check your connection and file permissions, then retry.",
@@ -2067,7 +2058,7 @@ export const en: Record<MsgKey, string> = {
   "sd.mcp_desc": "Loading policies and invocation limits for MCP servers.",
   "sd.network": "Network",
   "sd.network_desc":
-    "Choose direct, system or fixed HTTP(S) / SOCKS5 routing per component. Changes apply to new requests and processes in all projects.",
+    "Shared across projects. Set direct, system, or fixed proxy per component for new requests.",
   "sd.network_fixed": "Fixed Proxy…",
   "sd.network_url": "{name} proxy URL",
   "sd.network_invalid":
@@ -2089,7 +2080,7 @@ export const en: Record<MsgKey, string> = {
   "sb.allowed_dirs_heading": "Allowed Folders",
   "sb.revoke_read": "Revoke read access",
   "sb.allowed_dirs_desc":
-    "Trusted like the workspace: reading, writing, and deleting sub-items skip confirmation; deleting the folder itself or critical paths still asks.",
+    "Trusted like the workspace: sub-item reads, writes, and deletes skip confirmation.",
   "sb.allowed_cmds_heading": "Allowed Commands",
   "sb.allowed_cmds_desc":
     "Matching single commands are auto-approved; chained or critical destructive commands still ask.",
@@ -2531,7 +2522,7 @@ export const en: Record<MsgKey, string> = {
   "storage.remove": "Delete sessions",
   "storage.remove_title": "Delete {n} sessions?",
   "storage.remove_desc":
-    "Permanently deletes history, attachments and deliverables for these sessions and their children. Keeps project files and worktrees.",
+    "Permanently deletes history, attachments, and deliverables for selected sessions. Keeps repo files.",
   "storage.ack": "I no longer need these sessions or their files",
   "storage.deleted": "Deleted {n} sessions",
   "storage.not_deleted": "Deleted {ok} sessions; {failed} could not be deleted",
@@ -2579,7 +2570,7 @@ export const en: Record<MsgKey, string> = {
   "ss.queue_on_enter_desc": "Enter queues while running; Ctrl+Enter steers or interrupts.",
   "ss.input_history": "Input history",
   "ss.history_desc":
-    "Browse submitted text with ↑/↓. This browser keeps up to 200 entries. Off stops recording and recall without deleting history.",
+    "Browse submitted inputs with ↑/↓ (up to 200). Off stops recording without clearing history.",
   "ss.history_clear_confirm":
     "Clear input history for all workspaces in this browser? Drafts and conversations won't change.",
   "ss.history_cleared": "Input history cleared.",
@@ -2628,8 +2619,7 @@ export const en: Record<MsgKey, string> = {
   "ss.sketch_style": "Sketch Style",
   "ss.sketch_style_desc": "Default visual preset for vector sketches.",
   "ss.visual_boost": "Visual Boost",
-  "ss.visual_boost_desc":
-    "Add a system prompt cue encouraging visuals (Mermaid, Vector Sketches, HTML Widgets) ordered by complexity.",
+  "ss.visual_boost_desc": "Encourage Mermaid, vector sketches, or HTML widgets when visuals help.",
   "ss.context_indicator": "Context Indicator",
   "ss.context_indicator_desc": "Style of the context usage indicator in the composer status bar.",
   "ss.context_indicator_classic": "Classic",
@@ -2828,8 +2818,7 @@ export const en: Record<MsgKey, string> = {
   "ip.new_preset": "New preset",
   "ip.preset_applied": "Prompt and reference images applied.",
   "ip.preset_deleted": "Favorite preset deleted.",
-  "ip.preset_desc":
-    "Save a standalone prompt or bundle multiple reference images with a prompt for quick reuse.",
+  "ip.preset_desc": "Save reusable prompts, optionally bundled with reference images.",
   "ip.preset_edit": "Edit",
   "ip.preset_edit_title": "Edit preset",
   "ip.preset_empty_err": "Prompt and reference images cannot both be empty.",
@@ -2851,7 +2840,7 @@ export const en: Record<MsgKey, string> = {
   "ip.convert_lossless_tag": "Lossless",
   "ip.convert_lossy_title": "Convert to {format} (lossy)?",
   "ip.convert_lossy_desc":
-    "Current image is {from} ({size}). Converting to {to} overwrites the local file with lossy compression.",
+    "Currently {from} ({size}). Converting to {to} lossily overwrites the file.",
   "ip.convert_jpeg_alpha_note": "Transparent areas will be flattened onto a white background.",
   "ip.convert_avif_note": "AVIF images cannot be re-converted or used as edit references.",
   "ip.convert_confirm": "Convert",
@@ -2892,8 +2881,7 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- Browser Use ----------
   "sd.browser": "Browser",
-  "sd.browser_desc":
-    "Configure Chromium engine detection, CDP connection, profile persistence, and safety policies.",
+  "sd.browser_desc": "Configure Chromium, CDP connection, profile mode, and access rules.",
   "sg.tools_browser": "Browser",
   "ig.generating": "Generating image…",
   "ig.open_playground": "Refine in Image Playground",
@@ -2920,11 +2908,11 @@ export const en: Record<MsgKey, string> = {
   "brs.engine_heading": "Engine & Connection",
   "brs.enabled_label": "Enable Browser",
   "brs.enabled_desc":
-    "Expose the built-in browser subagent for web navigation, frontend debugging, and automation.",
+    "Enable the built-in browser subagent for web navigation and frontend debugging.",
   "brs.model_label": "Subagent Model",
   "brs.executable_label": "Browser",
   "brs.executable_desc":
-    "Auto launches an installed browser. Select a detected CDP browser to reuse its session. Only connect to a browser you trust.",
+    "Auto launches a managed browser; CDP reuses an existing session—connect only trusted browsers.",
   "brs.target_configured": "The selected browser was not detected. Use Test to check it.",
   "brs.cdp_only": "No installed browser found for Auto. Select a detected CDP browser below.",
   "brs.headless_external": "The connected browser controls its own window mode.",
@@ -2934,23 +2922,21 @@ export const en: Record<MsgKey, string> = {
   "brs.apply": "Apply",
   "brs.cdp_url_label": "External CDP URL",
   "brs.cdp_url_desc":
-    "Local discovery checks 127.0.0.1 ports 9222–9224. Enter a different HTTP or WebSocket address here.",
+    "Auto-detects local ports 9222–9224. Enter another HTTP or WebSocket URL if needed.",
   "brs.cdp_url_ph": "http://127.0.0.1:9222",
   "brs.test_ok": "Verified: {summary}",
   "brs.test_failed": "Verification failed: {error}",
   "brs.runtime_heading": "Runtime & Privacy",
   "brs.headless_label": "Headless Mode",
-  "brs.headless_desc":
-    "Run without a desktop window; WebUI still streams live Screencast frames with full takeover.",
+  "brs.headless_desc": "Run headless; WebUI still streams live view with manual takeover.",
   "brs.profile_label": "Profile Mode",
   "brs.profile_desc":
-    "Persistent retains logins and cookies across sessions; Ephemeral uses an isolated incognito context per session.",
+    "Persistent keeps logins across sessions; Ephemeral uses a fresh incognito context.",
   "brs.profile_persistent": "Persistent",
   "brs.profile_ephemeral": "Ephemeral",
   "brs.reset_profile": "Reset Profile",
   "brs.reset_title": "Clear browser login state and profile?",
-  "brs.reset_desc":
-    "Permanently deletes moc's persistent browser profile, clearing saved logins, cookies, and site data.",
+  "brs.reset_desc": "Deletes moc's persistent browser profile, logins, and site data.",
   "brs.reset_busy_title": "Browser is currently running",
   "brs.reset_busy_desc": "{warning}. Close all managed browser sessions and reset the profile now?",
   "brs.reset_confirm": "Reset",
@@ -3117,7 +3103,7 @@ export const en: Record<MsgKey, string> = {
   "wt.continue_here": "Continue this session in the new worktree with its history intact.",
   "wt.confirm_title": "Continue this session in a new worktree?",
   "wt.confirm_desc":
-    "Create a worktree from {base}. Selected files include any edits by other sessions. The original directory stays unchanged.",
+    "Create a worktree from {base} and copy selected edits. The original directory stays unchanged.",
   "wt.confirm_updated": "The base or file selection is out of date. Review the files again.",
   "wt.confirm_unsaved": "Save or close these editor drafts before switching worktrees.",
   "wt.confirm_recorded": "Edited in this session",
@@ -3179,7 +3165,7 @@ export const en: Record<MsgKey, string> = {
   "wt.swarm_failed": "Failed",
   "wt.swarm_success": "Succeeded",
   "wt.swarm_transfer":
-    "This session has {n} retained worktrees. After deletion, manage them from a new session in the same repository.",
+    "{n} retained worktrees will remain manageable from any session in this repo.",
   "wt.swarm_transfer_action": "Keep worktrees and delete session",
   "wt.shared": "Detached. Other sessions still use this worktree.",
   "wt.gc_none": "No worktrees are eligible for cleanup.",
@@ -3207,7 +3193,7 @@ export const en: Record<MsgKey, string> = {
   "wt.del_shared_note": "Other sessions still use this worktree, so its directory will be kept.",
   "wt.del_dirty_title": "Worktree has uncommitted changes or unmerged commits",
   "wt.del_dirty_desc":
-    "Changed files: {dirty}. Commits ahead of base: {ahead}. Force removal discards uncommitted changes.",
+    "{dirty} changed files, {ahead} commits ahead. Force removal discards uncommitted edits.",
   "wt.del_keep_orphan": "Keep worktree",
   "wt.del_force_remove": "Force remove",
   "wt.set_storage": "Storage & Naming",
