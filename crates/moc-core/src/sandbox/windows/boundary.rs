@@ -66,13 +66,18 @@ fn stage(err: &anyhow::Error) -> i32 {
 }
 
 pub(in crate::sandbox) fn diagnose(err: &anyhow::Error) -> String {
+    let detail = match err.downcast_ref::<v1::Error>() {
+        Some(error) if err.chain().count() > 1 => format!("{}: {}", err, super::sdk_error(error)),
+        Some(error) => super::sdk_error(error),
+        None => format!("{err:#}"),
+    };
     if super::broker::requested() {
-        return moc_i18n::t!("core.sandbox.broker_failed").into_owned();
+        return format!("{}: {detail}", moc_i18n::t!("core.sandbox.broker_failed"));
     }
     if super::private::app_container().unwrap_or(false) {
-        return nested_failure(stage(err)).unwrap();
+        return format!("{}: {detail}", nested_failure(stage(err)).unwrap());
     }
-    format!("{err:#}")
+    detail
 }
 
 #[derive(Debug)]

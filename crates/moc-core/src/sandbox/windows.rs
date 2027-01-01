@@ -28,6 +28,7 @@ pub(super) use private::{PrivateDir, create_dir};
 pub(crate) use shell::{Bound, resolve, system_cmd};
 pub(super) use shell::{local_app_data, private_environment, wrap};
 
+pub(super) const ABSENT: &str = "Windows ProcessContainer API not present";
 pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
     if broker::requested() {
         // 委托端点和卷边界由 verify_windows 一并验证。
@@ -38,18 +39,37 @@ pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
         .available_methods
         .iter()
         .any(|method| method == "processcontainer");
-    let probe = v1::probe(None).map_err(|_| "system isolation capability check failed")?;
+    let probe = v1::probe(None).map_err(|error| sdk_error(&error))?;
     if !reports && !probe.probes.base_container_api_present {
         return Ok(None);
     }
-    if !reports
-        || probe.tier.is_none()
-        || probe.error.is_some()
-        || !probe.probes.base_container_supports_deny_paths
-    {
-        return Err("system cannot enforce workspace file restrictions".into());
+    check_probe(&probe)?;
+    if !reports {
+        return Err("ProcessContainer not listed as an available isolation method".into());
     }
     Ok(Some(SandboxRunner::ProcessContainer))
+}
+
+/// SDK 消息和 details 可能包含请求内容。只返回无参数的操作名及错误码。
+pub(super) fn sdk_error(error: &v1::Error) -> String {
+    let operation = error.operation.as_deref().unwrap_or("ProcessContainer");
+    match error.native_code.as_deref() {
+        Some(code) => format!("{operation} {code} ({:?})", error.code),
+        None => format!("{operation}: {:?}", error.code),
+    }
+}
+
+fn check_probe(probe: &v1::ProbeOutput) -> Result<(), String> {
+    if let Some(reason) = &probe.error {
+        return Err(format!("ProcessContainer: {reason}"));
+    }
+    if !probe.probes.base_container_supports_deny_paths {
+        return Err("ProcessContainer lacks deny-path support".into());
+    }
+    if probe.tier.is_none() {
+        return Err("no compatible ProcessContainer isolation tier".into());
+    }
+    Ok(())
 }
 
 pub(super) fn command(entry: &Path, plan: &Plan) -> Result<Command, ToolError> {
@@ -171,14 +191,11 @@ pub(super) fn prepare_target(mut request: Request) -> anyhow::Result<Target> {
         rules.network
     }));
     target.filesystem = Some(rules.filesystem(request.worker)?);
-    let probe = v1::probe(Some(&target))
-        .map_err(|_| io::Error::other("workspace policy validation failed"))?;
+    let probe = v1::probe(Some(&target)).map_err(|e| anyhow::anyhow!(sdk_error(&e)))?;
+    check_probe(&probe).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
-        probe.tier.is_some()
-            && probe.error.is_none()
-            && probe.probes.base_container_supports_deny_paths
-            && probe.needs_dacl_augmentation != Some(true),
-        "workspace restrictions unavailable"
+        probe.needs_dacl_augmentation != Some(true),
+        "ProcessContainer requires DACL augmentation"
     );
     Ok(Target {
         request: target,

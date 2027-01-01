@@ -577,6 +577,51 @@ async fn web_must_commit_initial_mode_and_version_together() {
 }
 
 #[tokio::test]
+async fn loopback_probe_reason_survives_shared_core_and_session_start() {
+    use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
+    let mut support = all_modes();
+    let reason = "sandbox_apply: Operation not permitted";
+    support
+        .failures
+        .push(("workspace-loopback".into(), reason.into()));
+    let shared: SandboxSupport =
+        serde_json::from_value(serde_json::to_value(&support).unwrap()).unwrap();
+    assert_eq!(shared.failure("workspace-loopback"), Some(reason));
+    assert!(
+        shared
+            .diagnostics()
+            .iter()
+            .any(|line| line.contains(reason))
+    );
+    let h = Harness::with_sandbox_support(
+        "http://127.0.0.1:1",
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\ndefault_mode='workspace'\nexternal_network=false",
+        shared,
+    )
+    .await;
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    let selected = options
+        .modes
+        .iter()
+        .find(|m| m.mode == options.current)
+        .unwrap();
+    assert_eq!(selected.reason.as_deref(), Some(reason));
+    let error = h
+        .client
+        .call::<SessionNew>(SessionNewParams::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(reason), "{error}");
+    h.close().await;
+}
+#[tokio::test]
 async fn legacy_write_filter_requires_a_working_workspace() {
     use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
     let h = Harness::with_sandbox_support(

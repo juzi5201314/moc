@@ -101,16 +101,19 @@ impl Process {
         graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
         #[cfg(any(target_os = "macos", windows))]
-        if !policy.mode.is_unsandboxed()
-            && args.pty.unwrap_or(false)
-            && !crate::sandbox::detect()
-                .pty_modes
-                .contains(&(policy.mode, policy.network))
-        {
-            return Err(ToolError::new(
-                "E_SANDBOX_UNAVAILABLE",
-                "Workspace terminal unavailable. Use a non-interactive command without PTY.",
-            ));
+        if !policy.mode.is_unsandboxed() && args.pty.unwrap_or(false) {
+            let support = crate::sandbox::detect();
+            if !support.pty_modes.contains(&(policy.mode, policy.network)) {
+                let key = format!("{}-pty", policy.network.probe_key(policy.mode));
+                let reason = support
+                    .failure(&key)
+                    .or_else(|| support.workspace_failure(policy.mode, policy.network))
+                    .unwrap_or("no terminal probe result");
+                return Err(ToolError::new(
+                    "E_SANDBOX_UNAVAILABLE",
+                    format!("{key}: {reason}. Use a non-interactive command without PTY."),
+                ));
+            }
         }
         if args.pty.unwrap_or(false) {
             Self::pty(
@@ -267,6 +270,16 @@ impl Process {
         {
             let _ = group.kill_force();
             let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let error = if error.code == "E_SANDBOX_UNAVAILABLE" {
+                let mut error = error;
+                error.message = tokio::runtime::Handle::current().block_on(
+                    crate::sandbox::diagnostics::startup_error(&mut child, error.message),
+                );
+                error
+            } else {
+                error
+            };
             #[cfg(target_os = "macos")]
             if let Err(cleanup) = group.finish_descendants() {
                 tracing::error!(%cleanup, "启动中断后未能确认工作区进程退出");

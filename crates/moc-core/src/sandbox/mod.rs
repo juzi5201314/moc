@@ -16,6 +16,8 @@ use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
 pub(crate) mod denial;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod diagnostics;
 pub(crate) use denial::Denial;
 mod host;
 mod paths;
@@ -79,7 +81,12 @@ fn detect_uncached() -> SandboxSupport {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        SandboxSupport::full_only()
+        let mut support = SandboxSupport::full_only();
+        support.failures.push((
+            "backend".into(),
+            format!("no workspace backend for {}", std::env::consts::OS),
+        ));
+        support
     }
 }
 

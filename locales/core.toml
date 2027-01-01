@@ -1721,12 +1721,11 @@ sandbox_policy_changed = { zh = "沙盒策略已变，请重新加载配置并�
 sandbox_global_memory = { zh = "全局配置由嵌入方提供，不能通过文件修改", en = "Global settings are provided by the host and cannot be edited on disk." }
 sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，无法只为项目保存授权", en = "Project and global settings share a file. A project-only grant cannot be saved." }
 sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
-sandbox_conflict = { zh = "与 %{field} 冲突", en = "Incompatible with %{field}" }
-sandbox_missing = { zh = "当前环境不支持该隔离方式", en = "This isolation method is unavailable here" }
+sandbox_missing = { zh = "未验证沙盒能力 %{probe}，没有可用的探测结果", en = "No sandbox probe result is available for %{probe}" }
 permission_unavailable = { zh = "当前权限不可用，请重新选择", en = "Current permission unavailable. Choose another mode." }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
-permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
+permission_unsupported = { zh = "%{mode} 权限不可用：%{reason}。可用模式：%{available}", en = "Permission %{mode} unavailable: %{reason}. Available modes: %{available}" }
 permission_inherited = { zh = "子代理跟随根会话的权限，请在根会话中切换", en = "Subagents inherit permissions. Change permissions in the root session." }
 engine_feature_disabled = { zh = "引擎 %{engine} 已被 [features] %{flag} = false 禁用", en = "Engine %{engine} is disabled by [features] %{flag} = false" }
 select_model_first = { zh = "请先选择模型；上次选择为空或不可用，非交互模式请传 --model", en = "Select a model first; the last selection is empty or unavailable — pass --model for non-interactive runs" }

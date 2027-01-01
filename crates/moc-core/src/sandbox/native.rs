@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use super::macos as platform;
 #[cfg(windows)]
 use super::windows as platform;
+mod failure;
 mod probe;
 pub(crate) mod worker;
 pub(super) use probe::support;
@@ -38,16 +39,20 @@ pub(super) fn authorize_terminal(
 ) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(request)?;
     anyhow::ensure!(bytes.len() <= MAX_REQUEST);
-    let mut reply = [0];
-    stream.read_exact(&mut reply)?;
-    anyhow::ensure!(reply == [READY]);
+    failure::ready(stream, "terminal launcher handshake")?;
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
     stream.write_all(&bytes)?;
-    stream.read_exact(&mut reply)?;
-    anyhow::ensure!(reply == [READY]);
+    failure::ready(stream, "terminal policy validation")?;
     stream.write_all(&[GO])?;
+    let mut reply = [0];
     stream.read_exact(&mut reply)?;
-    anyhow::ensure!(reply == [STARTED]);
+    if reply == [FAILED] {
+        anyhow::bail!(failure::receive(stream)?);
+    }
+    anyhow::ensure!(
+        reply == [STARTED],
+        "terminal launcher lost after authorization"
+    );
     Ok(())
 }
 const READY: u8 = 1;
@@ -256,21 +261,17 @@ impl Launch {
             return Err(ToolError::permission_changed());
         }
         let pid = pid.ok_or_else(|| unavailable("missing launcher PID"))?;
-        let mut stream = self.channel.connect(pid).map_err(unavailable)?;
-        let mut reply = [0];
-        stream.read_exact(&mut reply).map_err(unavailable)?;
-        if reply != [READY] {
-            return Err(unavailable("invalid workspace launcher"));
-        }
+        let mut stream = self
+            .channel
+            .connect(pid)
+            .map_err(|e| unavailable(format!("launcher control channel: {e}")))?;
+        failure::ready(&mut stream, "workspace launcher handshake").map_err(unavailable)?;
         platform::verify_peer(pid, executable().map_err(unavailable)?).map_err(unavailable)?;
         stream
             .write_all(&(self.request.len() as u32).to_le_bytes())
             .map_err(unavailable)?;
         stream.write_all(&self.request).map_err(unavailable)?;
-        stream.read_exact(&mut reply).map_err(unavailable)?;
-        if reply != [READY] {
-            return Err(unavailable("workspace policy rejected"));
-        }
+        failure::ready(&mut stream, "workspace policy validation").map_err(unavailable)?;
         let _guard = policy.begin_launch()?;
         executable().map_err(unavailable)?;
         self.image.matches(&self.image.path).map_err(unavailable)?;
@@ -283,19 +284,29 @@ impl Launch {
             return Err(ToolError::permission_changed());
         }
         stream.write_all(&[GO]).map_err(unavailable)?;
+        let mut reply = [0];
         match stream.read_exact(&mut reply) {
             Ok(()) if reply == [STARTED] => Ok(()),
             #[cfg(windows)]
             Ok(()) if reply == [BROKER_FAILED] => {
                 Err(unavailable(moc_i18n::t!("core.sandbox.broker_failed")))
             }
-            Ok(()) if reply == [FAILED] => {
-                Err(unavailable("restricted application could not be created"))
-            }
-            _ => Err(ToolError::new(
-                "E_SANDBOX_START_UNKNOWN",
-                "Launcher lost after authorization. The command may have run; do not retry automatically.",
+            Ok(()) if reply == [FAILED] => Err(unavailable(
+                failure::receive(&mut stream)
+                    .unwrap_or_else(|e| format!("launcher error frame: {e}")),
             )),
+            result => {
+                let reason = match result {
+                    Ok(()) => format!("unexpected launcher response {}", reply[0]),
+                    Err(error) => error.to_string(),
+                };
+                Err(ToolError::new(
+                    "E_SANDBOX_START_UNKNOWN",
+                    format!(
+                        "Launcher lost after authorization: {reason}. The command may have run; do not retry automatically."
+                    ),
+                ))
+            }
         }
     }
 }
@@ -335,15 +346,29 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
         anyhow::ensure!(byte == [GO]);
         return platform::broker::proxy(request, &mut stream).map(Some);
     }
-    let target = platform::prepare_target(request)?;
+    let target = match platform::prepare_target(request) {
+        Ok(target) => target,
+        Err(error) => {
+            failure::send(
+                &mut stream,
+                &format!("workspace policy validation: {error:#}"),
+            )?;
+            return Ok(Some(125));
+        }
+    };
     stream.write_all(&[READY])?;
     let mut byte = [0];
     stream.read_exact(&mut byte)?;
     anyhow::ensure!(byte == [GO]);
     let child = match platform::spawn(target) {
         Ok(child) => child,
-        Err(_) => {
-            stream.write_all(&[FAILED])?;
+        Err(error) => {
+            #[cfg(windows)]
+            let error = platform::sdk_error(&error);
+            failure::send(
+                &mut stream,
+                &format!("restricted process creation: {error}"),
+            )?;
             return Ok(Some(125));
         }
     };

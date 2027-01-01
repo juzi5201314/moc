@@ -22,12 +22,13 @@ mod profile;
 pub(super) use profile::{compile, validate};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
-
+pub(super) const ABSENT: &str = "Seatbelt: system sandbox-exec not found";
 pub(super) fn available() -> Result<Option<SandboxRunner>, String> {
     match std::fs::metadata(SANDBOX_EXEC) {
         Ok(meta) if meta.is_file() => Ok(Some(SandboxRunner::Seatbelt)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        _ => Err("cannot verify the system isolation service".into()),
+        Ok(_) => Err("Seatbelt: sandbox-exec is not a regular file".into()),
+        Err(error) => Err(format!("Seatbelt: cannot inspect sandbox-exec: {error}")),
     }
 }
 
@@ -105,7 +106,10 @@ pub(super) fn verify_peer(pid: u32, expected: &Path) -> io::Result<()> {
     // proc_pidpath 将已运行映像的路径写入指定容量的缓冲区。
     let len =
         unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
-    if len <= 0 || expected.as_os_str().as_bytes() != &path[..len as usize] {
+    if len <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if expected.as_os_str().as_bytes() != &path[..len as usize] {
         return Err(io::Error::other("unexpected workspace launcher image"));
     }
     Ok(())

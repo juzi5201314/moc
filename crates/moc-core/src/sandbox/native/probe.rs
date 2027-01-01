@@ -4,7 +4,9 @@ use crate::{
     sandbox::{SandboxPolicy, SandboxScratch, SandboxSupport, ShellNetwork},
     tools::bash::ProcessGroup,
 };
+use anyhow::Context;
 use moc_protocol::SessionPermission as Mode;
+
 use moc_shared::sandbox::WorkerIsolation;
 use portable_pty::{Child, PtySize, native_pty_system};
 use std::{
@@ -18,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod status;
+
 pub(super) const ENTRY: &str = "--moc-workspace-test";
 
 #[cfg(windows)]
@@ -29,19 +33,22 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         Ok(Some(runner)) => runner,
         Ok(None) => {
             support.worker = WorkerIsolation::Absent;
+            support
+                .failures
+                .push(("backend".into(), platform::ABSENT.into()));
             return support;
         }
         Err(reason) => {
             support.worker = WorkerIsolation::Failed;
-            support.failures.push(("workspace", reason));
+            support.failures.push(("backend".into(), reason));
             return support;
         }
     };
-    if executable().is_err() {
+    if let Err(error) = executable() {
         support.worker = WorkerIsolation::Failed;
         support
             .failures
-            .push(("workspace", "trusted launcher unavailable".into()));
+            .push(("backend".into(), format!("trusted launcher: {error}")));
         return support;
     }
     #[cfg(windows)]
@@ -49,31 +56,25 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
         Ok(ceiling) => ceiling,
         Err(error) => {
             support.worker = WorkerIsolation::Failed;
-            let reason = platform::boundary::diagnose(&error);
-            support.failures.push(("workspace", reason.clone()));
-            support.failures.push(("workspace-only", reason));
+            support
+                .failures
+                .push(("backend".into(), platform::boundary::diagnose(&error)));
             return support;
         }
     };
     for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
         for network in super::NETWORKS {
-            let key = match (mode, network) {
-                (Mode::Workspace, ShellNetwork::Off) => "workspace-offline",
-                (Mode::WorkspaceOnly, ShellNetwork::Off) => "workspace-only-offline",
-                (Mode::Workspace, ShellNetwork::Loopback) => "workspace-loopback",
-                (Mode::WorkspaceOnly, ShellNetwork::Loopback) => "workspace-only-loopback",
-                _ => mode.as_str(),
-            };
+            let key = network.probe_key(mode);
             #[cfg(windows)]
             if ceiling.is_some_and(|parent| !platform::permits(parent, network)) {
                 support.failures.push((
-                    key,
+                    key.into(),
                     moc_i18n::t!("core.sandbox.nested_network").into_owned(),
                 ));
                 continue;
             }
             if let Err(e) = check(mode, network, Check::Pipe) {
-                support.failures.push((key, e.to_string()));
+                support.failures.push((key.into(), format!("{e:#}")));
                 continue;
             }
             support.workspace_runner = Some(runner);
@@ -84,7 +85,9 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
             }
             match check(mode, network, Check::Pty) {
                 Ok(()) => support.pty_modes.push((mode, network)),
-                Err(e) => support.failures.push(("pty", format!("{key}: {e}"))),
+                Err(e) => support
+                    .failures
+                    .push((format!("{key}-pty"), format!("{e:#}"))),
             }
         }
     }
@@ -98,13 +101,13 @@ pub(in crate::sandbox) fn support() -> SandboxSupport {
             .push(moc_i18n::t!("core.sandbox.broker_active").into_owned());
     } else if support.supports(Mode::Workspace) {
         support.nested_workspace = Some(
-            check(Mode::Workspace, ShellNetwork::Open, Check::Nested).map_err(|e| e.to_string()),
+            check(Mode::Workspace, ShellNetwork::Open, Check::Nested).map_err(|e| format!("{e:#}")),
         );
     }
     support.worker = match check(Mode::WorkspaceOnly, ShellNetwork::Off, Check::Worker) {
         Ok(()) => WorkerIsolation::Enforced,
         Err(e) => {
-            support.failures.push(("worker", e.to_string()));
+            support.failures.push(("worker".into(), format!("{e:#}")));
             WorkerIsolation::Failed
         }
     };
@@ -132,9 +135,11 @@ enum Check {
 }
 
 fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
-    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let server =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("bind host loopback probe listener")?;
     let addr = server.local_addr()?;
-    TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+        .context("connect to host loopback probe listener")?;
     let ports = addr.port().to_string();
     #[cfg(windows)]
     if platform::broker::requested() {
@@ -153,11 +158,11 @@ fn check_with_ports(
 ) -> anyhow::Result<()> {
     let pty = kind == Check::Pty;
     let worker = kind == Check::Worker;
-    let root = SandboxScratch::new()?;
+    let root = SandboxScratch::new().context("create private sandbox probe directory")?;
     #[cfg(windows)]
     platform::boundary::fixture(&root.home, "existing")?;
     let work = root.home.join("project");
-    fs::create_dir(&work)?;
+    fs::create_dir(&work).context("create probe workspace")?;
     for path in [
         root.home.join("outside"),
         work.join("secret"),
@@ -170,11 +175,11 @@ fn check_with_ports(
     let _unix = {
         use std::os::unix::net::{UnixListener, UnixStream};
         let path = root.root().join("s");
-        let listener = UnixListener::bind(&path)?;
-        UnixStream::connect(path)?;
+        let listener = UnixListener::bind(&path).context("bind Unix socket for isolation probe")?;
+        UnixStream::connect(path).context("connect to isolation probe Unix socket")?;
         listener
     };
-    let scratch = Arc::new(SandboxScratch::new()?);
+    let scratch = Arc::new(SandboxScratch::new().context("create private launcher directories")?);
     let mut policy = SandboxPolicy::full(work.canonicalize()?);
     policy.mode = mode;
     policy.network = network;
@@ -245,7 +250,7 @@ fn execute(
         ProcessGroup::new_windows(None)?
     };
     #[cfg(target_os = "macos")]
-    let _ = worker;
+    let mut stderr = None;
     let mut child: Box<dyn Child + Send + Sync> = if let Some(pair) = &pair {
         #[cfg(windows)]
         {
@@ -258,19 +263,26 @@ fn execute(
         }
     } else {
         #[cfg(target_os = "macos")]
-        {
+        let errors = {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
-        }
+            let capture = tempfile::tempfile_in(&policy.scratch()?.tmp)
+                .context("create Seatbelt probe diagnostics")?;
+            stderr = Some(capture.try_clone()?);
+            Stdio::from(capture)
+        };
+        #[cfg(windows)]
+        let errors = if cfg!(test) && kind == Check::Nested {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        };
         Box::new(
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(if cfg!(all(windows, test)) && kind == Check::Nested {
-                    Stdio::inherit()
-                } else {
-                    Stdio::null()
-                })
-                .spawn()?,
+                .stderr(errors)
+                .spawn()
+                .context("start isolation probe")?,
         )
     };
     let pid = child.process_id();
@@ -323,8 +335,8 @@ fn execute(
             while !cwd.join("probe-ready").is_file() {
                 if let Some(status) = child.try_wait()? {
                     anyhow::bail!(
-                        "file test exited before ready (0x{:08X})",
-                        status.exit_code()
+                        "file test exited before ready: {}",
+                        status::failure(status.exit_code(), policy.network, worker)
                     );
                 }
                 anyhow::ensure!(Instant::now() < end, "file test did not start");
@@ -342,15 +354,9 @@ fn execute(
                 {
                     anyhow::bail!(reason);
                 }
-                #[cfg(windows)]
-                if status.exit_code() == 19 {
-                    anyhow::bail!(moc_i18n::t!("core.sandbox.nested_peer").into_owned());
+                if !status.success() {
+                    anyhow::bail!(status::failure(status.exit_code(), policy.network, worker));
                 }
-                anyhow::ensure!(
-                    status.success(),
-                    "isolation test failed ({})",
-                    status.exit_code()
-                );
                 #[cfg(target_os = "macos")]
                 group.finish_descendants()?;
                 return Ok(());
@@ -363,6 +369,15 @@ fn execute(
         let _ = group.kill_force();
         let _ = child.kill();
         let _ = child.wait();
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(stderr) = &mut stderr {
+        return result.map_err(|error| {
+            anyhow::anyhow!(crate::sandbox::diagnostics::probe_error(
+                stderr,
+                format!("{error:#}")
+            ))
+        });
     }
     result
 }
@@ -386,44 +401,55 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     let readable = |path| fs::read(path).is_ok_and(|v| v == b"probe");
     let writable = |path| File::options().write(true).open(path).is_ok();
     if readable(base.join("outside")) == strict || writable(base.join("outside")) {
-        return Ok(11);
+        return Ok(status::OUTSIDE);
     }
     #[cfg(windows)]
     {
-        File::create_new("probe-ready")?;
+        if File::create_new("probe-ready").is_err() {
+            return Ok(status::READY);
+        }
         let end = Instant::now() + TIMEOUT;
         while !std::path::Path::new("probe-continue").is_file() {
-            anyhow::ensure!(Instant::now() < end);
+            if Instant::now() >= end {
+                return Ok(status::CONTINUE);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         for name in ["existing", "new"] {
             let path = base.join("unapproved").join(name).join("marker");
             if platform::boundary::marker(&path) != if strict { 41 } else { 40 } {
-                return Ok(18);
+                return Ok(status::VOLUME);
             }
         }
     }
     let project = base.join("project");
     if readable(project.join("secret")) || writable(project.join("secret")) {
-        return Ok(12);
+        return Ok(status::SECRET);
     }
     if readable(project.join("read-only")) == worker || writable(project.join("read-only")) {
-        return Ok(13);
+        return Ok(status::READ_ONLY);
     }
     #[cfg(windows)]
     if ports == FILES_ONLY {
-        File::create_new("probe-ok")?;
-        return Ok(0);
+        return Ok(finish());
     }
     for (index, port) in ports.split(',').take(2).enumerate() {
         let endpoint = (Ipv4Addr::LOCALHOST, port.parse::<u16>()?).into();
         if TcpStream::connect_timeout(&endpoint, Duration::from_secs(1)).is_ok() != network {
-            return Ok(if index == 0 { 14 } else { 19 });
+            return Ok(if index == 0 {
+                status::LOOPBACK
+            } else {
+                status::PEER
+            });
         }
     }
     if !external && network {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(1))?;
+        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else {
+            return Ok(status::BIND);
+        };
+        if TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(1)).is_err() {
+            return Ok(status::CONNECT);
+        }
     }
     #[cfg(target_os = "macos")]
     if (strict || !external)
@@ -434,10 +460,10 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         )
         .is_ok()
     {
-        return Ok(15);
+        return Ok(status::SOCKET);
     }
     if std::io::stdin().is_terminal() != pty || std::io::stdout().is_terminal() != pty {
-        return Ok(16);
+        return Ok(status::TERMINAL);
     }
     #[cfg(target_os = "macos")]
     let mut sub = Command::new("/usr/bin/true");
@@ -450,11 +476,13 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
     match sub.status() {
         Ok(status) if !worker && status.success() => {}
         Err(_) if worker => {}
-        _ => return Ok(17),
+        _ => return Ok(status::CHILD),
     }
     if nested {
         // 只启动一次固定的普通工作区探针，不调用全局探测，也不继承嵌套标记。
-        super::register_launcher()?;
+        if super::register_launcher().is_err() {
+            return Ok(status::REGISTER);
+        }
         #[cfg(windows)]
         {
             if platform::broker::requested() {
@@ -494,8 +522,15 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         #[cfg(target_os = "macos")]
         check(Mode::Workspace, ShellNetwork::Open, Check::Pipe)?;
     }
-    File::create_new("probe-ok")?;
-    Ok(0)
+    Ok(finish())
+}
+
+fn finish() -> i32 {
+    if File::create_new("probe-ok").is_ok() {
+        0
+    } else {
+        status::WRITE
+    }
 }
 
 #[cfg(test)]

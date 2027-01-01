@@ -190,31 +190,46 @@ pub(crate) fn check(
         return None;
     }
     let configured = policy.trusted_shell()?;
+    let failed = |detail: String| {
+        Some(ShellReport {
+            shell: "Shell".into(),
+            path: configured.into(),
+            runtime_version: None,
+            status: Status::Failed,
+            detail: Some(detail),
+            show_prompt: false,
+        })
+    };
     let choice = match shell::resolve(configured) {
         Ok(choice) => choice,
-        Err(error) => {
-            return Some(ShellReport {
-                shell: "Shell".into(),
-                path: configured.into(),
-                runtime_version: None,
-                status: Status::Failed,
-                detail: Some(error.to_string()),
-                show_prompt: false,
-            });
-        }
+        Err(error) => return failed(error.to_string()),
     };
     let runtime = msys_runtime(&choice);
-    let key = fingerprint(&choice, runtime.as_deref()).ok()?;
+    let key = match fingerprint(&choice, runtime.as_deref()) {
+        Ok(key) => key,
+        Err(error) => return failed(format!("Shell fingerprint: {error}")),
+    };
     // 只保留最近一项；并发打开多个窗口也只启动一次。更换 EXE 或原地升级 DLL 会重新验证。
     static LAST: Mutex<Option<(u64, Mode, ShellReport)>> = Mutex::new(None);
     let mut last = LAST.lock();
     if !matches!(&*last, Some((id, m, _)) if *id == key && *m == mode) {
-        let _image = Image::open(&choice.program).ok()?;
-        let (status, detail) = probe(&choice, mode, runtime.is_some())
-            .unwrap_or_else(|_| (Status::Failed, Some("ProcessContainer".into())));
+        let _image = match Image::open(&choice.program) {
+            Ok(image) => image,
+            Err(error) => return failed(format!("Shell image: {error}")),
+        };
+        let (status, detail) = probe(&choice, mode, runtime.is_some()).unwrap_or_else(|error| {
+            let reason = match error.downcast_ref::<v1::Error>() {
+                Some(error) => super::sdk_error(error),
+                None => format!("{error:#}"),
+            };
+            (Status::Failed, Some(reason))
+        });
         let report = ShellReport {
             shell: choice.display_name(),
-            path: path::dos(&choice.program).ok()?,
+            path: match path::dos(&choice.program) {
+                Ok(path) => path,
+                Err(error) => return failed(format!("Shell path: {error}")),
+            },
             runtime_version: runtime.as_deref().and_then(version),
             status,
             detail,

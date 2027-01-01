@@ -1,5 +1,5 @@
 //! 选项和实际执行共用的能力判定。不能用另一个后端满足选中的模式。
-use super::SandboxSupport;
+use super::{SandboxSupport, ShellNetwork};
 use crate::config::ResolvedSandboxConfig;
 use moc_i18n::t;
 use moc_protocol::{SandboxModeOption as PermissionOption, SessionPermission as Mode};
@@ -43,11 +43,18 @@ fn protections(
         return Err(t!("core.err.permission_unavailable").into_owned());
     }
     let network = config.shell_network();
-    if network.external() && !support.supports(mode) {
+    let supported = match network {
+        ShellNetwork::Open => support.supports(mode),
+        ShellNetwork::Off => support.offline_modes.contains(&mode),
+        ShellNetwork::Loopback => support.loopback_modes.contains(&mode),
+    };
+    if !supported {
         return Err(support
-            .failure(mode.as_str())
+            .workspace_failure(mode, network)
             .map(str::to_owned)
-            .unwrap_or_else(|| t!("core.err.sandbox_missing").into_owned()));
+            .unwrap_or_else(|| {
+                t!("core.err.sandbox_missing", probe = network.probe_key(mode)).into_owned()
+            }));
     }
     #[cfg(target_os = "linux")]
     if limits && let Some(error) = support.failure(super::linux::limits_key(mode)) {
@@ -56,37 +63,10 @@ fn protections(
     #[cfg(not(target_os = "linux"))]
     let _ = limits;
     let mut features = Vec::new();
-    if !config.network {
-        if !support.offline_modes.contains(&mode) {
-            #[cfg(windows)]
-            if let Some(reason) = support
-                .failure(&format!("{}-offline", mode.as_str()))
-                .or_else(|| support.failure(mode.as_str()))
-            {
-                return Err(reason.to_owned());
-            }
-            return Err(
-                t!("core.err.sandbox_conflict", field = "sandbox.network=false").into_owned(),
-            );
-        }
-        features.push("network_isolation");
-    }
-    if network == super::ShellNetwork::Loopback {
-        if !support.loopback_modes.contains(&mode) {
-            #[cfg(windows)]
-            if let Some(reason) = support
-                .failure(&format!("{}-loopback", mode.as_str()))
-                .or_else(|| support.failure(mode.as_str()))
-            {
-                return Err(reason.to_owned());
-            }
-            return Err(t!(
-                "core.err.sandbox_conflict",
-                field = "sandbox.external_network=false"
-            )
-            .into_owned());
-        }
-        features.push("loopback_only");
+    match network {
+        ShellNetwork::Open => {}
+        ShellNetwork::Off => features.push("network_isolation"),
+        ShellNetwork::Loopback => features.push("loopback_only"),
     }
     features.extend(["bash_guard", "restricted_writes"]);
     if mode == Mode::WorkspaceOnly {
@@ -146,6 +126,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn network_failures_prefer_the_exact_probe_then_its_prerequisites() {
+        let mut support = SandboxSupport::full_only();
+        let mut cfg = crate::sandbox::tests::config();
+        let check = |s: &SandboxSupport, c: &ResolvedSandboxConfig, mode| {
+            option(s, mode, Path::new("/work"), c, false)
+                .reason
+                .unwrap()
+        };
+        support.failures = vec![
+            ("backend".into(), "launcher not registered".into()),
+            ("workspace".into(), "namespace denied".into()),
+            ("workspace-offline".into(), "offline policy rejected".into()),
+            ("workspace-only-loopback".into(), "bind denied".into()),
+        ];
+        for (network, external, normal, strict) in [
+            (true, true, "namespace denied", "launcher not registered"),
+            (true, false, "namespace denied", "bind denied"),
+            (
+                false,
+                false,
+                "offline policy rejected",
+                "launcher not registered",
+            ),
+        ] {
+            cfg.network = network;
+            cfg.external_network = external;
+            assert_eq!(check(&support, &cfg, Mode::Workspace), normal);
+            assert_eq!(check(&support, &cfg, Mode::WorkspaceOnly), strict);
+        }
+    }
+
+    #[test]
     fn workspace_reports_behavior_and_checks_the_selected_network_policy() {
         let mut support = SandboxSupport::full_only();
         support.workspace_runner = Some(super::super::SandboxRunner::Seatbelt);
@@ -191,7 +203,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn optional_filters_never_replace_the_workspace() {
-        use super::super::ShellNetwork;
         let mut support = SandboxSupport::full_only();
         let cfg = crate::sandbox::tests::config();
         let check = |s: &SandboxSupport, m| option(s, m, Path::new("/work"), &cfg, false);

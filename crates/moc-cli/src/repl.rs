@@ -759,10 +759,18 @@ async fn run_repl(
             },
         )
         .await;
-    let permission = if options.is_ok_and(|o| o.available(session.permission)) {
-        std::borrow::Cow::Borrowed(session.permission.as_str())
-    } else {
-        t!("core.err.permission_unavailable")
+    let permission = match options {
+        Ok(options) if options.available(session.permission) => {
+            session.permission.as_str().to_owned()
+        }
+        Ok(options) => options
+            .modes
+            .into_iter()
+            .find(|item| item.mode == session.permission)
+            .and_then(|item| item.reason)
+            .map(|reason| format!("{}: {reason}", session.permission.as_str()))
+            .unwrap_or_else(|| t!("core.err.permission_unavailable").into_owned()),
+        Err(error) => format!("{}: {error}", t!("core.err.permission_unavailable")),
     };
     println!(
         "{}",
