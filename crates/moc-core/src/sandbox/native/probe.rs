@@ -520,7 +520,15 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
             }
         }
         #[cfg(target_os = "macos")]
-        check(Mode::Workspace, ShellNetwork::Open, Check::Pipe)?;
+        check(
+            Mode::Workspace,
+            if external {
+                ShellNetwork::Open
+            } else {
+                ShellNetwork::Loopback
+            },
+            Check::Pipe,
+        )?;
     }
     Ok(finish())
 }
@@ -566,6 +574,25 @@ mod tests {
                 println!("MOC_NATIVE_UNSUPPORTED");
                 return;
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            println!(
+                "macOS {}：{}",
+                std::env::consts::ARCH,
+                support.diagnostics().join("\n")
+            );
+            for mode in [Mode::Workspace, Mode::WorkspaceOnly] {
+                assert!(support.loopback_modes.contains(&mode), "{support:?}");
+                assert!(
+                    support.pty_modes.contains(&(mode, ShellNetwork::Loopback)),
+                    "{support:?}"
+                );
+            }
+            let local = check(Mode::Workspace, ShellNetwork::Loopback, Check::Nested);
+            println!("仅回环工作区内嵌套隔离：{local:?}");
+            assert_eq!(support.nested_workspace, Some(Ok(())), "{support:?}");
+            local.expect("内层工作区须能在不开放外网的情况下连接本机服务");
         }
         #[cfg(windows)]
         if let Some(result) = &support.nested_workspace {
