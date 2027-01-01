@@ -27,12 +27,12 @@ fn transfer(pipe: &UnixStream, send: Option<Descriptors>) -> io::Result<Descript
         msg.msg_iov = &mut vec;
         msg.msg_iovlen = 1;
         msg.msg_control = buffer.0.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(SIZE) as _;
+        msg.msg_controllen = libc::CMSG_SPACE(SIZE);
         let hdr = libc::CMSG_FIRSTHDR(&msg);
         if let Some(fds) = send {
             (*hdr).cmsg_level = libc::SOL_SOCKET;
             (*hdr).cmsg_type = libc::SCM_RIGHTS;
-            (*hdr).cmsg_len = libc::CMSG_LEN(SIZE) as _;
+            (*hdr).cmsg_len = libc::CMSG_LEN(SIZE);
             libc::CMSG_DATA(hdr)
                 .cast::<Descriptors>()
                 .write_unaligned(fds);
@@ -51,7 +51,7 @@ fn transfer(pipe: &UnixStream, send: Option<Descriptors>) -> io::Result<Descript
             || libc::CMSG_FIRSTHDR(&msg).is_null()
             || (*hdr).cmsg_level != libc::SOL_SOCKET
             || (*hdr).cmsg_type != libc::SCM_RIGHTS
-            || (*hdr).cmsg_len != libc::CMSG_LEN(SIZE) as _
+            || (*hdr).cmsg_len != libc::CMSG_LEN(SIZE)
             || !libc::CMSG_NXTHDR(&msg, hdr).is_null()
         {
             // 接收端是一次性启动器，异常时直接退出，由内核关闭全部已接收的描述符。

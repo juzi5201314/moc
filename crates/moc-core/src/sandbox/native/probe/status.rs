@@ -16,6 +16,8 @@ pub(super) const WRITE: i32 = 22;
 pub(super) const REGISTER: i32 = 23;
 pub(super) const READY: i32 = 24;
 pub(super) const CONTINUE: i32 = 25;
+#[cfg(target_os = "macos")]
+pub(super) const DELEGATION: i32 = 26;
 
 pub(super) fn failure(code: u32, network: ShellNetwork, worker: bool) -> String {
     let reason = match code as i32 {
@@ -38,6 +40,8 @@ pub(super) fn failure(code: u32, network: ShellNetwork, worker: bool) -> String 
         REGISTER => "cannot register nested workspace launcher",
         READY => "cannot create file check readiness marker",
         CONTINUE => "timed out waiting for file check continuation",
+        #[cfg(target_os = "macos")]
+        DELEGATION => "nested workspace inherited the outer broker endpoint",
         _ => return format!("sandbox probe process exited with code {code} (0x{code:08X})"),
     };
     format!("{reason} (probe {code})")

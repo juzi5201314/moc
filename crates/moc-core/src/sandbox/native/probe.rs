@@ -140,6 +140,8 @@ enum Check {
     Pty,
     Worker,
     Nested,
+    #[cfg(target_os = "macos")]
+    Inherited(PathBuf),
 }
 
 fn check(mode: Mode, network: ShellNetwork, kind: Check) -> anyhow::Result<()> {
@@ -235,6 +237,11 @@ fn check_with_ports(
     let args = {
         let mut args = args;
         args.push(socket.to_str().context("invalid probe socket path")?.into());
+        if let Check::Inherited(outer) = &kind {
+            // 故意申请比外层更大的可写目录，验证拒读、只读和工作区边界不随内层放宽。
+            policy.extra_write.push(outer.clone());
+            args.push(outer.to_str().context("invalid outer probe path")?.into());
+        }
         args
     };
     let (cmd, launch) = if worker {
@@ -494,10 +501,26 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
         }
     }
     #[cfg(target_os = "macos")]
-    if (strict || !external)
-        && std::os::unix::net::UnixStream::connect(text_arg(args.next())?).is_ok()
     {
-        return Ok(status::SOCKET);
+        let socket = text_arg(args.next())?;
+        if (strict || !external) && std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return Ok(status::SOCKET);
+        }
+        if let Some(outer) = args.next().map(PathBuf::from) {
+            let parent = outer.join("project");
+            if platform::broker::requested() {
+                return Ok(status::DELEGATION);
+            }
+            if !readable(outer.join("outside")) || writable(outer.join("outside")) {
+                return Ok(status::OUTSIDE);
+            }
+            if readable(parent.join("secret")) || writable(parent.join("secret")) {
+                return Ok(status::SECRET);
+            }
+            if !readable(parent.join("read-only")) || writable(parent.join("read-only")) {
+                return Ok(status::READ_ONLY);
+            }
+        }
     }
     if std::io::stdin().is_terminal() != pty || std::io::stdout().is_terminal() != pty {
         return Ok(status::TERMINAL);
@@ -561,21 +584,24 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> anyhow::Result<i3
             }
         }
         #[cfg(target_os = "macos")]
-        verify_nested_macos(if external {
-            ShellNetwork::Open
-        } else if network {
-            ShellNetwork::Loopback
-        } else {
-            ShellNetwork::Off
-        })?;
+        verify_nested_macos(
+            base,
+            if external {
+                ShellNetwork::Open
+            } else if network {
+                ShellNetwork::Loopback
+            } else {
+                ShellNetwork::Off
+            },
+        )?;
     }
     Ok(finish())
 }
 
 #[cfg(target_os = "macos")]
-fn verify_nested_macos(network: ShellNetwork) -> anyhow::Result<()> {
+fn verify_nested_macos(base: PathBuf, network: ShellNetwork) -> anyhow::Result<()> {
     anyhow::ensure!(platform::broker::requested(), "missing Seatbelt broker");
-    check(Mode::Workspace, network, Check::Pipe)?;
+    check(Mode::Workspace, network, Check::Inherited(base))?;
     #[cfg(debug_assertions)]
     if std::env::var_os("MOC_TEST_BROKER").is_some() {
         // 仅原生集成测试展开全部组合。普通启动只检查一条管道，不递归探测。
