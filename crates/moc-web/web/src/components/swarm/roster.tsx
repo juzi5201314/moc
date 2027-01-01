@@ -156,9 +156,9 @@ function MemberDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[85dvh] overflow-y-auto max-sm:p-4 sm:max-w-xl">
         <DialogHeader>
-          <div className="flex items-center gap-3 pr-6">
+          <div className="flex items-center gap-3 pr-8">
             <BeeTile name={m.name} pose={memberBeePose(m)} size="sm" />
             <div className="min-w-0 flex-1">
               <DialogTitle className="flex items-center gap-2 text-base">

@@ -25,7 +25,7 @@ export function PluginsPage() {
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[760px] space-y-8 px-6 pt-6 pb-16">
+        <div className="mx-auto w-full max-w-[760px] space-y-8 px-4 pt-5 pb-16 sm:px-6 sm:pt-6">
           {/* 页头已有「插件」标题，正文只留一句说明，不再重复大标题。 */}
           <p className="text-sm text-muted-foreground">{t("sd.plugins_desc")}</p>
           <PluginsOverview />
