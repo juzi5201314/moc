@@ -167,6 +167,11 @@ fn insert_input(
     body: &mut Map<String, Value>,
     limit: u64,
 ) -> Result<(), LlmError> {
+    if dialect == Dialect::Sensenova && req.images.len() > 4 {
+        return Err(LlmError::Encode(
+            t!("llm.decision.sensenova_image_count").into_owned(),
+        ));
+    }
     let input = &req.input;
     let text = match input {
         Value::Null if !req.images.is_empty() => None,
@@ -274,7 +279,12 @@ fn insert_input(
                     id.clone(),
                     json!({"type":"image", "format":format,"data_base64":data}),
                 );
-                state.push(Value::String(id));
+                let reference = if dialect == Dialect::Sensenova {
+                    format!("<asset:{id}>")
+                } else {
+                    id
+                };
+                state.push(Value::String(reference));
             }
             body.insert("assets".into(), Value::Object(assets));
             body.insert("state".into(), Value::Array(state))
@@ -309,10 +319,17 @@ fn validate_image(dialect: Dialect, mime: &str, data: &str) -> Result<(), LlmErr
         _ => return Err(image_error()),
     }
     let (w, h) = (image.width(), image.height());
-    if dialect == Dialect::SystemOne && w.min(h) < 280
-        || matches!(dialect, Dialect::SystemOne | Dialect::Sensenova) && w.max(h) > 1568
-    {
-        return Err(LlmError::Encode(t!("llm.decision.dimensions").into_owned()));
+    match dialect {
+        Dialect::SystemOne if w.min(h) < 280 || w.max(h) > 1568 => {
+            Err(LlmError::Encode(t!("llm.decision.dimensions").into_owned()))
+        }
+        Dialect::Sensenova
+            if w.max(h) > 8192 || w * h > 33_554_432 || w.max(h) > 200 * w.min(h) =>
+        {
+            Err(LlmError::Encode(
+                t!("llm.decision.sensenova_dimensions").into_owned(),
+            ))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }

@@ -66,7 +66,9 @@ impl DecisionConfig {
 
     pub fn endpoint_url(&self) -> String {
         let path = match self.dialect {
-            DecisionDialect::SystemOne | DecisionDialect::Vllm => "systemone",
+            DecisionDialect::SystemOne | DecisionDialect::Sensenova | DecisionDialect::Vllm => {
+                "systemone"
+            }
             _ => "decisions",
         };
         format!("{}/{path}", Self::root_url(self.dialect, &self.base_url))

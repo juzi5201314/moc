@@ -8,7 +8,9 @@ input = { zh = "请提供有效输入和问题，检查问题 ID、指令、2–
 limit = { zh = "决策请求超过 %{limit} 字节", en = "Decision request exceeds %{limit} bytes" }
 image = { zh = "请提供不超过 16 MiB 的静态 PNG 或 JPEG 内联图片，且 MIME 类型须与内容一致。", en = "Supply an inline still PNG or JPEG up to 16 MiB with the correct MIME type." }
 text_only = { zh = "此决策模型未启用图片输入", en = "Image input is disabled for this decision model" }
-dimensions = { zh = "图片尺寸不符合接口要求：Jev 每边 280–1568 像素，SenseNova 每边最多 1568 像素。", en = "Unsupported dimensions: Jev requires 280–1568 pixels per side, SenseNova at most 1568." }
+dimensions = { zh = "Jev 要求图片宽、高均为 280–1568 像素。", en = "Jev requires 280–1568 pixels per side." }
+sensenova_dimensions = { zh = "SenseNova 要求图片每边最多 8192 像素，总像素不超过 33,554,432，长短边之比不超过 200:1。", en = "SenseNova allows up to 8192 pixels per side, 33,554,432 pixels total and a maximum aspect ratio of 200:1." }
+sensenova_image_count = { zh = "SenseNova 每次最多接收 4 张图片。", en = "SenseNova accepts up to 4 images per request." }
 response = { zh = "决策响应缺少有效答案，或问题 ID、题型、概率分布与请求不匹配。请检查兼容格式。", en = "Missing or invalid decision answers, IDs, types or probabilities. Check the selected dialect." }
 
 [core.decision]

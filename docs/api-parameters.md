@@ -56,7 +56,7 @@ compat.decision_dialect = "openrouter"
 | 兼容格式 | 常用 POST 路径 | 输入与图片 |
 |---|---|---|
 | [System One / Jev](https://docs.typesafe.ai/images) `system_one` | `/v1/systemone` | `state` 与 `assets` 引用 |
-| [SenseNova](https://github.com/OpenSenseNova/SenseNova-Decision/blob/main/docs/api.md) `sensenova` | `/v1/decisions` | `state` 与 `assets` 引用 |
+| [SenseNova Decision](https://platform.sensenova.cn/docs#model-sensenova-decision-decision-endpoint) `sensenova` | `/sensenova-decision/v1/systemone` | 基址包含 `/sensenova-decision/v1`；`state` 用 `<asset:图片ID>` 引用 `assets` |
 | [OpenRouter](https://openrouter.ai/docs/guides/features/decisions) `openrouter` | `/api/v1/decisions` | 基址包含 `/api/v1`；有图时用 `state` 数组与 `image_url` |
 | [vLLM System One](https://docs.vllm.ai/en/stable/models/structured_decisions_models/) `vllm` | `/v1/systemone` | `state` 与顶层 `images` 数组，需视觉后端 |
 | [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) `openai` | `/v1/decisions` | `input`、具名问题数组、`input_json` 与 `input_image`；也可用于 vLLM 的 OpenAI 兼容文本接口 |
@@ -64,7 +64,10 @@ compat.decision_dialect = "openrouter"
 
 按实际接收请求的服务选择格式，而不是按模型品牌选。例如通过 OpenRouter 调用 Jev 时选 `openrouter`。基址不含最后的接口名，末尾加 `#` 可跳过自动补版本。Google 使用 `x-goog-api-key`，其他格式默认使用 Bearer，本地服务可不填密钥。决策请求不支持 Azure 或 Vertex AI 专用端点。
 
-- 共享输入可以是文本、JSON 对象或数组、内联静态 PNG/JPEG。每张图片原始文件最多 16 MiB，不下载 URL、不读取路径。Jev 每边 280–1568 像素，SenseNova 每边最多 1568 像素。编码后的请求受 `max_request_bytes` 限制（默认 50 MiB，Jev 与 SenseNova 上限 32 MiB）。
+商汤平台的基址填 `https://token.sensenova.cn/sensenova-decision/v1/`，手动添加模型 `sensenova-decision`，兼容格式选 **SenseNova Decision**。它和 **System One / Jev** 都调用 `systemone`，但图片请求头与引用格式不同。
+
+- 共享输入可以是文本、JSON 对象或数组、内联静态 PNG/JPEG。每张图片原始文件最多 16 MiB，不下载 URL、不读取路径。编码后的请求受 `max_request_bytes` 限制（默认 50 MiB，Jev 与 SenseNova 上限 32 MiB）。
+- Jev 每边 280–1568 像素。[SenseNova](https://platform.sensenova.cn/docs#model-sensenova-decision-decision-image) 每次最多 4 张图片，单张每边最多 8192 像素，总像素不超过 33,554,432，长短边之比不超过 200:1。
 - 一次请求可混合是非题、单选题（2–255 项）和评分题（2–10 档）。是非题返回为真的概率；评分从 0 开始，返回期望分。各服务的 `confidence` 含义不同，不应直接比较。拒答按问题返回。
 - 通用请求头、超时、模型网络代理和并发限制仍然生效。只有专用供应商的 `extra_body` 会传给决策模型，单个模型可用 `compat.extra_body` 覆盖。不透传聊天生成参数，也不能覆盖模型、输入、问题或图片。
 - **测试连接**只检查目录接口。保存并启用模型后，**测试文本**或**测试图片**才会发送一次内置的三题样例（图片为 320×320 的纯红 PNG），可能计费。测试按当前项目生效配置执行，最长 60 秒，不发送聊天记录或工作区文件。模型预测结果不作为连通性判据。

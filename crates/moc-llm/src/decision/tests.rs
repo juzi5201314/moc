@@ -112,6 +112,51 @@ async fn invalid_answers_preserve_only_valid_usage_without_relaxing_decide() {
     }
 }
 
+#[test]
+fn sensenova_respects_the_configured_root() {
+    for root in [
+        "https://token.sensenova.cn/sensenova-decision/v1",
+        "https://token.sensenova.cn/v1",
+        "https://example.org/proxy/v1",
+    ] {
+        let cfg = DecisionConfig {
+            dialect: DecisionDialect::Sensenova,
+            base_url: format!("{root}/"),
+            ..Default::default()
+        };
+        assert_eq!(DecisionConfig::root_url(cfg.dialect, &cfg.base_url), root);
+        assert_eq!(cfg.endpoint_url(), format!("{root}/systemone"));
+    }
+}
+
+#[test]
+fn sensenova_checks_image_count_and_dimensions() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    let cfg = DecisionConfig {
+        dialect: DecisionDialect::Sensenova,
+        model: "sensenova-decision".into(),
+        supports_images: true,
+        ..Default::default()
+    };
+    let png = |width| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, 8)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: BASE64_STANDARD.encode(bytes.into_inner()),
+        }
+    };
+    let mut req = sample();
+    req.images = vec![png(1600); 4];
+    assert!(encode::body(&cfg, &req).is_ok());
+    req.images.push(png(1600));
+    assert!(encode::body(&cfg, &req).is_err());
+    req.images = vec![png(1601)];
+    assert!(encode::body(&cfg, &req).is_err());
+}
+
 #[tokio::test]
 async fn decision_dialects_send_one_batch_and_preserve_probabilities() {
     use DecisionDialect::*;
@@ -122,7 +167,11 @@ async fn decision_dialects_send_one_batch_and_preserve_probabilities() {
     };
     for (dialect, root, endpoint) in [
         (SystemOne, "", "/v1/systemone"),
-        (Sensenova, "/v1", "/v1/decisions"),
+        (
+            Sensenova,
+            "/sensenova-decision/v1/",
+            "/sensenova-decision/v1/systemone",
+        ),
         (Vllm, "/v1/", "/v1/systemone"),
         (Openrouter, "/api/v1", "/api/v1/decisions"),
         (Google, "", "/v1beta/decisions"),
@@ -211,16 +260,31 @@ async fn decision_dialects_send_one_batch_and_preserve_probabilities() {
         let url = format!("data:image/png;base64,{data}");
         match dialect {
             SystemOne | Sensenova => {
-                let opt_in = if dialect == SystemOne {
-                    "typesafe-danger-zone-images"
-                } else {
-                    "sensenova-danger-zone-images"
-                };
-                assert_eq!(headers[opt_in], "true");
-                assert!(!sent[0].headers.contains_key(opt_in));
-                let id = body["state"][1].as_str().unwrap();
+                let text = sent[0].body_json::<Value>().unwrap();
+                assert_eq!(text["state"], req.input);
+                assert!(text.get("assets").is_none());
+                for (kind, header) in [
+                    (SystemOne, "typesafe-danger-zone-images"),
+                    (Sensenova, "sensenova-danger-zone-images"),
+                ] {
+                    assert!(!sent[0].headers.contains_key(header));
+                    assert_eq!(headers.contains_key(header), dialect == kind);
+                    if dialect == kind {
+                        assert_eq!(headers[header], "true");
+                    }
+                }
+                let (id, asset) = body["assets"].as_object().unwrap().iter().next().unwrap();
                 assert_ne!(id, "moc_image_00000000");
-                assert_eq!(body["assets"][id]["data_base64"], data);
+                let reference = if dialect == Sensenova {
+                    format!("<asset:{id}>")
+                } else {
+                    id.clone()
+                };
+                assert_eq!(body["state"], json!([req.input, reference]));
+                assert_eq!(
+                    asset,
+                    &json!({"type":"image", "format":"png", "data_base64":data})
+                );
             }
             Openai => {
                 assert_eq!(body["input"][0]["content"][0]["type"], "input_json");
