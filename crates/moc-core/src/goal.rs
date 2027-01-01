@@ -315,9 +315,10 @@ pub(crate) async fn apply_action(
     }
     // 用户暂停：正在跑的、属于该目标的提示（`/goal <msg>` 首轮或续跑轮）一并中止。
     if matches!(action, GoalAction::Pause) {
-        let abort = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
-            runtime.goal_active_id.lock().as_deref() == Some(goal.id.as_str())
-        });
+        let abort =
+            record.state.lock().await.goal.as_ref().is_some_and(|goal| {
+                runtime.goal_active_id.lock().as_deref() == Some(goal.id.as_str())
+            });
         if abort && let Some(guard) = runtime.guard.lock().as_ref() {
             guard.cancel.cancel();
         }

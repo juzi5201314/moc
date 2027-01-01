@@ -117,9 +117,6 @@ export function AskTray({
   const hasPreview =
     !question.multi &&
     question.options.some((option) => Boolean(option.preview && option.preview.trim().length > 0));
-  const previewOption = hasPreview ? question.options[activeOptionIndex] : undefined;
-  const previewRecommended =
-    previewOption !== undefined && Boolean(question.recommended?.includes(activeOptionIndex));
 
   return (
     <div
@@ -242,7 +239,8 @@ export function AskTray({
           {question.options.length > 0 && (
             <div
               className={cn(
-                hasPreview && "grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]",
+                hasPreview &&
+                  "grid grid-cols-[minmax(0,1fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]",
               )}
             >
               <fieldset
@@ -259,6 +257,7 @@ export function AskTray({
                       type="button"
                       aria-pressed={isSelected}
                       onMouseEnter={() => onHighlight(question.id, index)}
+                      onMouseMove={() => onHighlight(question.id, index)}
                       onClick={(event: MouseEvent<HTMLButtonElement>) => {
                         event.currentTarget.blur();
                         onHighlight(question.id, index);
@@ -270,7 +269,7 @@ export function AskTray({
                           ? "bg-accent text-foreground"
                           : isHighlighted
                             ? "bg-surface-hover text-foreground"
-                            : "text-foreground/90 hover:bg-surface-hover",
+                            : "text-foreground/90",
                       )}
                     >
                       {question.multi ? (
@@ -323,31 +322,49 @@ export function AskTray({
                 })}
               </fieldset>
 
-              {hasPreview && previewOption && (
+              {hasPreview && (
+                // 将本题各选项预览叠放进同一网格单元，以所有选项预览的最大高度（上限 max-h-56）
+                // 锁定预览区高度，避免底部托盘在切换不等高预览时上下跳动引发 hover 往复抖动。
                 <div
-                  key={`${request.request_id}:${question.id}:${activeOptionIndex}`}
-                  className="flex max-h-56 min-h-28 flex-col overflow-hidden rounded-xl bg-code [--moc-prose-bg:var(--code-bg)] select-text"
-                  data-slot="ask-preview"
+                  className="grid max-h-56 min-h-28 min-w-0 grid-cols-[minmax(0,1fr)]"
+                  data-slot="ask-preview-stack"
                 >
-                  <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1 text-2xs text-text-tertiary">
-                    <span className="truncate font-medium text-muted-foreground">
-                      {previewOption.label}
-                    </span>
-                    {previewRecommended && (
-                      <span className="shrink-0 text-brand">{t("req.recommended")}</span>
-                    )}
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5">
-                    {previewOption.preview?.trim() ? (
-                      <MessageResponse className="[--moc-prose-size:var(--font-size-ui)]">
-                        {previewOption.preview}
-                      </MessageResponse>
-                    ) : previewOption.description ? (
-                      <p className="text-xs leading-5 text-muted-foreground">
-                        {previewOption.description}
-                      </p>
-                    ) : null}
-                  </div>
+                  {question.options.map((option, index) => {
+                    const isActive = index === activeOptionIndex;
+                    const optionRecommended = Boolean(question.recommended?.includes(index));
+                    return (
+                      <div
+                        key={`${request.request_id}:${question.id}:${option.label}`}
+                        className={cn(
+                          "col-start-1 row-start-1 flex max-h-56 min-h-28 min-w-0 flex-col overflow-hidden rounded-xl bg-code [--moc-prose-bg:var(--code-bg)]",
+                          isActive ? "select-text" : "pointer-events-none invisible select-none",
+                        )}
+                        aria-hidden={!isActive || undefined}
+                        inert={!isActive}
+                        data-slot={isActive ? "ask-preview" : undefined}
+                      >
+                        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1 text-2xs text-text-tertiary">
+                          <span className="truncate font-medium text-muted-foreground">
+                            {option.label}
+                          </span>
+                          {optionRecommended && (
+                            <span className="shrink-0 text-brand">{t("req.recommended")}</span>
+                          )}
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5">
+                          {option.preview?.trim() ? (
+                            <MessageResponse className="[--moc-prose-size:var(--font-size-ui)]">
+                              {option.preview}
+                            </MessageResponse>
+                          ) : option.description ? (
+                            <p className="text-xs leading-5 text-muted-foreground">
+                              {option.description}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

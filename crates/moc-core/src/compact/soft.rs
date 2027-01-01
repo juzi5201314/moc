@@ -55,18 +55,16 @@ const SUMMARY_SECTIONS: &[&str] = &[
     "Next Step",
     "Critical Context",
 ];
-/// 最多尝试次数：一次生成 + 两次带缺口清单的修复。
-pub(super) const SOFT_MAX_ATTEMPTS: u32 = 3;
+/// 一次生成，至多一次基于初稿的修复；容量拒绝单独计数。
+const SOFT_MAX_ATTEMPTS: u32 = 2;
+const MAX_REQUIRED_FACTS: usize = 32;
 /// 只限制输出；触发窗口不用于推测上游剩余输入额度。
 const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 32_768;
 /// 用户与助手分别取窗口，避免一段长报告把前面的用户要求全部挤掉。
 const ANCHOR_WINDOW_CHARS: usize = 24_000;
 
-/// 一次被拒收的 checkpoint；重试时把缺口连同原因一起列给模型。
-struct Repair {
-    reason: String,
-    missing: Vec<String>,
-}
+mod guidance;
+use guidance::Repair;
 
 struct Candidate {
     summary: String,
@@ -84,6 +82,7 @@ impl Candidate {
 
 pub(crate) async fn compact(
     input: SoftInput<'_>,
+    required_tokens: u64,
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let SoftInput {
         sampler,
@@ -138,14 +137,12 @@ pub(crate) async fn compact(
         .as_ref()
         .map(|(_, summary)| digest::Evidence::without_sources(summary));
     // 批准后压缩时，选中计划的 URI 已在 instructions 中，不再提示其他计划待审。
-    let pending_plan = if plan.is_none() {
-        state.plans.iter().rev().find(|plan| {
-            matches!(
-                plan.status,
-                moc_protocol::methods::PlanStatus::Submitted
-                    | moc_protocol::methods::PlanStatus::Revised
-            )
-        })
+    let pending_plan = if plan.is_none() && state.plan_active {
+        state
+            .plans
+            .iter()
+            .rev()
+            .find(|plan| plan.status.is_pending())
     } else {
         None
     };
@@ -200,33 +197,55 @@ pub(crate) async fn compact(
         && view.condense(state, summary_counter);
     let mut best: Option<Candidate> = None;
     let mut repair: Option<Repair> = None;
+    let base_prompt = summary_prompt(
+        state,
+        instructions,
+        pending_plan.map(|plan| plan.path.as_str()),
+        session_digest.as_deref(),
+        must_preserve.as_deref(),
+    );
+    let base_tokens = summary_counter.message_tokens(&Message::custom(base_prompt.as_str()));
     let mut accepted: Option<Candidate> = None;
     // 每次评审追加且只追加一项；容量拒绝不消耗候选名额。
     let mut candidates = Vec::with_capacity(SOFT_MAX_ATTEMPTS as usize);
     for attempt in 1..=SOFT_MAX_ATTEMPTS {
         debug_assert_eq!(candidates.len() + 1, attempt as usize);
-        let prompt = summary_prompt(
-            state,
-            instructions,
-            pending_plan.map(|plan| plan.path.as_str()),
-            session_digest.as_deref(),
-            must_preserve.as_deref(),
-            repair.as_ref(),
-        );
+        let counter = summary_counter;
+        let prefix = if view.stage == super::input::Stage::Initial
+            && !repeated_payload_projection
+            && summary_model.id == session_model.id
+        {
+            tokens_before
+        } else {
+            counter.messages_tokens(sampler.skeleton.system)
+                + counter.tools_tokens(sampler.skeleton.tools)
+                + super::cached_messages_tokens_with(state, &view.messages, counter)
+        };
+        let available = summary_model
+            .context_window
+            .saturating_sub(prefix + base_tokens);
+        let output = summary_model
+            .max_output_tokens
+            .min(SUMMARY_MAX_OUTPUT_TOKENS);
+        let reserve = u64::from(output.min(8192)).min(available / 2);
+        let (extra, allow_addendum) =
+            guidance::build(&anchors, repair.as_ref(), counter, available - reserve);
+        // 基础输入本身已超窗时沿用原有容量换档；不为追加提示扩大请求。
+        let limit = if available == 0 {
+            output
+        } else {
+            u64::from(output).min(available.saturating_sub(counter.count(&extra)).max(1)) as u32
+        };
+        let prompt = format!("{base_prompt}{extra}");
         let raw = view
-            .sample(
-                sampler,
-                state,
-                &op.cancel,
-                &prompt,
-                summary_model
-                    .max_output_tokens
-                    .min(SUMMARY_MAX_OUTPUT_TOKENS),
-            )
+            .sample(sampler, state, &op.cancel, &prompt, limit)
             .instrument(tracing::info_span!("moc 摘要采样", session = %state.session.id, attempt))
             .await?;
         let mut cleaned = guard::unwrap_checkpoint(&raw);
         cleaned.truncate(digest::Evidence::without_sources(&cleaned).len());
+        if allow_addendum && let Some(repair) = &repair {
+            cleaned = guidance::merge(&repair.draft, cleaned);
+        }
         if let std::borrow::Cow::Owned(reconciled) = asks.reconcile(&cleaned) {
             cleaned = reconciled;
         }
@@ -266,6 +285,19 @@ pub(crate) async fn compact(
             accepted = Some(candidate);
             break;
         }
+        if attempt < SOFT_MAX_ATTEMPTS {
+            let mut missing = guard::missing_required(&required, &candidate.summary);
+            for anchor in guard::missing_anchors(&anchors, &candidate.summary) {
+                if !missing.contains(&anchor) {
+                    missing.push(anchor);
+                }
+            }
+            repair = Some(Repair {
+                draft: candidate.summary.clone(),
+                verdict: verdict.clone(),
+                missing,
+            });
+        }
         // 段落不完整或事实矛盾的候选绝不能作为宽松命中结果。
         if !verdict.is_structural()
             && best
@@ -274,27 +306,6 @@ pub(crate) async fn compact(
         {
             best = Some(candidate);
         }
-        // 同时列出硬事实与语义缺口，避免分两轮修复。
-        let mut missing = match &verdict {
-            guard::Verdict::Coverage { missing, .. } | guard::Verdict::Required(missing) => {
-                missing.clone()
-            }
-            _ => Vec::new(),
-        };
-        if matches!(verdict, guard::Verdict::Required(_)) {
-            for anchor in guard::missing_anchors(&anchors, &raw) {
-                if missing.len() >= guard::MAX_REPORTED_MISSING {
-                    break;
-                }
-                if !missing.contains(&anchor) {
-                    missing.push(anchor);
-                }
-            }
-        }
-        repair = Some(Repair {
-            reason: verdict.reason(),
-            missing,
-        });
     }
     let attempts = candidates.len() as u32;
     let (mut summary, path, selected_attempt) = if let Some(candidate) = accepted {
@@ -321,12 +332,34 @@ pub(crate) async fn compact(
         )
     };
     evidence.append_pointers(&mut summary);
-    evidence.append_quotes(
+    let mut quotes = evidence.quotes(
         state,
         context_start,
         config.compaction.keep_recent_tokens,
-        &mut summary,
+        &summary,
     );
+    let prefix = summary.len();
+    quotes.append(&mut summary);
+    let mut baseline = None;
+    let role = &config.roles.compaction_evidence;
+    if role != "none"
+        && let Ok(model) = config.resolve_decision_model(role)
+        && let Some(contest) = quotes.contest(
+            state,
+            context_start,
+            session_counter,
+            &inner.tools,
+            &summary[..prefix],
+        )
+        && let Some(response) = inner
+            .score_evidence(&state.session.id, &model, &contest.request, &op.cancel)
+            .await?
+        && contest.apply(&mut quotes, &response)
+    {
+        baseline = Some(summary.split_off(prefix));
+        quotes.append(&mut summary);
+    }
+    let quote_end = summary.len();
     evidence.append_events(&mut summary);
     if !asks.block.is_empty() {
         summary.push_str("\n\n");
@@ -355,19 +388,44 @@ pub(crate) async fn compact(
     }
     let writes = super::tail::projected_writes(&snapshot, true);
     snapshot.set_projected_writes(writes);
-    let replayed =
-        super::projection::ModelView::project(&snapshot, session_model, &[], None).messages;
-    let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
-        &snapshot,
-        &replayed,
-        session_counter,
-    ));
+    let measure = |snapshot: &SessionState| {
+        let replayed =
+            super::projection::ModelView::project(snapshot, session_model, &[], None).messages;
+        fixed_tokens.saturating_add(super::cached_messages_tokens_with(
+            snapshot,
+            &replayed,
+            session_counter,
+        ))
+    };
+    let mut tokens_after = measure(&snapshot);
+    // 行预算不包含分词边界与回放投影的差异。若不足以续写，用相同回放核对原选择。
+    if tokens_after > required_tokens
+        && let Some(original) = baseline
+    {
+        let summary = &mut snapshot.summary.as_mut().expect("已设置摘录").1;
+        let ranked = summary[prefix..quote_end].to_owned();
+        summary.replace_range(prefix..quote_end, &original);
+        let unranked = measure(&snapshot);
+        if unranked < tokens_after {
+            tokens_after = unranked;
+        } else {
+            snapshot
+                .summary
+                .as_mut()
+                .expect("已设置摘录")
+                .1
+                .replace_range(prefix..prefix + original.len(), &ranked);
+        }
+    }
     tracing::info!(session = %state.session.id, attempts, selected_attempt, requests = view.requests,
         repairs = attempts - 1, fallback = selected_attempt.is_none(), anchor_count = anchors.len(), required_count = required_total,
         raw_tail_tokens, folded_writes = snapshot.projected_writes.len(), tokens_after,
         input_messages = messages.len(), input_stage = ?view.stage, omitted_prompts = view.omitted,
         "摘要检查点已选定");
     let (method, summary) = snapshot.summary.expect("上面已构造摘要回放视图");
+    if op.cancel.is_cancelled() || inner.shutdown.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
     let result = record_compaction(
         inner,
         &state.session.id,
@@ -401,7 +459,7 @@ pub(crate) async fn compact(
             required_hits: guard::required_hits(anchors.len()),
             acceptable_hits: guard::acceptable_hits(anchors.len()),
             required_total,
-            missing_required_report_limit: guard::MAX_REPORTED_MISSING,
+            missing_required_report_limit: MAX_REQUIRED_FACTS,
             candidates,
         };
         if let Err(error) = adoption.persist(&record.paths).await {
@@ -449,7 +507,6 @@ fn summary_prompt(
     pending_plan: Option<&str>,
     session_digest: Option<&str>,
     must_preserve: Option<&str>,
-    repair: Option<&Repair>,
 ) -> String {
     let sections = sections_block();
     let mut prompt =
@@ -480,9 +537,6 @@ fn summary_prompt(
         prompt.push_str(instructions);
         prompt.push_str("\n</user-instructions>\n");
     }
-    if let Some(repair) = repair {
-        prompt.push_str(&repair_block(repair));
-    }
     prompt
 }
 
@@ -492,8 +546,6 @@ fn required_facts(
     plan_steps: &[String],
     ask_answers: &[digest::AskAnswer],
 ) -> Vec<String> {
-    /// 校验结果和提示词都不能无限长：超过这个条数后只保留先出现的。
-    const MAX_REQUIRED_FACTS: usize = 32;
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for phrase in plan_steps
@@ -578,28 +630,6 @@ fn sections_block() -> String {
         out.push('\n');
     }
     out.push('\n');
-    out
-}
-
-/// 拒收原因和缺失的事实，重试时原样发给模型，它才知道该补什么。
-fn repair_block(repair: &Repair) -> String {
-    let mut out = String::from("<previous-attempt-rejected>\n");
-    out.push_str("Your previous reply was rejected: ");
-    out.push_str(&repair.reason);
-    out.push_str(
-        ".\nRewrite the COMPLETE checkpoint (not a patch) and keep every required section.\n",
-    );
-    if repair.missing.is_empty() {
-        out.push_str("Follow <checkpoint-contract> exactly.\n");
-    } else {
-        out.push_str("These exact facts must appear verbatim in the checkpoint:\n");
-        for item in &repair.missing {
-            out.push_str("- ");
-            out.push_str(item);
-            out.push('\n');
-        }
-    }
-    out.push_str("</previous-attempt-rejected>\n");
     out
 }
 

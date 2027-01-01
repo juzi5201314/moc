@@ -13,7 +13,9 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { FileTypeIcon } from "@/lib/file-icon";
+import { resolvePath } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
+import { useMobile } from "@/lib/use-narrow";
 import { rpc } from "@/protocol/client";
 import type { ResourceCandidate } from "@/protocol/types";
 import { openFile, useFiles } from "@/store/files";
@@ -43,14 +45,12 @@ function makeOption(path: string, cwd: string | undefined, tag?: string): FileOp
 }
 
 function joinPath(cwd: string | undefined, raw: string): string {
-  if (!cwd || raw.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(raw) || raw.includes("://")) {
-    return raw;
-  }
-  return `${cwd.replace(/[\\/]+$/, "")}/${raw}`;
+  return cwd && !raw.includes("://") ? resolvePath(raw, cwd) : raw;
 }
 
 export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const mobile = useMobile();
   const open = useUi((state) => state.quickOpen);
   const isDraft = sessionId === "draft-session";
   const draft = useSessions((state) => state.draftSession);
@@ -154,12 +154,12 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
       }}
       title={t("nt.quick_open")}
       description={t("nt.quick_open_hint")}
-      showCloseButton={false}
-      className="top-[18%] translate-y-0 gap-0 rounded-2xl sm:max-w-[540px]"
+      showCloseButton={mobile}
+      className="top-4 bottom-auto my-0 gap-0 rounded-2xl sm:top-[18%] sm:max-w-[540px] [&_[data-slot=command-input-wrapper]]:max-sm:pr-11 [&>[data-slot=dialog-close]]:max-sm:top-2 [&>[data-slot=dialog-close]]:max-sm:right-2"
       commandProps={{ shouldFilter: false }}
     >
       <CommandInput placeholder={t("panel.quick_open_ph")} value={query} onValueChange={setQuery} />
-      <CommandList className="max-h-[min(380px,56vh)] px-1.5 pb-1.5">
+      <CommandList className="max-h-[min(380px,calc(var(--moc-viewport-height)-8rem))] px-1.5 pb-1.5">
         <CommandEmpty className="py-10 text-center text-sm text-text-tertiary">
           {t("nt.empty")}
         </CommandEmpty>
@@ -189,7 +189,7 @@ export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
           </CommandGroup>
         )}
       </CommandList>
-      <div className="flex h-9 shrink-0 items-center gap-4 border-t border-border-subtle px-4 text-2xs text-text-tertiary">
+      <div className="hidden h-9 shrink-0 items-center gap-4 border-t border-border-subtle px-4 text-2xs text-text-tertiary sm:flex">
         <span className="flex items-center gap-1.5">
           <Kbd>↑↓</Kbd>
           {t("pal.nav")}

@@ -30,9 +30,30 @@ pub fn command_head_name(program: &str) -> Option<&str> {
 /// 提取单段简单静态命令的完整 token 与字符区间；复杂命令、复合链、重定向、前导赋值或包装器一律返回 `None`。
 pub fn simple_command_tokens(command: &str) -> Option<Vec<crate::syntax::CommandToken>> {
     const WRAPPERS: &[&str] = &[
-        "sudo", "doas", "pkexec", "run0", "env", "xargs", "command", "builtin", "nohup", "timeout",
-        "watch", "sh", "bash", "zsh", "dash", "ksh", "eval", "exec", "setsid", "stdbuf", "cmd",
-        "powershell", "pwsh", "wsl",
+        "sudo",
+        "doas",
+        "pkexec",
+        "run0",
+        "env",
+        "xargs",
+        "command",
+        "builtin",
+        "nohup",
+        "timeout",
+        "watch",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "eval",
+        "exec",
+        "setsid",
+        "stdbuf",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "wsl",
     ];
     let scan = crate::syntax::scan(command)?;
     let [segment] = scan.commands.as_slice() else {

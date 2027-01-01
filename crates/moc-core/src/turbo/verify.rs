@@ -21,6 +21,24 @@ pub(super) async fn check(
     commands: &[String],
     revision: u64,
 ) -> Result<Vec<Check>> {
+    run_checks(ctx, &work.boundary, image, commands, revision, || {
+        work.freeze(repo, store, image)
+    })
+    .await
+}
+
+pub(crate) async fn run_checks<F, Fut>(
+    ctx: &ToolCtx,
+    boundary: &std::sync::Arc<super::Boundary>,
+    image: &Image,
+    commands: &[String],
+    revision: u64,
+    freeze: F,
+) -> Result<Vec<Check>>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<Image>>,
+{
     if commands.is_empty() {
         return Err(error("验收者未提供可执行检查"));
     }
@@ -42,7 +60,7 @@ pub(super) async fn check(
         return Err(error("Bash 已禁用，不能执行验收"));
     }
     let mut ctx = ctx.clone();
-    work.boundary.bind(&mut ctx);
+    boundary.bind(&mut ctx);
     ctx.delivery = None;
     ctx.resume_wait = None;
     ctx.replay_dispatch = None;
@@ -51,7 +69,7 @@ pub(super) async fn check(
     let identity = fingerprint(&(image, commands, revision))?;
     for command in commands {
         let start = Instant::now();
-        let args = serde_json::json!({"command":command,"description":"Run the independent Turbo acceptance check","force_bash":true});
+        let args = serde_json::json!({"command":command,"description":"Run the isolated acceptance check","force_bash":true});
         let call = moc_llm::ToolCall::new(crate::ids::entry_id(), "bash", args.to_string());
         let outcome =
             crate::service::prompt::tools::run_authorized(&ctx, &call, &args, &BashTool, false)
@@ -72,7 +90,7 @@ pub(super) async fn check(
         let Some(ToolEvidence::BashExit(code)) = outcome.evidence.as_deref() else {
             return Err(error(format!("无法确认验收命令是否执行：{output}")));
         };
-        if ctx.cancel.is_cancelled() || work.freeze(repo, store, image).await? != *image {
+        if ctx.cancel.is_cancelled() || freeze().await? != *image {
             return Err(error("验收期间源码变化或操作被取消"));
         }
         checks.push(Check {

@@ -18,22 +18,43 @@ use std::{
     sync::OnceLock,
 };
 
-#[derive(Serialize, Deserialize)]
+mod nested;
+pub(in crate::sandbox) use nested::{Plan, permits};
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sandbox) struct Rules {
     pub(super) network: ShellNetwork,
     read: Vec<String>,
     write: Vec<String>,
     deny: Vec<String>,
+    worker_deny_read: Vec<PathBuf>,
+    #[serde(default)]
+    pub(super) modules_bound: bool,
 }
 impl Rules {
-    pub(super) fn filesystem(self) -> FilesystemPolicy {
-        FilesystemPolicy {
+    pub(super) fn filesystem(mut self, worker: bool) -> io::Result<FilesystemPolicy> {
+        if worker && !self.modules_bound {
+            // 启动器与 Worker 是同一映像，宿主进程可能缺少它依赖的 DLL。
+            // 运行库例外仍须服从用户拒绝，不能直接开放整个 System32。
+            for module in path::runtime_modules()? {
+                let module = dos(&module)?;
+                if self
+                    .worker_deny_read
+                    .iter()
+                    .any(|p| is_within(Path::new(&module), p))
+                {
+                    return Err(io::Error::other("required runtime path is denied"));
+                }
+                self.read.push(module);
+            }
+        }
+        Ok(FilesystemPolicy {
             readwrite_paths: self.write,
             readonly_paths: self.read,
             denied_paths: self.deny,
             clear_policy_on_exit: Some(true),
-        }
+        })
     }
 }
 
@@ -56,6 +77,12 @@ impl Table {
         let k = key(&path);
         let current = self.0.entry(k).or_insert((path, right));
         current.1 = current.1.max(right);
+    }
+
+    // 普通只读授权不能削弱可写父目录。显式拒绝仍由 restrict 单独处理。
+    fn grant_root(&mut self, path: PathBuf, right: Right) {
+        let effective = right.max(self.access(&path));
+        self.grant(path, effective);
     }
 
     fn access(&self, path: &Path) -> Right {
@@ -81,6 +108,8 @@ impl Table {
             write: vec![],
             deny: vec![],
             network,
+            worker_deny_read: Vec::new(),
+            modules_bound: false,
         };
         for (_, (p, right)) in self.0 {
             let path = dos(&p).map_err(unavailable)?;
@@ -148,27 +177,32 @@ pub(in crate::sandbox) fn validate(policy: &SandboxPolicy) -> Result<(), ToolErr
 }
 
 fn defaults(volumes: &[Volume], strict: bool) -> Result<Table, ToolError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
     let mut table = Table::default();
     for volume in volumes {
-        if !volume.fixed {
+        if strict || !volume.fixed {
             continue;
         }
         let mount = &volume.paths[0];
         for entry in fs::read_dir(mount).map_err(unavailable)? {
             let entry = entry.map_err(unavailable)?;
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            // Junction 等重解析点不都表现为符号链接，不按其父卷直接授予读取。
-            let reparse = entry.metadata().map_err(unavailable)?.file_attributes()
-                & FILE_ATTRIBUTE_REPARSE_POINT
-                != 0;
-            let right = if strict || reparse {
-                Right::Deny
-            } else {
-                Right::Read
-            };
+            // 卷根已经默认拒绝。不要把重解析点或无法打开的受保护系统项
+            // 交给 MXC，否则创建整个进程安全环境时会被拒绝。
+            let attributes = entry.metadata().map_err(unavailable)?.file_attributes();
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || fs::File::options()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(entry.path())
+                    .is_err()
+            {
+                continue;
+            }
             for root in &volume.paths {
-                table.grant(root.join(entry.file_name()), right);
+                table.grant(root.join(entry.file_name()), Right::Read);
             }
         }
     }
@@ -219,9 +253,7 @@ pub(in crate::sandbox) fn compile(
     }
     let mut table = defaults(&volumes, worker || policy.mode == Mode::WorkspaceOnly)?;
     let mut required = vec![program.to_owned()];
-    if worker {
-        required.extend(path::runtime_modules().map_err(unavailable)?);
-    } else {
+    if !worker {
         required.extend_from_slice(runtime().map_err(unavailable)?);
         for root in &roots {
             let right = if root.access == Access::Write {
@@ -230,8 +262,7 @@ pub(in crate::sandbox) fn compile(
                 Right::Read
             };
             for alias in expand(&volumes, root.path)? {
-                // 工作区可写父目录中的普通只读授权不应降低已有写权限。
-                table.grant(alias.clone(), right.max(table.access(&alias)));
+                table.grant_root(alias, right);
             }
         }
     }
@@ -250,12 +281,16 @@ pub(in crate::sandbox) fn compile(
             table.grant(alias, Right::Write);
         }
     }
+    let mut worker_deny_read = Vec::new();
     for (paths, right) in [
         (&policy.deny_write, Right::Read),
         (&policy.deny_read, Right::Deny),
     ] {
         for p in paths {
             for alias in expand(&volumes, p)? {
+                if worker && right == Right::Deny {
+                    worker_deny_read.push(alias.clone());
+                }
                 // 缺失项不能被 SDK 静默略过；上级若已足够严格，无需额外规则。
                 if !p.try_exists().map_err(unavailable)? {
                     if table.access(&alias) > right {
@@ -301,11 +336,13 @@ pub(in crate::sandbox) fn compile(
             return Err(unavailable("required runtime path is denied"));
         }
     }
-    table.finish(if worker {
+    let mut rules = table.finish(if worker {
         ShellNetwork::Off
     } else {
         policy.network
-    })
+    })?;
+    rules.worker_deny_read = worker_deny_read;
+    Ok(rules)
 }
 
 #[cfg(test)]

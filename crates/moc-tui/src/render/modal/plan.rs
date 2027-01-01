@@ -58,7 +58,7 @@ pub(super) fn plan_status_label(theme: &Theme, status: PlanStatus) -> (&'static 
         PlanStatus::Revised => (status::REVISING, theme.accent_warning),
         PlanStatus::Superseded => (status::SUPERSEDED, theme.gray),
         PlanStatus::Approved => (status::APPROVED, theme.accent_success),
-        PlanStatus::Rejected => (status::REJECTED, theme.accent_error),
+        PlanStatus::Archived => (status::ARCHIVED, theme.gray),
     }
 }
 
@@ -69,27 +69,94 @@ pub(super) fn plan_status_note(status: PlanStatus) -> std::borrow::Cow<'static, 
         PlanStatus::Revised => t!("tui.plan.note_revised"),
         PlanStatus::Superseded => t!("tui.plan.note_superseded"),
         PlanStatus::Approved => t!("tui.plan.note_approved"),
-        PlanStatus::Rejected => t!("tui.plan.note_rejected"),
-        PlanStatus::Submitted => "".into(),
+        PlanStatus::Submitted | PlanStatus::Archived => "".into(),
     }
+}
+
+fn strategy_label(strategy: moc_protocol::PlanStrategy) -> std::borrow::Cow<'static, str> {
+    if strategy == moc_protocol::PlanStrategy::Normal {
+        t!("core.config.opt.plan_strategy.normal")
+    } else {
+        strategy.label().into()
+    }
+}
+
+/// ratatui 只保留普通下划线。用终端原生点线覆绘可见标签，不改变字符和命中宽度。
+pub(crate) fn emit_plan_recommendation(
+    app: &App,
+    buffer: &ratatui::buffer::Buffer,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
+    use crossterm::style::{Attribute, Print, SetAttribute, SetStyle};
+    use ratatui::backend::IntoCrossterm;
+
+    let Some(Modal::Plan { state }) = &app.modal else {
+        return Ok(());
+    };
+    let Some(approval) = state.contract.as_ref().and_then(|c| c.approvals.first()) else {
+        return Ok(());
+    };
+    let strategy = approval.contract.recommended_execution_strategy;
+    let Some((_, rect)) = app
+        .plan_control_hits
+        .iter()
+        .find(|(c, _)| *c == PlanControl::Strategy(strategy))
+    else {
+        return Ok(());
+    };
+    let label = strategy_label(strategy);
+    // 被菜单遮挡或被窄窗口裁剪时，不能覆盖上层内容。
+    if usize::from(rect.width) != str_width(&label) + 4 {
+        return Ok(());
+    }
+    let x = rect.x + 3;
+    let Some(cell) = buffer.cell((x, rect.y)) else {
+        return Ok(());
+    };
+    if !cell.modifier.contains(Modifier::UNDERLINED) {
+        return Ok(());
+    }
+    let mut col = x;
+    for ch in label.chars() {
+        let Some(current) = buffer.cell((col, rect.y)) else {
+            return Ok(());
+        };
+        if current.style() != cell.style() || !current.symbol().starts_with(ch) {
+            return Ok(());
+        }
+        col += str_width(current.symbol()) as u16;
+    }
+    crossterm::execute!(
+        out,
+        SavePosition,
+        MoveTo(x, rect.y),
+        SetStyle(cell.style().into_crossterm()),
+        SetAttribute(Attribute::Underdotted),
+        Print(label),
+        SetAttribute(Attribute::Reset),
+        RestorePosition
+    )
 }
 
 /// 动作区按钮（显示顺序即焦点环顺序；`Submit` 仅在有草稿时出现）。
 fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
-    let make = |control: PlanControl, label: String, kind: ButtonKind| {
-        let button_state = if state.submitting || state.review_busy {
+    let button_state = |control| {
+        if state.submitting || state.review_busy {
             ButtonState::Disabled
         } else if state.focus == control {
             ButtonState::Focused
         } else {
             ButtonState::Normal
-        };
+        }
+    };
+    let make = |control: PlanControl, label: String, kind: ButtonKind| {
         (
             control,
             Control::Button(Button {
                 label,
                 kind,
-                state: button_state,
+                state: button_state(control),
             }),
         )
     };
@@ -104,6 +171,20 @@ fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
             PlanControl::Submit,
             t!("tui.plan.btn_submit_fmt", count = state.drafts.len()).into_owned(),
         ));
+    }
+    if let Some(a) = state.contract.as_ref().and_then(|c| c.approvals.first()) {
+        for s in moc_protocol::PlanStrategy::ALL {
+            let control = PlanControl::Strategy(s);
+            items.push((
+                control,
+                Control::Choice {
+                    label: strategy_label(s).into_owned(),
+                    selected: state.execution_strategy == s,
+                    recommended: a.contract.recommended_execution_strategy == s,
+                    state: button_state(control),
+                },
+            ));
+        }
     }
     items.push(secondary(
         PlanControl::RunNew,
@@ -204,13 +285,16 @@ pub(crate) fn plan_fixed_rows(
     theme: &Theme,
 ) -> usize {
     let mut tail = 0;
-    if state.status == PlanStatus::Submitted {
-        // 选区条（可批注时总是占位）+ 动作区。
-        tail += 1 + plan_action_rows(app, state, width, theme);
+    if state.status.can_approve() {
+        tail += usize::from(state.status == PlanStatus::Submitted)
+            + plan_action_rows(app, state, width, theme);
     } else {
         tail += 1;
     }
-    if state.error.is_some() || state.submitting {
+    if state.error.is_some()
+        || state.submitting
+        || state.execution_strategy == moc_protocol::PlanStrategy::Turbo
+    {
         tail += 1;
     }
     PLAN_HEADER_ROWS + if tail > 0 { tail + 1 } else { 0 }
@@ -598,7 +682,7 @@ pub(super) fn plan_lines(
     hits.body_rows = lines.len() - body_start;
 
     // 提示条从左丢项：引擎/模型等次要键先让位，滚动与确认/关闭恒在。
-    let submitted = state.can_annotate();
+    let executable = state.status.can_approve() && !state.review_busy;
     let mut items: Vec<(&str, std::borrow::Cow<'_, str>)> = Vec::with_capacity(8);
     match state.tab {
         PlanTab::Review => items.extend([
@@ -624,7 +708,7 @@ pub(super) fn plan_lines(
         ]),
         PlanTab::Plan | PlanTab::Diff => {
             items.push(("r", t!("tui.plan.tab_review")));
-            if submitted {
+            if executable {
                 items.extend([
                     ("m", t!("tui.hint.pick_model")),
                     ("n", t!("tui.hint.pick_new_model")),
@@ -645,7 +729,7 @@ pub(super) fn plan_lines(
                 items.push(("a", t!("tui.hint.annotate")));
             }
             items.push(("↑↓/pgup/pgdn", t!("tui.hint.scroll")));
-            if submitted {
+            if executable {
                 items.extend([
                     ("←→/tab", t!("tui.hint.choose")),
                     ("enter", t!("tui.hint.confirm")),
@@ -677,6 +761,8 @@ pub(super) fn plan_lines(
             .map(|(action, col, w)| (action, lines.len(), col, w))
             .collect();
         lines.push(selbar);
+    }
+    if state.status.can_approve() {
         // 动作区：细分隔线 → 芯片行 → 按钮行（放不下换行）。
         lines.push(Line::from(Span::styled(
             "─".repeat(width),
@@ -724,9 +810,7 @@ pub(super) fn plan_lines(
                     .iter()
                     .zip(&slots)
                     .filter(|(_, slot)| slot.row == row_index)
-                    .map(|((control, _), slot)| {
-                        (*control, lines.len() + row_index, slot.col, slot.width)
-                    }),
+                    .map(|((control, _), slot)| (*control, lines.len(), slot.col, slot.width)),
             );
             lines.push(row);
         }
@@ -737,7 +821,15 @@ pub(super) fn plan_lines(
         )));
     }
 
-    if let Some(error) = &state.error {
+    if state.execution_strategy == moc_protocol::PlanStrategy::Turbo
+        && state.error.is_none()
+        && !state.submitting
+    {
+        lines.push(Line::from(Span::styled(
+            t!("core.config.opt.plan_strategy.turbo_git"),
+            Style::new().fg(theme.gray),
+        )));
+    } else if let Some(error) = &state.error {
         lines.push(Line::from(Span::styled(
             truncate(t!("tui.err.fmt", err = error.as_str()), width).into_owned(),
             Style::new().fg(theme.accent_error),

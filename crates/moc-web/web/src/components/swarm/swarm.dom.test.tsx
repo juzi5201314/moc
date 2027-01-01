@@ -130,7 +130,7 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
   const first = panel();
   expect((await first.findAllByText(author.brief)).length).toBeGreaterThan(0);
   const byKind = first.getByRole("button", { name: "Set by kind · Execute" });
-  expect(byKind.textContent).toContain("继承全局 Explore");
+  expect(byKind.textContent).toContain("@Explorer");
   expect(first.getByRole("button", { name: "Model · author" })).toBeTruthy();
   first.unmount();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);
@@ -293,6 +293,27 @@ it("蜂群费用按成员汇总，明细按需展开并在排序后跟随成员"
   expect(rows[0].textContent).toContain("@reader");
   expect(rows[1].getAttribute("aria-expanded")).toBe("true");
   expect(ui.queryByText("demo/b")).toBeNull();
+
+  // 成员内缺价和整位成员缺价都只影响小计的完整性。
+  const unknown = { ...other, pricing: undefined };
+  ui.rerender(
+    <SwarmBreakdown
+      usage={{
+        ...usage,
+        total: {
+          ...usage.total,
+          calls: 5,
+          input_tokens: row.input_tokens + 2 * other.input_tokens,
+        },
+        members: [
+          { name: "author", total: usage.total, models: [row, unknown] },
+          { name: "reader", total: unknown, models: [unknown] },
+        ],
+      }}
+    />,
+  );
+  expect(ui.getAllByText("$20000.00*")).toHaveLength(2);
+  expect(ui.getByRole("button", { name: /@reader/ }).textContent).toContain("—");
 });
 
 it("清理会话后，旧请求的迟到响应不能覆盖重新打开的用量", async () => {

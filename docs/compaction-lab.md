@@ -95,10 +95,10 @@ out="$HOME/compaction-$(date +%Y%m%d-%H%M%S)"
 
 `schema_version = 1` 的计数口径：
 
-- `attempts` 是评审的候选数，最多 3 份。`sampler_requests` 是摘要层调用 `Sampler::sample` 的次数，包含容量拒绝，不是 HTTP 请求数或供应商重试数。例如采样 3 次、评审 2 份，表示发生了 1 次容量降档和 1 次质量修复。
+- `attempts` 是评审的候选数，最多 2 份（旧记录可为 3 份）。`sampler_requests` 是摘要层调用 `Sampler::sample` 的次数，包含容量拒绝，不是 HTTP 请求数或供应商重试数。例如采样 3 次、评审 2 份，表示发生了 1 次容量降档和 1 次质量修复。
 - `candidates` 按评审顺序排列。每份的 `sampler_request` 是生成它的采样序号；`input_stage` 是当时的输入阶段（`initial`、`less_output`、`tools`、`recent`、`essentials`），`omitted_user_turns` 是累计略去的早期用户轮数。`repeated_payload_projection` 标明初始输入是否实际折叠了重复载荷。
 - `verdict` 是宿主补录定位符并检查状态冲突后的判定，`locations_completed` 标明是否补录。`anchor_hits` 与整轮共用的 `anchor_total`、正常门槛 `required_hits`、宽松门槛 `acceptable_hits` 对照。这里的锚点由宿主提取，区别于场景的 `anchors`。
-- `required_total` 是必需短语数。`reported_missing_required` 仅统计判定中列出的缺失短语，最多 `missing_required_report_limit` 条（24 条）；为 0 仅表示判定未报告缺失。
+- `required_total` 是必需短语数。`reported_missing_required` 仅统计判定中列出的缺失短语，最多 `missing_required_report_limit` 条（当前为 32，旧记录为 24）；为 0 仅表示判定未报告缺失。此上限不限制锚点清单，提示词按可用窗口容纳完整条目。
 
 `adoption_status` 为 `recorded` 时有可用记录。纯 `shake`、`eocc` 和 `grok_build` 标为 `not_applicable`。缺少诊断、版本不支持或 ID 不符时标为 `unknown`，导出或读取失败分别标为 `export_failed`、`read_failed`。这些状态下 `adoption` 均为 `null`，压缩结果仍看 `status`。
 

@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/lib/i18n";
 import { compactTokens, sessionCost } from "@/lib/models";
-import { cacheHitRate, formatCost, formatTpsLabel, outputTpsValue } from "@/lib/usage";
+import { cacheHitRate, formatEstimate, formatTpsLabel, outputTpsValue } from "@/lib/usage";
 import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
@@ -246,10 +246,10 @@ function SessionStatusBody({
                 title={t("pop.estimated_cost")}
                 className={cn(
                   "font-mono text-ui font-medium tabular-nums",
-                  cost === null ? "text-text-tertiary" : "text-foreground",
+                  cost?.amount == null ? "text-text-tertiary" : "text-foreground",
                 )}
               >
-                {formatCost(cost)}
+                {formatEstimate(cost)}
               </span>
             ) : (
               <span className="text-xs text-text-tertiary">{t("pop.usage_empty")}</span>

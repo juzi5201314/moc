@@ -64,7 +64,7 @@ it("默认选中 Workspace，可切换 Full 和工作区读取范围", () => {
         options: [
           { value: "full", label: "Full" },
           { value: "workspace", label: "Workspace" },
-          { value: "workspace_only", label: "工作区 · 限制外部读取" },
+          { value: "workspace_only", label: "Workspace · Restrict External Reads" },
         ],
       },
     },
@@ -78,7 +78,7 @@ it("默认选中 Workspace，可切换 Full 和工作区读取范围", () => {
   doc.document = { sandbox: { default_mode: "workspace_only" } };
   view.rerender(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
   expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
-  fireEvent.click(view.getByRole("switch", { name: "限制外部读取", checked: true }));
+  fireEvent.click(view.getByRole("switch", { name: "Restrict External Reads", checked: true }));
   expect(write).toHaveBeenLastCalledWith(path, undefined);
 });
 

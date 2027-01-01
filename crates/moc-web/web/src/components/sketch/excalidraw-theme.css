@@ -1,0 +1,147 @@
+/* Excalidraw 视觉适配层：仅作用于 .excalidraw 容器内，将主强调色、浮层与面层级对齐 moc DESIGN.md。 */
+
+.excalidraw {
+  --color-primary: var(--brand);
+  --color-primary-darker: var(--brand);
+  --color-primary-darkest: var(--brand);
+  --color-primary-hover: var(--brand);
+  --color-brand-hover: var(--brand);
+  --color-brand-active: var(--brand);
+  --color-selection: var(--brand);
+  --color-primary-light: color-mix(in srgb, var(--brand) 14%, transparent);
+  --color-primary-light-darker: color-mix(in srgb, var(--brand) 22%, transparent);
+  --color-surface-primary-container: color-mix(in srgb, var(--brand) 14%, transparent);
+  --color-on-primary-container: var(--brand);
+  --color-surface-high: var(--accent);
+  --color-surface-mid: var(--panel);
+  --color-surface-low: var(--accent);
+  --color-surface-lowest: var(--background);
+  --color-on-surface: var(--foreground);
+  --default-bg-color: var(--background);
+  --island-bg-color: var(--popover);
+  --island-bg-color-alt: var(--panel);
+  --popup-bg-color: var(--popover);
+  --popup-text-color: var(--foreground);
+  --shadow-island: var(--elevation-popover);
+  --shadow-island-stronger: var(--elevation-dialog);
+  --button-hover-bg: var(--accent);
+  --button-active-bg: color-mix(in srgb, var(--brand) 14%, transparent);
+  --button-active-border: transparent;
+  --focus-highlight-color: transparent;
+  --ui-font: var(--moc-font-sans);
+}
+
+.excalidraw.theme--dark {
+  --color-primary: var(--brand);
+  --color-primary-darker: var(--brand);
+  --color-primary-darkest: var(--brand);
+  --color-primary-hover: var(--brand);
+  --color-brand-hover: var(--brand);
+  --color-brand-active: var(--brand);
+  --color-selection: var(--brand);
+  --color-primary-light: color-mix(in srgb, var(--brand) 18%, transparent);
+  --color-primary-light-darker: color-mix(in srgb, var(--brand) 26%, transparent);
+  --color-surface-primary-container: color-mix(in srgb, var(--brand) 18%, transparent);
+  --color-on-primary-container: var(--brand);
+  --color-surface-high: var(--accent);
+  --color-surface-mid: var(--panel);
+  --color-surface-low: var(--panel);
+  --color-surface-lowest: var(--background);
+  --color-on-surface: var(--foreground);
+  --default-bg-color: var(--background);
+  --island-bg-color: var(--popover);
+  --island-bg-color-alt: var(--panel);
+  --popup-bg-color: var(--popover);
+  --popup-text-color: var(--foreground);
+  --shadow-island: var(--elevation-popover);
+  --shadow-island-stronger: var(--elevation-dialog);
+  --button-hover-bg: var(--accent);
+  --button-active-bg: color-mix(in srgb, var(--brand) 18%, transparent);
+  --button-active-border: transparent;
+  --focus-highlight-color: transparent;
+}
+
+/* 去除聚焦蓝环，保持 DESIGN.md 静态几何轮廓 */
+.excalidraw.excalidraw button:focus-visible,
+.excalidraw.excalidraw .ToolIcon_type_radio:focus-visible + .ToolIcon__icon,
+.excalidraw.excalidraw .ToolIcon_type_checkbox:focus-visible + .ToolIcon__icon {
+  box-shadow: none;
+  outline: none;
+}
+
+/* 画布挂载时会测量工具栏断点和指针偏移，进出场只淡入淡出，不缩放或平移。 */
+.moc-sketch-overlay {
+  --tw-enter-scale: 1;
+  --tw-exit-scale: 1;
+  --tw-enter-translate-y: 0;
+  --tw-exit-translate-y: 0;
+}
+
+/* 切到窄屏工具栏之前，给右侧素材库按钮留出宽度。 */
+@media (max-width: 54rem) {
+  .excalidraw .App-menu_top {
+    column-gap: 0.5rem;
+  }
+}
+
+.excalidraw.excalidraw-modal-container {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+}
+
+/* 移动端仅导出和帮助面板需要整屏高度。 */
+.excalidraw .Modal.confirm-dialog .Modal__content {
+  position: relative;
+  inset: auto;
+  max-width: var(--max-width);
+  border: 0;
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--elevation-dialog);
+}
+
+.excalidraw .Modal.confirm-dialog .Island {
+  padding: 1.5rem;
+}
+
+.excalidraw .confirm-dialog .confirm-dialog-buttons {
+  margin-top: 1rem;
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button {
+  height: 2.25rem;
+  padding-inline: 1rem;
+  border: 0;
+  font-size: var(--font-size-ui);
+  font-weight: 500;
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button:not(.Dialog__action-button--primary):hover {
+  background: var(--accent);
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button--danger {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button--danger:hover {
+  background: color-mix(in srgb, var(--destructive) 15%, transparent);
+}
+
+@media (max-width: 640px) {
+  .excalidraw.excalidraw-modal-container .Modal {
+    padding: 0.75rem;
+  }
+
+  .excalidraw.excalidraw-modal-container .Modal .Island {
+    padding: 1rem;
+  }
+}
+
+/* 隐藏 Excalidraw 右下自带帮助外链（快捷键帮助仍在主菜单保留） */
+.excalidraw .help-icon {
+  display: none;
+}

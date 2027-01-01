@@ -319,6 +319,7 @@ pub(super) fn modal_dismissable(modal: &Modal) -> bool {
     matches!(
         modal,
         Modal::Help { .. }
+            | Modal::ShellWarning
             | Modal::Tools { .. }
             | Modal::ContextContent { .. }
             | Modal::Model { .. }
@@ -328,6 +329,7 @@ pub(super) fn modal_dismissable(modal: &Modal) -> bool {
             | Modal::Subagents { .. }
             | Modal::Rewind { .. }
             | Modal::Monitor
+            | Modal::Personal
     )
 }
 

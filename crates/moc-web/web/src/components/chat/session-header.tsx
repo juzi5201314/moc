@@ -1,4 +1,4 @@
-// 会话顶栏：标题（双击/菜单重命名）+ 目录与分支面包屑 + 只读状态 + 检查面板与更多操作。
+// 会话顶栏：标题、目录与分支面包屑、执行进度、只读状态、检查面板与更多操作。
 
 import {
   ArchiveIcon,
@@ -56,6 +56,7 @@ import {
 import { useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
+import type { BoostSummary } from "@/protocol/types.gen";
 import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
@@ -70,8 +71,10 @@ import { switchFocusedSubagent } from "@/store/panel-actions";
 import { workspaceKey, workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, useTranscript } from "@/store/transcript";
+import { openTurbo } from "@/store/turbo";
 import { clearSubagentFocus, popSubagentFocus, useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
+import { boostProgress } from "./boost-controls";
 import { GitBranchPicker } from "./git-branch-picker";
 import { OverviewPanel } from "./overview-panel";
 
@@ -123,6 +126,94 @@ export function SidebarReveal() {
   );
 }
 
+const progressClass = "h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline";
+
+function BoostButton({ boost }: { boost: BoostSummary }) {
+  const [open, setOpen] = useState(false);
+  const { stage, round, title, description } = boostProgress(boost);
+  const label = ["Boost", stage, round].filter(Boolean).join(" · ");
+  const details = (
+    <div className="flex flex-col gap-0.5 text-left">
+      <span className="font-medium">{title}</span>
+      <span className="font-normal">{description}</span>
+    </div>
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <HeaderTooltip content={details} disabled={open}>
+        <PopoverTrigger asChild>
+          <Badge asChild variant="brand">
+            <button type="button" aria-label={label} className={progressClass}>
+              Boost
+              <span className="hidden @min-[16rem]/identity:inline">· {stage}</span>
+              {round && <span className="hidden @min-[37rem]/identity:inline">· {round}</span>}
+            </button>
+          </Badge>
+        </PopoverTrigger>
+      </HeaderTooltip>
+      <PopoverContent aria-label={label} className="w-fit max-w-[min(24rem,90vw)] p-3 text-xs">
+        {details}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function SessionProgress({ sessionId }: { sessionId: string }) {
+  const t = useT();
+  const boost = useTranscript((state) => {
+    const view = state.bySession[sessionId];
+    if (!view?.running && !view?.mainOperationId && !view?.activeOperationId) return null;
+    return view.boost?.suspended ? null : view.boost;
+  });
+  const turbo = useTranscript((state) => state.bySession[sessionId]?.turbo);
+  if (boost) {
+    return (
+      <div role="status" className="flex shrink-0">
+        <BoostButton key={boost.task_id} boost={boost} />
+      </div>
+    );
+  }
+  if (!turbo || turbo.phase === "delivered" || turbo.phase === "abandoned") return null;
+  const stage = {
+    planning: "Planning",
+    running: "Running",
+    choosing: "Choose result",
+    integrating: "Integrating",
+    paused: "Paused",
+  }[turbo.phase];
+  const attention = turbo.phase === "choosing" || turbo.phase === "paused";
+  const label = `Turbo · ${stage} · ${t("turbo.open")}`;
+  return (
+    <div role="status" className="flex shrink-0">
+      <HeaderTooltip
+        content={
+          <div className="flex flex-col gap-0.5 text-left">
+            <span>{label}</span>
+            <span className="font-normal">{t(`turbo.${turbo.phase}`)}</span>
+            {turbo.message && (
+              <span className="line-clamp-3 font-normal wrap-anywhere opacity-80">
+                {turbo.message}
+              </span>
+            )}
+          </div>
+        }
+      >
+        <Badge asChild variant={attention ? "warn" : "brand"}>
+          <button
+            type="button"
+            aria-label={label}
+            onClick={() => openTurbo(sessionId)}
+            className={progressClass}
+          >
+            Turbo
+            <span className="hidden @min-[16rem]/identity:inline">· {stage}</span>
+          </button>
+        </Badge>
+      </HeaderTooltip>
+    </div>
+  );
+}
+
 function SwarmButton({
   sessionId,
   detailBreakpoint = "default",
@@ -151,9 +242,11 @@ function SwarmButton({
   const showDetailClass =
     detailBreakpoint === "subagent"
       ? "hidden @min-[36rem]/session:inline"
-      : "hidden @min-[26rem]/session:inline";
+      : "hidden @min-[16rem]/identity:inline";
   const hideDetailClass =
-    detailBreakpoint === "subagent" ? "@min-[36rem]/session:hidden" : "@min-[26rem]/session:hidden";
+    detailBreakpoint === "subagent"
+      ? "@min-[36rem]/session:hidden"
+      : "@min-[16rem]/identity:hidden";
   const variant = {
     off: "secondary",
     complete: "success",
@@ -162,12 +255,27 @@ function SwarmButton({
     planning: "brand",
   } as const;
   return (
-    <HeaderTooltip content={summary}>
+    <HeaderTooltip
+      content={
+        <div className="flex flex-col gap-0.5">
+          <span>{summary}</span>
+          {!history && pulse && (
+            <span className="font-normal">
+              {t("sw.progress_tip", {
+                members: pulse.members,
+                working: pulse.working,
+                interrupted: pulse.interrupted,
+              })}
+            </span>
+          )}
+        </div>
+      }
+    >
       <Badge asChild variant={attention ? "warn" : variant[phase]}>
         <button
           type="button"
           aria-label={summary}
-          className="mr-1 h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline"
+          className={cn("mr-1", progressClass)}
           onClick={() =>
             usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
           }
@@ -646,7 +754,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
     <header className="@container/session flex h-12 shrink-0 items-center gap-2 px-4">
       <SidebarReveal />
 
-      <div className="flex min-w-0 flex-1 items-center gap-1 @lg/session:gap-2.5">
+      <div className="@container/identity flex min-w-0 flex-1 items-center gap-1 @lg/session:gap-2.5">
         {parentId && (
           <div className="flex min-w-0 max-w-1/3 shrink-0 items-center gap-1 text-sm">
             <button
@@ -694,11 +802,13 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           </button>
         )}
 
-        {/* 目录与分支各自封顶宽度且不让位：空间不足时先截断标题，免得两枚 chip 被挤成「m…」。 */}
+        {/* 按标题区实际余宽收起目录与分支，给执行状态和右侧操作留出空间。 */}
         <div
           className={cn(
             "hidden max-w-1/2 min-w-0 shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
-            meta.swarm ? "md:@min-[34rem]/session:flex" : "md:@lg/session:flex",
+            meta.readOnly || parentId
+              ? "md:@min-[42rem]/identity:flex"
+              : "md:@min-[26rem]/identity:flex",
           )}
         >
           <span className="flex min-w-0 items-center gap-1" title={meta.info.cwd}>
@@ -762,6 +872,10 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           />
         </div>
 
+        {!isDraft && <SessionProgress key={sessionId} sessionId={sessionId} />}
+        {!isDraft && meta.swarm && meta.swarm.phase !== "off" && (
+          <SwarmButton sessionId={sessionId} />
+        )}
         <SessionSyncBadge sessionId={sessionId} />
 
         {meta.readOnly && (
@@ -899,7 +1013,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {!isDraft && <SwarmButton sessionId={sessionId} />}
+        {!isDraft && meta.swarm?.phase === "off" && <SwarmButton sessionId={sessionId} />}
         {!isDraft && <ChatOutlineSlot />}
         {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />

@@ -379,8 +379,17 @@ it("双入口默认只显示普通地址，展开扫码或网络设置时隐藏�
   const pairing = { id: "tunnel", link: `${url}#token=tunnel`, expires: null };
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const current: RemoteStatus = {
+    ...status,
+    direct,
+    phase: "running",
+    standard: true,
+    id: 4,
+    url,
+    ticket: pairing.id,
+  };
   useRemote.setState({
-    status: { ...status, direct, phase: "running", standard: true, id: 4, url, ticket: pairing.id },
+    status: current,
     credentials,
     pairing,
   });
@@ -403,6 +412,16 @@ it("双入口默认只显示普通地址，展开扫码或网络设置时隐藏�
   fireEvent.click(local.getByLabelText(t("remote.settings", { name: "Direct" })));
   expect(screen.queryByTitle("QR")).toBeNull();
   expect(local.getByLabelText(t("direct.address"))).toBeTruthy();
+  expect(local.getByText("127.0.0.1:38001")).toBeTruthy();
+  act(() => useRemote.setState({ directFailure: "bind" }));
+  expect(local.getByText(t("remote.error.bind"))).toBeTruthy();
+  act(() =>
+    useRemote.setState({
+      directFailure: null,
+      status: { ...current, direct: { ...direct, lan: true, listening_lan: true } },
+    }),
+  );
+  expect(local.getByText("0.0.0.0:38001")).toBeTruthy();
   fireEvent.click(local.getByText(t("direct.reset")));
   expect(screen.getByRole("alertdialog").textContent).toContain(t("direct.reset_help"));
   fireEvent.click(screen.getByText(t("common.cancel")));

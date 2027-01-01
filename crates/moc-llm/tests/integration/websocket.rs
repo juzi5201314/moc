@@ -229,6 +229,17 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
     let lost = stream(&client, &cfg, &req, &turn).await.unwrap_err();
     assert!(lost.is_retryable());
     assert_eq!(lost.retry_after(), Some(Duration::from_secs(2)));
+    let mut budget = moc_llm::retry::RetryBudget::default();
+    budget.configure_stream(&cfg, &turn);
+    budget.begin_attempt();
+    let wait = budget.next_retry(&cfg.retry, lost).unwrap();
+    let expected = if cfg!(debug_assertions) {
+        moc_llm::retry::RetryNotice::Reconnect { retry: 1, max: 5 }
+    } else {
+        moc_llm::retry::RetryNotice::Silent
+    };
+    assert_eq!(wait.notice, expected);
+    assert!(wait.delay > Duration::ZERO && wait.delay <= Duration::from_secs(2));
     let interrupted = stream(&client, &cfg, &req, &turn)
         .await
         .unwrap()
@@ -236,6 +247,89 @@ async fn websocket_lost_previous_response_and_interruption_never_reuse_stale_sta
     assert_eq!(interrupted.message.text(), "片段");
     let broken = stream(&client, &cfg, &req, &turn).await.unwrap();
     assert!(broken.finish().await.is_err());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn websocket_missing_previous_retries_full_tool_history_then_resumes_deltas() {
+    let (listener, mut cfg, mut req) = setup().await;
+    cfg.stream_max_retries = Some(1);
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let first = receive(&mut socket).await;
+        send(
+            &mut socket,
+            json!({"type":"response.completed","response":{
+                "id":"r1","status":"completed","output":[
+                    {"type":"function_call","name":"time","call_id":"c1","arguments":"{}"}
+                ]
+            }}),
+        )
+        .await;
+        let delta = receive(&mut socket).await;
+        assert_eq!(delta["previous_response_id"], "r1");
+        assert_eq!(delta["input"].as_array().unwrap().len(), 1);
+        let missing = json!({"type":"error","status":409,"error":{
+            "message":"Previous response is not available on this web socket; resend the full conversation input without previous_response_id",
+            "type":"invalid_request_error","code":"previous_response_not_found","param":"previous_response_id"
+        }});
+        send(&mut socket, missing).await;
+
+        let mut fresh = accept(&listener).await;
+        let full = receive(&mut fresh).await;
+        assert!(full.get("previous_response_id").is_none());
+        assert_eq!(full["input"].as_array().unwrap().len(), 3);
+        assert_eq!(full["input"][0], first["input"][0]);
+        assert_eq!(full["input"][1]["call_id"], "c1");
+        assert_eq!(full["input"][2], delta["input"][0]);
+        send(
+            &mut fresh,
+            json!({"type":"response.completed","response":{
+                "id":"r2","status":"completed","output":[
+                    {"type":"message","role":"assistant","content":[{"type":"output_text","text":"中午"}]}
+                ]
+            }}),
+        )
+        .await;
+        let next = receive(&mut fresh).await;
+        assert_eq!(next["previous_response_id"], "r2");
+        assert_eq!(next["input"].as_array().unwrap().len(), 1);
+        send(
+            &mut fresh,
+            json!({"type":"response.completed","response":{"id":"r3","status":"completed"}}),
+        )
+        .await;
+    });
+    let client = Client::new();
+    let session = ResponsesSession::default();
+    let turn = session.turn("session", "one");
+    let first = stream(&client, &cfg, &req, &turn)
+        .await
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    req.messages
+        .extend([first.message, Message::tool_result("c1", "12:00", false)]);
+    let mut budget = moc_llm::retry::RetryBudget::default();
+    budget.configure_stream(&cfg, &turn);
+    let recovered = client
+        .stream_with_budget(&cfg, &req, &mut budget)
+        .await
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(budget.attempts(), 2);
+    assert_eq!(recovered.message.text(), "中午");
+    req.messages
+        .extend([recovered.message, Message::user_text("继续")]);
+    stream(&client, &cfg, &req, &session.turn("session", "two"))
+        .await
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
     server.await.unwrap();
 }
 
@@ -273,13 +367,19 @@ async fn websocket_prewarm_negotiates_deflate_and_only_sends_history_once() {
             )
             .await
             .unwrap();
-            let prewarm = receive(&mut socket).await;
-            assert_eq!(prewarm["generate"], false);
-            assert_eq!(prewarm["input"].as_array().unwrap().len(), history);
-            send(&mut socket, json!({"type":"response.completed","response":{"id":"warm","output":[],"status":"completed"}})).await;
+            if history != 0 {
+                let prewarm = receive(&mut socket).await;
+                assert_eq!(prewarm["generate"], false);
+                assert_eq!(prewarm["input"].as_array().unwrap().len(), history);
+                send(&mut socket, json!({"type":"response.completed","response":{"id":"warm","output":[],"status":"completed"}})).await;
+            }
             let real = receive(&mut socket).await;
             assert!(real.get("generate").is_none());
-            assert_eq!(real["previous_response_id"], "warm");
+            if history == 0 {
+                assert!(real.get("previous_response_id").is_none());
+            } else {
+                assert_eq!(real["previous_response_id"], "warm");
+            }
             assert_eq!(real["input"].as_array().unwrap().len(), 1);
             assert_eq!(real["input"][0]["content"][0]["text"], "报时");
             send(

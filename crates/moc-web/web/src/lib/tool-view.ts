@@ -987,6 +987,12 @@ export function grepTarget(args: Record<string, unknown>): string {
   return str(args, "pattern") || strings(args, "literals").join(" ");
 }
 
+export function grepScope(args: Record<string, unknown>): string {
+  const paths = strings(args, "paths");
+  if (paths.length > 1) return `${paths[0]} +${paths.length - 1}`;
+  return paths[0] ?? str(args, "path");
+}
+
 function count(n: number, singular: string, plural: string): string {
   return `${n} ${n === 1 ? singular : plural}`;
 }
@@ -1073,7 +1079,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
     if (tool.name === "grep" && hasParsedArgs) {
       return {
         target: grepTarget(parsedArgs) || target,
-        scope: str(parsedArgs, "path") || undefined,
+        scope: grepScope(parsedArgs) || undefined,
       };
     }
     if (tool.name === "find" && hasParsedArgs) {
@@ -1128,7 +1134,7 @@ export function toolHeadline(tool: ToolBlock): Headline {
     case "grep":
       return {
         target: grepTarget(args),
-        scope: str(args, "path") || undefined,
+        scope: grepScope(args) || undefined,
         stat: result !== undefined && !failed ? grepTotalText(tool, result) : undefined,
       };
     case "find":

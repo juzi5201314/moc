@@ -40,6 +40,7 @@ async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
+        SpawnProfile::Planning(model) => (model, super::planning::metadata()),
         SpawnProfile::Boost { model, owner } => (model, super::boost::metadata(owner)),
         SpawnProfile::Turbo { model, boundary } => {
             (model, super::turbo::metadata(boundary.readonly))
@@ -60,16 +61,23 @@ async fn resolve_profile(
             {
                 return Err(invalid("this role is not permitted to spawn subagents"));
             }
-            let plugins = inner
-                .project_plugins(Path::new(&parent.session.cwd))
-                .await?;
+            let reviewing = parent.session.agent_preset.as_deref() == Some(preset::PLAN_REVIEWER);
+            let plugins = if parent.plan_active || reviewing {
+                None
+            } else {
+                Some(
+                    inner
+                        .project_plugins(Path::new(&parent.session.cwd))
+                        .await?,
+                )
+            };
             let mut roles = roles::fixed_roles_for(
                 inner,
                 config,
-                &plugins,
+                plugins.as_deref(),
                 parent.session.agent_preset.as_deref(),
             );
-            let role = roles.remove(&name).ok_or_else(|| {
+            let mut role = roles.remove(&name).ok_or_else(|| {
                 invalid(format!(
                     "unknown or disabled role `{name}`; available roles: {}",
                     roles
@@ -79,6 +87,9 @@ async fn resolve_profile(
                         .join(", ")
                 ))
             })?;
+            if reviewing || parent.plan_active {
+                roles::restrict_research(&mut role, reviewing);
+            }
             (
                 role.model,
                 AgentSessionMeta {
@@ -132,7 +143,13 @@ pub(super) async fn create_child(
     let reviewer = matches!(profile, SpawnProfile::PlanReviewer { .. });
     let turbo = match &profile {
         SpawnProfile::Turbo { boundary, .. }
-            if parent.turbo_active() && !parent.session.is_subagent() =>
+            if !parent.session.is_subagent()
+                && (parent.turbo_active()
+                    || crate::worktree::swarm::leftover::claimed(
+                        &inner.config().home,
+                        session_id,
+                        boundary,
+                    )) =>
         {
             Some(boundary.clone())
         }
@@ -140,7 +157,7 @@ pub(super) async fn create_child(
         _ => None,
     };
     let permission = inner.sessions.permission(session_id).await?.mode;
-    if parent.swarm_role().is_some() {
+    if parent.swarm_role().is_some() && turbo.is_none() {
         return Err(invalid("Use the board to recruit swarm members."));
     }
     let config = inner.project_config(Path::new(&parent.session.cwd))?;
@@ -154,7 +171,10 @@ pub(super) async fn create_child(
     let (model, mut agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
     agent_meta.read_only |= parent.read_only_agent();
     // 浏览器与独立审查不继承父会话的 PTC / CLM 引擎。
-    let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
+    let child_engine = if reviewer
+        || agent_meta.preset.as_deref() == Some(super::planning::ROLE)
+        || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE)
+    {
         moc_protocol::SessionEngine::Standard
     } else {
         parent.engine
@@ -183,7 +203,9 @@ pub(crate) async fn spawn(
     session_id: String,
     spec: SpawnSpec,
 ) -> Result<AgentSpawnResult, CoreError> {
-    spawn_with_awaited(inner, capabilities, session_id, spec, false).await
+    // 审查助手只通过 wait_agent 交付，不向审查会话追加异步消息。
+    let awaited = session_id.starts_with(crate::ids::REVIEW_PREFIX);
+    spawn_with_awaited(inner, capabilities, session_id, spec, awaited).await
 }
 
 pub(super) async fn spawn_with_awaited(
@@ -245,6 +267,9 @@ pub(super) async fn prepare_first(
     task: String,
 ) -> Result<String, CoreError> {
     let session_id = &parent.session.id;
+    if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        return Ok(task);
+    }
     let info = info_from_session(session, AgentStatus::Queued, None);
     let plugin_host =
         crate::service::plugin_events::host_for(inner, Path::new(&parent.session.cwd)).await;

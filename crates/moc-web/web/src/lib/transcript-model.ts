@@ -172,6 +172,8 @@ export type Block =
       entryId?: string;
       text: string;
       images: ImageSource[];
+      /** 与已加载图片一一对应；预览页可能跳过中间的大图。 */
+      imageNumbers?: number[];
       /** `@` 文件/目录引用注入的附件与按路径引用的文件。 */
       attachments?: UserAttachment[];
       atMs: number;
@@ -384,6 +386,8 @@ export type SessionView = {
   readOnly: boolean;
   holder: SessionLockInfo | null;
   blocks: Block[];
+  userImageCount?: number;
+  userImages?: Record<number, { source: ImageSource; messageId: string; index: number }>;
   hasMore: boolean;
   beforeEntryId?: string;
   /** 已投影提问、仍须按 beforeEntryId 补齐中间活动的轮次。 */
@@ -636,6 +640,36 @@ export function reasoningText(part: ContentPart): string {
 
 export function messageImages(message: Message): ImageSource[] {
   return message.content.flatMap((part) => ("Image" in part ? [part.Image.source] : []));
+}
+
+/** 使用紧挨图片的标签，而不是按当前页或当前气泡从头计数。 */
+export function messageImageNumbers(message: Message): number[] {
+  const numbers: number[] = [];
+  for (const [index, part] of message.content.entries()) {
+    if (!("Image" in part)) continue;
+    const label = message.content[index - 1];
+    const number =
+      label && "Text" in label && isAttachmentPart(label.Text)
+        ? /^<moc-attachment kind="image" ref="#(\d+)">/.exec(label.Text)?.[1]
+        : undefined;
+    numbers.push(number ? Number(number) : numbers.length + 1);
+  }
+  return numbers;
+}
+
+export function indexUserImages(view: SessionView, blocks: Block[]) {
+  for (const block of blocks) {
+    if (block.kind !== "user" || !block.imageNumbers?.length) continue;
+    view.userImages ??= {};
+    for (const [index, number] of block.imageNumbers.entries()) {
+      view.userImages[number] = {
+        source: block.images[index],
+        messageId: block.entryId ?? block.id,
+        index,
+      };
+      view.userImageCount = Math.max(view.userImageCount ?? 0, number);
+    }
+  }
 }
 
 function newTool(
@@ -1294,6 +1328,7 @@ export function entriesToBlocks(
           planExecution: entry.plan_execution_start,
           text: messageText(message),
           images: messageImages(message),
+          imageNumbers: messageImageNumbers(message),
           attachments: messageAttachments(message),
           atMs: entry.at_ms,
         });
@@ -2390,6 +2425,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         (block): block is Extract<Block, { kind: "user" }> => block.kind === "user",
       );
       if (!userBlock) break;
+      indexUserImages(view, [userBlock]);
       // 队列项没有本地乐观块；即使正文完全相同也必须保留两个条目。
       let bound = false;
       for (
@@ -2402,6 +2438,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         if (block.kind !== "user") continue;
         if (!block.entryId && fingerprint(block.text) === fingerprint(userBlock.text)) {
           block.entryId = update.entry.id;
+          block.images = userBlock.images;
+          block.imageNumbers = userBlock.imageNumbers;
           if (userBlock.attachments && userBlock.attachments.length > 0) {
             block.attachments = userBlock.attachments;
           }
@@ -3709,6 +3747,7 @@ export function appendLocalUser(
     id,
     text,
     images,
+    imageNumbers: images.map((_, index) => (view.userImageCount ?? 0) + index + 1),
     attachments,
     atMs: Date.now(),
   });

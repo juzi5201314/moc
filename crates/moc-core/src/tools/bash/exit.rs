@@ -136,7 +136,7 @@ impl ProcessExit {
             );
         } else if self.memory_cap_suspected() {
             output.push_str(
-                "\n\n[limits: this termination may be related to the configured memory cap; SIGKILL/exit 137 alone does not establish OOM. Check system/cgroup logs; if the cap was reached, raise tools.bash.limits.memory_max_bytes or lower build parallelism.]",
+                "\n\n[limits: this termination may be related to the configured memory cap; SIGKILL/exit 137 alone does not establish OOM. Check system/cgroup logs and tools.bash.limits (memory_max_bytes per command, memory_total_bytes shared). Reduce build or job parallelism if a cap was reached.]",
             );
         }
     }

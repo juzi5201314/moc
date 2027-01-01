@@ -71,7 +71,7 @@ import {
   useTextDraft,
 } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
-import { captureExecutableWrite, useSettings, writeField } from "./settings-store";
+import { captureExecutableWrite, selectBrowser, useSettings, writeField } from "./settings-store";
 
 const CUSTOM_LANG = "__custom__";
 
@@ -100,9 +100,9 @@ function splitShellOption(option: ChoiceOption): { name: string; path: string | 
   return { name: option.label, path: option.label === option.value ? null : option.value };
 }
 
-/** 精简 `"Auto（zsh (/usr/bin/zsh)）"` 为 `"Auto · zsh"` 防止触发器内严重截断。 */
+/** 精简 `"Auto（zsh (/usr/bin/zsh)）"` 或 `"Auto (bash (/bin/bash))"` 为 `"Auto · zsh"` 防止触发器内严重截断。 */
 function compactAutoShellLabel(label: string): string {
-  const match = /^Auto[（(]([^()（）]+)(?:\s*\([^)]+\))?[)）]$/.exec(label.trim());
+  const match = /^Auto\s*[（(]([^()（）]+)(?:\s*\([^)]+\))?[)）]$/.exec(label.trim());
   if (match) return `Auto · ${match[1].trim()}`;
   return label;
 }
@@ -344,7 +344,7 @@ function BashShellEditor({
               <span>{t("ss.shell_custom")}</span>
               {data && isCustomExplicit && <CheckIcon className="size-3.5 text-muted-foreground" />}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Input
                 type="text"
                 value={draft}
@@ -363,7 +363,7 @@ function BashShellEditor({
                     void testAndCommit(draft, "__custom__");
                   }
                 }}
-                className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-xs"
+                className="h-8 min-w-0 basis-40 flex-1 rounded-md font-mono text-xs"
               />
               <Button
                 type="button"
@@ -371,7 +371,7 @@ function BashShellEditor({
                 variant="success"
                 disabled={testing !== null || !draft.trim()}
                 onClick={() => void testAndCommit(draft, "__custom__")}
-                className="h-7.5 shrink-0 px-2.5 text-xs"
+                className="h-8 shrink-0 px-2.5 text-xs"
               >
                 {showTesting && testing === "__custom__" ? (
                   <Loader2Icon className="size-3.5 animate-spin" />
@@ -778,13 +778,16 @@ export function FieldRow({
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
   const { explicit, fallback = paramDefault } = fieldValues(doc, field.path);
+  const cdp = browser ? fieldValues(doc, ["tools", "browser", "cdp_url"]) : undefined;
   const overridden =
-    paramDefault !== undefined
+    cdp?.explicit !== undefined ||
+    (paramDefault !== undefined
       ? explicit !== undefined
-      : isFieldOverridden(explicit, fallback, scope);
+      : isFieldOverridden(explicit, fallback, scope));
   const reset = () => {
     setError(null);
-    void writeField(field.path, undefined, scope);
+    if (browser) void selectBrowser(undefined, scope);
+    else void writeField(field.path, undefined, scope);
   };
   const kind = field.kind;
   const leaf = field.path.at(-1);
@@ -1023,7 +1026,9 @@ export function FieldRow({
     wide = false;
     const options = browser?.data ?? kind.options;
     const fallbackText = formatField(fallback, kind);
-    const effectiveText = explicit !== undefined ? formatField(explicit, kind) : fallbackText;
+    const effectiveText =
+      String(cdp?.explicit ?? cdp?.fallback ?? "").trim() ||
+      (explicit !== undefined ? formatField(explicit, kind) : fallbackText);
     const isDefaultState = !overridden;
 
     if (field.path.join(".") === "sandbox.default_mode") {
@@ -1097,6 +1102,10 @@ export function FieldRow({
             if (open && browser) void browser.load();
           }}
           onValueChange={(value) => {
+            if (browser) {
+              void selectBrowser(value, scope);
+              return;
+            }
             const shouldClear = scope === "global" && value === fallbackText;
             void writeField(field.path, shouldClear ? undefined : value);
           }}

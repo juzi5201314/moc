@@ -1,7 +1,7 @@
 // 按读取生命周期隔离，所有条目详情只作 UI 投影，不写进会话和转写 store。
 import { useEffect, useState } from "react";
 import { ByteCache } from "@/lib/byte-cache";
-import { FOREGROUND_BYTES } from "@/lib/history-window";
+import { FOREGROUND_BYTES, TURNS_PER_PAGE } from "@/lib/history-window";
 import { t } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
@@ -11,8 +11,30 @@ import type {
   HistoryChildPreview,
   HistoryView,
   HistoryViewTarget,
+  HistoryWork,
 } from "@/protocol/types";
 import { viewReadSignal } from "./view-reads";
+
+/** 构造工作段分页读取目标（预热与组件渲染共用，保证 JSON 缓存键严格一致）。 */
+export function historyWorkTarget(work: HistoryWork, offset: number, end?: number) {
+  return {
+    kind: "work",
+    first_id: work.first_id,
+    last_id: work.last_id,
+    offset,
+    ...(end === undefined ? {} : { end_offset: end }),
+  } as const;
+}
+
+/** 构造历史轮次分页读取目标（预热与 HistoryWindow 共用，保证 JSON 缓存键严格一致）。 */
+export function historyTurnPageTarget(beforeId: string, count: number, page: number) {
+  return {
+    kind: "turns" as const,
+    before_id: beforeId,
+    offset: page * TURNS_PER_PAGE,
+    count: Math.min(TURNS_PER_PAGE, count - page * TURNS_PER_PAGE),
+  };
+}
 
 // 与 Core 的子工具页大小一致，按序号可定位到任意页，不要求先滚过全部历史。
 export const HISTORY_CHILD_ROWS = 24;
@@ -46,6 +68,20 @@ export function watchHistory(sessionId: string) {
 function cacheFor(sessionId: string, kind: HistoryViewTarget["kind"]) {
   if (kind !== "turns") return details;
   return viewers.has(sessionId) ? foreground : background;
+}
+
+/** 读取已缓存的历史视图；`turns` 在切换过渡期可能尚未完成前后台迁移，顺带回退查另一桶避免首帧 miss。 */
+function getCachedView(
+  sessionId: string,
+  kind: HistoryViewTarget["kind"],
+  key: string,
+  peek = false,
+) {
+  const primary = cacheFor(sessionId, kind);
+  const hit = peek ? primary.peek(key) : primary.get(key);
+  if (hit || kind !== "turns") return hit;
+  const secondary = primary === foreground ? background : foreground;
+  return peek ? secondary.peek(key) : secondary.get(key);
 }
 // Core 的分块传输槽被其它连接占满时短暂退避，而不是把每一行都变成重试按钮。
 const BUSY_BACKOFF_MS = [200, 400, 800, 1600];
@@ -261,7 +297,7 @@ export async function readHistoryView(
     );
   }
   const key = JSON.stringify([sessionId, target]);
-  const hit = cacheFor(sessionId, target.kind).get(key);
+  const hit = getCachedView(sessionId, target.kind, key);
   if (hit) return hit.payload;
   const current = pending.get(key);
   if (current) {
@@ -336,7 +372,7 @@ export function useHistoryView(sessionId: string, target: HistoryViewTarget | un
     payload:
       current?.payload ??
       (target && signal
-        ? cacheFor(sessionId, target.kind).peek(JSON.stringify([sessionId, target]))?.payload
+        ? getCachedView(sessionId, target.kind, JSON.stringify([sessionId, target]), true)?.payload
         : undefined),
     error: current?.error,
     retry: () => {

@@ -101,6 +101,15 @@ it("输入历史默认按工作区，允许切换范围和确认清空本浏览�
   expect(browseInputHistory("test", "global", "/repo", "up", 0)).toBeUndefined();
 });
 
+it("工作区自动排序默认关闭，可从设置搜索结果开启", () => {
+  const view = openDialog();
+  fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "自动排序" } });
+  fireEvent.click(view.getByRole("button", { name: /Auto-sort Workspaces/ }));
+  const toggle = view.getByRole("switch", { name: "Auto-sort Workspaces", checked: false });
+  fireEvent.click(toggle);
+  expect(usePrefs.getState().autoSortWorkspaces).toBe(true);
+});
+
 it("搜索工作流可调整自动折叠范围，默认仅收起之前的轮次", () => {
   const view = openDialog();
   fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "工作流" } });
@@ -748,9 +757,9 @@ it("从项目设置进入 Network 只写全局，非法代理地址不会发出�
         kind: {
           type: "choice",
           options: [
-            { value: "inherit", label: "跟随全局" },
-            { value: "system", label: "系统代理" },
-            { value: "direct", label: "直连" },
+            { value: "inherit", label: "Inherit Default" },
+            { value: "system", label: "System Proxy" },
+            { value: "direct", label: "Direct" },
           ],
         },
       },
@@ -763,10 +772,10 @@ it("从项目设置进入 Network 只写全局，非法代理地址不会发出�
     const view = openDialog();
     fireEvent.click(view.getByRole("button", { name: "Network" }));
     const trigger = view.getByRole("combobox", { name: "MCP" });
-    expect(trigger.textContent).toContain("跟随全局");
+    expect(trigger.textContent).toContain("Inherit Default");
     fireEvent.keyDown(trigger, { key: "Enter" });
-    fireEvent.click(await screen.findByRole("option", { name: "固定代理…" }));
-    const input = view.getByLabelText("MCP 代理 URL");
+    fireEvent.click(await screen.findByRole("option", { name: "Fixed Proxy…" }));
+    const input = view.getByLabelText("MCP proxy URL");
     fireEvent.change(input, { target: { value: "http://user:password@proxy.test:8080" } });
     fireEvent.blur(input);
     expect(save).not.toHaveBeenCalled();
@@ -865,7 +874,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
       refresh: false,
     });
     expect(screen.queryByText("正在查找可用的 Shell…")).toBeNull();
-    const customInput = screen.getByLabelText<HTMLInputElement>("自定义 Shell 路径");
+    const customInput = screen.getByLabelText<HTMLInputElement>("Custom Shell Path");
     customInput.focus();
     fireEvent.change(customInput, { target: { value: "/opt/bin" } });
     expect(await screen.findByText("正在查找可用的 Shell…")).toBeTruthy();
@@ -957,11 +966,11 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   useUi.setState({ settings: { open: true, section: "swarm" } });
   try {
     const picker = openDialog().getByRole("button", { name: "Review" });
-    expect(picker.textContent).toContain("继承全局 Browser");
+    expect(picker.textContent).toContain("@Browser");
     fireEvent.click(picker);
-    const explore = await screen.findByRole("option", { name: "继承全局 Explore" });
-    expect(screen.queryByText("继承全局 Session Title")).toBeNull();
-    expect(screen.getByRole("option", { name: "跟随协调者模型" })).toBeTruthy();
+    const explore = await screen.findByRole("option", { name: "@Explorer" });
+    expect(screen.queryByText("@Session Title")).toBeNull();
+    expect(screen.getByRole("option", { name: "inherit" })).toBeTruthy();
     fireEvent.click(explore);
     expect(save).toHaveBeenCalledWith(path, "role:explore");
   } finally {
@@ -970,7 +979,7 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   }
 });
 
-it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用而非展开的模型", async () => {
+it("Roles 排除循环引用和非对话角色，保存角色引用而非解析后的模型", async () => {
   const restore = stubModelPicker();
   const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
   const roles = {
@@ -985,7 +994,7 @@ it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用�
   const global: SettingsDocument = {
     ...doc,
     document: { models: { roles } },
-    // 项目覆盖了 Explore，但写入全局层仍不能让它闭环。
+    // 项目覆盖 Explore 后，全局配置中的循环仍须识别。
     effective: { models: { roles: { ...roles, explore: "p/m:low" } } },
     fields: Object.keys(roles).map((key) => ({
       tab: "Models",
@@ -1000,14 +1009,121 @@ it("Roles 只排除会闭环的引用和非对话角色，选择后保存引用�
   useUi.setState({ settings: { open: true, section: "roles" } });
   try {
     const view = openDialog();
-    expect(view.getByRole("button", { name: "explore" }).textContent).toContain("跟随 browser");
-    fireEvent.click(view.getByRole("button", { name: "plan_reviewer" }));
-    const worker = await screen.findByRole("option", { name: "跟随 boost_worker" });
+    expect(view.getByRole("button", { name: "explore" }).textContent).toBe("@browser");
+    expect(view.getByRole("button", { name: "title" }).textContent).toBe("Local Rules");
+    const reviewer = view.getByRole("button", { name: "plan_reviewer" });
+    expect(reviewer.textContent).toBe("inherit");
+    fireEvent.click(reviewer);
+    const worker = await screen.findByRole("option", { name: "@boost_worker" });
     for (const key of ["plan_reviewer", "explore", "browser", "title", "image_gen"]) {
-      expect(screen.queryByRole("option", { name: `跟随 ${key}` })).toBeNull();
+      expect(screen.queryByRole("option", { name: `@${key}` })).toBeNull();
     }
     fireEvent.click(worker);
     expect(save).toHaveBeenCalledWith(["models", "roles", "plan_reviewer"], "role:boost_worker");
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
+it.each([
+  ["global", undefined, "Off", "d/a/b.1:high", "d/a/b.1:high"],
+  ["global", "d/a/b.1:high", "d/a/b.1:high", "p/m:off", "p/m:off"],
+  ["global", "p/m:off", "p/m:off", "Reset", undefined],
+  ["project", "p/m:off", "p/m:off", "Off", "none"],
+  ["project", "none", "Off", "继承全局 (p/m:off)", undefined],
+] as const)(
+  "压缩辅助编辑 %s 层 %s 不混用项目覆盖",
+  async (scope, current, label, option, value) => {
+    const path = ["models", "roles", "compaction_evidence"];
+    const inherited = { models: { roles: { compaction_evidence: "p/m:off" } } };
+    const view: SettingsDocument = {
+      ...doc,
+      inherited,
+      document: current ? { models: { roles: { compaction_evidence: current } } } : {},
+      effective: {
+        ...inherited,
+        providers: {
+          p: { api: "openai_chat", models: { m: {}, "m:off": { decision: true } } },
+          d: { api: "decisions", models: { "a/b.1:high": {}, hidden: { enabled: false } } },
+        },
+      },
+      fields: [
+        {
+          tab: "Models",
+          path,
+          label: "Evidence",
+          description: "",
+          kind: { type: "text" },
+          advanced: false,
+        },
+      ],
+    };
+    useSettings.setState({ docs: { global: view, project: view }, scope, cwd: "/work" });
+    useUi.setState({ settings: { open: true, section: "roles" } });
+    const restore = stubModelPicker();
+    const save = vi.spyOn(rpc, "call").mockResolvedValue({ kind: "settings", data: view });
+    try {
+      const dialog = openDialog();
+      const trigger = dialog.getByRole("combobox", { name: "Evidence" });
+      expect(trigger.textContent).toBe(label);
+      if (option === "Reset") {
+        await act(async () => {
+          fireEvent.click(dialog.getByRole("button", { name: "Reset" }));
+        });
+      } else {
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        const choice = await screen.findByRole("option", { name: option });
+        expect(screen.queryByRole("option", { name: "p/m" })).toBeNull();
+        expect(screen.queryByRole("option", { name: "d/hidden" })).toBeNull();
+        await act(async () => {
+          fireEvent.click(choice);
+        });
+      }
+      expect(save).toHaveBeenCalledWith("config/manage", {
+        action: "save",
+        scope,
+        cwd: "/work",
+        revision: view.revision,
+        document: value ? { models: { roles: { compaction_evidence: value } } } : {},
+      });
+    } finally {
+      save.mockRestore();
+      restore();
+    }
+  },
+);
+
+it("Roles 中显式关闭和默认关闭都显示 Off，菜单仍能恢复继承", async () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const roles = { explore: "inherit", approval: "none", image_gen: "none" };
+  const global: SettingsDocument = {
+    ...doc,
+    inherited: { models: { roles } },
+    document: { models: { roles: { explore: "none" } } },
+    effective: { models: { roles: { ...roles, explore: "none" } } },
+    fields: Object.keys(roles).map((key) => ({
+      tab: "Models",
+      path: ["models", "roles", key],
+      label: key,
+      description: "",
+      kind: { type: "text" },
+      advanced: false,
+    })),
+  };
+  useSettings.setState({ docs: { global }, scope: "global" });
+  useUi.setState({ settings: { open: true, section: "roles" } });
+  try {
+    const view = openDialog();
+    const explore = view.getByRole("button", { name: "explore" });
+    expect(explore.textContent).toBe("Off");
+    expect(view.getByRole("button", { name: "approval" }).textContent).toBe("Off");
+    expect(view.getByRole("combobox", { name: "image_gen" }).textContent).toBe("Off");
+    fireEvent.click(explore);
+    expect(await screen.findByRole("option", { name: "Off" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "inherit" }));
+    expect(save).toHaveBeenCalledWith(["models", "roles", "explore"], undefined);
   } finally {
     save.mockRestore();
     restore();
@@ -1048,6 +1164,7 @@ it("Roles 在标题模型下方显示主模型回退开关并保存布尔值", (
   try {
     const view = openDialog();
     const picker = view.getByRole("button", { name: "Session Title" });
+    expect(picker.textContent).toBe("inherit");
     const toggle = view.getByRole("switch", { name: "Title Fallback" });
     expect(picker.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -1078,7 +1195,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
       {
         tab: "Models",
         path: ["models", "roles", "explore"],
-        label: "Explore",
+        label: "Explorer",
         description: "Explore model",
         kind: { type: "text" },
         advanced: false,
@@ -1107,6 +1224,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
   const validation = Promise.withResolvers<unknown>();
   const refresh = Promise.withResolvers<unknown>();
   const savedDocs: Record<string, unknown>[] = [];
+  let globalDocument = browserDoc.inherited;
   const callSpy = vi
     .spyOn(rpc, "call")
     .mockImplementation(async (method: string, params?: unknown) => {
@@ -1116,17 +1234,23 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
       if (method === "browser/test") return validation.promise;
       if (method === "config/get") return { language: "zh" };
       if (method === "config/manage") {
-        const action = params as { action: string; document?: Record<string, unknown> };
+        const action = params as {
+          action: string;
+          scope: string;
+          document?: Record<string, unknown>;
+        };
         if (action.action === "read") {
-          const inherited = savedDocs.at(-1) ?? browserDoc.inherited;
+          const inherited = action.scope === "project" ? globalDocument : browserDoc.inherited;
           return { kind: "settings", data: { ...browserDoc, inherited } };
         }
         if (action.action === "save") {
           savedDocs.push(action.document ?? {});
+          if (action.scope === "global") globalDocument = action.document ?? {};
           return {
             kind: "settings",
             data: {
               ...browserDoc,
+              inherited: action.scope === "project" ? globalDocument : browserDoc.inherited,
               revision: String(savedDocs.length + 1),
               document: action.document ?? {},
               effective: {
@@ -1144,10 +1268,10 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     const view = openDialog();
     const nav = within(view.getByRole("navigation"));
 
-    // Roles 页包含 Browser 角色行且副标题提及 Browser
     fireEvent.click(nav.getByRole("button", { name: "Roles" }));
-    expect(view.getByText(/Explorer、Browser 与 Session Title/)).toBeTruthy();
+    expect(view.getByText("角色模型与 Fusion 组合")).toBeTruthy();
     expect(view.getByTitle("models.roles.browser")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Explorer" }).textContent).toBe("inherit");
 
     // Browser 专题页内可直接选择 Subagent Model 并写入 models.roles.browser
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
@@ -1160,13 +1284,19 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     fireEvent.click(view.getByRole("button", { name: "Rescan" }));
     expect(callSpy).toHaveBeenCalledWith("browser/probe", { refresh: true });
     expect(view.getByText("未检测到可用浏览器")).toBeTruthy();
-    refresh.resolve(report);
+    const endpoint = "http://127.0.0.1:9222";
+    refresh.resolve({
+      ...report,
+      candidates: [{ name: "Chrome", path: endpoint, origin: "cdp", usable: true }],
+    });
     fireEvent.click(picker);
-    const disableItem = await waitFor(() => within(document.body).getByText("禁用 Browser 子代理"));
+    const disableItem = await screen.findByRole("option", { name: "Off" });
+    expect(screen.getByRole("option", { name: "@Explorer" })).toBeTruthy();
     fireEvent.click(disableItem);
 
     await waitFor(() => expect(savedDocs).toHaveLength(1));
     expect(savedDocs[0]).toEqual({ models: { roles: { browser: "none" } } });
+    expect(picker.textContent).toBe("Off");
 
     // 校验完成前切换范围：草稿和成功结果都属于发起校验的全局配置。
     const custom = view.getByPlaceholderText<HTMLInputElement>(/Chromium 路径/);
@@ -1195,6 +1325,22 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
         scope: "project",
         document: { tools: { browser: { executable: "auto" } } },
       }),
+    );
+    // 刷新只列出候选；选中后保存 cdp_url，切回 Auto 时不能残留地址。
+    fireEvent.click(view.getByRole("button", { name: "Rescan" }));
+    const cdp = await view.findByRole("button", { name: /127\.0\.0\.1:9222/ });
+    expect(cdp.textContent).toContain("CDP");
+    expect(cdp.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => fireEvent.click(cdp));
+    await waitFor(() =>
+      expect(savedDocs.at(-1)).toMatchObject({ tools: { browser: { cdp_url: endpoint } } }),
+    );
+    expect(cdp.getAttribute("aria-pressed")).toBe("true");
+    const auto = view.getByRole("button", { name: /Auto（自动选择）/ });
+    expect(auto.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => fireEvent.click(auto));
+    await waitFor(() =>
+      expect(savedDocs.at(-1)).toEqual({ tools: { browser: { executable: "auto" } } }),
     );
   } finally {
     callSpy.mockRestore();
@@ -1672,5 +1818,37 @@ it("高级选项在按钮正下方原地展开，Advanced 分区直接展示，�
     if (prevScrollIntoView)
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("移动端与触屏打开设置时不自动聚焦搜索框，且可通过全部分区目录直达任意分区", async () => {
+  const prevMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === "(pointer: coarse)" || query.includes("max-width"),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  try {
+    const view = openDialog();
+    const searchInput = view.getByPlaceholderText("搜索设置");
+    expect(document.activeElement).not.toBe(searchInput);
+
+    const nav = view.getByRole("navigation");
+    const scroller = nav.querySelector(".overflow-x-auto");
+    expect(scroller?.className).toContain("overflow-y-hidden");
+    expect(scroller?.className).toContain("touch-pan-x");
+
+    fireEvent.click(within(nav).getByRole("button", { name: "全部分区" }));
+    const popover = document.querySelector('[data-slot="popover-content"]') as HTMLElement;
+    expect(popover).not.toBeNull();
+    fireEvent.click(within(popover).getByRole("button", { name: "Keybindings" }));
+    expect(view.getByRole("heading", { name: "Keybindings" })).toBeTruthy();
+  } finally {
+    window.matchMedia = prevMatchMedia;
   }
 });

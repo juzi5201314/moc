@@ -769,6 +769,8 @@ describe("toolGroupSummary", () => {
   it("grep / find / skill / clm_context / stop_agent / 未知工具均输出精简外层摘要", () => {
     const multi = tool("grep", { arguments: '{"literals":["call(","obj{"],"path":"src"}' });
     expect(toolHeadline(multi)).toMatchObject({ target: "call( obj{", scope: "src" });
+    const batch = tool("grep", { arguments: '{"pattern":"foo","paths":["src","tests","docs"]}' });
+    expect(toolHeadline(batch)).toMatchObject({ target: "foo", scope: "src +2" });
     expect(
       toolGroupSummary("grep", [
         tool("grep", {

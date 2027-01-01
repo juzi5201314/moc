@@ -16,6 +16,8 @@ use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
 pub(crate) mod denial;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod diagnostics;
 pub(crate) use denial::Denial;
 mod host;
 mod paths;
@@ -24,6 +26,8 @@ pub(crate) use paths::{Directory, ShellGrant, Source};
 mod options;
 pub(crate) mod rules;
 mod scratch;
+#[cfg(any(windows, test))]
+mod shell_probe;
 pub(crate) use options::option;
 
 #[cfg(target_os = "linux")]
@@ -77,12 +81,18 @@ fn detect_uncached() -> SandboxSupport {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        SandboxSupport::full_only()
+        let mut support = SandboxSupport::full_only();
+        support.failures.push((
+            "backend".into(),
+            format!("no workspace backend for {}", std::env::consts::OS),
+        ));
+        support
     }
 }
 
 /// 一次访问的语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Access {
     Read,

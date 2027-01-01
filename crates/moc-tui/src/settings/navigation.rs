@@ -78,7 +78,7 @@ impl SettingsPanel {
         self.controls = self
             .fields
             .iter()
-            .map(|field| controls::control_for(field, &self.effective))
+            .map(|field| controls::scoped_control(field, self))
             .collect();
         self.effective["tui"] = self.tui.clone();
         self.rebuild_rows();
@@ -584,7 +584,16 @@ impl SettingsPanel {
     }
 
     pub fn value(&self, path: &[String]) -> Option<&Value> {
-        get(&self.effective, path)
+        if path == controls::EVIDENCE_ROLE
+            && let Some(data) = &self.data
+        {
+            // 全局 inherited 也可能包含项目覆盖；项目未设置则高亮「继承」。
+            return get(&data.document, path).or_else(|| match self.scope {
+                moc_protocol::ConfigScope::Global => get(&data.defaults, path),
+                moc_protocol::ConfigScope::Project => Some(&Value::Null),
+            });
+        }
+        super::editing::field_value(&self.effective, path)
     }
 
     /// 字段是否由当前配置文件显式设置（界面偏好没有继承概念）。

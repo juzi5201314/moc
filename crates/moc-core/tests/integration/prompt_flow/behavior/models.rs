@@ -176,6 +176,7 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
     let planned = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.id.clone(),
             active: true,
         })
@@ -217,6 +218,7 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
     let exited = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: session.id.clone(),
             active: false,
         })
@@ -249,6 +251,7 @@ async fn plan_mode_keeps_model_across_creation_transitions_and_reload() {
     let exited = harness
         .client
         .call::<SessionPlanMode>(SessionPlanModeParams {
+            planning_strategy: None,
             session_id: created.id.clone(),
             active: false,
         })

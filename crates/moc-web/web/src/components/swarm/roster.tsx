@@ -156,9 +156,9 @@ function MemberDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[85dvh] overflow-y-auto max-sm:p-4 sm:max-w-xl">
         <DialogHeader>
-          <div className="flex items-center gap-3 pr-6">
+          <div className="flex items-center gap-3 pr-8">
             <BeeTile name={m.name} pose={memberBeePose(m)} size="sm" />
             <div className="min-w-0 flex-1">
               <DialogTitle className="flex items-center gap-2 text-base">
@@ -168,6 +168,7 @@ function MemberDetailDialog({
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {t(`sw.${m.kind ?? "coordinator"}`)}
                 {m.group && ` · ${m.group}`}
+                {m.workspace && ` · ⎇ ${m.workspace}`}
               </p>
             </div>
           </div>
@@ -709,6 +710,7 @@ function PendingDraftCard({
             <span className="text-xs text-muted-foreground">
               {t(`sw.${m.kind ?? "coordinator"}`)}
               {m.group && ` · ${m.group}`}
+              {m.workspace && ` · ⎇ ${m.workspace}`}
             </span>
           </div>
           {title && <p className="mt-0.5 text-xs text-muted-foreground">{title}</p>}

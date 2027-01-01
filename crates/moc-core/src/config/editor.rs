@@ -1,5 +1,6 @@
 //! 只保存显式覆盖项；提交前比对版本，避免覆盖外部编辑器的并发修改。
 
+use super::request_parameters::{merge_layer, normalize};
 use super::{ResolvedConfig, catalog, is_plugin_key, merge_value};
 use crate::{CoreConfig, CoreError};
 use moc_i18n::t;
@@ -54,11 +55,18 @@ pub fn read_document<'a>(
     scope: ConfigScope,
     cwd: &Path,
 ) -> Result<Json, CoreError> {
-    let target = source.into().target(scope, cwd)?;
+    let source = source.into();
+    let target = source.target(scope, cwd)?;
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
     super::remove_deprecated_keys(&mut document);
+    let inherited = if scope == ConfigScope::Project && source.injected.is_none() {
+        read_optional_toml(&super::expand_home_path(&source.boot.home).join("config.toml"))?
+    } else {
+        None
+    };
+    normalize(&mut document, source.injected.or(inherited.as_ref()))?;
     serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
 }
 
@@ -129,7 +137,7 @@ fn build_layers(
     source: Source<'_>,
     scope: ConfigScope,
     cwd: &Path,
-    document: &toml::Value,
+    document: &mut toml::Value,
     need_inherited: bool,
 ) -> Result<MergedLayers, CoreError> {
     let boot = source.boot;
@@ -165,6 +173,12 @@ fn build_layers(
         }
         ConfigScope::Project => super::network::reject_project(document)?,
     }
+    let inherited = if scope == ConfigScope::Project && !same_file {
+        other_raw.as_ref()
+    } else {
+        None
+    };
+    normalize(document, inherited)?;
 
     let mut base = defaults.clone();
     super::use_bash_rule_defaults(&mut base);
@@ -180,7 +194,7 @@ fn build_layers(
 
     let mut core_raw = base.clone();
     for overlay in &overlays {
-        merge_value(&mut core_raw, overlay.clone());
+        merge_layer(&mut core_raw, overlay.clone())?;
     }
 
     let checked_project = if scope == ConfigScope::Project && !overlays.is_empty() {
@@ -206,13 +220,13 @@ fn build_layers(
         match scope {
             ConfigScope::Global => {
                 if let Some(project) = &other_raw {
-                    merge_value(&mut merged, project.clone());
+                    merge_layer(&mut merged, project.clone())?;
                 }
             }
             ConfigScope::Project => merge_value(&mut merged, document.clone()),
         }
         for overlay in &overlays {
-            merge_value(&mut merged, overlay.clone());
+            merge_layer(&mut merged, overlay.clone())?;
         }
         super::model::pin_project_approval(&mut merged, &core_raw)?;
         merged
@@ -228,7 +242,7 @@ fn build_layers(
             merge_value(&mut inherited, project.clone());
         }
         for overlay in &overlays {
-            merge_value(&mut inherited, overlay.clone());
+            merge_layer(&mut inherited, overlay.clone())?;
         }
         inherited
     };
@@ -260,6 +274,7 @@ fn build_view(
     document: toml::Value,
     mut inherited: toml::Value,
     mut effective: toml::Value,
+    #[cfg(windows)] policy: (&Layers, &Path),
 ) -> Result<SettingsDocument, CoreError> {
     // 设置页面展示完整默认值，但运行时需要区分默认规则与显式配置。
     for layer in [&mut inherited, &mut effective] {
@@ -274,12 +289,14 @@ fn build_view(
     }
     super::selection::remove_legacy_roles(&mut inherited);
     super::remove_deprecated_keys(&mut inherited);
+    normalize(&mut inherited, None)?;
     super::selection::remove_legacy_roles(&mut effective);
-    super::remove_deprecated_keys(&mut effective);
     let defaults_section = effective
         .as_table()
         .and_then(|table| table.get("defaults").cloned());
     super::apply_model_defaults(&mut effective)?;
+    super::remove_deprecated_keys(&mut effective);
+    normalize(&mut effective, None)?;
     // `apply_model_defaults` 会摘除 `[defaults]` 以满足运行时强类型解析；
     // 编辑器视图需保留 `[defaults.models]`，供 TUI / WebUI 展示与编辑通配默认规则。
     if let (Some(section), Some(table)) = (defaults_section, effective.as_table_mut()) {
@@ -304,12 +321,25 @@ fn build_view(
             .pointer("/tools/bash/limits/enabled")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        #[cfg(windows)]
+        let shell = effective
+            .pointer("/tools/bash/shell")
+            .and_then(Json::as_str)
+            .filter(|shell| *shell == policy.0.global_shell());
         options.retain(|item| {
             serde_json::from_value::<moc_protocol::SessionPermission>(Json::String(
                 item.value.clone(),
             ))
             .is_ok_and(|mode| {
-                crate::sandbox::option(&support, mode, cwd, &config, limits).available
+                #[cfg(windows)]
+                let shell = shell.and_then(|shell| {
+                    crate::sandbox::windows::shell_check::workspace_status(
+                        &support, shell, mode, policy.1,
+                    )
+                });
+                #[cfg(not(windows))]
+                let shell = None;
+                crate::sandbox::option(&support, mode, cwd, &config, limits, shell).available
             })
         });
         if let Some(field) = fields
@@ -357,7 +387,7 @@ pub fn inspect<'a>(
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
     super::remove_deprecated_keys(&mut document);
-    let layers = build_layers(source, scope, cwd, &document, true)?;
+    let layers = build_layers(source, scope, cwd, &mut document, true)?;
     build_view(
         cwd,
         scope,
@@ -366,6 +396,8 @@ pub fn inspect<'a>(
         document,
         layers.inherited,
         layers.effective,
+        #[cfg(windows)]
+        (&layers.policy, &super::expand_home_path(&source.boot.home)),
     )
 }
 
@@ -454,6 +486,7 @@ fn save_inner(
     let mut previous_raw = parse(&previous_text)?;
     super::selection::remove_legacy_roles(&mut previous_raw);
     super::remove_deprecated_keys(&mut previous_raw);
+    normalize(&mut previous_raw, None)?;
     let previous_document =
         serde_json::to_value(previous_raw).map_err(|error| CoreError::Config(error.to_string()))?;
 
@@ -465,13 +498,13 @@ fn save_inner(
         toml::Value::try_from(&document).map_err(|error| CoreError::Config(error.to_string()))?;
     super::selection::remove_legacy_roles(&mut parsed);
     super::remove_deprecated_keys(&mut parsed);
+    let layers = build_layers(source, scope, cwd, &mut parsed, with_view)?;
     let text =
         toml::to_string_pretty(&parsed).map_err(|error| CoreError::Config(error.to_string()))?;
     let round_tripped = parse(&text)?;
     let saved_document = serde_json::to_value(&round_tripped)
         .map_err(|error| CoreError::Config(error.to_string()))?;
 
-    let layers = build_layers(source, scope, cwd, &round_tripped, with_view)?;
     if scope == ConfigScope::Global
         && previous_document.get("network") != saved_document.get("network")
     {
@@ -540,6 +573,8 @@ fn save_inner(
             round_tripped,
             layers.inherited,
             layers.effective,
+            #[cfg(windows)]
+            (&layers.policy, &resolved.home),
         )?)
     } else {
         None

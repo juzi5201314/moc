@@ -97,6 +97,7 @@ fn register_all(
     client::<ChartAnalyze>(generator, client_map);
     // config.rs
     client::<ConfigGet>(generator, client_map);
+    client::<ShellCheck>(generator, client_map);
     // fs.rs
     client::<FsListDir>(generator, client_map);
     client::<FsListDirs>(generator, client_map);
@@ -129,6 +130,7 @@ fn register_all(
     // management.rs
     client::<ConfigManage>(generator, client_map);
     server_notification::<PricingUpdated>(generator, server_ntf);
+    server_notification::<StorageUsage>(generator, server_ntf);
     // mcp.rs
     client::<McpList>(generator, client_map);
     client::<McpReconnect>(generator, client_map);
@@ -139,6 +141,7 @@ fn register_all(
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);
+    client::<SessionPlanContract>(generator, client_map);
     client::<SessionPlanReview>(generator, client_map);
     client::<SessionPlanReviewCancel>(generator, client_map);
     client::<SessionPlanReviews>(generator, client_map);
@@ -200,6 +203,7 @@ fn register_all(
     client::<SessionSetFastMode>(generator, client_map);
     client::<SessionDismissDegradation>(generator, client_map);
     client::<SessionUnlock>(generator, client_map);
+    client::<SessionEnvironment>(generator, client_map);
     client::<SessionUsage>(generator, client_map);
     client::<SessionDebugInfo>(generator, client_map);
     client::<SessionExport>(generator, client_map);
@@ -229,6 +233,7 @@ fn register_all(
     client::<WorkspaceWorktreeRecreate>(generator, client_map);
     client::<WorkspaceWorktreeRemove>(generator, client_map);
     client::<WorkspaceWorktreeGc>(generator, client_map);
+    client::<WorkspaceSwarmCleanup>(generator, client_map);
 }
 
 // ---------- 源码预处理（独立扫描器，与注册表/schema 双向核对） ----------

@@ -240,7 +240,7 @@ pub(super) async fn run_command(
                 .await?;
             *session = client
                 .call::<SessionNew>(SessionNewParams {
-                    permission: Some(options.default_mode),
+                    permission: Some(options.opening_mode()),
                     policy_version: Some(options.version),
                     cwd: Some(base_cwd),
                     model: None,
@@ -393,6 +393,7 @@ pub(super) async fn run_command(
                 let active = !session.plan_active;
                 *session = client
                     .call::<SessionPlanMode>(SessionPlanModeParams {
+                        planning_strategy: None,
                         session_id: session.id.clone(),
                         active,
                     })

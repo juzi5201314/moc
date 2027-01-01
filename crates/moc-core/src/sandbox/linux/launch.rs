@@ -63,13 +63,15 @@ pub(super) fn bwrap() -> io::Result<&'static Bwrap> {
 
 impl Bwrap {
     fn detect() -> io::Result<Self> {
-        let path = super::host_program("bwrap")
-            .ok_or_else(|| io::Error::other("workspace launcher not found"))?;
+        let path = super::host_program("bwrap").ok_or_else(|| {
+            io::Error::other("bwrap executable not found in trusted search paths")
+        })?;
         let file = File::open(&path)?;
         let query = |arg| {
             let mut cmd = Command::new(fd_path(&file));
             cmd.env_clear().arg(arg);
-            super::probe::output(cmd, None).map_err(io::Error::other)
+            super::probe::output(cmd, None)
+                .map_err(|e| io::Error::other(format!("bwrap {arg}: {e}")))
         };
         query("--version")?;
         let help = query("--help")?;
@@ -108,11 +110,12 @@ fn fd_path(file: &File) -> OsString {
 type Environment = BTreeMap<OsString, OsString>;
 
 fn environment(
+    policy: &SandboxPolicy,
     proxy: &moc_network::Route,
     user: Option<&BTreeMap<String, String>>,
     forced: Vec<(OsString, OsString)>,
 ) -> Result<Environment, ToolError> {
-    let mut env: Environment = std::env::vars_os().collect();
+    let mut env: Environment = moc_shared::environment::vars().into_iter().collect();
     for (key, value) in proxy.env() {
         if let Some(value) = value {
             env.insert(key.into(), value.into());
@@ -123,7 +126,12 @@ fn environment(
     if let Some(user) = user {
         env.extend(user.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    env.extend(forced);
+    for (key, value) in forced {
+        if env.contains_key(&key) && key.to_str().is_some_and(|k| policy.cache_default(k)) {
+            continue;
+        }
+        env.insert(key, value);
+    }
     for key in ["ENV", "BASH_ENV", "MOC_LANDLOCK_FD", "MOC_PTC_WORKER_ABI"] {
         env.remove(OsStr::new(key));
     }
@@ -184,7 +192,7 @@ impl Launch {
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
-        let env = environment(proxy, user, wrapped.envs)?;
+        let env = environment(policy, proxy, user, wrapped.envs)?;
         let mut args = wrapped.args;
         let tail = wrapped.target;
         let mut pass: Vec<OwnedFd> = Vec::new();
@@ -245,7 +253,8 @@ impl Launch {
             args.extend(tail);
             pass.push(fd);
         }
-        let (program, args) = crate::limits::wrap(program, args, limits);
+        let (program, args) = crate::limits::wrap(program, args, limits)
+            .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
         let mut command = Command::new(program);
         command.env_clear().args(args).current_dir(cwd);
         for key in [

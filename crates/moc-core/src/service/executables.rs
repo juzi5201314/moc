@@ -44,9 +44,28 @@ static BROWSERS: Discovery<BrowserProbeResult> = Discovery::new();
 static SHELLS: Discovery<(Option<&'static ShellChoice>, Vec<ShellChoice>)> = Discovery::new();
 
 pub(super) async fn browsers(refresh: bool) -> Result<BrowserProbeResult, String> {
-    BROWSERS
-        .get(refresh, super::browser_api::probe_report)
-        .await
+    // 安装路径可以缓存，运行中的 CDP 端点则每次打开选择器都重新确认。
+    // 自动启动只使用可执行文件的 resolved，绝不自动附加外部实例。
+    let (installed, endpoints) = tokio::join!(
+        BROWSERS.get(refresh, super::browser_api::probe_report),
+        moc_browser::discovery::probe_local_cdp(),
+    );
+    let mut report = installed?;
+    report
+        .candidates
+        .extend(
+            endpoints
+                .into_iter()
+                .map(|endpoint| moc_protocol::BrowserCandidateInfo {
+                    name: endpoint.name,
+                    version: Some(endpoint.version),
+                    origin: moc_protocol::BrowserOrigin::Cdp,
+                    path: endpoint.url,
+                    usable: true,
+                    note: None,
+                }),
+        );
+    Ok(report)
 }
 
 pub(super) async fn choices(
@@ -82,8 +101,13 @@ pub(super) async fn choices(
             };
             let mut choices = vec![ChoiceOption::new("auto", &auto)];
             for browser in report.candidates.into_iter().filter(|item| item.usable) {
+                let prefix = if browser.origin == moc_protocol::BrowserOrigin::Cdp {
+                    "CDP · "
+                } else {
+                    ""
+                };
                 choices.push(ChoiceOption {
-                    label: format!("{} ({})", name(&browser), browser.path),
+                    label: format!("{prefix}{} ({})", name(&browser), browser.path),
                     value: browser.path,
                 });
             }

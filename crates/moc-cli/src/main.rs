@@ -80,9 +80,6 @@ fn main() -> anyhow::Result<()> {
         }
         return moc_ptc_worker::run_stdio().map_err(anyhow::Error::msg);
     }
-    // 内置 Worker 不持有宿主程序描述符；其余入口在注册插件或创建运行时前固定当前程序。
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let _ = moc_core::sandbox::register_launcher();
     // 尽早注入产品版本与 TLS 加密提供方：确保核心与三个前端读到一致版本，且所有 HTTPS 调用就绪。
     moc_shared::set_version(moc_cli::VERSION);
     moc_llm::ensure_tls_provider();
@@ -90,6 +87,12 @@ fn main() -> anyhow::Result<()> {
     // CLI 启动 Core 加载配置后再按 language 字段覆盖。
     moc_shared::i18n::init("auto");
     let mut argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|arg| arg == moc_cli::shared::ENTRY) {
+        let _image = moc_cli::shared::image::pin()?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let _ = moc_core::sandbox::register_launcher();
+        return build_runtime()?.block_on(moc_cli::shared::serve());
+    }
     if argv.get(1).is_some_and(|arg| arg == "update") {
         let args = moc_cli::update::UpdateArgs::parse_from(argv.into_iter().skip(1));
         return build_runtime()?.block_on(moc_cli::update::run(args));
@@ -105,8 +108,17 @@ fn main() -> anyhow::Result<()> {
     }
     let frontend = frontend.unwrap_or(moc_cli::Frontend::Default);
     // worker 只需要同步 stdio，CLI 路径才创建 Tokio 运行时。
-    let result =
-        build_runtime()?.block_on(moc_cli::run(moc_cli::CliArgs::parse_from(argv), frontend));
+    let args = moc_cli::CliArgs::parse_from(argv);
+    let image = (!moc_cli::is_shared(&args, frontend))
+        .then(moc_cli::shared::image::pin)
+        .transpose()?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if !moc_cli::is_shared(&args, frontend) {
+        let _ = moc_core::sandbox::register_launcher();
+    }
+    let result = build_runtime()?.block_on(moc_cli::run(args, frontend));
+    // Core 和运行时已退出。Windows 重启后父进程会常驻等待，不能继续持有映像锁。
+    drop(image);
     // `--print` 的失败类别（权限拒绝 / 超出轮次）编码在 CliExit.code 里，
     // 按它退出；普通错误走 anyhow 默认的退出码 1。
     match result {

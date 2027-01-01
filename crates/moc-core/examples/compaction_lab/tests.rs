@@ -163,7 +163,8 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
     assert_eq!(rounds[0]["adoption_status"], "recorded");
     assert_eq!(rounds[1]["adoption_status"], "export_failed");
     assert_eq!(rounds[1]["status"], "completed");
-    assert_eq!(rounds[1]["cost"]["calls"], 3);
+    assert_eq!(adoption["attempts"], 2);
+    assert_eq!(rounds[1]["cost"]["calls"], 2);
     assert_eq!(
         baseline["generations"][0]["rounds"][0]["adoption_status"],
         "not_applicable"

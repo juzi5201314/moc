@@ -1,6 +1,5 @@
 //! 模态键盘分派。
 
-
 use super::model::request_session_model;
 use super::model::set_fast_mode;
 use super::plan::plan_modal_key;
@@ -40,6 +39,10 @@ pub(super) fn handle_modal_key(
     modifiers: KeyModifiers,
     code: KeyCode,
 ) {
+    if matches!(app.modal, Some(Modal::Personal)) {
+        crate::personal::key(app, code);
+        return;
+    }
     if let Some(Modal::Plan { state }) = app.modal.as_ref() {
         if state.submitting {
             return;
@@ -51,10 +54,9 @@ pub(super) fn handle_modal_key(
     let mut actions = Actions::default();
     // 键盘接管：丢掉悬停坐标，不与选中高亮抢视觉（模型选择器在其分支内自处理）。
     match app.modal.as_mut() {
-        Some(
-            Modal::Sessions { picker, .. }
-            | Modal::Subagents { picker, .. },
-        ) => picker.pointer = None,
+        Some(Modal::Sessions { picker, .. } | Modal::Subagents { picker, .. }) => {
+            picker.pointer = None
+        }
         Some(Modal::Jobs { pointer, .. }) => *pointer = None,
         Some(Modal::Worktrees { state }) => state.pointer = None,
         Some(Modal::Rewind { state }) => state.pointer = None,
@@ -66,6 +68,34 @@ pub(super) fn handle_modal_key(
 
     app.ctrl_c_pending = None;
     let proceed = match app.modal.as_ref() {
+        Some(Modal::ShellWarning) => {
+            match code {
+                KeyCode::Esc => app.set_modal(None),
+                KeyCode::Char('s') => {
+                    app.set_modal(None);
+                    crate::settings::open(app, connection);
+                    if let Some(panel) = app.settings.as_mut() {
+                        panel.tab = crate::settings::TABS
+                            .iter()
+                            .position(|tab| *tab == "tools")
+                            .unwrap();
+                    }
+                }
+                KeyCode::Char('v')
+                    if app.shell_report.as_ref().is_some_and(|r| {
+                        r.status == moc_protocol::ShellCheckStatus::IncompatibleMsys
+                    }) =>
+                {
+                    app.set_modal(None);
+                    app.push_note(
+                        crate::doctor::shell_download(),
+                        crate::transcript::NoteTone::Info,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
         Some(Modal::Permission { .. }) => permission::handle(app, modifiers, code, &mut actions),
         Some(Modal::Swarm) => return super::swarm::key(app, connection, modifiers, code),
         Some(Modal::Ask { .. }) => ask::handle(app, modifiers, code, &mut actions),
@@ -82,6 +112,7 @@ pub(super) fn handle_modal_key(
         Some(Modal::Help { .. })
         | Some(Modal::Tools { .. })
         | Some(Modal::Monitor)
+        | Some(Modal::Personal)
         | Some(Modal::ContextContent { .. })
         | Some(Modal::Jobs { .. })
         | Some(Modal::Subagents { .. }) => {

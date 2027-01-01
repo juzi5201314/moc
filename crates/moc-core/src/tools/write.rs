@@ -163,6 +163,11 @@ impl Tool for WriteTool {
             }
             ctx.anchors.invalidate(&path);
             let lines = content.lines().count();
+            if crate::resources::is_widget_artifact_uri(&display) {
+                notes.push_str(&super::widget_check::check(&content));
+            } else if crate::resources::is_sketch_artifact_uri(&display) {
+                notes.push_str(&super::sketch_check::check(&content));
+            }
             Ok(ToolOutcome {
                 evidence: None,
                 bash_failure: None,

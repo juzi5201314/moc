@@ -264,7 +264,7 @@ it("欢迎页分支下拉支持进入新工作树表单、切换 Worktree 胶囊
   );
   fireEvent.click(await view.findByRole("button", { name: /main/ }));
 
-  const newWtBtn = await view.findByRole("button", { name: "Open in new worktree: main" });
+  const newWtBtn = await view.findByRole("button", { name: "New worktree: main" });
   fireEvent.click(newWtBtn);
 
   const branchInput = await view.findByLabelText("Branch name");
@@ -342,7 +342,7 @@ it("同一目录有其他会话运行时，顶栏可新建工作树，取消不�
   const view = render(<GitBranchPicker cwd={info.cwd} variant="header" sessionId={info.id} />);
   const preview = async () => {
     fireEvent.click(await view.findByRole("button", { name: /main/ }));
-    const open = await view.findByRole("button", { name: "Open in new worktree: origin/base" });
+    const open = await view.findByRole("button", { name: "New worktree: origin/base" });
     fireEvent.click(view.getByRole("option", { name: /origin\/base/ }));
     expect(callSpy).not.toHaveBeenCalledWith("workspace/git_switch", expect.anything());
     fireEvent.click(open);

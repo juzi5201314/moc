@@ -1,6 +1,4 @@
-// 对话流内联矢量画板卡片（```sketch / ```sketch src="artifact://sketches/*.json"）与侧栏只读预览视图。
-// 视觉遵循 DESIGN.md：无厚重外框、透明底自然融入主舞台、支持一键「Edit in Sketch」进入无损双向协作、
-// 风格预设实时切换（Hand-drawn / Clean / Blueprint）、全屏缩放预览与 PNG / SVG / .excalidraw 导出。
+// 对话中的画板和侧栏只读预览共用 SVG 渲染。
 
 import {
   AlertTriangleIcon,
@@ -26,22 +24,22 @@ import {
   type ZoomContentProps,
   ZoomPreviewDialog,
 } from "@/components/common/zoom-preview";
-import { createSessionBackgroundResolver } from "@/components/sketch/bg-resolver";
 import { compileSketchSource } from "@/components/sketch/compiler";
 import {
-  computeExportBounds,
+  exportDocumentToFullExcalidrawJson,
   exportDocumentToPng,
-  exportDocumentToSvg,
-  exportToExcalidrawJson,
-} from "@/components/sketch/serialization";
+  renderDocumentToSvg,
+} from "@/components/sketch/excalidraw-runtime";
+import { fromWebSketchStyle, type SketchStylePreset } from "@/components/sketch/theme";
 import {
-  fromWebSketchStyle,
-  type SketchStylePreset,
-} from "@/components/sketch/theme";
-import type { SketchDocument } from "@/components/sketch/types";
+  hasBackgroundImageElement,
+  hasExplicitBackgroundColor,
+  type SketchDocument,
+} from "@/components/sketch/types";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveArtifactTitle } from "@/lib/artifacts";
+import { downloadBlob } from "@/lib/download";
 import { useT } from "@/lib/i18n";
 import { openSketchForEdit } from "@/lib/sketch-actions";
 import { slugifySketchName } from "@/lib/sketch-uri";
@@ -64,25 +62,11 @@ const PREVIEW_VIEWPORT_HEIGHT = 0.86;
 const PREVIEW_PADDING = 24;
 const MIN_NATURAL_ZOOM = 3;
 
-const STYLE_CYCLE: readonly SketchStylePreset[] = ["hand-drawn", "clean", "blueprint"];
-
-function nextStylePreset(current: SketchStylePreset): SketchStylePreset {
-  const idx = STYLE_CYCLE.indexOf(current);
-  return STYLE_CYCLE[(idx + 1) % STYLE_CYCLE.length];
+function toggleStylePreset(current: SketchStylePreset): SketchStylePreset {
+  return current === "hand-drawn" ? "clean" : "hand-drawn";
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
-/** 独立编译结果缓存，防止虚拟列表滚动或主题切换时重复跑 ELK 布局。 */
+/** 独立编译结果缓存，防止虚拟列表滚动或主题切换时重复跑 ELK 布局与拉图。 */
 type CompiledCacheEntry = {
   doc: SketchDocument;
   warning?: string;
@@ -108,6 +92,29 @@ function writeCompiledCache(key: string, entry: CompiledCacheEntry): void {
   }
 }
 
+/** SVG 渲染结果 LRU 缓存，避免重挂载或滚回视口时反复重建 Excalidraw SVG。 */
+type RenderedSvgEntry = { svg: string; width: number; height: number };
+const SVG_CACHE_LIMIT = 48;
+const renderedSvgCache = new Map<string, RenderedSvgEntry>();
+
+function readSvgCache(key: string): RenderedSvgEntry | undefined {
+  const hit = renderedSvgCache.get(key);
+  if (hit) {
+    renderedSvgCache.delete(key);
+    renderedSvgCache.set(key, hit);
+  }
+  return hit;
+}
+
+function writeSvgCache(key: string, entry: RenderedSvgEntry): void {
+  if (renderedSvgCache.has(key)) renderedSvgCache.delete(key);
+  renderedSvgCache.set(key, entry);
+  if (renderedSvgCache.size > SVG_CACHE_LIMIT) {
+    const oldest = renderedSvgCache.keys().next().value;
+    if (oldest !== undefined) renderedSvgCache.delete(oldest);
+  }
+}
+
 type CompileState =
   | { status: "loading" }
   | { status: "ready"; doc: SketchDocument; warning?: string }
@@ -120,10 +127,9 @@ function useCompiledSketch(
     sessionId?: string;
     defaultStyle: SketchStylePreset;
     overrideStyle?: SketchStylePreset;
-    hostDark: boolean;
   },
 ): CompileState {
-  const { enabled, sessionId, defaultStyle, overrideStyle, hostDark } = options;
+  const { enabled, sessionId, defaultStyle, overrideStyle } = options;
   const cacheKey = useMemo(() => {
     if (!rawJson) return "";
     return `${sessionId ?? ""}|${overrideStyle ?? ""}|${defaultStyle}|${rawJson.length}|${rawJson.slice(0, 64)}|${rawJson.slice(-64)}`;
@@ -144,12 +150,10 @@ function useCompiledSketch(
     }
     let cancelled = false;
     setState({ status: "loading" });
-    const resolver = createSessionBackgroundResolver(sessionId);
     compileSketchSource(rawJson, {
+      sessionId,
       defaultStyle,
       overrideStyle,
-      hostDark,
-      resolveBackgroundImage: resolver,
     }).then(
       (res) => {
         if (cancelled) return;
@@ -167,9 +171,67 @@ function useCompiledSketch(
     return () => {
       cancelled = true;
     };
-  }, [enabled, rawJson, cacheKey, sessionId, defaultStyle, overrideStyle, hostDark]);
+  }, [enabled, rawJson, cacheKey, sessionId, defaultStyle, overrideStyle]);
 
   return state;
+}
+
+function useRenderedSvg(
+  doc: SketchDocument | null,
+  options: {
+    cacheSeed: string;
+    sessionId?: string;
+    stylePreset: SketchStylePreset;
+    hostDark: boolean;
+    padding: number;
+  },
+): { rendered: RenderedSvgEntry | null; renderError: string | null } {
+  const { cacheSeed, sessionId, stylePreset, hostDark, padding } = options;
+  const key = `${cacheSeed}|${stylePreset}|${hostDark ? "d" : "l"}|${padding}`;
+  const [rendered, setRendered] = useState<RenderedSvgEntry | null>(() =>
+    doc ? (readSvgCache(key) ?? null) : null,
+  );
+  const [renderError, setRenderError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!doc) {
+      setRendered(null);
+      setRenderError(null);
+      return;
+    }
+    const hit = readSvgCache(key);
+    if (hit) {
+      setRendered(hit);
+      setRenderError(null);
+      return;
+    }
+    let cancelled = false;
+    setRenderError(null);
+    const hasBg = hasBackgroundImageElement(doc);
+    const hasBackdrop = hasBg || hasExplicitBackgroundColor(doc);
+    renderDocumentToSvg(doc, {
+      sessionId,
+      stylePreset,
+      hostDark,
+      includeBackground: hasBackdrop,
+      exportPadding: hasBg ? 0 : padding,
+    }).then(
+      (res) => {
+        if (cancelled) return;
+        writeSvgCache(key, res);
+        setRendered(res);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        setRenderError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, key, sessionId, stylePreset, hostDark, padding]);
+
+  return { rendered, renderError };
 }
 
 export type SketchCardProps = {
@@ -217,24 +279,20 @@ export const SketchCard = memo(function SketchCard({
     sessionId,
     defaultStyle,
     overrideStyle: fenceStyle,
-    hostDark: dark,
   });
 
   const activeDoc = compiled.status === "ready" ? compiled.doc : null;
   const effectiveStyle: SketchStylePreset =
     localStyleOverride ?? fenceStyle ?? activeDoc?.style ?? defaultStyle;
+  const cacheSeed = `${sessionId ?? ""}|${src ?? ""}|${rawJson?.length ?? 0}|${rawJson?.slice(0, 48) ?? ""}`;
 
-  const rendered = useMemo(() => {
-    if (!activeDoc) return null;
-    const bounds = computeExportBounds(activeDoc, { padding: 24 });
-    const svg = exportDocumentToSvg(activeDoc, {
-      includeBackground: Boolean(activeDoc.backgroundImage) || (activeDoc.background !== "transparent" && activeDoc.background !== "auto"),
-      padding: 24,
-      stylePreset: effectiveStyle,
-      hostDark: dark,
-    });
-    return { svg, width: bounds.width, height: bounds.height };
-  }, [activeDoc, effectiveStyle, dark]);
+  const { rendered, renderError } = useRenderedSvg(activeDoc, {
+    cacheSeed,
+    sessionId,
+    stylePreset: effectiveStyle,
+    hostDark: dark,
+    padding: 20,
+  });
 
   const resolvedTitle = src
     ? resolveArtifactTitle({
@@ -250,14 +308,15 @@ export const SketchCard = memo(function SketchCard({
 
   const handleEdit = () => {
     if (!activeDoc) return;
-    openSketchForEdit(sessionId, { ...activeDoc, style: effectiveStyle }, {
-      sourceUri: src,
-      title: resolvedTitle,
-    });
+    openSketchForEdit(
+      sessionId,
+      { ...activeDoc, style: effectiveStyle },
+      { sourceUri: src, title: resolvedTitle },
+    );
   };
 
-  const handleCycleStyle = () => {
-    setLocalStyleOverride(nextStylePreset(effectiveStyle));
+  const handleToggleStyle = () => {
+    setLocalStyleOverride(toggleStylePreset(effectiveStyle));
   };
 
   const handleOpenInPanel = () => {
@@ -278,13 +337,14 @@ export const SketchCard = memo(function SketchCard({
 
   const handleCopySvg = async () => {
     if (!activeDoc) return;
-    const svg = exportDocumentToSvg(activeDoc, {
-      includeBackground: true,
-      padding: 24,
+    const res = await renderDocumentToSvg(activeDoc, {
+      sessionId,
       stylePreset: effectiveStyle,
       hostDark: dark,
+      includeBackground: true,
+      exportPadding: 20,
     });
-    await navigator.clipboard.writeText(svg);
+    await navigator.clipboard.writeText(res.svg);
     toast.success(t("common.copied"));
   };
 
@@ -295,12 +355,12 @@ export const SketchCard = memo(function SketchCard({
       return;
     }
     try {
-      const pngPromise = exportDocumentToPng(activeDoc, undefined, {
-        scale: 2,
-        includeBackground: true,
-        padding: 24,
+      const pngPromise = exportDocumentToPng(activeDoc, {
+        sessionId,
         stylePreset: effectiveStyle,
         hostDark: dark,
+        includeBackground: true,
+        scale: 2,
       }).then((r) => r.blob);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
       toast.success(t("common.copied"));
@@ -311,19 +371,24 @@ export const SketchCard = memo(function SketchCard({
     }
   };
 
-  const handleDownloadExcalidraw = () => {
+  const handleDownloadExcalidraw = async () => {
     if (!activeDoc) return;
-    const json = exportToExcalidrawJson(activeDoc, {
-      stylePreset: effectiveStyle,
-      hostDark: dark,
-    });
-    downloadBlob(
-      new Blob([json], { type: "application/json" }),
-      `${slugifySketchName(resolvedTitle)}.excalidraw`,
-    );
+    try {
+      const json = await exportDocumentToFullExcalidrawJson(activeDoc, {
+        sessionId,
+        stylePreset: effectiveStyle,
+      });
+      downloadBlob(
+        new Blob([json], { type: "application/json" }),
+        `${slugifySketchName(resolvedTitle)}.excalidraw`,
+      );
+    } catch (error) {
+      toast.error(
+        t("sk.export_failed", { error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
   };
 
-  // 流式未闭合或远程产物加载中
   if (!complete || (src && !srcError && artifactEntry?.loading && !rawJson)) {
     return (
       <div className="my-2 flex items-center gap-2 rounded-xl bg-code px-3.5 py-2.5 text-xs text-muted-foreground ring-1 ring-inset ring-border-subtle">
@@ -333,11 +398,12 @@ export const SketchCard = memo(function SketchCard({
     );
   }
 
-  // 非法 src、读取失败或 JSON 编译失败：优雅回退源码 + 一键修复
   const fatalError =
     srcError ??
     (src ? artifactEntry?.error : undefined) ??
-    (compiled.status === "error" ? compiled.error : undefined);
+    (compiled.status === "error" ? compiled.error : undefined) ??
+    renderError ??
+    undefined;
 
   if (fatalError) {
     return (
@@ -373,12 +439,9 @@ export const SketchCard = memo(function SketchCard({
     );
   }
 
-  const styleLabel =
-    effectiveStyle === "hand-drawn"
-      ? t("sk.style_hand")
-      : effectiveStyle === "clean"
-        ? t("sk.style_clean")
-        : t("sk.style_blueprint");
+  const styleLabel = effectiveStyle === "hand-drawn" ? t("sk.style_hand") : t("sk.style_clean");
+  const hasBg = hasBackgroundImageElement(activeDoc);
+  const hasBackdrop = hasBg || hasExplicitBackgroundColor(activeDoc);
 
   if (showSource) {
     return (
@@ -404,7 +467,6 @@ export const SketchCard = memo(function SketchCard({
   return (
     <TooltipProvider delayDuration={300}>
       <div data-moc-sketch="card" className="group/sketch relative mx-auto my-3 w-full">
-        {/* 顶部极简静默眉标：左端展示标题（若有），右端承载低侵入操作栏，不遮挡画布图形。 */}
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <PencilIcon className="size-3 shrink-0 opacity-70" />
@@ -425,7 +487,7 @@ export const SketchCard = memo(function SketchCard({
             </Button>
             <IconButton
               label={`${t("sk.style_preset")}: ${styleLabel}`}
-              onClick={handleCycleStyle}
+              onClick={handleToggleStyle}
               className="size-6"
             >
               <PaletteIcon className="size-3.5" />
@@ -456,20 +518,29 @@ export const SketchCard = memo(function SketchCard({
           </div>
         </div>
 
-        {/* 主画布：透明底自然融入主舞台，居中限高 70dvh，点击直接放大全屏查看。 */}
         <div
           className={cn(
             "mx-auto overflow-hidden",
-            activeDoc.backgroundImage && "rounded-xl ring-1 ring-inset ring-border-subtle",
+            hasBackdrop && "rounded-xl ring-1 ring-inset ring-border-subtle",
           )}
-          style={{
-            width: rendered.width,
-            maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${rendered.width / Math.max(1, rendered.height)})`,
-          }}
+          style={
+            hasBg
+              ? {
+                  width: rendered.width,
+                  maxWidth: `min(100%, ${INLINE_MAX_HEIGHT} * ${rendered.width / Math.max(1, rendered.height)})`,
+                }
+              : {
+                  width: `calc(${rendered.width}px * var(--moc-font-scale, 1))`,
+                  maxWidth: "100%",
+                }
+          }
         >
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: 点击矢量画板打开全屏缩放预览 */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: 顶部工具栏提供键盘可达的全屏按钮 */}
           <div
             className="cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
             onClick={() => setPreviewOpen(true)}
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: 由 Excalidraw 本地 exportToSvg 生成的矢量图
             dangerouslySetInnerHTML={{ __html: rendered.svg }}
           />
         </div>
@@ -486,9 +557,9 @@ export const SketchCard = memo(function SketchCard({
           width={rendered.width}
           height={rendered.height}
           onEdit={handleEdit}
-          onCopyPng={handleCopyPng}
-          onCopySvg={handleCopySvg}
-          onDownloadExcalidraw={handleDownloadExcalidraw}
+          onCopyPng={() => void handleCopyPng()}
+          onCopySvg={() => void handleCopySvg()}
+          onDownloadExcalidraw={() => void handleDownloadExcalidraw()}
           onViewSource={() => {
             setPreviewOpen(false);
             setShowSource(true);
@@ -524,25 +595,19 @@ export function SketchPreviewView({
     enabled: Boolean(content.trim()),
     sessionId,
     defaultStyle,
-    hostDark: dark,
   });
 
   const activeDoc = compiled.status === "ready" ? compiled.doc : null;
   const effectiveStyle = localStyle ?? activeDoc?.style ?? defaultStyle;
+  const cacheSeed = `panel|${sessionId}|${uri}|${content.length}|${content.slice(0, 48)}`;
 
-  const rendered = useMemo(() => {
-    if (!activeDoc) return null;
-    const bounds = computeExportBounds(activeDoc, { padding: 28 });
-    const svg = exportDocumentToSvg(activeDoc, {
-      includeBackground:
-        Boolean(activeDoc.backgroundImage) ||
-        (activeDoc.background !== "transparent" && activeDoc.background !== "auto"),
-      padding: 28,
-      stylePreset: effectiveStyle,
-      hostDark: dark,
-    });
-    return { svg, width: bounds.width, height: bounds.height };
-  }, [activeDoc, effectiveStyle, dark]);
+  const { rendered, renderError } = useRenderedSvg(activeDoc, {
+    cacheSeed,
+    sessionId,
+    stylePreset: effectiveStyle,
+    hostDark: dark,
+    padding: 24,
+  });
 
   const title =
     preferredTitle ||
@@ -555,21 +620,23 @@ export function SketchPreviewView({
 
   const handleEdit = () => {
     if (!activeDoc) return;
-    openSketchForEdit(sessionId, { ...activeDoc, style: effectiveStyle }, {
-      sourceUri: uri,
-      title,
-    });
+    openSketchForEdit(
+      sessionId,
+      { ...activeDoc, style: effectiveStyle },
+      { sourceUri: uri, title },
+    );
   };
 
   const handleCopySvg = async () => {
     if (!activeDoc) return;
-    const svg = exportDocumentToSvg(activeDoc, {
-      includeBackground: true,
-      padding: 24,
+    const res = await renderDocumentToSvg(activeDoc, {
+      sessionId,
       stylePreset: effectiveStyle,
       hostDark: dark,
+      includeBackground: true,
+      exportPadding: 20,
     });
-    await navigator.clipboard.writeText(svg);
+    await navigator.clipboard.writeText(res.svg);
     toast.success(t("common.copied"));
   };
 
@@ -579,22 +646,22 @@ export function SketchPreviewView({
       toast.error(t("sk.copy_unsupported"));
       return;
     }
-    const pngPromise = exportDocumentToPng(activeDoc, undefined, {
-      scale: 2,
-      includeBackground: true,
-      padding: 24,
+    const pngPromise = exportDocumentToPng(activeDoc, {
+      sessionId,
       stylePreset: effectiveStyle,
       hostDark: dark,
+      includeBackground: true,
+      scale: 2,
     }).then((r) => r.blob);
     await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
     toast.success(t("common.copied"));
   };
 
-  const handleDownloadExcalidraw = () => {
+  const handleDownloadExcalidraw = async () => {
     if (!activeDoc) return;
-    const json = exportToExcalidrawJson(activeDoc, {
+    const json = await exportDocumentToFullExcalidrawJson(activeDoc, {
+      sessionId,
       stylePreset: effectiveStyle,
-      hostDark: dark,
     });
     downloadBlob(
       new Blob([json], { type: "application/json" }),
@@ -630,20 +697,16 @@ export function SketchPreviewView({
               <Button
                 size="xs"
                 variant="secondary"
-                onClick={() => setLocalStyle(nextStylePreset(effectiveStyle))}
+                onClick={() => setLocalStyle(toggleStylePreset(effectiveStyle))}
                 className="whitespace-nowrap"
               >
                 <PaletteIcon className="mr-1 size-3" />
-                {effectiveStyle === "hand-drawn"
-                  ? t("sk.style_hand")
-                  : effectiveStyle === "clean"
-                    ? t("sk.style_clean")
-                    : t("sk.style_blueprint")}
+                {effectiveStyle === "hand-drawn" ? t("sk.style_hand") : t("sk.style_clean")}
               </Button>
               <Button
                 size="xs"
                 variant="secondary"
-                onClick={handleDownloadExcalidraw}
+                onClick={() => void handleDownloadExcalidraw()}
                 className="whitespace-nowrap"
               >
                 <DownloadIcon className="mr-1 size-3" />
@@ -658,23 +721,29 @@ export function SketchPreviewView({
           )}
         </div>
       </div>
-      {compiled.status === "loading" ? (
+      {compiled.status === "loading" || (!rendered && !renderError && compiled.status === "ready") ? (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
           <Shimmer>{t("sk.layouting")}</Shimmer>
         </div>
-      ) : compiled.status === "error" || !activeDoc || !rendered ? (
+      ) : compiled.status === "error" || renderError || !activeDoc || !rendered ? (
         <div className="p-4 text-xs text-destructive">
           {t("sk.parse_error", {
-            error: compiled.status === "error" ? compiled.error : "Unknown error",
+            error:
+              compiled.status === "error"
+                ? compiled.error
+                : (renderError ?? "Unknown error"),
           })}
         </div>
       ) : (
         <>
           <div className="flex flex-1 items-center justify-center overflow-auto p-6">
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: 点击侧栏画板打开全屏缩放预览 */}
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents: 顶栏操作提供键盘可达入口 */}
             <div
               className="max-w-full cursor-zoom-in [&>svg]:block [&>svg]:h-auto [&>svg]:max-w-full"
               style={{ width: rendered.width }}
               onClick={() => setPreviewOpen(true)}
+              // biome-ignore lint/security/noDangerouslySetInnerHtml: 由 Excalidraw 本地 exportToSvg 生成的矢量图
               dangerouslySetInnerHTML={{ __html: rendered.svg }}
             />
           </div>
@@ -686,9 +755,9 @@ export function SketchPreviewView({
             width={rendered.width}
             height={rendered.height}
             onEdit={handleEdit}
-            onCopyPng={handleCopyPng}
-            onCopySvg={handleCopySvg}
-            onDownloadExcalidraw={handleDownloadExcalidraw}
+            onCopyPng={() => void handleCopyPng()}
+            onCopySvg={() => void handleCopySvg()}
+            onDownloadExcalidraw={() => void handleDownloadExcalidraw()}
             onViewSource={onViewSource}
           />
         </>
@@ -727,10 +796,12 @@ function SketchZoomPreview({
     0.05,
     Math.min(
       1,
-      (typeof window !== "undefined" ? window.innerWidth * PREVIEW_VIEWPORT_WIDTH : 1000 - PREVIEW_PADDING * 2) /
-        Math.max(1, width),
-      (typeof window !== "undefined" ? window.innerHeight * PREVIEW_VIEWPORT_HEIGHT : 700 - PREVIEW_PADDING * 2) /
-        Math.max(1, height),
+      (typeof window !== "undefined"
+        ? window.innerWidth * PREVIEW_VIEWPORT_WIDTH
+        : 1000 - PREVIEW_PADDING * 2) / Math.max(1, width),
+      (typeof window !== "undefined"
+        ? window.innerHeight * PREVIEW_VIEWPORT_HEIGHT
+        : 700 - PREVIEW_PADDING * 2) / Math.max(1, height),
     ),
   );
   const inset = `${PREVIEW_PADDING * 2}px`;
@@ -782,6 +853,7 @@ function SketchZoomPreview({
               width: `min(${width}px, ${PREVIEW_VIEWPORT_WIDTH * 100}dvw - ${inset}, (${PREVIEW_VIEWPORT_HEIGHT * 100}dvh - ${inset}) * ${width / Math.max(1, height)})`,
             }}
             className="[&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: 由 Excalidraw 本地 exportToSvg 生成的矢量图
             dangerouslySetInnerHTML={{ __html: svg }}
           />
         </div>

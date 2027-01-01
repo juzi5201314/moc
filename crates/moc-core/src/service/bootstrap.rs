@@ -89,6 +89,54 @@ impl moc_shared::host::TuiHost for Core {
         moc_web_host::browser_dto::probe_report()
     }
 
+    fn personal_browser(
+        &self,
+        session: String,
+        mut input: tokio::sync::mpsc::Receiver<serde_json::Value>,
+        output: tokio::sync::mpsc::Sender<serde_json::Value>,
+    ) -> bool {
+        let core = self.clone();
+        moc_shared::task::spawn(async move {
+            let root = core.inner.root_session_id(&session).await;
+            if root != session || core.inner.sessions.get(&root).await.is_err() {
+                return;
+            }
+            let cfg = core.session_browser_config(&root).await;
+            let mut control = core
+                .browser_manager()
+                .borrow_control(&root, cfg.clone(), None);
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(700));
+            // 终端关闭时即使还在等待 CDP，也立即失效；不能继续消费积压的授权命令。
+            let worker = async {
+                loop {
+                    let reply = tokio::select! {
+                        msg = input.recv() => {
+                            let Some(v) = msg else { break };
+                            if cfg != core.session_browser_config(&root).await
+                                || core.inner.sessions.get(&root).await.is_err()
+                            {
+                                break;
+                            }
+                            control.command(v).await.map(Some)
+                        },
+                        _ = tick.tick() => control.poll().await,
+                    };
+                    let value = match reply {
+                        Ok(Some(v)) => v,
+                        Ok(None) => continue,
+                        Err(e) => serde_json::json!({"type":"error","code":e.code()}),
+                    };
+                    if output.send(value).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::select! { biased; _ = output.closed() => {}, _ = worker => {} }
+            control.disconnect().await;
+        });
+        true
+    }
+
     fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
         Core::server(self, options).into_handle()
     }
@@ -130,7 +178,15 @@ impl moc_web_host::WebHost for Core {
                 .map(|rt| rt.jobs.running_count())
                 .sum::<usize>();
             let reserve = confirmed_jobs.is_some_and(|n| jobs <= n);
-            (self.inner.operations.restart_activity(reserve), jobs)
+            let mut lifecycle = self.inner.frontends.lifecycle.lock();
+            if self.frontend.is_some() && (lifecycle.0 != 1 || lifecycle.1) {
+                return (1, jobs);
+            }
+            let active = self.inner.operations.restart_activity(reserve);
+            if reserve && active == 0 {
+                lifecycle.1 = true;
+            }
+            (active, jobs)
         })
     }
 
@@ -142,6 +198,60 @@ impl moc_web_host::WebHost for Core {
             Core::session_uploads_dir(self, session_id)
                 .await
                 .map_err(|error| error.to_string())
+        })
+    }
+    fn read_access<'a>(
+        &'a self,
+        sid: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<moc_web_host::FileAccess, String>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(|e| e.to_string())?;
+            let files = record.files.clone().read_owned().await;
+            self.inner
+                .sessions
+                .check_record(sid, &record)
+                .map_err(|e| e.to_string())?;
+            Ok(Box::new((files, record)) as moc_web_host::FileAccess)
+        })
+    }
+    fn upload_ticket<'a>(
+        &'a self,
+        sid: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<moc_web_host::UploadTicket, String>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(sid)
+                .await
+                .map_err(|e| e.to_string())?;
+            let weak = Arc::downgrade(&record);
+            let sid = sid.to_owned();
+            let core = self.clone();
+            let ticket: moc_web_host::UploadTicket =
+                Box::new(move || {
+                    Box::pin(async move {
+                        let record = weak.upgrade().ok_or_else(|| "SESSION_LOCKED".to_owned())?;
+                        let files = record.files.clone().read_owned().await;
+                        core.inner
+                            .sessions
+                            .check_record(&sid, &record)
+                            .map_err(|e| e.to_string())?;
+                        if core.frontend.as_ref().is_some_and(|reg| {
+                            !reg.active.load(std::sync::atomic::Ordering::Acquire)
+                        }) || !core.inner.sessions.holds_write_lease(&sid)
+                        {
+                            return Err("SESSION_LOCKED".into());
+                        }
+                        Ok(Box::new((files, record)) as moc_web_host::FileAccess)
+                    })
+                });
+            Ok(ticket)
         })
     }
 
@@ -547,6 +657,7 @@ impl Core {
             shutdown.child_token(),
         ));
         let inner = Arc::new(CoreInner {
+            frontends: Default::default(),
             config: RwLock::new(resolved),
             boot: config.clone(),
             injected_settings: settings,
@@ -603,6 +714,7 @@ impl Core {
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
             last_worktree_gc_ms: std::sync::atomic::AtomicU64::new(0),
             worktree_report: Default::default(),
+            swarm_cleanup: Default::default(),
             worktree_departures: Default::default(),
         });
         let _ = inner.operations.core.set(Arc::downgrade(&inner));
@@ -695,7 +807,10 @@ impl Core {
                     crate::session::SessionCommitEvent::Rewritten(None) => {}
                 }
             }));
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self {
+            inner,
+            frontend: None,
+        }))
     }
 
     /// 优雅休眠并等待所有提示与子代理保存状态，终止后台进程组和 MCP 连接，释放运行时状态。
@@ -788,6 +903,8 @@ impl Core {
         for runtime in runtimes {
             runtime.jobs.kill_all().await;
         }
+        #[cfg(target_os = "linux")]
+        crate::limits::shared::shutdown().await;
         for (sid, cmds) in running_jobs {
             let _ = self
                 .inner

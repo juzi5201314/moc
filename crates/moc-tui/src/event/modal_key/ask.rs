@@ -50,7 +50,10 @@ pub(super) fn handle(
             // Ctrl+D（非折叠态且已有决策记录）：打开只读决策总览浮层，保留当前提问与草稿。
             if !*parked
                 && !app.grill_decisions.is_empty()
-                && matches!((code, modifiers), (KeyCode::Char('d'), KeyModifiers::CONTROL))
+                && matches!(
+                    (code, modifiers),
+                    (KeyCode::Char('d'), KeyModifiers::CONTROL)
+                )
             {
                 app.grill_decisions_overlay = Some(0);
                 return true;

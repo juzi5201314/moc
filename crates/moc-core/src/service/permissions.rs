@@ -47,29 +47,75 @@ impl CoreInner {
         })
     }
 
+    pub(super) fn opening_permission(&self, cwd: &Path, mode: Mode) -> Option<Mode> {
+        self.permission_options(cwd, Some(mode)).ok()?.initial_mode
+    }
     pub(crate) fn permission_options(
         &self,
         cwd: &Path,
         current: Option<Mode>,
     ) -> Result<SessionPermissionOptionsResult, CoreError> {
         let view = self.view(cwd)?;
+        let config = self.config();
+        let selected = current.unwrap_or(view.sandbox.default_mode);
+        let mut initial_mode = None;
         let modes = moc_shared::sandbox::HOST_MODES
             .iter()
             .copied()
             .map(|mode| {
-                crate::sandbox::option(&self.sandbox_support, mode, cwd, &view.sandbox, view.limits)
+                let shell =
+                    view.snapshot
+                        .workspace_shell_status(&self.sandbox_support, mode, &config.home);
+                let item = crate::sandbox::option(
+                    &self.sandbox_support,
+                    mode,
+                    cwd,
+                    &view.sandbox,
+                    view.limits,
+                    shell,
+                );
+                // 能力不足才改变初始选择。探针超时、配置错误或路径校验失败不能作为放宽权限的依据。
+                if mode == selected
+                    && !mode.is_unsandboxed()
+                    && !item.available
+                    && shell != Some(moc_protocol::ShellCheckStatus::Failed)
+                {
+                    let network = view.sandbox.shell_network();
+                    let supported = match network {
+                        crate::sandbox::ShellNetwork::Open => self.sandbox_support.supports(mode),
+                        crate::sandbox::ShellNetwork::Off => {
+                            self.sandbox_support.offline_modes.contains(&mode)
+                        }
+                        crate::sandbox::ShellNetwork::Loopback => {
+                            self.sandbox_support.loopback_modes.contains(&mode)
+                        }
+                    };
+                    if !supported
+                        || matches!(
+                            shell,
+                            Some(
+                                moc_protocol::ShellCheckStatus::IncompatibleMsys
+                                    | moc_protocol::ShellCheckStatus::Incompatible
+                            )
+                        )
+                    {
+                        initial_mode = Some(Mode::Full);
+                    }
+                }
+                item
             })
             .collect();
         Ok(SessionPermissionOptionsResult {
             version: view.snapshot.version(view.generation),
-            current: current.unwrap_or(view.sandbox.default_mode),
+            current: selected,
+            initial_mode,
             default_mode: view.sandbox.default_mode,
             modes,
         })
     }
 
     pub(super) async fn query_permissions(
-        &self,
+        self: &Arc<Self>,
         params: SessionPermissionOptionsParams,
     ) -> Result<SessionPermissionOptionsResult, RpcError> {
         let (cwd, current) = match (params.session_id, params.cwd) {
@@ -104,6 +150,16 @@ impl CoreInner {
                 ));
             }
         };
+        #[cfg(windows)]
+        {
+            // 首次检查可能需要启动禁网探针，不能阻塞异步请求线程。
+            let core = self.clone();
+            moc_shared::task::spawn_blocking(move || core.permission_options(&cwd, current))
+                .await
+                .map_err(|_| RpcError::of(moc_protocol::RpcErrorCode::InternalError))?
+                .map_err(to_rpc)
+        }
+        #[cfg(not(windows))]
         self.permission_options(&cwd, current).map_err(to_rpc)
     }
 
@@ -146,15 +202,18 @@ impl CoreInner {
                 .map(|item| item.mode.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let message = t!(
-                "core.err.permission_unsupported",
-                mode = options.current.as_str(),
-                available = available
-            );
-            return Err(invalid_params(match &selected.reason {
-                Some(reason) => format!("{message}: {reason}"),
-                None => message.into_owned(),
-            }));
+            return Err(invalid_params(
+                t!(
+                    "core.err.permission_unsupported",
+                    mode = options.current.as_str(),
+                    reason = selected
+                        .reason
+                        .as_deref()
+                        .unwrap_or(&t!("core.err.permission_unavailable")),
+                    available = available
+                )
+                .into_owned(),
+            ));
         }
         Ok(options.current)
     }
@@ -178,6 +237,13 @@ impl CoreInner {
             &config.cwd,
             &config.sandbox,
             config.tools.bash.limits.enabled,
+            if mode.is_unsandboxed() {
+                None
+            } else {
+                config
+                    .policy
+                    .workspace_shell_status(&self.sandbox_support, mode, &config.home)
+            },
         );
         if !option.available {
             let message = t!("core.err.permission_unavailable");

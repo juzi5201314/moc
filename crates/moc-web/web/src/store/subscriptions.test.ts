@@ -157,7 +157,12 @@ afterEach(() => {
     void resyncSession(sessionId).catch(() => undefined);
   });
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
-  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [], unread: {} });
+  useSessionMeta.setState({
+    orderByCwd: {},
+    todoOrderByCwd: {},
+    recentWorkspaces: [],
+    unread: {},
+  });
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
@@ -701,6 +706,89 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(isSessionSyncing(session.id)).toBe(false);
   });
 
+  it("另一端新建会话时合并刷新，列表在途的状态和标题更新不回退，也不切换当前页", async () => {
+    vi.useFakeTimers();
+    try {
+      const local = makeSession("local");
+      const remote = makeSession("remote");
+      useTabs.setState({ active: local.id, open: [local.id] });
+      useSessions.setState({ list: [local] });
+      useConnection.setState({ status: "online", everOnline: true });
+      const notify = rpcState.handlers.get("session/status_updated");
+      const response = Promise.withResolvers<unknown>();
+      vi.mocked(rpc.call).mockReturnValue(response.promise);
+      const running: SessionStatusSummary = {
+        session_id: remote.id,
+        version: 2,
+        state: "running",
+        active_operation_id: "op_remote",
+        active_operation_kind: "prompt",
+      };
+      notify?.({ session_id: remote.id, version: 1, state: "idle" });
+      notify?.(running);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(rpc.call).toHaveBeenCalledWith("session/list", {});
+      notify?.({ ...running, version: 3, title: "手机会话" });
+      response.resolve({ sessions: [remote, local], statuses: [running] });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(useSessions.getState().list[0]).toMatchObject({ id: remote.id, title: "手机会话" });
+      expect(useSessions.getState().statuses[remote.id]?.state).toBe("running");
+      notify?.({ session_id: remote.id, version: 4, state: "idle" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(useSessions.getState().statuses[remote.id]?.state).toBe("idle");
+      expect(useTabs.getState().active).toBe(local.id);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("当前会话只收到另一端的运行摘要时补回实时内容，正常到达的事件不重复附着", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = makeSession("shared");
+      const id = session.id;
+      useConnection.setState({ status: "online", everOnline: true });
+      vi.mocked(rpc.call).mockImplementation(async (method) => {
+        if (method === "session/attach") {
+          return makeAttachResult(session, { pendingText: "正在生成", subscriptionId: "new" });
+        }
+        return { plugins: [] };
+      });
+      vi.mocked(rpc.call).mockResolvedValueOnce(makeAttachResult(session));
+      await openSession(id);
+      useSessions.getState().upsert(session);
+      const notify = rpcState.handlers.get("session/status_updated");
+      notify?.({
+        session_id: id,
+        version: 2,
+        state: "running",
+        active_operation_id: "op_live",
+        active_operation_kind: "prompt",
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(useTranscript.getState().bySession[id]?.running).toBe(true);
+      expect(getSubscription(id)?.subscriptionId).toBe("new");
+      notify?.({ session_id: id, version: 3, state: "idle" });
+      rpcState.handlers.get("session/update")?.({
+        session_id: id,
+        subscription_id: "new",
+        epoch: 1,
+        seq: 11,
+        update: {
+          type: "operation_finished",
+          outcome: { operation_id: "op_live", phase: "completed" },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(useTranscript.getState().bySession[id]?.running).toBe(false);
+      const attaches = vi.mocked(rpc.call).mock.calls.filter(([m]) => m === "session/attach");
+      expect(attaches).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("session/status_updated 按单调 version 合并，不被陈旧 session/list 覆盖", async () => {
     const s = makeSession("ses_ver");
     const newer: SessionStatusSummary = {
@@ -881,22 +969,24 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(useSessionMeta.getState().unread[working.id]).toBe(true);
     expect(useSessionMeta.getState().orderByCwd).toEqual({});
 
-    // 重复的结束通知不覆盖之后的手动排序。
+    // 后续工作结束标记为未读（在侧栏进入活跃/未读分区），但不改写已读区的手动顺序。
     useSessionMeta
       .getState()
       .reorder(working.cwd, [working.id, recent.id], recent.id, working.id, "before");
+    useSessionMeta.getState().markRead(working.id);
     notify?.(finished);
     expect(groups()).toEqual([["first"], ["recent", "working"]]);
 
     notify?.({ ...running, version: 4, active_operation_id: "op_next" });
     notify?.({ ...finished, version: 5 });
-    expect(groups()).toEqual([["first"], ["working", "recent"]]);
+    expect(useSessionMeta.getState().unread[working.id]).toBe(true);
+    expect(groups()).toEqual([["first"], ["recent", "working"]]);
 
     // 刷新时发现的新工作区追加在末尾，已有工作区保持原位。
     const added = { ...makeSession("added"), cwd: "/new", updated_at_ms: 20 };
     vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [added, working, first, recent] });
     await useSessions.getState().refresh();
-    expect(groups()).toEqual([["first"], ["working", "recent"], ["added"]]);
+    expect(groups()).toEqual([["first"], ["recent", "working"], ["added"]]);
     expect(useSessionMeta.getState().recentWorkspaces).toEqual(["/first", "/tmp", "/new"]);
   });
 

@@ -7,6 +7,7 @@ import { subscribeStatus } from "@/protocol/status-stream";
 type Failure =
   | "invalid"
   | "busy"
+  | "bind"
   | "missing"
   | "domain"
   | "token"

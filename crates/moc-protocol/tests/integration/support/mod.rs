@@ -875,6 +875,7 @@ impl AgentService for ScriptedService {
                 }
             }
             Ok(SessionLoadResult {
+                user_image_count: 0,
                 session: record.info.clone(),
                 entries,
                 truncated,
@@ -1387,6 +1388,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::PromptRewound { .. } => "prompt_rewound",
         SessionUpdate::GoalChanged { .. } => "goal_changed",
         SessionUpdate::BoostChanged { .. } => "boost_changed",
+        SessionUpdate::TurboChanged { .. } => "turbo_changed",
         SessionUpdate::SwarmChanged { .. } => "swarm_changed",
         SessionUpdate::SwarmActivityChanged { .. } => "swarm_activity_changed",
         SessionUpdate::SwarmWake { .. } => "swarm_wake",
@@ -1404,7 +1406,6 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::WorktreePrepareProgress { .. } => "worktree_prepare_progress",
         SessionUpdate::WorktreeChanged { .. } => "worktree_changed",
         SessionUpdate::SessionUnloaded => "session_unloaded",
-        SessionUpdate::TurboChanged { .. } => "turbo_changed",
     }
 }
 

@@ -135,6 +135,7 @@ pub struct ModelRoles {
     pub title_fallback_to_main: bool,
     pub browser: String,
     pub image_gen: String,
+    pub compaction_evidence: String,
 }
 
 impl Default for ModelRoles {
@@ -149,6 +150,7 @@ impl Default for ModelRoles {
             title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
+            compaction_evidence: ROLE_NONE.into(),
         }
     }
 }
@@ -761,8 +763,11 @@ impl ResolvedProvider {
                     t!("llm.err.persistent_protocol").into_owned(),
                 ));
             }
-            let body =
-                super::parameters::merge_body(&document.extra_body, &model.compat.extra_body);
+            let body = super::parameters::merge_chat_body(
+                protocol,
+                &document.extra_body,
+                &model.compat.extra_body,
+            );
             super::parameters::validate(
                 protocol,
                 &body,
@@ -838,8 +843,11 @@ impl ResolvedProvider {
         level: Option<ThinkingLevel>,
     ) -> ResolvedModel {
         let protocol = self.api.protocol().expect("决策模型不走聊天解析器");
-        let mut extra_body =
-            super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
+        let mut extra_body = if model.image_gen {
+            super::parameters::merge_body(&self.extra_body, &model.compat.extra_body)
+        } else {
+            super::parameters::merge_chat_body(protocol, &self.extra_body, &model.compat.extra_body)
+        };
         let cache = model.cache.unwrap_or(self.cache);
         if !model.image_gen
             && cache == CachePolicy::Long
@@ -1277,6 +1285,7 @@ fn shell_command(command: &str, route: &moc_network::Route) -> Result<Command, C
     let shell = crate::shell::detect()
         .ok_or_else(|| CoreError::Config(t!("core.err.no_shell_keys").into_owned()))?;
     let mut process = Command::new(&shell.program);
+    moc_shared::environment::configure(&mut process);
     route.apply(&mut process);
     crate::shell::apply_arguments(&mut process, shell, command);
     Ok(process)
@@ -1293,10 +1302,20 @@ fn resolve_secret(
     if spec.is_empty() {
         return Ok(None);
     }
+    // 后台候选只装载配置结构，登记完成后按启动端重新解析凭据。
+    if (spec.starts_with("env:") || spec.starts_with('!'))
+        && moc_shared::environment::current().is_some_and(|env| env.id == 0)
+    {
+        return Ok(None);
+    }
     let value = if let Some(name) = spec.strip_prefix("env:") {
-        std::env::var(name).map_err(|_| {
-            CoreError::Config(t!("core.err.env_missing", label = label, name = name).into_owned())
-        })?
+        moc_shared::environment::var_os(name)
+            .and_then(|s| s.into_string().ok())
+            .ok_or_else(|| {
+                CoreError::Config(
+                    t!("core.err.env_missing", label = label, name = name).into_owned(),
+                )
+            })?
     } else if let Some(command) = spec.strip_prefix('!') {
         let output = shell_command(command, route)?.output().map_err(|error| {
             CoreError::Config(t!("core.err.cmd_start", label = label, error = error).into_owned())
@@ -1398,6 +1417,18 @@ pub(super) fn validate_models(
                 .into_owned(),
             )
         })?;
+    }
+    // 只校验专用角色的语法；目标停用或被删除时仍可加载配置、正常压缩。
+    let selector = &catalog.roles.compaction_evidence;
+    if selector != ROLE_NONE
+        && (is_fusion_selector(selector)
+            || !selector.split_once('/').is_some_and(|(provider, model)| {
+                !provider.trim().is_empty() && !model.trim().is_empty()
+            }))
+    {
+        return Err(CoreError::Config(
+            t!("core.err.invalid_evidence_role").into_owned(),
+        ));
     }
     Ok(())
 }

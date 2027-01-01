@@ -1,5 +1,7 @@
 //! GitHub Releases 选版与自更新。命令行和常驻前端共用同一条下载、验证与安装路径。
 mod install;
+#[cfg(feature = "web")]
+pub(crate) use install::Staged;
 #[cfg(any(feature = "web", feature = "tui"))]
 mod service;
 #[cfg(any(feature = "web", feature = "tui"))]

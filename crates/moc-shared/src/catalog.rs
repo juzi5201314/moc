@@ -50,6 +50,7 @@ pub fn complete_view(value: &mut Value) {
         for provider in providers.values_mut() {
             let mut defaults = provider_template();
             merge_json(&mut defaults, std::mem::take(provider));
+            let api = crate::parameters::protocol(&defaults["api"]);
             let provider_body = defaults["extra_body"].clone();
             let provider_headers = defaults["headers"].clone();
             let mut template = model_template();
@@ -62,13 +63,20 @@ pub fn complete_view(value: &mut Value) {
                 for model in models.values_mut() {
                     let mut defaults = template.clone();
                     merge_json(&mut defaults, std::mem::take(model));
-                    let mut body = if !dedicated && defaults["decision"] == true {
-                        json!({})
+                    let model_body = &defaults["compat"]["extra_body"];
+                    defaults["compat"]["extra_body"] = if !dedicated && defaults["decision"] == true
+                    {
+                        model_body.clone()
+                    } else if let (Some(api), Some(base), Some(local)) =
+                        (api, provider_body.as_object(), model_body.as_object())
+                        && defaults["image_gen"] != true
+                    {
+                        Value::Object(crate::parameters::merge_chat_body(api, base, local))
                     } else {
-                        provider_body.clone()
+                        let mut body = provider_body.clone();
+                        merge_json(&mut body, model_body.clone());
+                        body
                     };
-                    merge_json(&mut body, defaults["compat"]["extra_body"].clone());
-                    defaults["compat"]["extra_body"] = body;
                     let mut headers = provider_headers.clone();
                     merge_json(&mut headers, defaults["compat"]["headers"].clone());
                     defaults["compat"]["headers"] = headers;
@@ -178,6 +186,7 @@ fn rank(key: &str) -> usize {
         "boost_worker" => 5,
         "boost_improver" => 6,
         "approval" => 7,
+        "compaction_evidence" => 8,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具
@@ -268,11 +277,12 @@ fn rank(key: &str) -> usize {
         "prefer_builtin" => 7,
         "safety_guard" => 8,
         "deny_patterns" => 9,
-        // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → swap
+        // bash 资源限制：开关在前，CPU → 软限 → 硬顶 → 总预算 → swap
         "cpu_cores" => 1,
         "memory_high_bytes" => 2,
         "memory_max_bytes" => 3,
-        "memory_swap_bytes" => 4,
+        "memory_total_bytes" => 4,
+        "memory_swap_bytes" => 5,
         "max_files" => 0,
         "max_matches_per_file" => 1,
         "max_matches_total" => 2,
@@ -551,6 +561,13 @@ fn walk(
         "mode" if joined == "plan.review.mode" => &[
             ("manual", "core.config.opt.plan_review.manual"),
             ("auto", "core.config.opt.plan_review.auto"),
+        ],
+        "unattended_strategy" if joined == "plan.unattended_strategy" => &[
+            ("normal", "core.config.opt.plan_strategy.normal"),
+            ("recommended", "core.config.opt.plan_strategy.recommended"),
+            ("boost", "core.config.opt.plan_strategy.boost"),
+            ("swarm", "core.config.opt.plan_strategy.swarm"),
+            ("turbo", "core.config.opt.plan_strategy.turbo"),
         ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),

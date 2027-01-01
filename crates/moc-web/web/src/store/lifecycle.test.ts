@@ -10,10 +10,23 @@ const prefsMock = vi.hoisted(() => {
   type State = {
     workspaces: string[];
     permission: SessionPermission;
-    set: (patch: Partial<{ workspaces: string[]; permission: SessionPermission }>) => void;
+    workCollapse: "never" | "previous" | "all";
+    set: (
+      patch: Partial<{
+        workspaces: string[];
+        permission: SessionPermission;
+        workCollapse: "never" | "previous" | "all";
+      }>,
+    ) => void;
   };
   const listeners = new Set<(state: State, prev: State) => void>();
-  const update = (patch: Partial<{ workspaces: string[]; permission: SessionPermission }>) => {
+  const update = (
+    patch: Partial<{
+      workspaces: string[];
+      permission: SessionPermission;
+      workCollapse: "never" | "previous" | "all";
+    }>,
+  ) => {
     const prev = { ...state };
     Object.assign(state, patch);
     for (const listener of listeners) listener(state, prev);
@@ -21,6 +34,7 @@ const prefsMock = vi.hoisted(() => {
   const state: State = {
     workspaces: [],
     permission: "full",
+    workCollapse: "previous",
     set: vi.fn(update),
   };
   return { state, listeners, update };
@@ -102,7 +116,7 @@ afterEach(() => {
   invalidatePermissions();
   resetSubscriptionsForTest();
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
-  useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [] });
+  useSessionMeta.setState({ orderByCwd: {}, todoOrderByCwd: {}, recentWorkspaces: [] });
   localStorage.removeItem(SESSION_ORDER_KEY);
   localStorage.removeItem(RECENT_WORKSPACES_KEY);
   useTabs.setState({ active: null, open: [] });
@@ -281,9 +295,14 @@ it.each(["session/prompt", "session/bash"])("%s 在写入前断线，不留下�
     }
     return offline.call(name, params);
   });
-  if (method === "session/bash") await runBash(a.id, "pwd", false);
-  else await sendPrompt(a.id, [{ type: "text", text: "未送达" }]);
-  expect(rpc.call).toHaveBeenCalledWith(method, expect.objectContaining({ session_id: a.id }));
+  const params = expect.objectContaining({ session_id: a.id });
+  if (method === "session/bash") {
+    await runBash(a.id, "pwd", false);
+    expect(rpc.call).toHaveBeenCalledWith(method, params);
+  } else {
+    await sendPrompt(a.id, [{ type: "text", text: "未送达" }]);
+    expect(rpc.call).toHaveBeenCalledWith(method, params, false);
+  }
   expect.soft(sidebarIds()).toEqual([b.id, a.id]);
   for (const listener of clientListeners.status) listener("offline");
   await useSessions.getState().refresh();
@@ -375,45 +394,47 @@ it("同一连接的旧列表不能撤销发送，重连快照只撤回没有活�
   expect(allSessions(useSessions.getState())[1]).toEqual(a);
 });
 
-it.each([10, 25])("断线丢失回执，重连后按实际活动决定是否写入手动顺序（A=%i）", async (at) => {
-  useSessions.setState({ list: [b, a] });
-  const manual = { manual: true, ids: [b.id, a.id] };
-  useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
-  const list = Promise.withResolvers<unknown>();
-  const sent = Promise.withResolvers<void>();
-  const reply = Promise.withResolvers<unknown>();
-  vi.mocked(rpc.call).mockImplementation((method) => {
-    if (method === "session/list") return list.promise;
-    sent.resolve();
-    return reply.promise;
-  });
-  const stale = useSessions.getState().refresh();
-  const sending = runBash(a.id, "pwd", false);
-  await sent.promise;
-  list.resolve({ sessions: [b, a] });
-  await stale;
-  useSessions.getState().upsert(a);
-  expect(sidebarIds()).toEqual([a.id, b.id]);
-  // 暂时上提只影响本页，不能提前把未确认的顺序同步给其他端。
-  expect.soft(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
-  for (const listener of clientListeners.status) listener("offline");
-  reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
-  await sending;
-  // 工作树等局部补丁可能沿用旧视图的时间，不能替代重连后的列表或快照。
-  useSessions.getState().patch({ ...a, title: "更新标题" });
-  expect.soft(sidebarIds()).toEqual([a.id, b.id]);
-  vi.mocked(rpc.call).mockResolvedValueOnce({
-    sessions: [
-      { ...a, updated_at_ms: at },
-      { ...b, updated_at_ms: 30 },
-    ],
-  });
-  await useSessions.getState().refresh();
-  const expected = at === 10 ? [b.id, a.id] : [a.id, b.id];
-  expect(sidebarIds()).toEqual(expected);
-  expect(useSessionMeta.getState().orderByCwd[a.cwd].ids).toEqual(expected);
-  expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, at]);
-});
+it.each([10, 25])(
+  "断线丢失回执，重连后按实际活动更新时间戳且不改写手动已读顺序（A=%i）",
+  async (at) => {
+    useSessions.setState({ list: [b, a] });
+    const manual = { manual: true, ids: [b.id, a.id] };
+    useSessionMeta.setState({ orderByCwd: { [a.cwd]: manual } });
+    const list = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    vi.mocked(rpc.call).mockImplementation((method) => {
+      if (method === "session/list") return list.promise;
+      sent.resolve();
+      return reply.promise;
+    });
+    const stale = useSessions.getState().refresh();
+    const sending = runBash(a.id, "pwd", false);
+    await sent.promise;
+    list.resolve({ sessions: [b, a] });
+    await stale;
+    useSessions.getState().upsert(a);
+    expect(sidebarIds()).toEqual([a.id, b.id]);
+    // 暂时上提只影响本页，不改写已读区的手动顺序。
+    expect.soft(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+    for (const listener of clientListeners.status) listener("offline");
+    reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
+    await sending;
+    // 工作树等局部更新可能带有过期时间戳，重连后以列表或快照为准。
+    useSessions.getState().patch({ ...a, title: "更新标题" });
+    expect.soft(sidebarIds()).toEqual([a.id, b.id]);
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      sessions: [
+        { ...a, updated_at_ms: at },
+        { ...b, updated_at_ms: 30 },
+      ],
+    });
+    await useSessions.getState().refresh();
+    expect(sidebarIds()).toEqual([b.id, a.id]);
+    expect(useSessionMeta.getState().orderByCwd[a.cwd]).toEqual(manual);
+    expect(allSessions(useSessions.getState()).map((s) => s.updated_at_ms)).toEqual([30, at]);
+  },
+);
 
 it("后续拖动和 Core 已确认的时间均不被迟到的发送失败撤回", async () => {
   useSessions.setState({ list: [b, a] });
@@ -538,7 +559,7 @@ it("草稿首发不接受服务端以 Full 替换所选的工作区权限", asyn
       policy_version: permissionOptions.version,
     }),
   );
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
@@ -563,7 +584,7 @@ it("不可用的默认权限和过期响应不能创建或启动蜂群", async (
     expect.objectContaining({ permission: "workspace", policy_version: options.version }),
   );
   expect(rpc.call).not.toHaveBeenCalledWith("swarm/start", expect.anything());
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
 });
 
@@ -718,7 +739,7 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
     loading: false,
   });
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
-  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(vi.mocked(rpc.call).mock.calls.map(([method]) => method)).not.toContain("session/prompt");
   expect(useTabs.getState().active).toBe(draft.id);
 });
 
@@ -1233,4 +1254,94 @@ it("forkSession 会调用 session/fork、自动切入新会话并回填 restored
       path: "/tmp/forked/uploads/spec.md",
     }),
   ]);
+});
+
+it("openSession 在提交快照前并行预热最新轮含中间正文的分页工作段，使渲染首帧同步命中缓存", async () => {
+  prefsMock.state.workCollapse = "previous";
+  const target: SessionInfo = { ...previous, id: "preload-work-session", updated_at_ms: 50 };
+  const work = {
+    first_id: "w-1",
+    last_id: "ans-1",
+    at_ms: 10,
+    has_text: true,
+    page_starts: [24],
+  };
+  const requestedOffsets: number[] = [];
+  let committedBeforePreload = false;
+
+  vi.mocked(rpc.call).mockImplementation((method, params) => {
+    if (method === "session/attach") {
+      return Promise.resolve({
+        subscription_id: "sub_preload",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: target,
+            read_only: false,
+            history: {
+              session: target,
+              entries: [
+                {
+                  id: "u-1",
+                  at_ms: 5,
+                  message: { role: "User", content: [{ Text: "实现并提交" }] },
+                },
+                {
+                  id: "ans-1",
+                  at_ms: 30,
+                  message: { role: "Assistant", content: [{ Text: "已提交" }] },
+                  finish_reason: "Stop",
+                },
+              ],
+              has_more: false,
+              chat: { folded_work: { "ans-1": work } },
+            },
+            mcp_status: { cwd: target.cwd, servers: [] },
+            plugins: [],
+          },
+        },
+      });
+    }
+    if (method === "session/history") {
+      const req = params as { action: string; target?: { kind: string; offset: number } };
+      if (req.action === "view" && req.target?.kind === "work") {
+        // 预热发生在 commitAttach 之前，保证视图切入前缓存已就绪。
+        if (useTranscript.getState().bySession[target.id]) committedBeforePreload = true;
+        requestedOffsets.push(req.target.offset);
+        return Promise.resolve({
+          type: "view",
+          payload: {
+            kind: "work",
+            entries: [
+              {
+                id: `w-${req.target.offset}`,
+                at_ms: 15 + req.target.offset,
+                message: { role: "Assistant", content: [{ Text: `进度 ${req.target.offset}` }] },
+              },
+            ],
+            chat: {},
+          },
+        });
+      }
+    }
+    return Promise.resolve({ jobs: [], plugins: [], agents: [], servers: [] });
+  });
+
+  await openSession(target.id);
+  expect(committedBeforePreload).toBe(false);
+  expect(requestedOffsets.sort((a, b) => a - b)).toEqual([0, 24]);
+  expect(useTranscript.getState().bySession[target.id]).toBeTruthy();
+
+  const callsBefore = vi.mocked(rpc.call).mock.calls.length;
+  const cached = await readHistoryView(target.id, {
+    kind: "work",
+    first_id: work.first_id,
+    last_id: work.last_id,
+    offset: 24,
+  });
+  expect(cached.kind).toBe("work");
+  expect(vi.mocked(rpc.call).mock.calls.length).toBe(callsBefore);
 });

@@ -30,6 +30,7 @@ pub mod network;
 pub(crate) mod policy;
 pub(crate) use moc_shared::parameters;
 pub use moc_shared::presets;
+mod request_parameters;
 mod schema;
 pub use schema::{TurboConfig, TurboStrategy};
 pub mod selection;
@@ -116,6 +117,7 @@ pub struct ResolvedConfig {
     pub(crate) fetch_pool: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
     pub roles: ModelRoles,
     pub auto_plan_review: bool,
+    pub unattended_strategy: schema::UnattendedStrategy,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
     pub fusion: FusionDefaults,
     /// `[models.pricing]`：在线模型价格自动匹配与定时更新配置。
@@ -201,7 +203,7 @@ impl ResolvedConfig {
             .map(str::to_owned);
         let mut raw = base_raw.clone();
         for overlay in overrides {
-            merge_value(&mut raw, overlay);
+            request_parameters::merge_layer(&mut raw, overlay)?;
         }
         let resolved = Self::from_merged(
             raw,
@@ -481,8 +483,9 @@ impl ResolvedConfig {
         layers: policy::Layers,
     ) -> Result<Self, CoreError> {
         selection::remove_legacy_roles(&mut raw);
-        remove_deprecated_keys(&mut raw);
         apply_model_defaults(&mut raw)?;
+        remove_deprecated_keys(&mut raw);
+        request_parameters::normalize(&mut raw, None)?;
         model::expand_role_references(&mut raw)?;
         let explicit_deny_patterns = raw
             .get("tools")
@@ -582,6 +585,15 @@ impl ResolvedConfig {
             fetch_pool: Default::default(),
             roles: document.models.roles,
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
+            // 项目配置不能授权额外模型用量。
+            unattended_strategy: base_raw
+                .get("plan")
+                .and_then(|p| p.get("unattended_strategy"))
+                .cloned()
+                .map(|x| x.try_into())
+                .transpose()
+                .map_err(|e| crate::CoreError::Config(e.to_string()))?
+                .unwrap_or_default(),
             swarm: document.swarm,
             boost: document.boost,
             turbo: document.turbo,
@@ -1015,6 +1027,9 @@ fn apply_model_defaults(raw: &mut Value) -> Result<(), CoreError> {
         .and_then(Value::as_table_mut)
         .ok_or_else(|| CoreError::Config(t!("core.err.providers_table").into_owned()))?;
     for (_, provider) in providers.iter_mut() {
+        let api = provider
+            .get("api")
+            .and_then(|v| v.clone().try_into::<moc_llm::Protocol>().ok());
         let Some(models) = provider.get_mut("models").and_then(Value::as_table_mut) else {
             continue;
         };
@@ -1040,11 +1055,30 @@ fn apply_model_defaults(raw: &mut Value) -> Result<(), CoreError> {
                     .then(left.1.cmp(&right.1))
                     .then(left.2.cmp(right.2))
             });
+            // 不同通配规则可使用不同协议的字段名，须先转换再按匹配优先级覆盖。
+            let layers = matching
+                .iter()
+                .map(|item| item.3)
+                .chain(std::iter::once(&*explicit));
+            let chat = api.filter(|_| {
+                !["image_gen", "decision"].iter().any(|&key| {
+                    layers
+                        .clone()
+                        .rev()
+                        .find_map(|v| v.get(key))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                })
+            });
             let mut merged = Value::Table(Default::default());
-            for (_, _, _, value) in matching {
-                merge_value(&mut merged, value.clone());
+            for mut layer in layers.cloned() {
+                if let Some(api) = chat
+                    && let Some(compat) = layer.get_mut("compat")
+                {
+                    request_parameters::normalize_request(api, compat)?;
+                }
+                merge_value(&mut merged, layer);
             }
-            merge_value(&mut merged, explicit.clone());
             *explicit = merged;
         }
     }

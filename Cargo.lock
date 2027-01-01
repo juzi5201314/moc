@@ -3072,7 +3072,7 @@ version = "0.1.0"
 
 [[package]]
 name = "moc-cli"
-version = "0.1.0"
+version = "0.2.0-beta.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -3096,8 +3096,10 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "wiremock",
 ]
 
@@ -3145,6 +3147,7 @@ dependencies = [
  "nucleo-matcher",
  "parking_lot",
  "portable-pty",
+ "rayon",
  "regex-syntax",
  "reqwest",
  "roxmltree 0.21.1",
@@ -3226,6 +3229,7 @@ dependencies = [
  "globset",
  "http",
  "libc",
+ "moc-env-types",
  "moc-network",
  "moc-workspace-hack",
  "parking_lot",
@@ -3322,6 +3326,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

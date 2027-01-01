@@ -48,6 +48,8 @@ impl PlanReviewState {
             review_focus: None,
             supplement: None,
             risk_confirm: None,
+            contract: None,
+            execution_strategy: Default::default(),
             review_model: None,
             review_history: false,
             review_index: 0,
@@ -85,6 +87,13 @@ impl PlanReviewState {
         ];
         if !self.drafts.is_empty() {
             ring.push(PlanControl::Submit);
+        }
+        if self
+            .contract
+            .as_ref()
+            .is_some_and(|c| !c.approvals.is_empty())
+        {
+            ring.extend(moc_protocol::PlanStrategy::ALL.map(PlanControl::Strategy));
         }
         ring.extend([
             PlanControl::RunNew,
@@ -145,6 +154,14 @@ impl PlanReviewState {
     }
 
     pub(crate) fn risk(&self) -> Option<&moc_protocol::PlanReviewAction> {
+        if let Some(risk) = self
+            .contract
+            .as_ref()
+            .and_then(|c| c.approvals.first())
+            .and_then(|x| x.risk.as_ref())
+        {
+            return Some(risk);
+        }
         self.audits
             .iter()
             .rev()

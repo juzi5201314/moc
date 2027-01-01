@@ -112,7 +112,8 @@ if (!$Version) {
     $releaseRecords = [System.Collections.Generic.List[object]]::new()
     $stableExists = $false
     for ($page = 1; ; $page++) {
-        $pageReleases = @(Invoke-RestMethod -Uri "https://api.github.com/repos/juzi5201314/moc/releases?per_page=100&page=$page" -Headers @{ 'User-Agent' = 'moc-installer'; 'Accept' = 'application/vnd.github+json' })
+        # Invoke-RestMethod 将整页 JSON 数组作为一个对象返回，再套 @() 会把整页当成一条发布记录。
+        $pageReleases = Invoke-RestMethod -Uri "https://api.github.com/repos/juzi5201314/moc/releases?per_page=100&page=$page" -Headers @{ 'User-Agent' = 'moc-installer'; 'Accept' = 'application/vnd.github+json' }
         foreach ($release in $pageReleases) {
             if ($release.draft) { continue }
             $parsedVersion = Get-MocVersion $release.tag_name

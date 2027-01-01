@@ -176,7 +176,10 @@ async fn model_picker_asks_before_compacting() {
     };
     assert_eq!(overflow.context_window, 32000);
     assert!(overflow.tokens > overflow.context_window, "{overflow:?}");
-    assert_eq!(selector.strip_suffix(":off").unwrap_or(selector), "test/tiny");
+    assert_eq!(
+        selector.strip_suffix(":off").unwrap_or(selector),
+        "test/tiny"
+    );
     let warning = format!("超过{selector}的窗口上限");
     crate::interaction::handle_event(&mut app, &connection, event);
     assert!(

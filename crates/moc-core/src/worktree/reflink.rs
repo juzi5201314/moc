@@ -150,11 +150,8 @@ fn macos_clonefile(src: &Path, dst: &Path) -> io::Result<bool> {
     use std::os::unix::ffi::OsStrExt;
 
     unsafe extern "C" {
-        fn clonefile(
-            src: *const libc::c_char,
-            dst: *const libc::c_char,
-            flags: u32,
-        ) -> libc::c_int;
+        fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32)
+        -> libc::c_int;
     }
 
     let c_src = CString::new(src.as_os_str().as_bytes())
@@ -188,10 +185,7 @@ fn cow_clone_file(src: &Path, dst: &Path) -> io::Result<bool> {
 
     let src_file = File::open(src)?;
     let meta = src_file.metadata()?;
-    let dst_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dst)?;
+    let dst_file = OpenOptions::new().write(true).create_new(true).open(dst)?;
     // SAFETY: `FICLONE` 接受源文件的 raw fd 整型参数，文件句柄在调用期保持打开。
     let rc = unsafe { libc::ioctl(dst_file.as_raw_fd(), FICLONE as _, src_file.as_raw_fd()) };
     if rc == 0 {

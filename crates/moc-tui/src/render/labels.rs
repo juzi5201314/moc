@@ -80,7 +80,6 @@ pub mod status {
     pub const REVISING: &str = "revising";
     pub const SUPERSEDED: &str = "superseded";
     pub const APPROVED: &str = "approved";
-    pub const REJECTED: &str = "rejected";
     pub const ACTIVE: &str = "active";
     pub const PAUSED: &str = "paused";
     pub const BLOCKED: &str = "blocked";

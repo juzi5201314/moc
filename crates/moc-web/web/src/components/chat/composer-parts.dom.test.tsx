@@ -164,6 +164,65 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
   }
 });
 
+it("手机会话选项在同一菜单内切换，返回原项并保留引擎锁定状态", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const id = "todo-session";
+  const session = createView({
+    id,
+    title: "test",
+    cwd: "/repo",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: true,
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  });
+  useTranscript.setState({ bySession: { [id]: session } });
+  usePermissions.setState({
+    byKey: {
+      [`id:${id}`]: {
+        options: {
+          version: "policy",
+          default_mode: "workspace",
+          current: "workspace",
+          modes: [{ mode: "workspace", available: true, protections: [] }],
+        },
+      },
+    },
+  });
+  const select = vi.spyOn(lifecycle, "setSessionAutonomy").mockResolvedValue(undefined);
+  try {
+    const view = render(<SessionOptions sessionId={id} />);
+    const trigger = view.getByRole("button");
+    const item = (name: RegExp) => view.getByRole("menuitem", { name });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(item(/^Autonomy/));
+    expect(view.getAllByRole("menu")).toHaveLength(1);
+    expect(view.queryByText("Permission")).toBeNull();
+    fireEvent.keyDown(item(/^Don't ask/), { key: "Escape" });
+    expect(document.activeElement).toBe(item(/^Autonomy/));
+    fireEvent.keyDown(item(/^Engine/), { key: "ArrowRight" });
+    expect(item(/^PTC/).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item(/^Back/));
+    expect(document.activeElement).toBe(item(/^Engine/));
+    fireEvent.click(item(/^Autonomy/));
+    fireEvent.click(item(/^Don't ask/));
+    expect(select).toHaveBeenCalledWith(id, "dont_ask");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(view.getByText("Permission")).toBeTruthy();
+  } finally {
+    select.mockRestore();
+  }
+});
 it("手动命令在非 full 权限下提示例外，普通文本和 full 模式不显示额外警告", async () => {
   const original = useI18n.getState().locale;
   const view = render(<ShellModeNotice text="" />);
@@ -672,6 +731,8 @@ it("输入框占位文案把反引号按键组合渲染为不拆行键帽，并�
   );
 
   const content = view.container.querySelector(".cm-content");
+  const desktop = view.container.querySelector<HTMLElement>(".moc-composer-input");
+  expect(desktop?.style.getPropertyValue("--composer-max-height")).not.toContain("3lh");
   expect(content?.getAttribute("aria-placeholder")).toBe(
     "Interrupt and send, or press Ctrl+Enter to queue",
   );
@@ -699,6 +760,64 @@ function editorProps() {
     onCopy: () => false,
   };
 }
+
+it("手机输入框按实际折行显示悬浮图标，展开不改选区，切换或清空草稿后收起", () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  let resize: (height: number) => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        if (!target.classList.contains("cm-content")) return;
+        resize = (height) => {
+          const contentRect = new DOMRect(0, 0, 300, height);
+          this.callback([{ target, contentRect } as ResizeObserverEntry], this);
+        };
+      }
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  const props = { ...editorProps(), value: "自动折行的长草稿" };
+  const view = render(<ComposerEditor {...props} draftKey="a" />);
+  const content = view.getByRole("textbox");
+  content.style.lineHeight = "24px";
+  const cm = EditorView.findFromDOM(content) as EditorView;
+  const maxHeight = () => cm.dom.parentElement?.style.getPropertyValue("--composer-max-height");
+  act(() => resize(72));
+  expect(view.queryByRole("button")).toBeNull();
+  expect(maxHeight()).toContain("3lh");
+  act(() => resize(96));
+  const toggle = view.getByRole("button");
+  act(() => cm.dispatch({ selection: { anchor: 2, head: 4 } }));
+  expect(fireEvent.pointerDown(toggle)).toBe(false);
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(maxHeight()).not.toContain("3lh");
+  expect(cm.state.selection.main).toMatchObject({ anchor: 2, head: 4 });
+  fireEvent.click(toggle);
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(toggle);
+  act(() => resize(72));
+  expect(view.queryByRole("button")).toBeNull();
+  act(() => resize(96));
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(view.getByRole("button"));
+  view.rerender(<ComposerEditor {...props} draftKey="b" />);
+  expect(maxHeight()).toContain("3lh");
+  fireEvent.click(view.getByRole("button"));
+  view.rerender(<ComposerEditor {...props} draftKey="b" value="" />);
+  expect(view.queryByRole("button")).toBeNull();
+  expect(maxHeight()).toContain("3lh");
+});
 
 it("切换 draftKey 时复用同一 CodeMirror 视图节点，同时隔离撤销栈", () => {
   const baseProps = editorProps();

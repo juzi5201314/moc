@@ -105,6 +105,13 @@ pub(crate) async fn append_task(
     if queued {
         next.consume(task.clone());
         publish(inner, sid, record, &mut gate, next, None).await?;
+    } else if gate.compact.as_ref() == Some(&op.operation_id) {
+        // 审批压缩后交接到执行轮，接下来必须等实际执行通过验收。
+        gate.compact = None;
+        if !next.items.is_empty() {
+            next.waiting = Some(task.clone());
+            publish(inner, sid, record, &mut gate, next, None).await?;
+        }
     } else if let Some(before) =
         previous.filter(|t| t.operation_id == op.operation_id && t.awaiting_execution)
     {
@@ -258,6 +265,32 @@ pub(crate) async fn retry(
     gate.current = Some(task);
     Ok(mode)
 }
+pub(crate) async fn swarm_wake(
+    inner: &CoreInner,
+    record: &SessionRecord,
+    op: &OperationContext,
+) -> Result<(), RpcError> {
+    let mut gate = record.lease_gate.lock().await;
+    let Some(mut task) = gate.disk.waiting.clone().or_else(|| gate.current.clone()) else {
+        return Ok(());
+    };
+    {
+        let s = record.state.lock().await;
+        let Some(run) = s.active_plan_run() else {
+            return Ok(());
+        };
+        if run.strategy!=moc_protocol::PlanStrategy::Swarm || task.plan_id.as_ref()!=Some(&run.approval.contract.plan_id)||task.awaiting_execution||s.swarm.is_none()||!s.entries.iter().any(|e|e.id()==task.entry_id&&matches!(e,StoredEntry::Message{user_input:Some(UserInput::PlanExecution(id)),..} if Some(id)==task.plan_id.as_ref())){return Ok(())}
+    }
+    let waiting = waiting(&gate, &task.operation_id);
+    task.operation_id.clone_from(&op.operation_id);
+    if waiting {
+        let mut next = gate.disk.clone();
+        next.waiting = Some(task.clone());
+        publish(inner, &op.session_id, record, &mut gate, next, None).await?;
+    }
+    gate.current = Some(task);
+    Ok(())
+}
 
 /// 扫描本任务实际写入的计划及审查记录，不读其它任务的最近终态。
 /// 恢复审查可直接合成 Stop，且 Impossible 不一定带有 plan_id。
@@ -353,6 +386,10 @@ pub(crate) async fn execution(
     plan_id: &str,
 ) -> Result<(), RpcError> {
     let mut gate = record.lease_gate.lock().await;
+    if gate.compact.as_ref() == Some(&op.operation_id) {
+        gate.compact = Some(next_id.to_owned());
+        return Ok(());
+    }
     if let Some(task) = &mut gate.current
         && task.operation_id == op.operation_id
         && task.awaiting_execution
@@ -372,6 +409,19 @@ pub(crate) async fn execution(
 pub(crate) async fn failed(inner: &CoreInner, record: &Arc<SessionRecord>, op: &OperationContext) {
     let mut gate = record.lease_gate.lock().await;
     if gate.fault {
+        return;
+    }
+    if gate.compact.as_ref() == Some(&op.operation_id) {
+        gate.compact = None;
+        if !gate.disk.items.is_empty() {
+            let mut next = gate.disk.clone();
+            next.pause(if op.cancel.is_cancelled() {
+                QueuePause::Interrupted
+            } else {
+                QueuePause::Failed
+            });
+            let _ = publish(inner, &op.session_id, record, &mut gate, next, None).await;
+        }
         return;
     }
     let mut next = gate.disk.clone();

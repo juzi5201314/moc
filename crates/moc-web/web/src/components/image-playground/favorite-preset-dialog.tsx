@@ -202,8 +202,8 @@ export function FavoritePresetDialog() {
 
   return (
     <Dialog open={Boolean(editor)} onOpenChange={(open) => !open && closePresetEditor()}>
-      <DialogContent className="max-w-lg rounded-2xl border-0 bg-popover shadow-[var(--elevation-dialog)]">
-        <DialogHeader>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl border-0 bg-popover max-sm:p-4 shadow-[var(--elevation-dialog)] sm:max-w-lg">
+        <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2">
             <SparklesIcon className="size-4 text-brand" />
             {isEditing ? t("ip.preset_edit_title") : t("ip.preset_new_title")}

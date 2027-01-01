@@ -19,7 +19,8 @@ fn main() {
         return;
     }
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let manifest_dir =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let icon_path = manifest_dir.join("../../assets/icons/moc.ico");
     println!("cargo:rerun-if-changed={}", icon_path.display());
 

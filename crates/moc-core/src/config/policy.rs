@@ -1,5 +1,5 @@
 //! 权限预览与正式加载共用输入和路径解析。这里不构造网络客户端，也不求值供应商凭据。
-use super::{CoreError, Path, PathBuf, ResolvedConfig, ResolvedSandboxConfig, Value, merge_value};
+use super::{CoreError, Path, PathBuf, ResolvedConfig, ResolvedSandboxConfig, Value};
 use moc_i18n::t;
 use std::fs;
 
@@ -102,6 +102,11 @@ impl Fields {
             limits: raw.get("limits").cloned(),
         }
     }
+
+    #[cfg(windows)]
+    fn shell(&self) -> Option<&str> {
+        self.bash.as_ref()?.get("shell")?.as_str()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +125,16 @@ impl Layers {
             project: None,
             overlays: overlays.iter().map(Fields::of).collect(),
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn global_shell(&self) -> &str {
+        self.overlays
+            .iter()
+            .rev()
+            .chain(&self.global)
+            .find_map(Fields::shell)
+            .unwrap_or("auto")
     }
 }
 
@@ -175,6 +190,37 @@ pub(crate) struct PolicySnapshot {
 }
 
 impl PolicySnapshot {
+    /// 启动诊断只能执行全局或命令行选择的 Shell，不能因打开项目就运行项目提供的程序。
+    #[cfg(windows)]
+    pub(crate) fn trusted_shell(&self) -> Option<&str> {
+        let layers = &self.layers;
+        let trusted = layers.global_shell();
+        let selected = layers
+            .overlays
+            .iter()
+            .rev()
+            .chain(&layers.project)
+            .find_map(Fields::shell)
+            .unwrap_or(trusted);
+        (selected == trusted).then_some(trusted)
+    }
+
+    pub(crate) fn workspace_shell_status(
+        &self,
+        _support: &crate::sandbox::SandboxSupport,
+        _mode: moc_protocol::SessionPermission,
+        _home: &Path,
+    ) -> Option<moc_protocol::ShellCheckStatus> {
+        #[cfg(windows)]
+        return crate::sandbox::windows::shell_check::workspace_status(
+            _support,
+            self.trusted_shell()?,
+            _mode,
+            _home,
+        );
+        #[cfg(not(windows))]
+        None
+    }
     /// 缓存只固定配置和显式绑定；自动目录及可失效批准在每次签发启动凭据时重新解析。
     pub(crate) fn same_settings(&self, other: &Self) -> bool {
         #[cfg(windows)]
@@ -372,7 +418,7 @@ impl ResolvedConfig {
         {
             super::network::reject_project(&project)?;
             layers.project = Some(Fields::of(&project));
-            merge_value(&mut raw, project);
+            super::request_parameters::merge_layer(&mut raw, project)?;
         }
         let overrides = overlays(&self.overlays)?;
         if !overrides
@@ -383,7 +429,7 @@ impl ResolvedConfig {
             return Err(changed());
         }
         for overlay in overrides {
-            merge_value(&mut raw, overlay);
+            super::request_parameters::merge_layer(&mut raw, overlay)?;
         }
         // 审批只跟随全局引用链，不受项目对被引用角色的覆盖影响。
         if layers.project.is_some()
@@ -490,7 +536,7 @@ mod tests {
             if let Some(text) = project {
                 let project: Value = toml::from_str(text).unwrap();
                 layers.project = Some(Fields::of(&project));
-                merge_value(&mut merged, project);
+                super::super::merge_value(&mut merged, project);
             }
             let cfg = merged["sandbox"].clone().try_into().unwrap();
             let sandbox = super::super::resolve_sandbox(&cfg).unwrap();

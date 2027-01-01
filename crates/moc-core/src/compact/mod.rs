@@ -1156,7 +1156,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
             ..input
         };
         let summarized = match config.compaction.method {
-            CompactionMethod::Moc => soft::compact(summary_input).await,
+            CompactionMethod::Moc => soft::compact(summary_input, required_tokens).await,
             CompactionMethod::Eocc => eocc::compact(summary_input).await,
             CompactionMethod::GrokBuild => grok_build::compact(summary_input).await,
         };
@@ -1428,18 +1428,28 @@ mod tests {
         assert!(default.compaction.shake.enabled);
         let disabled = config_with("\n[compaction.shake]\nenabled = false\n");
         assert!(!disabled.compaction.shake.enabled);
-        // 默认 net_percent = 17：300k/20k 固定 → 59,950；500k/20k 固定 → 88,850；固定开销过大时仍被 cap/2 封顶。
+        // 默认只用净容量的 35%；显式目标、热区外回收要求和半容量上限独立生效。
         assert_eq!(
             local_target(&default, 300_000, &budget(260_000, 20_000)),
-            59_950
+            102_250
         );
         assert_eq!(
             local_target(&default, 500_000, &budget(430_000, 20_000)),
-            88_850
+            161_750
         );
         assert_eq!(
             local_target(&default, 100_000, &budget(90_000, 60_000)),
             42_500
+        );
+        assert_eq!(
+            local_target(&default, 300_000, &budget(60_000, 20_000)),
+            50_000
+        );
+        let narrow =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'net_percent', value = 17 }\n");
+        assert_eq!(
+            local_target(&narrow, 300_000, &budget(260_000, 20_000)),
+            59_950
         );
 
         let percent =
@@ -1970,6 +1980,7 @@ mod tests {
         let parent_for_plan = state.last_entry_id.clone();
         state.apply_entry(Entry::from_payload(
             EntryPayload::Plan {
+                contract: None,
                 plan_id: "plan_1".into(),
                 title: "Cache Fix".into(),
                 path: "local://plan_1.md".into(),

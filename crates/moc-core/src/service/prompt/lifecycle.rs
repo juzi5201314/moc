@@ -485,9 +485,11 @@ async fn run_owned(
             .await
             .map_err(to_rpc)?;
     }
-    if is_boost && prompt_started {
-        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?;
-    }
+    let boost_allows_completion = if is_boost && prompt_started {
+        super::boost::settle(&inner, &op_ctx, &record, &finish_reason).await?
+    } else {
+        record.state.lock().await.boost.is_none()
+    };
     let result = result.map_err(|error| {
         if prompt_started {
             error.rpc
@@ -658,6 +660,31 @@ async fn run_owned(
         crate::swarm::after_root(&inner, &op_ctx, finished_normally, interrupted, failure)
             .await
             .map_err(to_rpc)?;
+        let bound = record
+            .state
+            .lock()
+            .await
+            .active_plan_run()
+            .is_some_and(|r| r.strategy == moc_protocol::PlanStrategy::Swarm);
+        if bound
+            && crate::swarm::summary(&inner, &session_id)
+                .await
+                .is_some_and(|s| s.phase == moc_protocol::SwarmPhase::Complete)
+        {
+            let ok = finished_normally && !op_ctx.cancel.is_cancelled();
+            crate::service::contract::settle(&inner, &record, ok).await?;
+            let _ = crate::service::queue::finish(
+                &inner,
+                &record,
+                &op_ctx,
+                &mut op_guard,
+                prompt_lock,
+                ok,
+                effective_caps,
+            )
+            .await?;
+            return result;
+        }
         // 释放旧操作后复查邮箱；交叉发帖可能恰好落在旧锁的最后一个窗口中。
         drop(prompt_lock);
         drop(op_guard);
@@ -679,21 +706,23 @@ async fn run_owned(
         );
     let queue_success = normal_stop
         && sequence_after != sequence_before
+        && boost_allows_completion
         && !record.state.lock().await.turbo_active();
+    crate::service::contract::settle(&inner, &record, queue_success).await?;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
-        let require_review = inner
+        let config = inner
             .project_config(std::path::Path::new(&plugin_state.session.cwd))
-            .map_err(to_rpc)?
-            .auto_plan_review;
+            .map_err(to_rpc)?;
+        let require_review = config.auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
                 .plans
                 .last()
-                .filter(|plan| plan.status == PlanStatus::Submitted)
+                .filter(|plan| state.plan_active && plan.status == PlanStatus::Submitted)
                 .filter(|plan| {
                     state
                         .reviews
@@ -707,9 +736,16 @@ async fn run_owned(
                             review.phase == moc_protocol::PlanReviewPhase::Passed
                         })
                 })
-                .map(|plan| plan.plan_id.clone())
+                .and_then(|plan| {
+                    let a = crate::service::contract::approval(&state, plan);
+                    let strategy = config.unattended_strategy.resolve(
+                        a.as_ref()
+                            .map(|x| x.contract.recommended_execution_strategy),
+                    )?;
+                    Some((plan.plan_id.clone(), strategy, a.map(|x| x.snapshot)))
+                })
         };
-        if let Some(plan_id) = submitted_plan_id
+        if let Some((plan_id, strategy, approval_snapshot)) = submitted_plan_id
             && let Some(next_guard) = crate::service::queue::approval(
                 &inner,
                 &record,
@@ -735,6 +771,8 @@ async fn run_owned(
                     next_op,
                     next_guard,
                     SessionPlanApproveParams {
+                        execution_strategy: Some(strategy),
+                        approval_snapshot,
                         session_id: session_id.clone(),
                         plan_id,
                         action: PlanAction::ExecuteCompacted,

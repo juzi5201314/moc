@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { absorbRefs, splitDraftImages, withImageComments } from "@/store/composer";
+import {
+  absorbRefs,
+  rebaseDraftImages,
+  splitDraftImages,
+  toInput,
+  useComposer,
+  withImageComments,
+} from "@/store/composer";
 import { remapImageRefs, scanRefs, uniqueRefName } from "./refs";
 
 const image = (data: string) => ({
@@ -9,6 +16,37 @@ const image = (data: string) => ({
 });
 
 describe("引用扫描", () => {
+  it("会话里删除、重排和暂存新附件时保留历史图片引用", () => {
+    const draft = rebaseDraftImages(
+      {
+        text: "#1 #3 #4",
+        images: [
+          { ...image("a"), number: 3 },
+          { ...image("b"), number: 4 },
+        ],
+        files: [],
+      },
+      4,
+    );
+    expect(draft.text).toBe("#1 #5 #6");
+    const composer = useComposer.getState();
+    composer.restore("refs", draft);
+    composer.removeImage("refs", "a");
+    const current = useComposer.getState().drafts.refs;
+    expect(current.text).toBe("#1 #5");
+    expect(toInput(current.text, current.images, [])[1]).toMatchObject({
+      type: "image",
+      number: 5,
+    });
+    expect(splitDraftImages(current, false).send.text).toBe("#1");
+    const merged = absorbRefs(current, {
+      text: "#2 #7",
+      images: [{ ...image("c"), number: 7 }],
+      files: [],
+    });
+    expect(merged.text).toBe("#2 #6");
+    composer.dropSession("refs");
+  });
   it("#N 只认已有图片且可紧贴中文，#name 取最长的已知文件名，资源 token 按空白切分", () => {
     const text =
       "/goal 看看#2是羊还是#1是羊，#3 不存在，C#1 不算，#notes.md 与 #notes.md.bak @src/a.rs skill://";

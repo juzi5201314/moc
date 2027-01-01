@@ -66,11 +66,18 @@ pub(super) async fn steer(
             t!("core.err.skills_maintaining_busy").into_owned(),
         ));
     }
-    let snapshot = record.state.lock().await.metadata();
+    let (snapshot, image_base) = {
+        let state = record.state.lock().await;
+        (state.metadata(), state.user_images.len())
+    };
     let config = inner.project_config(Path::new(&snapshot.session.cwd))?;
     let model = config.resolve_model(&snapshot.model)?;
     let runtime = inner.runtime(&params.session_id).await;
-    if runtime.steering.lock().await.accepting.as_deref() != Some(&params.target_operation_id) {
+    // 拒绝补充让客户端按原操作入队，不能把消息注入正在生成的摘要。
+    let hub = inner.session_hub(&params.session_id);
+    if hub.is_compacting(&params.target_operation_id)
+        || runtime.steering.lock().await.accepting.as_deref() != Some(&params.target_operation_id)
+    {
         return Ok(SteerResult {
             accepted: false,
             id: None,
@@ -78,6 +85,7 @@ pub(super) async fn steer(
     }
     let original = super::approval::direct_text(&params.input);
     let message = super::prompt::request::project_input(
+        image_base,
         params.input,
         model.capabilities,
         Path::new(&snapshot.session.cwd),
@@ -126,7 +134,9 @@ pub(super) async fn steer(
         }
     }
     let mut steering = runtime.steering.lock().await;
-    if steering.accepting.as_deref() != Some(&params.target_operation_id) {
+    if hub.is_compacting(&params.target_operation_id)
+        || steering.accepting.as_deref() != Some(&params.target_operation_id)
+    {
         return Ok(SteerResult {
             accepted: false,
             id: None,
@@ -811,6 +821,35 @@ pub(super) async fn manage(
             let status = inner.pricing.status(&resolved);
             inner.broadcast_pricing_updated(status.clone());
             Ok(ConfigReply::PricingStatus(status))
+        }
+        ConfigAction::SessionStorage => inner
+            .sessions
+            .session_storage(&inner.config().session.retention, async |usage| {
+                let _ = ctx
+                    .updates()
+                    .notify::<moc_protocol::StorageUsage>(usage.clone())
+                    .await;
+            })
+            .await
+            .map(ConfigReply::Maintenance),
+        ConfigAction::CleanStorage { tokens } => {
+            let _epoch =
+                maintenance_epoch(&inner.config_epoch, &ctx.cancel(), &inner.shutdown).await?;
+            inner
+                .sessions
+                .clean_storage(&inner.config().session.retention, tokens)
+                .await
+                .map(ConfigReply::Maintenance)
+        }
+        ConfigAction::ProtectStorage {
+            session_id,
+            protected,
+        } => {
+            inner
+                .sessions
+                .protect_storage(&session_id, protected)
+                .await?;
+            Ok(ConfigReply::Updated(session_id))
         }
         ConfigAction::Maintenance { apply } => {
             let _epoch =

@@ -668,6 +668,109 @@ fn discovery_popup_cursor_aligns_with_locale_search_prefix_width() {
     moc_i18n::set_locale("zh");
 }
 
+#[test]
+fn compaction_evidence_uses_the_edited_layer_and_literal_model_ids() {
+    use moc_core::config::editor::{inspect, save};
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    std::fs::create_dir_all(a.join(".moc")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let boot = CoreConfig {
+        home: root.path().to_owned(),
+        cwd: a.clone(),
+        user_home: Some(root.path().join("user")),
+        overlays: vec![],
+        session_dir: None,
+        client: Default::default(),
+        ptc_worker: None,
+    };
+    std::fs::write(
+        root.path().join("config.toml"),
+        r#"
+[providers.p]
+api='openai_chat'
+base_url='https://example.invalid'
+[providers.p.models.m]
+[providers.p.models."m:off"]
+decision=true
+[providers.p.models.hidden]
+decision=true
+enabled=false
+[providers.d]
+api='decisions'
+base_url='https://example.invalid'
+[providers.d.models."a/b.1:high"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        a.join(".moc/config.toml"),
+        "[models.roles]\ncompaction_evidence='p/m:off'\n",
+    )
+    .unwrap();
+    let path = controls::EVIDENCE_ROLE.map(str::to_owned);
+    let edit = |scope, expected: Value, next: Option<&str>| {
+        let mut p = panel(json!({}));
+        p.scope = scope;
+        p.data = Some(inspect(&boot, scope, &a).unwrap());
+        p.rebuild();
+        assert_eq!(p.value(&path), Some(&expected));
+        let index = p
+            .fields
+            .iter()
+            .position(|field| field.path == path)
+            .unwrap();
+        let controls::Control::Select(picks) = &p.controls[index] else {
+            panic!()
+        };
+        let values: Vec<_> = picks
+            .iter()
+            .filter_map(|pick| match &pick.action {
+                controls::PickAction::Set(value) => value.as_str(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, ["none", "d/a/b.1:high", "p/m:off"]);
+        assert_eq!(
+            matches!(picks[0].action, controls::PickAction::Remove),
+            scope == ConfigScope::Project
+        );
+        p.put(&path, next.map(|s| json!(s)));
+        let data = p.data.take().unwrap();
+        save(&boot, scope, &a, data.document, &data.revision).unwrap();
+        assert_eq!(
+            get(&inspect(&boot, scope, &a).unwrap().document, &path).and_then(Value::as_str),
+            next
+        );
+    };
+    let effective = |cwd: &std::path::Path| {
+        get(
+            &inspect(&boot, ConfigScope::Project, cwd).unwrap().effective,
+            &path,
+        )
+        .unwrap()
+        .clone()
+    };
+    assert_eq!(effective(&a), "p/m:off");
+    edit(ConfigScope::Global, json!("none"), Some("d/a/b.1:high"));
+    assert_eq!(effective(&b), "d/a/b.1:high");
+    edit(ConfigScope::Global, json!("d/a/b.1:high"), Some("p/m:off"));
+    edit(ConfigScope::Project, json!("p/m:off"), Some("none"));
+    assert_eq!(effective(&b), "p/m:off");
+    edit(ConfigScope::Project, json!("none"), None);
+    assert_eq!(effective(&a), "p/m:off");
+    let mut p = panel(json!({}));
+    p.data = Some(inspect(&boot, ConfigScope::Global, &a).unwrap());
+    p.rebuild();
+    assert_eq!(p.rename_model("p", "m", "other").unwrap(), 0);
+    assert_eq!(p.rename_model("p", "m:off", "a/b.1:off").unwrap(), 1);
+    p.rename_provider("p", "new").unwrap();
+    assert_eq!(p.value(&path).unwrap(), "new/a/b.1:off");
+    edit(ConfigScope::Global, json!("p/m:off"), None);
+    assert_eq!(effective(&b), "none");
+}
+
 /// 现有模型 ID 支持从列表（F2）与模型详情页（Model ID 行 / F2）重命名，
 /// 同步更新本作用域的角色与 Fusion 引用、保留配置并支持 Ctrl+Z 一键撤回，
 /// 同时校验重名、未改动及 Project 作用域继承边界。

@@ -62,9 +62,11 @@ async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent
     let denied = stream_ending_after(
         &cfg,
         &req,
-        vec![r#"data: {"error":{"message":"clock unsupported","code":"invalid_request"}}
+        vec![
+            r#"data: {"error":{"message":"clock unsupported","code":"invalid_request"}}
 
-"#],
+"#,
+        ],
     )
     .finish()
     .await

@@ -69,6 +69,10 @@ enum StopState {
 }
 
 impl ProcessGroup {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record(pid: i32) -> std::io::Result<libc::proc_bsdinfo> {
+        macos::info(pid)?.ok_or_else(|| std::io::Error::other("workspace process exited"))
+    }
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn tracked(&self, pid: i32) -> Option<(u64, u64)> {
         let ProcessGroupInner::Unix(group) = self.0.as_ref() else {

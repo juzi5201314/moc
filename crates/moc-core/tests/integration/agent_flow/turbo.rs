@@ -447,6 +447,7 @@ async fn ptc_resume_projects_media_and_waits_for_isolated_helpers() {
     .await;
     let mut request = task(&id);
     request.input.push(InputPart::Image {
+        number: None,
         source: moc_llm::ImageSource::Url("https://example.invalid/old.png".into()),
         detail: None,
     });

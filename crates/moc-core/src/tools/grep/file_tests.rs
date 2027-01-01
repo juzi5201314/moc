@@ -14,6 +14,70 @@ fn search(root: &Path, args: Value, anchors: &AnchorStore) -> SearchOutput {
 }
 
 #[test]
+fn paths_share_candidates_and_pages_across_overlapping_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src/lib")).unwrap();
+    for name in ["src/lib/a.rs", "src/lib/b.md", "z.rs", "other.rs"] {
+        std::fs::write(root.join(name), "hit\nhit\n").unwrap();
+    }
+    let anchors = AnchorStore::new();
+    let mut args = json!({
+        "pattern":"hit", "paths":["z.rs", "src", "src/lib/a.rs", "./src", "src/lib/b.md"],
+        "glob":["*.rs"], "limit":1
+    });
+    let page = search(root, args.clone(), &anchors);
+    assert_eq!(page.matches, 1);
+    assert!(page.content.contains("1:hit"));
+    assert_eq!(page.next[0]["paths"], json!(["src/lib/a.rs"]));
+    assert_eq!(page.next[1], json!({"skip":1}));
+    let mut resume = args.clone();
+    resume
+        .as_object_mut()
+        .unwrap()
+        .extend(page.next[0].as_object().unwrap().clone());
+    assert!(search(root, resume, &anchors).content.contains("2:hit"));
+    args["skip"] = 1.into();
+    args["files_only"] = true.into();
+    let rest = search(root, args, &anchors);
+    assert_eq!(rest.content, "z.rs");
+    assert!(rest.next.is_empty());
+
+    // 重叠根下的 a.rs 只占一个候选名额；glob 相对各自的根匹配。
+    let args = json!({"pattern":"hit", "paths":["src", "src/lib", "z.rs"],
+        "glob":["lib/*.rs", "/a.rs", "/z.rs"], "files_only":true});
+    let config = crate::config::GrepConfig {
+        max_candidate_files: 2,
+        ..Default::default()
+    };
+    let result = super::tests::run(root, args, config);
+    assert_eq!(result, "src/lib/a.rs\nz.rs");
+}
+
+#[test]
+fn invalid_paths_never_fall_back_to_searching_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    for mut args in [
+        json!({"paths":[]}),
+        json!({"paths":[""]}),
+        json!({"paths":["."], "path":"."}),
+        json!({"paths":[".", "history://raw"]}),
+        json!({"paths":["."], "offset":1}),
+    ] {
+        args["pattern"] = "hit".into();
+        let error = Search::new(
+            serde_json::from_value(args).unwrap(),
+            dir.path().to_owned(),
+            Default::default(),
+            CancellationToken::new(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "E_ARGUMENT");
+    }
+}
+
+#[test]
 fn nul_hole_reports_incomplete_and_text_retry_finds_the_tail() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -398,7 +398,7 @@ async fn interrupt_before_dispatch(
     support::mount_tool_rounds(&upstream, [round.clone()]).await;
     let config = CONFIG.replace(
         "[tools.bash]",
-        "[tools.bash]\ndeny_patterns=['guard_probe']",
+        "[sandbox]\ndefault_mode='full'\n[tools.bash]\ndeny_patterns=['guard_probe']",
     );
     let h = Harness::with_ask_support(&upstream.uri(), "openai_chat", &config).await;
     let id = h.session(engine).await;

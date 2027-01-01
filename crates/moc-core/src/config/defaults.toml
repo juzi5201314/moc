@@ -32,7 +32,7 @@ recent = 5
 
 [models.roles]
 # 对话角色可用 role:角色名 跟随其他角色（如 browser = "role:explore"）。可多级引用，不能成环。
-# 引用链须落到单个对话模型或 inherit；image_gen 不参与引用。
+# 引用链须落到单个对话模型或 inherit；image_gen 和 compaction_evidence 不参与引用。
 # 全局权限审批只读取全局引用链，须指定单个对话模型，不能继承会话。
 approval = "none"
 explore = "inherit"
@@ -44,7 +44,11 @@ plan_reviewer = "inherit"
 boost_worker = "inherit"
 boost_improver = "inherit"
 image_gen = "none"
+# 指定决策模型后，压缩时可向项目生效的服务发送少量任务和工具原文，可能计费。
+compaction_evidence = "none"
 
+[plan]
+unattended_strategy = "normal"
 [plan.review]
 mode = "manual"
 
@@ -108,7 +112,7 @@ allow_unsandboxed = true
 overlay_home = false
 # 所有受限模式共享宿主 /tmp 和有效的 TMPDIR
 share_host_tmp = true
-# 普通工作区复用缓存和工具链；限制外部读取时只挂载运行所需文件
+# 普通工作区共享通用缓存、特定工具缓存和工具链；限制外部读取时只挂载运行所需文件
 share_tool_paths = true
 # 永久只读目录批准，目录缺失或被替换时自动停用
 allowed_read_dirs = []
@@ -197,7 +201,7 @@ deny_patterns = [
 ]
 
 [tools.bash.limits]
-# 关闭时完全不介入；开启后每条 agent bash 各自独占一个资源范围，额度不共享。
+# 关闭时完全不介入；开启后每条模型命令有独立上限，可另设共享内存预算。
 enabled = false
 # CPU 核数上限；0 表示不限。Linux 走 cgroup CPUQuota（nproc 与 cargo 并发会跟着下降），
 # Windows 走 Job Object CPU rate（只限速，不改变并发度）。
@@ -207,6 +211,8 @@ cpu_cores = 4
 memory_high_bytes = 8589934592
 # 内存硬顶（字节）：超过按 OOM 终止；0 表示不设。仅 Linux 生效。
 memory_max_bytes = 12884901888
+# 同一 moc 进程内所有受限命令的内存总上限（字节，仅 Linux）；0 表示关闭。
+memory_total_bytes = 0
 # swap 预算（字节）：0 表示不限制。仅 Linux 生效。
 memory_swap_bytes = 4294967296
 
@@ -297,7 +303,7 @@ auto_continue = true
 
 [compaction.shake]
 enabled = true
-target = { mode = "net_percent", value = 17 }
+target = { mode = "net_percent", value = 35 }
 soft_trim_chars = 4000
 head_chars = 1500
 tail_chars = 1500

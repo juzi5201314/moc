@@ -1,6 +1,6 @@
 //! 文件例外按真实落点生成，最后追加用户拒绝，覆盖所有系统和用户授权。
 use crate::{
-    sandbox::{Access, SandboxPolicy, native::unavailable, runtime_read_roots},
+    sandbox::{Access, SandboxPolicy, ShellNetwork, native::unavailable, runtime_read_roots},
     tools::ToolError,
 };
 use moc_protocol::SessionPermission;
@@ -52,21 +52,62 @@ fn resolve(path: &Path) -> Result<PathBuf, ToolError> {
     Err(unavailable("workspace path cannot be resolved"))
 }
 
-fn paths<'a>(
-    rules: &mut Vec<String>,
-    action: &str,
-    list: impl IntoIterator<Item = &'a Path>,
-) -> Result<(), ToolError> {
-    let mut forms = BTreeSet::new();
-    for root in list {
-        let path = resolve(root)?;
-        let op = if path.is_file() && action.starts_with("allow") {
-            "literal"
+/// 只传路径与匹配方式。宿主不解析调用者提供的策略文本，也不重新跟随内层的符号链接。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+enum Filter {
+    File(PathBuf),
+    Tree(PathBuf),
+}
+
+impl Filter {
+    fn capture(path: &Path) -> Result<Self, ToolError> {
+        let path = resolve(path)?;
+        Ok(if path.is_file() {
+            Self::File(path)
         } else {
-            "subpath"
-        };
-        forms.insert(format!("({op} {})", literal(&path)?));
+            Self::Tree(path)
+        })
     }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::File(p) | Self::Tree(p) => p,
+        }
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        match self {
+            Self::File(_) => self == other,
+            Self::Tree(root) => other.path().starts_with(root),
+        }
+    }
+
+    fn form(&self) -> Result<String, ToolError> {
+        let op = match self {
+            Self::File(_) => "literal",
+            Self::Tree(_) => "subpath",
+        };
+        Ok(format!("({op} {})", literal(self.path())?))
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::sandbox) struct Rules {
+    strict: bool,
+    pub(super) worker: bool,
+    pub(super) network: ShellNetwork,
+    reads: Vec<Filter>,
+    writes: Vec<Filter>,
+    deny_read: Vec<PathBuf>,
+    deny_write: Vec<PathBuf>,
+}
+
+fn paths(rules: &mut Vec<String>, action: &str, list: &[Filter]) -> Result<(), ToolError> {
+    let forms = list
+        .iter()
+        .map(Filter::form)
+        .collect::<Result<BTreeSet<_>, _>>()?;
     if !forms.is_empty() {
         rules.push(format!(
             "({action} {})",
@@ -92,116 +133,190 @@ pub(in crate::sandbox) fn compile(
     entry: &Path,
     worker: bool,
 ) -> Result<String, ToolError> {
-    let scratch = policy.scratch()?;
-    let strict = worker || policy.mode == SessionPermission::WorkspaceOnly;
-    let mut rules = vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
-    let roots = if worker { vec![] } else { policy.roots(true) };
-    if !worker
-        && [program, entry]
-            .iter()
-            .any(|p| policy.denied(p, Access::Read))
-    {
-        return Err(unavailable("required application files denied"));
-    }
-    let private = [
-        scratch.tmp.as_path(),
-        scratch.var_tmp.as_path(),
-        scratch.home.as_path(),
-    ];
-    if strict {
-        rules.push("(deny file-read-data)".into());
-        rules.push("(allow file-read-data (literal \"/\"))".into());
-        let runtime: &[&str] = if worker {
-            &[
-                "/System/Library",
-                "/usr/lib",
-                "/private/var/db/timezone",
-                "/dev/null",
-                "/dev/urandom",
-                "/dev/random",
-            ]
-        } else {
-            runtime_read_roots()
-        };
-        paths(
-            &mut rules,
-            "allow file-read-data",
-            runtime
+    Rules::capture(policy, program, entry, worker)?.render(entry, None)
+}
+
+impl Rules {
+    pub(in crate::sandbox) fn capture(
+        policy: &SandboxPolicy,
+        program: &Path,
+        entry: &Path,
+        worker: bool,
+    ) -> Result<Self, ToolError> {
+        let scratch = policy.scratch()?;
+        let strict = worker || policy.mode == SessionPermission::WorkspaceOnly;
+        let roots = if worker { vec![] } else { policy.roots(true) };
+        if !worker
+            && [program, entry]
+                .iter()
+                .any(|p| policy.denied(p, Access::Read))
+        {
+            return Err(unavailable("required application files denied"));
+        }
+        let private = [
+            scratch.tmp.as_path(),
+            scratch.var_tmp.as_path(),
+            scratch.home.as_path(),
+        ];
+        let mut reads = Vec::new();
+        if strict {
+            let runtime: &[&str] = if worker {
+                &[
+                    "/System/Library",
+                    "/usr/lib",
+                    "/private/var/db/timezone",
+                    "/dev/null",
+                    "/dev/urandom",
+                    "/dev/random",
+                ]
+            } else {
+                runtime_read_roots()
+            };
+            reads = runtime
                 .iter()
                 .map(Path::new)
                 .chain(private)
-                .chain(roots.iter().map(|r| r.path)),
-        )?;
-        // 可执行文件可能位于项目内；只允许读取映像自身，不能开放父目录。
-        rules.push(format!(
-            "(allow file-read-data (literal {}) (literal {}))",
-            literal(entry)?,
-            literal(program)?
-        ));
-    }
-    rules.push("(deny file-write*)".into());
-    paths(
-        &mut rules,
-        "allow file-write*",
-        private.into_iter().chain(
-            roots
-                .iter()
-                .filter(|r| r.access == Access::Write)
-                .map(|r| r.path),
-        ),
-    )?;
-    rules.push("(allow file-write-data (literal \"/dev/null\"))".into());
-    if worker {
-        rules.push("(deny process-fork)".into());
-        rules.push("(deny process-exec)".into());
-        rules.push(format!(
-            "(allow process-exec (literal {}))",
-            literal(entry)?
-        ));
-    } else {
-        rules.push(r#"(allow file-write-data file-ioctl (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))"#.into());
-    }
-    rules.push("(deny signal) (allow signal (target same-sandbox))".into());
-    rules.push(
-        "(deny process-info*) (allow process-info* (target self) (target same-sandbox))".into(),
-    );
-    if worker || !policy.network.external() {
-        rules.push("(deny network*)".into());
-        if !worker && policy.network == crate::sandbox::ShellNetwork::Loopback {
-            rules.push(r#"(allow network-bind network-inbound (local ip "localhost:*"))"#.into());
-            rules.push(r#"(allow network-outbound (remote ip "localhost:*"))"#.into());
+                .chain(roots.iter().map(|r| r.path))
+                .map(Filter::capture)
+                .collect::<Result<_, _>>()?;
+            reads.push(Filter::File(entry.to_owned()));
+            reads.push(Filter::File(program.to_owned()));
         }
-    } else {
-        // 路径过滤只匹配本地套接字，不能通过宿主代理套接字绕过严格读取。
-        if strict {
+        let writes = private
+            .into_iter()
+            .chain(
+                roots
+                    .iter()
+                    .filter(|r| r.access == Access::Write)
+                    .map(|r| r.path),
+            )
+            .map(Filter::capture)
+            .collect::<Result<_, _>>()?;
+        let denies = |paths: &[PathBuf]| paths.iter().map(|p| resolve(p)).collect::<Result<_, _>>();
+        Ok(Self {
+            strict,
+            worker,
+            network: if worker {
+                ShellNetwork::Off
+            } else {
+                policy.network
+            },
+            reads,
+            writes,
+            deny_read: denies(&policy.deny_read)?,
+            deny_write: denies(&policy.deny_write)?,
+        })
+    }
+
+    /// 外层只接受普通工作区。可写范围取交集，拒绝项取并集；严格读取和 Worker 禁止派生由内层追加。
+    pub(super) fn delegated(mut self, outer: &Self, entry: &Path) -> Result<String, ToolError> {
+        if outer.strict || (self.worker && (!self.strict || self.network != ShellNetwork::Off)) {
+            return Err(unavailable("invalid nested workspace isolation mode"));
+        }
+        if !super::permits(outer.network, self.network) {
+            return Err(unavailable(moc_i18n::t!("core.sandbox.nested_network")));
+        }
+        if self.reads.len() + self.writes.len() + self.deny_read.len() + self.deny_write.len() > 512
+        {
+            return Err(unavailable("too many nested sandbox paths"));
+        }
+        for path in self
+            .writes
+            .iter()
+            .chain(&self.reads)
+            .map(Filter::path)
+            .chain(
+                self.deny_read
+                    .iter()
+                    .chain(&self.deny_write)
+                    .map(PathBuf::as_path),
+            )
+        {
+            if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+                return Err(unavailable("invalid nested sandbox path"));
+            }
+            literal(path)?;
+        }
+        let mut writes = BTreeSet::new();
+        for child in &self.writes {
+            for parent in &outer.writes {
+                if parent.contains(child) {
+                    writes.insert(child.clone());
+                } else if child.contains(parent) {
+                    writes.insert(parent.clone());
+                }
+            }
+        }
+        self.writes = writes.into_iter().collect();
+        self.deny_read.extend_from_slice(&outer.deny_read);
+        self.deny_write.extend_from_slice(&outer.deny_write);
+        self.render(entry, None)
+    }
+
+    pub(super) fn render(
+        &self,
+        entry: &Path,
+        endpoint: Option<&Path>,
+    ) -> Result<String, ToolError> {
+        let mut rules = vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
+        if self.strict {
+            rules.push("(deny file-read-data)".into());
+            rules.push("(allow file-read-data (literal \"/\"))".into());
+            paths(&mut rules, "allow file-read-data", &self.reads)?;
+        }
+        rules.push("(deny file-write*)".into());
+        paths(&mut rules, "allow file-write*", &self.writes)?;
+        rules.push("(allow file-write-data (literal \"/dev/null\"))".into());
+        if self.worker {
+            rules.push("(deny process-fork)".into());
+            rules.push("(deny process-exec)".into());
+            rules.push(format!(
+                "(allow process-exec (literal {}))",
+                literal(entry)?
+            ));
+        } else {
+            rules.push(r#"(allow file-write-data file-ioctl (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))"#.into());
+        }
+        rules.push("(deny signal) (allow signal (target same-sandbox))".into());
+        rules.push(
+            "(deny process-info*) (allow process-info* (target self) (target same-sandbox))".into(),
+        );
+        if !self.network.external() {
+            rules.push("(deny network*)".into());
+            if self.network == ShellNetwork::Loopback {
+                rules.push(
+                    r#"(allow network-bind network-inbound (local ip "localhost:*"))"#.into(),
+                );
+                rules.push(r#"(allow network-outbound (remote ip "localhost:*"))"#.into());
+            }
+            if let Some(socket) = endpoint {
+                rules.push(format!(
+                    "(allow network-outbound (literal {}))",
+                    literal(socket)?
+                ));
+            }
+        } else if self.strict {
             rules.push(r#"(deny network-bind network-outbound (subpath "/"))"#.into());
             paths(
                 &mut rules,
                 "allow network-bind network-outbound",
-                private.into_iter().chain(
-                    roots
-                        .iter()
-                        .filter(|r| r.access == Access::Write)
-                        .map(|r| r.path),
-                ),
+                &self.writes,
             )?;
         }
+        let mut denied: Vec<_> = self.deny_read.iter().cloned().map(Filter::Tree).collect();
+        paths(
+            &mut rules,
+            "deny file-read* file-read-data file-read-metadata",
+            &denied,
+        )?;
+        denied.extend(self.deny_write.iter().cloned().map(Filter::Tree));
+        paths(
+            &mut rules,
+            "deny file-write* file-write-data network-bind network-outbound",
+            &denied,
+        )?;
+        Ok(rules.join(" "))
     }
-    paths(
-        &mut rules,
-        "deny file-read* file-read-data file-read-metadata",
-        policy.deny_read.iter().map(PathBuf::as_path),
-    )?;
-    paths(
-        &mut rules,
-        "deny file-write* file-write-data network-bind network-outbound",
-        policy
-            .deny_write
-            .iter()
-            .chain(&policy.deny_read)
-            .map(PathBuf::as_path),
-    )?;
-    Ok(rules.join(" "))
 }
 
 #[cfg(test)]
@@ -265,5 +380,49 @@ mod tests {
     fn sbpl_escapes_quotes_and_backslashes() {
         assert_eq!(literal(Path::new(r#"/a"b\c"#)).unwrap(), r#""/a\"b\\c""#);
         assert!(literal(Path::new("/a\nb")).is_err());
+    }
+
+    #[test]
+    fn delegated_rules_never_enlarge_the_outer_profile() {
+        use crate::sandbox::ShellNetwork::{Loopback, Off, Open};
+        let base = tempfile::tempdir().unwrap();
+        let work = base.path().join("inside");
+        std::fs::create_dir(&work).unwrap();
+        let exe = Path::new("/bin/sh");
+        let mut parent = policy(&work, SessionPermission::Workspace);
+        parent.network = Loopback;
+        parent.deny_read.push(work.join("hidden"));
+        parent.deny_write.push(work.join("locked"));
+        let outer = Rules::capture(&parent, exe, exe, false).unwrap();
+        let mut child = policy(base.path(), SessionPermission::WorkspaceOnly);
+        child.deny_read.push(work.join("private"));
+        for network in [Open, Loopback, Off] {
+            child.network = network;
+            let inner = Rules::capture(&child, exe, exe, false).unwrap();
+            let result = inner.delegated(&outer, exe);
+            if network == Open {
+                assert!(result.is_err());
+                continue;
+            }
+            let text = result.unwrap();
+            assert!(text.contains("(deny file-read-data)"));
+            assert!(text.contains("(deny network*)"));
+            assert_eq!(text.contains("localhost:*"), network == Loopback);
+            let writes = text
+                .split("(allow file-write* ")
+                .nth(1)
+                .unwrap()
+                .split("(allow file-write-data")
+                .next()
+                .unwrap();
+            assert!(writes.contains(&literal(&parent.workspace).unwrap()));
+            assert!(!writes.contains(&literal(&child.workspace).unwrap()));
+            for name in ["hidden", "locked", "private"] {
+                assert!(text.contains(name));
+            }
+        }
+        let mut bad = Rules::capture(&child, exe, exe, false).unwrap();
+        bad.writes.push(Filter::Tree("/tmp/../outside".into()));
+        assert!(bad.delegated(&outer, exe).is_err());
     }
 }

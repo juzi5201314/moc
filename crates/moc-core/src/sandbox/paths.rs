@@ -77,6 +77,7 @@ pub(crate) struct ShellGrant {
 pub(crate) enum Source {
     Temporary,
     Cache,
+    BuildCache,
     Toolchain,
     Entry,
     PnpmStore,

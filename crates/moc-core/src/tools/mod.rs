@@ -26,9 +26,11 @@ pub mod plugin;
 pub mod ptc;
 pub mod read;
 pub mod report;
+mod sketch_check;
 pub(crate) mod terminal;
 pub mod todo;
 pub mod webfetch;
+mod widget_check;
 pub mod write;
 pub use job::JobManager;
 pub use output::ToolOutput;
@@ -575,6 +577,7 @@ pub trait Tool: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ToolScope {
     plan_reviewer: bool,
+    planning_helper: bool,
     evidence_reviewer: bool,
     read_only_agent: bool,
     pub(crate) boost_root: bool,
@@ -584,6 +587,7 @@ pub struct ToolScope {
     pub(crate) read_only_turn: bool,
     review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
+    pub(crate) swarm_leftovers: bool,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
     /// 是否在子代理里（`yield` 只对子代理开放）。
@@ -605,6 +609,7 @@ impl ToolScope {
     pub fn top() -> Self {
         Self {
             plan_reviewer: false,
+            planning_helper: false,
             evidence_reviewer: false,
             read_only_agent: false,
             boost_root: false,
@@ -615,6 +620,7 @@ impl ToolScope {
             review_revision: false,
             control_agents: true,
             swarm: None,
+            swarm_leftovers: false,
             subagent: false,
             fusion: false,
             policy: None,
@@ -640,16 +646,28 @@ impl ToolScope {
     pub(crate) fn for_metadata(
         state: &crate::session::state::SessionMetadata,
         config: &crate::config::ResolvedConfig,
-        roles: std::collections::BTreeMap<String, String>,
+        mut roles: std::collections::BTreeMap<String, String>,
     ) -> Self {
-        let turbo_worker =
-            state.session.agent_preset.as_deref() == Some(crate::agents::turbo::ROLE);
+        if state.plan_active {
+            roles.retain(|name, _| crate::agents::roles::plan_role(name));
+        }
+        let turbo_worker = state.session.agent_preset.as_deref()
+            == Some(crate::agents::turbo::ROLE)
+            || state.isolated_swarm;
         Self {
             swarm: state.swarm,
+            swarm_leftovers: !state.session.is_subagent()
+                && !state.plan_active
+                && !state.turbo_root
+                && !state.boost_root
+                && crate::worktree::swarm::leftover::available(&config.home, &state.session.id),
             plan_reviewer: state.session.agent_preset.as_deref()
-                == Some(crate::agents::preset::PLAN_REVIEWER),
+                == Some(crate::agents::preset::PLAN_REVIEWER)
+                || state.session.id.starts_with(crate::ids::REVIEW_PREFIX),
             evidence_reviewer: state.evidence_reviewer,
             boost_root: state.boost_root,
+            planning_helper: state.session.agent_preset.as_deref()
+                == Some(crate::agents::planning::ROLE),
             turbo_root: state.turbo_root,
             turbo_worker,
             boost_worker: crate::agents::boost::managed(state.session.agent_preset.as_deref()),
@@ -681,6 +699,10 @@ impl ToolScope {
     fn permits_tool(&self, tool: &dyn Tool) -> bool {
         match tool.origin() {
             // MCP 服务不受本地目录能力约束；插件只能经只读桥调用本地工具。
+            ToolOrigin::Mcp | ToolOrigin::Plugin if self.planning_helper => false,
+            ToolOrigin::Mcp | ToolOrigin::Plugin if self.turbo_worker && self.swarm.is_some() => {
+                false
+            }
             ToolOrigin::Mcp if self.turbo_root || self.turbo_worker => false,
             ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
             ToolOrigin::Plugin if self.plan_reviewer => false,
@@ -688,6 +710,12 @@ impl ToolScope {
         }
     }
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if name == "swarm_worktree" {
+            return self.swarm_leftovers && !self.read_only_turn && !self.read_only_agent;
+        }
+        if self.planning_helper {
+            return matches!(name, "read" | "grep" | "find" | "yield");
+        }
         if name == "turbo" {
             return self.turbo_root;
         }
@@ -750,6 +778,7 @@ impl ToolScope {
         }
         let visible = match name {
             "spawn_agent" => self.control_agents && !self.roles.is_empty(),
+            "wait_agent" if self.plan_reviewer => self.control_agents && !self.roles.is_empty(),
             "sidekick" => self.fusion && self.control_agents,
             "stop_agent" | "retry_agent" | "wait_agent" => self.control_agents,
             "yield" => self.subagent,
@@ -828,7 +857,7 @@ impl ToolScope {
             return text.into();
         }
         if tool.name() == "grep" && !self.permits("edit") {
-            return "Search workspace content with one regex or multiple literals. Use structuredContent.reads for exact read ranges; skip pages files, offset resumes one file.".into();
+            return "Search recursively. Batch with paths or glob. Use structuredContent.reads for exact ranges; skip pages files, offset resumes one file.".into();
         }
         tool.description().into()
     }
@@ -921,6 +950,7 @@ impl ToolRegistry {
                 Arc::new(agent::YieldTool),
                 Arc::new(agent::SidekickTool),
                 Arc::new(crate::swarm::BoardTool("swarm")),
+                Arc::new(crate::swarm::BoardTool("swarm_worktree")),
                 Arc::new(crate::swarm::BoardTool("post_message")),
                 Arc::new(crate::swarm::BoardTool("read_board")),
                 Arc::new(crate::swarm::BoardTool("swarm_wait")),

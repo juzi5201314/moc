@@ -149,7 +149,7 @@ export default function UpdateDialog() {
   const error = failure ?? status.error;
   let title = t("up.check");
   if (target)
-    title = ready ? t("up.installed", { tag: versionTag(target) }) : `moc ${versionTag(target)}`;
+    title = ready ? t("up.ready", { tag: versionTag(target) }) : `moc ${versionTag(target)}`;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto">

@@ -43,6 +43,7 @@ impl Default for Transfers {
     }
 }
 struct Transfer {
+    owner: Option<(String, std::sync::Weak<crate::session::SessionRecord>)>,
     file: File,
     len: u64,
     touched: Instant,
@@ -112,6 +113,7 @@ fn freeze<T: serde::Serialize>(value: &T) -> Result<Frozen, RpcError> {
     Ok(match spool.file {
         None => Frozen::Inline(spool.memory),
         Some(file) => Frozen::File(Transfer {
+            owner: None,
             file,
             len: spool.len,
             touched: Instant::now(),
@@ -138,6 +140,12 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
 ) -> Result<SessionAttachSnapshotPayload<T>, RpcError> {
     let connection = ctx.connection_id();
     let slot = acquire_slot(core)?;
+    let sid = snapshot.session.id.clone();
+    let owner = core
+        .inner
+        .sessions
+        .get_loaded(&sid)
+        .map(|record| (sid, Arc::downgrade(&record)));
     let prepared = moc_shared::task::spawn_blocking(move || {
         let mut transfer = match freeze(&snapshot)? {
             Frozen::Inline(bytes) => {
@@ -150,6 +158,7 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
             Frozen::File(transfer) => transfer,
         };
         drop(snapshot);
+        transfer.owner = owner;
         transfer.slot = Some(slot);
         let id = uuid::Uuid::now_v7().to_string();
         let SessionHistoryResult::Chunk {
@@ -237,14 +246,34 @@ pub(super) async fn handle(
     match params {
         SessionHistoryParams::Open { page } => {
             let slot = acquire_slot(core)?;
+            let sid = page.session_id.clone();
+            let record = core
+                .inner
+                .sessions
+                .get(&sid)
+                .await
+                .map_err(super::errors::to_rpc)?;
             let page = core.session_load_page(ctx.clone(), page).await?;
-            send(core, &ctx, slot, page, |page| SessionHistoryResult::Page {
-                page: Box::new(page),
-            })
+            send(
+                core,
+                &ctx,
+                slot,
+                (sid, Arc::downgrade(&record)),
+                page,
+                |page| SessionHistoryResult::Page {
+                    page: Box::new(page),
+                },
+            )
             .await
         }
         SessionHistoryParams::View { session_id, target } => {
             let slot = acquire_slot(core)?;
+            let record = core
+                .inner
+                .sessions
+                .get(&session_id)
+                .await
+                .map_err(super::errors::to_rpc)?;
             let part = core
                 .inner
                 .sessions
@@ -255,11 +284,16 @@ pub(super) async fn handle(
                 )
                 .await
                 .map_err(super::errors::to_rpc)?;
-            send(core, &ctx, slot, part, |payload| {
-                SessionHistoryResult::View {
+            send(
+                core,
+                &ctx,
+                slot,
+                (session_id, Arc::downgrade(&record)),
+                part,
+                |payload| SessionHistoryResult::View {
                     payload: Box::new(payload),
-                }
-            })
+                },
+            )
             .await
         }
         SessionHistoryParams::Read {
@@ -272,6 +306,20 @@ pub(super) async fn handle(
                 .history_transfers
                 .lock()
                 .get(connection, &transfer_id)?;
+            let owner = transfer.lock().owner.clone();
+            let _access = if let Some((sid, weak)) = owner {
+                let record = weak
+                    .upgrade()
+                    .ok_or_else(|| invalid(&t!("core.history.closed")))?;
+                let access = record.files.clone().read_owned().await;
+                core.inner
+                    .sessions
+                    .check_record(&sid, &record)
+                    .map_err(super::errors::to_rpc)?;
+                Some(access)
+            } else {
+                None
+            };
             let read_id = transfer_id.clone();
             let result = moc_shared::task::spawn_blocking(move || {
                 transfer.lock().read(read_id, offset, max_bytes)
@@ -312,6 +360,7 @@ async fn send<T: serde::Serialize + Send + 'static>(
     core: &Core,
     ctx: &RequestContext,
     slot: tokio::sync::OwnedSemaphorePermit,
+    owner: (String, std::sync::Weak<crate::session::SessionRecord>),
     payload: T,
     inline: fn(T) -> SessionHistoryResult,
 ) -> Result<SessionHistoryResult, RpcError> {
@@ -320,6 +369,7 @@ async fn send<T: serde::Serialize + Send + 'static>(
             return Ok::<_, RpcError>((inline(payload), None));
         };
         drop(payload);
+        transfer.owner = Some(owner);
         transfer.slot = Some(slot);
         let id = uuid::Uuid::now_v7().to_string();
         let reply = transfer.read(id.clone(), 0, None)?;

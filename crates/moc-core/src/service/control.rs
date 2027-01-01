@@ -8,13 +8,13 @@
 //!   入口映射为 [`SessionAction`]，经过同一张纯函数表裁决。
 //! - **续跑与提醒护栏**：[`SessionControlSnapshot::can_continue_goal`] 与
 //!   [`SessionControlSnapshot::should_inject_goal_reminder`] 确保即使历史日志里遗留混合状态，
-//!   也不会在 `Plan` / 待审计划 / `Swarm` 中误触发 Goal 续跑或注入不可用工具提醒。
+//!   也不会在 `Plan` / `Swarm` 中误触发 Goal 续跑或注入不可用工具提醒。
 
 use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_protocol::RpcError;
-use moc_protocol::methods::{GoalPhase, GrillIntensity, PlanStatus, SwarmPhase};
+use moc_protocol::methods::{GoalPhase, GrillIntensity, SwarmPhase};
 
 use super::operation::ClientCapabilitySnapshot;
 use super::{CoreInner, invalid_params, to_rpc};
@@ -76,7 +76,7 @@ pub(crate) enum SessionAction {
     Grill {
         intensity: GrillIntensity,
     },
-    /// 批准 / 拒绝 / 恢复计划。
+    /// 批准待审或归档计划。
     PlanApprove,
     /// 批注修订计划。
     PlanRevise,
@@ -99,8 +99,6 @@ pub(crate) struct SessionControlSnapshot {
     pub swarm_phase: Option<SwarmPhase>,
     pub swarm_paused: bool,
     pub plan_active: bool,
-    /// 是否存在处于 `Submitted`（等待人工审阅）状态的计划。
-    pub has_submitted_plan: bool,
     pub goal_phase: Option<GoalPhase>,
     pub pending_sidekick: bool,
     pub boost: bool,
@@ -125,10 +123,6 @@ impl SessionControlSnapshot {
             swarm_phase,
             swarm_paused,
             plan_active: state.plan_active,
-            has_submitted_plan: state
-                .plans
-                .iter()
-                .any(|plan| plan.status == PlanStatus::Submitted),
             goal_phase: state.goal.as_ref().map(|goal| goal.phase),
             pending_sidekick: state.pending_sidekick.is_some(),
             boost: state.boost.is_some(),
@@ -146,13 +140,12 @@ impl SessionControlSnapshot {
         self.goal_phase == Some(GoalPhase::Active)
     }
 
-    /// 纵深防御续跑门控：仅顶层非蜂群、非 Plan、无待审计划且 Goal 为 `Active` 时允许自动续跑。
+    /// 仅顶层非蜂群、非 Plan 且 Goal 为 `Active` 时允许自动续跑。
     pub(crate) fn can_continue_goal(&self) -> bool {
         !self.is_subagent
             && !self.swarm_member
             && !self.swarm_active()
             && !self.plan_active
-            && !self.has_submitted_plan
             && !self.boost
             && !self.turbo
             && self.goal_active()
@@ -284,7 +277,6 @@ pub(crate) fn check_action(
             if snapshot.is_subagent
                 || snapshot.swarm_active()
                 || snapshot.plan_active
-                || snapshot.has_submitted_plan
                 || snapshot.goal_active()
                 || snapshot.pending_sidekick
             {
@@ -623,12 +615,16 @@ mod tests {
     }
 
     #[test]
-    fn submitted_plan_suppresses_goal_continuation_as_defense_in_depth() {
-        let hybrid = SessionControlSnapshot {
-            goal_phase: Some(GoalPhase::Active),
-            has_submitted_plan: true,
-            ..standard()
-        };
-        assert!(!hybrid.can_continue_goal());
+    fn plan_mode_blocks_goal_continuation_boost_and_turbo_until_exit() {
+        let mut snapshot = standard();
+        for active in [true, false] {
+            snapshot.plan_active = active;
+            for action in [SessionAction::BoostStart, SessionAction::TurboStart] {
+                assert_eq!(check_action(&snapshot, action).is_ok(), !active);
+            }
+            snapshot.goal_phase = Some(GoalPhase::Active);
+            assert_eq!(snapshot.can_continue_goal(), !active);
+            snapshot.goal_phase = None;
+        }
     }
 }

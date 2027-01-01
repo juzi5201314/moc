@@ -130,6 +130,8 @@ pub struct WebState {
     pub visual_boost: bool,
     /// 输入框状态条上下文占用指示器的样式。
     pub context_indicator: WebContextIndicator,
+    /// 会话栏按会话活动自动排列工作区，不覆盖手动顺序。
+    pub auto_sort_workspaces: bool,
     /// 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
     pub workspaces: Vec<String>,
 }
@@ -168,6 +170,7 @@ impl Default for WebState {
             sketch_style: WebSketchStyle::HandDrawn,
             visual_boost: true,
             context_indicator: WebContextIndicator::Zones,
+            auto_sort_workspaces: false,
             workspaces: Vec::new(),
         }
     }
@@ -366,6 +369,9 @@ pub struct WebSessionMeta {
     pub unread: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<String>,
+    /// 各工作区 Todo 分区的手动顺序；独立于常规会话的 `order_by_cwd` / `manual_order_cwds`。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub todo_order_by_cwd: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dismissed_alerts: BTreeMap<String, WebDismissedAlerts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -385,6 +391,9 @@ pub struct WebSessionMetaPatchParams {
     /// 保存指定工作区的手动会话顺序；空数组表示恢复按最近更新时间排序。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set_manual_order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 保存指定工作区 Todo 分区的手动顺序；空数组或不足两条时清除该工作区的 Todo 手动顺序。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_todo_order_by_cwd: BTreeMap<String, Vec<String>>,
     /// 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_recent_workspaces: Vec<String>,
@@ -486,6 +495,7 @@ mod tests {
                 sketch_style: WebSketchStyle::Clean,
                 visual_boost: true,
                 context_indicator: WebContextIndicator::Pie,
+                auto_sort_workspaces: true,
                 workspaces: vec!["/repo".into()],
             },
         };
@@ -514,6 +524,7 @@ mod tests {
                     "sketch_style": "clean",
                     "visual_boost": true,
                     "context_indicator": "pie",
+                    "auto_sort_workspaces": true,
                     "workspaces": ["/repo"],
                 },
             })
@@ -528,6 +539,7 @@ mod tests {
             serde_json::from_value(json!({"theme": "light"})).expect("可反序列化");
         assert_eq!(sparse.history_scope, WebHistoryScope::Workspace);
         assert_eq!(sparse.work_collapse, WebWorkCollapse::Previous);
+        assert!(!sparse.auto_sort_workspaces);
         assert_eq!(
             sparse,
             WebState {

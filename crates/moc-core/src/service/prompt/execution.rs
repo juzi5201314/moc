@@ -49,6 +49,21 @@ pub(super) fn run_prompt_locked<'a>(
     run: PromptRun,
 ) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
     Box::pin(async move {
+        // 准备阶段可能递归恢复挂起的子代理，避免此时叠加整个执行循环的栈帧。
+        let prepared = input::prepare(&inner, op, &mut params, &record, &run).await?;
+        run_prepared(inner, op, params, record, run, prepared).await
+    })
+}
+
+fn run_prepared<'a>(
+    inner: Arc<CoreInner>,
+    op: &'a OperationContext,
+    params: moc_protocol::methods::PromptParams,
+    record: Arc<crate::session::SessionRecord>,
+    run: PromptRun,
+    prepared: input::Prepared,
+) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
+    Box::pin(async move {
         let input::Prepared {
             state_snapshot,
             project,
@@ -69,7 +84,7 @@ pub(super) fn run_prompt_locked<'a>(
             first_prompt,
             prepared_sidekick,
             abandoned_ptc_journals,
-        } = input::prepare(&inner, op, &mut params, &record, &run).await?;
+        } = prepared;
         let project_config = Arc::clone(&project.config);
         let runtime = inner.runtime(&params.session_id).await;
         let guard = runtime

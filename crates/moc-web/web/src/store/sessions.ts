@@ -20,6 +20,7 @@ import { usePrefs } from "./prefs";
 import {
   applyStoredOrder,
   type OrderByCwd,
+  type TodoOrderByCwd,
   useSessionMeta,
   waitForSessionMeta,
   workspaceKey,
@@ -36,6 +37,7 @@ export type DraftWorktreeConfig = {
 
 /** 首次发送前的本地会话参数。 */
 export type DraftSession = {
+  planningStrategy?: import("@/protocol/types").PlanStrategy;
   cwd: string;
   model?: string;
   engine: SessionEngine;
@@ -59,12 +61,11 @@ export type Workspace = {
 type PendingSend = {
   atMs: number;
   epoch: number;
-  order?: OrderByCwd[string];
 };
 
 type ListedSession = SessionInfo & {
-  /** 同一轮按开始时间排序，结束通知也不能覆盖开工后的拖动。 */
-  runningOrder?: { operationId?: string | null; atMs: number; order?: OrderByCwd[string] };
+  /** 同一轮按服务端开始时间排序，避免进度更新或重新加载改变位置。 */
+  runningOrder?: { operationId?: string | null; atMs: number };
   /** 发送按最新在前排列，共享同一个 Core 时间；失败只撤回对应的那一次。 */
   optimistic?: { confirmedAtMs: number; sends: PendingSend[]; keepThroughRefresh: number };
 };
@@ -101,9 +102,48 @@ const summaryEpochs = new WeakMap<SessionStatusSummary, number>();
 /** 回执本身不改变位置；记录此时已发出的列表请求，避免用其迟到的空闲状态撤回发送。 */
 const completedAtRefresh = new WeakMap<PendingSend, number>();
 
+// 摘要不含工作区，也可能来自子代理。合并同一批未知 ID，只用顶层列表确认是否可见。
+const missingSessions = new Set<string>();
+let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
+let discovering = false;
+let resumed = false;
+
+export function refreshSessionsOnResume(): void {
+  resumed = true;
+  scheduleDiscovery();
+}
+
+function scheduleDiscovery(): void {
+  if (discoveryTimer !== undefined || discovering) return;
+  discoveryTimer = setTimeout(async () => {
+    discoveryTimer = undefined;
+    const state = useSessions.getState();
+    const refresh =
+      resumed ||
+      [...missingSessions].some(
+        (id) => state.statuses[id]?.state !== "deleted" && !findSession(state, id),
+      );
+    missingSessions.clear();
+    resumed = false;
+    if (!refresh || useConnection.getState().status !== "online") return;
+    const epoch = statusEpoch;
+    discovering = true;
+    await state.refresh().catch(() => undefined);
+    if (epoch !== statusEpoch) return;
+    discovering = false;
+    // 查询途中还可能有其他会话首次落盘，不能被前一份快照吞掉。
+    if (resumed || missingSessions.size) scheduleDiscovery();
+  }, 150);
+}
+
 /** 连接断开时推进状态代际：离线期间保留旧摘要展示，重连后的新摘要不受旧连接版本号阻挡。 */
 export function advanceStatusEpoch(): void {
   statusEpoch += 1;
+  clearTimeout(discoveryTimer);
+  discoveryTimer = undefined;
+  discovering = false;
+  resumed = false;
+  missingSessions.clear();
 }
 
 function mergeStatusMap(
@@ -146,15 +186,16 @@ function replaceListed({ list, extra }: SessionsState, next: ListedSession) {
     : { list: list.map((item) => (item.id === next.id ? next : item)) };
 }
 
-function confirmedAt(session: ListedSession): number {
-  return session.optimistic?.confirmedAtMs ?? session.updated_at_ms;
+function withStatusFields(info: ListedSession, summary: SessionStatusSummary): ListedSession {
+  const title = summary.title || info.title;
+  const pending_plans = summary.pending_plans ?? 0;
+  return title === info.title && pending_plans === (info.pending_plans ?? 0)
+    ? info
+    : { ...info, title, pending_plans };
 }
 
-function promoteIfUnchanged(session: SessionInfo, order?: OrderByCwd[string]): void {
-  if (!order?.manual) return;
-  const meta = useSessionMeta.getState();
-  const cwd = workspaceKey(session);
-  if (meta.orderByCwd[cwd] === order) meta.bumpSession(cwd, session.id);
+function confirmedAt(session: ListedSession): number {
+  return session.optimistic?.confirmedAtMs ?? session.updated_at_ms;
 }
 
 type InfoSource = "activeSnapshot" | "idleSnapshot" | "patch";
@@ -184,7 +225,7 @@ function mergeActivity(
       // 请求早于发送或运行快照。只更新失败时要恢复的时间，不能替这次发送确认排序。
       optimistic = { ...bump, confirmedAtMs };
     } else if (confirmedAtMs > bump.confirmedAtMs) {
-      promoteIfUnchanged(info, send.order);
+      // Core 已确认本次新活动，撤掉临时本地时间，恢复使用服务端时间。
     } else if (source === "activeSnapshot") {
       optimistic = { ...bump, keepThroughRefresh: refreshSeq };
     } else if (running || source === "patch") {
@@ -214,7 +255,6 @@ function mergeActivity(
     runningOrder = {
       operationId: status.active_operation_id,
       atMs: status.active_operation_started_at_ms ?? confirmedAtMs,
-      order: send ? send.order : useSessionMeta.getState().orderByCwd[workspaceKey(info)],
     };
   }
   if (
@@ -282,8 +322,6 @@ function recordWorkFinished(
   }
 
   // 全局摘要也覆盖已离开或从未打开的顶层会话。
-  // 尚未确认的发送由 mergeActivity 核实时间，避免在这里提前写入手动顺序。
-  if (!session.optimistic) promoteIfUnchanged(session, session.runningOrder?.order);
   if (!isViewingSession(session.id)) useSessionMeta.getState().markUnread(session.id);
 }
 
@@ -295,6 +333,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
 
   refresh: async () => {
     const seq = ++refreshSeq;
+    const atRequest = get().statuses;
     const epoch = statusEpoch;
     const [result] = await Promise.all([
       rpc.call<SessionListResult>("session/list", {}),
@@ -316,6 +355,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
         // 重连时，列表响应也能补上已经观察到开始的工作终态。
         const previousEpoch = previous ? (summaryEpochs.get(previous) ?? epoch) : epoch;
         recordWorkFinished(known ?? info, previous, status, previousEpoch !== epoch);
+      } else if (status && status !== atRequest[info.id]) {
+        // 列表请求之后到达的推送也可能是该会话首次被发现，不能只保留运行态。
+        info = withStatusFields(info, status);
       }
       return mergeActivity(info, known, status, freshStatus ? "listWithStatus" : "list");
     };
@@ -370,15 +412,21 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     notifyStatusTransition(known, existing, summary, epochChanged);
     if (!known) {
       set({ statuses: nextStatuses });
+      // 子代理也有摘要；重试、排队等阶段变化不必反复扫描顶层列表。
+      if (
+        !existing ||
+        epochChanged ||
+        (summary.version > existing.version &&
+          (summary.state !== existing.state ||
+            summary.updated_at_ms !== existing.updated_at_ms ||
+            summary.title !== existing.title))
+      ) {
+        missingSessions.add(id);
+        scheduleDiscovery();
+      }
       return;
     }
-    const title = summary.title || known.title;
-    const pending_plans = summary.pending_plans;
-    const info =
-      title === known.title && pending_plans === known.pending_plans
-        ? known
-        : { ...known, title, pending_plans };
-    const next = mergeActivity(info, known, summary, "status");
+    const next = mergeActivity(withStatusFields(known, summary), known, summary, "status");
     // 只有状态标签变更时，无需重建列表并重新分组排序。
     if (next === known) set({ statuses: nextStatuses });
     else set({ statuses: nextStatuses, ...replaceListed(state, next) });
@@ -404,10 +452,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
       other.updated_at_ms >= at && workspaceKey(other) === cwd ? other.updated_at_ms + 1 : at;
     const listedAt = state.list.reduce(after, Date.now());
     const updated_at_ms = Object.values(state.extra).reduce(after, listedAt);
-    const send = {
+    const send: PendingSend = {
       atMs: updated_at_ms,
       epoch: statusEpoch,
-      order: useSessionMeta.getState().orderByCwd[cwd],
     };
     const optimistic = {
       confirmedAtMs: confirmedAt(session),
@@ -529,16 +576,37 @@ function putFirst(
 }
 
 /** 自动排序时，进行中和未读结果共用一个时间序列。等待用户操作仍属进行中。 */
+function isActiveSession(
+  session: ListedSession,
+  statuses?: ReadonlyMap<string, ResolvedSessionStatus>,
+): boolean {
+  const status = statuses?.get(session.id);
+  return Boolean(session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread);
+}
+
+/** 组内已按 compareSidebar 排序。在 Todo 置顶和手动排序前，取各组最新的活跃会话或最近更新的会话。 */
+export function orderWorkspacesByActivity(
+  groups: readonly Workspace[],
+  statuses: ReadonlyMap<string, ResolvedSessionStatus>,
+): Workspace[] {
+  return groups
+    .map((group) => {
+      const active = group.sessions.find((session) => isActiveSession(session, statuses));
+      return { group, active: Boolean(active), latest: active ?? group.sessions[0] };
+    })
+    .sort((a, b) => {
+      if (!a.latest) return b.latest ? 1 : 0;
+      if (!b.latest) return -1;
+      return Number(b.active) - Number(a.active) || compareSidebar(a.latest, b.latest);
+    })
+    .map(({ group }) => group);
+}
+
 export function prioritizeActiveSessions(
   sessions: SessionInfo[],
   statuses: ReadonlyMap<string, ResolvedSessionStatus>,
 ): SessionInfo[] {
-  return putFirst(sessions, (session) => {
-    const status = statuses.get(session.id);
-    return Boolean(
-      session.optimistic || status?.isRunning || status?.isBlocking || status?.isUnread,
-    );
-  });
+  return putFirst(sessions, (session) => isActiveSession(session, statuses));
 }
 
 /** 把手动标记为 Todo 的会话稳定置顶，其余会话保持既有顺序。 */
@@ -547,6 +615,103 @@ export function pinTodoSessions(
   todos: Readonly<Record<string, true>>,
 ): SessionInfo[] {
   return putFirst(sessions, (session) => Boolean(todos[session.id]));
+}
+
+export type WorkspaceSessionOrderOptions = {
+  statuses?: ReadonlyMap<string, ResolvedSessionStatus>;
+  todos?: Readonly<Record<string, true>>;
+  todoOrder?: readonly string[];
+  manualOrder?: OrderByCwd[string];
+};
+
+export type OrderedWorkspaceSessions = {
+  sessions: ListedSession[];
+  todoIds: string[];
+  activeIds: ReadonlySet<string>;
+  readIds: string[];
+  readBaseIds: string[];
+};
+
+/** 把暂时位于 Todo 或活跃分区的已手动排序会话按原相对位置插回，不改变可见已读项顺序。 */
+function mergeHiddenManualIds(
+  readIds: readonly string[],
+  manualIds: readonly string[],
+  readSet: ReadonlySet<string>,
+  liveSet: ReadonlySet<string>,
+): string[] {
+  let hasHidden = false;
+  for (const id of manualIds) {
+    if (!readSet.has(id) && liveSet.has(id)) {
+      hasHidden = true;
+      break;
+    }
+  }
+  if (!hasHidden) return [...readIds];
+  const result = [...readIds];
+  for (let i = manualIds.length - 1; i >= 0; i--) {
+    const id = manualIds[i];
+    if (readSet.has(id) || !liveSet.has(id)) continue;
+    let insertAt = result.length;
+    for (let j = i + 1; j < manualIds.length; j++) {
+      const anchor = result.indexOf(manualIds[j]);
+      if (anchor >= 0) {
+        insertAt = anchor;
+        break;
+      }
+    }
+    result.splice(insertAt, 0, id);
+  }
+  return result;
+}
+
+/**
+ * 在已按 `compareSidebar` 降序排列的同工作区会话上应用三层严格排序：
+ * 1. Todo 分区（有手动 Todo 顺序时优先沿用，否则活跃/未读优先 + 时间降序）
+ * 2. 活跃/未读分区（运行中、阻塞等待、未读结果、发送中，始终按时间降序混排）
+ * 3. 已读普通分区（启用手动排序时套用手动顺序，否则按时间降序）
+ */
+export function orderWorkspaceSessions(
+  recent: readonly ListedSession[],
+  { statuses, todos, todoOrder, manualOrder }: WorkspaceSessionOrderOptions,
+): OrderedWorkspaceSessions {
+  const todoBucket: ListedSession[] = [];
+  const activeBucket: ListedSession[] = [];
+  const readBucket: ListedSession[] = [];
+  const activeIds = new Set<string>();
+  const liveIds = new Set<string>();
+
+  for (const session of recent) {
+    liveIds.add(session.id);
+    if (todos?.[session.id]) {
+      todoBucket.push(session);
+    } else if (isActiveSession(session, statuses)) {
+      activeBucket.push(session);
+      activeIds.add(session.id);
+    } else {
+      readBucket.push(session);
+    }
+  }
+
+  const orderedTodos = todoOrder?.length
+    ? applyStoredOrder(todoBucket, todoOrder, (session) => session.id)
+    : statuses
+      ? prioritizeActiveSessions(todoBucket, statuses)
+      : todoBucket;
+  const orderedRead = manualOrder?.manual
+    ? applyStoredOrder(readBucket, manualOrder.ids, (session) => session.id)
+    : readBucket;
+  const readIds = orderedRead.map((session) => session.id);
+  const readBaseIds = manualOrder?.manual
+    ? mergeHiddenManualIds(readIds, manualOrder.ids, new Set(readIds), liveIds)
+    : readIds;
+
+  return {
+    sessions: [...orderedTodos, ...activeBucket, ...orderedRead],
+    todoIds: orderedTodos.map((session) => session.id),
+    activeIds,
+    readIds,
+    readBaseIds,
+  };
 }
 
 /**
@@ -561,6 +726,7 @@ export function groupWorkspaces(
   workspaceOrder: readonly string[] = [],
   recentWorkspaces: readonly string[] = [],
   todos?: Readonly<Record<string, true>>,
+  todoOrderByCwd: TodoOrderByCwd = {},
 ): Workspace[] {
   const groups = new Map<string, Workspace>();
   const ensure = (cwd: string) => {
@@ -579,18 +745,13 @@ export function groupWorkspaces(
   }
 
   for (const group of groups.values()) {
-    const order = orderByCwd[group.cwd];
     const recent: ListedSession[] = group.sessions.sort(compareSidebar);
-    let ordered = recent;
-    if (order?.manual) {
-      // 在当前手动顺序上预览发送，用户再次拖动后以新的顺序为准。
-      const pending = recent.filter((session) => session.optimistic?.sends[0].order === order);
-      const ids = pending.length
-        ? [...pending.map((session) => session.id), ...order.ids]
-        : order.ids;
-      ordered = applyStoredOrder(recent, ids, (session) => session.id);
-    }
-    group.sessions = todos ? pinTodoSessions(ordered, todos) : ordered;
+    const manualOrder = orderByCwd[group.cwd];
+    const todoOrder = todoOrderByCwd[group.cwd];
+    group.sessions =
+      manualOrder?.manual || todos || todoOrder?.length
+        ? orderWorkspaceSessions(recent, { todos, todoOrder, manualOrder }).sessions
+        : recent;
   }
 
   const byCwd = (group: Workspace) => group.cwd;

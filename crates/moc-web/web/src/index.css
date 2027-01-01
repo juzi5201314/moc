@@ -345,14 +345,29 @@
 
 /* ---------------- 滚动条：细、半透明，指针进入滚动区才显现 ----------------
    常驻滑块会在每张代码卡、diff 卡底部留一道灰条；改成类似 macOS 浮层滚动条，
-   悬停滚动区（含其子元素）时出现，离开即隐去，占位宽度不变所以不引起重排。
-   放进 base 层：未分层的规则会压过所有 utilities，`[scrollbar-width:none]` 之类的局部覆盖会失效。 */
+   仅在可滚动容器自身悬停时显现，避免通配符 *:hover 在指针移动时反复改动非滚动祖先的
+   scrollbar-color 并触发全屏重绘。放进 base 层以保证局部 [scrollbar-width:none] 生效。 */
 @layer base {
   * {
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
   }
-  *:hover {
+  :where(
+    [class*="overflow-y-auto"],
+    [class*="overflow-x-auto"],
+    [class*="overflow-auto"],
+    [class*="overflow-y-scroll"],
+    [class*="overflow-x-scroll"],
+    [class*="overflow-scroll"],
+    textarea,
+    .cm-scroller,
+    .xterm-viewport,
+    .moc-prose .katex-display,
+    [data-streamdown="table-scroll"],
+    [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]),
+    [cmdk-list],
+    [data-radix-select-viewport]
+  ):hover {
     scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent;
   }
   ::-webkit-scrollbar {
@@ -364,7 +379,22 @@
     border-radius: 9999px;
     background: transparent;
   }
-  :hover::-webkit-scrollbar-thumb {
+  :where(
+    [class*="overflow-y-auto"],
+    [class*="overflow-x-auto"],
+    [class*="overflow-auto"],
+    [class*="overflow-y-scroll"],
+    [class*="overflow-x-scroll"],
+    [class*="overflow-scroll"],
+    textarea,
+    .cm-scroller,
+    .xterm-viewport,
+    .moc-prose .katex-display,
+    [data-streamdown="table-scroll"],
+    [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]),
+    [cmdk-list],
+    [data-radix-select-viewport]
+  ):hover::-webkit-scrollbar-thumb {
     background: color-mix(in srgb, var(--muted-foreground) 22%, transparent) padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
@@ -376,10 +406,25 @@
   }
 }
 
-/* iOS 聚焦小字号编辑器时会自动放大页面，改变可视视口的缩放比例。 */
+/* 模态框打开时对静态主工作台做单次模糊并由 GPU 缓存，避免全屏 backdrop-filter 随弹窗内滚动逐帧重算。 */
+html[data-modal-backdrop="true"] body {
+  background-color: var(--chrome);
+}
+html[data-modal-backdrop="true"] [data-moc-app-frame] {
+  filter: blur(2px);
+}
+
+/* iOS 聚焦小字号输入控件时会自动放大页面，改变可视视口的缩放比例。 */
 @supports (-webkit-touch-callout: none) {
   .moc-composer-input {
     font-size: max(1rem, var(--moc-font-size));
+  }
+  @media (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: max(1rem, 16px);
+    }
   }
 }
 
@@ -872,6 +917,12 @@
   opacity: 1;
   pointer-events: auto;
 }
+@media (hover: none), (pointer: coarse) {
+  .moc-prose [data-streamdown="code-block-actions"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .moc-prose [data-streamdown="code-block-copy-button"] {
   display: grid;
   place-items: center;
@@ -910,8 +961,8 @@
   user-select: none;
 }
 @media (hover: hover) and (pointer: fine) {
-  :is([data-md-code], [data-streamdown="table-wrapper"]):not(:hover, :focus-within)
-    div[data-md-actions] {
+  :is([data-md-code], [data-streamdown="table-wrapper"], [data-md-svg]):not(:hover, :focus-within)
+    :is(div, span)[data-md-actions] {
     opacity: 0;
     pointer-events: none;
   }
@@ -953,11 +1004,20 @@
   overflow-y: hidden;
 }
 
+.moc-prose [data-md-svg] {
+  position: relative;
+  display: block;
+  margin: 1em 0;
+}
+.moc-prose [data-md-svg]:has(> svg[width]:not([width$="%"])) {
+  width: fit-content;
+  min-width: 4rem;
+  max-width: 100%;
+}
 .moc-prose .moc-svg-figure {
   display: block;
   max-width: 100%;
   height: auto;
-  margin: 1em 0;
   border-radius: var(--radius-xl);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
 }

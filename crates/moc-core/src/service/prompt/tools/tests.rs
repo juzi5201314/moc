@@ -28,6 +28,25 @@ fn outside_workspace_targets(
 }
 
 #[test]
+fn grep_checks_every_root_before_requesting_access() {
+    use authorization::read_approvals;
+    let dir = tempfile::tempdir().unwrap();
+    let (root, outside) = workspace(&dir);
+    let mut policy = crate::sandbox::SandboxPolicy::full(root.clone());
+    policy.mode = moc_protocol::SessionPermission::WorkspaceOnly;
+    let args = serde_json::json!({"paths":[".", outside, "restricted"]});
+    assert_eq!(
+        read_approvals(&root, "grep", &args, &policy).unwrap(),
+        [outside]
+    );
+    policy.deny_read.push(root.join("restricted"));
+    assert_eq!(
+        read_approvals(&root, "grep", &args, &policy).unwrap_err(),
+        root.join("restricted")
+    );
+}
+
+#[test]
 fn writes_inside_the_workspace_need_no_approval() {
     let directory = tempfile::tempdir().unwrap();
     let (root, _) = workspace(&directory);

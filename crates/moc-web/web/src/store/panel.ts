@@ -3,7 +3,7 @@
 // 本 store 保持对 files/terminal 的零依赖，带副作用的打开/关闭由 panel-actions.ts 协调。
 
 import { create } from "zustand";
-import type { FileTarget } from "@/lib/file-target";
+import { type FileTarget, normalizeFsPath } from "@/lib/file-target";
 import { readLegacyInspectorTab } from "./layout";
 
 export type GroupId = "primary" | "secondary";
@@ -287,6 +287,7 @@ function hydrateGroup(id: GroupId, raw: unknown): PanelGroup {
   if (!raw || typeof raw !== "object") return emptyGroup(id);
   const obj = raw as Partial<PersistedGroup>;
   const tabs: PanelTab[] = [];
+  let active = typeof obj.active === "string" && obj.active !== "launcher" ? obj.active : null;
   let hadLegacyLauncher = false;
   if (Array.isArray(obj.tabs)) {
     for (const item of obj.tabs) {
@@ -299,11 +300,13 @@ function hydrateGroup(id: GroupId, raw: unknown): PanelGroup {
       }
       if (isValidRef(ref)) {
         const entry = item as { ref: TabRef; preview?: boolean; pinned?: boolean };
-        tabs.push(makeTab(entry.ref, Boolean(entry.preview), Boolean(entry.pinned)));
+        // 旧标签可能把 `/` 拼到 Windows 扩展路径上；选中项也按新路径恢复。
+        const restored = ref.kind === "file" ? remapRef(ref, normalizeFsPath) : ref;
+        if (active === tabKey(ref)) active = tabKey(restored);
+        tabs.push(makeTab(restored, Boolean(entry.preview), Boolean(entry.pinned)));
       }
     }
   }
-  const active = typeof obj.active === "string" && obj.active !== "launcher" ? obj.active : null;
   const launcher =
     Boolean(obj.launcher) || obj.active === "launcher" || (hadLegacyLauncher && tabs.length === 0);
   const mru = tabs.map((item) => item.key);

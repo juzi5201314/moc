@@ -181,7 +181,7 @@ pub(super) async fn seed(seed: PathBuf, target: PathBuf, publish: bool) -> Resul
 
 impl Store {
     /// 终态仍可查阅所有候选差异与交付日志，但不用长期保留完整项目和构建目录。
-    pub fn compact(&self, task: &Task) -> Result<()> {
+    pub(super) fn compact(&self, task: &Task) -> Result<()> {
         if task.summary.phase.active() || task.writing {
             return Ok(());
         }
