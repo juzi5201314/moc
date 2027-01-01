@@ -5,6 +5,7 @@ import { diagnosticSummary, ErrorFallbackPanel } from "@/components/common/error
 import { useDelayedFlag } from "@/components/common/motion";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n";
+import { useMobile, useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { useUi } from "@/store/ui";
 
@@ -82,14 +83,21 @@ export function SettingsContent<P extends object>({
 
 export function SettingsFrame({ children }: { children: ReactNode }) {
   const open = useUi((state) => state.settings.open);
+  const mobile = useMobile();
+  const touch = useTouchInput();
   const returnFocus = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={(open) => useUi.getState().set({ settings: { open } })}>
       <DialogContent
-        className="flex h-[min(760px,90dvh)] w-[min(1040px,94vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none md:flex-row"
-        onOpenAutoFocus={() => {
+        className="flex h-(--moc-viewport-height) w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:max-w-none md:h-[min(760px,90dvh)] md:w-[min(1040px,94vw)] md:flex-row md:rounded-2xl md:pt-0 md:pb-0 [&>[data-slot=dialog-close]]:max-md:top-[calc(0.75rem+env(safe-area-inset-top))] [&>[data-slot=dialog-close]]:max-md:right-3"
+        onOpenAutoFocus={(event) => {
           returnFocus.current =
             document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          // 移动端或触屏设备打开设置时不自动聚焦搜索框，避免一进设置就被虚拟键盘遮挡半屏。
+          if (mobile || touch) {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }
         }}
         onCloseAutoFocus={(event) => {
           const target = returnFocus.current;

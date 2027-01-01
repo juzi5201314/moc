@@ -142,9 +142,9 @@ export function WorktreesDialog() {
 
   return (
     <Dialog open={modal.open} onOpenChange={(next) => !next && close()}>
-      <DialogContent className="flex max-h-[82vh] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl border-0 p-0 shadow-[var(--elevation-dialog)]">
-        <DialogHeader className="shrink-0 space-y-2 border-b border-border-subtle px-5 py-4">
-          <div className="flex items-center justify-between gap-2 pr-6">
+      <DialogContent className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden rounded-2xl border-0 p-0 shadow-[var(--elevation-dialog)] sm:max-w-2xl">
+        <DialogHeader className="shrink-0 space-y-2 border-b border-border-subtle px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center justify-between gap-2 pr-9">
             <DialogTitle className="flex items-center gap-2 text-base">
               <GitForkIcon className="size-4 text-muted-foreground" />
               <span>{t("wt.title")}</span>

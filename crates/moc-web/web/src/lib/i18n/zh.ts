@@ -1963,6 +1963,7 @@ export const zh = {
   // ---------- 设置导航 ----------
   "sd.advanced": "Advanced",
   "sd.advanced_desc": "较少需要调整的进阶选项。",
+  "sd.all_sections": "全部分区",
   "sd.app_settings": "App",
   "sd.bad_reply": "服务端返回的配置数据格式异常。",
   "sd.context": "Context",

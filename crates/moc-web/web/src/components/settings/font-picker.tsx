@@ -232,7 +232,7 @@ export function FontPicker({
         </PopoverTrigger>
         <PopoverContent
           align="end"
-          className="w-[300px] rounded-[10px] bg-popover/95 p-1 backdrop-blur-md"
+          className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[300px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-[10px] bg-popover/95 p-1 backdrop-blur-md"
         >
           <div className="px-2 py-1 text-2xs font-medium text-text-tertiary">
             {t("ss.font_group_presets")}

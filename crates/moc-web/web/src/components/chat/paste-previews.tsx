@@ -54,13 +54,13 @@ export function PastePreviews({
                 </button>
               </DialogTrigger>
               <DialogContent
-                className="sm:max-w-3xl"
+                className="max-h-[90dvh] overflow-y-auto max-sm:p-4 sm:max-w-3xl"
                 onOpenAutoFocus={(event) => {
                   event.preventDefault();
                   (event.target as HTMLElement).focus();
                 }}
               >
-                <DialogHeader>
+                <DialogHeader className="pr-8">
                   <DialogTitle>
                     {label} · {t("cb.pasted_text")}
                   </DialogTitle>

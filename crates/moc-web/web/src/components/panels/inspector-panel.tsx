@@ -9,7 +9,7 @@ import {
   type DragOverEvent,
   DragOverlay,
   type DragStartEvent,
-  PointerSensor,
+  MouseSensor,
   pointerWithin,
   TouchSensor,
   useSensor,
@@ -96,9 +96,9 @@ export function InspectorPanel({ sessionId }: { sessionId: string }) {
     sessionId,
   ]);
 
-  // @dnd-kit 拖放状态
+  // @dnd-kit 拖放状态：鼠标走 MouseSensor，触屏走延迟 TouchSensor，避免劫持标签条的横向触控滚动。
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 5 } }),
   );
   const [dragging, setDragging] = useState<{ tab: PanelTab; fromGroup: GroupId } | null>(null);

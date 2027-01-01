@@ -408,7 +408,12 @@ export function App() {
                 }
                 rightbar={
                   inspectorMounted ? (
-                    <ErrorBoundary variant="panel" scope="panel:inspector" resetKeys={[sessionId]}>
+                    <ErrorBoundary
+                      variant="panel"
+                      scope="panel:inspector"
+                      resetKeys={[sessionId]}
+                      onClose={() => usePanel.getState().setOpen(sessionId, false)}
+                    >
                       <Suspense fallback={<InspectorLoadingFallback />}>
                         <InspectorPanel sessionId={sessionId} />
                       </Suspense>

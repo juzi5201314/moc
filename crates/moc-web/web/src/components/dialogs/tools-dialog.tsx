@@ -41,8 +41,8 @@ export function ToolsDialog({
 
   return (
     <Dialog open={sessionId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85dvh] flex-col max-sm:p-4 sm:max-w-2xl">
+        <DialogHeader className="pr-8">
           <DialogTitle>
             {t("td.title")}
             {tools ? ` · ${tools.length}` : ""}

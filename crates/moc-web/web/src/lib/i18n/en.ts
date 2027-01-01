@@ -2047,6 +2047,7 @@ export const en: Record<MsgKey, string> = {
   // ---------- settings nav ----------
   "sd.advanced": "Advanced",
   "sd.advanced_desc": "Advanced options that rarely need adjustment.",
+  "sd.all_sections": "All sections",
   "sd.app_settings": "App",
   "sd.bad_reply": "Unexpected settings response from server.",
   "sd.context": "Context",
