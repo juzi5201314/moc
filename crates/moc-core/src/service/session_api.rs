@@ -1382,6 +1382,8 @@ pub(super) async fn session_rename(
         .ensure_write_lease(&session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &session_id, &record, error))?;
+    // 从侧栏改名时可能没有任何订阅，提交钩子仍须向其他连接广播新标题。
+    core.inner.session_hub(&session_id);
     let mut info = core
         .inner
         .sessions
@@ -1549,12 +1551,14 @@ pub(super) async fn delete_session(
         lifecycle::remove_for_session(&core.inner, guard, row, *policy, "worktree_delete_confirm")
             .await?;
     }
-    core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
         .delete_locked(&params.session_id, &record, &mut gate)
         .await
         .map_err(to_rpc)?;
+    // 删除成功后再广播。即使冷会话没有订阅，也要让其他连接移除侧栏项。
+    core.inner.session_hub(&params.session_id);
+    core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .context_views
         .lock()

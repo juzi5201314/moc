@@ -34,6 +34,7 @@ import { useConnection } from "@/store/connection";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { connectRemote, useRemote } from "@/store/remote";
+import { refreshSessionsOnResume } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
 import { getThreadScroll } from "@/store/thread-scroll";
@@ -222,7 +223,7 @@ export function App() {
   const showFocusedSpinner = useDelayedFlag(Boolean(focusedAgentId && !focusedReady), 150);
 
   useEffect(() => {
-    rpc.connect();
+    rpc.connect(refreshSessionsOnResume);
     return () => rpc.dispose();
   }, []);
 

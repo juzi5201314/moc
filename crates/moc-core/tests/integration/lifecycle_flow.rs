@@ -1047,6 +1047,71 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
 }
 
 #[tokio::test]
+async fn another_web_client_receives_status_and_cold_session_changes_without_attach() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("ok"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false",
+    )
+    .await;
+    let other = connect_client(&h, "web-other", true, 64 * 1024, None).await;
+    let sid = h.session(SessionEngine::Standard).await;
+    h.prompt(&sid, "同步").await;
+    let unload = || SessionUnloadParams {
+        session_id: sid.clone(),
+    };
+    h.client.call::<SessionUnload>(unload()).await.unwrap();
+    h.client
+        .call::<SessionRename>(SessionRenameParams {
+            session_id: sid.clone(),
+            title: "改名后".into(),
+        })
+        .await
+        .unwrap();
+    h.client.call::<SessionUnload>(unload()).await.unwrap();
+    h.client
+        .call::<SessionDelete>(SessionDeleteParams {
+            session_id: sid.clone(),
+            worktree_action: Default::default(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if other
+                .statuses
+                .lock()
+                .iter()
+                .any(|status| status.session_id == sid && status.state == SessionRunState::Deleted)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("未附着的另一端也应收到删除通知");
+    {
+        let statuses = other.statuses.lock();
+        let mut changes = statuses.iter().filter(|s| s.session_id == sid);
+        assert!(changes.any(|s| s.state == SessionRunState::Running));
+        assert!(changes.any(|s| s.state == SessionRunState::Idle));
+        assert!(changes.any(|s| s.title.as_deref() == Some("改名后")));
+    }
+    other.handle.close().await;
+    other.conn.wait().await;
+    h.close().await;
+}
+
+#[tokio::test]
 async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))

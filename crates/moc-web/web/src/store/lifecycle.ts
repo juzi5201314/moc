@@ -1944,11 +1944,32 @@ subscribeSessionUpdate(({ update }) => {
     .catch(() => undefined);
 });
 
+// 全局摘要与会话事件分开投递。给有序事件留出追平时间，只修复仍不一致的当前会话。
+let checkOperation: ReturnType<typeof setTimeout> | undefined;
+useSessions.subscribe(({ statuses }, previous) => {
+  const id = useTabs.getState().active;
+  if (!id || id === "draft-session" || statuses[id] === previous.statuses[id]) return;
+  const status = statuses[id];
+  clearTimeout(checkOperation);
+  if (!status || status.state === "deleted") return;
+  const operationId = status.active_operation_id ?? null;
+  const outOfSync = () => {
+    const view = useTranscript.getState().bySession[id];
+    return view && (view.activeOperationId !== operationId || !getSubscription(id));
+  };
+  if (!outOfSync()) return;
+  checkOperation = setTimeout(() => {
+    if (useTabs.getState().active !== id || isSessionSyncing(id) || !outOfSync()) return;
+    void resyncSession(id).catch(() => undefined);
+  }, 750);
+});
+
 // ---------- 连接事件 ----------
 
 clientListeners.status.add((status) => {
   // 离线仅标记订阅待同步，保留当前视图、流式片段与交互卡片，等待重连恢复。
   if (status === "offline") {
+    clearTimeout(checkOperation);
     markAllDisconnected();
     advanceStatusEpoch();
   }

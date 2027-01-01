@@ -40,6 +40,7 @@ const SOCKET_OPEN = 1;
 const RECONNECT_INITIAL_MS = 600;
 const RECONNECT_FACTOR = 1.7;
 const RECONNECT_MAX_MS = 8000;
+const PING_TIMEOUT_MS = 8000;
 // `-32000` 在服务端读循环准入前同步拒绝，无副作用，可做有限退避重试。
 const SERVER_BUSY_BACKOFF_MS = [150, 400, 900];
 
@@ -91,6 +92,8 @@ export class RpcClient {
   private readonly requestHandlers = new Map<string, (params: never) => Promise<unknown>>();
   private reconnectDelay = RECONNECT_INITIAL_MS;
   private reconnectTimer: number | undefined;
+  private pingTimer: number | undefined;
+  private onResume?: () => void;
   private stopped = false;
   private ready = false;
   status: ConnectionStatus = "offline";
@@ -101,17 +104,59 @@ export class RpcClient {
     this.options = options;
   }
 
-  connect(): void {
+  connect(onResume?: () => void): void {
     this.stopped = false;
+    this.onResume = onResume;
+    document.addEventListener("visibilitychange", this.resume);
+    window.addEventListener("online", this.resume);
+    window.addEventListener("pageshow", this.resume);
     this.open();
   }
 
   /** 停止并不再重连。 */
   dispose(): void {
     this.stopped = true;
+    document.removeEventListener("visibilitychange", this.resume);
+    window.removeEventListener("online", this.resume);
+    window.removeEventListener("pageshow", this.resume);
     window.clearTimeout(this.reconnectTimer);
-    if (this.socket) this.socket.close();
-    else this.failPending();
+    if (this.socket) this.disconnect(this.socket);
+  }
+
+  // 手机休眠或切换网络后，旧 WebSocket 可能仍显示 OPEN，且迟迟不触发 close。
+  private resume = async (event: Event): Promise<void> => {
+    if (document.hidden) return;
+    if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+    const socket = this.socket;
+    if (!socket || !this.ready || this.pingTimer !== undefined) return;
+    this.pingTimer = window.setTimeout(() => this.disconnect(socket), PING_TIMEOUT_MS);
+    try {
+      await this.call("ping");
+    } catch (error) {
+      // 服务繁忙也是有效应答，不因此断开正在工作的连接。
+      if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
+        this.disconnect(socket);
+      }
+      return;
+    } finally {
+      if (this.socket === socket) {
+        window.clearTimeout(this.pingTimer);
+        this.pingTimer = undefined;
+      }
+    }
+    if (this.socket === socket) this.onResume?.();
+  };
+
+  private disconnect(socket: SocketLike): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.ready = false;
+    window.clearTimeout(this.pingTimer);
+    this.pingTimer = undefined;
+    this.failPending();
+    this.setStatus("offline");
+    this.scheduleReconnect();
+    socket.close();
   }
 
   get isReady(): boolean {
@@ -177,10 +222,10 @@ export class RpcClient {
     this.socket = socket;
 
     socket.onopen = () => {
-      void this.handshake(socket);
+      if (this.socket === socket) void this.handshake(socket);
     };
     socket.onmessage = (event) => {
-      if (typeof event.data !== "string") return;
+      if (this.socket !== socket || typeof event.data !== "string") return;
       let message: unknown;
       try {
         message = JSON.parse(event.data);
@@ -189,17 +234,8 @@ export class RpcClient {
       }
       if (message && typeof message === "object") this.handleMessage(message as RawMessage);
     };
-    socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      this.ready = false;
-      this.failPending();
-      this.setStatus("offline");
-      this.scheduleReconnect();
-    };
-    socket.onerror = () => {
-      socket.close();
-    };
+    socket.onclose = () => this.disconnect(socket);
+    socket.onerror = socket.onclose;
   }
 
   private async handshake(socket: SocketLike): Promise<void> {
@@ -212,6 +248,7 @@ export class RpcClient {
         // `language = "auto"` 时 core 的说明、tips 与命令文案跟随浏览器语言，与界面一致。
         locale: navigator.language,
       });
+      if (this.socket !== socket) return;
       this.reconnectDelay = RECONNECT_INITIAL_MS;
       this.ready = true;
       this.setStatus("online");
