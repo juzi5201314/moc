@@ -14,6 +14,19 @@ import {
 } from "./settings-doc";
 
 describe("settings document paths", () => {
+  it("压缩辅助仅按完整决策 ID 更新引用", () => {
+    const path = ["models", "roles", "compaction_evidence"];
+    const doc = {
+      models: { roles: { compaction_evidence: "p/m:off" } },
+      providers: { p: { models: { m: {}, "m:off": { decision: true } } } },
+    };
+    const chat = renameModelInDoc(doc, "p", "m", "other");
+    expect(chat.updatedRefs).toBe(0);
+    const decision = renameModelInDoc(chat.doc, "p", "m:off", "a/b.1:high");
+    expect(decision.updatedRefs).toBe(1);
+    expect(getPath(renameProviderInDoc(decision.doc, "p", "d").doc, path)).toBe("d/a/b.1:high");
+  });
+
   it("reads nested values and returns undefined for missing ones", () => {
     const doc = { a: { b: { c: 1 } } };
     expect(getPath(doc, ["a", "b", "c"])).toBe(1);

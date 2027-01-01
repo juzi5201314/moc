@@ -1735,9 +1735,17 @@ export async function deleteSession(
  * 批量删除工作区下的会话。被锁（运行中 / 其他前端持有）的会话会失败，
  * 返回失败数量；成功的已从本地移除。
  */
-export async function deleteSessions(sessionIds: string[]): Promise<number> {
+export async function deleteSessions(
+  sessionIds: string[],
+  worktreeAction?: WorktreeDeleteAction,
+): Promise<number> {
   const results = await Promise.allSettled(
-    sessionIds.map((id) => rpc.call("session/delete", { session_id: id })),
+    sessionIds.map((id) =>
+      rpc.call("session/delete", {
+        session_id: id,
+        ...(worktreeAction ? { worktree_action: worktreeAction } : {}),
+      }),
+    ),
   );
   const removed = sessionIds.filter((_, index) => results[index].status === "fulfilled");
   if (removed.length > 0) finalizeDeleted(removed);

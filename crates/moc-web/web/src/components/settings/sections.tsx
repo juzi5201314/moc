@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -35,15 +36,7 @@ import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type {
-  ConfigAction,
-  ConfigField,
-  ConfigReply,
-  MaintenanceReport,
-  PluginInfo,
-  PluginListResult,
-  SettingsDocument,
-} from "@/protocol/types";
+import type { ConfigField, PluginInfo, PluginListResult, SettingsDocument } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
 import { clearInputHistory } from "@/store/input-history";
 import { refreshSideData } from "@/store/lifecycle";
@@ -82,13 +75,6 @@ const CONTEXT_INDICATOR_OPTIONS = [
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
@@ -569,9 +555,11 @@ export function ShortcutsSection() {
   return (
     <Card className="py-1">
       {SHORTCUTS.map((item) => (
-        <div key={item.keys} className="flex items-center justify-between py-2.5 text-ui">
-          <span className="text-foreground">{t(shortcutLabel(item.label, queueOnEnter))}</span>
-          <span className="flex gap-1">
+        <div key={item.keys} className="flex items-center justify-between gap-3 py-2.5 text-ui">
+          <span className="min-w-0 text-foreground">
+            {t(shortcutLabel(item.label, queueOnEnter))}
+          </span>
+          <span className="flex shrink-0 gap-1">
             {item.keys.split(" ").map((key) => (
               <Kbd key={key} className="h-5 min-w-5 px-1.5 text-2xs">
                 {key}
@@ -586,20 +574,23 @@ export function ShortcutsSection() {
 
 // ---------- 模型角色 ----------
 
-/** 从生效配置文档中收集所有已启用且标记 `image_gen = true` 的生图模型 ID（按字典序）。 */
-function extractImageGenModels(effective: unknown): string[] {
+/** 专用角色只接受启用的完整模型 ID，不解析思考等级。 */
+function specializedModels(effective: unknown, decision: boolean): string[] {
   if (!effective || typeof effective !== "object") return [];
   const providers = (effective as { providers?: unknown }).providers;
   if (!providers || typeof providers !== "object") return [];
   const list: string[] = [];
   for (const [providerId, provider] of Object.entries(providers as Record<string, unknown>)) {
     if (!provider || typeof provider !== "object") continue;
-    const p = provider as { enabled?: unknown; models?: unknown };
+    const p = provider as { enabled?: unknown; api?: unknown; models?: unknown };
     if (p.enabled === false || !p.models || typeof p.models !== "object") continue;
     for (const [modelId, model] of Object.entries(p.models as Record<string, unknown>)) {
       if (!model || typeof model !== "object") continue;
-      const m = model as { enabled?: unknown; image_gen?: unknown };
-      if (m.enabled !== false && m.image_gen === true) {
+      const m = model as { enabled?: unknown; image_gen?: unknown; decision?: unknown };
+      const matches = decision
+        ? p.api === "decisions" || m.decision === true
+        : m.image_gen === true;
+      if (m.enabled !== false && matches) {
         list.push(`${providerId}/${modelId}`);
       }
     }
@@ -610,8 +601,7 @@ function extractImageGenModels(effective: unknown): string[] {
 
 const UNSET_SELECT_VALUE = "__moc_inherit_default__";
 
-/** `models.roles.image_gen` 专属选择器：仅列出已启用的生图模型与禁用项，不附带思考等级。 */
-function ImageRoleSelectorRow({
+function SpecializedRoleSelectorRow({
   field,
   doc,
   label,
@@ -624,23 +614,28 @@ function ImageRoleSelectorRow({
   const scope = useSettings((state) => state.scope);
   const { explicit, fallback } = fieldValues(doc, field.path);
   const explicitText = typeof explicit === "string" ? explicit : "";
-  const fallbackText = typeof fallback === "string" && fallback ? fallback : "none";
-  const imageModels = extractImageGenModels(doc.effective);
-  const overridden = isFieldOverridden(explicit, fallback, scope);
+  const decision = field.path[2] === "compaction_evidence";
+  // 全局文档的 inherited 含项目覆盖，不能用来推断该层的默认值或清键。
+  const globalDecision = decision && scope === "global";
+  const fallbackText =
+    !globalDecision && typeof fallback === "string" && fallback ? fallback : "none";
+  const models = specializedModels(doc.effective, decision);
+  const overridden = decision
+    ? explicit !== undefined
+    : isFieldOverridden(explicit, fallback, scope);
   const rowLabel = label ?? field.label;
 
   const currentValue = explicitText || (scope === "project" ? UNSET_SELECT_VALUE : fallbackText);
-  const fallbackLabel = fallbackText === "none" ? t("ss.disable_image_gen") : fallbackText;
+  const fallbackLabel = fallbackText === "none" ? t("common.off") : fallbackText;
 
-  const missingExplicit =
-    explicitText && explicitText !== "none" && !imageModels.includes(explicitText);
+  const missingExplicit = explicitText && explicitText !== "none" && !models.includes(explicitText);
 
   const handleChange = (next: string) => {
     if (next === UNSET_SELECT_VALUE) {
       void writeField(field.path, undefined);
       return;
     }
-    const shouldClear = scope === "global" && next === fallbackText;
+    const shouldClear = !decision && scope === "global" && next === fallbackText;
     void writeField(field.path, shouldClear ? undefined : next);
   };
 
@@ -656,28 +651,35 @@ function ImageRoleSelectorRow({
         <SelectTrigger
           size="sm"
           aria-label={rowLabel}
-          className={cn("min-w-[11rem] max-w-[18rem]", !overridden && "text-muted-foreground")}
+          className={cn(
+            "w-full md:min-w-[11rem] md:max-w-[18rem]",
+            !overridden && "text-muted-foreground",
+          )}
         >
           <SelectValue />
         </SelectTrigger>
         <SelectContent position="popper" align="end">
-          {scope === "project" && (
-            <SelectItem value={UNSET_SELECT_VALUE}>
-              {t("common.default")} ({fallbackLabel})
-            </SelectItem>
-          )}
-          <SelectItem value="none">{t("ss.disable_image_gen")}</SelectItem>
-          {missingExplicit && (
-            <SelectItem value={explicitText}>{t("ss.not_found", { id: explicitText })}</SelectItem>
-          )}
-          {imageModels.map((id) => (
-            <SelectItem key={id} value={id}>
-              {id}
-            </SelectItem>
-          ))}
-          {imageModels.length === 0 && (
+          <SelectGroup>
+            {scope === "project" && (
+              <SelectItem value={UNSET_SELECT_VALUE}>
+                {decision ? t("ss.inherit_global") : t("common.default")} ({fallbackLabel})
+              </SelectItem>
+            )}
+            <SelectItem value="none">{t("common.off")}</SelectItem>
+            {missingExplicit && (
+              <SelectItem value={explicitText} disabled>
+                {t("ss.not_found", { id: explicitText })}
+              </SelectItem>
+            )}
+            {models.map((id) => (
+              <SelectItem key={id} value={id}>
+                {id}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+          {models.length === 0 && (
             <div className="max-w-[18rem] px-2.5 py-1.5 text-2xs text-text-tertiary">
-              {t("ip.no_image_models_hint")}
+              {decision ? t("ss.no_decision_models") : t("ip.no_image_models_hint")}
             </div>
           )}
         </SelectContent>
@@ -697,8 +699,8 @@ export function ModelSelectorRow({
   /** 可选行标题覆写（供 Browser 等专题设置页展示更贴合上下文的名称）。 */
   label?: string;
 }) {
-  if (field.path[1] === "roles" && field.path[2] === "image_gen") {
-    return <ImageRoleSelectorRow field={field} doc={doc} label={label} />;
+  if (field.path[1] === "roles" && ["image_gen", "compaction_evidence"].includes(field.path[2])) {
+    return <SpecializedRoleSelectorRow field={field} doc={doc} label={label} />;
   }
   return <ChatModelSelectorRow field={field} doc={doc} label={label} />;
 }
@@ -754,14 +756,10 @@ function ChatModelSelectorRow({
   const selector = typeof explicit === "string" ? explicit : "";
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
-  const explorer = field.path[1] === "roles" && field.path[2] === "explore";
-  const approval = field.path[1] === "roles" && field.path[2] === "approval";
-  if (approval && scope === "project") return null;
-  const inheritOnly =
-    field.path[1] === "roles" &&
-    ["plan_reviewer", "boost_worker", "boost_improver"].includes(field.path[2]);
-  const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
-  const titleRole = field.path[1] === "roles" && field.path[2] === "title";
+  const role = field.path[1] === "roles" ? field.path[2] : undefined;
+  if (role === "approval" && scope === "project") return null;
+  const subagent = role === "explore" || role === "browser";
+  const titleRole = role === "title";
   const isFusion = field.path[1] === "fusion";
   const swarm = field.path[0] === "swarm";
   const source = swarm ? "swarm" : field.path[2];
@@ -776,87 +774,62 @@ function ChatModelSelectorRow({
           label: t("ss.follow_role", { role: label }),
           keywords: ["role", path[2]],
         }));
-  // 项目覆盖不能掩盖全局配置自身的循环。
-  const roleOptions: SpecialModelOption[] = isFusion
-    ? []
-    : references.filter(
-        ({ value }) =>
-          canFollowRole(doc, source, value) &&
-          (scope !== "global" || canFollowRole(doc, source, value, true)),
-      );
-  if (swarm) {
-    roleOptions.unshift({
+  // 默认值、当前值和菜单共用同一组选项，避免同一个角色状态出现不同标签。
+  const roleOptions: SpecialModelOption[] = [];
+  if (subagent) {
+    roleOptions.push({
+      value: "inherit",
+      label: t("ss.use_parent"),
+      keywords: ["inherit", "parent"],
+    });
+  } else if (
+    titleRole ||
+    role === "plan_reviewer" ||
+    role === "boost_worker" ||
+    role === "boost_improver"
+  ) {
+    roleOptions.push({ value: "inherit", label: t("ss.use_main"), keywords: ["inherit", "main"] });
+  } else if (swarm) {
+    roleOptions.push({
       value: "inherit",
       label: t("sw.inherit_coordinator"),
       keywords: ["inherit", "coordinator"],
     });
+  }
+  if (subagent || role === "approval") {
+    roleOptions.push({ value: "none", label: t("common.off"), keywords: ["none", "disable"] });
+  } else if (titleRole) {
+    roleOptions.push({
+      value: "local",
+      label: t("ss.title_local"),
+      keywords: ["local", "heuristic"],
+    });
+  }
+  // 项目覆盖不能掩盖全局配置自身的循环。
+  if (!isFusion) {
+    for (const option of references) {
+      if (
+        canFollowRole(doc, source, option.value) &&
+        (scope !== "global" || canFollowRole(doc, source, option.value, true))
+      ) {
+        roleOptions.push(option);
+      }
+    }
   }
   const roleFallback = roleOptions.find((option) => option.value === fallbackText);
   const roleSelection = roleOptions.find((option) => option.value === selector);
   const canReset =
     !fallbackText.startsWith("role:") || fallbackText.includes("/") || !!roleFallback;
 
-  let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if (roleFallback) fallbackLabel = roleFallback.label;
-  else if ((explorer || browserRole || inheritOnly) && fallbackText === "inherit")
-    fallbackLabel = t("ss.use_parent");
-  else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
-  else if (approval && fallbackText === "none") fallbackLabel = t("common.off");
-  else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
-  else if (titleRole && fallbackText === "inherit") fallbackLabel = t("ss.title_inherit");
-  else if (titleRole && fallbackText === "local") fallbackLabel = t("ss.title_local");
-  else if (fallbackText) fallbackLabel = modelName(fallbackText);
+  const defaultLabel = t(isFusion ? "sf.unset" : "common.default");
+  const fallbackLabel =
+    roleFallback?.label ?? (fallbackText ? modelName(fallbackText) : defaultLabel);
 
   const specials: SpecialModelOption[] = [];
   if (canReset) {
     specials.push({ value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] });
   }
-  if (explorer || inheritOnly) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.use_parent"),
-        keywords: ["inherit", "parent"],
-      });
-    }
-    if (explorer && fallbackText !== "none") {
-      specials.push({
-        value: "none",
-        label: t("ss.disable_explorer"),
-        keywords: ["none", "disable"],
-      });
-    }
-  } else if (browserRole) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.use_parent"),
-        keywords: ["inherit", "parent"],
-      });
-    }
-    if (fallbackText !== "none") {
-      specials.push({
-        value: "none",
-        label: t("ss.disable_browser"),
-        keywords: ["none", "disable"],
-      });
-    }
-  } else if (titleRole) {
-    if (fallbackText !== "inherit") {
-      specials.push({
-        value: "inherit",
-        label: t("ss.title_inherit"),
-        keywords: ["inherit", "main"],
-      });
-    }
-    if (fallbackText !== "local") {
-      specials.push({
-        value: "local",
-        label: t("ss.title_local"),
-        keywords: ["local", "heuristic"],
-      });
-    }
-  }
+
   specials.push(...roleOptions.filter((option) => option !== roleFallback));
 
   let displayLabel: string;
@@ -865,18 +838,6 @@ function ChatModelSelectorRow({
     displayLabel = fallbackLabel;
   } else if (roleSelection) {
     displayLabel = roleSelection.label;
-  } else if (approval && selector === "none") {
-    displayLabel = t("common.off");
-  } else if ((explorer || browserRole || inheritOnly) && selector === "inherit") {
-    displayLabel = t("ss.use_parent");
-  } else if (explorer && selector === "none") {
-    displayLabel = t("ss.disable_explorer");
-  } else if (browserRole && selector === "none") {
-    displayLabel = t("ss.disable_browser");
-  } else if (titleRole && selector === "inherit") {
-    displayLabel = t("ss.title_inherit");
-  } else if (titleRole && selector === "local") {
-    displayLabel = t("ss.title_local");
   } else if (parsed.model) {
     displayLabel = modelName(parsed.id);
     displayLevel = parsed.level;
@@ -1109,67 +1070,5 @@ export function PluginsOverview() {
         ))}
       </Card>
     </section>
-  );
-}
-
-// ---------- 会话存储维护 ----------
-
-export function MaintenanceCard() {
-  const t = useT();
-  const [report, setReport] = useState<MaintenanceReport | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const run = async (apply: boolean) => {
-    setBusy(true);
-    try {
-      const action: ConfigAction = { action: "maintenance", apply };
-      const reply = await rpc.call<ConfigReply>("config/manage", action);
-      if (reply.kind !== "maintenance") throw new Error(t("ss.maint_bad_reply"));
-      setReport(reply.data);
-      if (apply)
-        toast.success(
-          t("ss.maint_done", {
-            n: reply.data.removed.length,
-            bytes: formatBytes(reply.data.bytes),
-          }),
-        );
-    } catch (error) {
-      toast.error(t("ss.maint_failed", { error: errorText(error) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card>
-      <SettingRow
-        label={t("ss.maint_label")}
-        description={
-          report && !report.applied
-            ? t("ss.maint_preview", {
-                n: report.removed.length,
-                bytes: formatBytes(report.bytes),
-                protected: report.protected,
-              })
-            : t("ss.maint_desc")
-        }
-        compactControl
-      >
-        <div className="flex justify-end gap-1.5">
-          <Button size="xs" variant="secondary" disabled={busy} onClick={() => void run(false)}>
-            {busy && !report && <Loader2Icon className="animate-spin" />}
-            {t("ss.maint_check")}
-          </Button>
-          <Button
-            size="xs"
-            variant="destructive"
-            disabled={busy || !report || report.applied || report.removed.length === 0}
-            onClick={() => void run(true)}
-          >
-            {t("ss.maint_run")}
-          </Button>
-        </div>
-      </SettingRow>
-    </Card>
   );
 }

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e51f1c38ee736e0a
+// schema sha256: 29a73fce51c3fbf7
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -593,6 +593,18 @@ export type ConfigAction =
   | {
       action: "maintenance";
       apply: boolean;
+    }
+  | {
+      action: "session_storage";
+    }
+  | {
+      action: "clean_storage";
+      tokens: string[];
+    }
+  | {
+      action: "protect_storage";
+      protected: boolean;
+      session_id: string;
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -761,6 +773,11 @@ export type DecisionAnswer =
   | {
       type: "refusal";
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StorageKind".
+ */
+export type StorageKind = "outputs" | "logs" | "downloads" | "staging";
 /**
  * [`DiffLine`] 的类别。
  *
@@ -2126,6 +2143,11 @@ export type SessionWorktreeStatus =
   | "prepare_failed"
   | "cleaned"
   | "detached_main";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckStatus".
+ */
+export type ShellCheckStatus = "ready" | "incompatible_msys" | "failed";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmAction".
@@ -3966,6 +3988,55 @@ export interface MaintenanceReport {
   bytes: number;
   protected: number;
   removed: string[];
+  storage?: StorageReport | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StorageReport".
+ */
+export interface StorageReport {
+  artifacts_days: number;
+  enabled: boolean;
+  logs_days: number;
+  samples: StorageSample[];
+  sessions: SessionStorage[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StorageSample".
+ */
+export interface StorageSample {
+  at_ms: number;
+  bytes: number;
+}
+/**
+ * 主会话及其子代理的文件长度（按磁盘上的压缩格式计）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionStorage".
+ */
+export interface SessionStorage {
+  attachments: number;
+  busy: boolean;
+  cleanup: StorageGroup[];
+  cwd: string;
+  history: number;
+  id: string;
+  logs: number;
+  outputs: number;
+  protected: boolean;
+  title: string;
+  updated_at_ms: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StorageGroup".
+ */
+export interface StorageGroup {
+  bytes: number;
+  count: number;
+  kind: StorageKind;
+  token: string;
 }
 /**
  * 在线模型价格目录整体状态与覆盖统计。
@@ -10192,6 +10263,37 @@ export interface ModelUsageSummary1 {
    * 无法判定成败的旧日志请求数。
    */
   unknown_calls?: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckParams".
+ */
+export interface ShellCheckParams {
+  cwd?: string | null;
+  mode?: SessionPermission | null;
+  /**
+   * 只有准备展示提示的交互前端才领取一次提醒。
+   */
+  notify?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellCheckResult".
+ */
+export interface ShellCheckResult {
+  report?: ShellReport | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ShellReport".
+ */
+export interface ShellReport {
+  detail?: string | null;
+  path: string;
+  runtime_version?: string | null;
+  shell: string;
+  show_prompt: boolean;
+  status: ShellCheckStatus;
 }
 /**
  * 当前目录采用的触发摘要。按单条目录描述估算，未计入全局预算裁剪。

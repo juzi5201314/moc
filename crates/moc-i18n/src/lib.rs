@@ -176,6 +176,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_field_labels_match_across_locales() {
+        for i in 0..ENTRY_COUNT {
+            let key = key_at(i);
+            if key.starts_with("core.config.") && key.ends_with(".label") {
+                let (zh, en) = entry_at(i);
+                assert_eq!(zh, en, "设置项标题应统一使用英文：{key}");
+            }
+        }
+    }
+
+    #[test]
     fn translate_fmt_substitutes_once_without_double_expansion() {
         let rendered = translate_fmt_str(
             "tui.mcp.config_error_fmt",

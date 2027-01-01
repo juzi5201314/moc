@@ -575,6 +575,9 @@ impl PricingService {
         config: &impl PricingConfigView,
         selector: &str,
     ) -> Option<ModelPricing> {
+        if moc_shared::model::decision_usage_model(selector).is_some() {
+            return None;
+        }
         let pricing_cfg = config.pricing();
         let actual = request_selector(selector);
         // 1. 先尝试解析当前生效配置里的模型（手动定价与精确 base_url 线索最准确）

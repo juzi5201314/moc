@@ -816,6 +816,23 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>> {
         Box::pin(async move { config_api::config_get(self, _ctx, _params).await })
     }
+    #[cfg(windows)]
+    fn shell_check(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::ShellCheckParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::ShellCheckResult, RpcError>> {
+        let config = self.inner.config();
+        let support = self.inner.sandbox_support.clone();
+        Box::pin(async move {
+            let report = moc_shared::task::spawn_blocking(move || {
+                crate::sandbox::windows::shell_check::check(&config, &support, params)
+            })
+            .await
+            .map_err(|_| RpcError::of(moc_protocol::RpcErrorCode::InternalError))?;
+            Ok(moc_protocol::ShellCheckResult { report })
+        })
+    }
     fn plugin_list(
         &self,
         _ctx: RequestContext,

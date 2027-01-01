@@ -260,9 +260,17 @@ impl Process {
             let mut ready = [0; 6];
             let received =
                 tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut ready)).await;
-            if !matches!(received, Ok(Ok(_))) || ready != expected {
+            let reason = match received {
+                Err(_) => Some("readiness timeout after 5s".to_owned()),
+                Ok(Err(error)) => Some(format!("readiness pipe: {error}")),
+                Ok(Ok(_)) if ready != expected => Some("invalid readiness response".to_owned()),
+                _ => None,
+            };
+            if let Some(reason) = reason {
                 let _ = child.kill().await;
-                return Err(worker_error("PTC worker failed isolation readiness check"));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let reason = crate::sandbox::diagnostics::startup_error(&mut child, reason).await;
+                return Err(worker_error(format!("PTC worker isolation: {reason}")));
             }
         }
         let mut stderr = child.stderr.take().expect("piped stderr");

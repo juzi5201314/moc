@@ -1,5 +1,5 @@
 //! macOS 和 Windows 的两阶段启动。仅受信入口接收控制帧，标准流始终留给目标程序。
-use super::{SandboxPolicy, SandboxScratch, WrappedCommand};
+use super::{SandboxPolicy, SandboxScratch, ShellNetwork, WrappedCommand};
 use crate::{limits::BashLimits, tools::ToolError};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,16 +18,48 @@ use tokio_util::sync::CancellationToken;
 use super::macos as platform;
 #[cfg(windows)]
 use super::windows as platform;
+mod failure;
 mod probe;
 pub(crate) mod worker;
 pub(super) use probe::support;
 
-const ENTRY: &str = "--moc-workspace";
+pub(super) const ENTRY: &str = "--moc-workspace";
 pub(super) const TIMEOUT: Duration = Duration::from_secs(8);
-const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) const MAX_REQUEST: usize = 4 * 1024 * 1024;
+pub(super) const NETWORKS: [ShellNetwork; 3] = [
+    ShellNetwork::Open,
+    ShellNetwork::Off,
+    ShellNetwork::Loopback,
+];
+
+#[cfg(windows)]
+pub(super) fn authorize_terminal(
+    stream: &mut (impl Read + Write),
+    request: &Request,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(request)?;
+    anyhow::ensure!(bytes.len() <= MAX_REQUEST);
+    failure::ready(stream, "terminal launcher handshake")?;
+    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    stream.write_all(&bytes)?;
+    failure::ready(stream, "terminal policy validation")?;
+    stream.write_all(&[GO])?;
+    let mut reply = [0];
+    stream.read_exact(&mut reply)?;
+    if reply == [FAILED] {
+        anyhow::bail!(failure::receive(stream)?);
+    }
+    anyhow::ensure!(
+        reply == [STARTED],
+        "terminal launcher lost after authorization"
+    );
+    Ok(())
+}
 const READY: u8 = 1;
 const GO: u8 = 2;
-const STARTED: u8 = 3;
+pub(super) const STARTED: u8 = 3;
+#[cfg(windows)]
+pub(super) const BROKER_FAILED: u8 = 5;
 const FAILED: u8 = 4;
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> ToolError {
@@ -109,7 +141,9 @@ pub(super) struct Request {
     pub cwd: PathBuf,
     pub worker: bool,
     #[cfg(windows)]
-    pub rules: platform::Rules,
+    pub limits: Option<BashLimits>,
+    #[cfg(windows)]
+    pub rules: platform::Plan,
     #[cfg(windows)]
     pub cmd: bool,
 }
@@ -128,7 +162,7 @@ impl Launch {
         wrapped: WrappedCommand,
         cwd: &Path,
         policy: &SandboxPolicy,
-        _limits: Option<BashLimits>,
+        limits: Option<BashLimits>,
         proxy: &moc_network::Route,
         user: Option<&BTreeMap<String, String>>,
     ) -> Result<(Command, Self), ToolError> {
@@ -138,16 +172,25 @@ impl Launch {
             .into_iter()
             .map(text)
             .collect::<Result<_, _>>()?;
-        Self::build(policy, Path::new(&wrapped.program), args, env, cwd, false)
+        Self::build(
+            policy,
+            Path::new(&wrapped.program),
+            args,
+            env,
+            cwd,
+            false,
+            limits,
+        )
     }
 
-    fn build(
+    pub(super) fn build(
         policy: &SandboxPolicy,
         program: &Path,
         args: Vec<String>,
         env: BTreeMap<String, String>,
         cwd: &Path,
         worker: bool,
+        _limits: Option<BashLimits>,
     ) -> Result<(Command, Self), ToolError> {
         let entry = executable().map_err(unavailable)?;
         let image = Image::open(program).map_err(unavailable)?;
@@ -163,7 +206,10 @@ impl Launch {
             ));
         }
         let grants = Self::grants(policy);
+        #[cfg(target_os = "macos")]
         let rules = platform::compile(policy, &image.path, entry, worker)?;
+        #[cfg(windows)]
+        let rules = platform::Plan::build(policy, &image.path, entry, worker)?;
         let mut command = platform::command(entry, &rules)?;
         command.arg(ENTRY).arg(std::process::id().to_string());
         let channel = platform::Channel::prepare(&mut command).map_err(unavailable)?;
@@ -173,6 +219,8 @@ impl Launch {
             env,
             cwd: cwd.resolved.clone(),
             worker,
+            #[cfg(windows)]
+            limits: _limits,
             #[cfg(windows)]
             rules,
             #[cfg(windows)]
@@ -213,21 +261,17 @@ impl Launch {
             return Err(ToolError::permission_changed());
         }
         let pid = pid.ok_or_else(|| unavailable("missing launcher PID"))?;
-        let mut stream = self.channel.connect(pid).map_err(unavailable)?;
-        let mut reply = [0];
-        stream.read_exact(&mut reply).map_err(unavailable)?;
-        if reply != [READY] {
-            return Err(unavailable("invalid workspace launcher"));
-        }
+        let mut stream = self
+            .channel
+            .connect(pid)
+            .map_err(|e| unavailable(format!("launcher control channel: {e}")))?;
+        failure::ready(&mut stream, "workspace launcher handshake").map_err(unavailable)?;
         platform::verify_peer(pid, executable().map_err(unavailable)?).map_err(unavailable)?;
         stream
             .write_all(&(self.request.len() as u32).to_le_bytes())
             .map_err(unavailable)?;
         stream.write_all(&self.request).map_err(unavailable)?;
-        stream.read_exact(&mut reply).map_err(unavailable)?;
-        if reply != [READY] {
-            return Err(unavailable("workspace policy rejected"));
-        }
+        failure::ready(&mut stream, "workspace policy validation").map_err(unavailable)?;
         let _guard = policy.begin_launch()?;
         executable().map_err(unavailable)?;
         self.image.matches(&self.image.path).map_err(unavailable)?;
@@ -240,15 +284,29 @@ impl Launch {
             return Err(ToolError::permission_changed());
         }
         stream.write_all(&[GO]).map_err(unavailable)?;
+        let mut reply = [0];
         match stream.read_exact(&mut reply) {
             Ok(()) if reply == [STARTED] => Ok(()),
-            Ok(()) if reply == [FAILED] => {
-                Err(unavailable("restricted application could not be created"))
+            #[cfg(windows)]
+            Ok(()) if reply == [BROKER_FAILED] => {
+                Err(unavailable(moc_i18n::t!("core.sandbox.broker_failed")))
             }
-            _ => Err(ToolError::new(
-                "E_SANDBOX_START_UNKNOWN",
-                "Launcher lost after authorization. The command may have run; do not retry automatically.",
+            Ok(()) if reply == [FAILED] => Err(unavailable(
+                failure::receive(&mut stream)
+                    .unwrap_or_else(|e| format!("launcher error frame: {e}")),
             )),
+            result => {
+                let reason = match result {
+                    Ok(()) => format!("unexpected launcher response {}", reply[0]),
+                    Err(error) => error.to_string(),
+                };
+                Err(ToolError::new(
+                    "E_SANDBOX_START_UNKNOWN",
+                    format!(
+                        "Launcher lost after authorization: {reason}. The command may have run; do not retry automatically."
+                    ),
+                ))
+            }
         }
     }
 }
@@ -259,6 +317,10 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     let Some(first) = args.next() else {
         return Ok(None);
     };
+    #[cfg(windows)]
+    if first == platform::broker::ENTRY {
+        return platform::broker::run().map(Some);
+    }
     if first == probe::ENTRY {
         return probe::run(args).map(Some);
     }
@@ -276,15 +338,37 @@ pub fn dispatch_launcher() -> anyhow::Result<Option<i32>> {
     stream.read_exact(&mut payload)?;
     let request: Request = serde_json::from_slice(&payload)?;
     anyhow::ensure!(request.program.is_absolute() && request.cwd.is_absolute());
-    let target = platform::prepare_target(request)?;
+    #[cfg(windows)]
+    if matches!(request.rules, platform::Plan::Nested { .. }) {
+        stream.write_all(&[READY])?;
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        anyhow::ensure!(byte == [GO]);
+        return platform::broker::proxy(request, &mut stream).map(Some);
+    }
+    let target = match platform::prepare_target(request) {
+        Ok(target) => target,
+        Err(error) => {
+            failure::send(
+                &mut stream,
+                &format!("workspace policy validation: {error:#}"),
+            )?;
+            return Ok(Some(125));
+        }
+    };
     stream.write_all(&[READY])?;
     let mut byte = [0];
     stream.read_exact(&mut byte)?;
     anyhow::ensure!(byte == [GO]);
     let child = match platform::spawn(target) {
         Ok(child) => child,
-        Err(_) => {
-            stream.write_all(&[FAILED])?;
+        Err(error) => {
+            #[cfg(windows)]
+            let error = platform::sdk_error(&error);
+            failure::send(
+                &mut stream,
+                &format!("restricted process creation: {error}"),
+            )?;
             return Ok(Some(125));
         }
     };

@@ -157,6 +157,23 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# 仅对重型工作区 crate 启用并行 CGU，加快单 crate 代码生成；第三方依赖与轻量内部库保持
+# 单 CGU，避免 ThinLTO 模块数暴涨拖慢最终 `moc-cli` 链接并控制产物体积。
+[profile.release.package.moc-core]
+codegen-units = 8
+[profile.release.package.moc-tui]
+codegen-units = 8
+[profile.release.package.moc-web]
+codegen-units = 4
+[profile.release.package.moc-llm]
+codegen-units = 4
+[profile.release.package.moc-protocol]
+codegen-units = 4
+[profile.release.package.moc-bash-guard]
+codegen-units = 4
+[profile.release.package.moc-browser]
+codegen-units = 4
+
 # CPU 密集型热路径底层库保留高优化等级，确保压缩、加密、分词、搜索与图像处理吞吐不降级。
 [profile.release.package.moc-tok]
 opt-level = 3

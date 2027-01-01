@@ -53,6 +53,10 @@ cargo build --release
 shell = 'D:\Dev Tools\msys64\usr\bin\bash.exe'
 ```
 
+Windows 工作区下，WebUI 和 TUI 会在启动或保存 Shell 设置后，在禁网的临时工作区中检查 Shell 能否启动。检查不执行项目单独指定的 Shell。确认 MSYS2 与沙盒不兼容时，同一安装只提醒一次；选择「稍后处理」后，仍可在 `/doctor` 的 Shell 项查看版本、路径和错误码。moc 不会自动切换 Shell 或改成 Full。
+
+请选用包含 [AppContainer 支持](https://github.com/git-for-windows/msys2-runtime/pull/148) 的 Git for Windows。弹窗链接指向已验证的预发布版。若要保留现有 Git，可把 PortableGit 解压到独立目录，在工具设置中将 Shell 指向其中的 `bin\bash.exe`。请使用整套发行版，不要单独替换 `msys-2.0.dll`。
+
 ## 2. 配置供应商与模型
 
 `moc` 支持两种方式配置模型供应商：在界面内交互配置，或直接编辑配置文件。TUI、WebUI 与命令行共用同一份配置。

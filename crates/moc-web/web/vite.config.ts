@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { pruneXiaolaiFontFaces } from "./scripts/excalidraw-fonts.ts";
 
 // 保留全部 33 个现代 @codemirror/lang-* 语言，以及开发常用传统模式；
 // 过滤 COBOL/Brainfuck/MUMPS/TiddlyWiki 等 60+ 冷门旧模式，避免打包与内嵌体积膨胀。
@@ -104,8 +105,6 @@ function collectExcalidrawFonts(root: string): { relPath: string; fullPath: stri
 }
 
 function pruneExcalidraw(): Plugin {
-  const xiaolaiVarRe = /var [\w$]+\s*=\s*"\.\/fonts\/Xiaolai\/[^"]+\.woff2";\s*/g;
-  const xiaolaiArrayRe = /var ([\w$]+)\s*=\s*\[\s*\{[\s\S]*?U\+f9b8-fa6d[\s\S]*?\}\s*\];/;
   const esmFallbackPushRe = /[\w$]+\.push\(new URL\([^,]+,\s*[\w$]+\.ASSETS_FALLBACK_URL\)\)/g;
 
   return {
@@ -132,10 +131,7 @@ function pruneExcalidraw(): Plugin {
     },
     transform(code, id) {
       if (!id.includes("@excalidraw/excalidraw/dist/") || !id.endsWith(".js")) return null;
-      let next = code;
-      if (next.includes("Xiaolai-Regular-")) {
-        next = next.replace(xiaolaiVarRe, "").replace(xiaolaiArrayRe, "var $1=[];");
-      }
+      let next = pruneXiaolaiFontFaces(code);
       if (next.includes("ASSETS_FALLBACK_URL")) {
         next = next.replace(esmFallbackPushRe, "void 0");
       }

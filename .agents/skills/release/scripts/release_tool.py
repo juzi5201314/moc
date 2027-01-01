@@ -340,7 +340,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return 2 if blockers else 0
 
 
-def find_release_runs(tag: str, tag_sha: str | None, limit: int = 15) -> list[dict]:
+def find_release_runs(tag: str, tag_sha: str | None, limit: int = 20) -> list[dict]:
     res = run_cmd(
         [
             "gh",
@@ -348,7 +348,6 @@ def find_release_runs(tag: str, tag_sha: str | None, limit: int = 15) -> list[di
             "list",
             "--workflow",
             "release.yml",
-            "--event", "push", "--branch", tag,
             "--limit",
             str(limit),
             "--json",
@@ -359,7 +358,14 @@ def find_release_runs(tag: str, tag_sha: str | None, limit: int = 15) -> list[di
     if res.returncode != 0 or not res.stdout.strip():
         return []
     runs = json.loads(res.stdout)
-    return [run for run in runs if run.get("headBranch") == tag and run.get("headSha") == tag_sha]
+    expected_title = f"发布 {tag}"
+    matched = []
+    for run in runs:
+        if run.get("event") == "workflow_dispatch" and run.get("displayTitle") == expected_title:
+            matched.append(run)
+        elif run.get("headBranch") == tag and (not tag_sha or run.get("headSha") == tag_sha):
+            matched.append(run)
+    return matched
 
 
 def fetch_releases() -> list[dict]:

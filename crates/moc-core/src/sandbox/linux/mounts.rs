@@ -189,14 +189,23 @@ impl Tree {
         if reserved(&policy.workspace) {
             return Err("workspace conflicts with private /dev or /proc".into());
         }
+        let validate_bind = |field: &str, path: &Path| -> Result<(), String> {
+            if reserved(path) {
+                return Err(format!(
+                    "{field}: {} conflicts with private /dev or /proc",
+                    path.display()
+                ));
+            }
+            super::rules::open(path)
+                .map(|_| ())
+                .map_err(|e| format!("{field}: cannot bind {}: {e}", path.display()))
+        };
         for (field, paths) in [
             ("sandbox.extra_read_paths", &policy.extra_read),
             ("sandbox.extra_write_paths", &policy.extra_write),
         ] {
             for path in paths {
-                if reserved(path) || super::rules::open(path).is_err() {
-                    return Err(format!("{field}: cannot bind {}", path.display()));
-                }
+                validate_bind(field, path)?;
             }
         }
         for path in policy
@@ -204,12 +213,7 @@ impl Tree {
             .iter()
             .filter_map(|rule| rule.existing_mount_path())
         {
-            if reserved(path) || super::rules::open(path).is_err() {
-                return Err(format!(
-                    "sandbox.allowed_dirs: cannot bind {}",
-                    path.display()
-                ));
-            }
+            validate_bind("sandbox.allowed_dirs", path)?;
         }
         let mut result = Vec::new();
         let mut hidden: Vec<&Path> = Vec::new();
@@ -219,7 +223,9 @@ impl Tree {
             (false, &policy.deny_write, "sandbox.deny_write_paths"),
         ] {
             for path in paths {
-                let invalid = || format!("{field}: cannot safely mask {}", path.display());
+                let invalid = |reason: &str| {
+                    format!("{field}: cannot safely mask {}: {reason}", path.display())
+                };
                 if hidden.iter().any(|p| path.starts_with(p))
                     || (!read && readonly.iter().any(|p| path.starts_with(p)))
                 {
@@ -231,7 +237,9 @@ impl Tree {
                         .components()
                         .any(|part| part == std::path::Component::ParentDir)
                 {
-                    return Err(invalid());
+                    return Err(invalid(
+                        "path is not absolute, contains '..' or includes the workspace",
+                    ));
                 }
                 let nested = self
                     .0
@@ -239,7 +247,7 @@ impl Tree {
                     .any(|m| m.dest != *path && m.dest.starts_with(path));
                 let Some(mount) = self.0.iter().rev().find(|m| path.starts_with(&m.dest)) else {
                     if nested {
-                        return Err(invalid());
+                        return Err(invalid("path contains a mount but has no covering mount"));
                     }
                     continue;
                 };
@@ -254,28 +262,33 @@ impl Tree {
                     continue;
                 }
                 if nested || (!read && hidden.iter().any(|p| p.starts_with(path))) {
-                    return Err(invalid());
+                    return Err(invalid(
+                        "restriction overlaps a nested mount or read denial",
+                    ));
                 }
                 // 临时树可能跨命令复用，不能拿宿主同名文件作为其遮罩源；私有系统树也不允许重挂。
                 if matches!(mount.kind, Kind::Scratch | Kind::Private) {
-                    return Err(invalid());
+                    return Err(invalid("private sandbox mount"));
                 }
                 let meta = super::rules::open(path)
                     .and_then(|file| file.metadata())
-                    .map_err(|_| invalid())?;
+                    .map_err(|e| invalid(&e.to_string()))?;
                 if !meta.is_file() && !meta.is_dir() {
-                    return Err(invalid());
+                    return Err(invalid("not a regular file or directory"));
                 }
                 if mount.kind == Kind::Overlay
                     && let Some(scratch) = &policy.scratch
                 {
-                    let relative = path.strip_prefix(&mount.dest).map_err(|_| invalid())?;
+                    let relative = path
+                        .strip_prefix(&mount.dest)
+                        .map_err(|e| invalid(&e.to_string()))?;
                     for suffix in relative.ancestors().filter(|p| !p.as_os_str().is_empty()) {
                         let upper = scratch.overlay_upper.join(suffix);
                         match upper.symlink_metadata() {
                             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                             Ok(m) if m.is_dir() && (suffix != relative || meta.is_dir()) => (),
-                            _ => return Err(invalid()),
+                            Err(e) => return Err(invalid(&e.to_string())),
+                            Ok(_) => return Err(invalid("conflicting HOME overlay entry")),
                         }
                     }
                 }

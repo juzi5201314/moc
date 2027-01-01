@@ -30,6 +30,61 @@ impl ClientRequest for ConfigGet {}
 #[serde(deny_unknown_fields)]
 pub struct ConfigGetParams {}
 
+/// 仅检查主机已配置的 Shell，不接受客户端传入的可执行文件或命令。
+#[derive(Debug, Clone, Copy)]
+pub struct ShellCheck;
+
+impl Method for ShellCheck {
+    const NAME: &'static str = "config/check_shell";
+    type Params = ShellCheckParams;
+    type Result = ShellCheckResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for ShellCheck {}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShellCheckParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::SessionPermission>,
+    /// 只有准备展示提示的交互前端才领取一次提醒。
+    #[serde(default)]
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ShellCheckStatus {
+    Ready,
+    IncompatibleMsys,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ShellReport {
+    pub shell: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_version: Option<String>,
+    pub status: ShellCheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub show_prompt: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ShellCheckResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ShellReport>,
+}
+
 /// `config/get` 的结果。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

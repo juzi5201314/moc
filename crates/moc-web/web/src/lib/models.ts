@@ -70,7 +70,7 @@ export function swarmRoleOptions() {
   ].map(([key, role]) => ({
     key,
     value: `role:${key}`,
-    label: t("sw.inherit_role", { role }),
+    label: t("ss.follow_role", { role }),
     keywords: ["inherit", "role", key],
   }));
 }
@@ -139,9 +139,18 @@ export function autoPricingOriginOf(
   return model.auto_pricing_origin?.kind === "auto" ? model.auto_pricing_origin : null;
 }
 
+// 与 moc_shared::model 的记账键一致，后缀是完整 ID，不是思考等级。
+const DECISION_USAGE = "/decision/";
+
+export function decisionUsageLabel(key: string): string | undefined {
+  return key.startsWith(DECISION_USAGE)
+    ? `Decision · ${key.slice(DECISION_USAGE.length)}`
+    : undefined;
+}
+
 /** 单行模型调用估算费用（美元）；未调用、未配置或未匹配到价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
-  if (row.calls === 0) return null;
+  if (row.calls === 0 || row.model.startsWith(DECISION_USAGE)) return null;
   let pricing = row.pricing ?? null;
   if (!pricing) {
     // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。

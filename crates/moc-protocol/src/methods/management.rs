@@ -96,6 +96,16 @@ pub enum ConfigAction {
     Maintenance {
         apply: bool,
     },
+    /// 按主会话统计本地文件，并列出当前可回收的分组。
+    SessionStorage,
+    /// 仅处理检查时选中的分组，文件集合或版本有变则跳过该组。
+    CleanStorage {
+        tokens: Vec<String>,
+    },
+    ProtectStorage {
+        session_id: String,
+        protected: bool,
+    },
 }
 
 crate::methods::tagged_de::impl_tagged_deserialize!(
@@ -117,6 +127,9 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "pricing_suggest" => PricingSuggest { model_id: req, query: opt },
         "set_pricing_alias" => SetPricingAlias { model_id: req, target: opt },
         "maintenance" => Maintenance { apply: req },
+        "session_storage" => SessionStorage,
+        "clean_storage" => CleanStorage { tokens: req },
+        "protect_storage" => ProtectStorage { session_id: req, protected: req },
     ]
 );
 
@@ -296,6 +309,61 @@ pub struct MaintenanceReport {
     pub protected: usize,
     pub bytes: u64,
     pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageReport>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StorageReport {
+    pub enabled: bool,
+    pub artifacts_days: u64,
+    pub logs_days: u64,
+    pub sessions: Vec<SessionStorage>,
+    pub samples: Vec<StorageSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StorageSample {
+    pub at_ms: u64,
+    pub bytes: u64,
+}
+
+/// 主会话及其子代理的文件长度（按磁盘上的压缩格式计）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SessionStorage {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub updated_at_ms: u64,
+    pub busy: bool,
+    pub protected: bool,
+    pub history: u64,
+    pub attachments: u64,
+    pub outputs: u64,
+    pub logs: u64,
+    pub cleanup: Vec<StorageGroup>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    Outputs,
+    Logs,
+    Downloads,
+    Staging,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StorageGroup {
+    pub kind: StorageKind,
+    pub token: String,
+    pub bytes: u64,
+    pub count: usize,
 }
 
 /// 单个在线价格源的同步状态。

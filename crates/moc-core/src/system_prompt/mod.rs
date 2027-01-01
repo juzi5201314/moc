@@ -24,6 +24,7 @@ pub mod context_files;
 pub mod reminder;
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use moc_llm::{ContentPart, Message, Role};
 use moc_protocol::SessionPermission;
@@ -460,6 +461,32 @@ fn repo_rules_piece(context_files: &[context_files::ContextFile]) -> Option<Prom
     })
 }
 
+static PLATFORM: LazyLock<String> = LazyLock::new(|| {
+    let mut platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    if cfg!(target_os = "linux") {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        let distro = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
+        platform.push_str(&wsl_suffix(&release, distro.trim()));
+    }
+    platform
+});
+
+fn wsl_suffix(release: &str, distro: &str) -> String {
+    let release = release.to_ascii_lowercase();
+    let version = if release.contains("wsl2") || release.contains("microsoft-standard") {
+        "WSL2"
+    } else if release.contains("microsoft") || !distro.is_empty() {
+        "WSL"
+    } else {
+        return String::new();
+    };
+    if distro.is_empty() || distro.contains(char::is_control) {
+        format!(" ({version})")
+    } else {
+        format!(" ({version}, {distro})")
+    }
+}
+
 fn environment_piece(
     config: &ResolvedConfig,
     model: &ResolvedModel,
@@ -482,10 +509,9 @@ fn environment_piece(
         name: PIECE_ENVIRONMENT,
         scope: PieceScope::Project,
         text: format!(
-            "<env>\n{frontend_entry}cwd: {}\nplatform: {} {}{shell}\nmodel: {}\n</env>",
+            "<env>\n{frontend_entry}cwd: {}\nplatform: {}{shell}\nmodel: {}\n</env>",
             cwd.display(),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
+            PLATFORM.as_str(),
             model.id,
         ),
     }
@@ -814,6 +840,18 @@ mod tests {
         );
         let btw_prompt = build_btw(&on_config, &model, &cwd, &[], "test");
         assert!(!prompt_text(&btw_prompt).contains(MOC_CO_AUTHOR_TRAILER));
+    }
+
+    #[test]
+    fn platform_suffix_distinguishes_wsl2_from_native_linux() {
+        let release = "6.18.58.1-microsoft-standard-WSL2";
+        assert_eq!(wsl_suffix(release, "archlinux2"), " (WSL2, archlinux2)");
+        assert_eq!(wsl_suffix(release, ""), " (WSL2)");
+        assert_eq!(
+            wsl_suffix("4.4.0-19041-Microsoft", "Ubuntu"),
+            " (WSL, Ubuntu)"
+        );
+        assert_eq!(wsl_suffix("6.18.1-arch1-1", ""), "");
     }
 
     #[test]

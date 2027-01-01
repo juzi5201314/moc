@@ -27,7 +27,15 @@ const DEFAULT_DOUBLE_CLICK_ZOOM = 2;
 
 type Offset = { x: number; y: number };
 type ViewTransform = { zoom: number; offset: Offset };
-type DragState = { pointerId: number; lastX: number; lastY: number };
+type DragState = {
+  pointerId: number;
+  lastX: number;
+  lastY: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+};
+type PinchState = { dist: number; midX: number; midY: number };
 
 const ZERO_OFFSET: Offset = { x: 0, y: 0 };
 const INITIAL_TRANSFORM: ViewTransform = { zoom: MIN_ZOOM, offset: ZERO_OFFSET };
@@ -110,6 +118,18 @@ function zoomAroundPoint(
   };
 }
 
+function pinchGeometry(pointers: Map<number, { x: number; y: number }>): PinchState | null {
+  const iter = pointers.values();
+  const a = iter.next().value;
+  const b = iter.next().value;
+  if (!a || !b) return null;
+  return {
+    dist: Math.hypot(b.x - a.x, b.y - a.y),
+    midX: (a.x + b.x) / 2,
+    midY: (a.y + b.y) / 2,
+  };
+}
+
 function ZoomStage({
   maxZoom,
   doubleClickZoom,
@@ -123,7 +143,10 @@ function ZoomStage({
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLElement | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragRef = useRef<DragState | null>(null);
+  const pinchRef = useRef<PinchState | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const suppressBackdropClickRef = useRef(false);
   const [transform, setTransform] = useState<ViewTransform>(INITIAL_TRANSFORM);
   const [dragging, setDragging] = useState(false);
@@ -131,6 +154,26 @@ function ZoomStage({
   const setContent = useCallback((node: HTMLElement | null) => {
     contentRef.current = node;
   }, []);
+
+  const toggleZoomAt = useCallback(
+    (clientX: number, clientY: number) => {
+      setSmoothZoom(true);
+      setTransform((prev) => {
+        if (prev.zoom > MIN_ZOOM || prev.offset.x !== 0 || prev.offset.y !== 0) {
+          return INITIAL_TRANSFORM;
+        }
+        return zoomAroundPoint(
+          prev,
+          clampZoom(doubleClickZoom, maxZoom),
+          clientX,
+          clientY,
+          stageRef.current,
+          contentRef.current,
+        );
+      });
+    },
+    [doubleClickZoom, maxZoom],
+  );
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -155,13 +198,63 @@ function ZoomStage({
     return () => stage.removeEventListener("wheel", handleWheel);
   }, [maxZoom]);
 
-  const endDrag = (event: PointerEvent<HTMLElement>) => {
-    if (dragRef.current?.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    setDragging(false);
+  const endPointer = (event: PointerEvent<HTMLElement>, allowTap: boolean) => {
+    const hadPointer = pointersRef.current.delete(event.pointerId);
+    if (!hadPointer && dragRef.current?.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
     }
+
+    const wasDrag = dragRef.current?.pointerId === event.pointerId ? dragRef.current : null;
+    const wasPinch = pinchRef.current !== null;
+
+    // 触屏双击放大/复位：由于内容区域禁用原生 touch-action，在此直接识别两次短间隔单指轻点。
+    if (
+      allowTap &&
+      event.pointerType === "touch" &&
+      !wasPinch &&
+      wasDrag &&
+      !wasDrag.moved &&
+      pointersRef.current.size === 0
+    ) {
+      const now = Date.now();
+      const prevTap = lastTapRef.current;
+      if (
+        prevTap &&
+        now - prevTap.time <= 300 &&
+        Math.hypot(event.clientX - prevTap.x, event.clientY - prevTap.y) <= 28
+      ) {
+        lastTapRef.current = null;
+        toggleZoomAt(event.clientX, event.clientY);
+      } else {
+        lastTapRef.current = { time: now, x: event.clientX, y: event.clientY };
+      }
+    } else if (wasPinch || wasDrag?.moved) {
+      lastTapRef.current = null;
+    }
+
+    if (pointersRef.current.size >= 2) {
+      pinchRef.current = pinchGeometry(pointersRef.current);
+      dragRef.current = null;
+      return;
+    }
+
+    pinchRef.current = null;
+    if (pointersRef.current.size === 1) {
+      const [[remainId, pos]] = pointersRef.current.entries();
+      dragRef.current = {
+        pointerId: remainId,
+        lastX: pos.x,
+        lastY: pos.y,
+        startX: pos.x,
+        startY: pos.y,
+        moved: true,
+      };
+      return;
+    }
+
+    dragRef.current = null;
+    setDragging(false);
   };
 
   const content: ZoomContentProps = {
@@ -177,20 +270,75 @@ function ZoomStage({
       transform: `translate3d(${transform.offset.x}px, ${transform.offset.y}px, 0) scale(${transform.zoom})`,
     },
     onPointerDown: (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (event.pointerType === "mouse") event.preventDefault();
       event.currentTarget.setPointerCapture?.(event.pointerId);
-      dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
       setSmoothZoom(false);
       setDragging(true);
+
+      if (pointersRef.current.size >= 2) {
+        dragRef.current = null;
+        lastTapRef.current = null;
+        pinchRef.current = pinchGeometry(pointersRef.current);
+      } else {
+        pinchRef.current = null;
+        dragRef.current = {
+          pointerId: event.pointerId,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          startX: event.clientX,
+          startY: event.clientY,
+          moved: false,
+        };
+      }
     },
     onPointerMove: (event) => {
+      if (!pointersRef.current.has(event.pointerId)) return;
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+      if (pointersRef.current.size >= 2) {
+        const nextPinch = pinchGeometry(pointersRef.current);
+        const prevPinch = pinchRef.current;
+        if (!nextPinch || !prevPinch) {
+          pinchRef.current = nextPinch;
+          return;
+        }
+        const panDx = nextPinch.midX - prevPinch.midX;
+        const panDy = nextPinch.midY - prevPinch.midY;
+        const scaleFactor = prevPinch.dist > 4 ? nextPinch.dist / prevPinch.dist : 1;
+        pinchRef.current = nextPinch;
+        setTransform((prev) => {
+          const panned: ViewTransform = {
+            zoom: prev.zoom,
+            offset: clampOffset(
+              { x: prev.offset.x + panDx, y: prev.offset.y + panDy },
+              stageRef.current,
+              contentRef.current,
+              prev.zoom,
+            ),
+          };
+          return zoomAroundPoint(
+            panned,
+            clampZoom(panned.zoom * scaleFactor, maxZoom),
+            nextPinch.midX,
+            nextPinch.midY,
+            stageRef.current,
+            contentRef.current,
+          );
+        });
+        return;
+      }
+
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       const dx = event.clientX - drag.lastX;
       const dy = event.clientY - drag.lastY;
       drag.lastX = event.clientX;
       drag.lastY = event.clientY;
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 6) {
+        drag.moved = true;
+      }
       setTransform((prev) => ({
         zoom: prev.zoom,
         offset: clampOffset(
@@ -201,25 +349,10 @@ function ZoomStage({
         ),
       }));
     },
-    onPointerUp: endDrag,
-    onPointerCancel: endDrag,
-    onLostPointerCapture: endDrag,
-    onDoubleClick: (event) => {
-      setSmoothZoom(true);
-      setTransform((prev) => {
-        if (prev.zoom > MIN_ZOOM || prev.offset.x !== 0 || prev.offset.y !== 0) {
-          return INITIAL_TRANSFORM;
-        }
-        return zoomAroundPoint(
-          prev,
-          clampZoom(doubleClickZoom, maxZoom),
-          event.clientX,
-          event.clientY,
-          stageRef.current,
-          contentRef.current,
-        );
-      });
-    },
+    onPointerUp: (event) => endPointer(event, true),
+    onPointerCancel: (event) => endPointer(event, false),
+    onLostPointerCapture: (event) => endPointer(event, false),
+    onDoubleClick: (event) => toggleZoomAt(event.clientX, event.clientY),
   };
 
   return (

@@ -6,7 +6,7 @@ import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { SegmentedControl } from "@/components/settings/settings-controls";
 import { useT } from "@/lib/i18n";
-import { compactTokens, modelCost, sessionCost } from "@/lib/models";
+import { compactTokens, decisionUsageLabel, modelCost, sessionCost } from "@/lib/models";
 import { cacheHitRate, formatCost } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 import type {
@@ -137,7 +137,7 @@ function MemberDetails({ member }: { member: SwarmMemberUsage }) {
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-2xs">
                 <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
-                  {row.model}
+                  {decisionUsageLabel(row.model) ?? row.model}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatCost(modelCost(row, models))}

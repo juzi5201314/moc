@@ -2,7 +2,7 @@
 //!
 //! 主页面严格限制 `script-src 'self'`，若直接用 `<iframe srcdoc>` 会继承主页面 CSP
 //! 导致组件脚本被拦截。本路由提供极简引导页：
-//! - 响应头只保留 `frame-ancestors 'self'`（以及 `SAMEORIGIN` / `nosniff` / `no-referrer`），
+//! - 响应头禁止访问设备，CSP 只保留 `frame-ancestors 'self'`，
 //!   不限制外部 CDN、样式、图片或网络请求；
 //! - 前端在 `<iframe sandbox="...">` 中不授予 `allow-same-origin`，将组件隔离在 opaque
 //!   (`null`) origin 中，使其无法读取主页面的 `moc-token`、DOM 或调用 `/fs/raw` / `/pty`。
@@ -45,6 +45,10 @@ pub(crate) async fn handler() -> Response {
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        super::PERMISSIONS_POLICY,
+        HeaderValue::from_static(super::NO_DEVICES),
+    );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("frame-ancestors 'self'"),

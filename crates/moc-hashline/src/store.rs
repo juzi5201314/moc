@@ -14,7 +14,7 @@ mod delivery;
 mod persistence;
 
 /// 文件元数据及原始内容组成的快照纪元；任一变化都会使 served 记录失效。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SnapshotId {
     pub device: u64,
     pub inode: u64,

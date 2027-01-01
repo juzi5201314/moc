@@ -100,9 +100,9 @@ function splitShellOption(option: ChoiceOption): { name: string; path: string | 
   return { name: option.label, path: option.label === option.value ? null : option.value };
 }
 
-/** 精简 `"Auto（zsh (/usr/bin/zsh)）"` 为 `"Auto · zsh"` 防止触发器内严重截断。 */
+/** 精简 `"Auto（zsh (/usr/bin/zsh)）"` 或 `"Auto (bash (/bin/bash))"` 为 `"Auto · zsh"` 防止触发器内严重截断。 */
 function compactAutoShellLabel(label: string): string {
-  const match = /^Auto[（(]([^()（）]+)(?:\s*\([^)]+\))?[)）]$/.exec(label.trim());
+  const match = /^Auto\s*[（(]([^()（）]+)(?:\s*\([^)]+\))?[)）]$/.exec(label.trim());
   if (match) return `Auto · ${match[1].trim()}`;
   return label;
 }
@@ -344,7 +344,7 @@ function BashShellEditor({
               <span>{t("ss.shell_custom")}</span>
               {data && isCustomExplicit && <CheckIcon className="size-3.5 text-muted-foreground" />}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Input
                 type="text"
                 value={draft}
@@ -363,7 +363,7 @@ function BashShellEditor({
                     void testAndCommit(draft, "__custom__");
                   }
                 }}
-                className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-xs"
+                className="h-8 min-w-0 basis-40 flex-1 rounded-md font-mono text-xs"
               />
               <Button
                 type="button"
@@ -371,7 +371,7 @@ function BashShellEditor({
                 variant="success"
                 disabled={testing !== null || !draft.trim()}
                 onClick={() => void testAndCommit(draft, "__custom__")}
-                className="h-7.5 shrink-0 px-2.5 text-xs"
+                className="h-8 shrink-0 px-2.5 text-xs"
               >
                 {showTesting && testing === "__custom__" ? (
                   <Loader2Icon className="size-3.5 animate-spin" />

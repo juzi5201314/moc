@@ -447,7 +447,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   placeholder={t("brs.custom_path_ph")}
                   autoComplete="off"
                   spellCheck={false}
-                  className="h-8 min-w-[200px] flex-1 rounded-lg font-mono text-xs shadow-none"
+                  className="h-8 min-w-0 basis-44 flex-1 rounded-lg font-mono text-xs shadow-none"
                 />
                 <Button
                   size="sm"

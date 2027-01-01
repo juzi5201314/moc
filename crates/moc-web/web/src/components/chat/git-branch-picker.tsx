@@ -38,6 +38,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type t as translateFn, useT } from "@/lib/i18n";
 import { applySwitchedBranch, formatGitBranchLabel, useGitBranch } from "@/lib/use-git-branch";
+import { useMobile, useTouchInput } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
@@ -111,6 +112,8 @@ export function GitBranchPicker({
   disabledReason?: string;
 }) {
   const t = useT();
+  const mobile = useMobile();
+  const touch = useTouchInput();
   const wtBranchInputId = useId();
   const branchInfo = useGitBranch(cwd);
   const draftWorktree = useSessions((state) =>
@@ -402,6 +405,10 @@ export function GitBranchPicker({
             align="start"
             side="bottom"
             sideOffset={6}
+            onOpenAutoFocus={(event) => {
+              // 移动端与触屏打开分支菜单时不自动弹键盘，便于直接浏览和点选分支。
+              if (mobile || touch) event.preventDefault();
+            }}
             className="w-80 max-w-[calc(100vw-2rem)] overflow-hidden p-0"
           >
             {wtStep ? (

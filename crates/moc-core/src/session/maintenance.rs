@@ -6,6 +6,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
+mod storage;
+pub(crate) use storage::storage_protected;
+
+enum Mode {
+    Background,
+    Manual(bool),
+    Inspect,
+    Selected(HashSet<String>),
+}
+
 /// 离线压缩一个会话及其子会话；先取得整棵树的租约，再开始改写。
 /// 只沿真实的会话日志进入同名附属目录，不跟随链接或遍历用户工件。
 pub fn pack_tree(transcript: &Path) -> Result<u64, CoreError> {
@@ -212,7 +222,7 @@ impl SessionTable {
         &self,
         policy: &RetentionConfig,
     ) -> Result<(), CoreError> {
-        self.maintain(policy, true, true).await?;
+        self.maintain(policy, Mode::Background).await?;
         Ok(())
     }
 
@@ -221,20 +231,25 @@ impl SessionTable {
         policy: &RetentionConfig,
         apply: bool,
     ) -> Result<moc_protocol::MaintenanceReport, CoreError> {
-        self.maintain(policy, apply, false).await
+        self.maintain(policy, Mode::Manual(apply)).await
     }
 
     async fn maintain(
         &self,
         policy: &RetentionConfig,
-        apply: bool,
-        background: bool,
+        mode: Mode,
     ) -> Result<moc_protocol::MaintenanceReport, CoreError> {
+        let background = matches!(mode, Mode::Background);
+        let scoped = matches!(mode, Mode::Inspect | Mode::Selected(_));
+        let apply = matches!(
+            mode,
+            Mode::Background | Mode::Manual(true) | Mode::Selected(_)
+        );
         let mut report = moc_protocol::MaintenanceReport {
             applied: apply,
             ..Default::default()
         };
-        if !policy.enabled {
+        if !policy.enabled && !matches!(mode, Mode::Inspect) {
             return Ok(report);
         }
         let summaries = self.store.list_summaries_unlocked().await?;
@@ -245,6 +260,23 @@ impl SessionTable {
             .map(|summary| summary.info.id.clone())
             .collect();
         let external_locks = self.store.probe_locks(to_probe).await?;
+        let mut blocked_roots = HashSet::new();
+        if scoped {
+            let busy = |id: &str| local_ids.contains(id) || external_locks.contains_key(id);
+            for summary in &summaries {
+                if busy(&summary.info.id)
+                    && let Some(paths) = self.store.find(&summary.info.id).await?
+                {
+                    blocked_roots.insert(paths.root_sidecar().to_owned());
+                }
+            }
+            if matches!(mode, Mode::Inspect) {
+                report.storage = Some(self.inventory(&summaries, &blocked_roots, policy).await?);
+                if !policy.enabled {
+                    return Ok(report);
+                }
+            }
+        }
         let mut files = Vec::new();
         for summary in &summaries {
             let session = &summary.info;
@@ -258,6 +290,10 @@ impl SessionTable {
             let Some(paths) = self.store.find(&session.id).await? else {
                 continue;
             };
+            if blocked_roots.contains(paths.root_sidecar()) || storage_protected(&paths).await? {
+                report.protected += 1;
+                continue;
+            }
             if background && private_directory(&paths.sidecar, &paths.sidecar).await? {
                 let dir = paths.sidecar.join("history");
                 moc_shared::task::spawn_blocking(move || {
@@ -309,6 +345,7 @@ impl SessionTable {
                 };
                 while let Some(entry) = entries.next_entry().await? {
                     if (background
+                        || scoped
                         || directory.ends_with("uploads")
                         || directory.ends_with("plugins")
                         || directory.ends_with(".moc-staging"))
@@ -356,6 +393,11 @@ impl SessionTable {
             .await
             .map_err(|error| CoreError::Session(error.to_string()))??;
         report.protected += count - files.len();
+        let files = match &mode {
+            Mode::Selected(tokens) => storage::selected(files, tokens),
+            _ => files,
+        };
+        let mut inspected = Vec::new();
         for candidate in files {
             if self.records.read().contains_key(&candidate.session) {
                 report.protected += 1;
@@ -371,6 +413,10 @@ impl SessionTable {
                     continue;
                 }
             };
+            if storage_protected(&candidate.paths).await? {
+                report.protected += 1;
+                continue;
+            }
             let parent = candidate.path.parent().expect("维护候选文件有父目录");
             if !private_directory(&candidate.paths.sidecar, parent).await? {
                 report.protected += 1;
@@ -400,6 +446,10 @@ impl SessionTable {
             } else {
                 None
             };
+            if matches!(mode, Mode::Inspect) {
+                inspected.push(candidate);
+                continue;
+            }
             if apply {
                 fs::remove_file(&candidate.path).await?;
             }
@@ -407,6 +457,9 @@ impl SessionTable {
             report
                 .removed
                 .push(candidate.path.to_string_lossy().into_owned());
+        }
+        if let Some(storage) = &mut report.storage {
+            storage::attach(storage, inspected);
         }
         Ok(report)
     }
@@ -420,6 +473,122 @@ mod tests {
         store::{SessionFile, SessionStore},
     };
     use moc_protocol::{SessionEngine, SessionPermission};
+
+    #[tokio::test]
+    async fn 会话空间只清理已确认且未变更的分组() {
+        let root = tempfile::tempdir().unwrap();
+        let table = SessionTable::new(root.path(), true);
+        let id = "ses_0123456789ab";
+        let paths = table.store.paths_for(root.path(), id, 1);
+        let header = Entry::header(
+            id.into(),
+            root.path().to_string_lossy().into_owned(),
+            "p/model:off".into(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "空间检查".into(),
+            1,
+        );
+        let file = SessionFile::create_with_header(&paths.transcript, &header)
+            .await
+            .unwrap();
+        let message = Entry::from_payload(
+            EntryPayload::Message {
+                message: moc_llm::Message::user_text("测试会话"),
+                tool: None,
+                finish_reason: None,
+                agent: None,
+                goal: None,
+            },
+            header.id().into(),
+            2,
+        );
+        file.append(&message, None).await.unwrap();
+        drop(file);
+        fs::create_dir_all(paths.jobs()).await.unwrap();
+        fs::create_dir_all(paths.outputs()).await.unwrap();
+        let job = paths.jobs().join("job_1.log");
+        let output = paths.outputs().join("deadbeef-output.txt");
+        fs::write(&job, "log").await.unwrap();
+        fs::write(&output, "data").await.unwrap();
+        fs::write(paths.outputs().join("manual.txt"), "keep")
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path(), paths.sidecar.join("loop")).unwrap();
+        let mut policy = RetentionConfig {
+            artifacts_days: 0,
+            logs_days: 0,
+            ..Default::default()
+        };
+        let report = table
+            .session_storage(&policy)
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        let item = &report.sessions[0];
+        assert_eq!((item.logs, item.outputs), (3, 8));
+        assert_eq!(item.cleanup.len(), 2);
+        let token = item
+            .cleanup
+            .iter()
+            .find(|g| g.kind == moc_protocol::StorageKind::Logs)
+            .unwrap()
+            .token
+            .clone();
+        fs::write(&job, "changed").await.unwrap();
+        assert_eq!(
+            table
+                .clean_storage(&policy, vec![token])
+                .await
+                .unwrap()
+                .bytes,
+            0
+        );
+        let report = table
+            .session_storage(&policy)
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        let tokens = report.sessions[0]
+            .cleanup
+            .iter()
+            .filter(|g| g.kind == moc_protocol::StorageKind::Logs)
+            .map(|g| g.token.clone())
+            .collect::<Vec<_>>();
+        table.protect_storage(id, true).await.unwrap();
+        assert_eq!(
+            table
+                .clean_storage(&policy, tokens.clone())
+                .await
+                .unwrap()
+                .bytes,
+            0
+        );
+        assert!(
+            table
+                .maintenance(&policy, true)
+                .await
+                .unwrap()
+                .removed
+                .is_empty()
+        );
+        table.protect_storage(id, false).await.unwrap();
+        assert_eq!(table.clean_storage(&policy, tokens).await.unwrap().bytes, 7);
+        assert!(!job.exists() && output.exists());
+        policy.enabled = false;
+        let report = table
+            .session_storage(&policy)
+            .await
+            .unwrap()
+            .storage
+            .unwrap();
+        assert_eq!(report.sessions[0].outputs, 8);
+        assert!(report.sessions[0].cleanup.is_empty());
+    }
 
     #[tokio::test]
     async fn 维护保留子代理及归档中独有的产物引用() {

@@ -164,6 +164,7 @@ mod completion;
 use completion::current_token_range;
 mod mouse;
 mod scrollback;
+mod shell_check;
 use scrollback::apply_history_page;
 use scrollback::request_history_page;
 use scrollback::scroll;
@@ -226,6 +227,7 @@ async fn event_loop(
     let mut worktree_check = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
     let mut previous_session = None;
     let mut was_running = false;
+    let mut shell_checks = shell_check::Checks::default();
     loop {
         crate::personal::sync(app);
         crate::btw::flush_cancel(app, connection);
@@ -234,6 +236,7 @@ async fn event_loop(
         }
         // 覆盖异步结果关闭其他窗口的路径，下一次绘制和输入前接上待答请求。
         dirty |= app.show_next_pending_modal();
+        dirty |= shell_checks.tick(app, connection);
         let now = tokio::time::Instant::now();
         let current = app.session.as_ref().map(|s| s.id.as_str());
         if previous_session.as_deref() != current || (was_running && !app.prompt_running) {
@@ -353,6 +356,7 @@ async fn event_loop(
                             Some(AppEvent::SessionClosed { session_id }) => {
                                 apply_session_closed(app, &session_id);
                             }
+                            Some(AppEvent::ShellChecked { generation, report }) => shell_checks.accept(app, generation, report),
                             Some(event @ (AppEvent::SettingsResponse {..} | AppEvent::BrowserTested {..} | AppEvent::ConfigurationLoaded(_)
                                 | AppEvent::PromptReturned {..} | AppEvent::SteerReturned {..}
                                 | AppEvent::Queue(_)
@@ -362,6 +366,9 @@ async fn event_loop(
         | AppEvent::PlanContract(..)
                                 | AppEvent::ModelSwitchConfirm { .. }
                                 | AppEvent::SessionControlSettled { .. })) => {
+                                if matches!(&event, AppEvent::SettingsResponse { job: crate::settings::Job::Save, result: Ok(_), .. }) {
+                                    shell_checks.invalidate();
+                                }
                                 if matches!(&event, AppEvent::ConfigurationLoaded(_) | AppEvent::SettingsResponse { .. })
                                     && let Some(Modal::ContextContent { state }) = app.modal.as_mut() {
                                     state.stale = true;
@@ -767,9 +774,8 @@ async fn event_loop(
                                 if app.permission_generation == generation && session.as_ref() == app.session.as_ref().map(|s| &s.id) {
                                     match result {
                                         Ok(options) => {
-                                            let unavailable = !options.available(options.current);
+                                            app.notice_unavailable_permission(&options, options.current);
                                             app.install_permission_options(options);
-                                            if unavailable { app.set_notice(t!("core.err.permission_unavailable")); }
                                             if open { app.open_permission_menu(); }
                                         }
                                         Err(error) => {
