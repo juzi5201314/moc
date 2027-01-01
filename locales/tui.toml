@@ -1518,13 +1518,13 @@ expand_hint = { zh = "；点击查看详情", en = "; click for details" }
 read_hint = { zh = "预览中长行已缩短；被省略的文本无法直接编辑。", en = "Long lines are shortened for preview; omitted text cannot be edited directly." }
 
 [tui.menu]
-engine_standard = { zh = "默认引擎：模型直接调用工具", en = "Default engine: the model calls tools directly" }
-engine_ptc = { zh = "通过脚本批量调用工具，减少来回轮次", en = "Runs scripts to batch tool calls in fewer turns" }
-engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en = "Lets the model manage its working context (experimental)" }
-perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
+engine_standard = { zh = "直接调用工具", en = "Direct tool calls" }
+engine_ptc = { zh = "脚本批量调用工具", en = "Batch calls via scripts" }
+engine_clm = { zh = "模型管理上下文（实验性）", en = "Model-managed context (experimental)" }
+perm_full = { zh = "可读写本机文件，危险命令需确认", en = "Full file access; confirm risky commands" }
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
-perm_workspace = { zh = "宿主可读，默认共享临时目录、开发缓存和部分工具链", en = "Host readable; shares temp, development caches and selected toolchains by default" }
-perm_workspace_only = { zh = "限制外部读取，默认共享宿主临时目录，工具只读", en = "Restricted reads; shared host temp and read-only tools by default" }
+perm_workspace = { zh = "可读取工作区外的文件", en = "Can read outside the workspace" }
+perm_workspace_only = { zh = "限制读取工作区外的文件", en = "Limits reads outside the workspace" }
 perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
 perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 

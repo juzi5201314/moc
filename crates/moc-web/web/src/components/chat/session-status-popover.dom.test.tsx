@@ -169,7 +169,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     // 返回总览后切到 MCP
     fireEvent.click(within(panel).getByRole("button", { name: "Back" }));
     fireEvent.click(await screen.findByRole("button", { name: /MCP/ }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     // 回到 Skills 并点击整行打开 SKILL.md，同时关闭浮层
@@ -232,7 +232,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     ).toBe(false);
 
     act(() => useUi.getState().set({ statusPopover: { sessionId: "draft-session", kind: "mcp" } }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     act(() =>

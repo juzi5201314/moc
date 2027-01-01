@@ -1260,7 +1260,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     const nav = within(view.getByRole("navigation"));
 
     fireEvent.click(nav.getByRole("button", { name: "Roles" }));
-    expect(view.getByText("为各角色选择模型，配置 Fusion 组合。")).toBeTruthy();
+    expect(view.getByText("角色模型与 Fusion 组合")).toBeTruthy();
     expect(view.getByTitle("models.roles.browser")).toBeTruthy();
     expect(view.getByRole("button", { name: "Explore" }).textContent).toBe("Parent Model");
 
