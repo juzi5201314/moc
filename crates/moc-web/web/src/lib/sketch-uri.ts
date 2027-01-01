@@ -76,15 +76,10 @@ export function sketchTitleFromUri(uri: string): string {
   return uri.slice("artifact://sketches/".length);
 }
 
-/**
- * 判断画板确认时是否自动保存为不可变会话画板 `artifact://sketches/<base>-vN.json`：
- * 只要包含实质元素即可持久化（内联图片会经 `/uploads` 自动 SHA-256 外置，不再因含贴图或底图而放弃持久化）。
- */
+/** 只有编辑已有画板工件时的「Save & Attach」才保存新版本，普通「Confirm」只回填图片。 */
 export function shouldAutoPersistSketch(
   doc: Pick<SketchDocument, "elements">,
   sourceUri?: string,
 ): boolean {
-  if (!hasDrawableContent(doc)) return false;
-  if (sourceUri) return true;
-  return true;
+  return sourceUri !== undefined && isSketchArtifactUri(sourceUri) && hasDrawableContent(doc);
 }

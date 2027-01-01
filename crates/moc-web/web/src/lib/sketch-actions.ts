@@ -59,20 +59,15 @@ export async function persistSketchSnapshot(
   return saved.uri;
 }
 
-/**
- * 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，自动插入 `#N`；
- * 同步外置全部内联图片并保存不可变新版本 `artifact://sketches/<base>-vN.json`，
- * 让助手同时获得视觉画面（PNG）与紧凑矢量结构（JSON）。
- */
+/** 追加 PNG 和 `#N`，在草稿中保留可编辑文档。仅「Save & Attach」同时附上新版本 URI。 */
 export async function appendSketchToSession(
   sessionId: string,
   result: SketchResult,
-  options?: { sourceUri?: string; title?: string; autoPersist?: boolean },
+  options?: { sourceUri?: string; title?: string },
 ): Promise<void> {
   const composer = useComposer.getState();
   let savedUri: string | null = null;
   if (
-    options?.autoPersist !== false &&
     sessionId &&
     sessionId !== "draft-session" &&
     shouldAutoPersistSketch(result.document, options?.sourceUri)
@@ -113,7 +108,7 @@ export async function appendSketchToSession(
   requestComposerFocus();
 }
 
-/** 为 Agent 会话打开空白画板或以历史/工具图片打底标注，确认后保存新版本并追加进输入框草稿。 */
+/** 打开空白画板或以历史/工具图片打底标注，确认后只向会话草稿追加图片。 */
 export function openSessionSketch(
   sessionId: string,
   options?: { backgroundImage?: { src: string; name?: string }; defaultName?: string },
@@ -126,12 +121,7 @@ export function openSessionSketch(
     draftScope: "chat",
     defaultName: options?.defaultName ?? options?.backgroundImage?.name,
     allowReplace: false,
-    onConfirm: async (result) => {
-      await appendSketchToSession(sessionId, result, {
-        title: options?.defaultName ?? options?.backgroundImage?.name,
-        autoPersist: true,
-      });
-    },
+    onConfirm: (result) => appendSketchToSession(sessionId, result),
     onSaveVersion:
       sessionId && sessionId !== "draft-session"
         ? async (result) => {
@@ -146,7 +136,7 @@ export function openSessionSketch(
   });
 }
 
-/** 从对话流内联画板或侧栏预览一键进入无损二次编辑，确认后自动保存新版本并支持发回助手继续协作。 */
+/** 从内联画板或侧栏预览进入无损编辑，已有工件可保存新版本并发回助手。 */
 export function openSketchForEdit(
   sessionId: string | undefined,
   doc: SketchDocument,

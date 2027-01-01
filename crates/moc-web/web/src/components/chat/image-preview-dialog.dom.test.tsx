@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { toInput, useComposer } from "@/store/composer";
 import { useSketchModal } from "@/store/sketch";
+import * as sketchArtifacts from "@/store/sketch-artifacts";
 import { ImagePreviewDialog } from "./image-preview-dialog";
 
 function PreviewHarness({ src }: { src: string }) {
@@ -111,6 +112,10 @@ it("clamps pan within stage bounds and resets offset on double-click or zoom-out
 it.each([true, false])("侧栏和正文绘图只向来源会话追加（侧栏=%s）", async (selectable) => {
   const sessionId = "image-source";
   const target = { kind: "fs", path: "/repo/shot.png" } as const;
+  const save = vi.spyOn(sketchArtifacts, "saveNextSketchVersion").mockResolvedValue({
+    uri: "artifact://sketches/sketch-v1.json",
+    size: 100,
+  });
   const view = render(
     <FileImage target={target} sessionId={sessionId} alt="截图" selectable={selectable} />,
     { wrapper: TooltipProvider },
@@ -125,9 +130,11 @@ it.each([true, false])("侧栏和正文绘图只向来源会话追加（侧栏=%
     expect(sketch).toMatchObject({ sessionId, backgroundImage: { src }, allowReplace: false });
     view.unmount();
     useComposer.getState().setText(sessionId, "保留正文");
+    const document = createEmptyDocument();
+    document.elements.push({ id: "moc-bg-image", type: "image" }, { id: "a", type: "arrow" });
     await sketch?.onConfirm({
       mode: "append",
-      document: createEmptyDocument(),
+      document,
       file: new File(["new"], "drawing.png", { type: "image/png" }),
       dataUrl: "data:image/png;base64,bmV3",
       base64: "bmV3",
@@ -135,10 +142,14 @@ it.each([true, false])("侧栏和正文绘图只向来源会话追加（侧栏=%
     });
     const draft = useComposer.getState().drafts[sessionId];
     expect(draft.text.trim()).toBe("保留正文 #1");
+    expect(save).not.toHaveBeenCalled();
+    expect(draft.images[0].sketch).toBe(document);
+    expect(draft.images[0].sketchUri).toBeUndefined();
     expect(draft.images).toMatchObject([
       { name: "drawing.png", source: { Base64: { data: "bmV3" } } },
     ]);
   } finally {
+    save.mockRestore();
     useSketchModal.getState().close();
     useComposer.getState().dropSession(sessionId);
   }

@@ -1544,18 +1544,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     });
   };
 
-  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；仅对可持久化的矢量画板自动保存不可变版本。 */
+  /** 原地替换图片（保持 `#N` 不变）或在光标处追加图片。仅「Save & Attach」递增画板版本。 */
   const applySketchResult = async (
     result: SketchResult,
     replaceTarget?: { id: string; sketchUri?: string },
     targetKey = draftKey,
-    autoPersist = true,
   ) => {
     const source: ImageSource = {
       Base64: { media_type: result.mediaType, data: result.base64 },
     };
     const canPersist =
-      autoPersist &&
       !isDraft &&
       targetKey === sessionId &&
       shouldAutoPersistSketch(result.document, replaceTarget?.sketchUri);
@@ -1645,13 +1643,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       draftScope: "chat",
       defaultName: image.name,
       allowReplace: !image.comment,
-      onConfirm: (result) =>
-        applySketchResult(
-          result,
-          { id: image.id, sketchUri: image.sketchUri },
-          targetKey,
-          Boolean(image.sketch),
-        ),
+      onConfirm: (result) => applySketchResult(result, image, targetKey),
       onSaveVersion: realSession
         ? async (result) => {
             const uri = await persistSketchSnapshot(realSession, result.document, {
