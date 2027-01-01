@@ -18,8 +18,8 @@ const MAX_ANCHORS: usize = 240;
 /// 小输入要求 85%；大输入封顶到固定条数，避免超长历史摘要因无法覆盖 85% 锚点而被误拒。
 const MIN_REQUIRED_ANCHOR_HITS: usize = 8;
 const MAX_REQUIRED_ANCHOR_HITS: usize = 64;
-/// 一次修复提示里最多列出多少个缺失锚点。
-pub(crate) const MAX_REPORTED_MISSING: usize = 24;
+/// 只限制噪声较多的助手数值与工具路径采样，不限制已选锚点的修复清单。
+const SAMPLE_LIMIT: usize = 24;
 
 /// checkpoint 的校验结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -140,7 +140,6 @@ pub(crate) fn missing_required(required: &[String], text: &str) -> Vec<String> {
     required
         .iter()
         .filter(|phrase| !phrase_present(&lower, phrase))
-        .take(MAX_REPORTED_MISSING)
         .cloned()
         .collect()
 }
@@ -304,7 +303,7 @@ pub(crate) fn salient_anchors<'a>(
                 ContentPart::Text(text) if message.role == Role::Assistant => {
                     // 大型逐行报告里的记录 ID 常有数百个。要求复述随机样本会挤掉真正的交接，
                     // 甚至让完整摘要被拒收。只对规则表格去掉模板行，不处理用户原话。
-                    if concrete_tokens(text).nth(MAX_REPORTED_MISSING).is_some()
+                    if concrete_tokens(text).nth(SAMPLE_LIMIT).is_some()
                         && let Some(prose) = super::sparse::report_prose(text)
                     {
                         scan(&prose, &mut anchors, &mut seen);
@@ -314,7 +313,7 @@ pub(crate) fn salient_anchors<'a>(
                         if token.bytes().any(|b| b.is_ascii_alphabetic()) || !reported.insert(token)
                         {
                             push_anchor(token, &mut anchors, &mut seen);
-                        } else if numbers.len() <= MAX_REPORTED_MISSING {
+                        } else if numbers.len() <= SAMPLE_LIMIT {
                             numbers.push(token);
                         }
                     }
@@ -338,17 +337,16 @@ pub(crate) fn salient_anchors<'a>(
             }
         }
     }
-    // 只暂存到超出修复清单的第一项。若助手给出大量独立数值，逐字校验只覆盖重复值。
-    if numbers.len() <= MAX_REPORTED_MISSING {
+    // 若助手给出大量独立数值，逐字校验只覆盖重复值。
+    if numbers.len() <= SAMPLE_LIMIT {
         for value in numbers {
             push_anchor(value, &mut anchors, &mut seen);
         }
     }
     sample_even(&mut anchors, MAX_ANCHORS);
-    // 单独限制工具路径，让纯定位缺口能一次补齐。
     sample_even(
         &mut locations,
-        MAX_REPORTED_MISSING.min(MAX_ANCHORS - anchors.len()),
+        SAMPLE_LIMIT.min(MAX_ANCHORS - anchors.len()),
     );
     anchors.extend(locations.into_iter().filter(|path| !seen.contains(path)));
     anchors
@@ -426,12 +424,11 @@ pub(crate) fn matching(anchors: &[String], text: &str) -> usize {
         .count()
 }
 
-/// 文本里缺了哪些锚点，最多 `MAX_REPORTED_MISSING` 个。
+/// 一次列出所有缺失锚点，由提示词组装按模型剩余窗口取舍。
 pub(crate) fn missing_anchors(anchors: &[String], text: &str) -> Vec<String> {
     anchors
         .iter()
         .filter(|anchor| !text.contains(*anchor))
-        .take(MAX_REPORTED_MISSING)
         .cloned()
         .collect()
 }

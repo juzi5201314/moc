@@ -262,7 +262,12 @@ async fn anchor_gaps_are_fed_back_and_repaired() {
 
     let summaries = summary_requests(&upstream).await;
     assert_eq!(summaries.len(), 2, "一次生成加一次定向修复");
+    let first_prompt = messages_text(&summaries[0]);
+    assert!(first_prompt.contains("<checkpoint-anchors>"));
+    assert!(first_prompt.contains("- 45_000"));
     let repair_prompt = messages_text(&summaries[1]);
+    assert!(repair_prompt.contains("<checkpoint-draft>"));
+    assert!(repair_prompt.contains(sections_without_facts().trim()));
     assert!(
         repair_prompt.contains("<previous-attempt-rejected>"),
         "重试必须说明上一次为什么被拒"
@@ -318,8 +323,8 @@ async fn unusable_summaries_fall_back_to_a_deterministic_checkpoint() {
     assert_eq!(compacted.method, "soft");
     assert_eq!(
         summary_requests(&upstream).await.len(),
-        3,
-        "固定三次尝试后才兜底"
+        2,
+        "一次生成和一次修复后兜底"
     );
 
     let context = prompt_and_text(&harness, &session, "继续", &upstream).await;
@@ -404,9 +409,9 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
     assert_eq!(direct["selected_attempt"], 1);
     let fallback = diagnostics::load(&harness, &session, &second).await;
     assert_eq!(fallback["path"], "deterministic_fallback");
-    assert_eq!(fallback["attempts"], 3);
+    assert_eq!(fallback["attempts"], 2);
     assert!(fallback["selected_attempt"].is_null());
-    assert_eq!(summaries.load(Ordering::SeqCst), 4);
+    assert_eq!(summaries.load(Ordering::SeqCst), 3);
 
     let context = prompt_and_text(&harness, &session, "继续", &upstream).await;
     assert!(
@@ -472,7 +477,7 @@ async fn rejected_options_and_plan_steps_are_repaired_not_dropped() {
         .expect("丢掉被否决方案时必须重试修好，而不是接受");
     assert_eq!(compacted.method, "soft");
     let record = diagnostics::load(&harness, &session, &compacted).await;
-    assert_eq!(record["missing_required_report_limit"], 24);
+    assert_eq!(record["missing_required_report_limit"], 32);
     assert_eq!(record["candidates"][0]["verdict"], "required");
     let missing = &record["candidates"][0]["reported_missing_required"];
     assert!(missing.as_u64().unwrap() >= 2);
