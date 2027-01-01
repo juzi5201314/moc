@@ -62,19 +62,70 @@ export function splitLineRef(href: string): { path: string; line?: number; endLi
   return { path: href };
 }
 
+// 路径来自运行 Core 的主机，不能按浏览器平台判断。盘符和 UNC 共享根不能被 `..` 弹出。
+const WINDOWS_DRIVE = /^(?:\\\\\?\\)?[a-z]:(?:\\|\/(?!\/))/i;
+const WINDOWS_SHARE = /^\\\\(?:\?\\UNC\\)?[^\\/]+[\\/][^\\/]+(?:[\\/]|$)/i;
+
+function windowsRoot(path: string): string | undefined {
+  return WINDOWS_DRIVE.exec(path)?.[0] ?? WINDOWS_SHARE.exec(path)?.[0];
+}
+
+/** Windows 扩展路径（`\\?\`）不接受 `/`，保留前缀并与文件树的原生路径对齐。 */
+export function normalizeFsPath(path: string): string {
+  return path.includes("/") && windowsRoot(path) ? path.replaceAll("/", "\\") : path;
+}
+
+function trimSeparators(path: string): string {
+  return path.replace(windowsRoot(path) ? /[\\/]+$/ : /\/+$/, "");
+}
+
+export function joinChildPath(dir: string, name: string): string {
+  return normalizeFsPath(`${trimSeparators(dir)}/${name}`);
+}
+
 /** 相对路径按 cwd 解析成绝对路径；`.`/`..` 段折叠，与树上节点 key 对齐。 */
 export function resolvePath(path: string, cwd: string): string {
-  const joined =
-    path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:[\\/]/.test(path)
-      ? path
-      : `${cwd.endsWith("/") ? cwd.slice(0, -1) : cwd}/${path}`;
-  if (joined.startsWith("~")) return joined;
+  if (path.startsWith("~")) return path;
+  const absolute = path.startsWith("/") || windowsRoot(path);
+  const joined = absolute ? normalizeFsPath(path) : joinChildPath(cwd, path);
+  const winRoot = windowsRoot(joined);
+  const root = winRoot ?? (joined.startsWith("/") ? "/" : "");
+  const sep = winRoot ? "\\" : "/";
   const out: string[] = [];
-  for (const segment of joined.split("/")) {
+  for (const segment of joined.slice(root.length).split(sep)) {
     if (segment === "..") out.pop();
-    else if (segment !== ".") out.push(segment);
+    else if (segment && segment !== ".") out.push(segment);
   }
-  return out.join("/");
+  return root + out.join(sep);
+}
+
+/** 文件树和 Markdown 相对链接共用；根目录没有上级。 */
+export function parentPath(path: string): string {
+  const clean = trimSeparators(normalizeFsPath(path));
+  const winRoot = windowsRoot(path);
+  const rootLength = winRoot?.length ?? (path.startsWith("/") ? 1 : 0);
+  if (clean.length <= rootLength) return "";
+  return clean.slice(0, Math.max(clean.lastIndexOf(winRoot ? "\\" : "/"), rootLength));
+}
+
+export function fileName(path: string): string {
+  const separator = windowsRoot(path) ? /[\\/]/ : "/";
+  return path.split(separator).filter(Boolean).at(-1) ?? path;
+}
+
+/** 会话目录下的路径转相对路径（兼容尾斜杠、根目录与 Windows 分隔符）。 */
+export function relativeToCwd(filePath: string, cwd: string | undefined): string {
+  if (!cwd) return filePath;
+  const base = trimSeparators(cwd);
+  if (!filePath.startsWith(base)) return filePath;
+  const sep = filePath[base.length];
+  return sep === "/" || (sep === "\\" && windowsRoot(cwd))
+    ? filePath.slice(base.length + 1)
+    : filePath;
+}
+
+export function isSameOrWithinPath(path: string, root: string): boolean {
+  return trimSeparators(path) === trimSeparators(root) || relativeToCwd(path, root) !== path;
 }
 
 /**
@@ -94,10 +145,11 @@ export function parseLinkTarget(href: string, cwd: string): ParsedLink | null {
     if (endLine !== undefined) result.endLine = endLine;
     return result;
   }
-  if (/^[a-zA-Z][\w+.-]*:/.test(path)) return null;
-  const isDir = path.length > 1 && path.endsWith("/");
-  const cleanPath = isDir ? path.replace(/\/+$/, "") : path;
-  const result: ParsedLink = { target: { kind: "fs", path: resolvePath(cleanPath, cwd) } };
+  if (/^[a-zA-Z][\w+.-]*:/.test(path) && !WINDOWS_DRIVE.test(path)) return null;
+  const resolved = resolvePath(path, cwd);
+  const isDir =
+    path.length > 1 && (path.endsWith("/") || (path.endsWith("\\") && windowsRoot(resolved)));
+  const result: ParsedLink = { target: { kind: "fs", path: resolved } };
   if (line !== undefined) result.line = line;
   if (endLine !== undefined) result.endLine = endLine;
   if (isDir) result.isDir = true;
@@ -107,7 +159,7 @@ export function parseLinkTarget(href: string, cwd: string): ParsedLink | null {
 /** 链接目标是本地文件路径（浏览器里点不开：裸路径变同源 404、file:// 被拦）。 */
 export function isLocalFileRef(href: string): boolean {
   const target = href.trim();
-  if (/^file:\/\//i.test(target)) return true;
+  if (/^file:\/\//i.test(target) || WINDOWS_DRIVE.test(target)) return true;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target) || target.startsWith("#")) return false;
   return true;
 }
@@ -159,10 +211,12 @@ export function resolveAnchorTarget(
   // 在解码前分离片段，文件名里的 %23 不是分隔符。#L17 等仍走行号解析。
   const hash = url.indexOf("#");
   const path = hash < 0 ? url : url.slice(0, hash);
-  if (hash < 0 || !/\.md$/i.test(path) || HASH_LINE_REF.exec(url)?.index === hash) {
-    return parseLinkTarget(localFileRefPath(url), cwd);
-  }
-  const parsed = parseLinkTarget(localFileRefPath(path), cwd);
+  const hasHeading = hash >= 0 && /\.md$/i.test(path) && HASH_LINE_REF.exec(url)?.index !== hash;
+  const local = localFileRefPath(hasHeading ? path : url);
+  // file:///C:/... 的 URL 路径比 Windows 盘符多一个前导斜杠。
+  const drive = /^\/[a-z]:\//i.test(local) && windowsRoot(cwd);
+  const parsed = parseLinkTarget(drive ? local.slice(1) : local, cwd);
+  if (!hasHeading) return parsed;
   const heading = decodeHref(url.slice(hash + 1));
   if (parsed && heading) parsed.heading = heading;
   return parsed;
@@ -204,9 +258,7 @@ export function formatTargetDetail(parsed: ParsedLink, cwd: string): string {
     }
   }
   if (parsed.target.kind === "resource") return `${parsed.target.uri}${suffix}`;
-  const full = parsed.target.path;
-  const base = cwd.replace(/\/+$/, "");
-  const shown = base && full.startsWith(`${base}/`) ? full.slice(base.length + 1) : full;
+  const shown = relativeToCwd(parsed.target.path, cwd);
   return `${shown}${parsed.isDir ? "/" : ""}${suffix}`;
 }
 

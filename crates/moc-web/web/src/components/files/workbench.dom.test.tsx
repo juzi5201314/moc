@@ -284,3 +284,20 @@ it.each([sid, "draft-session"])("快速打开 %s 保留未缓存文件的模糊�
   });
   expect(rpc.call).toHaveBeenCalledWith("fs/read_file", { path: "/repo/sub/nested.md" });
 });
+
+it("快速打开 Windows 文件时读取和展开目录都使用原生路径", async () => {
+  const cwd = String.raw`\\?\C:\Users\Yueer\MocProject`;
+  useSessions.setState({ draftSession: { cwd } as never });
+  useUi.getState().set({ quickOpen: true });
+  vi.mocked(rpc.call).mockResolvedValueOnce({
+    candidates: [{ kind: "file", uri: "@src/omp_to_moc.py" }],
+  });
+  const view = render(<QuickOpenDialog sessionId="draft-session" />, { wrapper });
+  fireEvent.change(view.getByRole("combobox"), { target: { value: "omp" } });
+  const option = await view.findByText("omp_to_moc.py");
+  await act(async () => {
+    fireEvent.click(option);
+  });
+  expect(rpc.call).toHaveBeenCalledWith("fs/read_file", { path: `${cwd}\\src\\omp_to_moc.py` });
+  expect(useFiles.getState().bySession["draft-session"].expanded[`${cwd}\\src`]).toBe(true);
+});

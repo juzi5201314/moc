@@ -13,6 +13,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { FileTypeIcon } from "@/lib/file-icon";
+import { resolvePath } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
 import { useMobile } from "@/lib/use-narrow";
 import { rpc } from "@/protocol/client";
@@ -44,10 +45,7 @@ function makeOption(path: string, cwd: string | undefined, tag?: string): FileOp
 }
 
 function joinPath(cwd: string | undefined, raw: string): string {
-  if (!cwd || raw.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(raw) || raw.includes("://")) {
-    return raw;
-  }
-  return `${cwd.replace(/[\\/]+$/, "")}/${raw}`;
+  return cwd && !raw.includes("://") ? resolvePath(raw, cwd) : raw;
 }
 
 export function QuickOpenDialog({ sessionId }: { sessionId: string }) {
