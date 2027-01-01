@@ -134,7 +134,8 @@ websocket = true
 保存后从下一次流式请求（含当前提示的工具续跑）起生效；已开始的回复不中断，非流式请求仍走 HTTP。
 
 - `base_url` 仍填 `https://` 或 `http://`（不需要自动补 `/v1` 时末尾加 `#`），moc 对原 `/responses` 地址发起 HTTP/1.1 Upgrade，复用供应商与模型的鉴权、请求头和代理设置。该开关不负责登录或刷新订阅凭据。
-- 首次建连用 `generate: false` 预热已有历史，不生成回复。参数和上下文前缀匹配时，用 `previous_response_id` 只发送新输入。取消、断流或改写历史后发送完整上下文。WS 和降级后的 HTTP 流都使用 `store: false`，不发送 `max_output_tokens`。
+- 首次建连时，有历史才用 `generate: false` 预热；没有历史就直接发送正式请求。参数和上下文前缀匹配时，用 `previous_response_id` 只发送新输入。取消、断流或改写历史后发送完整上下文。WS 和降级后的 HTTP 流都使用 `store: false`，不发送 `max_output_tokens`。
+- 上游返回 `previous_response_not_found` 表示当前连接找不到上一条响应。moc 按流重试策略重连，发送完整上下文，不携带旧 ID。成功后，下一次请求即可用新 ID 续接。
 - 握手和预热默认限时 15 秒。连接协商 `permessage-deflate` 压缩，大请求按 1 MiB 分帧，上传和空闲时都能回复 Ping。默认 300 秒限制一次发送和相邻响应事件的间隔，不是空闲连接的保留时长。
 - `stream_max_retries` 是每种传输的重试次数，不含首发，最多 100 次；显式设置模型的 `retry.max_attempts` 时用该值减一。默认从 200 毫秒起加倍退避，随机浮动 10%。
 - 上游指定 `Retry-After`（秒数或 HTTP 日期）时，从收到指令时起计时。HTTP 429、`server_is_overloaded` 和 `policy_capacity_unavailable` 未给出等待期限时不自动重试。发布版首次快速重连不显示警告；HTTP 429 或 `server_is_overloaded` 要求等待至少 10 秒时会提示。
