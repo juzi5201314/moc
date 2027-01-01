@@ -60,16 +60,16 @@ impl std::error::Error for Staged {}
 
 #[cfg(feature = "web")]
 impl Staged {
-    pub(crate) async fn apply(self, exe: &Path) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    pub(crate) fn apply(&self, exe: &Path) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(15);
         let _exclusive = loop {
             match crate::shared::image::exclusive(exe) {
                 Ok(lock) => break lock,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
-                        && tokio::time::Instant::now() < deadline =>
+                        && Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(100)).await
+                    std::thread::sleep(Duration::from_millis(100))
                 }
                 Err(error) => return Err(error.into()),
             }

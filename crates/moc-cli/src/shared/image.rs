@@ -13,10 +13,15 @@ fn open(target: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+pub(crate) fn shared(target: &Path) -> std::io::Result<File> {
+    let guard = open(target)?;
+    guard.lock_shared()?;
+    Ok(guard)
+}
+
 pub fn pin() -> std::io::Result<File> {
     let image = std::env::current_exe()?;
-    let guard = open(&image)?;
-    guard.lock_shared()?;
+    let guard = shared(&image)?;
     if std::env::current_exe()? != image || !image.is_file() {
         return Err(std::io::Error::other("启动过程中程序已被替换"));
     }

@@ -1970,7 +1970,7 @@ export const en: Record<MsgKey, string> = {
   "up.downloading": "Downloading",
   "up.verifying": "Verifying…",
   "up.installing": "Installing…",
-  "up.installed": "moc {tag} installed",
+  "up.ready": "moc {tag} is ready",
   "up.failed": "Update failed",
   "up.waiting": "Restart pending",
   "up.restart": "Restart to apply",
@@ -1978,8 +1978,7 @@ export const en: Record<MsgKey, string> = {
   "up.apply": "Restart and apply",
   "up.confirm": "Confirm and restart",
   "up.active": "Active tasks: {count}. Restart from the sidebar when they finish.",
-  "up.later_hint":
-    "You can keep working. The new version will take effect next time you start moc.",
+  "up.later_hint": "Restart to install the update now or restart later from the sidebar.",
   "up.stop_hint": "Restarting will close {terminals} terminals and stop {jobs} background jobs.",
   "up.reconnecting":
     "Restarting moc and reconnecting. If the connection does not return, relaunch moc web in your terminal.",

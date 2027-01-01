@@ -63,8 +63,8 @@ struct Settings {
 pub(crate) struct Service {
     settings: Arc<Settings>,
     state: watch::Sender<UpdateStatus>,
+    #[cfg(feature = "web")]
     pub(crate) staged: Arc<parking_lot::Mutex<Option<install::Staged>>>,
-    pub(crate) coordinated_restart: bool,
 }
 
 impl Service {
@@ -145,8 +145,8 @@ impl Service {
         Self {
             settings: Arc::new(settings),
             state,
+            #[cfg(feature = "web")]
             staged: Default::default(),
-            coordinated_restart: false,
         }
     }
 
@@ -311,7 +311,9 @@ impl UpdateService for Service {
             let result = service.perform_install(&target).await;
             service.state.send_modify(|s| match result {
                 Ok(()) => s.phase = Phase::Ready,
-                Err(ref error) if service.coordinated_restart && error.is::<install::Staged>() => {
+                // 内嵌和共享 Core 都持有映像锁，Web 确认重启后才替换程序。
+                #[cfg(feature = "web")]
+                Err(ref error) if error.is::<install::Staged>() => {
                     *service.staged.lock() = error.downcast_ref::<install::Staged>().cloned();
                     s.phase = Phase::Ready;
                 }

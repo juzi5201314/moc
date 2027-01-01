@@ -98,37 +98,35 @@ async fn run_inner(
             open_browser: !args.no_open,
             log_path: web_log_path,
         };
-        if !shared {
-            let exe = std::env::current_exe()?;
+        let exe = std::env::current_exe()?;
+        let (port, staged, token) = if shared {
+            let listener = moc_web::frontend_listener(&config.home, &mut options).await?;
+            let client = crate::shared::Client::start(&config, Some(options.clone())).await?;
+            moc_web::announce(&options);
+            let Some(staged) = client.web(listener, web_shutdown()).await? else {
+                return Ok(None);
+            };
+            (options.port, Some(staged), options.token)
+        } else {
             let updates = Arc::new(crate::update::Service::start(
                 config.home.clone(),
                 exe.clone(),
             ));
             let core = start_core(config).await?;
             let token = options.token.clone();
-            let result = moc_web::run(core.clone(), options, updates, web_shutdown()).await;
+            let result = moc_web::run(core.clone(), options, updates.clone(), web_shutdown()).await;
             core.shutdown().await;
-            return Ok(result?.map(|port| crate::restart::Restart {
-                exe,
-                port,
-                generated_token: generated.then_some(token),
-            }));
-        }
-        let listener = moc_web::frontend_listener(&config.home, &mut options).await?;
-        let client = crate::shared::Client::start(&config, Some(options.clone())).await?;
-        moc_web::announce(&options);
-        if let Some(staged) = client.web(listener, web_shutdown()).await? {
-            let exe = std::env::current_exe()?;
-            if let Err(error) = staged.apply(&exe).await {
-                eprintln!("更新尚未应用：{error}");
-            }
-            return Ok(Some(crate::restart::Restart {
-                exe,
-                port: options.port,
-                generated_token: generated.then_some(options.token),
-            }));
-        }
-        return Ok(None);
+            let Some(port) = result? else {
+                return Ok(None);
+            };
+            (port, updates.staged.lock().take(), token)
+        };
+        return Ok(Some(crate::restart::Restart {
+            exe,
+            port,
+            generated_token: generated.then_some(token),
+            staged,
+        }));
     }
     #[cfg(feature = "tui")]
     if frontend == crate::Frontend::Default && use_tui(&args) {
