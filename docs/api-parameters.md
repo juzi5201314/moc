@@ -12,7 +12,15 @@
 | `gemini_generate_content` | `generationConfig`（采样/惩罚/媒体分辨率/结构化输出）、`thinkingConfig`（`thinkingLevel` / `thinkingBudget` / `includeThoughts`）、`toolConfig`、`cachedContent`、`serviceTier`、`safetySettings` 与项目请求头等 |
 | `decisions` | 独立非流式决策：兼容格式、文本与图片输入、请求大小、通用请求头、超时与并发 |
 
-设置页按当前所选协议过滤字段；切换协议时保留其他协议已保存的字段，切回后可继续编辑。会话核心字段（`model`、`messages`/`input`、`tools`、`stream`）由运行时管理；配置参数能否生效取决于上游模型、账号与网关，moc 原样发送配置值。
+## 切换聊天协议
+
+切换 OpenAI Chat、OpenAI Responses、Anthropic Messages 或 Gemini GenerateContent 时，moc 按目标协议分别整理供应商和模型的 `extra_body` 与 `headers`，再合并模型覆盖。已有配置在加载时生效，保存设置时写回当前编辑的配置层。
+
+- 兼容的参数保留原值。等价参数按目标格式转换，例如 `verbosity` ↔ `text.verbosity`、`top_p` ↔ `generationConfig.topP`。同一层有两种写法时，优先使用目标协议的字段；模型配置仍优先于供应商默认值。
+- 目标协议没有对应项的已知参数和专用请求头会移除。例如 Chat 切换到 Responses 时移除 `stop`，切换到 Anthropic 时移除 `OpenAI-Project`。**保存后切回原协议不会恢复已移除的值。**
+- 参数目录之外的私有字段和自定义请求头保留。生图和决策模型的专用配置不按聊天协议转换。
+
+会话核心字段（`model`、`messages`/`input`、`tools`、`stream`）由运行时管理。具体参数可用性取决于上游模型、账号与网关。
 
 ## 决策模型
 
@@ -41,7 +49,9 @@ input = ["text", "image"]
 compat.decision_dialect = "openrouter"
 ```
 
-格式优先级为模型 `compat.decision_dialect` → 供应商 `decision_dialect` → `system_one`。单独设置格式不会改变模型类别。决策与 `image_gen = true` 互斥，也不能作为聊天、角色或 Fusion 模型。
+格式优先级为模型 `compat.decision_dialect` → 供应商 `decision_dialect` → `system_one`。单独设置格式不会改变模型类别。决策与 `image_gen = true` 互斥，不能用于聊天、对话角色或 Fusion。
+
+只有在 **Roles → Compaction Evidence** 中指定决策模型（例如 `[models.roles]` 下的 `compaction_evidence = "gateway/typesafe/jev-1.16"`），[上下文压缩](compaction.md)才会用它筛选原文。默认 `none`。少量用户需求和工具原文会发送到当前项目生效的服务，可能计费。项目配置可以覆盖角色和服务地址。模型 ID 按原样匹配，包括 `/`、`.` 和 `:`。
 
 | 兼容格式 | 常用 POST 路径 | 输入与图片 |
 |---|---|---|

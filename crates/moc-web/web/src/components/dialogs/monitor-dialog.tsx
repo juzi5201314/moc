@@ -166,8 +166,8 @@ export function MonitorDialog() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && useUi.getState().set({ monitor: false })}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85dvh] flex-col max-sm:p-4 sm:max-w-2xl">
+        <DialogHeader className="pr-8">
           <DialogTitle>{t("mon.title")}</DialogTitle>
           <DialogDescription>
             {t("mon.desc", { mins: stats ? Math.round(stats.windowSecs / 60) : 10 })}

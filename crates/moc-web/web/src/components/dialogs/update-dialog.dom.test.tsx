@@ -82,6 +82,7 @@ it("活动任务阻止重启，终端和后台作业须在当前数量下二次�
   useUpdates.setState({ open: true, status: { ...status, active: 1 } });
   render(<UpdateDialog />);
   const restart = screen.getByRole("button", { name: "重启并应用" });
+  expect(screen.getByRole("heading", { name: "moc v0.3.0 已就绪" })).toBeTruthy();
   expect(restart.hasAttribute("disabled")).toBe(true);
   act(() => useUpdates.setState({ status }));
   fireEvent.click(restart);

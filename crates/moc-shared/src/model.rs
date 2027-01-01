@@ -108,8 +108,23 @@ pub fn model_cost(
         / 1e6
 }
 
+// 聊天选择器的供应商不能为空，故前导斜杠与所有合法选择器不相交。
+const DECISION_USAGE: &str = "/decision/";
+
+pub fn decision_usage_key(id: &str) -> String {
+    format!("{DECISION_USAGE}{id}")
+}
+
+pub fn decision_usage_model(key: &str) -> Option<&str> {
+    key.strip_prefix(DECISION_USAGE)
+}
+
+pub fn decision_usage_label(key: &str) -> Option<String> {
+    decision_usage_model(key).map(|id| format!("Decision · {id}"))
+}
+
 pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
-    if row.calls == 0 {
+    if row.calls == 0 || decision_usage_model(&row.model).is_some() {
         return None;
     }
     let pricing = row

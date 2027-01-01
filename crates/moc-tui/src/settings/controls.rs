@@ -158,10 +158,10 @@ fn translate(note: &str) -> String {
 /// 字段的基础控件：只看路径与字段类型，不依赖运行时状态。
 pub fn control(field: &ConfigField) -> Control {
     let path = field.path.as_slice();
-    if path == ["models", "roles", "image_gen"] {
+    if path == ["models", "roles", "image_gen"] || path == EVIDENCE_ROLE {
         return Control::Select(vec![Pick::set(
             json!("none"),
-            t!("tui.settings.role_image_gen_none").into_owned(),
+            t!("tui.settings.role_none").into_owned(),
         )]);
     }
     if let Some(role) = model_role(path) {
@@ -356,11 +356,13 @@ pub fn control(field: &ConfigField) -> Control {
     }
 }
 
-/// 从生效配置文档中收集所有已启用且标记 `image_gen = true` 的生图模型，供 `models.roles.image_gen` 挑选。
-pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
+pub const EVIDENCE_ROLE: [&str; 3] = ["models", "roles", "compaction_evidence"];
+
+/// 专用模型的 ID 是字面量，不附加思考等级或角色引用。
+fn specialized_picks(effective: &Value, decision: bool) -> Vec<Pick> {
     let mut picks = vec![Pick::set(
         json!("none"),
-        t!("tui.settings.role_image_gen_none").into_owned(),
+        t!("tui.settings.role_none").into_owned(),
     )];
     let Some(providers) = effective.get("providers").and_then(Value::as_object) else {
         return picks;
@@ -377,7 +379,12 @@ pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
             if model.get("enabled").and_then(Value::as_bool) == Some(false) {
                 continue;
             }
-            if model.get("image_gen").and_then(Value::as_bool) == Some(true) {
+            let matches = if decision {
+                provider["api"] == "decisions" || model["decision"] == true
+            } else {
+                model["image_gen"] == true
+            };
+            if matches {
                 selectors.push(format!("{provider_id}/{model_id}"));
             }
         }
@@ -389,10 +396,13 @@ pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
     picks
 }
 
-/// 根据生效配置填充生图模型和可用的角色引用。
+/// 根据生效配置填充专用模型和可用的角色引用。
 pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
     if field.path.as_slice() == ["models", "roles", "image_gen"] {
-        return Control::Select(image_gen_picks(effective));
+        return Control::Select(specialized_picks(effective, false));
+    }
+    if field.path.as_slice() == EVIDENCE_ROLE {
+        return Control::Select(specialized_picks(effective, true));
     }
     let mut control = control(field);
     if let [root, id, models, name, key] = field.path.as_slice()
@@ -433,9 +443,32 @@ pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
     control
 }
 
+pub(super) fn scoped_control(field: &ConfigField, panel: &SettingsPanel) -> Control {
+    let mut control = control_for(field, &panel.effective);
+    if field.path.as_slice() == EVIDENCE_ROLE
+        && panel.scope == ConfigScope::Project
+        && let Control::Select(picks) = &mut control
+    {
+        let inherited = panel
+            .data
+            .as_ref()
+            .and_then(|data| get(&data.inherited, &field.path))
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        picks.insert(
+            0,
+            Pick {
+                label: t!("tui.settings.role_global", model = inherited).into_owned(),
+                action: PickAction::Remove,
+            },
+        );
+    }
+    control
+}
+
 /// 打开编辑器时的控件：在基础控件上补运行时才知道的候选。
 pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control {
-    let mut control = control_for(field, &panel.effective);
+    let mut control = scoped_control(field, panel);
     let path = field.path.as_slice();
     match &mut control {
         // 全局配置还要能独立加载，不能让项目覆盖掩盖全局回环。

@@ -69,9 +69,76 @@
   outline: none;
 }
 
-/* 右上角自定义操作区不换行压缩，保持清晰间距 */
-.excalidraw .App-menu_top .Stack.Stack_horizontal {
-  align-items: center;
+/* 画布挂载时会测量工具栏断点和指针偏移，进出场只淡入淡出，不缩放或平移。 */
+.moc-sketch-overlay {
+  --tw-enter-scale: 1;
+  --tw-exit-scale: 1;
+  --tw-enter-translate-y: 0;
+  --tw-exit-translate-y: 0;
+}
+
+/* 切到窄屏工具栏之前，给右侧素材库按钮留出宽度。 */
+@media (max-width: 54rem) {
+  .excalidraw .App-menu_top {
+    column-gap: 0.5rem;
+  }
+}
+
+.excalidraw.excalidraw-modal-container {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+}
+
+/* 短确认框不沿用移动端导出/帮助面板的整屏高度。 */
+.excalidraw .Modal.confirm-dialog .Modal__content {
+  position: relative;
+  inset: auto;
+  max-width: var(--max-width);
+  border: 0;
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--elevation-dialog);
+}
+
+.excalidraw .Modal.confirm-dialog .Island {
+  padding: 1.5rem;
+}
+
+.excalidraw .confirm-dialog .confirm-dialog-buttons {
+  margin-top: 1rem;
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button {
+  height: 2.25rem;
+  padding-inline: 1rem;
+  border: 0;
+  font-size: var(--font-size-ui);
+  font-weight: 500;
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button:not(.Dialog__action-button--primary):hover {
+  background: var(--accent);
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button--danger {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.excalidraw .confirm-dialog .Dialog__action-button--danger:hover {
+  background: color-mix(in srgb, var(--destructive) 15%, transparent);
+}
+
+@media (max-width: 640px) {
+  .excalidraw.excalidraw-modal-container .Modal {
+    padding: 0.75rem;
+  }
+
+  .excalidraw.excalidraw-modal-container .Modal .Island {
+    padding: 1rem;
+  }
 }
 
 /* 隐藏 Excalidraw 右下自带帮助外链（快捷键帮助仍在主菜单保留） */

@@ -30,9 +30,7 @@ pub struct Environment {
 pub fn require_sandbox(support: &SandboxSupport) -> Result<()> {
     let mode = SessionPermission::WorkspaceOnly;
     if !support.modes.contains(&mode) || !support.offline_modes.contains(&mode) {
-        let reason = support
-            .failure(mode.as_str())
-            .or_else(|| support.failure("workspace-only-offline"));
+        let reason = support.workspace_failure(mode, moc_core::sandbox::ShellNetwork::Off);
         bail!(
             "本机缺少 workspace_only 或对应禁网隔离，已停止，不降级：{}",
             reason.unwrap_or("平台未提供该能力")

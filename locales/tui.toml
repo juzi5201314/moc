@@ -1,5 +1,14 @@
 _version = 2
 
+[tui.shell_check]
+title = { zh = "当前 Shell 与 Windows 工作区不兼容", en = "Shell incompatible with Windows workspaces" }
+message = { zh = "这个版本的 MSYS2 无法在工作区沙盒中启动。请选择支持 AppContainer 的 Git for Windows，或切换到其他 Shell。", en = "This MSYS2 runtime cannot start in the workspace sandbox. Choose a Git for Windows build with AppContainer support or switch shells." }
+version = { zh = "查看兼容版本", en = "View build" }
+preview = { zh = "已验证的 Git for Windows 预发布版。解压 PortableGit 后，在工具设置中选择其 bin\\bash.exe：", en = "Tested Git for Windows prerelease. Extract PortableGit and select its bin\\bash.exe in Tools settings:" }
+switch = { zh = "切换 Shell", en = "Switch shell" }
+later = { zh = "稍后处理", en = "Later" }
+ready = { zh = "工作区启动检查通过", en = "Workspace startup check passed" }
+failed = { zh = "工作区启动检查失败", en = "Workspace startup check failed" }
 [tui.notify]
 format = { zh = "MOC：%{message}", en = "MOC: %{message}" }
 
@@ -36,8 +45,7 @@ lead_warning = { zh = "同时更改主会话模型", en = "Also changes the main
 guide = { zh = "输入 /swarm <任务> 规划分工（成员共享当前工作区）。", en = "Run /swarm <task> to plan assignments in this shared workspace." }
 idle = { zh = "请在空闲的协调会话中启动蜂群", en = "Start from an idle coordinator session" }
 inherit = { zh = "继承上级偏好", en = "Inherit preference" }
-inherit_coordinator = { zh = "跟随协调者模型", en = "Follow coordinator model" }
-inherit_role = { zh = "继承全局 %{role}", en = "Inherit global %{role}" }
+inherit_coordinator = { zh = "Coordinator Model", en = "Coordinator Model" }
 ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended; history is read-only" }
 open_board = { zh = "输入 /swarm 查看分工与进度", en = "Run /swarm to open the board" }
 planning = { zh = "Planning", en = "Planning" }
@@ -179,15 +187,13 @@ statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
-role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
-role_follow = { zh = "跟随 %{role}", en = "Follow %{role}" }
-role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
-role_approval_none = { zh = "不使用审批模型", en = "No approval model" }
-role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
-role_image_gen_none = { zh = "禁用 Agent 图片生成", en = "Disable Agent image generation" }
+role_parent = { zh = "Parent Model", en = "Parent Model" }
+role_main = { zh = "Main Model", en = "Main Model" }
+role_follow = { zh = "Follow %{role}", en = "Follow %{role}" }
+role_none = { zh = "Off", en = "Off" }
+role_global = { zh = "继承全局 (%{model})", en = "Inherit global (%{model})" }
 no_image_models_hint = { zh = "暂无已启用的生图模型，请先到 Providers 页为模型开启 Image Gen。", en = "No enabled image models yet; enable Image Gen on a model under Providers first." }
-role_title_inherit = { zh = "继承当前会话主模型，支持时关闭思考", en = "Inherit the session's main model and disable thinking when supported" }
-role_title_local = { zh = "本地规则生成（不调用模型）", en = "Local rules (no model call)" }
+role_title_local = { zh = "Local Rules", en = "Local Rules" }
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
 opt_interrupt = { zh = "interrupt", en = "interrupt" }
@@ -706,6 +712,8 @@ clone = { zh = "Clone", en = "Clone" }
 model_id_label = { zh = "Model ID", en = "Model ID" }
 rename_chip = { zh = " ✎ Rename ", en = " ✎ Rename " }
 rename_model_title = { zh = "Rename Model ID", en = "Rename Model ID" }
+rename_provider_title = { zh = "Rename Provider ID", en = "Rename Provider ID" }
+rename_provider_scope = { zh = "只能重命名当前配置独有的供应商。", en = "Only providers defined exclusively in this scope can be renamed." }
 rename_field_provider = { zh = "Provider", en = "Provider" }
 rename_field_current = { zh = "Current", en = "Current" }
 rename_field_new = { zh = "New Model ID", en = "New Model ID" }

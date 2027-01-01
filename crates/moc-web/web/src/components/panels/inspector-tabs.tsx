@@ -35,7 +35,7 @@ import {
 } from "@/components/ui/select";
 import { formatDuration, relativeTime } from "@/lib/format";
 import { useT } from "@/lib/i18n";
-import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
+import { compactTokens, decisionUsageLabel, modelCost, modelName, sessionCost } from "@/lib/models";
 import {
   formatAgentStatusLabel,
   isManagedSubagent,
@@ -417,7 +417,8 @@ function MissingPricingBanner({
     const seen = new Set<string>();
     const collect = (rows: SessionUsageResult["models"]) => {
       for (const row of rows) {
-        if (row.calls === 0 || modelCost(row, models) !== null) continue;
+        if (row.calls === 0 || decisionUsageLabel(row.model) || modelCost(row, models) !== null)
+          continue;
         const key = normalizeAliasModelKey(row.model, models);
         if (key && key !== "total") seen.add(key);
       }
@@ -822,7 +823,8 @@ export function UsageTab({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-medium text-foreground">
-                        {fusion ? summary.model : modelName(summary.model)}
+                        {decisionUsageLabel(summary.model) ??
+                          (fusion ? summary.model : modelName(summary.model))}
                       </span>
                       {(fusion || (summary.source && summary.source !== "session")) && (
                         <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-2xs text-text-tertiary">

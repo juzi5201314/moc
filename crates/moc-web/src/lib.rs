@@ -134,24 +134,22 @@ pub async fn run_private(
     incoming: tokio::sync::mpsc::Receiver<Incoming>,
 ) -> anyhow::Result<Option<u16>> {
     let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    let remote = remote::Remote::new(core.config_home(), addr, options.cwd.clone());
     serve(
         core,
         options,
         service,
         shutdown,
         PrivateListener(incoming, addr),
-        addr,
+        remote,
     )
     .await
 }
-pub async fn run(
-    core: Arc<dyn WebHost>,
-    options: WebOptions,
-    service: Arc<dyn moc_shared::update::UpdateService>,
-    shutdown: impl Future<Output = ()>,
-) -> anyhow::Result<Option<u16>> {
-    anyhow::ensure!(!options.token.is_empty(), "{}", t!("web.err.unauthorized"));
-    let home = core.config_home();
+
+async fn bind_standalone(
+    home: std::path::PathBuf,
+    options: &mut WebOptions,
+) -> anyhow::Result<(TcpListener, remote::Remote)> {
     let direct = remote::Direct::prepare(&home, &options.cwd);
     let (listener, fell_back) = bind(direct.bind_ip(), options.port, options.fallback)
         .await
@@ -166,18 +164,28 @@ pub async fn run(
         );
     }
     tracing::info!(addr = %bound, "moc web 已启动");
+    options.port = addr.port();
+    // 选定监听地址时已取得目录锁，必须把同一个 Direct 交给服务。
+    let remote = remote::Remote::bound(home, addr, options.cwd.clone(), direct);
+    Ok((listener, remote))
+}
 
-    announce(&WebOptions {
-        port: addr.port(),
-        ..options.clone()
-    });
+pub async fn run(
+    core: Arc<dyn WebHost>,
+    mut options: WebOptions,
+    service: Arc<dyn moc_shared::update::UpdateService>,
+    shutdown: impl Future<Output = ()>,
+) -> anyhow::Result<Option<u16>> {
+    anyhow::ensure!(!options.token.is_empty(), "{}", t!("web.err.unauthorized"));
+    let (listener, remote) = bind_standalone(core.config_home(), &mut options).await?;
+    announce(&options);
     serve(
         core,
         options,
         service,
         shutdown,
         PrivateListenerProxy(listener),
-        addr,
+        remote,
     )
     .await
 }
@@ -207,17 +215,14 @@ async fn serve<L: axum::serve::Listener<Addr = std::net::SocketAddr>>(
     service: Arc<dyn moc_shared::update::UpdateService>,
     shutdown: impl Future<Output = ()>,
     listener: L,
-    addr: std::net::SocketAddr,
+    remote: remote::Remote,
 ) -> anyhow::Result<Option<u16>>
 where
     for<'a> Peer: axum::extract::connect_info::Connected<axum::serve::IncomingStream<'a, L>>,
 {
-    let home = core.config_home();
-    let direct = remote::Direct::prepare(&home, &options.cwd);
     let server = core.server(bridge::options());
     let activity = Arc::new(tokio::sync::Notify::new());
     let restart = CancellationToken::new();
-    let remote = remote::Remote::bound(home, addr, options.cwd, direct);
     let _remote_guard = remote.shutdown.clone().drop_guard();
     remote.resume().await;
     let terminals = terminal::Terminals::default();
@@ -259,8 +264,8 @@ where
     let result = tokio::select! {
         biased;
         _ = shutdown => Ok(None),
-        result = std::future::IntoFuture::into_future(serving) => result.map(|_| restart.is_cancelled().then_some(addr.port())),
-        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => Ok(Some(addr.port())),
+        result = std::future::IntoFuture::into_future(serving) => result.map(|_| restart.is_cancelled().then_some(options.port)),
+        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => Ok(Some(options.port)),
     };
     remote.close().await;
     reclaim_task.abort();
@@ -458,17 +463,17 @@ const CSP_BASE: &str = concat!(
     "; connect-src 'self'",
 );
 
-/// 所有响应统一的安全头：HTML、静态资源、JSON 与错误页一视同仁，新路由自动继承。
-const SECURITY_HEADERS: [(header::HeaderName, &str); 4] = [
+const PERMISSIONS_POLICY: header::HeaderName =
+    header::HeaderName::from_static("permissions-policy");
+const NO_DEVICES: &str = "camera=(), microphone=(), geolocation=()";
+
+/// 页面、静态资源、JSON 与错误页共用的安全头。
+const SECURITY_HEADERS: [(header::HeaderName, &str); 3] = [
     // `frame-ancestors` 的旧式兼容头；现代浏览器以 CSP 为准。
     (header::X_FRAME_OPTIONS, "DENY"),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     // 页面会打开图片等外部链接；Referer 只泄本机源，不带任何路径信息。
     (header::REFERRER_POLICY, "same-origin"),
-    (
-        header::HeaderName::from_static("permissions-policy"),
-        "camera=(), microphone=(), geolocation=()",
-    ),
 ];
 
 fn apply_security_headers(headers: &mut HeaderMap) {
@@ -479,6 +484,9 @@ fn apply_security_headers(headers: &mut HeaderMap) {
         .expect("本机安全策略是固定值")
     });
     headers.insert(header::CONTENT_SECURITY_POLICY, LOCAL_CSP.clone());
+    headers
+        .entry(PERMISSIONS_POLICY)
+        .or_insert(HeaderValue::from_static(NO_DEVICES));
     for (name, value) in SECURITY_HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -527,22 +535,32 @@ async fn static_handler(
         }
         None => assets::index(),
     };
-    if asset.path() == "/index.html" && !matches!(entry, Entry::Local(_)) {
-        return (
+    let workbench = asset.path() == "/index.html";
+    let mut response = if workbench && !matches!(entry, Entry::Local(_)) {
+        (
             [(header::CACHE_CONTROL, "no-store")],
             axum::response::Html(remote_page(matches!(entry, Entry::Direct { .. }))),
         )
-            .into_response();
+            .into_response()
+    } else {
+        let if_none_match = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok());
+        render(
+            asset,
+            cache_control(asset.path()),
+            accepts_brotli(&headers),
+            if_none_match,
+        )
+    };
+    // 仅工作台入口可请求同源麦克风权限，浏览器仍需用户授权。
+    if workbench {
+        response.headers_mut().insert(
+            PERMISSIONS_POLICY,
+            HeaderValue::from_static("camera=(), microphone=(self), geolocation=()"),
+        );
     }
-    let if_none_match = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok());
-    render(
-        asset,
-        cache_control(asset.path()),
-        accepts_brotli(&headers),
-        if_none_match,
-    )
+    response
 }
 
 fn cache_control(path: &str) -> &'static str {
@@ -683,6 +701,25 @@ mod tests {
         assert!(!accepts_brotli(&accept_encoding("br;q=0")));
     }
 
+    #[tokio::test]
+    async fn only_workbench_pages_allow_microphone_access() {
+        let allowed = "camera=(), microphone=(self), geolocation=()";
+        for (path, expected) in [
+            ("/", allowed),
+            ("/session/example", allowed),
+            ("/assets/missing.js", NO_DEVICES),
+        ] {
+            let mut response = static_handler(
+                axum::Extension(Entry::Local(Arc::from("test"))),
+                Uri::from_static(path),
+                HeaderMap::new(),
+            )
+            .await;
+            apply_security_headers(response.headers_mut());
+            assert_eq!(response.headers()[PERMISSIONS_POLICY], expected, "{path}");
+        }
+    }
+
     #[test]
     fn security_headers_close_framing_and_sniffing() {
         let mut headers = HeaderMap::new();
@@ -708,6 +745,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(headers[PERMISSIONS_POLICY], NO_DEVICES);
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
         assert_eq!(

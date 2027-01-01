@@ -68,6 +68,31 @@ pub(crate) fn handle_modal_key(
 
     app.ctrl_c_pending = None;
     let proceed = match app.modal.as_ref() {
+        Some(Modal::ShellWarning) => {
+            match code {
+                KeyCode::Esc => app.set_modal(None),
+                KeyCode::Char('s') => {
+                    app.set_modal(None);
+                    crate::settings::open(app, connection);
+                    if let Some(panel) = app.settings.as_mut() {
+                        panel.tab = crate::settings::TABS
+                            .iter()
+                            .position(|tab| *tab == "tools")
+                            .unwrap();
+                    }
+                }
+                KeyCode::Char('v') => {
+                    app.set_modal(None);
+                    app.push_note(
+                        format!("{}\n{}", moc_i18n::t!("tui.shell_check.preview"),
+                            "https://github.com/git-for-windows/git-snapshots/releases/tag/prerelease-2.98.0-rc2.windows.1-8-gbc7d710cfd-20261217105111"),
+                        crate::transcript::NoteTone::Info,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
         Some(Modal::Permission { .. }) => permission::handle(app, modifiers, code, &mut actions),
         Some(Modal::Swarm) => return super::swarm::key(app, connection, modifiers, code),
         Some(Modal::Ask { .. }) => ask::handle(app, modifiers, code, &mut actions),

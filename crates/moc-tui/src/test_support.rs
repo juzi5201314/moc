@@ -17,10 +17,10 @@ pub use crossterm;
 pub use ratatui;
 
 pub use crate::settings::{
-    EditTarget, History, Job, ProviderAction, Providers, RowKind, SettingsPanel, Snapshot, View,
+    Control, EVIDENCE_ROLE, EditTarget, History, Job, PROVIDERS_TAB, PickAction, ProviderAction,
+    Providers, RowKind, SettingsPanel, Snapshot, View, finish_save as settings_finish_save,
     get as settings_get, handle_key as settings_handle_key, paste as settings_paste,
-    finish_save as settings_finish_save, response as settings_response,
-    PROVIDERS_TAB,
+    response as settings_response,
 };
 
 pub async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOptions) {
@@ -149,6 +149,18 @@ pub fn settings_adopt(
 
 pub fn settings_panel_set_value(panel: &mut SettingsPanel, path: &[String], value: Value) {
     panel.set_value_for_test(path, value);
+}
+
+pub fn settings_panel_put(panel: &mut SettingsPanel, path: &[String], value: Option<Value>) {
+    panel.put_for_test(path, value);
+}
+
+pub fn settings_panel_rename_provider(
+    panel: &mut SettingsPanel,
+    old: &str,
+    new: &str,
+) -> anyhow::Result<()> {
+    panel.rename_provider_for_test(old, new)
 }
 
 pub fn settings_panel_select_path(panel: &mut SettingsPanel, path: &[String]) {

@@ -214,10 +214,10 @@ impl Host {
         send(&mut stream, &Ok::<_, String>(ready)).await?;
         #[cfg(feature = "web")]
         if let Some(options) = request.web {
-            let mut service =
-                crate::update::Service::start(core.config_home(), std::env::current_exe()?);
-            service.coordinated_restart = true;
-            let updates = Arc::new(service);
+            let updates = Arc::new(crate::update::Service::start(
+                core.config_home(),
+                std::env::current_exe()?,
+            ));
             let restart = frontend.restart.clone();
             tokio::spawn(run(Some(env), async move {
                 let outcome = moc_web::run_private(

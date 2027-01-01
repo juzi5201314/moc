@@ -80,14 +80,35 @@ pub(super) fn response(
             return Err(invalid());
         }
     }
-    let usage = usage.and_then(|u| {
-        let tokens = |keys: &[&str]| keys.iter().find_map(|key| u[*key].as_u64());
-        Some(DecisionUsage {
-            input_tokens: tokens(&["input_tokens", "total_input_tokens", "prompt_tokens"])?,
-            output_tokens: tokens(&["output_tokens", "total_output_tokens", "completion_tokens"]),
-        })
-    });
-    Ok(DecisionResponse { answers, usage })
+    Ok(DecisionResponse {
+        answers,
+        usage: usage.and_then(usage_tokens),
+    })
+}
+
+fn usage_tokens(u: Value) -> Option<DecisionUsage> {
+    let tokens = |keys: &[&str]| keys.iter().find_map(|key| u.get(*key));
+    let input_tokens =
+        tokens(&["input_tokens", "total_input_tokens", "prompt_tokens"])?.as_u64()?;
+    let output_tokens = match tokens(&["output_tokens", "total_output_tokens", "completion_tokens"])
+    {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64()?),
+    };
+    input_tokens.checked_add(output_tokens.unwrap_or_default())?;
+    Some(DecisionUsage {
+        input_tokens,
+        output_tokens,
+    })
+}
+
+/// 只在答案解码失败时重读独立的用量字段，不能用 Value 覆盖重复的命名答案。
+pub(super) fn usage_only(bytes: &[u8]) -> Option<DecisionUsage> {
+    #[derive(Deserialize)]
+    struct UsageOnly {
+        usage: Value,
+    }
+    usage_tokens(serde_json::from_slice::<UsageOnly>(bytes).ok()?.usage)
 }
 
 fn probability(value: &Value) -> Result<f64, LlmError> {

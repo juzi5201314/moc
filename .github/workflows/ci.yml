@@ -80,9 +80,19 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      # .cargo/config.toml 依赖 nightly 的 profile-rustflags。
-      - name: 安装 Rust nightly
-        uses: dtolnay/rust-toolchain@nightly
+      # .cargo/config.toml 依赖 nightly 的 profile-rustflags；与 rust-toolchain.toml 保持同一日期避免重复下载与缓存失效。
+      - name: 读取 Rust 工具链版本
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
 
       - name: 启用 sccache（GitHub Actions 后端）
         uses: mozilla-actions/sccache-action@v0.0.11
@@ -151,7 +161,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: 读取 Rust 工具链版本
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
       - uses: Swatinem/rust-cache@v2
       - name: 构建原生启动入口
         run: cargo build --locked -p moc-cli --no-default-features

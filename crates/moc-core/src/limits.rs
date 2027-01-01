@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod shared;
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 
@@ -24,6 +26,8 @@ pub struct BashLimitsConfig {
     pub memory_high_bytes: u64,
     /// 内存硬顶（字节）：超限触发 OOM 终止；0 表示不设。仅 Linux 生效。
     pub memory_max_bytes: u64,
+    /// 本进程所有受限命令共用的内存硬顶（字节）；0 表示不设。仅 Linux 生效。
+    pub memory_total_bytes: u64,
     /// swap 预算（字节）；0 表示不限制。仅 Linux 生效。
     pub memory_swap_bytes: u64,
 }
@@ -35,6 +39,7 @@ impl Default for BashLimitsConfig {
             cpu_cores: 4,
             memory_high_bytes: 8 * GIB,
             memory_max_bytes: 12 * GIB,
+            memory_total_bytes: 0,
             memory_swap_bytes: 4 * GIB,
         }
     }
@@ -47,6 +52,7 @@ impl BashLimitsConfig {
             cpu_cores: self.cpu_cores,
             memory_high_bytes: self.memory_high_bytes,
             memory_max_bytes: self.memory_max_bytes,
+            memory_total_bytes: self.memory_total_bytes,
             memory_swap_bytes: self.memory_swap_bytes,
         })
     }
@@ -59,6 +65,7 @@ impl BashLimitsConfig {
         if self.cpu_cores == 0
             && self.memory_high_bytes == 0
             && self.memory_max_bytes == 0
+            && self.memory_total_bytes == 0
             && self.memory_swap_bytes == 0
         {
             return Err(t!("core.err.bash_limits_empty").into_owned());
@@ -69,6 +76,7 @@ impl BashLimitsConfig {
         for (field, value) in [
             ("memory_high_bytes", self.memory_high_bytes),
             ("memory_max_bytes", self.memory_max_bytes),
+            ("memory_total_bytes", self.memory_total_bytes),
         ] {
             if value != 0 && value < 64 * MIB {
                 return Err(t!("core.err.limits_min", field = field).into_owned());
@@ -86,10 +94,17 @@ impl BashLimitsConfig {
 
 /// 已解析的资源上限；0 表示该项不限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    windows,
+    derive(serde::Serialize, Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub struct BashLimits {
     pub cpu_cores: u32,
     pub memory_high_bytes: u64,
     pub memory_max_bytes: u64,
+    #[cfg_attr(windows, serde(skip))]
+    pub memory_total_bytes: u64,
     pub memory_swap_bytes: u64,
 }
 
@@ -97,6 +112,12 @@ impl BashLimits {
     /// 按平台能力裁剪：Windows 不做内存限制；Linux 无 swap 时跳过软限。
     pub fn effective(self) -> Self {
         trim(self, support())
+    }
+
+    pub(crate) fn has_memory_cap(self) -> bool {
+        cfg!(target_os = "linux")
+            && (self.memory_max_bytes != 0 || self.memory_total_bytes != 0)
+            && support().available
     }
 }
 
@@ -114,17 +135,22 @@ pub fn support() -> Support {
     *SUPPORT
 }
 
-/// 把命令包装成受限执行；不可用或没有可施加的属性时原样返回。
+/// 未启用时原样返回。Linux 显式要求共享预算时，不能静默放行未受限命令。
 pub(crate) fn wrap(
     program: OsString,
     args: Vec<OsString>,
     limits: Option<BashLimits>,
-) -> (OsString, Vec<OsString>) {
+) -> std::io::Result<(OsString, Vec<OsString>)> {
     let Some(limits) = limits else {
-        return (program, args);
+        return Ok((program, args));
     };
     if !support().available {
-        return (program, args);
+        if cfg!(target_os = "linux") && limits.memory_total_bytes != 0 {
+            return Err(std::io::Error::other(
+                "Shared Bash memory budget requires a working systemd user manager; command not run.",
+            ));
+        }
+        return Ok((program, args));
     }
     #[cfg(target_os = "linux")]
     {
@@ -137,6 +163,9 @@ pub(crate) fn wrap(
             "--unit".into(),
             short_unit_id().into(),
         ];
+        if limits.memory_total_bytes != 0 {
+            wrapped.push(shared::slice_arg(limits.memory_total_bytes)?);
+        }
         if runner.expand_environment_option {
             wrapped.push("--expand-environment=no".into());
         }
@@ -144,13 +173,13 @@ pub(crate) fn wrap(
         wrapped.push("--".into());
         wrapped.push(program);
         wrapped.extend(args);
-        (runner.program.as_os_str().to_owned(), wrapped)
+        Ok((runner.program.as_os_str().to_owned(), wrapped))
     }
     #[cfg(not(target_os = "linux"))]
     {
         // Windows 的 CPU 限速挂在 Job Object 上，不改命令行。
         let _ = limits;
-        (program, args)
+        Ok((program, args))
     }
 }
 
@@ -210,6 +239,7 @@ fn trim(limits: BashLimits, support: Support) -> BashLimits {
     if cfg!(windows) {
         limits.memory_high_bytes = 0;
         limits.memory_max_bytes = 0;
+        limits.memory_total_bytes = 0;
         limits.memory_swap_bytes = 0;
     } else if !support.swap {
         limits.memory_high_bytes = 0;
@@ -232,6 +262,12 @@ fn render(limits: &BashLimits) -> String {
         } else {
             parts.push(format!("memory max {}", gib(limits.memory_max_bytes)));
         }
+    }
+    if limits.memory_total_bytes > 0 {
+        parts.push(format!(
+            "shared memory cap {}",
+            gib(limits.memory_total_bytes)
+        ));
     }
     if limits.memory_swap_bytes > 0 {
         parts.push(format!("swap max {}", gib(limits.memory_swap_bytes)));
@@ -259,7 +295,9 @@ fn detect() -> Support {
     let swap = swap_present();
     let available = runner().is_some();
     if !available {
-        tracing::warn!("bash 资源限制不可用：systemd user manager 探测失败，命令将在无限制下执行");
+        tracing::warn!(
+            "bash 资源限制不可用：systemd user manager 探测失败，启用共享预算的命令将被拒绝，其余命令不受限"
+        );
     }
     Support { available, swap }
 }
@@ -353,6 +391,7 @@ mod tests {
             cpu_cores: 4,
             memory_high_bytes: 8 * GIB,
             memory_max_bytes: 12 * GIB,
+            memory_total_bytes: 0,
             memory_swap_bytes: 4 * GIB,
         }
     }
@@ -382,6 +421,7 @@ mod tests {
             cpu_cores: 2,
             memory_high_bytes: 0,
             memory_max_bytes: 0,
+            memory_total_bytes: 0,
             memory_swap_bytes: 0,
         };
         assert_eq!(text(properties(&only_cpu)), vec!["-p", "CPUQuota=200%"]);
@@ -435,6 +475,20 @@ mod tests {
                 .contains("至少要配置一项限制")
         );
 
+        config.memory_total_bytes = 64 * MIB;
+        assert!(config.validate().is_ok());
+        let shared = config.resolve().unwrap();
+        assert_eq!(shared.memory_total_bytes, 64 * MIB);
+        assert!(properties(&shared).is_empty(), "总预算不能变成单命令限额");
+        assert!(render(&shared).contains("shared"));
+        config.memory_total_bytes -= 1;
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .contains("memory_total_bytes")
+        );
+        config.memory_total_bytes = 0;
         config.memory_max_bytes = 12 * GIB;
         config.memory_high_bytes = 16 * GIB;
         assert!(

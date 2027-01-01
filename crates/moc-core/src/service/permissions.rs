@@ -146,15 +146,18 @@ impl CoreInner {
                 .map(|item| item.mode.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let message = t!(
-                "core.err.permission_unsupported",
-                mode = options.current.as_str(),
-                available = available
-            );
-            return Err(invalid_params(match &selected.reason {
-                Some(reason) => format!("{message}: {reason}"),
-                None => message.into_owned(),
-            }));
+            return Err(invalid_params(
+                t!(
+                    "core.err.permission_unsupported",
+                    mode = options.current.as_str(),
+                    reason = selected
+                        .reason
+                        .as_deref()
+                        .unwrap_or(&t!("core.err.permission_unavailable")),
+                    available = available
+                )
+                .into_owned(),
+            ));
         }
         Ok(options.current)
     }

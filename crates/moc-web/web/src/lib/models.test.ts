@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { compactTokens, isCompleteModelSelector, modelCost, sessionCost } from "@/lib/models";
+import {
+  compactTokens,
+  decisionUsageLabel,
+  isCompleteModelSelector,
+  modelCost,
+  sessionCost,
+} from "@/lib/models";
 import { cacheHitRate, formatCost, formatTpsLabel, outputTps } from "@/lib/usage";
 import type { ModelInfo, ModelUsageSummary } from "@/protocol/types";
 
@@ -40,6 +46,14 @@ it("compactTokens 从十亿起使用 B，并保留有效小数", () => {
 });
 
 describe("sessionCost", () => {
+  it("决策用量保留完整 ID，不套用同名对话模型价格", () => {
+    const decision = row("/decision/p/m:off", "session", 23, 0, 0);
+    expect(decisionUsageLabel(decision.model)).toBe("Decision · p/m:off");
+    expect(
+      modelCost(decision, [{ id: "p/m", display_name: "m", pricing: { input: 2, output: 3 } }]),
+    ).toBeNull();
+  });
+
   it("未调用行返回 null 且不影响搭档总价，无匹配调用或失败缺价时返回 null", () => {
     const lead = row("p/m", "session", 1_000_000, 0, 0);
     const partner = { ...row("p/other", "sidekick", 0, 0, 0), calls: 0, failed_calls: 0 };

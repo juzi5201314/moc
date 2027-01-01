@@ -16,7 +16,7 @@ use crate::{
     protocol::{AppEvent, EmbeddedConnection},
     widgets::prompt::PromptState,
 };
-use controls::Control;
+pub use controls::{Control, EVIDENCE_ROLE, PickAction};
 use crossterm::event::{KeyCode, KeyModifiers};
 use editors::{Editor, Outcome, TextEditor};
 use moc_i18n::t;
@@ -308,6 +308,7 @@ pub enum EditTarget {
     Model(String),
     /// 克隆供应商为新 ID。
     CloneProvider(String),
+    RenameProvider(String),
     /// 克隆模型为新 ID（provider_id, source_model_id）。
     CloneModel(String, String),
     /// 重命名现有模型 ID（provider_id, old_model_id）。
@@ -437,7 +438,7 @@ pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
         ("role:title", "Session Title"),
     ]
     .map(|(selector, role)| {
-        let label = t!("tui.swarm.inherit_role", role = role).into_owned();
+        let label = t!("tui.settings.role_follow", role = role).into_owned();
         (selector, label)
     })
 }
@@ -450,23 +451,16 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             options.extend(swarm_role_options());
             options
         }
-        "approval" => vec![("none", t!("tui.settings.role_approval_none").into_owned())],
+        "approval" => vec![("none", t!("tui.settings.role_none").into_owned())],
         "plan_reviewer" | "boost_worker" | "boost_improver" => {
-            vec![("inherit", t!("tui.settings.role_inherit").into_owned())]
+            vec![("inherit", t!("tui.settings.role_main").into_owned())]
         }
-        "explore" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
+        "explore" | "browser" => vec![
+            ("inherit", t!("tui.settings.role_parent").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),
         ],
-        "browser" => vec![
-            ("inherit", t!("tui.settings.role_inherit").into_owned()),
-            ("none", t!("tui.settings.role_browser_none").into_owned()),
-        ],
         "title" => vec![
-            (
-                "inherit",
-                t!("tui.settings.role_title_inherit").into_owned(),
-            ),
+            ("inherit", t!("tui.settings.role_main").into_owned()),
             ("local", t!("tui.settings.role_title_local").into_owned()),
         ],
         _ => vec![],
@@ -553,6 +547,14 @@ pub(crate) fn adopt_for_test(
 impl SettingsPanel {
     pub(crate) fn set_value_for_test(&mut self, path: &[String], value: Value) {
         self.set_value(path, value);
+    }
+
+    pub(crate) fn put_for_test(&mut self, path: &[String], value: Option<Value>) {
+        self.put(path, value);
+    }
+
+    pub(crate) fn rename_provider_for_test(&mut self, old: &str, new: &str) -> anyhow::Result<()> {
+        self.rename_provider(old, new)
     }
 
     pub(crate) fn select_path_for_test(&mut self, path: &[String]) {

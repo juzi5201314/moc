@@ -91,7 +91,8 @@ pub use btw::{
 pub use chart::{ChartAnalyze, ChartAnalyzeParams, ChartAnalyzeResult};
 pub use config::{
     AgentProfile, ConfigGet, ConfigGetParams, ConfigGetResult, FusionPair, ModelInfo, ModelInput,
-    ModelPricing, PricingOrigin,
+    ModelPricing, PricingOrigin, ShellCheck, ShellCheckParams, ShellCheckResult, ShellCheckStatus,
+    ShellReport,
 };
 pub use diff::{
     DiffHunk, DiffLine, DiffLineKind, LineChange, ToolDiff, ToolFileDiff, build_hunks,
@@ -137,8 +138,9 @@ pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
     DecisionSample, DecisionTestResult, ExecutableKind, FieldKind, MaintenanceReport,
     PricingCandidate, PricingCatalogStatus, PricingSourceStatus, PricingUpdated,
-    ProviderTestResult, SessionSteer, SessionUnsteer, SettingsDocument, ShellTestResult,
-    SteerParams, SteerResult, UnpricedModelInfo, UnsteerParams, UnsteerResult,
+    ProviderTestResult, SessionSteer, SessionStorage, SessionUnsteer, SettingsDocument,
+    ShellTestResult, SteerParams, SteerResult, StorageGroup, StorageKind, StorageReport,
+    StorageSample, UnpricedModelInfo, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,

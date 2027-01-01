@@ -101,16 +101,19 @@ impl Process {
         graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
         #[cfg(any(target_os = "macos", windows))]
-        if !policy.mode.is_unsandboxed()
-            && args.pty.unwrap_or(false)
-            && !crate::sandbox::detect()
-                .pty_modes
-                .contains(&(policy.mode, policy.network))
-        {
-            return Err(ToolError::new(
-                "E_SANDBOX_UNAVAILABLE",
-                "Workspace terminal unavailable. Use a non-interactive command without PTY.",
-            ));
+        if !policy.mode.is_unsandboxed() && args.pty.unwrap_or(false) {
+            let support = crate::sandbox::detect();
+            if !support.pty_modes.contains(&(policy.mode, policy.network)) {
+                let key = format!("{}-pty", policy.network.probe_key(policy.mode));
+                let reason = support
+                    .failure(&key)
+                    .or_else(|| support.workspace_failure(policy.mode, policy.network))
+                    .unwrap_or("no terminal probe result");
+                return Err(ToolError::new(
+                    "E_SANDBOX_UNAVAILABLE",
+                    format!("{key}: {reason}. Use a non-interactive command without PTY."),
+                ));
+            }
         }
         if args.pty.unwrap_or(false) {
             Self::pty(
@@ -169,7 +172,8 @@ impl Process {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let mut sandbox = None;
         let mut command = if policy.mode.is_unsandboxed() {
-            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
+            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits)
+                .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
             let mut command = Command::new(program);
             args.proxy.apply(command.as_std_mut());
             #[cfg(windows)]
@@ -266,6 +270,16 @@ impl Process {
         {
             let _ = group.kill_force();
             let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let error = if error.code == "E_SANDBOX_UNAVAILABLE" {
+                let mut error = error;
+                error.message = tokio::runtime::Handle::current().block_on(
+                    crate::sandbox::diagnostics::startup_error(&mut child, error.message),
+                );
+                error
+            } else {
+                error
+            };
             #[cfg(target_os = "macos")]
             if let Err(cleanup) = group.finish_descendants() {
                 tracing::error!(%cleanup, "启动中断后未能确认工作区进程退出");
@@ -365,11 +379,7 @@ impl Process {
                 timed_out,
                 &tail,
                 intact,
-                limits.is_some_and(|limits| {
-                    cfg!(target_os = "linux")
-                        && limits.memory_max_bytes > 0
-                        && crate::limits::support().available
-                }),
+                limits.is_some_and(BashLimits::has_memory_cap),
             ))
         });
         Ok(Self {
@@ -604,7 +614,7 @@ fn run_pty(
                 overlay_work,
                 ..
             } = wrapped;
-            let (program, args) = crate::limits::wrap(program, args, limits);
+            let (program, args) = crate::limits::wrap(program, args, limits)?;
             _pty_keepalive = Some((scratch, overlay_work));
             (program, args, envs)
         };
@@ -661,9 +671,13 @@ fn run_pty(
                 "cannot obtain the Windows PTY child-process handle",
             ));
         };
-        if let Err(error) = group.assign_running_process(handle) {
+        if let Err(error) = group
+            .assign_running_process(handle)
+            .map_err(std::io::Error::other)
+            .and_then(|_| crate::sandbox::windows::initialize_terminal(&mut writer))
+        {
             let _ = child.kill();
-            return Err(std::io::Error::other(error.to_string()));
+            return Err(error);
         }
     }
     #[cfg(unix)]
@@ -709,6 +723,10 @@ fn run_pty(
     } else {
         args.stdin.unwrap_or_default().into_bytes()
     };
+    // ConPTY 关闭输入端会向仍在运行的进程发送关闭事件。保留写端直到子进程退出。
+    #[cfg(windows)]
+    let writer_thread = std::thread::spawn(move || writer.write_all(&input).map(|_| writer));
+    #[cfg(unix)]
     let writer_thread = std::thread::spawn(move || writer.write_all(&input));
     let began = std::time::Instant::now();
     let _ = started.send((pid, group.clone()));
@@ -794,11 +812,7 @@ fn run_pty(
         status,
         timed_out,
         &tail,
-        limits.is_some_and(|limits| {
-            cfg!(target_os = "linux")
-                && limits.memory_max_bytes > 0
-                && crate::limits::support().available
-        }),
+        limits.is_some_and(BashLimits::has_memory_cap),
     ))
 }
 
@@ -1377,6 +1391,7 @@ mod unix_tests {
             cpu_cores: 1,
             memory_high_bytes: 0,
             memory_max_bytes: 0,
+            memory_total_bytes: 0,
             memory_swap_bytes: 0,
         };
         let process = Process::spawn(
@@ -1421,6 +1436,7 @@ mod unix_tests {
             cpu_cores: 1,
             memory_high_bytes: 0,
             memory_max_bytes: 0,
+            memory_total_bytes: 0,
             memory_swap_bytes: 0,
         };
         for pty in [false, true] {

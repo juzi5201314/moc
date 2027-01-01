@@ -2,6 +2,8 @@ use std::fs;
 
 use super::*;
 
+mod protocol_switch;
+
 fn core_config(home: &Path, cwd: &Path, overlays: Vec<PathBuf>) -> CoreConfig {
     CoreConfig {
         home: home.to_owned(),
@@ -687,6 +689,75 @@ fn invalid_model_runtime_is_rejected_before_dispatch() {
 }
 
 #[test]
+fn openai_verbosity_follows_protocol_switch_before_model_overrides() {
+    use moc_protocol::ConfigScope;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let boot = core_config(dir.path(), dir.path(), vec![]);
+    let scope = ConfigScope::Global;
+    fs::write(
+        boot.home.join("config.toml"),
+        r#"
+[providers.p]
+api = "openai_chat"
+base_url = "https://example.invalid"
+extra_body.verbosity = "low"
+[providers.p.models.m]
+compat.extra_body.verbosity = "high"
+"#,
+    )
+    .unwrap();
+    let mut view = editor::inspect(&boot, scope, &boot.cwd).unwrap();
+    let provider = &mut view.document["providers"]["p"];
+    provider["api"] = json!("openai_responses");
+    provider["extra_body"]["text"] = json!({"verbosity":"medium","format":{"type":"text"}});
+    let saved = editor::save_with_view(
+        &boot,
+        scope,
+        &boot.cwd,
+        view.document,
+        &view.revision,
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let provider = &saved.saved_document["providers"]["p"];
+    assert_eq!(
+        provider["extra_body"],
+        json!({"text":{"verbosity":"medium","format":{"type":"text"}}})
+    );
+    assert_eq!(
+        provider["models"]["m"]["compat"]["extra_body"],
+        json!({"text":{"verbosity":"high"}})
+    );
+
+    let model = saved.resolved.resolve_model("p/m").unwrap();
+    let request = moc_llm::ChatRequest {
+        messages: vec![moc_llm::Message::user_text("问题")],
+        ..Default::default()
+    };
+    let body = moc_llm::inspect_request(&model.llm, &request, true)
+        .unwrap()
+        .body;
+    assert!(body.get("verbosity").is_none());
+    assert_eq!(
+        body["text"],
+        json!({"verbosity":"high","format":{"type":"text"}})
+    );
+
+    let mut view = saved.view;
+    view.document["providers"]["p"]["api"] = json!("openai_chat");
+    let chat = editor::save(&boot, scope, &boot.cwd, view.document, &view.revision).unwrap();
+    let model = chat.resolve_model("p/m").unwrap();
+    assert_eq!(model.llm.extra_body["verbosity"], "high");
+    assert!(!model.llm.extra_body.contains_key("text"));
+    assert_eq!(
+        model.llm.extra_body["response_format"],
+        json!({"type":"text"})
+    );
+}
+
+#[test]
 fn wildcard_model_defaults_merge_before_provider_overrides() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");
@@ -708,6 +779,8 @@ input = ["text", "image"]
 
 [defaults.models."*gpt-5.6-sol".compat]
 developer_role = true
+extra_body.verbosity = "low"
+extra_body.reasoning.effort = "low"
 
 [providers.p]
 api = "openai_responses"
@@ -715,6 +788,7 @@ base_url = "https://example.invalid"
 
 [providers.p.models."ag/gpt-5.6-sol"]
 max_output_tokens = 128000
+compat.extra_body.reasoning_effort = "high"
 "#,
     )
     .expect("写配置");
@@ -731,6 +805,10 @@ max_output_tokens = 128000
         vec![ThinkingLevel::High, ThinkingLevel::Max]
     );
     assert!(model.llm.wire.developer_role);
+    assert_eq!(model.llm.extra_body["text"]["verbosity"], "low");
+    assert_eq!(model.llm.extra_body["reasoning"]["effort"], "high");
+    assert!(!model.llm.extra_body.contains_key("reasoning_effort"));
+    assert!(!model.llm.extra_body.contains_key("verbosity"));
 }
 
 #[test]

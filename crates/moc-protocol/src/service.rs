@@ -366,6 +366,13 @@ pub trait AgentService: Send + Sync + 'static {
         params: ConfigGetParams,
     ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>>;
 
+    fn shell_check(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::ShellCheckParams,
+    ) -> ServiceFuture<'_, Result<crate::ShellCheckResult, RpcError>> {
+        Box::pin(std::future::ready(Ok(Default::default())))
+    }
     /// 可选管理能力；不支持本地配置的嵌入式服务须明确拒绝，而非忽略写入。
     fn config_manage(
         &self,

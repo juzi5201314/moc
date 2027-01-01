@@ -184,6 +184,7 @@ define_routes![
         session_unsteer
     ),
     (ConfigGet, ConfigGet, handle_config_get, config_get),
+    (ShellCheck, ShellCheck, handle_shell_check, shell_check),
     (WebStateGet, WebStateGet, handle_web_state, web_state),
     (
         WebStateSave,
