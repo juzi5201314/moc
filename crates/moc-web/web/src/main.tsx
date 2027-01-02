@@ -4,6 +4,7 @@ import "streamdown/styles.css";
 import "./index.css";
 import { App } from "./App";
 import { AccessGate } from "./components/access-gate";
+import { ErrorBoundary } from "./components/common/error-boundary";
 import { initI18n } from "./lib/i18n";
 import { initialAccess } from "./protocol/client";
 
@@ -19,9 +20,11 @@ void Promise.all([
 ]).then(([access]) => {
   app.render(
     <StrictMode>
-      <AccessGate initial={access}>
-        <App />
-      </AccessGate>
+      <ErrorBoundary variant="page" scope="root" allowRetry={false}>
+        <AccessGate initial={access}>
+          <App />
+        </AccessGate>
+      </ErrorBoundary>
     </StrictMode>,
   );
 });

@@ -6,7 +6,6 @@ import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ComponentType, HTMLAttributes, ReactElement } from "react";
 import {
   createContext,
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -19,6 +18,7 @@ import {
 } from "react";
 import {
   type Components,
+  type CustomRendererProps,
   defaultComponents,
   defaultRemarkPlugins,
   type MathPlugin,
@@ -29,6 +29,7 @@ import {
   useIsCodeFenceIncomplete,
 } from "streamdown";
 
+import { ErrorBoundary, lazyRetry } from "@/components/common/error-boundary";
 import {
   MarkdownSvg,
   readableCode,
@@ -66,9 +67,17 @@ import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
 
 // 矢量画板按需懒加载，避免 Excalidraw 与 elkjs 编译渲染引擎进入首屏主包。
-const LazySketchCard = lazy(() =>
+const LazySketchCard = lazyRetry(() =>
   import("./sketch-card").then((module) => ({ default: module.SketchCard })),
 );
+
+function GuardedMermaidBlock(props: CustomRendererProps) {
+  return (
+    <ErrorBoundary variant="inline" scope="artifact:mermaid" resetKeys={[props.code]}>
+      <MermaidBlock {...props} />
+    </ErrorBoundary>
+  );
+}
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -329,7 +338,7 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
 export const streamdownPlugins: PluginConfig = {
   cjk,
   code: codePlugin,
-  renderers: [{ language: "mermaid", component: MermaidBlock }],
+  renderers: [{ language: "mermaid", component: GuardedMermaidBlock }],
 };
 
 let streamdownPluginsWithMath: PluginConfig | null = null;
@@ -642,31 +651,44 @@ export const MessageResponse = memo(
               `md-${index}`,
             )
           ) : part.kind === "sketch" ? (
-            <Suspense key={`sketch-${part.index}`} fallback={null}>
-              <LazySketchCard
+            <ErrorBoundary
+              key={`sketch-${part.index}`}
+              variant="inline"
+              scope="artifact:sketch"
+              resetKeys={[part.code, part.src, sessionId]}
+            >
+              <Suspense fallback={null}>
+                <LazySketchCard
+                  code={part.code}
+                  title={part.title}
+                  src={part.src}
+                  srcError={part.srcError}
+                  style={part.style}
+                  complete={part.complete}
+                  sessionId={sessionId}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary
+              key={`widget-${part.index}`}
+              variant="inline"
+              scope="artifact:widget"
+              resetKeys={[part.code, part.src, sessionId]}
+            >
+              <WidgetCard
+                position={readingId ? { message: readingId, fence: part.index + 1 } : undefined}
                 code={part.code}
                 title={part.title}
+                height={part.height}
                 src={part.src}
                 srcError={part.srcError}
-                style={part.style}
+                chrome={part.chrome}
+                tailwind={part.tailwind}
                 complete={part.complete}
                 sessionId={sessionId}
               />
-            </Suspense>
-          ) : (
-            <WidgetCard
-              key={`widget-${part.index}`}
-              position={readingId ? {message: readingId, fence:part.index+1} : undefined}
-              code={part.code}
-              title={part.title}
-              height={part.height}
-              src={part.src}
-              srcError={part.srcError}
-              chrome={part.chrome}
-              tailwind={part.tailwind}
-              complete={part.complete}
-              sessionId={sessionId}
-            />
+            </ErrorBoundary>
           ),
         )}
       </div>

@@ -1,13 +1,13 @@
 import { Loader2Icon } from "lucide-react";
 import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { BrowserWaitingBar } from "@/components/chat/browser-waiting-bar";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
 import { WorktreeBanner } from "@/components/chat/worktree-banner";
-import { ChunkErrorBoundary } from "@/components/common/chunk-error-boundary";
+import { ErrorBoundary, lazyRetry } from "@/components/common/error-boundary";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
@@ -46,41 +46,41 @@ import "@/store/composer-persist";
 import "@/store/connection";
 import "@/store/dispatch";
 
-const InspectorPanel = lazy(() =>
+const InspectorPanel = lazyRetry(() =>
   import("@/components/panels/inspector-panel").then((m) => ({ default: m.InspectorPanel })),
 );
-const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/playground-app"));
-const ReportsPage = lazy(() => import("@/components/reports/reports-page"));
-const PluginsPage = lazy(() =>
+const ImagePlaygroundApp = lazyRetry(() => import("@/components/image-playground/playground-app"));
+const ReportsPage = lazyRetry(() => import("@/components/reports/reports-page"));
+const PluginsPage = lazyRetry(() =>
   import("@/components/settings/plugins-page").then((m) => ({ default: m.PluginsPage })),
 );
-const ContextDialog = lazy(() =>
+const ContextDialog = lazyRetry(() =>
   import("@/components/context/context-dialog").then((m) => ({ default: m.ContextDialog })),
 );
-const CommandPalette = lazy(() =>
+const CommandPalette = lazyRetry(() =>
   import("@/components/dialogs/command-palette").then((m) => ({ default: m.CommandPalette })),
 );
-const QuickOpenDialog = lazy(() =>
+const QuickOpenDialog = lazyRetry(() =>
   import("@/components/panels/quick-open-dialog").then((m) => ({ default: m.QuickOpenDialog })),
 );
-const WorkspacePicker = lazy(() =>
+const WorkspacePicker = lazyRetry(() =>
   import("@/components/dialogs/workspace-picker").then((m) => ({ default: m.WorkspacePicker })),
 );
-const ToolsDialog = lazy(() =>
+const ToolsDialog = lazyRetry(() =>
   import("@/components/dialogs/tools-dialog").then((m) => ({ default: m.ToolsDialog })),
 );
-const FeaturesDialog = lazy(() =>
+const FeaturesDialog = lazyRetry(() =>
   import("@/components/dialogs/features-dialog").then((m) => ({ default: m.FeaturesDialog })),
 );
-const DoctorDialog = lazy(() =>
+const DoctorDialog = lazyRetry(() =>
   import("@/components/dialogs/doctor-dialog").then((m) => ({ default: m.DoctorDialog })),
 );
-const UpdateDialog = lazy(() => import("@/components/dialogs/update-dialog"));
-const RemoteDialog = lazy(() => import("@/components/dialogs/remote-dialog"));
-const MonitorDialog = lazy(() =>
+const UpdateDialog = lazyRetry(() => import("@/components/dialogs/update-dialog"));
+const RemoteDialog = lazyRetry(() => import("@/components/dialogs/remote-dialog"));
+const MonitorDialog = lazyRetry(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
 );
-const WorktreesDialog = lazy(() =>
+const WorktreesDialog = lazyRetry(() =>
   import("@/components/worktrees/worktrees-dialog").then((m) => ({ default: m.WorktreesDialog })),
 );
 
@@ -106,19 +106,21 @@ function useKeepMounted(active: boolean, delayMs = 250): boolean {
 /** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
 function LazyModal({
   active,
-  onDismiss,
+  onClose,
+  scope,
   children,
 }: {
   active: boolean;
-  onDismiss?: () => void;
+  onClose?: () => void;
+  scope?: string;
   children: ReactNode;
 }) {
   const mounted = useKeepMounted(active);
   if (!mounted) return null;
   return (
-    <ChunkErrorBoundary variant="modal" resetKey={active} onDismiss={onDismiss}>
+    <ErrorBoundary variant="modal" active={active} onClose={onClose} scope={scope}>
       <Suspense fallback={null}>{children}</Suspense>
-    </ChunkErrorBoundary>
+    </ErrorBoundary>
   );
 }
 
@@ -276,7 +278,7 @@ export function App() {
       <LazyMotion features={domAnimation}>
         <TooltipProvider delayDuration={300}>
           {inPlayground ? (
-            <ChunkErrorBoundary variant="page" resetKey={route}>
+            <ErrorBoundary variant="page" scope="route:image" resetKeys={[route]}>
               <Suspense
                 fallback={
                   <div className="flex h-dvh w-screen items-center justify-center bg-background">
@@ -286,11 +288,11 @@ export function App() {
               >
                 <ImagePlaygroundApp />
               </Suspense>
-            </ChunkErrorBoundary>
+            </ErrorBoundary>
           ) : route === "plugins" ? (
             <AppFrame
               main={
-                <ChunkErrorBoundary variant="page" resetKey={route}>
+                <ErrorBoundary variant="panel" scope="route:plugins" resetKeys={[route]}>
                   <Suspense
                     fallback={
                       <div className="flex flex-1 items-center justify-center">
@@ -302,14 +304,14 @@ export function App() {
                       <PluginsPage />
                     </div>
                   </Suspense>
-                </ChunkErrorBoundary>
+                </ErrorBoundary>
               }
               rightbar={null}
             />
           ) : route === "reports" ? (
             <AppFrame
               main={
-                <ChunkErrorBoundary variant="page" resetKey={route}>
+                <ErrorBoundary variant="panel" scope="route:reports" resetKeys={[route]}>
                   <Suspense
                     fallback={
                       <div className="flex flex-1 items-center justify-center">
@@ -321,7 +323,7 @@ export function App() {
                       <ReportsPage />
                     </div>
                   </Suspense>
-                </ChunkErrorBoundary>
+                </ErrorBoundary>
               }
               rightbar={null}
             />
@@ -344,7 +346,13 @@ export function App() {
                       <ChatOutlineProvider>
                         <SubagentFocusHeader rootSessionId={stageSessionId} stack={focusedStack} />
                         {focusedReady ? (
-                          <ChatThread sessionId={focusedAgentId} />
+                          <ErrorBoundary
+                            variant="panel"
+                            scope="panel:subagent-chat"
+                            resetKeys={[sessionId, focusedAgentId]}
+                          >
+                            <ChatThread sessionId={focusedAgentId} />
+                          </ErrorBoundary>
                         ) : (
                           <div className="flex flex-1 items-center justify-center">
                             {showFocusedSpinner && (
@@ -386,7 +394,13 @@ export function App() {
                           <WorktreeBanner sessionId={stageSessionId} />
                           <WorktreeNotice sessionId={stageSessionId} />
                         </div>
-                        <ChatThread sessionId={stageSessionId} />
+                        <ErrorBoundary
+                          variant="panel"
+                          scope="panel:chat"
+                          resetKeys={[stageSessionId]}
+                        >
+                          <ChatThread sessionId={stageSessionId} />
+                        </ErrorBoundary>
                       </ChatOutlineProvider>
                       <BrowserWaitingBar sessionId={stageSessionId} />
                       <ComposerBar sessionId={stageSessionId} />
@@ -395,15 +409,16 @@ export function App() {
                 }
                 rightbar={
                   inspectorMounted ? (
-                    <ChunkErrorBoundary
+                    <ErrorBoundary
                       variant="panel"
-                      resetKey={`${sessionId}:${panelOpen}`}
-                      onDismiss={() => usePanel.getState().setOpen(sessionId, false)}
+                      scope="panel:inspector"
+                      resetKeys={[sessionId]}
+                      onClose={() => usePanel.getState().setOpen(sessionId, false)}
                     >
                       <Suspense fallback={<InspectorLoadingFallback />}>
                         <InspectorPanel sessionId={sessionId} />
                       </Suspense>
-                    </ChunkErrorBoundary>
+                    </ErrorBoundary>
                   ) : null
                 }
                 rightbarOpen={panelOpen}
@@ -413,19 +428,22 @@ export function App() {
               />
               <LazyModal
                 active={folderPickerOpen}
-                onDismiss={() => useUi.getState().set({ folderPicker: { open: false } })}
+                scope="modal:workspace-picker"
+                onClose={() => useUi.getState().set({ folderPicker: { open: false } })}
               >
                 <WorkspacePicker />
               </LazyModal>
               <LazyModal
                 active={paletteOpen}
-                onDismiss={() => useUi.getState().set({ palette: false })}
+                scope="modal:command-palette"
+                onClose={() => useUi.getState().set({ palette: false })}
               >
                 <CommandPalette />
               </LazyModal>
               <LazyModal
                 active={quickOpen}
-                onDismiss={() => useUi.getState().set({ quickOpen: false })}
+                scope="modal:quick-open"
+                onClose={() => useUi.getState().set({ quickOpen: false })}
               >
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
@@ -434,7 +452,8 @@ export function App() {
               <DeleteWorkspaceDialog />
               <LazyModal
                 active={toolsSession !== null}
-                onDismiss={() => useUi.getState().set({ toolsSession: null })}
+                scope="modal:tools"
+                onClose={() => useUi.getState().set({ toolsSession: null })}
               >
                 <ToolsDialog
                   sessionId={toolsSession}
@@ -443,32 +462,37 @@ export function App() {
               </LazyModal>
               <LazyModal
                 active={featuresOpen}
-                onDismiss={() => useUi.getState().set({ features: false })}
+                scope="modal:features"
+                onClose={() => useUi.getState().set({ features: false })}
               >
                 <FeaturesDialog />
               </LazyModal>
               <ShellCheckDialog />
               <LazyModal
                 active={doctorOpen}
-                onDismiss={() => useUi.getState().set({ doctor: false })}
+                scope="modal:doctor"
+                onClose={() => useUi.getState().set({ doctor: false })}
               >
                 <DoctorDialog />
               </LazyModal>
               <LazyModal
                 active={monitorOpen}
-                onDismiss={() => useUi.getState().set({ monitor: false })}
+                scope="modal:monitor"
+                onClose={() => useUi.getState().set({ monitor: false })}
               >
                 <MonitorDialog />
               </LazyModal>
               <LazyModal
                 active={worktreesOpen}
-                onDismiss={() => useUi.getState().set({ worktrees: { open: false } })}
+                scope="modal:worktrees"
+                onClose={() => useUi.getState().set({ worktrees: { open: false } })}
               >
                 <WorktreesDialog />
               </LazyModal>
               <LazyModal
                 active={contextDialogOpen}
-                onDismiss={() => useUi.getState().set({ contextDialog: null })}
+                scope="modal:context"
+                onClose={() => useUi.getState().set({ contextDialog: null })}
               >
                 <ContextDialog />
               </LazyModal>
@@ -476,7 +500,8 @@ export function App() {
           )}
           <LazyModal
             active={settingsOpen}
-            onDismiss={() => useUi.getState().set({ settings: { open: false } })}
+            scope="modal:settings"
+            onClose={() => useUi.getState().set({ settings: { open: false } })}
           >
             <SettingsFrame>
               <SettingsContent source={settingsDialog} dialog>
@@ -484,10 +509,18 @@ export function App() {
               </SettingsContent>
             </SettingsFrame>
           </LazyModal>
-          <LazyModal active={updateOpen} onDismiss={() => useUpdates.getState().setOpen(false)}>
+          <LazyModal
+            active={updateOpen}
+            scope="modal:update"
+            onClose={() => useUpdates.getState().setOpen(false)}
+          >
             <UpdateDialog />
           </LazyModal>
-          <LazyModal active={remoteOpen} onDismiss={() => useRemote.getState().setOpen(false)}>
+          <LazyModal
+            active={remoteOpen}
+            scope="modal:remote"
+            onClose={() => useRemote.getState().setOpen(false)}
+          >
             <RemoteDialog />
           </LazyModal>
           <SessionAlertSyncHost />
