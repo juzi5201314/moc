@@ -4,24 +4,8 @@ use super::*;
 #[tokio::test]
 async fn ask_preview_keys_scroll_and_reset_on_focus_change() {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
-
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-    )
-    .unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
+    let core = crate::mock_host::MockTuiHost::new(root.path().to_owned());
     let (events, _receiver) = unbounded_channel();
     let connection = connect_embedded(core.clone(), events).await.unwrap();
     let mut app = app();

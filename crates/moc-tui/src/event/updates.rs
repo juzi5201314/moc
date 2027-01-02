@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 /// - 已知子代理（其会话 ID 就是代理 ID）：折进侧栏的子代理视图；
 /// - 其余来源（运行中切走后的旧会话、别的会话）：内容一律丢弃，只按
 ///   `PromptFinished` 回收本前端的在飞记账——旧会话的 delta/工具块写进新会话就是串台。
-pub(super) fn apply_ui_update(
+pub(crate) fn apply_ui_update(
     app: &mut App,
     connection: &EmbeddedConnection,
     update: crate::protocol::UiUpdate,
@@ -169,7 +169,7 @@ fn resolve_interaction(app: &mut App, interaction_id: &str) {
     }
 }
 
-pub(super) fn apply_update_and_refresh(
+pub(crate) fn apply_update_and_refresh(
     app: &mut App,
     connection: &EmbeddedConnection,
     session_id: String,
@@ -506,7 +506,7 @@ pub(super) fn restore_review(app: &mut App, review: moc_protocol::PlanReviewSumm
     }
 }
 
-pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
+pub(crate) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}

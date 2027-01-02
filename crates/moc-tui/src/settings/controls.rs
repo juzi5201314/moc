@@ -356,7 +356,7 @@ pub fn control(field: &ConfigField) -> Control {
     }
 }
 
-pub(super) const EVIDENCE_ROLE: [&str; 3] = ["models", "roles", "compaction_evidence"];
+pub const EVIDENCE_ROLE: [&str; 3] = ["models", "roles", "compaction_evidence"];
 
 /// 专用模型的 ID 是字面量，不附加思考等级或角色引用。
 fn specialized_picks(effective: &Value, decision: bool) -> Vec<Pick> {

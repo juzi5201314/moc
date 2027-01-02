@@ -63,8 +63,6 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 rustix.workspace = true
 
 [dev-dependencies]
-moc-core = { path = "../moc-core" }
 tempfile.workspace = true
 ttf-parser.workspace = true
-wiremock.workspace = true
 moc-i18n.workspace = true

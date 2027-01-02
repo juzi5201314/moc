@@ -94,7 +94,7 @@ pub(super) fn open_context(app: &mut App, connection: &EmbeddedConnection) {
 }
 
 /// 上下文正文回执：只落进仍然开着的正文窗（用户可能已经关掉或换了模态）。
-pub(super) fn apply_context_content(
+pub(crate) fn apply_context_content(
     app: &mut App,
     request: u64,
     result: anyhow::Result<moc_protocol::methods::ContextContentResult>,

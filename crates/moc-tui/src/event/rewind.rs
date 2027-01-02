@@ -149,7 +149,7 @@ pub(super) fn spawn_fork(
 }
 
 /// 会话分叉收尾：切换至新分叉会话；若为消息级用户分叉则回填该条提问至输入框。
-pub(super) fn apply_forked(
+pub(crate) fn apply_forked(
     app: &mut App,
     connection: &EmbeddedConnection,
     from_rewind_modal: bool,
