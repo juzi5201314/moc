@@ -62,10 +62,10 @@ def checksum(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def package(tag, platform, output):
+def package(tag, platform, output, profile="release"):
     version_key(tag)
     binary = "moc.exe" if platform.startswith("windows-") else "moc"
-    source = Path("target") / PLATFORMS[platform] / "release" / binary
+    source = Path("target") / PLATFORMS[platform] / profile / binary
     actual = subprocess.check_output([str(source.resolve()), "--version"], text=True).strip()
     if actual != f"moc {tag[1:]}":
         raise ValueError(f"产物版本不匹配：{actual}，期望 moc {tag[1:]}")
@@ -192,6 +192,7 @@ def main():
     parser.add_argument("action", choices=["validate", "package", "prepare", "publish-platform", "finalize"])
     parser.add_argument("tag")
     parser.add_argument("--platform", choices=PLATFORMS)
+    parser.add_argument("--profile", default="release", help="Cargo 构建档位目录名（默认 release，如 dist）")
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
     key = version_key(args.tag)
@@ -208,7 +209,7 @@ def main():
     elif args.action == "package":
         if not args.platform:
             parser.error("打包必须指定 --platform")
-        package(args.tag, args.platform, args.output)
+        package(args.tag, args.platform, args.output, args.profile)
     elif args.action == "prepare":
         prepare(args.tag)
     elif args.action == "publish-platform":

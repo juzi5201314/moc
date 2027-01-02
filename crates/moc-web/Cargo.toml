@@ -54,5 +54,4 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 tokio-tungstenite.workspace = true
 
 [build-dependencies]
-brotli.workspace = true
 serde_json.workspace = true
