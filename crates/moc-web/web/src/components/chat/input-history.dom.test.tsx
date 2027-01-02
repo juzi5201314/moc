@@ -22,9 +22,10 @@ import { ComposerBar } from "./composer-bar";
 vi.mock("@/lib/draft-storage", async (load) => ({
   ...(await load<typeof import("@/lib/draft-storage")>()),
   createIndexedDbDraftBackend: () => ({
-    getAll: async () => [],
-    get: async () => undefined,
-    put: async () => {},
+    listLite: async () => [],
+    getLite: async () => undefined,
+    getAttachments: async () => [],
+    putLite: async () => {},
     remove: async () => {},
     markers: async () => [],
     stage: async () => {},
