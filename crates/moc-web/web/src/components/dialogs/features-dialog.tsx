@@ -55,8 +55,8 @@ export function FeaturesDialog() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && useUi.getState().set({ features: false })}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85dvh] flex-col max-sm:p-4 sm:max-w-2xl">
+        <DialogHeader className="pr-8">
           <DialogTitle>{t("feat.title")}</DialogTitle>
           <DialogDescription>{t("feat.desc")}</DialogDescription>
         </DialogHeader>

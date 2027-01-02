@@ -41,7 +41,7 @@ impl Identity {
             session_dir: config.session_dir.as_deref().map(canonical),
             user: config.user_home.clone(),
             build: format!(
-                "{}:1:{}:{}:{}",
+                "{}:2:{}:{}:{}",
                 crate::VERSION,
                 cfg!(feature = "web"),
                 cfg!(feature = "tui"),
@@ -154,6 +154,8 @@ enum Open {
     Http(std::net::SocketAddr),
     #[cfg(feature = "web")]
     Restart,
+    #[cfg(feature = "web")]
+    Listen,
 }
 
 async fn send(stream: &mut (impl AsyncWrite + Unpin), data: &impl Serialize) -> anyhow::Result<()> {

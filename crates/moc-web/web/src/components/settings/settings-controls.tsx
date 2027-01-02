@@ -151,7 +151,7 @@ export function SlidingTabs<T extends string>({
               if (!active) onChange(item.id);
             }}
             className={cn(
-              "relative inline-flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
+              "relative inline-flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors max-sm:h-8 max-sm:px-1.5",
               active
                 ? "font-medium text-foreground"
                 : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -216,7 +216,7 @@ export function SliderControl({
 
   return (
     <div className="flex w-full items-center gap-3">
-      <div className="relative flex h-6 flex-1 items-center">
+      <div className="relative flex h-8 flex-1 items-center">
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-accent">
           <div
             className="h-full rounded-full bg-foreground/75 transition-[width] duration-75 dark:bg-foreground/85"
@@ -236,10 +236,12 @@ export function SliderControl({
           value={value}
           aria-label={ariaLabel}
           onChange={(event) => onChange(Number(event.target.value))}
-          onPointerUp={() => onCommit(value)}
-          onKeyUp={() => onCommit(value)}
-          onBlur={() => onCommit(value)}
-          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          onPointerUp={(event) => onCommit(Number(event.currentTarget.value))}
+          onPointerCancel={(event) => onCommit(Number(event.currentTarget.value))}
+          onTouchEnd={(event) => onCommit(Number(event.currentTarget.value))}
+          onKeyUp={(event) => onCommit(Number(event.currentTarget.value))}
+          onBlur={(event) => onCommit(Number(event.currentTarget.value))}
+          className="absolute inset-0 h-full w-full cursor-pointer touch-none opacity-0"
         />
       </div>
       <span className="min-w-10 rounded-md bg-accent/65 px-1.5 py-0.5 text-center font-mono text-xs tabular-nums text-foreground">
@@ -433,7 +435,7 @@ export function StringListEditor({
                     type="button"
                     onClick={() => removeAt(idx)}
                     aria-label={`${t("sp.remove_model")} ${item}`}
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary opacity-60 transition-opacity hover:bg-surface-hover hover:text-destructive group-hover/item:opacity-100"
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary opacity-60 transition-opacity hover:bg-surface-hover hover:text-destructive group-hover/item:opacity-100 max-md:size-7 max-md:opacity-85 pointer-coarse:size-7 pointer-coarse:opacity-85"
                   >
                     <XIcon className="size-3" />
                   </button>
@@ -535,7 +537,7 @@ export function InlineEditableTitle({
 
   if (editing) {
     return (
-      <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1.5 max-md:basis-full">
         <div className="flex flex-wrap items-center gap-1.5">
           <Input
             value={draft}
@@ -555,7 +557,7 @@ export function InlineEditableTitle({
             aria-label={ariaLabel}
             spellCheck={false}
             autoFocus
-            className="h-7.5 min-w-44 flex-1 rounded-lg font-mono text-xs font-medium shadow-none"
+            className="h-7.5 min-w-0 flex-1 rounded-lg font-mono text-xs font-medium shadow-none md:min-w-44"
           />
           <Button
             type="button"
@@ -591,7 +593,7 @@ export function InlineEditableTitle({
   }
 
   return (
-    <div className="min-w-0 flex-1">
+    <div className="min-w-0 flex-1 max-md:basis-28">
       <div className="flex flex-wrap items-center gap-1.5">
         {canEdit ? (
           <div className="group/title -ml-1.5 inline-flex max-w-full items-center gap-1 rounded-lg px-1.5 py-0.5 transition-colors hover:bg-accent">
@@ -615,7 +617,7 @@ export function InlineEditableTitle({
               }}
               title={ariaLabel}
               aria-label={ariaLabel}
-              className="flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary opacity-55 transition-opacity group-hover/title:opacity-100 hover:text-foreground"
+              className="flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary opacity-55 transition-opacity group-hover/title:opacity-100 hover:text-foreground max-md:size-7 max-md:opacity-85 pointer-coarse:size-7 pointer-coarse:opacity-85"
             >
               <PencilIcon className="size-3" />
             </button>
@@ -712,7 +714,7 @@ export function FieldResetButton({ visible, onClick }: { visible: boolean; onCli
       <button
         type="button"
         onClick={onClick}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-foreground max-md:size-7 pointer-coarse:size-7"
         title={t("sf.reset_hint")}
         aria-label={t("sf.reset")}
       >
@@ -730,7 +732,7 @@ export function FieldResetButton({ visible, onClick }: { visible: boolean; onCli
           animate={{ opacity: 1, scale: 1, transition: { duration: 0.14, ease: EASE_OUT_EXPO } }}
           exit={{ opacity: 0, scale: 0.85, transition: { duration: 0.12, ease: EASE_STANDARD } }}
           onClick={onClick}
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-50 transition-all group-hover/row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-text-tertiary opacity-50 transition-all group-hover/row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 max-md:size-7 max-md:opacity-85 pointer-coarse:size-7 pointer-coarse:opacity-85"
           title={t("sf.reset_hint")}
           aria-label={t("sf.reset")}
         >

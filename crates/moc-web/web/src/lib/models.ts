@@ -64,13 +64,13 @@ export function modelName(id: string): string {
 /** 设置与本群按类型选模都保存角色引用，具体模型由核心按当前项目配置解析。 */
 export function swarmRoleOptions() {
   return [
-    ["explore", "Explore"],
+    ["explore", "Explorer"],
     ["browser", "Browser"],
     ["title", "Session Title"],
   ].map(([key, role]) => ({
     key,
     value: `role:${key}`,
-    label: t("sw.inherit_role", { role }),
+    label: t("ss.follow_role", { role }),
     keywords: ["inherit", "role", key],
   }));
 }
@@ -139,9 +139,18 @@ export function autoPricingOriginOf(
   return model.auto_pricing_origin?.kind === "auto" ? model.auto_pricing_origin : null;
 }
 
+// 与 moc_shared::model 的记账键一致，后缀是完整 ID，不是思考等级。
+const DECISION_USAGE = "/decision/";
+
+export function decisionUsageLabel(key: string): string | undefined {
+  return key.startsWith(DECISION_USAGE)
+    ? `Decision · ${key.slice(DECISION_USAGE.length)}`
+    : undefined;
+}
+
 /** 单行模型调用估算费用（美元）；未调用、未配置或未匹配到价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
-  if (row.calls === 0) return null;
+  if (row.calls === 0 || row.model.startsWith(DECISION_USAGE)) return null;
   let pricing = row.pricing ?? null;
   if (!pricing) {
     // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。
@@ -161,21 +170,22 @@ export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number |
   );
 }
 
-/** 会话估算费用（美元）；无实际调用或有调用的任一模型未配置价格时返回 null。 */
+export type CostEstimate = { amount: number | null; missingPricing: boolean };
+
+/** 仅累计有定价的调用（美元）；没有可估算的调用时金额为 null，免费模型则为 0。 */
 export function sessionCost(
   usage: SessionUsageResult,
   models: ModelInfo[],
   source?: ModelUsageSummary["source"],
-): number | null {
-  let hasRow = false;
-  let total = 0;
+): CostEstimate {
+  let amount: number | null = null;
+  let missingPricing = false;
   for (const row of usage.models) {
     if (source && (row.source ?? "session") !== source) continue;
     if (row.calls === 0) continue;
-    hasRow = true;
     const cost = modelCost(row, models);
-    if (cost === null) return null;
-    total += cost;
+    if (cost === null) missingPricing = true;
+    else amount = (amount ?? 0) + cost;
   }
-  return hasRow ? total : null;
+  return { amount, missingPricing };
 }

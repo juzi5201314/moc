@@ -4,14 +4,143 @@
 # 单目标链接内存峰值显著下降，不再硬编码 `jobs = 6`（避免多核开发机限速或 3–4 核 CI 超配）。
 # 低内存环境可按需通过 `CARGO_BUILD_JOBS=N` 或 `cargo --jobs N` 限制并发。
 
-# 仅对内核和协议库启用 nightly 并行编译前端，不改变 Cargo 的任务并发数。
+# 为全部 workspace `moc-*` crate 在 dev（含 test 继承）与 release 下启用 nightly 并行编译前端，
+# 仅作用于工作区自身成员，不改变第三方依赖指纹与 Cargo 任务并发数，且与 CARGO_TARGET_*_RUSTFLAGS 叠加共存。
 [unstable]
 profile-rustflags = true
+
+# ---- dev（test 自动继承）----
+[profile.dev.package.moc-acp]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-bash-guard]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-browser]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-chart]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-cli]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
 
 [profile.dev.package.moc-core]
 rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
 
+[profile.dev.package.moc-env-types]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-i18n]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-llm]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-llm-types]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-mcp]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-network]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-plugin]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
 [profile.dev.package.moc-protocol]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-ptc-protocol]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-ptc-worker]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-shared]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-tok]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-tui]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-web]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-web-host]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-workspace-hack]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+# ---- release ----
+[profile.release.package.moc-acp]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-bash-guard]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-browser]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-chart]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-cli]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-core]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-env-types]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-i18n]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-llm]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-llm-types]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-mcp]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-network]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-plugin]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-protocol]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-ptc-protocol]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-ptc-worker]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-shared]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-tok]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-tui]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-web]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-web-host]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.release.package.moc-workspace-hack]
 rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
 
 [env]

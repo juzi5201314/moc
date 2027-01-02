@@ -30,6 +30,7 @@ use storage::{Saved, Standard, Store};
 enum Error {
     Invalid,
     Busy,
+    Bind,
     Missing,
     Domain,
     Token,

@@ -34,7 +34,7 @@ export type SketchFileEntry = {
   id: string;
   mimeType: string;
   dataURL?: string;
-  /** 持久化资源引用（`artifact://...`、工作区路径或会话 `/uploads` 落盘路径）。 */
+  /** 图片来源：会话图片编号、工件 URI、工作区路径或会话上传路径。 */
   ref?: string;
   created?: number;
 };

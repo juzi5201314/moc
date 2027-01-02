@@ -806,7 +806,7 @@ impl ToolScope {
             return text.into();
         }
         if tool.name() == "grep" && !self.permits("edit") {
-            return "Search workspace content with one regex or multiple literals. Use structuredContent.reads for exact read ranges; skip pages files, offset resumes one file.".into();
+            return "Search recursively. Batch with paths or glob. Use structuredContent.reads for exact ranges; skip pages files, offset resumes one file.".into();
         }
         tool.description().into()
     }

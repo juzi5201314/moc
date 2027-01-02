@@ -48,6 +48,10 @@ impl Denial {
             "creating new namespace failed",
             "namespace limit reached",
             "e_sandbox_unavailable",
+            "无法创建嵌套沙盒",
+            "cannot create a nested sandbox",
+            "createprocesssecurityenvironment",
+            "volume control probe could not start",
         ]) || (denied
             && has(&[
                 "sandbox_apply",
@@ -123,7 +127,7 @@ impl Denial {
     ) -> &'static str {
         match self {
             Self::Isolation => {
-                "possible OS isolation failure. Check /doctor and nested sandbox support. Do not escalate or retry automatically."
+                "possible OS isolation failure. Check /doctor and nested sandbox support. For Windows nested sandbox failures, start moc in a separate host terminal. Directory grants cannot fix isolation. Do not escalate or retry automatically."
             }
             Self::Network => {
                 "possible network restriction. Check the endpoint, routing and Shell network policy. Directory access cannot change networking."
@@ -345,6 +349,15 @@ mod tests {
                 "E_SANDBOX_UNAVAILABLE\nopen /x: Permission denied",
                 Some(Isolation),
             ),
+            (
+                "CreateProcessSecurityEnvironment failed (HRESULT = 0x800706D9)",
+                Some(Isolation),
+            ),
+            (
+                "无法创建嵌套沙盒\nopen /project: Permission denied",
+                Some(Isolation),
+            ),
+            ("volume control probe could not start", Some(Isolation)),
             ("没有权限", Some(Unknown)),
             ("mkdir: 无法创建目录: 只读文件系统", Some(Path)),
             ("connection refused", None),

@@ -36,7 +36,7 @@ import { MarkdownFileContext } from "@/components/common/markdown-refs";
 import { ReadingSelection } from "@/components/common/markdown-selection";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
-import type { FileTarget } from "@/lib/file-target";
+import { type FileTarget, fileName, relativeToCwd } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
@@ -104,7 +104,7 @@ export function FileTabView({ sessionId, target }: { sessionId: string; target: 
 
 /** 面包屑：路径段用细箭头分隔，前段淡、末段正文色，过长时从左侧截掉。 */
 function Breadcrumb({ path }: { path: string }) {
-  const parts = path.split("/").filter(Boolean);
+  const parts = path.split(/[\\/]/).filter(Boolean);
   return (
     <span
       title={path}
@@ -128,8 +128,7 @@ function Breadcrumb({ path }: { path: string }) {
 }
 
 function tabTitle(tab: OpenFile): string {
-  const raw = tab.target.kind === "fs" ? tab.target.path : tab.target.uri;
-  return raw.split("/").filter(Boolean).at(-1) ?? raw;
+  return fileName(tab.target.kind === "fs" ? tab.target.path : tab.target.uri);
 }
 
 function FileView({
@@ -201,9 +200,10 @@ function FileView({
 
   const breadcrumb =
     tab.target.kind === "fs"
-      ? workspaceRoot?.kind === "workspace" && tab.target.path.startsWith(workspaceRoot.cwd)
-        ? tab.target.path.slice(workspaceRoot.cwd.length + 1)
-        : tab.target.path
+      ? relativeToCwd(
+          tab.target.path,
+          workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : undefined,
+        )
       : tab.target.uri;
 
   const planFile =

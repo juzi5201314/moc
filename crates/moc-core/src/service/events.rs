@@ -709,7 +709,8 @@ impl SessionEventHub {
                     &self.session_id,
                     &mut guard,
                     &self.next_status_version,
-                    false,
+                    // 开工摘要可能早于首条消息落盘；提交后列表才看得见会话。
+                    matches!(update, SessionUpdate::UserMessageCommitted { .. }),
                 )
             } else {
                 None

@@ -248,7 +248,7 @@ it("计划审阅支持内联批注跨卸载保留、整体意见一并提交、�
   const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
   try {
     // v2 待审默认进 Diff，空 hunks 应正确显示无改动提示。
-    expect(await view.findByText("No text changes in this revision.")).toBeTruthy();
+    expect(await view.findByText("No text changes")).toBeTruthy();
 
     // 切到 Plan 视图，校验 <tr> 内绝无非法 <button>。
     fireEvent.click(view.getByRole("button", { name: "Plan" }));

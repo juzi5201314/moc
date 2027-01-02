@@ -118,7 +118,7 @@ async fn project(
     })
 }
 
-/// 旧版先保存第一棒 ID，再投影计划。投影失败时只建了锁，没有日志或计划副本。
+/// 计划复制中断时，首位执行者可能只有断点 ID 和锁文件，尚未创建日志或计划副本。
 async fn unstarted_plan_worker(root: &SessionRecord, cp: &BoostCheckpoint, id: &str) -> bool {
     if cp.summary.phase != BoostPhase::Work
         || cp.summary.round != 1

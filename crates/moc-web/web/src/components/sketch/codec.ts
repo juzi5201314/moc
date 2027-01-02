@@ -1,4 +1,4 @@
-// Excalidraw v2 紧凑持久化编解码、旧版自研 SketchDocument v1 无损升级迁移与本地草稿防丢恢复。
+// 画板文档以 Excalidraw v2 保存，读取时可转换 SketchDocument v1。
 
 import { nanoid } from "nanoid";
 import { extractPersistentRefFromUrl } from "./image-files";
@@ -30,7 +30,7 @@ function roundPoints(points: unknown): unknown {
   return points.map((pt) => (Array.isArray(pt) ? pt.map((n) => roundCoord(n)) : pt));
 }
 
-/** 剥离 Excalidraw 协同噪声与默认值字段，将落盘给 Agent 的 JSON 体积压减 ~65% 且 100% 兼容 `restoreElements`。 */
+/** 省略协作状态和可由 restoreElements 补全的默认值。 */
 export function compactExcalidrawElement(el: SketchElement): SketchElement {
   const out: Record<string, unknown> = {
     id: el.id,
@@ -153,7 +153,7 @@ export function compactExcalidrawElement(el: SketchElement): SketchElement {
   return out as SketchElement;
 }
 
-/** 将 SketchDocument 转为紧凑持久化形态：去墓碑、去孤立 files、去协同默认值；可选剥离未外置的 data:/blob: URL。 */
+/** 仅保留未删除的元素及其引用的图片，可选择移除内联图片 URL。 */
 export function compactSketchDocument(
   doc: SketchDocument,
   options?: { title?: string; stripInlineDataUrls?: boolean },
@@ -212,7 +212,7 @@ export function compactSketchDocument(
   };
 }
 
-/** 纯 JS 补全紧凑 Excalidraw 元素的缺省字段（不依赖 DOM，配合运行时 `restoreElements` 双保险）。 */
+/** 在没有 DOM 的环境中补全元素的默认字段。 */
 export function expandCompactElement(raw: SketchElement): SketchElement {
   const now = Date.now();
   const base: Record<string, unknown> = {
@@ -274,10 +274,6 @@ export function expandCompactElement(raw: SketchElement): SketchElement {
   return base as SketchElement;
 }
 
-// ============================================================================
-// 旧版自研 SketchDocument v1 -> Excalidraw v2 无损兼容迁移
-// ============================================================================
-
 export function isLegacyV1Document(obj: Record<string, unknown>): boolean {
   return obj.version === 1 && Array.isArray(obj.elements) && typeof obj.width === "number";
 }
@@ -307,7 +303,6 @@ function mapLegacyArrowhead(head: unknown): string | null {
   }
 }
 
-/** 将历史会话中保存的自研 `version: 1` SketchDocument 转换为标准 Excalidraw v2 文档。 */
 export function migrateLegacyV1Document(legacy: Record<string, unknown>): SketchDocument {
   const style = normalizeSketchStyle(legacy.style);
   const roughness = style === "clean" ? 0 : 1;
@@ -836,7 +831,6 @@ export function migrateLegacyV1Document(legacy: Record<string, unknown>): Sketch
   };
 }
 
-/** 同步解析 `.excalidraw` v2 或旧版 `SketchDocument v1` JSON。 */
 export function parseNativeOrLegacySketchJson(rawJson: string): SketchDocument {
   const parsed = JSON.parse(rawJson) as Record<string, unknown>;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -881,10 +875,6 @@ export function parseNativeOrLegacySketchJson(rawJson: string): SketchDocument {
   }
   throw new Error("Unsupported sketch JSON format");
 }
-
-// ============================================================================
-// 本地自动草稿恢复（localStorage 防刷新丢失）
-// ============================================================================
 
 const DRAFT_STORAGE_PREFIX = "moc-sketch-draft-v2:";
 const MAX_DRAFT_CHARS = 1_600_000;

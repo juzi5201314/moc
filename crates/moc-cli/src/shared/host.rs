@@ -21,6 +21,8 @@ struct Frontend {
     web: Option<mpsc::Sender<moc_web::Incoming>>,
     #[cfg(feature = "web")]
     restart: tokio::sync::watch::Sender<Option<crate::update::Staged>>,
+    #[cfg(feature = "web")]
+    listen: parking_lot::Mutex<Option<mpsc::Receiver<moc_web::Rebind>>>,
 }
 
 impl Frontend {
@@ -53,6 +55,22 @@ impl Frontend {
                     result = rx.wait_for(|stage| stage.is_some()) => result?.clone(),
                 };
                 return send(&mut stream, &staged).await;
+            }
+            #[cfg(feature = "web")]
+            Open::Listen => {
+                let mut changes = self.listen.lock().take().context("监听控制流已连接")?;
+                stream.write_u8(1).await?;
+                loop {
+                    // Web 退出时仍需等重启流交接完更新，不能先关闭监听控制流。
+                    tokio::select! {
+                        _ = self.stop.cancelled() => return Ok(()),
+                        Some((lan, reply)) = changes.recv() => {
+                            stream.write_u8(u8::from(lan)).await?;
+                            let ok = timeout(TIMEOUT, stream.read_u8()).await?? == 1;
+                            let _ = reply.send(ok);
+                        }
+                    }
+                }
             }
             #[cfg(feature = "web")]
             Open::Http(peer) => {
@@ -191,6 +209,8 @@ impl Host {
         let stop = CancellationToken::new();
         #[cfg(feature = "web")]
         let (http, incoming) = mpsc::channel(64);
+        #[cfg(feature = "web")]
+        let (changes, listen) = mpsc::channel(1);
         let frontend = Arc::new(Frontend {
             core: core.clone(),
             stop: stop.clone(),
@@ -198,6 +218,8 @@ impl Host {
             web: request.web.as_ref().map(|_| http),
             #[cfg(feature = "web")]
             restart: tokio::sync::watch::channel(None).0,
+            #[cfg(feature = "web")]
+            listen: parking_lot::Mutex::new(request.web.as_ref().map(|_| listen)),
         });
         let ready = Ready {
             support: core.sandbox_support(),
@@ -214,10 +236,10 @@ impl Host {
         send(&mut stream, &Ok::<_, String>(ready)).await?;
         #[cfg(feature = "web")]
         if let Some(options) = request.web {
-            let mut service =
-                crate::update::Service::start(core.config_home(), std::env::current_exe()?);
-            service.coordinated_restart = true;
-            let updates = Arc::new(service);
+            let updates = Arc::new(crate::update::Service::start(
+                core.config_home(),
+                std::env::current_exe()?,
+            ));
             let restart = frontend.restart.clone();
             tokio::spawn(run(Some(env), async move {
                 let outcome = moc_web::run_private(
@@ -226,6 +248,7 @@ impl Host {
                     updates.clone(),
                     stop.cancelled(),
                     incoming,
+                    changes,
                 )
                 .await;
                 if let Ok(Some(_)) = outcome
@@ -310,6 +333,47 @@ pub(super) async fn serve(
     Ok(())
 }
 
+#[cfg(all(test, target_os = "linux", feature = "web"))]
+async fn web_listener_switch(config: &CoreConfig) -> anyhow::Result<()> {
+    moc_llm::ensure_tls_provider();
+    let mut options = moc_web::WebOptions {
+        port: 0,
+        fallback: false,
+        token: moc_web::generate_token(),
+        cwd: config.cwd.clone(),
+        open_browser: false,
+        log_path: None,
+    };
+    let listener = moc_web::frontend_listener(&config.home, &mut options).await?;
+    let frontend = Client::start(config, Some(options.clone())).await?;
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(frontend.web(listener, stop.clone().cancelled_owned()));
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let origin = format!("http://127.0.0.1:{}", options.port);
+    let manage = async |action: &str| -> anyhow::Result<()> {
+        let response = client
+            .post(format!("{origin}/remote?token={}", options.token))
+            .header("origin", &origin)
+            .header("content-type", "application/json")
+            .body(action.to_owned())
+            .send()
+            .await?;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        Ok(())
+    };
+    let probe =
+        || tokio::net::TcpStream::connect((std::net::Ipv4Addr::new(127, 0, 0, 2), options.port));
+    manage(r#"{"action":"direct_enable","enabled":true}"#).await?;
+    assert!(probe().await.is_err());
+    manage(r#"{"action":"direct_lan","lan":true}"#).await?;
+    assert!(probe().await.is_ok());
+    manage(r#"{"action":"direct_lan","lan":false}"#).await?;
+    assert!(probe().await.is_err());
+    stop.cancel();
+    task.await??;
+    Ok(())
+}
+
 #[cfg(all(test, unix, feature = "web"))]
 #[tokio::test]
 async fn two_launchers_and_replayed_ticket() -> anyhow::Result<()> {
@@ -375,6 +439,8 @@ async fn two_launchers_and_replayed_ticket() -> anyhow::Result<()> {
     })
     .await?;
     client.call::<SessionList>(SessionListParams {}).await?;
+    #[cfg(target_os = "linux")]
+    timeout(TIMEOUT, web_listener_switch(&config)).await??;
     let mut stream = platform::connect(&endpoint).await?;
     send(
         &mut stream,

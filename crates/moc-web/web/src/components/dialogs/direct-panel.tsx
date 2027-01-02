@@ -95,11 +95,10 @@ function DirectSettings({ status, port }: { status: DirectStatus; port: string }
 export function DirectPanel({ status, port }: { status: DirectStatus; port: string }) {
   const t = useT();
   const { credentials, directPending, directFailure, directAct, panel } = useRemote();
-  const { enabled, lan, listening_lan, address, confirmed } = status;
+  const { enabled, listening_lan, address, confirmed } = status;
   const error = status.error ?? directFailure;
   const current = credentials?.id === status.ticket ? credentials : null;
   const ready = enabled && confirmed ? address : null;
-  const restart = listening_lan !== (enabled && lan);
   const showNetwork = panel?.entry === "Direct" && panel.view === "settings";
   const token = current ? (
     <Copy value={current.token} label={t("direct.copy_token")} />
@@ -176,20 +175,13 @@ export function DirectPanel({ status, port }: { status: DirectStatus; port: stri
           </div>
         </>
       )}
-      {(restart || showNetwork || (enabled && !ready)) && (
-        <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-          <span>
-            {t("direct.listening")}{" "}
-            <code>
-              {listening_lan ? "0.0.0.0" : "127.0.0.1"}:{port}
-            </code>
-          </span>
-          {listening_lan !== (enabled && lan) && (
-            <span className="text-warn">
-              {t(listening_lan ? "direct.restart_local" : "direct.restart_lan")}
-            </span>
-          )}
-        </div>
+      {(showNetwork || (enabled && !ready) || error === "bind") && (
+        <p className="text-xs text-muted-foreground">
+          {t("direct.listening")}{" "}
+          <code>
+            {listening_lan ? "0.0.0.0" : "127.0.0.1"}:{port}
+          </code>
+        </p>
       )}
     </RemoteEntry>
   );

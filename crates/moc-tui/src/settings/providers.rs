@@ -6,6 +6,7 @@ use moc_protocol::ProviderTestResult;
 use moc_shared::presets::{PROVIDER_PRESETS, model_entry_from_catalog_for_api};
 
 mod decision;
+mod rename;
 #[cfg(test)]
 mod tests;
 
@@ -48,7 +49,7 @@ pub const APIS: [(&str, &str); 5] = [
 ];
 
 /// 可能引用 `provider/model[:level]` 选择器的配置路径。
-const MODEL_REF_PATHS: [(&str, &[&str]); 17] = [
+const MODEL_REF_PATHS: [(&str, &[&str]); 18] = [
     ("models.roles.explore", &["models", "roles", "explore"]),
     ("models.roles.title", &["models", "roles", "title"]),
     ("models.roles.browser", &["models", "roles", "browser"]),
@@ -66,6 +67,10 @@ const MODEL_REF_PATHS: [(&str, &[&str]); 17] = [
     ),
     ("models.roles.approval", &["models", "roles", "approval"]),
     ("models.roles.image_gen", &["models", "roles", "image_gen"]),
+    (
+        "models.roles.compaction_evidence",
+        &super::controls::EVIDENCE_ROLE,
+    ),
     ("models.fusion.lead", &["models", "fusion", "lead"]),
     ("models.fusion.sidekick", &["models", "fusion", "sidekick"]),
     ("swarm.models.explore", &["swarm", "models", "explore"]),
@@ -121,15 +126,18 @@ pub(super) fn rewrite_selector(
     rewrite_single_selector(selector, provider, old_id, new_id)
 }
 
-fn selector_mentions_model(selector: &str, provider: &str, model: &str) -> bool {
-    if let Some(rest) = selector.strip_prefix(moc_shared::FUSION_PREFIX) {
-        let Some((lead, sidekick)) = rest.split_once('+') else {
-            return false;
-        };
-        return rewrite_single_selector(lead, provider, model, model).is_some()
-            || rewrite_single_selector(sidekick, provider, model, model).is_some();
+fn rewrite_reference(
+    path: &[String],
+    selector: &str,
+    provider: &str,
+    old_id: &str,
+    new_id: &str,
+) -> Option<String> {
+    if path == super::controls::EVIDENCE_ROLE {
+        return (selector == format!("{provider}/{old_id}"))
+            .then(|| format!("{provider}/{new_id}"));
     }
-    rewrite_single_selector(selector, provider, model, model).is_some()
+    rewrite_selector(selector, provider, old_id, new_id)
 }
 
 pub fn api_short_label(api: &str) -> &'static str {
@@ -1224,7 +1232,7 @@ impl SettingsPanel {
             .filter_map(|(label, segs)| {
                 let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
                 let current = get(&data.document, &path)?.as_str()?;
-                selector_mentions_model(current, provider, model).then_some(*label)
+                rewrite_reference(&path, current, provider, model, model).map(|_| *label)
             })
             .collect()
     }
@@ -1322,26 +1330,9 @@ impl SettingsPanel {
         self.set_value(&dst_path, source);
         self.remove_value(&src_path);
 
-        let mut updated_refs = 0usize;
-        let rewrites: Vec<(Vec<String>, String)> = self
-            .data
-            .as_ref()
-            .map(|data| {
-                MODEL_REF_PATHS
-                    .iter()
-                    .filter_map(|(_, segs)| {
-                        let path: Vec<String> = segs.iter().map(|s| (*s).to_owned()).collect();
-                        let current = get(&data.document, &path)?.as_str()?;
-                        let next = rewrite_selector(current, provider, old_id, new_id)?;
-                        Some((path, next))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (ref_path, next) in rewrites {
-            self.set_value(&ref_path, json!(next));
-            updated_refs += 1;
-        }
+        let updated_refs = self.rewrite_references(|path, selector| {
+            rewrite_reference(path, selector, provider, old_id, new_id)
+        });
 
         if self.providers.editing_model.as_deref() == Some(old_id) {
             self.providers.editing_model = Some(new_id.to_owned());
@@ -1881,6 +1872,17 @@ pub fn key(
     }
     if code == KeyCode::Char('c') && mods == KeyModifiers::NONE {
         panel.start_clone();
+        return true;
+    }
+    if code == KeyCode::F(2) && mods == KeyModifiers::NONE && panel.providers.sidebar {
+        if let Some(id) = panel.provider_ids().get(panel.providers.cursor) {
+            panel.begin_named(
+                EditTarget::RenameProvider(id.clone()),
+                &t!("tui.providers.rename_provider_title"),
+                &t!("tui.providers.field_id_desc"),
+                id,
+            );
+        }
         return true;
     }
     if code == KeyCode::F(2)

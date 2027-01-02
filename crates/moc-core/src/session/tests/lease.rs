@@ -1,6 +1,49 @@
 use super::*;
 
 #[tokio::test]
+async fn initial_full_is_only_used_on_the_first_control_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = SessionTable::new(directory.path(), true);
+    let info = first
+        .create(
+            "/tmp/project",
+            "p/model",
+            SessionEngine::Standard,
+            SessionPermission::Workspace,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap();
+    let id = &info.id;
+    first
+        .append_message(id, Message::user_text("保存会话"), None, None)
+        .await
+        .unwrap();
+    drop(first);
+    for initial in [None, Some(SessionPermission::Full), None] {
+        let table = SessionTable::new(directory.path(), true);
+        let record = table.get(id).await.unwrap();
+        assert_eq!(
+            record.permission_snapshot().mode,
+            SessionPermission::Workspace
+        );
+        table
+            .open_control(id, &record, "tui", |_, _| initial)
+            .await
+            .unwrap();
+        table
+            .open_control(id, &record, "webui", |_, _| panic!("重连不应改变权限"))
+            .await
+            .unwrap();
+        let mode = initial.unwrap_or(SessionPermission::Workspace);
+        assert_eq!(record.permission_snapshot().mode, mode);
+        assert_eq!(record.state.lock().await.session_info().permission, mode);
+    }
+}
+
+#[tokio::test]
 async fn queue_claim_reconciles_by_reserved_entry_across_lease_changes() {
     use crate::session::queue::Claim;
     use moc_protocol::{InputPart, PromptMode, QueuePause, QueuePrompt};

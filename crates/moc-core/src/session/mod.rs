@@ -213,6 +213,8 @@ pub struct SessionTable {
     loading: parking_lot::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     // 正文搜索与并发冷打开共享同一把内核锁；弱引用不延长短查询持有期。
     owners: parking_lot::Mutex<HashMap<PathBuf, std::sync::Weak<lock::SessionLockGuard>>>,
+    /// 仅保存最近一次空间预览用到的引用，不保留日志正文。
+    storage_references: Arc<Mutex<maintenance::ReferenceCache>>,
     /// 状态提交同步钩子；由 `Core` 在构造完成后注册，锁序恒为 `record.state -> 运行投影`。
     commit_hook: RwLock<Option<CommitHook>>,
 }
@@ -240,6 +242,7 @@ impl SessionTable {
             records: RwLock::new(HashMap::new()),
             loading: parking_lot::Mutex::new(HashMap::new()),
             owners: Default::default(),
+            storage_references: Default::default(),
             commit_hook: RwLock::new(None),
         }
     }

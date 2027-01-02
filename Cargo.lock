@@ -3072,7 +3072,7 @@ version = "0.1.0"
 
 [[package]]
 name = "moc-cli"
-version = "0.2.0-beta.2"
+version = "0.2.0-beta.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -3147,6 +3147,7 @@ dependencies = [
  "nucleo-matcher",
  "parking_lot",
  "portable-pty",
+ "rayon",
  "regex-syntax",
  "reqwest",
  "roxmltree 0.21.1",

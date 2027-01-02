@@ -63,13 +63,15 @@ pub(super) fn bwrap() -> io::Result<&'static Bwrap> {
 
 impl Bwrap {
     fn detect() -> io::Result<Self> {
-        let path = super::host_program("bwrap")
-            .ok_or_else(|| io::Error::other("workspace launcher not found"))?;
+        let path = super::host_program("bwrap").ok_or_else(|| {
+            io::Error::other("bwrap executable not found in trusted search paths")
+        })?;
         let file = File::open(&path)?;
         let query = |arg| {
             let mut cmd = Command::new(fd_path(&file));
             cmd.env_clear().arg(arg);
-            super::probe::output(cmd, None).map_err(io::Error::other)
+            super::probe::output(cmd, None)
+                .map_err(|e| io::Error::other(format!("bwrap {arg}: {e}")))
         };
         query("--version")?;
         let help = query("--help")?;
@@ -251,7 +253,8 @@ impl Launch {
             args.extend(tail);
             pass.push(fd);
         }
-        let (program, args) = crate::limits::wrap(program, args, limits);
+        let (program, args) = crate::limits::wrap(program, args, limits)
+            .map_err(|e| ToolError::new("E_BASH_SPAWN", e.to_string()))?;
         let mut command = Command::new(program);
         command.env_clear().args(args).current_dir(cwd);
         for key in [

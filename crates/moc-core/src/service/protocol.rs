@@ -816,6 +816,23 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>> {
         Box::pin(async move { config_api::config_get(self, _ctx, _params).await })
     }
+    #[cfg(windows)]
+    fn shell_check(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::ShellCheckParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::ShellCheckResult, RpcError>> {
+        let config = self.inner.config();
+        let support = self.inner.sandbox_support.clone();
+        Box::pin(async move {
+            let report = moc_shared::task::spawn_blocking(move || {
+                crate::sandbox::windows::shell_check::check(&config, &support, params)
+            })
+            .await
+            .map_err(|_| RpcError::of(moc_protocol::RpcErrorCode::InternalError))?;
+            Ok(moc_protocol::ShellCheckResult { report })
+        })
+    }
     fn plugin_list(
         &self,
         _ctx: RequestContext,
@@ -1539,7 +1556,7 @@ impl AgentService for Core {
                 *environment = Some(registration.environment.clone());
                 binding.0 += 1;
                 binding.1 = Some(crate::session::store::now_ms());
-                // 已订阅的旧环境诊断不再送达。刷新时按新代次重新订阅。
+                // 清除旧环境的诊断订阅，刷新时按新代次订阅。
                 let mut sinks = self.inner.mcp_status_sinks.lock();
                 for id in hub.active_control_connections() {
                     sinks.remove(&id);

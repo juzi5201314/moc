@@ -18,6 +18,7 @@ import {
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { usePanel } from "@/store/panel";
 import {
   type Candidate,
@@ -203,8 +204,10 @@ export function PersonalDialog({ sessionId: key }: Props) {
         }
       }}
     >
-      <DialogContent className={stream ? "sm:max-w-3xl" : undefined}>
-        <DialogHeader>
+      <DialogContent
+        className={cn("max-h-[90dvh] overflow-y-auto max-sm:p-4", stream && "sm:max-w-3xl")}
+      >
+        <DialogHeader className="pr-8">
           <DialogTitle>
             {stream ? t("personal.sharing") : source?.title || t("personal.use")}
           </DialogTitle>

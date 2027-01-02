@@ -451,13 +451,25 @@ pub(super) fn summary_spans(
                 styled(globs, theme.gray),
             ]
         }
-        "grep" => match args.get("literals").and_then(Value::as_array) {
-            Some(items) => push_joined(
-                items.iter().filter_map(Value::as_str).collect(),
-                theme.gray_bright,
-            ),
-            None => vec![styled(arg_str("pattern"), theme.gray_bright)],
-        },
+        "grep" => {
+            let mut spans = match args.get("literals").and_then(Value::as_array) {
+                Some(items) => push_joined(
+                    items.iter().filter_map(Value::as_str).collect(),
+                    theme.gray_bright,
+                ),
+                None => vec![styled(arg_str("pattern"), theme.gray_bright)],
+            };
+            if let Some(paths) = args.get("paths").and_then(Value::as_array)
+                && let Some(first) = paths.first().and_then(Value::as_str)
+            {
+                let first = super::super::display_path(first, cwd);
+                spans.push(styled(format!(" {first}"), theme.gray));
+                if paths.len() > 1 {
+                    spans.push(styled(format!(" +{}", paths.len() - 1), theme.gray));
+                }
+            }
+            spans
+        }
         "find" => vec![styled(glob_str("glob"), theme.gray_bright)],
         "web_fetch" => {
             let urls = args

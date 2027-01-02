@@ -6,8 +6,14 @@ import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { SegmentedControl } from "@/components/settings/settings-controls";
 import { useT } from "@/lib/i18n";
-import { compactTokens, modelCost, sessionCost } from "@/lib/models";
-import { cacheHitRate, formatCost } from "@/lib/usage";
+import {
+  type CostEstimate,
+  compactTokens,
+  decisionUsageLabel,
+  modelCost,
+  sessionCost,
+} from "@/lib/models";
+import { cacheHitRate, formatCost, formatEstimate } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 import type {
   ModelUsageSummary,
@@ -58,7 +64,7 @@ const MemberUsageRow = memo(function MemberUsageRow({
 }: {
   member: SwarmMemberUsage;
   tokens: number;
-  cost: number | null;
+  cost: CostEstimate;
   total: number;
   longList: boolean;
 }) {
@@ -91,7 +97,7 @@ const MemberUsageRow = memo(function MemberUsageRow({
             title={t("pop.estimated_cost")}
             className="min-w-12 shrink-0 text-right font-mono text-xs font-medium text-foreground"
           >
-            {formatCost(cost)}
+            {formatEstimate(cost)}
           </span>
           <ChevronRightIcon
             className={cn(
@@ -137,7 +143,7 @@ function MemberDetails({ member }: { member: SwarmMemberUsage }) {
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-2xs">
                 <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
-                  {row.model}
+                  {decisionUsageLabel(row.model) ?? row.model}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatCost(modelCost(row, models))}
@@ -163,13 +169,12 @@ export const SwarmBreakdown = memo(function SwarmBreakdown({ usage }: { usage: S
   );
   const total = tokensOf(usage.total);
   const { members, totalCost } = useMemo(() => {
-    // 复用成员计价结果；未调用的成员不影响总价，有调用但缺价则不展示部分金额。
-    let totalCost: number | null = usage.total.calls ? 0 : null;
+    // 复用成员小计，成员内缺价与整位成员缺价都要标记在群小计上。
+    const totalCost: CostEstimate = { amount: null, missingPricing: false };
     const members = usage.members.map((member) => {
       const cost = sessionCost(member, models);
-      if (member.total.calls && totalCost !== null) {
-        totalCost = cost === null ? null : totalCost + cost;
-      }
+      totalCost.missingPricing ||= cost.missingPricing;
+      if (cost.amount !== null) totalCost.amount = (totalCost.amount ?? 0) + cost.amount;
       return { member, tokens: tokensOf(member.total), cost };
     });
     return { members, totalCost };
@@ -178,7 +183,8 @@ export const SwarmBreakdown = memo(function SwarmBreakdown({ usage }: { usage: S
   const sortedMembers = useMemo(
     () =>
       members.toSorted((a, b) => {
-        if (sortBy === "cost") return (b.cost ?? -1) - (a.cost ?? -1) || b.tokens - a.tokens;
+        if (sortBy === "cost")
+          return (b.cost.amount ?? -1) - (a.cost.amount ?? -1) || b.tokens - a.tokens;
         if (sortBy === "calls")
           return b.member.total.calls - a.member.total.calls || b.tokens - a.tokens;
         return b.tokens - a.tokens;
@@ -213,7 +219,7 @@ export const SwarmBreakdown = memo(function SwarmBreakdown({ usage }: { usage: S
           <div title={t("pop.estimated_cost")}>
             <div className="text-2xs text-text-tertiary">{t("sw.cost")}</div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">
-              {formatCost(totalCost)}
+              {formatEstimate(totalCost)}
             </div>
           </div>
           <div>

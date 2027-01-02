@@ -159,6 +159,8 @@ codegen-units = 8
 codegen-units = 8
 [profile.release.package.moc-web]
 codegen-units = 4
+[profile.release.package.moc-cli]
+codegen-units = 4
 [profile.release.package.moc-llm]
 codegen-units = 4
 [profile.release.package.moc-protocol]
@@ -166,6 +168,10 @@ codegen-units = 4
 [profile.release.package.moc-bash-guard]
 codegen-units = 4
 [profile.release.package.moc-browser]
+codegen-units = 4
+[profile.release.package.moc-mcp]
+codegen-units = 4
+[profile.release.package.moc-acp]
 codegen-units = 4
 
 # CPU 密集型热路径底层库保留高优化等级，确保压缩、加密、分词、搜索与图像处理吞吐不降级。

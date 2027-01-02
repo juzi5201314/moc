@@ -247,7 +247,7 @@ fn finish(
     Ok(())
 }
 
-/// 从首项的私有登记恢复整批，在整批结果落盘前不得先回收其中某棵树。
+/// 按首项的登记记录恢复整批。保存整批结果后才能回收其中的工作树。
 pub(crate) async fn recover(cfg: &ResolvedConfig, row: &Registration) -> Result<()> {
     let file = data(&cfg.home, &row.manifest.id).join("batch.json");
     if !file.try_exists()? {

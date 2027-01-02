@@ -3,8 +3,10 @@ import {
   formatLineBadge,
   formatTargetDetail,
   isResourceUri,
+  isSameOrWithinPath,
   labelMentionsLine,
   matchSingleInternalUri,
+  parentPath,
   parseLinkTarget,
   resolveAnchorTarget,
   resolvePath,
@@ -58,6 +60,38 @@ describe("resolvePath", () => {
     expect(resolvePath("../shared/b.ts", "/repo/pkg")).toBe("/repo/shared/b.ts");
     expect(resolvePath("./x/../y.ts", "/repo")).toBe("/repo/y.ts");
     expect(resolvePath("/abs/./p/../q", "/repo")).toBe("/abs/q");
+  });
+
+  it("Windows 链接和工具路径保留扩展前缀，按目录段折叠且不越过根目录", () => {
+    const cwd = String.raw`\\?\C:\Users\Yueer\MocProject`;
+    const path = String.raw`\\?\C:\Users\Yueer\MocProject\omp_to_moc.py`;
+    const link = { target: { kind: "fs", path }, line: 7 } as const;
+    expect(parseLinkTarget("omp_to_moc.py:7", cwd)).toEqual(link);
+    expect(resolveAnchorTarget("./src/../omp_to_moc.py#L7", cwd)).toEqual(link);
+    expect(formatTargetDetail(link, cwd)).toBe("omp_to_moc.py:7");
+    expect(resolvePath(`${cwd}/omp_to_moc.py`, cwd)).toBe(path);
+    expect(resolvePath(String.raw`..\x.py`, `${cwd}\\src`)).toBe(`${cwd}\\x.py`);
+  });
+
+  it("Windows 绝对链接保留自己的盘符，父目录不能越过盘符或共享根", () => {
+    const cwd = "C:\\repo";
+    expect(resolvePath("../../x.py", "C:\\src")).toBe("C:\\x.py");
+    expect(parentPath("C:\\x.py")).toBe("C:\\");
+    expect(parentPath("C:\\")).toBe("");
+    for (const href of ["D:/src/x.py#L7", "file:///D:/src/x.py#L7"]) {
+      expect(resolveAnchorTarget(href, cwd)).toEqual({
+        target: { kind: "fs", path: "D:\\src\\x.py" },
+        line: 7,
+      });
+    }
+    const share = String.raw`\\?\UNC\server\share`;
+    expect(resolvePath("../../x.py", `${share}\\src`)).toBe(`${share}\\x.py`);
+  });
+
+  it("只在 Windows 工作区将反斜杠视为目录边界", () => {
+    expect(isSameOrWithinPath("C:\\repo\\a\\b", "C:\\repo\\a")).toBe(true);
+    expect(isSameOrWithinPath(String.raw`/repo/a\b`, "/repo/a")).toBe(false);
+    expect(resolvePath(String.raw`a\b`, "/repo")).toBe(String.raw`/repo/a\b`);
   });
 });
 

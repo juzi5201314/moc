@@ -6,12 +6,32 @@ use super::{
 };
 use crate::service::prompt::request::{CacheAnchors, build_request};
 use moc_llm::{FinishReason, Message, Role};
+use moc_protocol::methods::PermissionOptionKind;
 use serde_json::{Value, json};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Inspect {
     inspect: Vec<String>,
+}
+
+/// 只向模型提供宿主生成的原始会话范围，不接受模型指定的选项 ID、前缀或父目录。
+fn session_scope(scope: &Scope<'_>, params: &PermissionRequestParams) -> Option<&'static str> {
+    let grant = match scope {
+        Scope::Paths(..) => "paths",
+        Scope::Directories(_) => "directories",
+        Scope::Elevate(SessionPermission::Workspace) => "exact_command",
+        Scope::Elevate(_) | Scope::Dangerous | Scope::Rerun(_) => return None,
+    };
+    let offered = params.options.iter().any(|option| {
+        option.kind == PermissionOptionKind::AllowSession
+            && option.id == "allow_session"
+            && option
+                .scopes
+                .first()
+                .is_some_and(|s| s.id == "allow_session" && s.persist.is_none())
+    });
+    (offered && !params.dangerous).then_some(grant)
 }
 
 impl Review {
@@ -209,15 +229,30 @@ impl Review {
             scripts: vec![],
             targets: vec![],
         };
+        let offered = session_scope(&scope, params);
         let material = Material::build(ctx, scope, &params.tool_name, &mut binding);
         let ticket = ctx.launch_policy().ok_or(Invalid)?;
-        ticket.reviews.lock().push(binding);
+        let (first_review, mutable_script) = {
+            let mut reviews = ticket.reviews.lock();
+            reviews.push(binding);
+            (
+                reviews.len() == 1,
+                reviews.iter().any(|b| !b.scripts.is_empty()),
+            )
+        };
         let mut m = material.ok_or(Fallback("insufficient"))?;
         // 启动前能检查改写，却无法约束进程启动后的路径重读。脚本内容不能成为自动放行的唯一依据。
-        let mutable_script = !ticket.reviews.lock().iter().all(|b| b.scripts.is_empty());
+        let verify = m.full || m.credentials || mutable_script;
         let history = self.context(ctx, &mut m).await;
         let human = !self.unattended && !m.credentials;
-        let facts = json!({"direct_user":user,"actual_action":m.action,"human_available":human});
+        // 同一调用已触发危险命令确认时，后续的目录或提权申请也只允许单次批准。
+        let session = offered.filter(|_| first_review && !verify && !m.opaque);
+        let mut facts = json!({
+            "direct_user": user,
+            "actual_action": m.action,
+            "human_available": human,
+            "session_scope": session,
+        });
         let mut input = facts.clone();
         input["available"] = json!(m.evidence.keys().collect::<Vec<_>>());
         input["untrusted_context"] = json!(history);
@@ -246,20 +281,21 @@ impl Review {
             input["inspected_untrusted"] = Value::Object(evidence);
             answer = self.send(ctx, &model, &input, usage).await?;
         }
-        let first = verdict(&answer, human, &used);
-        if !matches!(first, Allow | Verify) {
+        let first = verdict(&answer, human, session.is_some(), &used);
+        if !matches!(first, Allow | AllowSession | Verify) {
             return Ok(first);
         }
         if m.opaque || (mutable_script && used.iter().any(|id| id.starts_with("script"))) {
             return Ok(Fallback("insufficient"));
         }
-        if first == Verify || m.full || m.credentials || mutable_script {
+        if first == Verify || verify {
+            facts["session_scope"] = Value::Null;
             let second = self.send(ctx, &model, &facts, usage).await?;
-            return Ok(match verdict(&second, human, &[]) {
+            return Ok(match verdict(&second, human, false, &[]) {
                 Verify => Allow,
                 other => other,
             });
         }
-        Ok(Allow)
+        Ok(first)
     }
 }

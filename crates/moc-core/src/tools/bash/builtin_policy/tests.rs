@@ -150,9 +150,17 @@ fn grep_family_translations() {
         ),
         (
             "rg -l TODO src tests",
+            &[r#"grep {"files_only":true,"paths":["src","tests"],"pattern":"TODO"}"#],
+        ),
+        (
+            "grep -F 'a.b' src/a.rs src/b.rs",
+            &[r#"grep {"literal":true,"paths":["src/a.rs","src/b.rs"],"pattern":"a.b"}"#],
+        ),
+        (
+            "rg -g '*.rs' foo . tests artifact://jobs/x.log",
             &[
-                "grep {\"files_only\":true,\"path\":\"src\",\"pattern\":\"TODO\"}",
-                "grep {\"files_only\":true,\"path\":\"tests\",\"pattern\":\"TODO\"}",
+                r#"grep {"glob":["*.rs"],"paths":[".","tests"],"pattern":"foo"}"#,
+                r#"grep {"glob":["*.rs"],"path":"artifact://jobs/x.log","pattern":"foo"}"#,
             ],
         ),
         (

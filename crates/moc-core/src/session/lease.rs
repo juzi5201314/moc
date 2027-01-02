@@ -40,6 +40,45 @@ impl SessionTable {
             .await
     }
 
+    /// 仅在从磁盘首次打开可写根会话时确定本次初始权限。重连、恢复队列和正在运行的会话保留原权限。
+    pub(crate) async fn open_control(
+        &self,
+        session_id: &str,
+        record: &Arc<SessionRecord>,
+        frontend: &str,
+        initial: impl FnOnce(
+            &std::path::Path,
+            moc_protocol::SessionPermission,
+        ) -> Option<moc_protocol::SessionPermission>,
+    ) -> Result<(), CoreError> {
+        if record.retired_actor() {
+            return Err(CoreError::ArchivedActor);
+        }
+        let mut gate = record.lease_gate.lock().await;
+        let cold = !record.pinned.load(Ordering::Acquire) && record.parent_id().is_none();
+        self.acquire_locked(session_id, record, frontend, &mut gate)
+            .await?;
+        if cold
+            && !gate.fault
+            && gate.disk.items.is_empty()
+            && gate.disk.waiting.is_none()
+            && gate.disk.claim.is_none()
+            && let Ok(_prompt) = record.try_prompt_lock()
+            && let Ok(_change) = record.permission_change.try_lock()
+        {
+            let mut state = record.state.lock().await;
+            if !state.permission.is_unsandboxed()
+                && let Some(mode) =
+                    initial(std::path::Path::new(&state.session.cwd), state.permission)
+            {
+                state.permission = mode;
+                state.session.permission = mode;
+                record.sync_permission(mode, true);
+            }
+        }
+        Ok(())
+    }
+
     /// 删除会话仍需持有磁盘租约，但不需要启用该会话的执行或编辑权限。
     pub(crate) async fn ensure_storage_lease(
         &self,

@@ -179,6 +179,8 @@ impl SettingsPanel {
             && matches!(&editor, Editor::Select(select) if select.picks.len() <= 1)
         {
             t!("tui.settings.no_image_models_hint").into_owned()
+        } else if field.path.as_slice() == controls::EVIDENCE_ROLE {
+            field.description.clone()
         } else {
             String::new()
         };
@@ -299,7 +301,9 @@ impl SettingsPanel {
             return false;
         }
         let field = &self.fields[index];
-        if field.path.as_slice() == ["sandbox", "default_mode"] {
+        if field.path.as_slice() == ["sandbox", "default_mode"]
+            || field.path.as_slice() == controls::EVIDENCE_ROLE
+        {
             return false;
         }
         // 浏览器可能带有个人登录态，必须打开选择器明确选中，不用空格直接轮换。
