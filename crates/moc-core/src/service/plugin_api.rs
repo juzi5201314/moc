@@ -32,7 +32,11 @@ pub(super) async fn plugin_list(
         .await
         .map_err(to_rpc)?;
     let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
-    let host = core.inner.project_plugins(&cwd).await.map_err(to_rpc)?;
+    let host = core
+        .inner
+        .refresh_project_plugins(&cwd)
+        .await
+        .map_err(to_rpc)?;
     Ok(PluginListResult {
         plugins: plugin_infos(&host),
     })

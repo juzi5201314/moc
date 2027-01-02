@@ -208,7 +208,7 @@ impl Plugin {
 }
 
 mod inventory;
-pub use inventory::fingerprint;
+pub use inventory::{PluginInventory, fingerprint, fingerprint_async, scan_inventory};
 mod bridge;
 mod results;
 

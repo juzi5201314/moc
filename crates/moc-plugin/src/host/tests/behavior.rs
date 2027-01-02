@@ -375,3 +375,182 @@ async fn host_stamp_matches_the_external_fingerprint() {
         "文件改动后指纹必须变化"
     );
 }
+
+#[test]
+fn fingerprint_skips_node_modules_target_and_dist() {
+    let temp = tempfile::tempdir().unwrap();
+    install(temp.path(), "demo", "export default {};");
+    let plugin_dir = temp.path().join(".moc/plugins/demo");
+    let settings = settings();
+    let baseline = fingerprint(temp.path(), temp.path(), &settings);
+
+    // 在 node_modules 中创建 500 个文件，以及 target / dist 目录树。
+    let nm = plugin_dir.join("node_modules");
+    for pkg in 0..10 {
+        let pkg_dir = nm.join(format!("pkg-{pkg}"));
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        for idx in 0..50 {
+            std::fs::write(
+                pkg_dir.join(format!("file_{idx}.js")),
+                format!("export const x = {idx};"),
+            )
+            .unwrap();
+        }
+    }
+    std::fs::create_dir_all(plugin_dir.join("target/debug")).unwrap();
+    std::fs::write(plugin_dir.join("target/debug/out.js"), "export const t = 1;").unwrap();
+    std::fs::create_dir_all(plugin_dir.join("dist")).unwrap();
+    std::fs::write(plugin_dir.join("dist/bundle.mjs"), "export const d = 1;").unwrap();
+
+    // 回归断言：不得遍历 node_modules / target / dist 目录。
+    let collected = inventory::plugin_files(&plugin_dir);
+    assert!(
+        !collected.iter().any(|file| {
+            file.path.components().any(|component| {
+                matches!(
+                    component.as_os_str().to_str(),
+                    Some("node_modules" | "target" | "dist")
+                )
+            })
+        }),
+        "指纹扫描不得遍历 node_modules/target/dist：{collected:?}"
+    );
+    assert_eq!(collected.len(), 2, "仅应包含 plugin.json 与 index.js");
+    assert_eq!(
+        baseline,
+        fingerprint(temp.path(), temp.path(), &settings),
+        "node_modules / target / dist 内的新增与改动不得改变指纹"
+    );
+}
+
+#[tokio::test]
+async fn parallel_activation_scales_with_slowest_plugin_and_preserves_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let extra = temp.path().join("extra-plugins");
+    std::fs::create_dir_all(&extra).unwrap();
+
+    // 8 个项目插件（含 1 个 500 文件 node_modules），每个在 activate 中耗时 40ms，
+    // 且均声明同名工具 `shared_tool` 与同名命令 `shared_cmd`。
+    for idx in 0..8 {
+        let name = format!("p{idx:02}");
+        install(
+            temp.path(),
+            &name,
+            &format!(
+                r#"export default {{
+                    activate() {{
+                        const until = Date.now() + 40;
+                        while (Date.now() < until) {{}}
+                    }},
+                    tools: {{
+                        shared_tool: {{
+                            description: "from {name}",
+                            parameters: {{ type: "object" }},
+                            run: () => "{name}"
+                        }}
+                    }},
+                    commands: {{
+                        "shared-cmd": {{
+                            description: "from {name}",
+                            run: () => "{name}"
+                        }}
+                    }}
+                }};"#
+            ),
+        );
+        if idx == 0 {
+            let nm = temp.path().join(".moc/plugins").join(&name).join("node_modules");
+            for pkg in 0..10 {
+                let pkg_dir = nm.join(format!("pkg-{pkg}"));
+                std::fs::create_dir_all(&pkg_dir).unwrap();
+                for file in 0..50 {
+                    std::fs::write(pkg_dir.join(format!("m_{file}.js")), "export default 1;")
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    // 低优先级目录中放入同名插件 `p00`，应按发现优先级被忽略。
+    let dup_dir = extra.join("p00");
+    std::fs::create_dir_all(&dup_dir).unwrap();
+    std::fs::write(dup_dir.join("plugin.json"), r#"{"name":"p00"}"#).unwrap();
+    std::fs::write(
+        dup_dir.join("index.js"),
+        r#"export default { tools: { dup_only: { description: "dup", parameters: { type: "object" }, run: () => "dup" } } };"#,
+    )
+    .unwrap();
+
+    let mut settings = settings();
+    settings.discovery.dirs = vec![extra];
+
+    let started = std::time::Instant::now();
+    let inventory = scan_inventory(
+        temp.path().to_path_buf(),
+        temp.path().to_path_buf(),
+        settings.clone(),
+    )
+    .await;
+    let host = PluginHost::start_with_inventory(&settings, &[], None, inventory).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(host.info().len(), 8, "重复的低优先级插件应被忽略");
+    assert!(
+        host.info().iter().all(|item| item.error.is_none()),
+        "全部插件应激活成功：{:?}",
+        host.info()
+    );
+    // 串行 8 * 40ms = 320ms；并行激活应显著快于串行总和。
+    assert!(
+        elapsed < Duration::from_millis(260),
+        "并发激活耗时应接近最慢单个插件而非总和，实际 {elapsed:?}"
+    );
+    // 冲突取舍必须严格遵循发现优先级（p00 最先）。
+    let tool_res = host
+        .call_tool(
+            "shared_tool",
+            serde_json::json!({}),
+            &context(),
+            Arc::new(EchoBridge),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_res.content, "p00");
+    let cmd_res = host
+        .run_command("shared-cmd", "", &context())
+        .await
+        .unwrap();
+    assert_eq!(cmd_res, "p00");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn scan_inventory_does_not_block_current_thread_timer() {
+    let temp = tempfile::tempdir().unwrap();
+    install(temp.path(), "demo", "export default {};");
+    let settings = settings();
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_timer = std::sync::Arc::clone(&stop);
+    let timer = tokio::spawn(async move {
+        let mut ticks = 0usize;
+        while !stop_timer.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            ticks += 1;
+        }
+        ticks
+    });
+
+    for _ in 0..10 {
+        let inv = scan_inventory(
+            temp.path().to_path_buf(),
+            temp.path().to_path_buf(),
+            settings.clone(),
+        )
+        .await;
+        assert_eq!(inv.discovered().len(), 1);
+    }
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let ticks = timer.await.unwrap();
+    assert!(ticks > 0, "并发定时器任务应在 scan_inventory 期间正常推进");
+}
