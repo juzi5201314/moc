@@ -4,6 +4,7 @@ mod codec;
 mod config;
 mod reveal;
 mod routes;
+mod service;
 mod store;
 
 use axum::Router;
@@ -12,7 +13,7 @@ use axum::routing::{delete, get, patch, post};
 
 use crate::AppState;
 
-pub use routes::ImagePlaygroundService;
+pub use service::ImagePlaygroundService;
 
 /// 构建挂在 `/image-playground/api` 下的路由，由上层统一校验访问权限。
 pub fn router() -> Router<AppState> {
