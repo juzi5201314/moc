@@ -10,7 +10,8 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
   - 文档测试：`cargo test --workspace --locked --doc`
   - Schema 新鲜度：`cargo test -p moc-protocol --features schema --locked --test protocol_schema`
   - 单 crate 迭代：`cargo test -p <crate>`
-  - CI 等价命令（`.cargo/config.toml` 依赖 nightly 的 `profile-rustflags`）：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
+  - CI 等价命令（`.cargo/config.toml` 依赖 nightly 的 `profile-rustflags`）：`cargo hakari generate --diff && cargo hakari manage-deps --dry-run && cargo hakari verify && cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
+  - 依赖/特性同步：`cargo hakari generate && cargo hakari manage-deps`（配置见 `.config/hakari.toml`）
 - **前端（`crates/moc-web/web/`）**：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）。
 - **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。

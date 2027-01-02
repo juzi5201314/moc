@@ -12,6 +12,7 @@ moc-i18n.workspace = true
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
 rquickjs.workspace = true
 serde_json.workspace = true
+moc-workspace-hack.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
