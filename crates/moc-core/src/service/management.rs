@@ -574,7 +574,7 @@ pub(super) async fn manage(
             }
 
             if skills_changed {
-                inner.invalidate_skills();
+                inner.invalidate_all_skills_caches();
             }
 
             if context_files_changed {

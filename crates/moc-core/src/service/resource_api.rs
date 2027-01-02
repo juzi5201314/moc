@@ -436,10 +436,15 @@ pub(super) async fn resource_read(
 
 pub(super) async fn resource_write(
     core: &Core,
-    ctx: RequestContext,
+    _ctx: RequestContext,
     params: ResourceWriteParams,
 ) -> Result<ResourceWriteResult, RpcError> {
-    let (record, _cwd, _skills) = core.resource_context(&ctx, &params.session_id).await?;
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(super::to_rpc)?;
     moc_shared::task::spawn_blocking(move || {
         write_resource_file(
             &record.paths,

@@ -198,18 +198,28 @@ async fn run_inner(
         check_cancel(cancel)?;
         // rename 后不再响应取消。由首次读取在注册监听后建索引，避免漏掉这段时间的更新。
         writer.commit(&cache)?;
-        inner.invalidate_skills();
         cache.apply(&mut index);
         result.tokens_after = tokens(&index, &config, context_window);
+        inner.skill_description_cache.update(&config.home, cache);
+        inner.invalidate_skills();
     } else {
         // 其它进程可能已发布新摘要；只让与磁盘不一致的当前项目重新建索引。
-        let mut indexes = inner.skill_indexes.write();
-        if indexes
-            .get(&config.cwd)
-            .is_some_and(|old| old.hints != index.hints)
-        {
-            indexes.remove(&config.cwd);
-            drop(indexes);
+        inner.skill_description_cache.update(&config.home, cache);
+        let changed = {
+            let mut indexes = inner.skill_indexes.write();
+            let mut session_indexes = inner.session_skill_indexes.write();
+            if indexes
+                .get(&config.cwd)
+                .is_some_and(|old| old.hints != index.hints)
+            {
+                indexes.remove(&config.cwd);
+                session_indexes.retain(|(cwd, _), _| cwd != &config.cwd);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
             inner.broadcast_skills_changed();
         }
     }
