@@ -308,3 +308,56 @@ flowchart LR
    - 将稳定的核心传输/连接/错误层与高频演进的业务方法 DTO（`methods::session` 等）按领域拆分，并对 [`SessionUpdate`](../../crates/moc-protocol/src/methods/update.rs#L164-L167)（单类型 `typeck` 315ms）内大结构体变体做 `Box<...>` 瘦身，降低协议改动引发的下游级联重编。
 9. **排查 `moc-bash-guard` 与 `moc-core` 的单 CGU 长尾**：
    - `moc-bash-guard` 单个 CGU 占 `1.07s`（其余 255 个均 `<0.27s`），拆分集中静态规则表或巨型匹配函数可进一步压平尾部并发。
+
+---
+
+## 9. P0 配置层优化实施与实测对照
+
+基于第 8 节 P0 建议，已完成全部配置层优化（不改动任何源码与 CI/发布流程）：
+
+### 9.1 已落地改动
+
+1. **[`.cargo/config.toml`](../../.cargo/config.toml)**：为全部 **22 个 `moc-*` crate** 在 `dev`（`test` 自动继承）与 `release` 下统一启用 `-Zunstable-options --jobs-frontend=4`（已验证与 `CARGO_TARGET_*_RUSTFLAGS` 叠加共存，不影响 CI 的 `mold` 及发布构建的 Linux musl / Windows 静态 CRT）。
+2. **[`Cargo.toml`](../../Cargo.toml#L154-L171)**：`[profile.release]` 为 `moc-cli`、`moc-mcp`、`moc-acp` 补齐 `codegen-units = 4`；**`moc-core` 保持 `codegen-units = 8`** 以优先控制最终二进制体积（详见下方 `cgu=8` vs `cgu=16` 实测对照）。
+3. **[`crates/moc-workspace-hack/Cargo.toml`](../../crates/moc-workspace-hack/Cargo.toml) 与 [`Cargo.lock`](../../Cargo.lock)**：对齐全部跨成员生产共享特征（补齐 `serde_json`、`tokio-util`、`syn` v2/v3、`flate2`、`smallvec`、`indexmap`、`ahash`、`getrandom`、`sync_wrapper`、`tower`、`hyper`/`hyper-util`、`rustls`/`rustls-webpki`、`tokio`、`tracing` 等），**0 新增外部包、0 额外生产特性泄漏**（`--workspace` 生产 feature 集合前后完全一致）。
+4. **CI 核对**：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 与 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 已原生配置 `CARGO_INCREMENTAL=0` 与 `mold` / `lld-link`，无需额外改动。
+
+### 9.2 跨包切换 `-p` 零重编验收
+
+执行 `cargo build --workspace --locked` 后，依次对全部 **14 个**接入 `moc-workspace-hack` 的 crate 执行 `cargo build -p <pkg> --locked`，实测 **14 / 14 全部 `compiled=0`（瞬时 Fresh）**，彻底消除切换 `-p` 与 `--workspace` 的上游级联重编。
+
+### 9.3 `dev` 模式实测对照（4 核独占无采样纯净基准，全部 27 单元）
+
+全部 27 个编译单元纯净挂钟总和由 **`197.11s` 降至 `157.29s`（-39.82s / -20.2%）**，新补 `--jobs-frontend=4` 的中大型 crate 普遍提速 **25%–44%**：
+
+| Package | Target | 优化前 (`fj`) | 优化后 (`fj=4`) | 耗时变化 | 降幅 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `moc-core` | `moc_core` | 71.46s (`4`) | **64.03s** | -7.43s | -10.4% |
+| `moc-tui` | `moc_tui` | 22.41s (`-`) | **14.42s** | -7.99s | **-35.6%** |
+| `moc-protocol` | `moc_protocol` | 21.45s (`4`) | **18.34s** | -3.11s | -14.5% |
+| `moc-web` | `moc_web` | 14.52s (`-`) | **10.92s** | -3.60s | **-24.8%** |
+| `moc-browser` | `moc_browser` | 11.26s (`-`) | **7.21s** | -4.05s | **-36.0%** |
+| `moc-cli` | `moc_cli` (lib) | 9.66s (`-`) | **6.90s** | -2.75s | **-28.5%** |
+| `moc-llm` | `moc_llm` | 7.31s (`-`) | **5.26s** | -2.04s | **-28.0%** |
+| `moc-mcp` | `moc_mcp` | 6.65s (`-`) | **4.79s** | -1.86s | **-28.0%** |
+| `moc-bash-guard` | `moc_bash_guard` | 6.57s (`-`) | **4.54s** | -2.03s | **-30.9%** |
+| `moc-acp` | `moc_acp` | 5.56s (`-`) | **4.46s** | -1.10s | **-19.8%** |
+| `moc-cli` | `moc` (bin) | 4.47s (`-`) | **4.07s** | -0.40s | -8.9% |
+| `moc-shared` | `moc_shared` | 3.37s (`-`) | **1.88s** | -1.49s | **-44.3%** |
+| `moc-plugin` | `moc_plugin` | 3.33s (`-`) | **2.69s** | -0.64s | **-19.2%** |
+| `moc-tok` | `moc_tok` | 2.54s (`-`) | **2.34s** | -0.21s | -8.2% |
+| 其余 13 个轻单元 | — | 6.56s (`-`) | **5.44s** | -1.12s | -17.1% |
+| **合计（27 单元）** | — | **197.11s** | **157.29s** | **-39.82s** | **-20.2%** |
+
+### 9.4 `release` 模式实测对照与 `moc-core` CGU 权衡（4 核）
+
+在 4 核环境下对 `moc-core` 的 `codegen-units = 16` 与 `codegen-units = 8` 做了实测对比（均配合全 22 crate `fj=4` 及 `moc-cli`/`moc-mcp`/`moc-acp` `cgu=4`）：
+
+| 方案 | `moc-core` | `moc` 最终 ThinLTO | `target/release/moc` 精确体积 | 相对原基线 (`84.47 MB`) |
+| --- | ---: | ---: | ---: | ---: |
+| 改造前基线（`moc-core cgu=8`, 无 `fj=4`） | 157.95s | 233.12s | `84.47 MB` | 基准 |
+| 试测方案（`moc-core cgu=16`, 全量 `fj=4`） | 138.95s | 223.61s | `86.67 MB` (`86,669,800 B`) | +2.20 MB (+2.6%) |
+| **最终落盘（`moc-core cgu=8`, 全量 `fj=4`）** | **120.50s**\* | **222.12s** | **`85.64 MB` (`85,639,848 B`)** | **+1.17 MB (+1.4%)** |
+
+*\*注：`moc-core` `120.50s` 为仅重编 `moc-core` + `moc-cli` 时的近独占 4 核实测；全量并发下全部 27 单元（含 `moc-core cgu=16` 时）累计墙钟亦由 `795.29s` 降至 `673.78s`（-121.51s / -15.3%），各重型库均大幅提速（`moc-protocol` `75.13s → 58.04s` -22.7%、`moc-tui` `62.19s → 50.27s` -19.2%、`moc-web` `48.00s → 40.83s` -14.9%、`moc-browser` `46.88s → 28.66s` -38.9%、`moc-bash-guard` `34.63s → 17.96s` -48.1%、`moc-mcp` `26.87s → 15.26s` -43.2%）。因此最终保留 `moc-core` `codegen-units = 8`，兼顾 4 核构建速度与产物体积控制。*
+

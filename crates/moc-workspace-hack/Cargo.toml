@@ -10,8 +10,10 @@ doctest = false
 
 [dependencies]
 # 仅统一生产路径实际共享的跨成员特征集合，避免将 wiremock/单测特性泄漏进 release 二进制。
+ahash = { version = "0.8.12", features = ["default", "getrandom", "runtime-rng", "serde", "std"] }
 aho-corasick = { version = "1.1.5", features = ["default"] }
 allocator-api2 = { version = "0.2.21", features = ["alloc", "default", "std"] }
+anstyle = { version = "1.0.14", features = ["default", "std"] }
 arrayvec = { version = "0.7.8", features = ["default", "std"] }
 bitflags = { version = "2.13.2", features = ["serde", "std"] }
 bstr = { version = "1.13.1", features = ["alloc", "default", "std", "unicode"] }
@@ -21,14 +23,23 @@ compact_str = { version = "0.9.1", features = ["default", "serde", "std"] }
 crc32fast = { version = "1.5.2", features = ["default", "std"] }
 crossbeam-utils = { version = "0.8.23", features = ["default", "std"] }
 derive_more = { version = "2.1.1", features = ["default", "display", "from", "is_variant", "std"] }
+fastrand = { version = "2.5.0", features = ["alloc", "default", "std"] }
+flate2 = { version = "1.1.10", features = ["any_zlib", "default", "zlib-rs"] }
 form_urlencoded = { version = "1.2.2", features = ["alloc", "default", "std"] }
 futures = { version = "0.3.34", features = ["alloc", "async-await", "default", "executor", "std"] }
 futures-channel = { version = "0.3.34", features = ["alloc", "default", "sink", "std"] }
+futures-core = { version = "0.3.34", features = ["alloc", "default", "std"] }
 futures-io = { version = "0.3.34", features = ["default", "std"] }
+futures-sink = { version = "0.3.34", features = ["alloc", "default", "std"] }
 futures-task = { version = "0.3.34", features = ["alloc", "std"] }
 futures-util = { version = "0.3.34", features = ["alloc", "async-await", "async-await-macro", "channel", "default", "io", "sink", "std"] }
+getrandom = { version = "0.3.4", features = ["std"] }
+hashbrown = { version = "0.17.1", features = ["allocator-api2", "default", "default-hasher", "equivalent", "inline-more", "raw-entry"] }
+hyper = { version = "1.11.1", features = ["client", "default", "http1", "http2", "server"] }
+hyper-util = { version = "0.1.20", features = ["client", "client-legacy", "client-proxy", "client-proxy-system", "default", "http1", "http2", "server", "service", "tokio"] }
 icu_locale_core = { version = "2.4.0", features = ["alloc", "zerovec"] }
 icu_provider = { version = "2.4.0", features = ["alloc", "baked"] }
+indexmap = { version = "2.15.0", features = ["default", "serde", "std"] }
 itertools = { version = "0.14.0", features = ["default", "use_alloc", "use_std"] }
 libc = { version = "0.2.189", features = ["default", "extra_traits", "std"] }
 litemap = { version = "0.8.3", features = ["alloc"] }
@@ -38,17 +49,28 @@ mio = { version = "1.2.3", features = ["default", "log", "net", "os-ext", "os-po
 num-bigint = { version = "0.4.8", features = ["default", "std"] }
 num-rational = { version = "0.4.2", features = ["default", "num-bigint", "num-bigint-std", "std"] }
 num-traits = { version = "0.2.19", features = ["default", "i128", "std"] }
+percent-encoding = { version = "2.3.2", features = ["alloc", "default", "std"] }
 potential_utf = { version = "0.1.6", features = ["alloc", "writeable", "zerovec"] }
 regex-automata = { version = "0.4.18", features = ["default"] }
 regex-syntax = { version = "0.8.11", features = ["default"] }
+rustls = { version = "0.23.45", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103.15", default-features = false, features = ["alloc", "ring", "std"] }
 scopeguard = { version = "1.2.0", features = ["default", "use_std"] }
 serde = { version = "1.0.229", features = ["alloc", "default", "derive", "rc", "std"] }
 serde_core = { version = "1.0.229", features = ["alloc", "default", "rc", "result", "std"] }
-serde_json = { version = "1.0.151", features = ["alloc", "default", "raw_value", "std"] }
+serde_json = { version = "1.0.151", features = ["alloc", "default", "float_roundtrip", "indexmap", "preserve_order", "raw_value", "std"] }
 simd-adler32 = { version = "0.3.10", features = ["const-generics", "default", "std"] }
+simdutf8 = { version = "0.1.5", features = ["aarch64_neon", "default", "public_imp", "std"] }
+slab = { version = "0.4.12", features = ["default", "std"] }
+smallvec = { version = "1.16.1", features = ["const_generics", "const_new", "serde", "union"] }
 stable_deref_trait = { version = "1.2.1", features = ["alloc"] }
 strum = { version = "0.28.0", features = ["default", "derive", "std"] }
+sync_wrapper = { version = "1.0.2", features = ["futures"] }
 tinystr = { version = "0.8.5", features = ["alloc", "zerovec"] }
+tokio = { version = "1.53.1", features = ["full"] }
+tokio-util = { version = "0.7.19", features = ["codec", "default", "io"] }
+tower = { version = "0.5.3", default-features = false, features = ["log", "make", "retry", "timeout", "tracing", "util"] }
+tracing = { version = "0.1.44", features = ["attributes", "default", "log", "std"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 uuid = { version = "1.26.1", features = ["default", "std", "v4", "v7"] }
 writeable = { version = "0.6.4", features = ["alloc"] }
@@ -62,7 +84,8 @@ rustix = { version = "1.1.5", features = ["alloc", "default", "event", "fs", "st
 
 [build-dependencies]
 cc = { version = "1.4.7", features = ["parallel"] }
-syn = { version = "2.0.119", features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"] }
+syn = { version = "2.0.119", features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit-mut"] }
+syn3 = { package = "syn", version = "3.0.6", features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"] }
 
 # 本库仅用于统一工作区特征集合，所有依赖均为刻意保留的占位声明，不在此 crate 内直接引用。
 [lints.cargo]
